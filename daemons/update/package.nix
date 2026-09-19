@@ -17,7 +17,6 @@ let
     jq
     libnotify
     nix
-    procps
     python3
     util-linux
   ];

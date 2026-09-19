@@ -25,7 +25,7 @@ require_runtime_commands() {
 
   for command in \
     cat chmod cmp cp date env flock git id jq mkdir mktemp mv nix \
-    notify-send pkill readlink rm runuser tar; do
+    notify-send readlink rm runuser tar; do
     if ! command -v "$command" >/dev/null 2>&1; then
       missing+=("$command")
     fi
@@ -92,7 +92,6 @@ cleanup() {
   if ((status != 0)) && [ "$operation" = update ]; then
     notify_failure
   fi
-  pkill "-RTMIN+8" -x '\.waybar-wrapped|waybar' >/dev/null 2>&1 || true
   exit "$status"
 }
 

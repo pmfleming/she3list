@@ -29,6 +29,13 @@ class WorkerTests(unittest.TestCase):
     def config(self, engine):
         return Config(str(self.root), engine, engine, os.defpath)
 
+    def test_helpers_do_not_signal_a_legacy_bar(self):
+        helpers = Path(__file__).resolve().parents[1] / "helpers"
+        for path in helpers.glob("*.sh"):
+            text = path.read_text()
+            self.assertNotIn("pkill", text)
+            self.assertNotIn("RTMIN+8", text)
+
     def test_operations_reject_arguments_and_shell_strings(self):
         for value in ["exec", "run-delayed; reboot", "ai-update --command=evil"]:
             with self.assertRaises(ValueError):

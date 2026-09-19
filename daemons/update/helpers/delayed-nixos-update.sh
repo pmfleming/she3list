@@ -60,12 +60,7 @@ cleanup() {
     rm -rf "${temporary_dirs[@]}"
   fi
   release_deployment_lock
-  notify_waybar_updates
   exit "$exit_status"
-}
-
-notify_waybar_updates() {
-  pkill "-RTMIN+8" -x '\.waybar-wrapped|waybar' >/dev/null 2>&1 || true
 }
 
 clear_ready() {
