@@ -2,6 +2,8 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -28,6 +30,17 @@ class WorkerTests(unittest.TestCase):
 
     def config(self, engine):
         return Config(str(self.root), engine, engine, os.defpath)
+
+    @unittest.skipUnless(shutil.which("nix-instantiate"), "Nix evaluator unavailable")
+    def test_local_build_can_inspect_the_input_graph(self):
+        flake = Path(__file__).resolve().parents[1] / "flake.nix"
+        environment = {**os.environ, "NIX_REMOTE": "local",
+                       "NIX_STATE_DIR": str(self.root / "nix-state"),
+                       "NIX_LOG_DIR": str(self.root / "nix-log"),
+                       "NIX_STORE_DIR": str(self.root / "nix-store")}
+        expression = f"(import (builtins.toPath {json.dumps(str(flake))})).inputs"
+        result = subprocess.check_output(["nix-instantiate", "--eval", "--strict", "--json", "--expr", expression], text=True, env=environment)
+        self.assertEqual(json.loads(result), {})
 
     def test_helpers_do_not_signal_a_legacy_bar(self):
         helpers = Path(__file__).resolve().parents[1] / "helpers"

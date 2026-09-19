@@ -57,6 +57,7 @@ let
           diffutils
           git
           jq
+          nix
           util-linux
         ];
       }
