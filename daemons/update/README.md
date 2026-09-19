@@ -21,12 +21,34 @@ the production boundary. Python runs in isolated mode. The established
 `delayed-nixos-update approve-current …` alias remains for rebuild compatibility.
 
 The worker owns operation validation, job concurrency, bounded lifetimes,
-progress publication and interruption handling. Existing tested transaction and
-AI-profile algorithms have moved from `/etc/nixos/config/scripts` to private
-`helpers/` in this package. They are deliberately not rewritten during this
-migration: three-day quarantine, source-manifest approval, live-lock checks,
-local-source snapshots, stable GC roots, next-boot-only staging and durable
-rollback retain their existing implementation and regression suites.
+progress publication and interruption handling. AI-profile updates and freshness
+checks are now native Python in `ai_tools.py`; the AI Bash helper is removed.
+The system transaction remains in private `helpers/delayed-nixos-update.sh`:
+three-day quarantine, source-manifest approval, live-lock checks, local-source
+snapshots, next-boot-only staging and durable rollback retain their existing
+implementation and regression suite.
+
+### Native AI-profile updates
+
+The worker's private, isolated Python entrypoint uses immutable packaged paths
+and username, archives committed NixOS `HEAD`, and carries the cached unstable
+input forward only when every other input matches the live lockfile. It never
+edits the live source or lockfile. Unsafe archive links and malformed cached
+lockfiles cannot substitute a different baseline.
+
+The extension compatibility build must pass before the AI profile build. Nix
+publishes directly to `/var/lib/nixos-ai-tools/current`, retaining its established
+indirect GC root; it is not replaced with a renamed temporary root. Failed builds
+leave the previous profile and success metadata intact. The same legacy
+`update.lock` is retained for overlap with an older worker generation.
+
+Metadata and notification markers use atomic, fsynced writes. An interruption or
+metadata error after Nix has published a successfully built profile does not
+roll that profile back: incomplete metadata forces a checked retry, without
+claiming a successful update. SIGTERM/INT unwind temporary staging directories.
+Freshness and failure notifications remain rate-limited and best-effort when no
+desktop bus exists. Future timestamps after clock rollback are treated as stale,
+rather than hiding failed checks indefinitely.
 
 The worker's family lock is **nonblocking**, ahead of the helpers' existing
 nonblocking deployment/state locks. This cannot deadlock with rebuild holding
@@ -62,16 +84,17 @@ the existing update directory; no Waybar signaling is necessary for these files.
 
 ## Tests and packaging
 
-`python3 -m unittest discover -s tests -v` uses temporary files and fake helpers;
-it does not build/install updates. The two shell regression suites also stub
-Nix and system switching. Supply the host's shared helper paths when running the
-system transaction suite directly:
+`python3 -m unittest discover -s tests -v` uses temporary Git repositories, fake
+Nix commands and fake profiles; it does not build/install updates. Tests cover
+lock isolation, committed-source staging, stable out-link arguments, extension
+and profile failures, freshness, metadata recovery and supervised interruption.
+The remaining shell regression suite also stubs Nix and system switching.
+Supply the host's shared helper paths when running it directly:
 
 ```sh
 NIXOS_DEPLOYMENT_LOCK_HELPER=/etc/nixos/config/scripts/deployment-lock.sh \
 NIXOS_SOURCE_STATE_HELPER=/etc/nixos/config/scripts/rebuild-source-state.py \
 bash tests/delayed-nixos-update.sh helpers/delayed-nixos-update.sh
-bash tests/update-ai-tools.sh helpers/update-ai-tools.sh
 ```
 
 `lib.mkPackage` takes the host's pinned `pkgs`, host/user names, manual input list,

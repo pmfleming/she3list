@@ -34,10 +34,25 @@ let
       "@SOURCE_STATE_HELPER@" = toString sourceStateHelper;
     } (builtins.readFile ./helpers/delayed-nixos-update.sh);
   };
-  aiEffects = pkgs.writeShellApplication {
+  aiConfiguration = pkgs.writeText "update-ai-tools-config.json" (
+    builtins.toJSON {
+      flake_directory = "/etc/nixos";
+      state_directory = "/var/lib/nixos-ai-tools";
+      notify_user = username;
+    }
+  );
+  aiEffects = pkgs.stdenvNoCC.mkDerivation {
     name = "update-ai-effects";
-    inherit runtimeInputs;
-    text = substitute { "@USERNAME@" = username; } (builtins.readFile ./helpers/update-ai-tools.sh);
+    dontUnpack = true;
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    installPhase = ''
+      mkdir -p $out/bin $out/libexec
+      cp ${./ai_tools.py} $out/libexec/update-ai-tools.py
+      makeWrapper ${pkgs.python3}/bin/python3 $out/bin/update-ai-effects \
+        --add-flags "-I $out/libexec/update-ai-tools.py" \
+        --set AI_TOOLS_CONFIG ${aiConfiguration} \
+        --set PATH ${lib.makeBinPath runtimeInputs}
+    '';
   };
   configuration = pkgs.writeText "update-worker-config.json" (
     builtins.toJSON {
@@ -70,7 +85,6 @@ let
         NIXOS_DEPLOYMENT_LOCK_HELPER=${deploymentLockHelper} \
           NIXOS_SOURCE_STATE_HELPER=${sourceStateHelper} \
           bash tests/delayed-nixos-update.sh helpers/delayed-nixos-update.sh
-        bash tests/update-ai-tools.sh helpers/update-ai-tools.sh
         touch $out
       '';
 in

@@ -1,7 +1,7 @@
 """Privileged, finite update jobs. systemd schedules; the session bar only reads status.
 
-Transaction effects remain private, regression-tested helpers. No shell command
-or executable path is accepted from an IPC caller or command-line argument.
+AI effects are native Python; system transactions retain a private tested helper.
+No shell command or executable path is accepted from an IPC caller or CLI argument.
 """
 from __future__ import annotations
 
