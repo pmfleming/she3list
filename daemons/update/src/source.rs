@@ -51,6 +51,8 @@ pub struct Stage {
     pub temporary: TempDir,
     pub path: PathBuf,
     pub revision: String,
+    // Keep local-source indirect GC roots alive until the whole stage is done.
+    pub workspaces: Vec<TempDir>,
 }
 impl Source<'_> {
     pub async fn git(&self, args: &[&str]) -> Result<Vec<u8>> {
@@ -159,6 +161,7 @@ impl Source<'_> {
             temporary,
             path,
             revision,
+            workspaces: Vec::new(),
         })
     }
 }

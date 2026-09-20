@@ -84,7 +84,7 @@ impl Runner {
         ));
         let stdout = child.stdout.take().context("missing stdout")?;
         // Bound output (Git blobs, JSON, Nix paths) and never deadlock on a full pipe.
-        let reader = tokio::spawn(async move {
+        let mut reader = tokio::spawn(async move {
             let mut bytes = Vec::new();
             stdout
                 .take(64 * 1024 * 1024 + 1)
@@ -95,7 +95,17 @@ impl Runner {
         let deadline = Instant::now() + self.timeout;
         let mut stopping = None;
         let mut exit = None;
+        let mut captured = None;
         loop {
+            if captured.is_none() && reader.is_finished() {
+                let bytes = (&mut reader).await??;
+                if bytes.len() > 64 * 1024 * 1024 {
+                    drop(group);
+                    child.wait().await?;
+                    bail!("subprocess output exceeded limit");
+                }
+                captured = Some(bytes);
+            }
             if stopping.is_none()
                 && (self.cancelled.load(Ordering::SeqCst) || Instant::now() >= deadline)
             {
@@ -120,9 +130,16 @@ impl Runner {
             Some(status) => status,
             None => child.wait().await?,
         };
-        let bytes = match tokio::time::timeout(Duration::from_secs(2), reader).await {
-            Ok(result) => result??,
-            Err(_) => bail!("subprocess output remained open after group cleanup"),
+        let bytes = if let Some(bytes) = captured {
+            bytes
+        } else {
+            match tokio::time::timeout(Duration::from_secs(2), &mut reader).await {
+                Ok(result) => result??,
+                Err(_) => {
+                    reader.abort();
+                    bail!("subprocess output remained open after group cleanup");
+                }
+            }
         };
         ensure!(
             stopping.is_none(),
