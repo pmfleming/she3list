@@ -14,5 +14,10 @@ sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "time", "io-util", "sync"] }
 
+# Built by cargo test, never installed as part of the production worker.
+[[example]]
+name = "test-effects"
+path = "tests/support/effects.rs"
+
 [lints.rust]
 unsafe_code = "forbid"

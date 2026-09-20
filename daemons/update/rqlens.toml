@@ -1,0 +1,13 @@
+project_name = "update-worker"
+project_root = "."
+output_dir = "target/rqlens/current"
+fingerprint_inputs = ["package.nix"]
+
+[rust]
+identity_resolution = "auto"
+identity_timeout_seconds = 60
+
+[verification]
+workspace = true
+all_targets = true
+locked = true

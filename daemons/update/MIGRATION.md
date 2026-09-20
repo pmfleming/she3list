@@ -15,6 +15,12 @@ Local commits only; no GitHub push, service activation or live update jobs.
    35 historical Python tests, shell state-machine regressions, Nix package/check
    builds, Clippy with warnings denied, and Rust/Nix formatting. See README for
    activation steps; none have been performed.
+5. Test consolidation — Retire the Python implementations and shell suite; keep
+   52 Rust tests from the 77-test working-tree baseline (nearest integer to 67%).
+   Rust subprocess fixtures replace embedded Python/Bash doubles. Native worker
+   orchestration is shared with the CLI without adding configuration overrides.
+   See `TESTING.md` for the count, retained contracts and intentionally retired
+   tests. External host consumers of the historical shell engine are unchanged.
 
 Review findings addressed in native code:
 - Root Git execution: source reads/helpers run as the configured user; executable

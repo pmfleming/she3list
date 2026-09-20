@@ -1,5 +1,5 @@
-//! Every external effect has its own process group. The group, not just its
-//! leader, is killed on completion/error/cancellation before an operation returns.
+//! Every external effect owns a process group, cleaned on completion, error or
+//! cancellation. Output and exit futures stay in this scope: no detached readers.
 use anyhow::{Context, Result, bail, ensure};
 use nix::{
     sys::signal::{Signal, killpg},
@@ -7,7 +7,7 @@ use nix::{
 };
 use std::{
     ffi::OsStr,
-    process::Stdio,
+    process::{ExitStatus, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -16,13 +16,13 @@ use std::{
 };
 use tokio::{
     io::AsyncReadExt,
-    process::Command,
-    time::{Instant, sleep},
+    process::{Child, ChildStdout, Command},
+    time::{sleep, timeout},
 };
 
 #[derive(Clone)]
 pub struct Runner {
-    pub path: String,
+    pub path: Arc<str>,
     pub cancelled: Arc<AtomicBool>,
     pub grace: Duration,
     pub timeout: Duration,
@@ -34,9 +34,9 @@ impl Drop for Group {
     }
 }
 impl Runner {
-    pub fn new(path: String) -> Self {
+    pub fn new(path: impl Into<Arc<str>>) -> Self {
         Self {
-            path,
+            path: path.into(),
             cancelled: Arc::new(AtomicBool::new(false)),
             grace: Duration::from_secs(2),
             timeout: Duration::from_secs(6 * 3600),
@@ -59,11 +59,40 @@ impl Runner {
         args: &[S],
     ) -> Result<Vec<u8>> {
         self.check_cancelled()?;
-        let mut command = Command::new(program.as_ref());
-        command
+        let mut child = self
+            .command(program.as_ref())
             .args(args)
+            .spawn()
+            .with_context(|| format!("start {:?}", program.as_ref()))?;
+        let pid = Pid::from_raw(child.id().context("missing child pid")? as i32);
+        let mut group = Some(Group(pid));
+        let stdout = child.stdout.take().context("missing stdout")?;
+        let result = async {
+            let output = capture(stdout);
+            let exit = self.wait(&mut child, pid);
+            tokio::pin!(output, exit);
+            let (status, bytes) = tokio::select! {
+                bytes = &mut output => { let bytes = bytes?; (exit.await?, bytes) },
+                status = &mut exit => {
+                    let status = status?;
+                    // Close descendants' inherited pipes before draining stdout.
+                    drop(group.take());
+                    let bytes = timeout(Duration::from_secs(2), output).await.context("subprocess output remained open after group cleanup")??;
+                    (status, bytes)
+                }
+            };
+            ensure!(status.success(), "command {:?} exited with {status}", program.as_ref());
+            Ok(bytes)
+        }.await;
+        drop(group); // also runs on read errors, timeout, or abandoned futures
+        child.wait().await?;
+        result
+    }
+    fn command(&self, program: &OsStr) -> Command {
+        let mut command = Command::new(program);
+        command
             .env_clear()
-            .env("PATH", &self.path)
+            .env("PATH", self.path.as_ref())
             .env("HOME", "/root")
             .env("LANG", "C.UTF-8")
             .env("NIX_CONFIG", "max-jobs = 1\ncores = 2")
@@ -76,119 +105,38 @@ impl Runner {
             .stderr(Stdio::inherit())
             .process_group(0)
             .kill_on_drop(true);
-        let mut child = command
-            .spawn()
-            .with_context(|| format!("start {:?}", program.as_ref()))?;
-        let group = Group(Pid::from_raw(
-            child.id().context("missing child pid")? as i32
-        ));
-        let stdout = child.stdout.take().context("missing stdout")?;
-        // Bound output (Git blobs, JSON, Nix paths) and never deadlock on a full pipe.
-        let mut reader = tokio::spawn(async move {
-            let mut bytes = Vec::new();
-            stdout
-                .take(64 * 1024 * 1024 + 1)
-                .read_to_end(&mut bytes)
-                .await?;
-            Ok::<_, std::io::Error>(bytes)
-        });
-        let deadline = Instant::now() + self.timeout;
-        let mut stopping = None;
-        let mut exit = None;
-        let mut captured = None;
-        loop {
-            if captured.is_none() && reader.is_finished() {
-                let bytes = (&mut reader).await??;
-                if bytes.len() > 64 * 1024 * 1024 {
-                    drop(group);
-                    child.wait().await?;
-                    bail!("subprocess output exceeded limit");
-                }
-                captured = Some(bytes);
+        command
+    }
+    async fn wait(&self, child: &mut Child, pid: Pid) -> Result<ExitStatus> {
+        tokio::select! {
+            status = child.wait() => Ok(status?),
+            _ = self.interrupted() => {
+                let _ = killpg(pid, Signal::SIGTERM);
+                // Always grant the group the full grace period, even if its
+                // leader exits on TERM while a descendant ignores the signal.
+                sleep(self.grace).await;
+                bail!("update command interrupted or timed out")
             }
-            if stopping.is_none()
-                && (self.cancelled.load(Ordering::SeqCst) || Instant::now() >= deadline)
-            {
-                let _ = killpg(group.0, Signal::SIGTERM);
-                stopping = Some(Instant::now() + self.grace);
-            }
-            if exit.is_none() {
-                exit = child.try_wait()?;
-            }
-            if let Some(until) = stopping {
-                // Do not return when the leader exits: descendants get the same deadline.
-                if Instant::now() >= until {
-                    break;
-                }
-            } else if exit.is_some() {
-                break;
-            }
-            sleep(Duration::from_millis(20)).await;
         }
-        drop(group); // includes grandchildren whose leader already exited
-        let status = match exit {
-            Some(status) => status,
-            None => child.wait().await?,
-        };
-        let bytes = if let Some(bytes) = captured {
-            bytes
-        } else {
-            match tokio::time::timeout(Duration::from_secs(2), &mut reader).await {
-                Ok(result) => result??,
-                Err(_) => {
-                    reader.abort();
-                    bail!("subprocess output remained open after group cleanup");
-                }
+    }
+    async fn interrupted(&self) {
+        let _ = timeout(self.timeout, async {
+            while !self.cancelled.load(Ordering::SeqCst) {
+                sleep(Duration::from_millis(20)).await;
             }
-        };
-        ensure!(
-            stopping.is_none(),
-            "update command interrupted or timed out"
-        );
-        ensure!(
-            status.success(),
-            "command {:?} exited with {status}",
-            program.as_ref()
-        );
-        ensure!(
-            bytes.len() <= 64 * 1024 * 1024,
-            "subprocess output exceeded limit"
-        );
-        Ok(bytes)
+        })
+        .await;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[tokio::test]
-    async fn failure_is_not_empty_success() {
-        let r = Runner::new(std::env::var("PATH").unwrap());
-        assert!(r.run("sh", &["-c", "exit 42"]).await.is_err());
-    }
-    #[tokio::test]
-    async fn caller_environment_is_not_inherited() {
-        let r = Runner::new(std::env::var("PATH").unwrap());
-        let bytes = r.run("env", &[] as &[&str]).await.unwrap();
-        let text = String::from_utf8(bytes).unwrap();
-        assert!(!text.contains("PYTHONPATH="));
-        assert!(!text.contains("BASH_ENV="));
-        assert!(text.contains("GIT_NO_REPLACE_OBJECTS=1"));
-    }
-    #[tokio::test]
-    async fn kills_descendants_after_leader_exits() {
-        let t = tempfile::tempdir().unwrap();
-        let marker = t.path().join("escaped");
-        let mut r = Runner::new(std::env::var("PATH").unwrap());
-        r.timeout = Duration::from_millis(100);
-        r.grace = Duration::from_millis(50);
-        // Child closes stdout, ignores TERM and would write after supervisor returns.
-        let script = format!(
-            "(trap '' TERM; exec >/dev/null; sleep 0.5; touch '{}') & wait",
-            marker.display()
-        );
-        assert!(r.run("sh", &["-c", &script]).await.is_err());
-        sleep(Duration::from_millis(700)).await;
-        assert!(!marker.exists());
-    }
+async fn capture(stdout: ChildStdout) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    stdout
+        .take(64 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    ensure!(
+        bytes.len() <= 64 * 1024 * 1024,
+        "subprocess output exceeded limit"
+    );
+    Ok(bytes)
 }

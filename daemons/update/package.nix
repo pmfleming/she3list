@@ -3,7 +3,8 @@
   hostName,
   username,
   manualInputs,
-  deploymentLockHelper,
+  # Accepted for existing host callers; no legacy tests use it.
+  deploymentLockHelper ? null,
   localBuildHelper,
   sourceStateHelper,
   deploymentLockFile ? "/run/lock/nixos-deployment/lock",
@@ -54,45 +55,20 @@ let
     cargoLock.lockFile = ./Cargo.lock;
     UPDATE_WORKER_CONFIG_FILE = configuration;
     nativeCheckInputs = with pkgs; [
-      bash
-      coreutils
       git
       python3
       util-linux
     ];
     doCheck = true;
+    preCheck = ''
+      export UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=${localBuildHelper}
+    '';
     postInstall = ''
       ln -s update-worker $out/bin/delayed-nixos-update
     '';
-    passthru.tests =
-      pkgs.runCommand "update-worker-regression-tests"
-        {
-          nativeBuildInputs = with pkgs; [
-            bash
-            coreutils
-            diffutils
-            git
-            jq
-            nix
-            python3
-            util-linux
-          ];
-        }
-        ''
-          export PYTHONDONTWRITEBYTECODE=1
-          cp -r ${./tests/legacy} legacy
-          chmod -R u+w legacy
-          # Historical Python and shell implementations are test oracles only.
-          mkdir helpers
-          cp ${./helpers/delayed-nixos-update.sh} helpers/delayed-nixos-update.sh
-          cp ${./flake.nix} flake.nix
-          LEGACY_PROJECT_ROOT="$PWD" python3 -m unittest discover -s legacy -v
-          NIXOS_DEPLOYMENT_LOCK_HELPER=${deploymentLockHelper} \
-            NIXOS_SOURCE_STATE_HELPER=${sourceStateHelper} \
-            bash ${./tests/delayed-nixos-update.sh} helpers/delayed-nixos-update.sh
-          env -i PATH=/missing ${worker}/bin/update-worker check-runtime
-          touch $out
-        '';
+    # Building the package runs the complete Rust suite, including the embedded
+    # runtime probe and shared-helper regression. Do not run duplicate oracles.
+    passthru.tests = worker;
     meta = {
       description = "Rust privileged finite update worker with durable transactions";
       platforms = lib.platforms.linux;

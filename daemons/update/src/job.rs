@@ -1,4 +1,4 @@
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -12,7 +12,17 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+pub fn timestamp(path: &Path) -> Result<u64> {
+    Ok(crate::fs::optional(path)?
+        .and_then(|b| String::from_utf8(b).ok())
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0))
+}
+pub fn recent(stamp: u64, now: u64, interval: u64) -> bool {
+    stamp > 0 && now >= stamp && now - stamp < interval
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum Job {
     Check(bool),
     Run,
@@ -25,9 +35,8 @@ pub enum Job {
 }
 impl Job {
     pub fn parse(args: &[String]) -> Result<Self> {
-        let op = args.first().map(String::as_str).unwrap_or("");
-        let rest = &args[args.len().min(1)..];
-        match op {
+        let (op, rest) = args.split_first().context("missing operation")?;
+        match op.as_str() {
             "check-delayed" => {
                 ensure!(
                     rest.is_empty() || rest == ["manual"] || rest == ["auto"],
@@ -44,7 +53,7 @@ impl Job {
             }
             _ => {
                 ensure!(rest.is_empty(), "unexpected arguments");
-                Ok(match op {
+                Ok(match op.as_str() {
                     "run-delayed" => Self::Run,
                     "catch-up-delayed" => Self::CatchUp,
                     "apply-delayed" => Self::Apply,
@@ -55,6 +64,20 @@ impl Job {
                 })
             }
         }
+    }
+    pub fn collision_code(&self) -> i32 {
+        if matches!(self, Self::Approve(_)) {
+            75
+        } else {
+            0
+        }
+    }
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(if matches!(self, Self::AiUpdate | Self::AiStale) {
+            7200
+        } else {
+            21600
+        })
     }
     pub fn operation(&self) -> &'static str {
         match self {
@@ -108,8 +131,8 @@ pub enum Phase {
 pub struct Status {
     schema_version: u32,
     id: String,
-    operation: String,
-    status: String,
+    operation: &'static str,
+    status: &'static str,
     phase: Phase,
     started_at: u64,
     updated_at: u64,
@@ -123,6 +146,22 @@ pub struct Status {
     path: PathBuf,
 }
 impl Status {
+    /// Hold the family lock before publishing status, and retain it on return.
+    pub fn start(
+        state: &Path,
+        job: &Job,
+    ) -> Result<Option<(nix::fcntl::Flock<std::fs::File>, Self)>> {
+        crate::fs::private_directory(state)?;
+        let jobs = state.join("jobs");
+        crate::fs::private_directory(&jobs)?;
+        let Some(held) = crate::fs::lock(&jobs.join(format!("{}.lock", job.family())), true)?
+        else {
+            return Ok(None);
+        };
+        let status = Self::new(jobs.join(format!("{}.json", job.lane())), job)?;
+        status.save()?;
+        Ok(Some((held, status)))
+    }
     pub fn new(path: PathBuf, job: &Job) -> Result<Self> {
         let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?
             .trim()
@@ -130,17 +169,17 @@ impl Status {
         let stat = std::fs::read_to_string("/proc/self/stat")?;
         let process_start = stat
             .rsplit_once(')')
-            .ok_or_else(|| anyhow::anyhow!("invalid proc stat"))?
+            .context("invalid proc stat")?
             .1
             .split_whitespace()
             .nth(19)
-            .ok_or_else(|| anyhow::anyhow!("short proc stat"))?
+            .context("short proc stat")?
             .to_owned();
         Ok(Self {
             schema_version: 1,
             id: format!("{boot_id}-{}-{process_start}-{}", std::process::id(), now()),
-            operation: job.operation().into(),
-            status: "running".into(),
+            operation: job.operation(),
+            status: "running",
             phase: Phase::Starting,
             started_at: now(),
             updated_at: now(),
@@ -158,46 +197,20 @@ impl Status {
         self.updated_at = now();
         self.save()
     }
-    pub fn save(&self) -> Result<()> {
-        crate::fs::atomic_write(&self.path, &serde_json::to_vec(self)?, 0o644)
+    fn save(&self) -> Result<()> {
+        crate::fs::write_json(&self.path, self, 0o644)
     }
     pub fn finish(&mut self, code: i32) -> Result<()> {
         self.status = match code {
             0 => "completed",
             130 | 137 | 143 => "interrupted",
             _ => "failed",
-        }
-        .into();
-        self.finished_at = Some(now());
-        self.updated_at = now();
-        self.exit_code = Some(code);
-        self.error = if code == 0 {
-            None
-        } else {
-            Some(format!(
-                "Update job exited with status {code}; inspect its systemd journal."
-            ))
         };
+        self.updated_at = now();
+        self.finished_at = Some(self.updated_at);
+        self.exit_code = Some(code);
+        self.error = (code != 0)
+            .then(|| format!("Update job exited with status {code}; inspect its systemd journal."));
         self.save()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn strict_operations() {
-        for args in [
-            vec!["run-delayed; reboot"],
-            vec!["run-delayed", "evil"],
-            vec!["approve-current", "relative"],
-            vec!["check-delayed", "now"],
-        ] {
-            assert!(Job::parse(&args.into_iter().map(String::from).collect::<Vec<_>>()).is_err());
-        }
-        assert_eq!(
-            Job::parse(&["ai-stale".into()]).unwrap().family(),
-            "ai-tools"
-        );
     }
 }

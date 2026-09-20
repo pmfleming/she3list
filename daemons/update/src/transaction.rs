@@ -2,9 +2,11 @@
 //! with every transaction; recovery never obtains approval identity from HEAD.
 use crate::{
     config::Config,
-    fs::{atomic_write, optional, remove, restore, sync_dir},
+    fs::{
+        atomic_write, file_hash, hash, optional, read_json, read_regular, remove, restore,
+        sync_dir, write_json,
+    },
     process::Runner,
-    source::{file_hash, hash},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -32,7 +34,7 @@ pub struct Approval {
     pub lock_hash: String,
     pub source_hash: String,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Phase {
     Prepared,
     LockInstalled,
@@ -40,7 +42,7 @@ pub enum Phase {
     BootStaged,
     Committed,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Transaction {
     pub schema_version: u32,
     pub phase: Phase,
@@ -66,7 +68,7 @@ impl Transaction {
             schema_version: 1,
             phase: Phase::Prepared,
             candidate,
-            original_lock: crate::source::read_regular(&config.flake_directory.join("flake.lock"))?,
+            original_lock: read_regular(&config.flake_directory.join("flake.lock"))?,
             original_system: fs::canonicalize(&config.system_profile)?,
             original_metadata,
         };
@@ -84,22 +86,20 @@ impl Transaction {
         config.state_directory.join("transaction.json")
     }
     pub fn load(config: &Config) -> Result<Option<Self>> {
-        optional(&Self::path(config))?
-            .map(|b| {
-                let t: Self = serde_json::from_slice(&b)?;
-                ensure!(
-                    t.schema_version == 1
-                        && METADATA
-                            .iter()
-                            .all(|name| t.original_metadata.contains_key(*name)),
-                    "incomplete or unsupported transaction"
-                );
-                Ok(t)
-            })
-            .transpose()
+        let Some(t) = read_json::<Self>(&Self::path(config))? else {
+            return Ok(None);
+        };
+        ensure!(
+            t.schema_version == 1
+                && METADATA
+                    .iter()
+                    .all(|name| t.original_metadata.contains_key(*name)),
+            "incomplete or unsupported transaction"
+        );
+        Ok(Some(t))
     }
-    pub fn save(&self, config: &Config) -> Result<()> {
-        atomic_write(&Self::path(config), &serde_json::to_vec(self)?, 0o600)
+    fn save(&self, config: &Config) -> Result<()> {
+        write_json(&Self::path(config), self, 0o600)
     }
     pub fn phase(&mut self, config: &Config, phase: Phase) -> Result<()> {
         self.phase = phase;
@@ -113,7 +113,7 @@ impl Transaction {
         write_approval(config, &self.candidate)?;
         self.phase(config, Phase::Committed)
     }
-    pub fn restore_metadata(&self, config: &Config) -> Result<()> {
+    fn restore_metadata(&self, config: &Config) -> Result<()> {
         for name in METADATA {
             restore(
                 &config.state_directory.join(name),
@@ -178,16 +178,14 @@ pub fn write_approval(config: &Config, approval: &Approval) -> Result<()> {
             0o644,
         )?;
     }
-    atomic_write(
+    write_json(
         &config.state_directory.join("approval.json"),
-        &serde_json::to_vec(approval)?,
+        approval,
         0o644,
     )
 }
 pub fn read_approval(config: &Config) -> Result<Option<Approval>> {
-    optional(&config.state_directory.join("approval.json"))?
-        .map(|b| Ok(serde_json::from_slice(&b)?))
-        .transpose()
+    read_json(&config.state_directory.join("approval.json"))
 }
 pub fn install_lock(config: &Config, bytes: &[u8]) -> Result<()> {
     let metadata = fs::metadata(&config.flake_directory)?;

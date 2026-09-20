@@ -1,9 +1,11 @@
 //! Durable state primitives. Callers hold a family/deployment lock throughout.
 use anyhow::{Context, Result, ensure};
 use nix::fcntl::{Flock, FlockArg};
+use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions, Permissions},
-    io::Write,
+    io::{Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
@@ -39,6 +41,49 @@ pub fn optional(path: &Path) -> Result<Option<Vec<u8>>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    optional(path)?
+        .map(|bytes| Ok(serde_json::from_slice(&bytes)?))
+        .transpose()
+}
+
+pub fn write_json(path: &Path, value: &impl Serialize, mode: u32) -> Result<()> {
+    atomic_write(path, &serde_json::to_vec(value)?, mode)
+}
+
+pub fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub fn open_regular(path: &Path) -> Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "source must be a regular file: {}",
+        path.display()
+    );
+    Ok(file)
+}
+
+pub fn read_regular(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open_regular(path)?
+        .take(64 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= 64 * 1024 * 1024,
+        "source file exceeds size limit"
+    );
+    Ok(bytes)
+}
+
+pub fn file_hash(path: &Path) -> Result<String> {
+    Ok(hash(&read_regular(path)?))
 }
 
 pub fn restore(path: &Path, data: &Option<Vec<u8>>) -> Result<()> {
@@ -77,33 +122,5 @@ pub fn lock(path: &Path, create: bool) -> Result<Option<Flock<File>>> {
         Ok(lock) => Ok(Some(lock)),
         Err((_, nix::errno::Errno::EWOULDBLOCK)) => Ok(None),
         Err((_, e)) => Err(e.into()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn atomic_replacement_does_not_follow_symlink() {
-        let t = tempfile::tempdir().unwrap();
-        let victim = t.path().join("victim");
-        let state = t.path().join("state");
-        fs::write(&victim, b"keep").unwrap();
-        std::os::unix::fs::symlink(&victim, &state).unwrap();
-        atomic_write(&state, b"new", 0o644).unwrap();
-        assert_eq!(fs::read(&victim).unwrap(), b"keep");
-        assert_eq!(fs::read(&state).unwrap(), b"new");
-        assert_eq!(fs::metadata(state).unwrap().mode() & 0o777, 0o644);
-    }
-    #[test]
-    fn contention_and_symlink_lock() {
-        let t = tempfile::tempdir().unwrap();
-        let p = t.path().join("lock");
-        let held = lock(&p, true).unwrap().unwrap();
-        assert!(lock(&p, true).unwrap().is_none());
-        drop(held);
-        fs::remove_file(&p).unwrap();
-        std::os::unix::fs::symlink(t.path().join("target"), &p).unwrap();
-        assert!(lock(&p, true).is_err());
     }
 }

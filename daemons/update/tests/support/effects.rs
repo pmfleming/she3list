@@ -1,0 +1,333 @@
+//! Rust-only subprocess doubles. Unexpected commands fail closed; nothing
+//! falls through to real Nix. Sidecar metadata confines effects to each fixture.
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+#[derive(Deserialize)]
+struct Effect {
+    root: PathBuf,
+    role: String,
+    python: Option<PathBuf>,
+}
+impl Effect {
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+    fn has(&self, name: &str) -> bool {
+        self.path(name).exists()
+    }
+    fn mark(&self, name: &str) -> Result<()> {
+        Ok(fs::write(self.path(name), "yes")?)
+    }
+    async fn pause(&self, point: &str) -> Result<()> {
+        if self.has(&format!("pause-{point}")) {
+            self.mark("started")?;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+        ensure!(
+            !self.has(&format!("fail-{point}")),
+            "injected {point} failure"
+        );
+        Ok(())
+    }
+    async fn marker(&self, name: &str) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !self.has(name) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+    async fn nix(&self, args: &[String]) -> Result<()> {
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.path("calls"))?;
+        writeln!(log, "{}", serde_json::to_string(args)?)?;
+        match args.first().map(String::as_str) {
+            Some("flake") => match args.get(1).map(String::as_str) {
+                Some("update") => self.update_lock(args).await?,
+                Some("check") => self.pause("check").await?,
+                Some("lock") => {} // No local inputs to resolve in this graph.
+                _ => bail!("unexpected flake command: {args:?}"),
+            },
+            Some("eval") => println!("{{}}"), // Root has no local inputs.
+            Some("build") => self.build(args).await?,
+            _ => bail!("unexpected Nix command: {args:?}"),
+        }
+        Ok(())
+    }
+    async fn update_lock(&self, args: &[String]) -> Result<()> {
+        self.pause("update").await?;
+        let stage = Path::new(
+            option(args, "--flake")?
+                .strip_prefix("path:")
+                .context("expected path flake")?,
+        );
+        fs::write(
+            self.path("observed-stage"),
+            stage.as_os_str().as_encoded_bytes(),
+        )?;
+        fs::copy(stage.join("source"), self.path("observed-source"))?;
+        let mut lock: Value = serde_json::from_slice(&fs::read(stage.join("flake.lock"))?)?;
+        fs::write(self.path("observed-lock"), serde_json::to_vec(&lock)?)?;
+        if self.has("system-mode") {
+            let node = if args.get(2).is_some_and(|a| a == "nixpkgs-unstable") {
+                "fast"
+            } else {
+                "stable"
+            };
+            lock["nodes"][node]["locked"]["rev"] =
+                fs::read_to_string(self.path(&format!("{node}-revision")))
+                    .unwrap_or_else(|_| format!("new-{node}"))
+                    .into();
+        }
+        fs::write(
+            option(args, "--output-lock-file")?,
+            serde_json::to_vec(&lock)?,
+        )?;
+        Ok(())
+    }
+    async fn build(&self, args: &[String]) -> Result<()> {
+        ensure!(
+            has(args, "--no-update-lock-file"),
+            "build must freeze its lock"
+        );
+        if self.has("system-mode") {
+            return self.build_system(args).await;
+        }
+        let installable = args.last().context("missing installable")?;
+        if has(args, "--no-link") {
+            ensure!(
+                installable.ends_with("#checks.x86_64-linux.pi-extensions"),
+                "wrong gate"
+            );
+            return self.pause("extensions").await;
+        }
+        ensure!(
+            installable.ends_with("#packages.x86_64-linux.aiTools"),
+            "wrong profile"
+        );
+        self.pause("profile").await?;
+        let link = Path::new(option(args, "--out-link")?);
+        ensure!(
+            link == self.path("ai/current"),
+            "Nix must root the stable pathname"
+        );
+        fs::create_dir_all(self.path("new-profile"))?;
+        replace_link(&self.path("new-profile"), link)
+    }
+    async fn build_system(&self, args: &[String]) -> Result<()> {
+        self.pause("build").await?;
+        if has(args, "--print-out-paths") {
+            if self.has("edit-during-verify") {
+                fs::write(self.path("flake/source"), "concurrent user edit")?;
+            }
+            let name = if self.has("wrong-candidate") {
+                "original"
+            } else {
+                "candidate"
+            };
+            print!(
+                "{}",
+                fs::read_to_string(self.path("verification-output"))
+                    .unwrap_or_else(|_| format!("{}\n", self.path(name).display()))
+            );
+        }
+        if has(args, "--out-link") {
+            replace_link(
+                &self.path("candidate"),
+                Path::new(option(args, "--out-link")?),
+            )?;
+        }
+        Ok(())
+    }
+    fn helper(&self, args: &[String]) -> Result<i32> {
+        let [isolated, script, operation, rest @ ..] = args else {
+            bail!("missing helper arguments");
+        };
+        ensure!(isolated == "-I", "helper must be isolated");
+        if Path::new(script)
+            .file_name()
+            .is_some_and(|name| name == "shared-helper.py")
+        {
+            return Ok(Command::new(
+                self.python
+                    .as_ref()
+                    .context("shared-helper integration requires python3")?,
+            )
+            .args(args)
+            .status()?
+            .code()
+            .unwrap_or(1));
+        }
+        match (operation.as_str(), rest) {
+            ("prepare", [input, destination, flag]) => {
+                ensure!(
+                    flag == "--root-is-snapshot",
+                    "helper must use the captured root"
+                );
+                let dest = Path::new(destination).join("root");
+                fs::create_dir_all(destination)?;
+                copy_tree(Path::new(input), &dest)?;
+                if self.has("change-helper-source") {
+                    fs::write(dest.join("source"), "changed")?;
+                }
+                println!("{}", json!({"flake": format!("path:{}", dest.display())}));
+            }
+            ("prune-lock", [_, _]) => {}
+            ("verify", [_, manifest]) => {
+                ensure!(!self.has("fail-verify"), "manifest rejected");
+                print!("{}", fs::read_to_string(manifest)?);
+            }
+            _ => bail!("unexpected helper command: {args:?}"),
+        }
+        Ok(0)
+    }
+    async fn descendants(&self) -> Result<()> {
+        let mut term = term_handler()?;
+        let _child = Command::new(std::env::current_exe()?)
+            .arg("descendant")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        self.marker("child-ready").await?;
+        self.mark("started")?;
+        if self.role == "descendants" {
+            term.recv().await;
+        }
+        Ok(())
+    }
+    async fn run(&self, args: &[String]) -> Result<i32> {
+        match self.role.as_str() {
+            "nix" => self.nix(args).await?,
+            "nix-env" => {
+                self.pause("set-profile").await?;
+                replace_link(
+                    Path::new(option(args, "--set")?),
+                    Path::new(option(args, "--profile")?),
+                )?;
+            }
+            "switch-original" | "switch-candidate" => {
+                ensure!(
+                    args == ["boot"],
+                    "must stage boot, never activate the session"
+                );
+                fs::write(self.path(&format!("{}-mode", self.role)), "boot")?;
+                if self.role == "switch-candidate" {
+                    fs::write(self.path("switch-mode"), "boot\n")?;
+                    self.pause("switch").await?;
+                }
+            }
+            "python3" => return self.helper(args),
+            "hook" => {
+                self.mark("executed")?;
+                print!("token\0");
+            }
+            "notify-send" => self.mark("notified")?,
+            "exit-error" => return Ok(42),
+            "environment" => println!(
+                "{}",
+                serde_json::to_string(
+                    &std::env::vars().collect::<std::collections::BTreeMap<_, _>>()
+                )?
+            ),
+            "touch" => self.mark("effect")?,
+            "output" => print!("complete output"),
+            "huge-output" => {
+                let bytes = vec![b'x'; 1024 * 1024];
+                for _ in 0..65 {
+                    std::io::stdout().write_all(&bytes)?;
+                }
+            }
+            "graceful" => {
+                let mut term = term_handler()?;
+                self.mark("started")?;
+                term.recv().await;
+                self.mark("cleaned")?;
+                return Ok(143);
+            }
+            "descendant" => {
+                let _term = term_handler()?; // Catch TERM without exiting.
+                self.mark("child-ready")?;
+                // The test authorizes effects only after Runner returns.
+                self.marker("allow-effect").await?;
+                self.mark("escaped")?;
+            }
+            "descendants" | "orphan" => self.descendants().await?,
+            "worker" => {
+                let config = serde_json::from_slice(&fs::read(self.path("config.json"))?)?;
+                return update_worker::worker::execute(
+                    &config,
+                    update_worker::job::Job::parse(args)?,
+                )
+                .await;
+            }
+            role => bail!("unexpected effect role: {role}"),
+        }
+        Ok(0)
+    }
+}
+fn term_handler() -> std::io::Result<tokio::signal::unix::Signal> {
+    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+}
+fn has(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+fn option<'a>(args: &'a [String], name: &str) -> Result<&'a str> {
+    args.windows(2)
+        .find(|pair| pair[0] == name)
+        .map(|pair| pair[1].as_str())
+        .with_context(|| format!("missing {name}: {args:?}"))
+}
+fn replace_link(target: &Path, link: &Path) -> Result<()> {
+    let temp = link.with_extension("new-link");
+    std::os::unix::fs::symlink(target, &temp)?;
+    Ok(fs::rename(temp, link)?)
+}
+// Deliberately independent of production snapshot copying: a defect there must
+// not make both sides of the helper identity check agree on an incorrect tree.
+fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let dest = to.join(entry.file_name());
+        if entry.file_type()?.is_symlink() {
+            std::os::unix::fs::symlink(fs::read_link(entry.path())?, dest)?;
+        } else if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &dest)?;
+        } else {
+            fs::copy(entry.path(), dest)?;
+        }
+    }
+    Ok(())
+}
+async fn run() -> Result<i32> {
+    let mut effect: Effect = serde_json::from_slice(&fs::read(
+        std::env::current_exe()?.with_extension("effect.json"),
+    )?)?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "descendant") {
+        effect.role = "descendant".into();
+    }
+    effect.run(&args).await
+}
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    match run().await {
+        Ok(code) => std::process::exit(code),
+        Err(error) => {
+            eprintln!("test effect: {error:#}");
+            std::process::exit(1);
+        }
+    }
+}

@@ -25,10 +25,10 @@ runtime environment. There is no shell wrapper around the installed binary.
 
 ## Implementation
 
-- `src/main.rs`, `job.rs`: CLI, locks, signal/deadline handling, status.
+- `src/main.rs`, `worker.rs`, `job.rs`: CLI, locks, signal/deadline handling, status.
 - `src/process.rs`: bounded command execution and process-group cleanup.
-- `src/source.rs`, `graph.rs`: unprivileged Git reads, private validated snapshots,
-  integration with the host's shared local-source helper.
+- `src/source.rs`, `tree.rs`: unprivileged Git reads, private validated snapshots,
+  shared non-following traversal and integration with the local-source helper.
 - `src/ai.rs`: AI profile updates, receipts, staleness and notifications.
 - `src/system.rs`, `transaction.rs`: quarantine, approval, verification, next-boot
   staging and durable rollback.
@@ -37,9 +37,10 @@ runtime environment. There is no shell wrapper around the installed binary.
 The worker itself has **no Python or Bash runtime implementation**. The host's
 shared `local-build.py` and rebuild-manifest verifier remain external integration
 dependencies; both are invoked as the configured source user, not root.
-Historical Python code under `tests/legacy/` and the shell state-machine oracle
-under `helpers/` are **not installed or invoked by the Rust worker**. The shell
-path remains temporarily available for the host's existing cross-repository tests.
+All tests and subprocess doubles in this repository are Rust. The historical
+Python implementations and shell test suite have been removed. The shell engine
+under `helpers/` is **not installed, tested here, or invoked by the Rust worker**;
+its path remains temporarily available for external host consumers.
 
 ## Safety and trust model
 
@@ -69,7 +70,9 @@ rolled back just because subsequent metadata publication fails.
 
 Each external command has its own process group. Cancellation first sends TERM,
 then kills the entire group even if its leader already exited; normal completion
-also cleans remaining descendants. Native transaction rollback gets a separate
+also cleans remaining descendants. Output readers and signal listeners are scoped
+to their operation; abandoning a command future also cleans its group.
+Native transaction rollback gets a separate
 bounded cleanup runner. Keep host units on `KillMode=mixed` with a three-minute
 stop timeout as a cgroup-level boundary for descendants that leave their group.
 
@@ -118,13 +121,14 @@ already holds that deployment lock, preserving the established calling contract.
 input list and shared helper arguments. No additional nixpkgs/framework pin is
 introduced. An optional `deploymentLockFile` defaults to
 `/run/lock/nixos-deployment/lock`; hosts with a different shared lock must supply
-it explicitly. `deploymentLockHelper` is retained for legacy integration tests.
+it explicitly. `deploymentLockHelper` is accepted but no longer used.
 State directories must be root-owned and non-writable by other users. The state
 and live configuration must share a filesystem for atomic live-lock replacement.
 
 ## Development and tests
 
-With Rust 1.88+ and Git, Python, Bash, coreutils and util-linux available:
+With Rust 1.88+, Git, Python (for the optional shared-helper integration) and
+util-linux available:
 
 ```sh
 cargo test --locked
@@ -132,14 +136,33 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --all --check
 ```
 
-Tests use temporary repositories, fake Nix executables and fake profiles. They do
-not install updates. Native regressions cover the review findings, quarantine,
-source/lock checks, profile gating, receipts, clock rollback, next-boot staging,
-metadata restoration, recovery and descendant cleanup. Historical tests remain
-available with `python3 -m unittest discover -s tests/legacy -v`; the shell suite
-requires the host shared helper paths as before.
+The suite contains **52 Rust tests**, consolidated from a baseline of 77
+(41 Rust, 35 Python, one shell suite entry point). This is the nearest whole-test
+count to the requested 67% retention. See [TESTING.md](TESTING.md) for counting
+rules, coverage mapping and intentionally retired tests. [QUALITY.md](QUALITY.md)
+records the subsequent rust-quality-lens review, measurements and tradeoffs.
 
-`package.nix` runs native tests during the Rust build. Its `tests` passthru runs
-the historical regression oracles plus the installed binary's read-only runtime
-probe under an empty environment. Plain `cargo build` produces an unconfigured
-binary usable for help/version; production configuration comes from the Nix build.
+Tests use temporary Git repositories, a Cargo-built Rust subprocess fixture and
+fake profiles. They do not install updates, invoke real Nix builds, or require
+root. The fixture is an example target, never an installed production binary.
+The CLI still uses embedded configuration and enforces root privileges; tests
+exercise the same job orchestration through the library with isolated fixtures.
+
+`package.nix` runs native tests during the Rust build, including a symlink
+preservation regression using the supplied shared local-source helper. To run
+that integration locally without real Nix builds:
+
+```sh
+UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=/absolute/path/to/local-build.py \
+  cargo test --locked delayed_update_preserves_committed_symlinks
+```
+
+Without this test-only variable, the regression uses the Rust fixture helper. It
+covers file, directory and chained relative links through repeated preparation
+and next-boot staging; production source-identity checks remain unchanged.
+
+The package's `tests` passthru now points to the tested package derivation rather
+than rerunning legacy oracles. Its Rust suite also checks the embedded binary's
+read-only runtime probe under an empty environment. Plain `cargo build` produces
+an unconfigured binary usable for help/version; production configuration comes
+from the Nix build.

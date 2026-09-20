@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Embedded by the Nix build; never read from caller-controlled environment/CLI.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Config {
     pub flake_directory: PathBuf,
     pub state_directory: PathBuf,
