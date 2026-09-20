@@ -152,10 +152,10 @@ impl Ai<'_> {
         let saved_lock = self.config.ai_state_directory.join("flake.lock");
         let saved_revision = self.config.ai_state_directory.join("source-revision");
         let live = fs::read(stage.path.join("flake.lock"))?;
-        if let Some(saved) = optional(&saved_lock)? {
-            if locks_match(&saved, &live) {
-                atomic_write(&stage.path.join("flake.lock"), &saved, 0o644)?;
-            }
+        if let Some(saved) = optional(&saved_lock)?
+            && locks_match(&saved, &live)
+        {
+            atomic_write(&stage.path.join("flake.lock"), &saved, 0o644)?;
         }
         let candidate = stage.temporary.path().join("flake.lock");
         let flake = format!("path:{}", stage.path.display());
@@ -181,19 +181,17 @@ impl Ai<'_> {
         // Legacy metadata alone never authorizes the fast path after migration.
         let receipt_path = self.config.ai_state_directory.join("receipt.json");
         let receipt = serde_json::json!({"revision": stage.revision, "lock_hash": crate::source::hash(&bytes)});
-        if current.is_symlink() && current.exists() {
-            if let Some(old) = optional(&receipt_path)? {
-                if let Ok(old) = serde_json::from_slice::<Value>(&old) {
-                    if old["revision"] == receipt["revision"]
-                        && old["lock_hash"] == receipt["lock_hash"]
-                        && old["profile"].as_str().is_some_and(|p| {
-                            fs::canonicalize(&current).ok().as_deref() == Some(Path::new(p))
-                        })
-                    {
-                        return self.success(Phase::Current);
-                    }
-                }
-            }
+        if current.is_symlink()
+            && current.exists()
+            && let Some(old) = optional(&receipt_path)?
+            && let Ok(old) = serde_json::from_slice::<Value>(&old)
+            && old["revision"] == receipt["revision"]
+            && old["lock_hash"] == receipt["lock_hash"]
+            && old["profile"]
+                .as_str()
+                .is_some_and(|p| fs::canonicalize(&current).ok().as_deref() == Some(Path::new(p)))
+        {
+            return self.success(Phase::Current);
         }
         self.status.phase(Phase::Building)?;
         self.runner

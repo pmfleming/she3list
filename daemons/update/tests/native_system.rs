@@ -201,3 +201,130 @@ async fn catchup_clock_rollback_runs_check_instead_of_waiting() {
     execute(&f, Job::CatchUp).await.unwrap();
     assert!(f.root().join("calls").exists());
 }
+
+#[tokio::test]
+async fn approval_checks_manifest_and_records_native_source_identity() {
+    let f = fixture().await;
+    fs::write(
+        &f.config.source_state_helper,
+        "import pathlib,sys\nprint(pathlib.Path(sys.argv[3]).read_text())\n",
+    )
+    .unwrap();
+    let manifest = f.root().join("manifest.json");
+    let identity = serde_json::json!({"revision":f.git(&["rev-parse", "HEAD"]), "lockHash":update_worker::source::file_hash(&f.config.flake_directory.join("flake.lock")).unwrap()});
+    fs::write(&manifest, serde_json::to_vec(&identity).unwrap()).unwrap();
+    execute(&f, Job::Approve(manifest.clone())).await.unwrap();
+    let approved = transaction::read_approval(&f.config).unwrap().unwrap();
+    assert!(!approved.source_hash.is_empty());
+    fs::write(&manifest, "{\"revision\":\"wrong\",\"lockHash\":\"wrong\"}").unwrap();
+    assert!(execute(&f, Job::Approve(manifest)).await.is_err());
+    assert_eq!(
+        transaction::read_approval(&f.config).unwrap(),
+        Some(approved)
+    );
+}
+
+#[tokio::test]
+async fn missing_native_approval_and_modified_lock_do_not_run_nix() {
+    let f = fixture().await;
+    let approval_path = f.config.state_directory.join("approval.json");
+    let approval = fs::read(&approval_path).unwrap();
+    fs::remove_file(&approval_path).unwrap();
+    execute(&f, Job::Run).await.unwrap();
+    assert!(!f.root().join("calls").exists());
+    fs::write(approval_path, approval).unwrap();
+    fs::write(
+        f.config.flake_directory.join("flake.lock"),
+        "unapproved lock",
+    )
+    .unwrap();
+    execute(&f, Job::Run).await.unwrap();
+    assert!(!f.root().join("calls").exists());
+}
+
+#[tokio::test]
+async fn changed_source_helper_output_is_rejected_before_building() {
+    let f = fixture().await;
+    let mut helper = fs::read_to_string(&f.config.local_build_helper).unwrap();
+    helper
+        .push_str("\nif sys.argv[1]=='prepare': (root/'source').write_text('changed by helper')\n");
+    fs::write(&f.config.local_build_helper, helper).unwrap();
+    assert!(execute(&f, Job::Check(true)).await.is_err());
+    assert!(!f.root().join("calls").exists());
+}
+
+#[tokio::test]
+async fn check_failure_never_publishes_a_ready_candidate() {
+    let mut f = fixture().await;
+    execute(&f, Job::Check(true)).await.unwrap();
+    f.config.delay_seconds = 0;
+    fs::write(f.root().join("fail-check"), "").unwrap();
+    assert!(execute(&f, Job::Run).await.is_err());
+    assert!(!f.config.state_directory.join("delayed/ready.json").exists());
+    assert!(!f.root().join("switch-mode").exists());
+}
+
+#[tokio::test]
+async fn post_boot_recovery_finishes_captured_approval_without_reading_head() {
+    let f = fixture().await;
+    let revision = f.git(&["rev-parse", "HEAD"]);
+    let mut tx = transaction::Transaction::begin(
+        &f.config,
+        transaction::approval(
+            revision.clone(),
+            f.root().join("candidate"),
+            b"candidate-lock",
+            "source-identity".into(),
+        ),
+    )
+    .unwrap();
+    transaction::install_lock(&f.config, b"candidate-lock").unwrap();
+    tx.phase(&f.config, transaction::Phase::BootStaged).unwrap();
+    fs::remove_file(&f.config.active_system).unwrap();
+    std::os::unix::fs::symlink(f.root().join("candidate"), &f.config.active_system).unwrap();
+    fs::write(f.config.flake_directory.join("source"), "concurrent").unwrap();
+    f.commit("concurrent");
+    execute(&f, Job::Apply).await.unwrap();
+    assert_eq!(
+        transaction::read_approval(&f.config)
+            .unwrap()
+            .unwrap()
+            .revision,
+        revision
+    );
+    assert!(!transaction::Transaction::path(&f.config).exists());
+}
+
+#[tokio::test]
+async fn automatic_check_preserves_queued_and_blocked_phases() {
+    let f = fixture().await;
+    execute(&f, Job::Run).await.unwrap();
+    let status: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.root().join("status.json")).unwrap()).unwrap();
+    assert_eq!(status["phase"], "queued");
+    fs::remove_file(f.config.state_directory.join("approval.json")).unwrap();
+    execute(&f, Job::Run).await.unwrap();
+    let status: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.root().join("status.json")).unwrap()).unwrap();
+    assert_eq!(status["phase"], "blocked");
+}
+
+#[tokio::test]
+async fn local_source_gc_roots_live_for_the_entire_stage() {
+    let f = fixture().await;
+    let mut stage = Source {
+        config: &f.config,
+        runner: &f.runner,
+    }
+    .stage()
+    .await
+    .unwrap();
+    graph::prepare(&f.config, &f.runner, &mut stage)
+        .await
+        .unwrap();
+    assert_eq!(stage.workspaces.len(), 1);
+    let workspace = stage.workspaces[0].path().to_owned();
+    assert!(workspace.exists());
+    drop(stage);
+    assert!(!workspace.exists());
+}

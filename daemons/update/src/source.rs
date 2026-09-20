@@ -15,8 +15,27 @@ use tempfile::TempDir;
 pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
+pub fn read_regular(path: &Path) -> Result<Vec<u8>> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "source must be a regular file: {}",
+        path.display()
+    );
+    let mut bytes = Vec::new();
+    file.take(64 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= 64 * 1024 * 1024,
+        "source file exceeds size limit"
+    );
+    Ok(bytes)
+}
 pub fn file_hash(path: &Path) -> Result<String> {
-    Ok(hash(&fs::read(path)?))
+    Ok(hash(&read_regular(path)?))
 }
 pub fn text(bytes: Vec<u8>) -> Result<String> {
     Ok(String::from_utf8(bytes)?.trim().to_owned())
@@ -156,7 +175,7 @@ impl Source<'_> {
             fs::symlink_metadata(&live)?.is_file(),
             "live flake.lock must be regular"
         );
-        atomic_write(&path.join("flake.lock"), &fs::read(live)?, 0o644)?;
+        atomic_write(&path.join("flake.lock"), &read_regular(&live)?, 0o644)?;
         Ok(Stage {
             temporary,
             path,

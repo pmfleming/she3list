@@ -66,7 +66,7 @@ impl Transaction {
             schema_version: 1,
             phase: Phase::Prepared,
             candidate,
-            original_lock: fs::read(config.flake_directory.join("flake.lock"))?,
+            original_lock: crate::source::read_regular(&config.flake_directory.join("flake.lock"))?,
             original_system: fs::canonicalize(&config.system_profile)?,
             original_metadata,
         };
@@ -130,6 +130,11 @@ impl Transaction {
             "committed transaction must be finalized, not rolled back"
         );
         let cleanup = runner.cleanup();
+        let live_hash = file_hash(&config.flake_directory.join("flake.lock"))?;
+        ensure!(
+            live_hash == self.candidate.lock_hash || live_hash == hash(&self.original_lock),
+            "live lock changed outside the transaction; refusing to overwrite it during recovery"
+        );
         install_lock(config, &self.original_lock)?;
         if self.phase != Phase::Prepared
             || fs::canonicalize(&config.system_profile)? != self.original_system

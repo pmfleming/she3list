@@ -119,7 +119,7 @@ case "$1 $2" in
  'build --no-link') test ! -f "$root/fail-extensions";;
  'build --no-update-lock-file')
    test ! -f "$root/fail-profile"
-   rm "$root/ai/current"
+   rm -f "$root/ai/current"
    ln -s "$root/new-profile" "$root/ai/current"
    ;;
  *) exit 50;;

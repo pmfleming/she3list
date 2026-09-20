@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ai_tools
 from ai_tools import Config, Updater, atomic_write, exclusive, locks_match_except_managed_input
 from worker import Config as WorkerConfig, Job, Operation, Phase, Status, run_job, supervise

@@ -1,3 +1,5 @@
+# Historical v0.1 test oracle, retained for host cross-repository tests.
+# NOT installed or invoked by the Rust worker. Do not deploy this as an updater.
 set -euo pipefail
 # Approval also runs directly under sudo, outside the systemd service's UMask.
 umask 022

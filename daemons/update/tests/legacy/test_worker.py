@@ -9,7 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+PROJECT = Path(os.environ.get("LEGACY_PROJECT_ROOT", Path(__file__).resolve().parents[2]))
 from worker import Config, Job, Operation, Phase, Status, atomic_status, exclusive, run_job, supervise
 
 
@@ -33,7 +34,7 @@ class WorkerTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("nix-instantiate"), "Nix evaluator unavailable")
     def test_local_build_can_inspect_the_input_graph(self):
-        flake = Path(__file__).resolve().parents[1] / "flake.nix"
+        flake = PROJECT / "flake.nix"
         environment = {**os.environ, "NIX_REMOTE": "local",
                        "NIX_STATE_DIR": str(self.root / "nix-state"),
                        "NIX_LOG_DIR": str(self.root / "nix-log"),
@@ -43,7 +44,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(json.loads(result), {})
 
     def test_helpers_do_not_signal_a_legacy_bar(self):
-        helpers = Path(__file__).resolve().parents[1] / "helpers"
+        helpers = PROJECT / "helpers"
         for path in helpers.glob("*.sh"):
             text = path.read_text()
             self.assertNotIn("pkill", text)

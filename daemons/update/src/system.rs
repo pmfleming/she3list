@@ -150,21 +150,26 @@ impl System<'_> {
         match job {
             Job::Check(auto) => self.check(*auto).await,
             Job::Apply => self.apply(false).await,
-            Job::Run => {
-                self.check(true).await?;
-                self.apply(true).await
-            }
+            Job::Run => self.run_delayed().await,
             Job::CatchUp => {
                 let last = timestamp(&self.delayed().join("last-check"))?;
                 if last == 0 || last > now() || now() - last >= self.config.check_seconds {
-                    self.check(true).await?;
-                    self.apply(true).await
+                    self.run_delayed().await
                 } else {
                     self.status.phase(Phase::Skipped)
                 }
             }
             _ => bail!("not a system operation"),
         }
+    }
+    async fn run_delayed(&mut self) -> Result<()> {
+        self.check(true).await?;
+        // Preserve blocked/queued/current instead of replacing it with skipped
+        // merely because there is no ready candidate to apply.
+        if self.read::<Ready>("ready.json")?.is_some() {
+            self.apply(true).await?;
+        }
+        Ok(())
     }
     async fn approve(&mut self, manifest: &Path) -> Result<()> {
         ensure!(
@@ -442,16 +447,15 @@ impl System<'_> {
         )?;
         let result = self.stage_transaction(&mut tx, &ready.lock).await;
         if let Err(error) = result {
-            if tx.phase != transaction::Phase::Committed {
-                // Use the durable phase; an fsync failure may have published a later one.
-                let durable = Transaction::load(self.config)?.context("transaction disappeared")?;
-                if durable.phase != transaction::Phase::Committed {
-                    self.status.phase(Phase::Recovering).ok();
-                    durable
-                        .rollback(self.config, self.runner)
-                        .await
-                        .context("rollback failed; persistent transaction retained")?;
-                }
+            // Never trust the in-memory phase after a failed journal write.
+            // A failure can happen either before rename or during directory fsync.
+            let durable = Transaction::load(self.config)?.context("transaction disappeared")?;
+            if durable.phase != transaction::Phase::Committed {
+                self.status.phase(Phase::Recovering).ok();
+                durable
+                    .rollback(self.config, self.runner)
+                    .await
+                    .context("rollback failed; persistent transaction retained")?;
             }
             return Err(error);
         }
@@ -534,9 +538,9 @@ fn live_matches(config: &Config, stage: &Path) -> Result<bool> {
             } else {
                 use std::os::unix::fs::PermissionsExt;
                 if !meta.is_file()
-                    || meta.permissions().mode() & 0o111
-                        != fs::metadata(&b)?.permissions().mode() & 0o111
-                    || fs::read(a)? != fs::read(b)?
+                    || (meta.permissions().mode() & 0o111 != 0)
+                        != (fs::metadata(&b)?.permissions().mode() & 0o111 != 0)
+                    || crate::source::read_regular(&a)? != crate::source::read_regular(&b)?
                 {
                     return Ok(false);
                 }

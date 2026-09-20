@@ -138,3 +138,29 @@ fn refuses_wrong_lock_and_corrupt_journal() {
     assert!(Transaction::load(&f.config).is_err());
     assert_ne!(hash(b"candidate"), hash(b"original"));
 }
+
+#[tokio::test]
+async fn rollback_never_overwrites_unrelated_live_lock_edits() {
+    let f = fixture();
+    let tx = Transaction::begin(
+        &f.config,
+        transaction::approval(
+            "revision".into(),
+            f.root().join("candidate"),
+            b"candidate",
+            "source".into(),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        f.config.flake_directory.join("flake.lock"),
+        b"user edited this after interruption",
+    )
+    .unwrap();
+    assert!(tx.rollback(&f.config, &f.runner).await.is_err());
+    assert_eq!(
+        fs::read(f.config.flake_directory.join("flake.lock")).unwrap(),
+        b"user edited this after interruption"
+    );
+    assert!(Transaction::path(&f.config).exists());
+}

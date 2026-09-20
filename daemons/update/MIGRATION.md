@@ -1,17 +1,37 @@
-# Rust migration
+# Rust migration checkpoints
 
-No stage activates services or pushes to GitHub. Local commits are migration checkpoints.
+Local commits only; no GitHub push, service activation or live update jobs.
 
-1. **Foundation**: native durable writes/locks, strict jobs/status, cancellable process-group supervision. Existing Python/Bash packaging remains active until parity tests and native effects are complete.
-2. **AI effects**: native Git staging, lock selection, profile checks/builds and notifications.
-3. **System effects and packaging**: native quarantine/approval/transaction recovery; immutable packaged configuration; regression tests and documentation.
+1. `8981c83` — Rust durable writes/locks, strict jobs/status and process-group
+   supervision. Six initial native regression tests.
+2. `fa94778` — Native AI updates and unprivileged validated Git snapshots.
+   Safe staging, stable GC roots, durable profile receipts and notifications.
+3. `293f73b` — Native system effects and write-ahead transactions, including
+   verified-revision publication, full approval preimages and fail-closed source
+   checks. Native CLI implemented; old packaging still active at this checkpoint.
+4. Packaging/parity — Switch Nix packaging to the native binary, preserve the
+   approval alias and cross-repository historical tests, expand native regression
+   coverage and document the migration boundary. Validation: 40 native tests,
+   35 historical Python tests, shell state-machine regressions, Nix package/check
+   builds, Clippy with warnings denied, and Rust/Nix formatting. See README for
+   activation steps; none have been performed.
 
-Security requirements:
-- Never execute Git or shared source-inspection helpers with root privileges against user-owned repositories.
-- Reject unsafe snapshot paths/links and write staged lockfiles without following symlinks.
-- Treat inspection errors as errors, not clean baselines.
-- Persist the verified revision before effects; never approve a later HEAD.
-- Journal original approval metadata and restore it on rollback.
-- Fsync journals before effects and clean the entire command process group, even after its leader exits.
+Review findings addressed in native code:
+- Root Git execution: source reads/helpers run as the configured user; executable
+  Git features are disabled for native reads.
+- Archive symlink overwrite: no tar extraction; paths/links validated, staged lock
+  files atomically replaced instead of followed.
+- Orphaned descendants: process groups cleaned even after leader exit.
+- Approval races: transaction uses the verified revision, never a new HEAD.
+- Incomplete rollback: original approval metadata (including absent values) is
+  journaled and restored.
+- Failed Git status treated as clean: errors propagate; native file comparison
+  also catches edits hidden by index flags.
 
-External host-provided local-source and rebuild-manifest helpers remain integration dependencies. They are not part of this repository's language migration. Native source safety checks must not rely solely on their Git status results.
+Additional protections include durable committed/cleanup separation, explicit
+legacy-transaction refusal, retained local-source GC roots, clock-rollback catchup
+and refusal to overwrite unrelated live-lock edits during recovery.
+
+External host-provided local-source and rebuild-manifest helpers are intentionally
+not rewritten here. Local deployment code remains trusted; this worker is not a
+sandbox for malicious NixOS/project definitions.
