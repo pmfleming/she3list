@@ -106,6 +106,18 @@ impl Effect {
             return self.build_system(args).await;
         }
         let installable = args.last().context("missing installable")?;
+        let stage = installable
+            .strip_prefix("path:")
+            .and_then(|s| s.split_once('#'))
+            .context("expected staged installable")?
+            .0;
+        let built_lock: Value =
+            serde_json::from_slice(&fs::read(Path::new(stage).join("flake.lock"))?)?;
+        let checked_lock: Value = serde_json::from_slice(&fs::read(self.path("observed-lock"))?)?;
+        ensure!(
+            built_lock == checked_lock,
+            "both AI builds must retain the prepared lock, not the pruned persistent lock"
+        );
         if has(args, "--no-link") {
             ensure!(
                 installable.ends_with("#checks.x86_64-linux.pi-extensions"),
@@ -172,6 +184,7 @@ impl Effect {
         }
         match (operation.as_str(), rest) {
             ("prepare", [input, destination, flag]) => {
+                ensure!(!self.has("fail-prepare"), "injected preparation failure");
                 ensure!(
                     flag == "--root-is-snapshot",
                     "helper must use the captured root"
@@ -182,9 +195,32 @@ impl Effect {
                 if self.has("change-helper-source") {
                     fs::write(dest.join("source"), "changed")?;
                 }
+                if self.has("local-source") {
+                    let mut lock: Value =
+                        serde_json::from_slice(&fs::read(dest.join("flake.lock"))?)?;
+                    lock["nodes"]["root"]["inputs"]["local"] = "local".into();
+                    lock["nodes"]["local"] = json!({"locked": {
+                        "path": format!("/nix/store/{}-source", update_worker::fs::hash(&fs::read(self.path("local-source"))?))
+                    }});
+                    fs::write(dest.join("flake.lock"), serde_json::to_vec(&lock)?)?;
+                }
                 println!("{}", json!({"flake": format!("path:{}", dest.display())}));
             }
-            ("prune-lock", [_, _]) => {}
+            ("prune-lock", [_, path]) => {
+                ensure!(!self.has("fail-prune"), "injected pruning failure");
+                let mut lock: Value = serde_json::from_slice(&fs::read(path)?)?;
+                if self.has("local-source") {
+                    lock["nodes"]["root"]["inputs"]
+                        .as_object_mut()
+                        .context("inputs")?
+                        .remove("local");
+                    lock["nodes"]
+                        .as_object_mut()
+                        .context("nodes")?
+                        .remove("local");
+                    fs::write(path, serde_json::to_vec(&lock)?)?;
+                }
+            }
             ("verify", [_, manifest]) => {
                 ensure!(!self.has("fail-verify"), "manifest rejected");
                 print!("{}", fs::read_to_string(manifest)?);

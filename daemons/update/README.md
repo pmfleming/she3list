@@ -64,9 +64,15 @@ System staging uses `switch-to-configuration boot`, never `switch`.
 
 AI extension checks gate the profile build. Nix publishes directly to the stable
 `/var/lib/nixos-ai-tools/current` indirect GC root. A durable receipt binds the
-profile path, source revision and lock hash. Failed/incomplete metadata cannot
-silently authorize the fast path. A profile successfully published by Nix is not
-rolled back just because subsequent metadata publication fails.
+profile path, source revision, persistent remote lock hash and fully resolved
+lock hash (including content-addressed local sources). AI updates prepare current
+local worktrees once through the shared helper, keeping those snapshots and GC
+roots alive through both checked builds. Only the pruned remote lock is persisted;
+old local Git pins cannot override the current dependency graph. A local edit
+invalidates the receipt even without a root configuration commit. Legacy receipts
+without the resolved hash force a checked rebuild. Failed/incomplete metadata
+cannot silently authorize the fast path. A profile successfully published by Nix
+is not rolled back just because subsequent metadata publication fails.
 
 Each external command has its own process group. Cancellation first sends TERM,
 then kills the entire group even if its leader already exited; normal completion
@@ -136,16 +142,18 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --all --check
 ```
 
-The suite contains **52 Rust tests**, consolidated from a baseline of 77
-(41 Rust, 35 Python, one shell suite entry point). This is the nearest whole-test
-count to the requested 67% retention. See [TESTING.md](TESTING.md) for counting
-rules, coverage mapping and intentionally retired tests. [QUALITY.md](QUALITY.md)
+The default suite contains **53 Rust tests**, plus one opt-in real-Nix local-graph
+regression. The original migration consolidated 77 tests into 52; see
+[TESTING.md](TESTING.md) for that historical accounting, current coverage and
+instructions for the real-Nix regression. [QUALITY.md](QUALITY.md)
 records the subsequent rust-quality-lens review, measurements and tradeoffs.
 
-Tests use temporary Git repositories, a Cargo-built Rust subprocess fixture and
-fake profiles. They do not install updates, invoke real Nix builds, or require
-root. The fixture is an example target, never an installed production binary.
-The CLI still uses embedded configuration and enforces root privileges; tests
+Default tests use temporary Git repositories, a Cargo-built Rust subprocess
+fixture and fake profiles. They do not install updates, invoke real Nix builds,
+or require root. The opt-in test resolves local flakes with real Nix and publishes
+only already-realised fixture source paths to a temporary profile; it needs no
+network or package compilation. The fixture is an example target, never an
+installed production binary. The CLI still uses embedded configuration and enforces root privileges; tests
 exercise the same job orchestration through the library with isolated fixtures.
 
 `package.nix` runs native tests during the Rust build, including a symlink

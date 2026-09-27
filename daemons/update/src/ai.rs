@@ -17,6 +17,8 @@ use std::{
 struct Receipt {
     revision: String,
     lock_hash: String,
+    // Includes content-addressed local snapshots, not just persistent remote pins.
+    resolved_lock_hash: String,
     profile: PathBuf,
 }
 pub struct Ai<'a> {
@@ -103,19 +105,24 @@ impl Ai<'_> {
     }
     async fn update_inner(&mut self) -> Result<()> {
         self.status.phase(Phase::Checking)?;
-        let stage = Source {
+        let source = Source {
             config: self.config,
             runner: self.runner,
-        }
-        .stage()
-        .await?;
+        };
+        let mut stage = source.stage().await?;
         let saved_lock = self.config.ai_state_directory.join("flake.lock");
-        let live = stage.lock()?;
+        // Local pins are disposable; compare only persistent remote baselines.
+        // Invalid legacy caches are ignored, never allowed to replace the live lock.
+        let live = source.prune(&stage, &stage.lock()?).await?;
         if let Some(saved) = optional(&saved_lock)?
+            && let Ok(saved) = source.prune(&stage, &saved).await
             && locks_match(&saved, &live)
         {
             stage.replace_lock(&saved)?;
         }
+        // Capture local worktrees once. Retain their GC roots and this exact
+        // resolved graph through the update, extension gate and profile build.
+        source.prepare(&mut stage).await?;
         let candidate = stage.temporary.path().join("flake.lock");
         let flake = format!("path:{}", stage.path.display());
         self.runner
@@ -133,18 +140,22 @@ impl Ai<'_> {
             )
             .await?;
         let bytes = fs::read(candidate)?;
-        let _: Value = serde_json::from_slice(&bytes)?;
+        let resolved: Value = serde_json::from_slice(&bytes)?;
+        let resolved_lock_hash = hash(&serde_json::to_vec(&resolved)?);
         stage.replace_lock(&bytes)?;
+        // Never persist local snapshot paths as the next run's source baseline.
+        let persistent = source.prune(&stage, &bytes).await?;
         let current = self.config.ai_state_directory.join("current");
         // Missing/malformed metadata must force the checked build path.
         let receipt_path = self.config.ai_state_directory.join("receipt.json");
-        let lock_hash = hash(&bytes);
+        let lock_hash = hash(&persistent);
         if current.is_symlink()
             && current.exists()
             && let Some(old) = optional(&receipt_path)?
             && let Ok(old) = serde_json::from_slice::<Receipt>(&old)
             && old.revision == stage.revision
             && old.lock_hash == lock_hash
+            && old.resolved_lock_hash == resolved_lock_hash
             && fs::canonicalize(&current).ok().as_ref() == Some(&old.profile)
         {
             return self.success(Phase::Current);
@@ -152,7 +163,7 @@ impl Ai<'_> {
         self.status.phase(Phase::Building)?;
         self.build_profile(&flake, &current).await?;
         self.runner.check_cancelled()?;
-        atomic_write(&saved_lock, &bytes, 0o644)?;
+        atomic_write(&saved_lock, &persistent, 0o644)?;
         atomic_write(
             &self.config.ai_state_directory.join("source-revision"),
             format!("{}\n", stage.revision).as_bytes(),
@@ -161,6 +172,7 @@ impl Ai<'_> {
         let receipt = Receipt {
             revision: stage.revision,
             lock_hash,
+            resolved_lock_hash,
             profile: fs::canonicalize(current)?,
         };
         write_json(&receipt_path, &receipt, 0o644)?;

@@ -17,14 +17,15 @@ are separate repositories; their tests are not modified or counted here.
 The shell script had one executable suite entry point, not individually registered
 test functions. Assertions, table rows, setup functions, fixture executables and
 Nix wrappers are not separate tests. The same counting convention is used after
-migration; there are no ignored tests or legacy runners hidden behind Rust wrappers.
+migration. The migration had no ignored tests or legacy runners hidden behind
+Rust wrappers; a later explicit opt-in real-Nix regression is documented below.
 
 Requested retention: `77 × 0.67 = 51.59`; nearest whole-test target: **52**.
 Actual retention is **67.53%** (25 fewer tests, **32.47%** reduction). An exact 33%
 reduction is impossible for this integer baseline. This is a migration accounting
 record, not a permanent quota that should constrain future regression coverage.
 
-## Final suite
+## Original migration suite (52 tests)
 
 All cases run through one integration target, `tests/native.rs`. Shared fixtures
 are compiled once, without a blanket `allow(dead_code)`.
@@ -47,6 +48,28 @@ cargo test --locked -- --list
 cargo test --locked
 cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --all --check
+```
+
+## Subsequent AI local-source regressions
+
+The current suite has **53 default tests and one ignored, opt-in test**. Added
+coverage checks that local snapshot changes invalidate AI receipts without a
+configuration commit, persistent locks exclude local pins, and untrusted helper
+root changes stop before builds. Existing boundary matrices also cover preparation
+and pruning failures, legacy receipts, and mismatched resolved-lock hashes.
+
+`tests/cases/ai_graph.rs` uses **real Nix and the production local-build helper**.
+It first reproduces the relative sibling failure with an obsolete pinned consumer
+and a removed root `follows` override. It then verifies that AI updates resolve the
+current dirty dependency graph, leave the live lock untouched, persist only remote
+pins, rebuild on a tracked sibling edit, and reuse unchanged snapshots. The outputs
+are already-realised fixture source paths, not compiled packages. No host updates,
+network access, root privileges, or service activation are needed. Nix store access
+is required, so this is intentionally separate from sandboxed package checks:
+
+```sh
+UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=/absolute/path/to/local-build.py \
+  cargo test --locked ai_updates_resolve_changed_local_graphs_with_real_nix -- --ignored
 ```
 
 ## What was retained, combined, and retired
@@ -91,7 +114,9 @@ run `cargo build --locked --example test-effects` with the same profile and targ
 Commands are selected by per-fixture sidecar metadata, not
 caller environment. Unexpected operations fail closed; fake Nix never forwards
 to the real executable. Fixtures use temporary directories and real local Git.
-No root, network, real Nix build, reboot, or service activation is needed.
+No root, network, real Nix build, reboot, or service activation is needed for
+these default fixtures. The opt-in local-graph regression explicitly bypasses
+all subprocess doubles; see above.
 
 `src/worker.rs` contains the orchestration previously in `main.rs`, allowing these
 contracts to be tested without adding a production configuration override or

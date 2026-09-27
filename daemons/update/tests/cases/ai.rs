@@ -36,7 +36,13 @@ async fn committed_source_stable_profile_and_receipt_gate_the_fast_path() {
 
 #[tokio::test]
 async fn failures_at_each_build_boundary_preserve_profile_and_success_metadata() {
-    for (step, builds) in [("update", 0), ("extensions", 1), ("profile", 2)] {
+    for (step, builds) in [
+        ("prepare", 0),
+        ("prune", 0),
+        ("update", 0),
+        ("extensions", 1),
+        ("profile", 2),
+    ] {
         let f = Fixture::new();
         f.mark(&format!("fail-{step}"));
         for name in ["flake.lock", "source-revision", "last-success"] {
@@ -112,13 +118,29 @@ async fn only_compatible_managed_input_caches_are_reused() {
 
 #[tokio::test]
 async fn missing_corrupt_or_mismatched_receipts_require_checked_rebuilds() {
-    for scenario in ["missing", "corrupt", "revision", "lock_hash", "profile"] {
+    for scenario in [
+        "missing",
+        "corrupt",
+        "legacy",
+        "revision",
+        "lock_hash",
+        "resolved_lock_hash",
+        "profile",
+    ] {
         let f = Fixture::new();
         f.ai(false).await.unwrap();
         let path = f.root().join("ai/receipt.json");
         match scenario {
             "missing" => fs::remove_file(path).unwrap(),
             "corrupt" => fs::write(path, "{").unwrap(),
+            "legacy" => {
+                let mut receipt = f.json("ai/receipt.json");
+                receipt
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("resolved_lock_hash");
+                f.write_json("ai/receipt.json", &receipt);
+            }
             key => {
                 let mut receipt = f.json("ai/receipt.json");
                 receipt[key] = "wrong".into();
@@ -161,6 +183,46 @@ async fn changed_source_and_dangling_profile_force_rebuilds() {
     f.ai(false).await.unwrap();
     assert_eq!(f.calls().iter().filter(|c| c[0] == "build").count(), 6);
     assert!(f.root().join("ai/current").exists());
+}
+
+#[tokio::test]
+async fn local_snapshots_invalidate_receipts_but_are_never_persisted_as_pins() {
+    let f = Fixture::new();
+    fs::write(f.root().join("local-source"), "first").unwrap();
+    // Legacy locks may disagree on local pins while sharing a remote baseline.
+    let mut live = f.json("flake/flake.lock");
+    live["nodes"]["root"]["inputs"]["local"] = "local".into();
+    live["nodes"]["local"] = json!({"locked": {"rev": "old-live"}});
+    f.write_json("flake/flake.lock", &live);
+    let mut saved = live.clone();
+    saved["nodes"]["local"]["locked"]["rev"] = "old-cache".into();
+    saved["nodes"]["fast"]["locked"]["rev"] = "cached-fast".into();
+    f.write_json("ai/flake.lock", &saved);
+    f.ai(false).await.unwrap();
+    assert_eq!(
+        f.json("observed-lock")["nodes"]["fast"]["locked"]["rev"],
+        "cached-fast"
+    );
+    assert_eq!(f.json("flake/flake.lock"), live);
+    let first = f.json("ai/receipt.json");
+    let persistent = f.read("ai/flake.lock");
+    assert!(f.json("ai/flake.lock")["nodes"]["local"].is_null());
+    assert!(!f.json("observed-lock")["nodes"]["local"].is_null());
+    f.ai(false).await.unwrap();
+    assert_eq!(f.json("status.json")["phase"], "current");
+    fs::write(f.root().join("local-source"), "dirty local change").unwrap();
+    f.ai(false).await.unwrap();
+    let changed = f.json("ai/receipt.json");
+    assert_eq!(changed["revision"], first["revision"]);
+    assert_eq!(changed["lock_hash"], first["lock_hash"]);
+    assert_ne!(changed["resolved_lock_hash"], first["resolved_lock_hash"]);
+    assert_eq!(f.read("ai/flake.lock"), persistent);
+    assert_eq!(f.json("status.json")["phase"], "activated");
+    assert_eq!(f.calls().iter().filter(|c| c[0] == "build").count(), 4);
+    f.mark("change-helper-source");
+    assert!(f.ai(false).await.is_err());
+    assert_eq!(f.json("ai/receipt.json"), changed);
+    assert_eq!(f.calls().iter().filter(|c| c[0] == "build").count(), 4);
 }
 
 #[tokio::test]
