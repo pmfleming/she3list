@@ -6,6 +6,7 @@
   # Accepted for existing host callers; no legacy tests use it.
   deploymentLockHelper ? null,
   localBuildHelper,
+  localBuildTestHelper ? localBuildHelper,
   sourceStateHelper,
   deploymentLockFile ? "/run/lock/nixos-deployment/lock",
 }:
@@ -61,7 +62,7 @@ let
     ];
     doCheck = true;
     preCheck = ''
-      export UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=${localBuildHelper}
+      export UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=${localBuildTestHelper}
     '';
     postInstall = ''
       ln -s update-worker $out/bin/delayed-nixos-update

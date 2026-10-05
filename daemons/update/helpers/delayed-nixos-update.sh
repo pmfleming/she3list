@@ -224,12 +224,12 @@ create_stage() {
 prepare_local_stage() {
   make_temp_dir
   local snapshot_json
-  snapshot_json=$(python3 "$local_build_helper" prepare "$staged_flake" "$tmp_dir/sources" --root-is-snapshot)
+  snapshot_json=$("$local_build_helper" prepare "$staged_flake" "$tmp_dir/sources" --root-is-snapshot)
   staged_flake=$(jq -er '.flake | ltrimstr("path:")' <<< "$snapshot_json")
 }
 
 prune_local_lock() {
-  python3 "$local_build_helper" prune-lock "$staged_flake" "$1"
+  "$local_build_helper" prune-lock "$staged_flake" "$1"
 }
 
 lock_without_late_input() {

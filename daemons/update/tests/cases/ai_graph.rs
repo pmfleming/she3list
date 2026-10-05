@@ -37,7 +37,7 @@ fn commit(path: &Path) {
 async fn ai_updates_resolve_changed_local_graphs_with_real_nix() {
     let mut f = Fixture::new();
     f.config.local_build_helper = std::env::var_os("UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER")
-        .expect("set the absolute production local-build.py path")
+        .expect("set the absolute native local-build executable path")
         .into();
     // Nix only replaces its own store links, not Fixture's non-store dummy link.
     fs::remove_file(f.root().join("ai/current")).unwrap();

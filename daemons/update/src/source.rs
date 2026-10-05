@@ -23,9 +23,10 @@ pub fn text(bytes: Vec<u8>) -> Result<String> {
 pub async fn as_user<S: AsRef<OsStr>>(
     runner: &Runner,
     config: &Config,
-    program: &str,
+    program: impl AsRef<OsStr>,
     args: &[S],
 ) -> Result<Vec<u8>> {
+    let program = program.as_ref();
     if !nix::unistd::geteuid().is_root() {
         return runner.run(program, args).await;
     }
@@ -34,7 +35,7 @@ pub async fn as_user<S: AsRef<OsStr>>(
         OsStr::new("-u"),
         OsStr::new(&config.username),
         OsStr::new("--"),
-        OsStr::new(program),
+        program,
     ];
     command.extend(args.iter().map(AsRef::as_ref));
     runner.run("runuser", &command).await
@@ -211,9 +212,13 @@ impl Source<'_> {
         Ok(bytes)
     }
     async fn helper(&self, arguments: &[&OsStr]) -> Result<Vec<u8>> {
-        let mut command = vec!["-I".as_ref(), self.config.local_build_helper.as_os_str()];
-        command.extend_from_slice(arguments);
-        as_user(self.runner, self.config, "python3", &command).await
+        as_user(
+            self.runner,
+            self.config,
+            &self.config.local_build_helper,
+            arguments,
+        )
+        .await
     }
     fn workspace(&self, stage: &Stage) -> Result<TempDir> {
         let temp = tempfile::Builder::new()

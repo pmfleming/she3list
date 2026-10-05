@@ -38,11 +38,10 @@ async fn quarantine_freezes_delayed_inputs_then_stages_only_for_next_boot() {
 #[tokio::test]
 async fn delayed_update_preserves_committed_symlinks() {
     let mut f = Fixture::system().await;
-    // Only this external production dependency remains Python. All test doubles
-    // and assertions are Rust; package checks always supply the actual helper.
+    // Package checks execute the actual native helper, with Nix intercepted by
+    // the fixture. No interpreter or alternate snapshot implementation.
     if let Some(helper) = std::env::var_os("UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER") {
-        f.config.local_build_helper = f.root().join("shared-helper.py");
-        fs::copy(helper, &f.config.local_build_helper).unwrap();
+        f.config.local_build_helper = helper.into();
     }
     fs::create_dir(f.config.flake_directory.join("dir")).unwrap();
     fs::write(f.config.flake_directory.join("dir/file"), "nested").unwrap();

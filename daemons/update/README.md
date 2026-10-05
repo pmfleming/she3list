@@ -35,8 +35,9 @@ runtime environment. There is no shell wrapper around the installed binary.
 - `package.nix`: Rust build, runtime dependencies and regression checks.
 
 The worker itself has **no Python or Bash runtime implementation**. The host's
-shared `local-build.py` and rebuild-manifest verifier remain external integration
-dependencies; both are invoked as the configured source user, not root.
+native `local-build` and Python rebuild-manifest verifier remain external
+integration dependencies; both are invoked as the configured source user, not
+root. The source helper is executed directly, without a Python interpreter.
 All tests and subprocess doubles in this repository are Rust. The historical
 Python implementations and shell test suite have been removed. The shell engine
 under `helpers/` is **not installed, tested here, or invoked by the Rust worker**;
@@ -133,7 +134,7 @@ and live configuration must share a filesystem for atomic live-lock replacement.
 
 ## Development and tests
 
-With Rust 1.88+, Git, Python (for the optional shared-helper integration) and
+With Rust 1.88+, Git, Python (the runtime manifest verifier dependency) and
 util-linux available:
 
 ```sh
@@ -161,10 +162,13 @@ preservation regression using the supplied shared local-source helper. To run
 that integration locally without real Nix builds:
 
 ```sh
-UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=/absolute/path/to/local-build.py \
+UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=/absolute/path/to/native/local-build \
   cargo test --locked delayed_update_preserves_committed_symlinks
 ```
 
+Use the unwrapped executable (`localBuild.unwrappedProgram` for the Nix package)
+so the fixture can intercept Nix on PATH. Host package checks pass that path via
+`localBuildTestHelper`; production still uses the runtime wrapper's pinned tools.
 Without this test-only variable, the regression uses the Rust fixture helper. It
 covers file, directory and chained relative links through repeated preparation
 and next-boot staging; production source-identity checks remain unchanged.

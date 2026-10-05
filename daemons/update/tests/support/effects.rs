@@ -15,7 +15,6 @@ use std::{
 struct Effect {
     root: PathBuf,
     role: String,
-    python: Option<PathBuf>,
 }
 impl Effect {
     fn path(&self, name: &str) -> PathBuf {
@@ -164,24 +163,9 @@ impl Effect {
         Ok(())
     }
     fn helper(&self, args: &[String]) -> Result<i32> {
-        let [isolated, script, operation, rest @ ..] = args else {
+        let [operation, rest @ ..] = args else {
             bail!("missing helper arguments");
         };
-        ensure!(isolated == "-I", "helper must be isolated");
-        if Path::new(script)
-            .file_name()
-            .is_some_and(|name| name == "shared-helper.py")
-        {
-            return Ok(Command::new(
-                self.python
-                    .as_ref()
-                    .context("shared-helper integration requires python3")?,
-            )
-            .args(args)
-            .status()?
-            .code()
-            .unwrap_or(1));
-        }
         match (operation.as_str(), rest) {
             ("prepare", [input, destination, flag]) => {
                 ensure!(!self.has("fail-prepare"), "injected preparation failure");
@@ -264,7 +248,17 @@ impl Effect {
                     self.pause("switch").await?;
                 }
             }
-            "python3" => return self.helper(args),
+            "local-build" => return self.helper(args),
+            "python3" => {
+                let [isolated, _, operation, ..] = args else {
+                    bail!("missing verifier arguments")
+                };
+                ensure!(
+                    isolated == "-I" && operation == "verify",
+                    "Python is only used for isolated verification"
+                );
+                return self.helper(&args[2..]);
+            }
             "hook" => {
                 self.mark("executed")?;
                 print!("token\0");

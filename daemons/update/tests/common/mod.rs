@@ -76,6 +76,7 @@ impl Fixture {
         for program in ["nix", "nix-env", "python3", "notify-send"] {
             f.effect(program, program);
         }
+        f.effect_at(&f.config.local_build_helper, "local-build");
         fs::write(&f.config.deployment_lock, "").unwrap();
         f
     }
@@ -159,7 +160,7 @@ impl Fixture {
         fs::write(
             path.with_extension("effect.json"),
             serde_json::to_vec(&json!({
-                "root": self.root(), "role": role, "python": which("python3")
+                "root": self.root(), "role": role
             }))
             .unwrap(),
         )
@@ -248,14 +249,6 @@ impl Fixture {
         command.arg(job);
         command
     }
-}
-pub fn which(command: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH")
-        .unwrap()
-        .to_string_lossy()
-        .split(':')
-        .map(|p| Path::new(p).join(command))
-        .find(|p| p.is_file())
 }
 pub async fn wait_for(path: &Path) {
     tokio::time::timeout(Duration::from_secs(5), async {
