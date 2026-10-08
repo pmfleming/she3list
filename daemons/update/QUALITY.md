@@ -1,5 +1,8 @@
 # Rust quality review
 
+Historical 0.2 refactor measurements. For the subsequent native host-helper/vendor
+migration and its different scope, see [HOST-HELPERS.md](HOST-HELPERS.md).
+
 ## Baseline and method
 
 Baseline: the working tree **after** the 52-test Rust migration, not Git HEAD.

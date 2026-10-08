@@ -31,6 +31,7 @@ pub enum Job {
     Approve(PathBuf),
     AiUpdate,
     AiStale,
+    Vendor(crate::vendor::Operation),
     Runtime,
 }
 impl Job {
@@ -66,18 +67,17 @@ impl Job {
         }
     }
     pub fn collision_code(&self) -> i32 {
-        if matches!(self, Self::Approve(_)) {
+        if matches!(
+            self,
+            Self::Approve(_) | Self::AiUpdate | Self::AiStale | Self::Vendor(_)
+        ) {
             75
         } else {
             0
         }
     }
     pub fn timeout(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(if matches!(self, Self::AiUpdate | Self::AiStale) {
-            7200
-        } else {
-            21600
-        })
+        std::time::Duration::from_secs(if self.is_ai() { 2700 } else { 21600 })
     }
     pub fn operation(&self) -> &'static str {
         match self {
@@ -87,19 +87,22 @@ impl Job {
             Self::Apply => "apply-delayed",
             Self::Approve(_) => "approve-current",
             Self::AiUpdate => "ai-update",
-            Self::AiStale => "ai-stale",
+            Self::AiStale | Self::Vendor(crate::vendor::Operation::Stale) => "ai-stale",
+            Self::Vendor(_) => "ai-update",
             Self::Runtime => "check-runtime",
         }
     }
+    pub fn is_ai(&self) -> bool {
+        matches!(self, Self::AiUpdate | Self::AiStale | Self::Vendor(_))
+    }
     pub fn family(&self) -> &'static str {
-        if matches!(self, Self::AiUpdate | Self::AiStale) {
-            "ai-tools"
-        } else {
-            "system"
-        }
+        if self.is_ai() { "ai-tools" } else { "system" }
     }
     pub fn lane(&self) -> &'static str {
-        if matches!(self, Self::AiStale) {
+        if matches!(
+            self,
+            Self::AiStale | Self::Vendor(crate::vendor::Operation::Stale)
+        ) {
             "ai-tools-stale"
         } else {
             self.family()
@@ -123,8 +126,27 @@ pub enum Phase {
     Ready,
     Current,
     Activated,
+    Available,
     Skipped,
     Stale,
+}
+
+/// CLI outcome and aggregate tool health are intentionally independent.
+pub struct Outcome {
+    pub exit_code: i32,
+    pub status_code: i32,
+    pub error: Option<String>,
+}
+impl Outcome {
+    pub fn code(code: i32) -> Self {
+        Self {
+            exit_code: code,
+            status_code: code,
+            error: (code != 0).then(|| {
+                format!("Update job exited with status {code}; inspect its systemd journal.")
+            }),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -201,6 +223,10 @@ impl Status {
         crate::fs::write_json(&self.path, self, 0o644)
     }
     pub fn finish(&mut self, code: i32) -> Result<()> {
+        self.finish_report(Outcome::code(code))
+    }
+    pub fn finish_report(&mut self, outcome: Outcome) -> Result<()> {
+        let code = outcome.status_code;
         self.status = match code {
             0 => "completed",
             130 | 137 | 143 => "interrupted",
@@ -209,8 +235,7 @@ impl Status {
         self.updated_at = now();
         self.finished_at = Some(self.updated_at);
         self.exit_code = Some(code);
-        self.error = (code != 0)
-            .then(|| format!("Update job exited with status {code}; inspect its systemd journal."));
+        self.error = outcome.error;
         self.save()
     }
 }

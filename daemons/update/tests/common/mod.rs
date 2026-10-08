@@ -6,7 +6,6 @@ use std::{
     time::Duration,
 };
 use update_worker::{
-    ai::Ai,
     config::Config,
     job::{Job, Status},
     process::Runner,
@@ -43,7 +42,13 @@ impl Fixture {
             ),
             manual_inputs: vec!["local".into()],
             local_build_helper: root.join("local-helper"),
-            source_state_helper: root.join("verify-helper"),
+            vendor: update_worker::vendor::VendorConfig {
+                nixpkgs: root.join("packaging-nixpkgs"),
+                recipe: root.join("recipe.nix"),
+                extensions: root.join("extensions"),
+                ca_bundle: root.join("ca.pem"),
+                bootstrap: Default::default(),
+            },
             deployment_lock: root.join("deployment.lock"),
             active_system: root.join("active"),
             system_profile: root.join("profile"),
@@ -73,7 +78,7 @@ impl Fixture {
             f.config.ai_state_directory.join("current"),
         )
         .unwrap();
-        for program in ["nix", "nix-env", "python3", "notify-send"] {
+        for program in ["nix", "nix-env", "nix-build", "notify-send"] {
             f.effect(program, program);
         }
         f.effect_at(&f.config.local_build_helper, "local-build");
@@ -91,10 +96,6 @@ impl Fixture {
     }
     pub fn profile(&self, name: &str) -> PathBuf {
         fs::canonicalize(self.root().join(name)).unwrap()
-    }
-    pub fn assert_stage_removed(&self) {
-        let stage = self.read("observed-stage");
-        assert!(!Path::new(std::str::from_utf8(&stage).unwrap()).exists());
     }
     pub fn json(&self, name: &str) -> Value {
         serde_json::from_slice(&self.read(name)).unwrap()
@@ -174,18 +175,20 @@ impl Fixture {
     fn status(&self, job: &Job) -> Status {
         Status::new(self.root().join("status.json"), job).unwrap()
     }
-    pub async fn ai(&self, stale: bool) -> anyhow::Result<()> {
-        let mut status = self.status(&if stale { Job::AiStale } else { Job::AiUpdate });
-        let mut ai = Ai {
+    pub async fn manifest(&self) -> serde_json::Value {
+        let stage = self.source().stage().await.unwrap();
+        let inspector = update_worker::manifest::Inspector {
             config: &self.config,
             runner: &self.runner,
-            status: &mut status,
+            root: &self.config.flake_directory,
         };
-        if stale {
-            ai.stale().await
-        } else {
-            ai.update().await
-        }
+        serde_json::to_value(
+            inspector
+                .capture(&stage.path, stage.revision.clone())
+                .await
+                .unwrap(),
+        )
+        .unwrap()
     }
     pub fn source(&self) -> Source<'_> {
         Source {

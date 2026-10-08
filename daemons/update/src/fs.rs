@@ -27,6 +27,15 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     sync_dir(parent)
 }
 
+pub fn atomic_link(path: &Path, target: &Path) -> Result<()> {
+    let parent = path.parent().context("link has no parent")?;
+    let temporary = NamedTempFile::new_in(parent)?.into_temp_path();
+    fs::remove_file(&temporary)?;
+    std::os::unix::fs::symlink(target, &temporary)?;
+    fs::rename(&temporary, path)?;
+    sync_dir(parent)
+}
+
 pub fn remove(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => sync_dir(path.parent().context("missing parent")?),
@@ -35,12 +44,20 @@ pub fn remove(path: &Path) -> Result<()> {
     }
 }
 
-pub fn optional(path: &Path) -> Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(v) => Ok(Some(v)),
+fn optional_io<T>(result: std::io::Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+pub fn optional(path: &Path) -> Result<Option<Vec<u8>>> {
+    optional_io(fs::read(path))
+}
+/// Inspect a directory entry without following its final symlink. Only ENOENT
+/// is absence; permission and traversal failures must never look like clean state.
+pub fn optional_metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+    optional_io(fs::symlink_metadata(path))
 }
 
 pub fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {

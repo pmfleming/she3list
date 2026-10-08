@@ -1,12 +1,15 @@
 # update-daemon
 
-A **Rust, privileged, finite update worker** for NixOS. systemd supplies scheduling;
-there is no resident polling loop, network server, arbitrary-command endpoint,
-or privileged desktop D-Bus API. Nix supplies immutable configuration and tools.
+A **Rust, finite update worker** for NixOS. systemd supplies scheduling; there is
+no resident polling loop, network server or arbitrary-command endpoint. Nix
+supplies immutable configuration, executable paths, packaging inputs and CA trust.
 
-## Operations
+## Commands and privileges
 
 ```text
+update-worker source preflight ROOT
+update-worker source prepare ROOT DESTINATION MANIFEST
+update-worker source verify ROOT MANIFEST
 update-worker check-delayed [manual|auto]
 update-worker run-delayed
 update-worker catch-up-delayed
@@ -15,166 +18,142 @@ update-worker approve-current /absolute/successful-rebuild-manifest
 update-worker ai-update
 update-worker ai-stale
 update-worker check-runtime
+
+ai-tools update|check [claude|codex|pi|t3|all]
+ai-tools rollback TOOL
+ai-tools resume TOOL
+ai-tools stale
+ai-tools status [--json]
 ```
 
-`delayed-nixos-update` remains an alias for rebuild compatibility. Only
-`check-runtime`, `--help` and `--version` are unprivileged. Runtime configuration is
-embedded at build time; caller environment variables cannot select source/state
-paths, helpers, executables, or configuration files. Each command gets a clean
-runtime environment. There is no shell wrapper around the installed binary.
+Source operations are **unprivileged** and reject direct root invocation. Status,
+help/version and runtime probing are also unprivileged; mutations require root.
+`delayed-nixos-update` remains an alias for rebuild compatibility. `ai-update` and
+`ai-stale` now invoke the independent vendor engine, not the retired host-flake AI
+updater. `ai-tools check` discovers releases without building or activating them.
 
-## Implementation
+The installed commands have no configuration-file, executable, endpoint or state
+path override. Subprocesses receive a clean environment, a fixed PATH and HOME
+from the executing account (not the caller's environment). Source Git reads and
+helpers invoked by root run through `runuser` as the configured source owner.
 
-- `src/main.rs`, `worker.rs`, `job.rs`: CLI, locks, signal/deadline handling, status.
-- `src/process.rs`: bounded command execution and process-group cleanup.
-- `src/source.rs`, `tree.rs`: unprivileged Git reads, private validated snapshots,
-  shared non-following traversal and integration with the local-source helper.
-- `src/ai.rs`: AI profile updates, receipts, staleness and notifications.
-- `src/system.rs`, `transaction.rs`: quarantine, approval, verification, next-boot
+## Ownership
+
+- `manifest.rs`, `encoding.rs`: v1 rebuild capture/verification and Python-compatible
+  hash encoding; the original and resolved local-build roots remain distinct.
+- `source.rs`, `tree.rs`: hardened Git inspection, validated private snapshots,
+  non-following traversal and integration with the native `local-build` helper.
+- `vendor/`: bounded HTTPS release discovery, checked independent profiles,
+  rollback holds, tool status and notifications. See [vendor operations](nix/VENDOR.md).
+- `system.rs`, `transaction.rs`: quarantine, approval, verification, next-boot
   staging and durable rollback.
-- `package.nix`: Rust build, runtime dependencies and regression checks.
+- `fs.rs`, `job.rs`, `process.rs`, `worker.rs`: durable writes/locks, status,
+  process supervision, cancellation and finite job orchestration.
+- `nix/`, `package.nix`: vendor recipes/launchers, Rust packaging and regression checks.
 
-The worker itself has **no Python or Bash runtime implementation**. The host's
-native `local-build` and Python rebuild-manifest verifier remain external
-integration dependencies; both are invoked as the configured source user, not
-root. The source helper is executed directly, without a Python interpreter.
-All tests and subprocess doubles in this repository are Rust. The historical
-Python implementations and shell test suite have been removed. The shell engine
-under `helpers/` is **not installed, tested here, or invoked by the Rust worker**;
-its path remains temporarily available for external host consumers.
+The worker and rebuild-manifest operations are **native Rust and never invoke
+Python**; the explicit Python runtime/probe dependency is removed. Nixpkgs Git
+(including the Git used by `local-build`) still brings Python transitively for its
+ancillary helpers, so the entire store closure is not Python-free. `local-build`
+still owns graph discovery/snapshotting; its functionality is not duplicated here. The host owns machine policy, schedules, pinned packaging
+nixpkgs, deployed Pi extensions and fallback packages.
 
-## Safety and trust model
+## Safety and compatibility
 
-Git and shared source-inspection helpers run through `runuser` as the configured
-source owner. Native Git reads also disable fsmonitor/hooks/replacement objects;
-inspection failures propagate instead of being interpreted as clean checkouts.
-Git objects are copied into private staging directories without extracting tar
-archives. Escaping, cyclic/dangling links, submodules and a symlinked `flake.lock`
-are rejected. Staged lock replacement never follows an existing symlink.
+### System sources and approval
 
-System approval binds the **captured revision, source-tree fingerprint, lock hash
-and system path**. Native file comparisons also detect tracked edits hidden by
-Git index flags. Candidate verification is followed by a fresh baseline check.
-Transactions retain that verified revision rather than approving a later HEAD.
+Git disables fsmonitor, hooks, replacement objects, external attributes/diffs and
+user configuration; inspection failures propagate rather than appearing clean.
+Snapshots copy Git blobs without tar extraction. Escaping/cyclic/dangling links,
+submodules, parent-link substitutions and non-regular locks fail closed. Native
+file comparisons catch tracked edits hidden by Git index flags.
 
-The atomic, fsynced write-ahead journal includes the original lock, profile and
-**all approval metadata**, including absence of old metadata. Recovery restores
-the whole preimage; an unrelated live-lock change is not silently overwritten.
-A durable committed phase separates publication from repeatable queue cleanup.
-System staging uses `switch-to-configuration boot`, never `switch`.
+Approval binds the captured revision, configuration fingerprint, original lock and
+active system. Capture uses `local-build prepare --capture-root`; remote-pin drift
+during disposable resolution makes the manifest ineligible. Dirty sibling projects
+remain supported. Verification returns captured values, followed by fresh native
+revision/lock/live-tree checks before approval publication.
 
-AI extension checks gate the profile build. Nix publishes directly to the stable
-`/var/lib/nixos-ai-tools/current` indirect GC root. A durable receipt binds the
-profile path, source revision, persistent remote lock hash and fully resolved
-lock hash (including content-addressed local sources). AI updates prepare current
-local worktrees once through the shared helper, keeping those snapshots and GC
-roots alive through both checked builds. Only the pruned remote lock is persisted;
-old local Git pins cannot override the current dependency graph. A local edit
-invalidates the receipt even without a root configuration commit. Legacy receipts
-without the resolved hash force a checked rebuild. Failed/incomplete metadata
-cannot silently authorize the fast path. A profile successfully published by Nix
-is not rolled back just because subsequent metadata publication fails.
+Manifest v1 and native durable approval hashes have **different encodings**. The
+former retains Python's sorted, spaced, ASCII-escaped JSON; the latter retains the
+existing compact Rust representation. Golden fixtures guard both. No approval
+reset or state conversion is required for the 0.3 migration.
 
-Each external command has its own process group. Cancellation first sends TERM,
-then kills the entire group even if its leader already exited; normal completion
-also cleans remaining descendants. Output readers and signal listeners are scoped
-to their operation; abandoning a command future also cleans its group.
-Native transaction rollback gets a separate
-bounded cleanup runner. Keep host units on `KillMode=mixed` with a three-minute
-stop timeout as a cgroup-level boundary for descendants that leave their group.
+The atomic, fsynced write-ahead journal includes the original lock, system profile
+and all approval metadata, including absence. Recovery restores that complete
+preimage and never overwrites an unrelated live-lock edit. A durable committed
+phase separates publication from repeatable cleanup. System staging calls
+`switch-to-configuration boot`, never `switch`. Approval refuses pending journals;
+it does not recover transactions or reacquire rebuild's deployment lock.
 
-**This is not a sandbox for hostile deployment sources.** Local NixOS/project
-code and upstream packages are trusted code destined for privileged installation.
-Source contributors therefore remain part of the deployment trust boundary.
-The Git fix prevents repository metadata from independently executing as root;
-it does not make deploying arbitrary NixOS configuration safe.
+### Vendor profiles
 
-## Status and concurrency
+Vendor updates never inspect Git, resolve local projects, evaluate the host flake
+or alter the system profile. Each tool has its own lock and stationary generation
+GC roots; one failure does not cancel the other tools. No vendor code executes in
+the privileged worker. Nix verifies downloads and gates activation with sandboxed
+smoke/extension checks. Holds are written before rollback so a timer cannot undo
+it. Published profiles remain authoritative if later status writes fail.
 
-Atomic, fsynced, world-readable schema-v1 JSON is published under
-`/var/lib/nixos-delayed-updates-v2/jobs/`:
+The current/previous/generations/hold/status layout is compatible with the former
+host Python updater. Old shared profiles are retained only as launch fallbacks.
+Recipe relocation may legitimately cause one checked rebuild of unchanged releases.
+No old flake-based receipt is adopted as a vendor-generation receipt.
 
-- `system.json`
-- `ai-tools.json`
-- `ai-tools-stale.json`
+This is **not a sandbox for hostile deployment sources or independent vendor
+provenance verification**. Source contributors and official release/registry
+accounts remain within the deployment trust boundary.
 
-Status contains the operation, allowlisted phase, timestamps, exit code and
-PID/boot/start identity. Error text is generic; subprocess diagnostics stay in the
-journal. A completed operation does not necessarily mean an update was installed:
-`blocked`, `queued`, `ready`, `skipped`, `current`, `staged` and `activated` differ.
+### Concurrency, cancellation and status
 
-Family locks are nonblocking; contended approval returns 75, timer collisions
-skip without replacing active status. AI update/stale checks share a family.
-Legacy state locks remain for old-generation overlap. Native system effects also
-hold the existing deployment lock. Approval assumes the interactive rebuild
-already holds that deployment lock, preserving the established calling contract.
+Atomic schema-v1 JSON under `/var/lib/nixos-delayed-updates-v2/jobs/` remains readable
+by bar-daemon/Shelllist: `system.json`, `ai-tools.json`, `ai-tools-stale.json`.
+Records retain boot/PID/start identity, phases, timestamps and bounded error text.
+Detailed per-tool status is available with `ai-tools status --json`.
 
-## Migration from 0.1
+System timer collisions skip; interactive approval and AI family collisions return
+75 without replacing the active owner's status. Vendor batch commands share the
+existing AI family lock with older generations. Rollback/resume use the same
+per-tool locks as updates. A targeted success can exit zero while aggregate status
+still records an unrelated tool's failure. Stale reporting returns zero for stale
+or failed tools and never installs updates.
 
-1. Finish/recover any old `apply-transaction/` with the **previous deployed
-   worker** before upgrading. Rust refuses to guess missing legacy transaction
-   identity and does not delete it.
-2. Build and check the package; then commit and activate the NixOS integration
-   through the normal manual rebuild. **Do not run update jobs as smoke tests.**
-3. The successful rebuild must invoke the new approval alias. Legacy approval
-   files alone do not authorize unattended system updates: the new native
-   `approval.json` source fingerprint is required. Old queued candidates are
-   deliberately rediscovered and quarantined, not implicitly adopted.
-4. The first AI update performs checked builds to establish a native receipt.
-5. Do not downgrade or mix updater generations while `transaction.json` exists;
-   the old worker cannot recover the native journal.
+Each external command owns a process group. Cancellation grants TERM grace and
+then kills descendants even if the leader already exited; normal completion and
+abandoned futures also clean descendants. HTTP operations are bounded by size,
+timeout, redirects and cancellation. Transaction rollback has its own bounded
+cleanup runner. Keep systemd units on `KillMode=mixed` with a three-minute stop
+budget for descendants that leave their group.
 
-`lib.mkPackage` retains the host-supplied pinned `pkgs`, host/user names, manual
-input list and shared helper arguments. No additional nixpkgs/framework pin is
-introduced. An optional `deploymentLockFile` defaults to
-`/run/lock/nixos-deployment/lock`; hosts with a different shared lock must supply
-it explicitly. `deploymentLockHelper` is accepted but no longer used.
-State directories must be root-owned and non-writable by other users. The state
-and live configuration must share a filesystem for atomic live-lock replacement.
-
-## Development and tests
-
-With Rust 1.88+, Git, Python (the runtime manifest verifier dependency) and
-util-linux available:
+## Build, test and deploy
 
 ```sh
-cargo test --locked
-cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --all --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
 ```
 
-The default suite contains **53 Rust tests**, plus one opt-in real-Nix local-graph
-regression. The original migration consolidated 77 tests into 52; see
-[TESTING.md](TESTING.md) for that historical accounting, current coverage and
-instructions for the real-Nix regression. [QUALITY.md](QUALITY.md)
-records the subsequent rust-quality-lens review, measurements and tradeoffs.
+See [TESTING.md](TESTING.md) for coverage, real-local-build integration and isolated
+fixtures, and [HOST-HELPERS.md](HOST-HELPERS.md) for this migration's validation and
+measurement record. Plain Cargo builds support help/version; operational binaries
+require the Nix-embedded configuration. No production configuration override is
+provided for testing.
 
-Default tests use temporary Git repositories, a Cargo-built Rust subprocess
-fixture and fake profiles. They do not install updates, invoke real Nix builds,
-or require root. The opt-in test resolves local flakes with real Nix and publishes
-only already-realised fixture source paths to a temporary profile; it needs no
-network or package compilation. The fixture is an example target, never an
-installed production binary. The CLI still uses embedded configuration and enforces root privileges; tests
-exercise the same job orchestration through the library with isolated fixtures.
+`lib.mkPackage` takes the host's `pkgs`, host/user, manual-input exclusions,
+`localBuildHelper`, `piExtensions` and `fallbacks`. `localBuildTestHelper` may supply
+the unwrapped helper for sandbox fixtures. `deploymentLockFile` defaults to
+`/run/lock/nixos-deployment/lock`. The obsolete `sourceStateHelper` and unused
+`deploymentLockHelper` arguments are removed. Package passthru exposes `tests`,
+`vendorAiTools` and explicit test-only `testDriver`/`testConfig`; the `testSupport`
+output is not installed with the production commands.
 
-`package.nix` runs native tests during the Rust build, including a symlink
-preservation regression using the supplied shared local-source helper. To run
-that integration locally without real Nix builds:
+Validate the coordinated host/worker graph with `local-build`; deploy with an
+interactive `rebuild` and confirm baseline approval. Update jobs are real effects,
+not smoke tests. Never mix worker generations while `transaction.json` exists.
+Any legacy `apply-transaction/` must first be recovered with the previous deployed
+worker. Preserve old generations and vendor roots during rollback; do not erase
+holds or approval state to make migration pass.
 
-```sh
-UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=/absolute/path/to/native/local-build \
-  cargo test --locked delayed_update_preserves_committed_symlinks
-```
-
-Use the unwrapped executable (`localBuild.unwrappedProgram` for the Nix package)
-so the fixture can intercept Nix on PATH. Host package checks pass that path via
-`localBuildTestHelper`; production still uses the runtime wrapper's pinned tools.
-Without this test-only variable, the regression uses the Rust fixture helper. It
-covers file, directory and chained relative links through repeated preparation
-and next-boot staging; production source-identity checks remain unchanged.
-
-The package's `tests` passthru now points to the tested package derivation rather
-than rerunning legacy oracles. Its Rust suite also checks the embedded binary's
-read-only runtime probe under an empty environment. Plain `cargo build` produces
-an unconfigured binary usable for help/version; production configuration comes
-from the Nix build.
+The historical shell engine under `helpers/` remains for the external
+`nixos-capture` consumer. Neither this worker nor the current `/etc/nixos` tests
+install, invoke or test it. See [MIGRATION.md](MIGRATION.md) for historical context.

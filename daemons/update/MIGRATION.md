@@ -38,6 +38,17 @@ Additional protections include durable committed/cleanup separation, explicit
 legacy-transaction refusal, retained local-source GC roots, clock-rollback catchup
 and refusal to overwrite unrelated live-lock edits during recovery.
 
-External host-provided local-source and rebuild-manifest helpers are intentionally
-not rewritten here. Local deployment code remains trusted; this worker is not a
-sandbox for malicious NixOS/project definitions.
+The 0.2 checkpoints above intentionally left the host's rebuild-manifest helper
+external. Version 0.3 supersedes that boundary:
+
+6. Host-helper integration — Native v1-compatible manifest capture/verification,
+   independent vendor release discovery/profiles, shared process/state primitives,
+   native `ai-tools` and host test-driver integration. The former host Python
+   implementations and the obsolete host-flake Rust AI engine are removed.
+   `local-build` remains external and owns graph discovery/snapshotting. See
+   `HOST-HELPERS.md` and the current `TESTING.md` for evidence and limitations.
+   Real vendor tests used temporary profiles only, never live services.
+
+Local deployment code remains trusted; this worker is not a sandbox for malicious
+NixOS/project definitions. The shell helper is still retained for the separate
+`nixos-capture` consumer, but the current host no longer uses it as a test oracle.

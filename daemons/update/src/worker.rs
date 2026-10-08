@@ -1,10 +1,10 @@
 //! Job orchestration; only the CLI loads configuration and checks privileges.
 use crate::{
-    ai::Ai,
     config::Config,
-    job::{Job, Status},
+    job::{Job, Outcome, Status},
     process::Runner,
     system::System,
+    vendor::{self, Operation, Tool, discovery::Http},
 };
 use anyhow::{Result, ensure};
 use std::sync::atomic::Ordering;
@@ -15,7 +15,7 @@ pub fn check_runtime(config: &Config) -> Result<()> {
         "nix",
         "nix-env",
         "nix-store",
-        "python3",
+        "nix-build",
         "runuser",
         "notify-send",
     ] {
@@ -31,7 +31,17 @@ pub fn check_runtime(config: &Config) -> Result<()> {
 }
 
 pub async fn execute(config: &Config, job: Job) -> Result<i32> {
+    execute_with_metadata::<Http>(config, job, None).await
+}
+
+/// Library injection for offline fixtures; the installed CLI always uses Http.
+pub async fn execute_with_metadata<M: vendor::discovery::Metadata>(
+    config: &Config,
+    job: Job,
+    metadata: Option<&M>,
+) -> Result<i32> {
     let Some((_family, mut status)) = Status::start(&config.state_directory, &job)? else {
+        eprintln!("Another {} update operation is running", job.family());
         return Ok(job.collision_code());
     };
     let mut runner = Runner::new(config.runtime_path.as_str());
@@ -40,7 +50,7 @@ pub async fn execute(config: &Config, job: Job) -> Result<i32> {
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let result = {
-        let operation = dispatch(config, &job, &runner, &mut status);
+        let operation = dispatch(config, &job, &runner, &mut status, metadata);
         tokio::pin!(operation);
         let cancelled = async {
             tokio::select! { _ = term.recv() => {}, _ = interrupt.recv() => {}, _ = tokio::time::sleep(runner.timeout) => {} }
@@ -49,39 +59,51 @@ pub async fn execute(config: &Config, job: Job) -> Result<i32> {
         // Both futures are scoped to this job; dropping execute leaves no listener.
         tokio::select! { result = &mut operation => result, _ = cancelled => operation.await }
     };
-    let code = match result {
-        Ok(code) => code,
+    let mut outcome = match result {
+        Ok(outcome) => outcome,
         Err(error) => {
             eprintln!("Update operation failed: {error:#}");
-            if runner.cancelled.load(Ordering::SeqCst) {
-                143
-            } else {
-                1
-            }
+            Outcome::code(1)
         }
     };
-    status.finish(code)?;
+    if runner.cancelled.load(Ordering::SeqCst) {
+        outcome = Outcome::code(143);
+    }
+    let code = outcome.exit_code;
+    status.finish_report(outcome)?;
     Ok(code)
 }
 
-async fn dispatch(config: &Config, job: &Job, runner: &Runner, status: &mut Status) -> Result<i32> {
-    let mut ai = Ai {
-        config,
-        runner,
-        status,
-    };
-    match job {
-        Job::AiUpdate => ai.update().await?,
-        Job::AiStale => ai.stale().await?,
+async fn dispatch<M: vendor::discovery::Metadata>(
+    config: &Config,
+    job: &Job,
+    runner: &Runner,
+    status: &mut Status,
+    metadata: Option<&M>,
+) -> Result<Outcome> {
+    let operation = match job {
+        Job::AiUpdate => Operation::Update(Tool::ALL.to_vec(), false),
+        Job::AiStale => Operation::Stale,
+        Job::Vendor(operation) => operation.clone(),
         _ => {
-            return System {
-                config,
-                runner,
-                status,
-            }
-            .execute(job)
-            .await;
+            return Ok(Outcome::code(
+                System {
+                    config,
+                    runner,
+                    status,
+                }
+                .execute(job)
+                .await?,
+            ));
         }
+    };
+    if let Some(metadata) = metadata {
+        return vendor::batch(config, runner, status, &operation, Some(metadata)).await;
     }
-    Ok(0)
+    let client = if matches!(operation, Operation::Update(..)) {
+        Some(Http::new(&config.vendor.ca_bundle, runner)?)
+    } else {
+        None
+    };
+    vendor::batch(config, runner, status, &operation, client.as_ref()).await
 }

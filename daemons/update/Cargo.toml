@@ -1,18 +1,28 @@
 [package]
 name = "update-worker"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Finite privileged NixOS update worker"
 
 [dependencies]
 anyhow = "1"
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 nix = { version = "0.29", features = ["fs", "signal", "process", "user"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "time", "io-util", "sync"] }
+
+[dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[[bin]]
+name = "ai-tools"
+path = "src/bin/ai-tools.rs"
 
 # Built by cargo test, never installed as part of the production worker.
 [[example]]

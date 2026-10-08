@@ -58,7 +58,6 @@ fn runtime_configuration_rejects_relative_paths_and_ambiguous_search_paths() {
         "state_directory",
         "ai_state_directory",
         "local_build_helper",
-        "source_state_helper",
         "deployment_lock",
         "active_system",
         "system_profile",
@@ -114,6 +113,15 @@ fn runtime_probe_is_read_only_and_requires_all_packaged_tools() {
         output.status.success(),
         option_env!("UPDATE_WORKER_CONFIG_FILE").is_some()
     );
+    if option_env!("UPDATE_WORKER_CONFIG_FILE").is_some() && !nix::unistd::geteuid().is_root() {
+        let denied = Command::new(env!("CARGO_BIN_EXE_ai-tools"))
+            .args(["update", "claude"])
+            .env_clear()
+            .output()
+            .unwrap();
+        assert_eq!(denied.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&denied.stderr).contains("updates require root"));
+    }
 }
 
 #[tokio::test]
@@ -178,14 +186,26 @@ async fn failed_status_publication_stops_before_effects_and_releases_family_lock
     );
     // A later phase publication failure must stop before building as well.
     fs::create_dir(f.root().join("status.json")).unwrap();
-    assert!(f.ai(false).await.is_err());
+    let mut status =
+        update_worker::job::Status::new(f.root().join("status.json"), &Job::AiStale).unwrap();
+    assert!(
+        update_worker::vendor::batch(
+            &f.config,
+            &f.runner,
+            &mut status,
+            &update_worker::vendor::Operation::Stale,
+            None::<&update_worker::vendor::discovery::Http>
+        )
+        .await
+        .is_err()
+    );
     assert!(f.calls().is_empty());
 }
 
 #[test]
 fn job_failure_is_reported_without_publishing_or_using_caller_overrides() {
     let f = Fixture::new();
-    f.mark("fail-extensions");
+    // Missing immutable CA configuration fails before any network/build effect.
     let status = f
         .worker("ai-update")
         .env("NIXOS_UPDATE_STATE_DIR", f.root().join("evil-state"))
@@ -198,7 +218,7 @@ fn job_failure_is_reported_without_publishing_or_using_caller_overrides() {
     assert_eq!(status.code(), Some(1));
     let status = f.json("state/jobs/ai-tools.json");
     assert_eq!(status["status"], "failed");
-    assert_eq!(status["phase"], "building");
+    assert_eq!(status["phase"], "starting");
     assert_eq!(status["exit_code"], 1);
     assert!(status["finished_at"].is_number());
     assert_eq!(f.profile("ai/current"), f.root().join("old-profile"));
@@ -217,15 +237,14 @@ async fn ai_lanes_share_a_family_but_publish_separate_status() {
     let held = lock(&f.root().join("state/jobs/ai-tools.lock"), false)
         .unwrap()
         .unwrap();
-    worker::execute(&f.config, Job::AiUpdate).await.unwrap();
+    assert_eq!(worker::execute(&f.config, Job::AiUpdate).await.unwrap(), 75);
     assert!(!f.root().join("state/jobs/ai-tools.json").exists());
     assert_eq!(f.read("state/jobs/ai-tools-stale.json"), before);
     drop(held);
-    let state = lock(&f.root().join("ai/update.lock"), true)
-        .unwrap()
-        .unwrap();
-    worker::execute(&f.config, Job::AiUpdate).await.unwrap();
-    assert_eq!(f.json("state/jobs/ai-tools.json")["phase"], "skipped");
+    assert!(
+        lock(&f.root().join("state/jobs/ai-tools.lock"), false)
+            .unwrap()
+            .is_some()
+    );
     assert!(f.calls().is_empty());
-    drop(state);
 }

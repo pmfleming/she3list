@@ -1,0 +1,115 @@
+//! Native entry points share immutable configuration, never caller overrides.
+use crate::{
+    config::Config,
+    job::Job,
+    manifest,
+    vendor::{self, Operation},
+    worker,
+};
+use anyhow::{Result, ensure};
+
+fn config() -> Result<Config> {
+    let config: Config =
+        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/config.json")))?;
+    config.validate()?;
+    Ok(config)
+}
+fn privileged() -> Result<()> {
+    ensure!(
+        nix::unistd::geteuid().is_root(),
+        "updates require root (use the systemd service or sudo)"
+    );
+    nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o022));
+    Ok(())
+}
+pub async fn worker(args: &[String]) -> Result<i32> {
+    if args == ["--help"] || args.is_empty() {
+        println!(
+            "update-worker: source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-runtime"
+        );
+        return Ok(0);
+    }
+    if args == ["--version"] {
+        println!("update-worker {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
+    if args.first().is_some_and(|arg| arg == "source") {
+        println!("{}", manifest::command(&config()?, &args[1..]).await?);
+        return Ok(0);
+    }
+    let job = Job::parse(args)?;
+    let config = config()?;
+    if job == Job::Runtime {
+        worker::check_runtime(&config)?;
+        println!("Update worker runtime is complete.");
+        return Ok(0);
+    }
+    privileged()?;
+    worker::execute(&config, job).await
+}
+pub async fn ai(args: &[String]) -> Result<i32> {
+    if args == ["--help"] || args.is_empty() {
+        println!(
+            "ai-tools: update|check [claude|codex|pi|t3|all] | rollback TOOL | resume TOOL | stale | status [--json]"
+        );
+        return Ok(if args.is_empty() { 2 } else { 0 });
+    }
+    if args == ["--version"] {
+        println!("ai-tools {}", env!("CARGO_PKG_VERSION"));
+        return Ok(0);
+    }
+    let operation = match Operation::parse(args) {
+        Ok(operation) => operation,
+        Err(error) => {
+            eprintln!("ai-tools: {error}");
+            return Ok(2);
+        }
+    };
+    let config = config()?;
+    if let Operation::Status(json) = operation {
+        print_status(&config, json)?;
+        return Ok(0);
+    }
+    privileged()?;
+    if matches!(operation, Operation::Rollback(_) | Operation::Resume(_)) {
+        vendor::control(&config, &operation)?;
+        return Ok(0);
+    }
+    worker::execute(&config, Job::Vendor(operation)).await
+}
+fn print_status(config: &Config, json: bool) -> Result<()> {
+    let states = vendor::reports(config);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&states)?);
+        return Ok(());
+    }
+    for state in states {
+        let stamp = |value: Option<u64>| value.map_or("never".into(), |v| v.to_string());
+        println!(
+            "{:7} installed={} latest={} phase={}{}\n        checked={} activated={} (Unix seconds)",
+            state.tool.name(),
+            state
+                .installed_version
+                .as_deref()
+                .unwrap_or("bootstrap fallback"),
+            state.latest_version.as_deref().unwrap_or("unknown"),
+            serde_json::to_value(state.phase)?
+                .as_str()
+                .unwrap_or("unknown"),
+            if state.stale { " (stale check)" } else { "" },
+            stamp(state.last_successful_check),
+            stamp(state.last_activation)
+        );
+        if let Some(error) = state.error {
+            println!("        {error}");
+        }
+    }
+    Ok(())
+}
+pub fn exit(result: Result<i32>) -> ! {
+    let code = result.unwrap_or_else(|error| {
+        eprintln!("Update worker failed: {error:#}");
+        1
+    });
+    std::process::exit(code)
+}

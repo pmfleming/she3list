@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path};
 
-fn walk(
+pub(crate) fn walk(
     root: &Path,
     relative: &Path,
     visit: &mut impl FnMut(&Path, fs::FileType) -> Result<bool>,
@@ -111,10 +111,8 @@ pub fn matches(live: &Path, frozen: &Path) -> Result<bool> {
         }
         let a = live.join(relative);
         let b = frozen.join(relative);
-        let meta = match fs::symlink_metadata(&a) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e.into()),
+        let Some(meta) = crate::fs::optional_metadata(&a)? else {
+            return Ok(false);
         };
         if kind.is_dir() {
             return Ok(meta.is_dir());

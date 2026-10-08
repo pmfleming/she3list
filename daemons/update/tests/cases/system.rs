@@ -1,7 +1,6 @@
 use crate::common::Fixture;
 use std::fs;
 use update_worker::{
-    fs::hash,
     job::{Job, now},
     transaction::{self, Transaction},
 };
@@ -195,7 +194,7 @@ async fn catchup_checks_missing_expired_or_future_timestamps_but_skips_recent_ch
 #[tokio::test]
 async fn approval_requires_verified_manifest_revision_lock_and_source_identity() {
     let f = Fixture::system().await;
-    let identity = serde_json::json!({"revision": f.git(&["rev-parse", "HEAD"]), "lockHash": hash(&f.read("flake/flake.lock"))});
+    let identity = f.manifest().await;
     f.write_json("manifest.json", &identity);
     f.system_job(Job::Approve(f.root().join("manifest.json")))
         .await
@@ -207,9 +206,13 @@ async fn approval_requires_verified_manifest_revision_lock_and_source_identity()
         approved.source_hash,
         "9bb7e8ff19d5014898f888e64eb7328ccb0d57659cac30ff59a27cee1877161f"
     );
-    for field in ["revision", "lockHash"] {
+    for field in ["revision", "configuration", "lock"] {
         let mut wrong = identity.clone();
-        wrong[field] = "wrong".into();
+        if field == "lock" {
+            wrong[field][2] = "wrong".into();
+        } else {
+            wrong[field] = "wrong".into();
+        }
         f.write_json("manifest.json", &wrong);
         assert!(
             f.system_job(Job::Approve(f.root().join("manifest.json")))
@@ -221,8 +224,9 @@ async fn approval_requires_verified_manifest_revision_lock_and_source_identity()
             Some(approved.clone())
         );
     }
-    f.write_json("manifest.json", &identity);
-    f.mark("fail-verify");
+    let mut rejected = identity;
+    rejected["eligible"] = false.into();
+    f.write_json("manifest.json", &rejected);
     assert!(
         f.system_job(Job::Approve(f.root().join("manifest.json")))
             .await

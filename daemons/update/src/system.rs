@@ -116,6 +116,7 @@ impl System<'_> {
             Some(held)
         };
         let Some(_state) = lock(&self.config.state_directory.join("update.lock"), true)? else {
+            eprintln!("Another NixOS update operation is running");
             self.status.phase(Phase::Skipped)?;
             return Ok(job.collision_code());
         };
@@ -166,33 +167,44 @@ impl System<'_> {
             "recover pending transaction before approving another baseline"
         );
         self.status.phase(Phase::Verifying)?;
-        let identity: Value = serde_json::from_slice(
-            &as_user(
-                self.runner,
-                self.config,
-                "python3",
-                &[
-                    "-I".as_ref(),
-                    self.config.source_state_helper.as_os_str(),
-                    "verify".as_ref(),
-                    self.config.flake_directory.as_os_str(),
-                    manifest.as_os_str(),
-                ],
-            )
-            .await?,
-        )?;
+        let identity = if nix::unistd::geteuid().is_root() {
+            // Re-enter the installed executable as the source user, not a helper
+            // selected by the caller or mutable checkout.
+            serde_json::from_slice::<crate::manifest::Verified>(
+                &as_user(
+                    self.runner,
+                    self.config,
+                    std::env::current_exe()?,
+                    &[
+                        "source".as_ref(),
+                        "verify".as_ref(),
+                        self.config.flake_directory.as_os_str(),
+                        manifest.as_os_str(),
+                    ],
+                )
+                .await?,
+            )?
+        } else {
+            crate::manifest::Inspector {
+                config: self.config,
+                runner: self.runner,
+                root: &self.config.flake_directory,
+            }
+            .verify(manifest)
+            .await?
+        };
         ensure!(
             self.source().clean_except_lock().await?,
             "configuration has unapproved edits"
         );
         let stage = self.source().stage().await?;
         ensure!(
-            identity["revision"].as_str() == Some(&stage.revision),
+            identity.revision == stage.revision,
             "source changed during approval"
         );
         let lock = stage.lock()?;
         ensure!(
-            identity["lockHash"].as_str() == Some(&hash(&lock)),
+            identity.lock_hash == hash(&lock),
             "lock changed during approval"
         );
         ensure!(

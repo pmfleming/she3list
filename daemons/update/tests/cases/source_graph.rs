@@ -34,13 +34,11 @@ fn commit(path: &Path) {
 
 #[tokio::test]
 #[ignore = "requires real Nix store access and UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER"]
-async fn ai_updates_resolve_changed_local_graphs_with_real_nix() {
+async fn source_preparation_resolves_changed_local_graphs_with_real_nix() {
     let mut f = Fixture::new();
     f.config.local_build_helper = std::env::var_os("UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER")
         .expect("set the absolute native local-build executable path")
         .into();
-    // Nix only replaces its own store links, not Fixture's non-store dummy link.
-    fs::remove_file(f.root().join("ai/current")).unwrap();
     // Deliberately bypass every subprocess double in Fixture.
     f.config.runtime_path = std::env::var("PATH").unwrap();
     f.runner = Runner::new(f.config.runtime_path.as_str());
@@ -72,8 +70,7 @@ async fn ai_updates_resolve_changed_local_graphs_with_real_nix() {
       inputs.consumer.url = "git+file:{root}/consumer";
       {legacy}
       outputs = {{ self, consumer, ... }}: {{
-        checks.x86_64-linux.pi-extensions = consumer.payload;
-        packages.x86_64-linux.aiTools = consumer.payload;
+        packages.x86_64-linux.fixture = consumer.payload;
       }};
     }}"#,
             root = f.root().display(),
@@ -137,42 +134,46 @@ async fn ai_updates_resolve_changed_local_graphs_with_real_nix() {
         "{error}"
     );
 
-    f.ai(false).await.unwrap();
-    assert_eq!(f.json("status.json")["phase"], "activated");
-    assert_eq!(
-        fs::read(f.profile("ai/current").join("payload")).unwrap(),
-        b"sibling"
-    );
-    assert_eq!(f.read("flake/flake.lock"), stale_lock);
-    let first = f.json("ai/receipt.json");
-    let persistent = f.read("ai/flake.lock");
-    assert_eq!(
-        f.json("ai/flake.lock")["nodes"].as_object().unwrap().len(),
-        2
-    );
+    async fn prepare(f: &Fixture, expected: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let mut stage = f.source().stage().await.unwrap();
+        f.source().prepare(&mut stage).await.unwrap();
+        let resolved = stage.lock().unwrap();
+        let persistent = f.source().prune(&stage, &resolved).await.unwrap();
+        let output = Command::new("nix")
+            .args([
+                "eval",
+                "--raw",
+                "--no-update-lock-file",
+                &format!(
+                    "path:{}#packages.x86_64-linux.fixture",
+                    stage.path.display()
+                ),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let path = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            fs::read(Path::new(&path).join("payload")).unwrap(),
+            expected
+        );
+        (resolved, persistent)
+    }
+    let first = prepare(&f, b"sibling").await;
+    assert_eq!(prepare(&f, b"sibling").await, first);
     assert!(
-        !String::from_utf8(persistent.clone())
+        !String::from_utf8(first.1.clone())
             .unwrap()
             .contains("/nix/store/")
     );
-    f.ai(false).await.unwrap();
-    assert_eq!(f.json("status.json")["phase"], "current");
-
-    // A tracked dirty sibling edit changes the receipt without any root commit
-    // or remote-pin change. Repeated runs reuse content-addressed snapshots.
     fs::write(f.root().join("sibling/payload"), "dirty sibling").unwrap();
-    f.ai(false).await.unwrap();
-    assert_eq!(f.json("status.json")["phase"], "activated");
-    assert_eq!(
-        fs::read(f.profile("ai/current").join("payload")).unwrap(),
-        b"dirty sibling"
-    );
-    let changed = f.json("ai/receipt.json");
-    assert_eq!(first["revision"], changed["revision"]);
-    assert_eq!(first["lock_hash"], changed["lock_hash"]);
-    assert_ne!(first["resolved_lock_hash"], changed["resolved_lock_hash"]);
-    assert_eq!(f.read("ai/flake.lock"), persistent);
+    let changed = prepare(&f, b"dirty sibling").await;
+    assert_ne!(first.0, changed.0);
+    assert_eq!(first.1, changed.1);
+    assert_eq!(prepare(&f, b"dirty sibling").await, changed);
     assert_eq!(f.read("flake/flake.lock"), stale_lock);
-    f.ai(false).await.unwrap();
-    assert_eq!(f.json("status.json")["phase"], "current");
 }

@@ -1,0 +1,263 @@
+//! Per-tool state; mutation requires the tool lock. Out-links never move.
+use super::model::{Hold, Release, Tool, ToolPhase, ToolState, Version};
+use crate::{
+    config::Config,
+    encoding::fingerprint,
+    fs::{atomic_link, private_directory, read_json, remove, sync_dir, write_json},
+    job::{now, recent},
+    process::Runner,
+};
+use anyhow::{Context, Result, ensure};
+use serde_json::json;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+pub struct Profiles<'a> {
+    pub config: &'a Config,
+    pub runner: &'a Runner,
+}
+impl Profiles<'_> {
+    pub fn root(&self) -> PathBuf {
+        self.config.ai_state_directory.join("vendor")
+    }
+    pub fn directory(&self, tool: Tool) -> PathBuf {
+        self.root().join(tool.name())
+    }
+    pub fn initialize(&self, tool: Tool) -> Result<()> {
+        for path in [
+            &self.config.ai_state_directory,
+            &self.root(),
+            &self.directory(tool),
+            &self.directory(tool).join("generations"),
+        ] {
+            private_directory(path)?;
+        }
+        Ok(())
+    }
+    fn generation(&self, tool: Tool, profile: &Path) -> Result<PathBuf> {
+        let generation = profile.parent().context("profile has no generation")?;
+        ensure!(
+            profile.file_name().is_some_and(|name| name == "profile")
+                && generation.file_name().is_some()
+                && generation.parent() == Some(self.directory(tool).join("generations").as_path()),
+            "profile is outside tool generations"
+        );
+        ensure!(
+            fs::symlink_metadata(generation)?.is_dir(),
+            "generation is not a regular directory"
+        );
+        Ok(generation.to_owned())
+    }
+    pub fn link(&self, tool: Tool, name: &str) -> Result<Option<PathBuf>> {
+        let path = self.directory(tool).join(name);
+        let Some(meta) = crate::fs::optional_metadata(&path)? else {
+            return Ok(None);
+        };
+        ensure!(meta.is_symlink(), "profile pointer is not a symlink");
+        let target = fs::read_link(path)?;
+        self.generation(tool, &target)?;
+        Ok(Some(target))
+    }
+    pub fn installed(&self, tool: Tool) -> Result<Option<Release>> {
+        let Some(profile) = self.link(tool, "current")? else {
+            return Ok(None);
+        };
+        let release: Option<Release> = read_json(&profile.join("share/vendor-ai/release.json"))?;
+        if let Some(release) = &release {
+            ensure!(
+                release.tool == tool,
+                "installed receipt selects a different tool"
+            );
+        }
+        Ok(release)
+    }
+    pub fn bootstrap(&self, tool: Tool) -> Option<PathBuf> {
+        let legacy = self
+            .config
+            .ai_state_directory
+            .join("current/bin")
+            .join(tool.name());
+        std::iter::once(legacy)
+            .chain(self.config.vendor.bootstrap.get(&tool).cloned())
+            .find(|path| path.is_file())
+    }
+    pub fn status(&self, tool: Tool) -> Result<ToolState> {
+        let directory = self.directory(tool);
+        let mut state = read_json::<ToolState>(&directory.join("status.json"))?
+            .unwrap_or_else(|| ToolState::empty(tool));
+        ensure!(state.tool == tool, "tool status identity mismatch");
+        if let Some(release) = self.installed(tool)? {
+            state.installed_version = Some(release.version);
+            state.origin = "vendor".into();
+            state.profile = Some(fs::canonicalize(directory.join("current"))?);
+            state.last_activation = Some(
+                fs::symlink_metadata(directory.join("current"))?
+                    .modified()?
+                    .duration_since(UNIX_EPOCH)?
+                    .as_secs(),
+            );
+        } else {
+            state.profile = self.bootstrap(tool).map(fs::canonicalize).transpose()?;
+            state.installed_version = state
+                .profile
+                .as_ref()
+                .and_then(|path| path.to_str())
+                .and_then(|path| {
+                    path.split('/')
+                        .filter_map(|part| part.rsplit_once('-').map(|(_, v)| v))
+                        .find(|v| v.parse::<Version>().is_ok())
+                })
+                .map(str::to_owned);
+            state.origin = "bootstrap".into();
+        }
+        state.hold = read_json(&directory.join("hold.json"))?;
+        state.stale = !recent(
+            state.last_successful_check.unwrap_or(0),
+            now(),
+            self.config.stale_seconds,
+        );
+        Ok(state)
+    }
+    pub fn report(&self, tool: Tool) -> ToolState {
+        self.status(tool).unwrap_or_else(|error| {
+            let mut state = ToolState::empty(tool);
+            state.phase = ToolPhase::Failed;
+            state.error = Some(format!("Cannot read {tool} state: {error:#}"));
+            state
+        })
+    }
+    pub fn save(&self, state: &ToolState) -> Result<()> {
+        write_json(
+            &self.directory(state.tool).join("status.json"),
+            state,
+            0o644,
+        )
+    }
+    pub fn fingerprint(&self, release: &Release) -> Result<String> {
+        let mut inputs =
+            json!({"nixpkgs":self.config.vendor.nixpkgs,"recipe":self.config.vendor.recipe});
+        if release.tool == Tool::Pi {
+            inputs["extensions"] = json!(self.config.vendor.extensions);
+        }
+        fingerprint(&json!([inputs, release]))
+    }
+    pub fn current_fingerprint(&self, tool: Tool) -> Result<Option<String>> {
+        let Some(profile) = self.link(tool, "current")? else {
+            return Ok(None);
+        };
+        let value: Option<serde_json::Value> = read_json(
+            &profile
+                .parent()
+                .context("profile parent")?
+                .join("build.json"),
+        )?;
+        Ok(value.and_then(|v| v["fingerprint"].as_str().map(str::to_owned)))
+    }
+    pub async fn build(&self, release: &Release, fingerprint: &str) -> Result<PathBuf> {
+        let generation = tempfile::Builder::new()
+            .prefix(&format!("{}-", now()))
+            .tempdir_in(self.directory(release.tool).join("generations"))?;
+        // Public read-only status/launchers must be able to traverse generations.
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(generation.path(), fs::Permissions::from_mode(0o755))?;
+        let manifest = generation.path().join("release.json");
+        let profile = generation.path().join("profile");
+        write_json(&manifest, release, 0o644)?;
+        write_json(
+            &generation.path().join("build.json"),
+            &json!({"fingerprint":fingerprint}),
+            0o644,
+        )?;
+        self.runner
+            .run(
+                "nix-build",
+                &[
+                    self.config.vendor.recipe.as_os_str(),
+                    "--argstr".as_ref(),
+                    "nixpkgs".as_ref(),
+                    self.config.vendor.nixpkgs.as_os_str(),
+                    "--argstr".as_ref(),
+                    "manifestFile".as_ref(),
+                    manifest.as_os_str(),
+                    "--argstr".as_ref(),
+                    "piExtensions".as_ref(),
+                    self.config.vendor.extensions.as_os_str(),
+                    "--out-link".as_ref(),
+                    profile.as_os_str(),
+                    "--option".as_ref(),
+                    "allow-import-from-derivation".as_ref(),
+                    "true".as_ref(),
+                ],
+            )
+            .await?;
+        let built: Option<serde_json::Value> =
+            read_json(&profile.join("share/vendor-ai/release.json"))?;
+        ensure!(
+            built == Some(serde_json::to_value(release)?),
+            "built profile does not match the requested release"
+        );
+        self.runner.check_cancelled()?;
+        let _ = generation.keep();
+        Ok(profile)
+    }
+    pub fn activate(&self, tool: Tool, profile: &Path) -> Result<()> {
+        self.generation(tool, profile)?;
+        let directory = self.directory(tool);
+        if let Some(old) = self.link(tool, "current")? {
+            atomic_link(&directory.join("previous"), &old)?;
+        }
+        atomic_link(&directory.join("current"), profile)?;
+        self.prune(tool)
+    }
+    pub fn prune(&self, tool: Tool) -> Result<()> {
+        let protected = [self.link(tool, "current")?, self.link(tool, "previous")?];
+        let directory = self.directory(tool).join("generations");
+        for entry in fs::read_dir(&directory)? {
+            let entry = entry?;
+            ensure!(entry.file_type()?.is_dir(), "unexpected generation entry");
+            if !protected
+                .iter()
+                .flatten()
+                .any(|profile| *profile == entry.path().join("profile"))
+            {
+                private_directory(&entry.path())?;
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+        sync_dir(&directory)
+    }
+    pub fn rollback(&self, tool: Tool) -> Result<()> {
+        let directory = self.directory(tool);
+        let target = self.link(tool, "previous")?.filter(|path| path.exists());
+        let current = self.link(tool, "current")?;
+        ensure!(
+            target.is_some() || (current.is_some() && self.bootstrap(tool).is_some()),
+            "no previous {tool} profile or bootstrap fallback"
+        );
+        write_json(
+            &directory.join("hold.json"),
+            &Hold {
+                since: now(),
+                reason: "manual rollback".into(),
+            },
+            0o644,
+        )?;
+        if let Some(target) = target {
+            self.activate(tool, &target)?;
+        } else {
+            atomic_link(
+                &directory.join("previous"),
+                current.as_deref().context("missing current profile")?,
+            )?;
+            remove(&directory.join("current"))?;
+        }
+        let mut state = self.status(tool)?;
+        state.phase = ToolPhase::Held;
+        state.error = Some("Rolled back; automatic updates paused until resume".into());
+        state.last_activation = Some(now());
+        self.save(&state)
+    }
+}

@@ -68,6 +68,9 @@ impl Stage {
 }
 impl Source<'_> {
     pub async fn git(&self, args: &[&str]) -> Result<Vec<u8>> {
+        self.git_at(&self.config.flake_directory, args).await
+    }
+    pub async fn git_at(&self, root: &Path, args: &[&str]) -> Result<Vec<u8>> {
         let mut command = vec![OsStr::new("--no-replace-objects")];
         for setting in [
             "core.fsmonitor=false",
@@ -78,7 +81,7 @@ impl Source<'_> {
         ] {
             command.extend([OsStr::new("-c"), OsStr::new(setting)]);
         }
-        command.extend(["-C".as_ref(), self.config.flake_directory.as_os_str()]);
+        command.extend(["-C".as_ref(), root.as_os_str()]);
         command.extend(args.iter().map(OsStr::new));
         as_user(self.runner, self.config, "git", &command).await
     }

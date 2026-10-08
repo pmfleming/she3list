@@ -60,7 +60,7 @@ impl Runner {
     ) -> Result<Vec<u8>> {
         self.check_cancelled()?;
         let mut child = self
-            .command(program.as_ref())
+            .command(program.as_ref())?
             .args(args)
             .spawn()
             .with_context(|| format!("start {:?}", program.as_ref()))?;
@@ -88,12 +88,16 @@ impl Runner {
         child.wait().await?;
         result
     }
-    fn command(&self, program: &OsStr) -> Command {
+    fn command(&self, program: &OsStr) -> Result<Command> {
+        // Source commands also run unprivileged. Never borrow caller HOME, but
+        // don't force that user to write Nix's cache beneath /root either.
+        let user = nix::unistd::User::from_uid(nix::unistd::geteuid())?
+            .context("execution user missing")?;
         let mut command = Command::new(program);
         command
             .env_clear()
             .env("PATH", self.path.as_ref())
-            .env("HOME", "/root")
+            .env("HOME", user.dir)
             .env("LANG", "C.UTF-8")
             .env("NIX_CONFIG", "max-jobs = 1\ncores = 2")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -105,7 +109,7 @@ impl Runner {
             .stderr(Stdio::inherit())
             .process_group(0)
             .kill_on_drop(true);
-        command
+        Ok(command)
     }
     async fn wait(&self, child: &mut Child, pid: Pid) -> Result<ExitStatus> {
         tokio::select! {
@@ -119,7 +123,7 @@ impl Runner {
             }
         }
     }
-    async fn interrupted(&self) {
+    pub(crate) async fn interrupted(&self) {
         let _ = timeout(self.timeout, async {
             while !self.cancelled.load(Ordering::SeqCst) {
                 sleep(Duration::from_millis(20)).await;

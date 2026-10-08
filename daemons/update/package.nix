@@ -3,11 +3,10 @@
   hostName,
   username,
   manualInputs,
-  # Accepted for existing host callers; no legacy tests use it.
-  deploymentLockHelper ? null,
   localBuildHelper,
   localBuildTestHelper ? localBuildHelper,
-  sourceStateHelper,
+  piExtensions,
+  fallbacks,
   deploymentLockFile ? "/run/lock/nixos-deployment/lock",
 }:
 let
@@ -17,7 +16,6 @@ let
     git
     libnotify
     nix
-    python3
     util-linux
   ];
   configuration = pkgs.writeText "update-worker-config.json" (
@@ -30,7 +28,18 @@ let
       runtime_path = lib.makeBinPath runtimeInputs;
       manual_inputs = manualInputs;
       local_build_helper = toString localBuildHelper;
-      source_state_helper = toString sourceStateHelper;
+      vendor = {
+        nixpkgs = "${pkgs.path}";
+        recipe = "${./nix/vendor-package.nix}";
+        extensions = "${piExtensions}";
+        ca_bundle = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+        bootstrap = {
+          claude = "/run/current-system/sw/bin/claude";
+          codex = "/etc/profiles/per-user/${username}/bin/codex";
+          pi = "/run/current-system/sw/bin/pi";
+          t3 = "/run/current-system/sw/bin/t3";
+        };
+      };
       deployment_lock = deploymentLockFile;
       active_system = "/run/current-system";
       system_profile = "/nix/var/nix/profiles/system";
@@ -42,7 +51,11 @@ let
   );
   worker = pkgs.rustPlatform.buildRustPackage {
     pname = "update-worker";
-    version = "0.2.0";
+    version = "0.3.0";
+    outputs = [
+      "out"
+      "testSupport"
+    ];
     src = lib.fileset.toSource {
       root = ./.;
       fileset = lib.fileset.unions [
@@ -57,7 +70,6 @@ let
     UPDATE_WORKER_CONFIG_FILE = configuration;
     nativeCheckInputs = with pkgs; [
       git
-      python3
       util-linux
     ];
     doCheck = true;
@@ -66,14 +78,33 @@ let
     '';
     postInstall = ''
       ln -s update-worker $out/bin/delayed-nixos-update
+      mkdir -p "$testSupport/bin"
+      fixture=$(find target -type f -path '*/release/examples/test-effects' -print -quit)
+      test -n "$fixture"
+      cp "$fixture" "$testSupport/bin/update-worker-test-effects"
+      env -i PATH=/missing $out/bin/update-worker check-runtime
+      env -i PATH=/missing $out/bin/ai-tools status --json > /dev/null
     '';
     # Building the package runs the complete Rust suite, including the embedded
     # runtime probe and shared-helper regression. Do not run duplicate oracles.
-    passthru.tests = worker;
+    passthru = {
+      tests = worker;
+      testDriver = "${worker.testSupport}/bin/update-worker-test-effects";
+      testConfig = configuration;
+      vendorAiTools = {
+        updater = worker;
+        tests = import ./nix/launcher-tests.nix { inherit pkgs worker; };
+        launchers = import ./nix/vendor-launchers.nix {
+          inherit pkgs fallbacks;
+          state = "/var/lib/nixos-ai-tools";
+        };
+      };
+    };
     meta = {
       description = "Rust privileged finite update worker with durable transactions";
       platforms = lib.platforms.linux;
       mainProgram = "update-worker";
+      outputsToInstall = [ "out" ];
     };
   };
 in

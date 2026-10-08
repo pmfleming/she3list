@@ -1,10 +1,13 @@
-pub mod ai;
+pub mod cli;
 pub mod config;
+pub mod encoding;
 pub mod fs;
 pub mod job;
+pub mod manifest;
 pub mod process;
 pub mod source;
 pub mod system;
 pub mod transaction;
 mod tree;
+pub mod vendor;
 pub mod worker;

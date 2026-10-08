@@ -1,0 +1,236 @@
+//! Independent vendor updates: no Git, host flake, or local project dependency.
+pub mod discovery;
+mod model;
+pub mod profiles;
+pub use model::{
+    Asset, Hold, Operation, Release, Tool, ToolPhase, ToolState, VendorConfig, Version,
+};
+
+use crate::{
+    config::Config,
+    fs::{lock, private_directory, read_json, remove, write_json},
+    job::{Outcome, Phase, Status, now, recent},
+    process::Runner,
+};
+use anyhow::{Context, Result, ensure};
+use discovery::Metadata;
+use profiles::Profiles;
+use serde_json::json;
+use std::{collections::BTreeMap, os::unix::fs::FileTypeExt};
+
+async fn update(
+    profiles: &Profiles<'_>,
+    client: &impl Metadata,
+    tool: Tool,
+    check_only: bool,
+) -> Result<bool> {
+    profiles.initialize(tool)?;
+    let Some(_held) = lock(&profiles.directory(tool).join("update.lock"), true)? else {
+        return Ok(false);
+    };
+    profiles.prune(tool)?;
+    let mut state = profiles.status(tool)?;
+    state.phase = ToolPhase::Checking;
+    state.last_attempt = Some(now());
+    state.error = None;
+    profiles.save(&state)?;
+    let result = update_inner(profiles, client, &mut state, check_only).await;
+    let success = match result {
+        Ok(success) => success,
+        Err(error) => {
+            eprintln!("{tool}: {error:#}");
+            state.phase = ToolPhase::Failed;
+            state.error = Some(format!("{error:#}").chars().take(8000).collect());
+            false
+        }
+    };
+    // Every early return, including held/check-only/current, finalizes status.
+    state.finished_at = Some(now());
+    profiles.save(&state)?;
+    Ok(success)
+}
+async fn update_inner(
+    profiles: &Profiles<'_>,
+    client: &impl Metadata,
+    state: &mut ToolState,
+    check_only: bool,
+) -> Result<bool> {
+    let tool = state.tool;
+    let release = discovery::discover(client, tool).await?;
+    state.latest_version = Some(release.version.clone());
+    state.latest_release = Some(release.clone());
+    state.last_successful_check = Some(now());
+    profiles.save(state)?;
+    if state.hold.is_some() {
+        state.phase = ToolPhase::Held;
+        state.error = Some(format!(
+            "Updates paused after rollback; use ai-tools resume {tool}"
+        ));
+        return Ok(false);
+    }
+    let version: Version = release.version.parse()?;
+    if let Some(installed) = &state.installed_version {
+        ensure!(
+            version >= installed.parse()?,
+            "vendor latest moved backwards; refusing an automatic downgrade"
+        );
+    }
+    let current = profiles.installed(tool)?.as_ref() == Some(&release);
+    if check_only {
+        state.phase = if current {
+            ToolPhase::Current
+        } else {
+            ToolPhase::Available
+        };
+        return Ok(true);
+    }
+    let fingerprint = profiles.fingerprint(&release)?;
+    if current && profiles.current_fingerprint(tool)?.as_deref() == Some(&fingerprint) {
+        state.phase = ToolPhase::Current;
+        return Ok(true);
+    }
+    state.phase = ToolPhase::Building;
+    profiles.save(state)?;
+    let profile = profiles.build(&release, &fingerprint).await?;
+    profiles.runner.check_cancelled()?;
+    profiles.activate(tool, &profile)?;
+    state.phase = ToolPhase::Activated;
+    state.last_activation = Some(now());
+    Ok(true)
+}
+async fn notify(profiles: &Profiles<'_>, message: &str) -> Result<()> {
+    let marker = profiles.root().join("last-notification.json");
+    let last: Option<serde_json::Value> = read_json(&marker)?;
+    if recent(
+        last.and_then(|v| v["at"].as_u64()).unwrap_or(0),
+        now(),
+        profiles.config.notify_interval,
+    ) {
+        return Ok(());
+    }
+    let user = nix::unistd::User::from_name(&profiles.config.username)?
+        .context("notification user missing")?;
+    let bus = std::path::PathBuf::from(format!("/run/user/{}/bus", user.uid));
+    if !std::fs::metadata(&bus).is_ok_and(|m| m.file_type().is_socket()) {
+        return Ok(());
+    }
+    let mut runner = profiles.runner.clone();
+    runner.timeout = std::time::Duration::from_secs(15);
+    runner
+        .run(
+            "runuser",
+            &[
+                "-u",
+                &profiles.config.username,
+                "--",
+                "env",
+                &format!("DBUS_SESSION_BUS_ADDRESS=unix:path={}", bus.display()),
+                "notify-send",
+                "--urgency=critical",
+                "--app-name=nixos-ai-tools",
+                "AI tool updates need attention",
+                &message.chars().take(1500).collect::<String>(),
+            ],
+        )
+        .await?;
+    private_directory(&profiles.config.ai_state_directory)?;
+    private_directory(&profiles.root())?;
+    write_json(&marker, &json!({"at":now()}), 0o644)
+}
+/// The caller holds the AI family lock. Per-tool outcomes never mutate shared
+/// status from concurrent futures; ordinary failures do not cancel other tools.
+pub async fn batch(
+    config: &Config,
+    runner: &Runner,
+    status: &mut Status,
+    operation: &Operation,
+    client: Option<&impl Metadata>,
+) -> Result<Outcome> {
+    ensure!(
+        matches!(operation, Operation::Update(..) | Operation::Stale),
+        "not a vendor batch operation"
+    );
+    let profiles = Profiles { config, runner };
+    status.phase(Phase::Checking)?;
+    let results = if let Operation::Update(tools, check_only) = operation {
+        let client = client.context("missing metadata client")?;
+        futures_util::future::join_all(tools.iter().map(|&tool| {
+            let profiles = &profiles;
+            async move { (tool, update(profiles, client, tool, *check_only).await) }
+        }))
+        .await
+        .into_iter()
+        .collect::<BTreeMap<_, _>>()
+    } else {
+        BTreeMap::new()
+    };
+    let succeeded = results.values().all(|result| matches!(result, Ok(true)));
+    let states: Vec<_> = Tool::ALL
+        .into_iter()
+        .map(|tool| {
+            let mut state = profiles.report(tool);
+            if let Some(Err(error)) = results.get(&tool) {
+                state.phase = ToolPhase::Failed;
+                state.error = Some(format!("{error:#}").chars().take(8000).collect());
+            }
+            state
+        })
+        .collect();
+    let mut problems: Vec<_> = states.iter().filter_map(ToolState::problem).collect();
+    if !succeeded && problems.is_empty() {
+        problems.push("A tool is busy; retry after its current operation finishes".into());
+    }
+    let stale = matches!(operation, Operation::Stale);
+    let phase = if !problems.is_empty() {
+        if stale { Phase::Stale } else { Phase::Blocked }
+    } else if states.iter().any(|s| s.phase == ToolPhase::Available) {
+        Phase::Available
+    } else if states.iter().any(|s| s.phase == ToolPhase::Activated) {
+        Phase::Activated
+    } else {
+        Phase::Current
+    };
+    status.phase(phase)?;
+    let error =
+        (!problems.is_empty()).then(|| problems.join("; ").chars().take(6000).collect::<String>());
+    if let Some(error) = &error
+        && let Err(notification) = notify(&profiles, error).await
+    {
+        eprintln!("Desktop notification unavailable: {notification:#}");
+    }
+    Ok(Outcome {
+        exit_code: i32::from(!succeeded),
+        status_code: i32::from(!stale && error.is_some()),
+        error,
+    })
+}
+pub fn control(config: &Config, operation: &Operation) -> Result<()> {
+    let runner = Runner::new(config.runtime_path.as_str());
+    let profiles = Profiles {
+        config,
+        runner: &runner,
+    };
+    let tool = match operation {
+        Operation::Rollback(tool) | Operation::Resume(tool) => *tool,
+        _ => anyhow::bail!("not a tool control operation"),
+    };
+    profiles.initialize(tool)?;
+    let _held = lock(&profiles.directory(tool).join("update.lock"), true)?
+        .context("tool update is busy")?;
+    match operation {
+        Operation::Rollback(_) => profiles.rollback(tool),
+        Operation::Resume(_) => remove(&profiles.directory(tool).join("hold.json")),
+        _ => anyhow::bail!("not a tool control operation"),
+    }
+}
+pub fn reports(config: &Config) -> Vec<ToolState> {
+    let runner = Runner::new(config.runtime_path.as_str());
+    let profiles = Profiles {
+        config,
+        runner: &runner,
+    };
+    Tool::ALL
+        .into_iter()
+        .map(|tool| profiles.report(tool))
+        .collect()
+}

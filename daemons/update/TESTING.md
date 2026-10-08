@@ -1,47 +1,25 @@
-# Rust test consolidation
+# Native regression tests
 
-## Scope and count
+The current suite has **73 default Rust tests plus one opt-in real-Nix test**.
+The host's eight Python identity tests and 30 vendor tests have been replaced by
+native scenarios, not wrapped or run from Rust. The pre-migration worker had 53
+default tests plus one opt-in test; obsolete host-flake AI cases were retired or
+moved to their actual system-source owner. Counts are not a quota or coverage %.
 
-The baseline is the working tree at the start of this migration, **including the
-previously added symlink integration regression**, not the previous Git commit.
-Only tests owned by `update-daemon` are counted. The host and `daemon-framework`
-are separate repositories; their tests are not modified or counted here.
-
-| Baseline runner | Count |
-| --- | ---: |
-| Rust `#[test]` / `#[tokio::test]` functions (8 library + 33 integration) | 41 |
-| Python unittest methods (25 AI + 10 worker) | 35 |
-| Shell state-machine suite entry point | 1 |
-| **Total** | **77** |
-
-The shell script had one executable suite entry point, not individually registered
-test functions. Assertions, table rows, setup functions, fixture executables and
-Nix wrappers are not separate tests. The same counting convention is used after
-migration. The migration had no ignored tests or legacy runners hidden behind
-Rust wrappers; a later explicit opt-in real-Nix regression is documented below.
-
-Requested retention: `77 × 0.67 = 51.59`; nearest whole-test target: **52**.
-Actual retention is **67.53%** (25 fewer tests, **32.47%** reduction). An exact 33%
-reduction is impossible for this integer baseline. This is a migration accounting
-record, not a permanent quota that should constrain future regression coverage.
-
-## Original migration suite (52 tests)
-
-All cases run through one integration target, `tests/native.rs`. Shared fixtures
-are compiled once, without a blanket `allow(dead_code)`.
-
-| Module under `tests/cases/` | Tests | Essential contracts |
+| `tests/cases/` | Tests | Contracts |
 | --- | ---: | --- |
-| `ai.rs` | 8 | Committed sources, stable profile roots, cache selection, receipts, build gating, metadata failure, staleness, interrupted updates |
-| `process.rs` | 6 | Exit/output handling, output bounds, clean environment, descendant cleanup on completion/cancellation/future abandonment, graceful deadline cleanup, pre-spawn cancellation |
-| `source.rs` | 4 | Git failure propagation, fsmonitor prevention, unsafe Git trees/submodules, regular live-lock requirements |
-| `state.rs` | 4 | Atomic replacement and failure cleanup, lock inode trust/exclusion, state-directory trust, public status schema |
-| `system.rs` | 16 | Quarantine, next-boot staging, symlinks/helper integrity, approval, source/lock checks, candidate verification/races, manual readiness, catch-up, committed cleanup |
-| `transaction.rs` | 6 | Captured identity, complete preimages across crash phases, rollback retry, journal validation, unrelated live edits, cancellation-safe cleanup |
-| `worker.rs` | 8 | CLI/configuration boundaries, runtime probe, family/deployment locks, status-write failure, failed-job status, distinct AI lanes |
-| **Total** | **52** | |
+| `manifest.rs` | 7 | Independent Python v1 fixtures, real Git, capture/verify races, modes/symlinks, original/resolved locks, helper failures, system lock projection |
+| `vendor.rs` | 20 | Release trust, Pi integrity, independent profiles, holds, rollback, retention, status, CLI and interruption |
+| `http.rs` | 2 | Loopback TLS, HTTPS/redirect/status/body limits, cancellation/deadline |
+| `process.rs` | 6 | Output bounds, allowlisted environment/account HOME, errors, descendant cleanup and abandoned futures |
+| `source.rs` | 4 | Git failure/hook protection, unsafe trees, submodules and regular locks |
+| `state.rs` | 4 | Atomic persistence, lock inode/directory trust and public status schema |
+| `system.rs` | 16 | Quarantine, approval, source/lock races, verification, symlinks, next-boot staging and catch-up |
+| `transaction.rs` | 6 | Full/absent preimages, every journal phase, recovery retry, unrelated edits and cancellation-safe cleanup |
+| `worker.rs` | 8 | CLI/config boundaries, native runtime/root guard, family/deployment locks, status failures and lanes |
+| `source_graph.rs` | 1 opt-in | Current dirty local graphs, stable snapshots, remote-only persistence and live-lock preservation |
 
-List the actual registered tests (no Python/shell test runner needed):
+## Reproduction
 
 ```sh
 cargo test --locked -- --list
@@ -50,90 +28,102 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo fmt --all --check
 ```
 
-## Subsequent AI local-source regressions
+Default tests need Rust/Cargo, Git and util-linux. They use temporary directories,
+real local Git, a Rust subprocess fixture and offline metadata. TLS tests bind only
+to loopback, using a committed **public test-only** localhost key/certificate; no
+external services, provider credentials, real builds, root or live profiles are
+used. Nix package builds run the same suite.
 
-The current suite has **53 default tests and one ignored, opt-in test**. Added
-coverage checks that local snapshot changes invalidate AI receipts without a
-configuration commit, persistent locks exclude local pins, and untrusted helper
-root changes stop before builds. Existing boundary matrices also cover preparation
-and pruning failures, legacy receipts, and mismatched resolved-lock hashes.
+`tests/support/effects.rs` is a Cargo example, compiled by `cargo test`. Explicit
+`--test native`/`--all-targets` selections on a clean tree require first building
+`cargo build --locked --example test-effects` with matching target/profile flags.
+Its private sidecar configuration never comes from production environment
+variables. Unexpected commands fail closed instead of forwarding to real Nix.
+The shared offline metadata fixture records exact URLs; it cannot contact vendors.
 
-`tests/cases/ai_graph.rs` uses **real Nix and the production local-build helper**.
-It first reproduces the relative sibling failure with an obsolete pinned consumer
-and a removed root `follows` override. It then verifies that AI updates resolve the
-current dirty dependency graph, leave the live lock untouched, persist only remote
-pins, rebuild on a tracked sibling edit, and reuse unchanged snapshots. The outputs
-are already-realised fixture source paths, not compiled packages. No host updates,
-network access, root privileges, or service activation are needed. Nix store access
-is required, so this is intentionally separate from sandboxed package checks:
+The package publishes the fixture in a separate `testSupport` output, not the
+installed production output. Host rebuild/locking tests explicitly render private
+scripts and configure this driver. They exercise real native source verification,
+approval and lock ordering rather than the historical shell/Python updater.
+`testDriver` and `testConfig` passthru identify those test artifacts. The production
+CLI still loads only its embedded configuration and enforces privilege boundaries.
 
-```sh
-UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=/absolute/path/to/local-build.py \
-  cargo test --locked ai_updates_resolve_changed_local_graphs_with_real_nix -- --ignored
-```
-
-## What was retained, combined, and retired
-
-- The Python AI implementation and its 25 tests are gone. Source selection,
-  profile/receipt publication, cache projection (including renamed, aliased,
-  shared and corrupt nodes), stage cleanup, failure gating, timestamp boundaries
-  and notification throttling now exercise the real Rust implementation. Repeated
-  extension/profile/update failure tests form one boundary matrix; repeated cache
-  and staleness cases form contract-focused matrices, not legacy-test wrappers.
-- The Python worker implementation and its 10 tests are gone. CLI validation,
-  atomic status, interruption, environment isolation, contention/approval exit
-  codes and AI lane behavior now run against native Rust orchestration. The old
-  progress-pipe protocol, helper-FD allocation, exact phase callback sequences,
-  and legacy bar-signalling source-text checks are deliberately not preserved.
-- The shell suite is gone. Non-overlapping contracts were ported: delayed pins
-  stay frozen while the managed input advances after quarantine; verification
-  must be followed by a fresh baseline check; committing an already approved lock
-  may advance the revision; manual checks do not stage a boot; catch-up handles
-  missing/recent/expired/future timestamps; rollback restores approval metadata.
-- Overlapping native unit/integration tests were folded into behavior suites.
-  Low-level path predicate examples are replaced by real malicious-tree tests.
-  The GC-root workspace lifetime assertion lives with the symlink integration
-  rather than a separate test prescribing an exact workspace count. Legacy
-  journal-format compatibility and absence of legacy UI signals are not separate
-  test objectives. The production migration guards remain unchanged.
-- Crash recovery is strengthened rather than inferred from the old shell oracle:
-  full/absent/mixed metadata preimages are restored at every uncommitted phase;
-  failed rollback retains its journal; committed recovery only repeats cleanup;
-  cancellation cannot disable the cleanup runner.
-- Repeated historical runtime/config checks are replaced by native checks. The
-  packaged worker's runtime probe is invoked with an empty environment in the
-  Rust suite. Package passthru checks reuse the tested package derivation.
-
-## Test isolation and external dependencies
-
-`tests/support/effects.rs` is a Cargo example target compiled alongside tests. It
-provides Rust subprocess doubles for Nix, profiles, helpers, Git hooks and process
-supervision scenarios. `cargo test` (including a name filter) builds it automatically.
-For an explicit `--test native` or `--all-targets` selection on a clean tree, first
-run `cargo build --locked --example test-effects` with the same profile and target.
-Commands are selected by per-fixture sidecar metadata, not
-caller environment. Unexpected operations fail closed; fake Nix never forwards
-to the real executable. Fixtures use temporary directories and real local Git.
-No root, network, real Nix build, reboot, or service activation is needed for
-these default fixtures. The opt-in local-graph regression explicitly bypasses
-all subprocess doubles; see above.
-
-`src/worker.rs` contains the orchestration previously in `main.rs`, allowing these
-contracts to be tested without adding a production configuration override or
-weakening the CLI's root guard. The example is not installed. Tests that signal
-jobs signal an isolated Rust fixture process, not the test runner or host service.
-
-The shared source-preparation helper is an **external production dependency**, not
-a Python test implementation. Nix builds set `UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER`
-so the symlink regression executes that real helper, with Rust Nix doubles. Local
-standalone tests use the Rust helper double unless the same variable is supplied:
+### Shared helper integration
 
 ```sh
-UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=/absolute/path/to/local-build.py \
+UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=/absolute/path/to/native/local-build \
   cargo test --locked delayed_update_preserves_committed_symlinks
 ```
 
-The historical shell engine at `helpers/delayed-nixos-update.sh` remains solely
-because external host repositories still source that path. No test in this
-repository runs it; it is not installed. Migrating those consumers is a separate
-cross-repository change, not a reason to keep a duplicate test suite here.
+Use the **unwrapped** executable (`localBuild.unwrappedProgram`): the fixture must
+intercept Nix on PATH. Nix packaging supplies it via `localBuildTestHelper`.
+Production uses the wrapper with pinned runtime tools. Without the test variable,
+the default scenario uses the independent Rust helper double.
+
+For a network-free real-Nix local-graph regression, with Nix store access:
+
+```sh
+UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=/absolute/path/to/native/local-build \
+  cargo test --locked source_preparation_resolves_changed_local_graphs_with_real_nix -- --ignored
+```
+
+This test was moved from the retired AI engine to source preparation. It reproduces
+an obsolete sibling pin/follows failure, then checks current dirty graph resolution,
+repeatability, remote-only pruning and unchanged live locks. Outputs are already
+realised fixture source paths; no packages or live profiles are built/activated.
+
+## Python contract coverage map
+
+Names below omit the former `test_` prefix. Matrices retain individual scenarios;
+combining test entry points does not remove their assertions.
+
+### Eight rebuild identity tests
+
+| Former scenarios | Native replacement |
+| --- | --- |
+| `unchanged_and_lock_only_dirty_configuration`, `commit_during_build`, `lock_change_during_build`, `dirty_sibling_does_not_gate_approval`, `untracked_configuration_rejected` | `manifest_rejects_changes_after_capture_and_preserves_original_lock`; host rebuild integration also mutates files/commits/locks during checks |
+| `dirty_configuration_never_approved_by_later_commit` | `dirty_capture_does_not_become_eligible_after_commit` |
+| `native_cli_is_executed_without_interpreter`, `prepare_captures_before_disposable_lock_rewrite` | Native helper protocol fixture requires `--capture-root`; original/resolved-lock and bad-output/failure matrices; packaged empty-environment real-helper validation |
+
+Additional golden tests verify actual Python-produced manifest data and hash bytes,
+including Unicode/escaping, sorted keys, symlinks and executable bits. The native
+system approval hash has its own independently fixed historical assertion.
+
+### Thirty vendor tests
+
+| Former scenarios | Native replacement |
+| --- | --- |
+| `atomic_launch_and_failed_build_preserves_current`, `failed_realisation_removes_candidate_not_active_root`, `checksum_failure_is_closed` | Failed-build/receipt matrix; receipt checks and isolated per-tool activation |
+| `first_vendor_install_can_rollback_to_bootstrap` | Bootstrap rollback/toggle scenario |
+| `targeted_success_is_not_failed_by_an_unrelated_tool` | Separate targeted CLI outcome and aggregate health scenario |
+| `abandoned_candidate_root_is_cleaned_on_next_attempt`, `builder_does_not_evaluate_a_flake_or_move_gc_root` | Retention and no-worktree scenarios, strict fake-Nix arguments, plus opt-in real registered-root validation |
+| `rollback_remains_held_until_resume` | Rollback/hold/resume scenario and aggregate held-phase matrix |
+| `pi_failure_cannot_block_other_tools`, `unrelated_untracked_work_has_no_effect` | Per-tool failure isolation with the host Git directory removed |
+| `corrupt_tool_state_does_not_abort_other_updates`, `busy_owner_is_not_overwritten` | Corrupt-state/busy-lock matrix and unchanged active-owner bytes |
+| `stale_report_never_updates_or_fails_the_timer`, `network_failure_does_not_refresh_successful_check` | Read-only stale/network-failure scenario |
+| `latest_check_is_not_activation_and_no_implicit_downgrade`, `checked_and_activated_times_are_separate` | Check-only/current-link/freshness/downgrade scenario |
+| `no_change_skips_build_and_only_pi_depends_on_extensions` | No-change and packaging-input fingerprint invalidation scenario |
+| `receipt_and_link_recover_installed_version_without_status` | Receipt/link recovery, including failure after profile publication |
+| `bootstrap_stale_and_error_output`, `precedence_and_stale_reporting` | Bootstrap/future/expired/failed state, aggregate available/activated/current/held phases, native JSON status; separate Nix launcher precedence/argument tests |
+| `all_github_sources_and_exact_pi_integrity_completion` | All-provider discovery and exact-version registry request assertions |
+| `pi_lock_validation_and_existing_integrity`, `pi_registry_completion_rejects_tarball_mismatch`, `pi_rejects_non_registry_dependency_even_in_hashed_lock` | Pi signed-installer matrices, registry-only/no-link rules, exact tarballs, existing/invalid integrity types |
+| `github_rejects_wrong_tag_url_and_conflicting_checksums`, `github_rejects_prerelease_and_absent_digest`, `corrupt_checksum_manifest_fails_closed` | GitHub draft/prerelease/tag/URL/digest/checksum/duplicate-asset matrices |
+| `stable_version_validation`, `claude_version_and_checksum_required` | Stable-version/SRI and Claude-manifest matrices |
+| `subprocess_timeout` | Shared process deadline/descendant cleanup plus whole vendor-job cancellation |
+
+## Retired and retained historical coverage
+
+Old AI tests requiring host-flake evaluation, managed-input lock caches and shared
+profile receipts no longer describe the deployed vendor engine. System quarantine
+still needs managed-lock comparison, so its malformed/renamed/shared/aliased-node
+matrix remains in `manifest.rs`. Local-graph coverage remains in `source_graph.rs`.
+System transaction, source trust, process, status and locking cases are retained.
+
+The earlier 0.2 migration consolidated 77 heterogeneous tests into 52 native tests;
+that historical target is not applied to this migration. See [MIGRATION.md](MIGRATION.md).
+The historical shell helper remains solely for the external `nixos-capture`
+consumer; current host tests no longer source it.
+
+Real vendor validation is opt-in and uses the explicit private driver described in
+[nix/VENDOR.md](nix/VENDOR.md), never live update services. See
+[HOST-HELPERS.md](HOST-HELPERS.md) for recorded results and validation limitations.

@@ -1,5 +1,6 @@
 //! Rust-only subprocess doubles. Unexpected commands fail closed; nothing
 //! falls through to real Nix. Sidecar metadata confines effects to each fixture.
+mod metadata;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -101,41 +102,59 @@ impl Effect {
             has(args, "--no-update-lock-file"),
             "build must freeze its lock"
         );
-        if self.has("system-mode") {
-            return self.build_system(args).await;
+        ensure!(
+            self.has("system-mode"),
+            "vendor builds must never evaluate a flake"
+        );
+        self.build_system(args).await
+    }
+    async fn vendor_build(&self, args: &[String]) -> Result<()> {
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.path("calls"))?;
+        writeln!(log, "{}", serde_json::to_string(args)?)?;
+        ensure!(
+            !args
+                .iter()
+                .any(|arg| arg.starts_with("path:") || arg.contains('#')),
+            "host flake in vendor build"
+        );
+        let manifest = args
+            .windows(2)
+            .find(|p| p[0] == "manifestFile")
+            .context("missing manifest")?[1]
+            .clone();
+        let mut release: Value = serde_json::from_slice(&fs::read(manifest)?)?;
+        let tool = release["tool"].as_str().context("missing tool")?.to_owned();
+        self.pause(&format!("vendor-{tool}")).await?;
+        let out = Path::new(option(args, "--out-link")?);
+        let profile = self.path("built").join(
+            out.parent()
+                .context("generation")?
+                .file_name()
+                .context("generation name")?,
+        );
+        fs::create_dir_all(profile.join("share/vendor-ai"))?;
+        fs::create_dir_all(profile.join("bin"))?;
+        fs::write(profile.join("bin").join(&tool), "checked tool")?;
+        if self.has("wrong-receipt") {
+            release["version"] = "0.0.0".into();
         }
-        let installable = args.last().context("missing installable")?;
-        let stage = installable
-            .strip_prefix("path:")
-            .and_then(|s| s.split_once('#'))
-            .context("expected staged installable")?
-            .0;
-        let built_lock: Value =
-            serde_json::from_slice(&fs::read(Path::new(stage).join("flake.lock"))?)?;
-        let checked_lock: Value = serde_json::from_slice(&fs::read(self.path("observed-lock"))?)?;
-        ensure!(
-            built_lock == checked_lock,
-            "both AI builds must retain the prepared lock, not the pruned persistent lock"
-        );
-        if has(args, "--no-link") {
-            ensure!(
-                installable.ends_with("#checks.x86_64-linux.pi-extensions"),
-                "wrong gate"
-            );
-            return self.pause("extensions").await;
+        fs::write(
+            profile.join("share/vendor-ai/release.json"),
+            serde_json::to_vec(&release)?,
+        )?;
+        replace_link(&profile, out)?;
+        if self.has("block-status-after-build") {
+            let status = self.path(&format!("ai/vendor/{tool}/status.json"));
+            fs::remove_file(&status)?;
+            fs::create_dir(status)?;
         }
-        ensure!(
-            installable.ends_with("#packages.x86_64-linux.aiTools"),
-            "wrong profile"
-        );
-        self.pause("profile").await?;
-        let link = Path::new(option(args, "--out-link")?);
-        ensure!(
-            link == self.path("ai/current"),
-            "Nix must root the stable pathname"
-        );
-        fs::create_dir_all(self.path("new-profile"))?;
-        replace_link(&self.path("new-profile"), link)
+        if self.has("fail-after-root") {
+            bail!("failed after candidate realization");
+        }
+        Ok(())
     }
     async fn build_system(&self, args: &[String]) -> Result<()> {
         self.pause("build").await?;
@@ -167,10 +186,20 @@ impl Effect {
             bail!("missing helper arguments");
         };
         match (operation.as_str(), rest) {
+            ("preflight", [root]) => {
+                let output = Command::new("git")
+                    .args(["-C", root, "ls-files", "--others", "--exclude-standard"])
+                    .output()?;
+                ensure!(
+                    output.status.success() && output.stdout.is_empty(),
+                    "untracked files in source"
+                );
+                println!("{}", json!({"repositories":[root]}));
+            }
             ("prepare", [input, destination, flag]) => {
                 ensure!(!self.has("fail-prepare"), "injected preparation failure");
                 ensure!(
-                    flag == "--root-is-snapshot",
+                    flag == "--root-is-snapshot" || flag == "--capture-root",
                     "helper must use the captured root"
                 );
                 let dest = Path::new(destination).join("root");
@@ -188,7 +217,22 @@ impl Effect {
                     }});
                     fs::write(dest.join("flake.lock"), serde_json::to_vec(&lock)?)?;
                 }
-                println!("{}", json!({"flake": format!("path:{}", dest.display())}));
+                let mut result = json!({"flake": format!("path:{}", dest.display())});
+                if flag == "--capture-root" {
+                    let original = Path::new(destination).join(".approval-root");
+                    copy_tree(Path::new(input), &original)?;
+                    result["originalRoot"] = json!(original);
+                    if self.has("remote-drift") {
+                        let mut lock: Value =
+                            serde_json::from_slice(&fs::read(dest.join("flake.lock"))?)?;
+                        lock["nodes"]["stable"]["locked"]["rev"] = "changed".into();
+                        fs::write(dest.join("flake.lock"), serde_json::to_vec(&lock)?)?;
+                    }
+                }
+                if self.has("wrong-helper-root") {
+                    result["flake"] = "path:/wrong".into();
+                }
+                println!("{result}");
             }
             ("prune-lock", [_, path]) => {
                 ensure!(!self.has("fail-prune"), "injected pruning failure");
@@ -204,10 +248,6 @@ impl Effect {
                         .remove("local");
                     fs::write(path, serde_json::to_vec(&lock)?)?;
                 }
-            }
-            ("verify", [_, manifest]) => {
-                ensure!(!self.has("fail-verify"), "manifest rejected");
-                print!("{}", fs::read_to_string(manifest)?);
             }
             _ => bail!("unexpected helper command: {args:?}"),
         }
@@ -249,16 +289,7 @@ impl Effect {
                 }
             }
             "local-build" => return self.helper(args),
-            "python3" => {
-                let [isolated, _, operation, ..] = args else {
-                    bail!("missing verifier arguments")
-                };
-                ensure!(
-                    isolated == "-I" && operation == "verify",
-                    "Python is only used for isolated verification"
-                );
-                return self.helper(&args[2..]);
-            }
+            "nix-build" => self.vendor_build(args).await?,
             "hook" => {
                 self.mark("executed")?;
                 print!("token\0");
@@ -296,11 +327,46 @@ impl Effect {
             "descendants" | "orphan" => self.descendants().await?,
             "worker" => {
                 let config = serde_json::from_slice(&fs::read(self.path("config.json"))?)?;
-                return update_worker::worker::execute(
-                    &config,
-                    update_worker::job::Job::parse(args)?,
-                )
-                .await;
+                if args.first().is_some_and(|s| s == "source") {
+                    println!(
+                        "{}",
+                        update_worker::manifest::command(&config, &args[1..]).await?
+                    );
+                    return Ok(0);
+                }
+                let job = if args.first().is_some_and(|s| s == "ai-tools") {
+                    let operation = update_worker::vendor::Operation::parse(&args[1..])?;
+                    match operation {
+                        update_worker::vendor::Operation::Status(_) => {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&update_worker::vendor::reports(
+                                    &config
+                                ))?
+                            );
+                            return Ok(0);
+                        }
+                        update_worker::vendor::Operation::Rollback(_)
+                        | update_worker::vendor::Operation::Resume(_) => {
+                            update_worker::vendor::control(&config, &operation)?;
+                            return Ok(0);
+                        }
+                        _ => update_worker::job::Job::Vendor(operation),
+                    }
+                } else {
+                    update_worker::job::Job::parse(args)?
+                };
+                if self.has("metadata.json") {
+                    let client: metadata::Metadata =
+                        serde_json::from_slice(&fs::read(self.path("metadata.json"))?)?;
+                    return update_worker::worker::execute_with_metadata(
+                        &config,
+                        job,
+                        Some(&client),
+                    )
+                    .await;
+                }
+                return update_worker::worker::execute(&config, job).await;
             }
             role => bail!("unexpected effect role: {role}"),
         }
@@ -330,6 +396,9 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     fs::create_dir(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
+        if entry.file_name() == ".git" {
+            continue;
+        }
         let dest = to.join(entry.file_name());
         if entry.file_type()?.is_symlink() {
             std::os::unix::fs::symlink(fs::read_link(entry.path())?, dest)?;

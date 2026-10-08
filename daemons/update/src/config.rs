@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Embedded by the Nix build; never read from caller-controlled environment/CLI.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub flake_directory: PathBuf,
     pub state_directory: PathBuf,
@@ -12,7 +12,7 @@ pub struct Config {
     pub runtime_path: String,
     pub manual_inputs: Vec<String>,
     pub local_build_helper: PathBuf,
-    pub source_state_helper: PathBuf,
+    pub vendor: crate::vendor::VendorConfig,
     pub deployment_lock: PathBuf,
     pub active_system: PathBuf,
     pub system_profile: PathBuf,
@@ -28,7 +28,10 @@ impl Config {
             &self.state_directory,
             &self.ai_state_directory,
             &self.local_build_helper,
-            &self.source_state_helper,
+            &self.vendor.nixpkgs,
+            &self.vendor.recipe,
+            &self.vendor.extensions,
+            &self.vendor.ca_bundle,
             &self.deployment_lock,
             &self.active_system,
             &self.system_profile,
@@ -38,6 +41,9 @@ impl Config {
                 "configuration path must be absolute: {}",
                 path.display()
             );
+        }
+        for path in self.vendor.bootstrap.values() {
+            anyhow::ensure!(path.is_absolute(), "bootstrap path must be absolute");
         }
         anyhow::ensure!(
             !self.username.is_empty() && !self.username.starts_with('-'),

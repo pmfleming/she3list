@@ -6,3 +6,6 @@ result*
 .env.*
 *.pem
 *.key
+# Public self-signed localhost fixture, never a deployed credential.
+!tests/fixtures/localhost.pem
+!tests/fixtures/localhost.key

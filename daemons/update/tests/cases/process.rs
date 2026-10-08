@@ -33,6 +33,15 @@ async fn subprocess_environment_is_allowlisted() {
         .unwrap();
     let env: std::collections::BTreeMap<String, String> = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(env["PATH"], f.config.runtime_path);
+    assert_eq!(
+        env["HOME"],
+        nix::unistd::User::from_uid(nix::unistd::geteuid())
+            .unwrap()
+            .unwrap()
+            .dir
+            .to_str()
+            .unwrap()
+    );
     assert_eq!(env["GIT_CONFIG_GLOBAL"], "/dev/null");
     assert_eq!(env["GIT_NO_REPLACE_OBJECTS"], "1");
     for key in env.keys() {

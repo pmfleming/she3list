@@ -1,0 +1,71 @@
+{
+  "manifest": {
+    "version": 1,
+    "revision": "CAPTURED_REVISION",
+    "configuration": "3489f50d126d5e1f01a4cc05543c8ec7b348b2aca2ec864d62f8afa29d121623",
+    "lock": [
+      "file",
+      false,
+      "8b76f74419dc74b8ed6e7095484dc68cbec01b608487e481689e1c3d23b2e3f4"
+    ],
+    "eligible": true
+  },
+  "python_json": [
+    {
+      "value": {
+        "z": [
+          true,
+          null,
+          false,
+          123
+        ],
+        "\u00e9": "\ud83d\ude00\n\"\\",
+        "a": {
+          "empty": {},
+          "slash": "/"
+        }
+      },
+      "encoded": "{\"a\": {\"empty\": {}, \"slash\": \"/\"}, \"z\": [true, null, false, 123], \"\\u00e9\": \"\\ud83d\\ude00\\n\\\"\\\\\"}",
+      "hash": "c633e5eb3d9b30b62388994b4137030cfc539f9ddca3730e97e52e16ec02a8d7"
+    },
+    {
+      "value": {
+        "root": "root",
+        "version": 7,
+        "nodes": {
+          "root": {
+            "inputs": {
+              "nixpkgs": "nixpkgs"
+            }
+          },
+          "nixpkgs": {
+            "locked": {
+              "rev": "abc",
+              "lastModified": 1720000000
+            }
+          }
+        }
+      },
+      "encoded": "{\"nodes\": {\"nixpkgs\": {\"locked\": {\"lastModified\": 1720000000, \"rev\": \"abc\"}}, \"root\": {\"inputs\": {\"nixpkgs\": \"nixpkgs\"}}}, \"root\": \"root\", \"version\": 7}",
+      "hash": "43595d794a3d93f293109bb24ed3d17b53750a8b4832aae7706cc4daf8da566e"
+    },
+    {
+      "value": [
+        {
+          "nixpkgs": "/nix/store/pinned",
+          "recipe": "/nix/store/recipe",
+          "extensions": "/nix/store/extensions"
+        },
+        {
+          "tool": "pi",
+          "version": "1.2.3",
+          "assets": {},
+          "source": "https://example.org/\u00e9"
+        }
+      ],
+      "encoded": "[{\"extensions\": \"/nix/store/extensions\", \"nixpkgs\": \"/nix/store/pinned\", \"recipe\": \"/nix/store/recipe\"}, {\"assets\": {}, \"source\": \"https://example.org/\\u00e9\", \"tool\": \"pi\", \"version\": \"1.2.3\"}]",
+      "hash": "4016a03291900821f01b6d0df62a547b283594f1419284f633ad693b9a76a065"
+    }
+  ],
+  "configuration": "3489f50d126d5e1f01a4cc05543c8ec7b348b2aca2ec864d62f8afa29d121623"
+}
