@@ -1,5 +1,6 @@
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::{collections::BTreeMap, path::PathBuf, str::FromStr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -73,6 +74,15 @@ pub struct Release {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub npm_integrities: Option<BTreeMap<String, String>>,
 }
+impl Release {
+    pub fn fingerprint(&self, config: &VendorConfig) -> Result<String> {
+        let mut inputs = json!({"nixpkgs":config.nixpkgs,"recipe":config.recipe});
+        if self.tool == Tool::Pi {
+            inputs["extensions"] = json!(config.extensions);
+        }
+        crate::encoding::fingerprint(&json!([inputs, self]))
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VendorConfig {
     pub nixpkgs: PathBuf,
@@ -104,29 +114,19 @@ pub struct ToolState {
     pub tool: Tool,
     #[serde(default)]
     pub phase: ToolPhase,
-    #[serde(default)]
     pub installed_version: Option<String>,
-    #[serde(default)]
     pub latest_version: Option<String>,
-    #[serde(default)]
     pub latest_release: Option<Release>,
     #[serde(default)]
     pub origin: String,
-    #[serde(default)]
     pub profile: Option<PathBuf>,
-    #[serde(default)]
     pub last_activation: Option<u64>,
-    #[serde(default)]
     pub last_successful_check: Option<u64>,
-    #[serde(default)]
     pub last_attempt: Option<u64>,
-    #[serde(default)]
     pub finished_at: Option<u64>,
-    #[serde(default)]
     pub hold: Option<Hold>,
     #[serde(default)]
     pub stale: bool,
-    #[serde(default)]
     pub error: Option<String>,
 }
 impl ToolState {
@@ -147,6 +147,10 @@ impl ToolState {
             stale: true,
             error: None,
         }
+    }
+    pub(super) fn fail(&mut self, error: impl std::fmt::Display) {
+        self.phase = ToolPhase::Failed;
+        self.error = Some(format!("{error:#}").chars().take(8000).collect());
     }
     pub fn problem(&self) -> Option<String> {
         (self.stale || matches!(self.phase, ToolPhase::Failed | ToolPhase::Held)).then(|| {

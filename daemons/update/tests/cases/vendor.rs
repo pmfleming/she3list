@@ -1,9 +1,9 @@
 use crate::{
-    common::{Fixture, wait_for},
+    common::{Fixture, cli, wait_for},
     metadata::Metadata,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, time::Duration};
+use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
 use update_worker::{
     fs::{hash, lock},
     job::{Job, now},
@@ -31,6 +31,22 @@ impl Harness {
             h.publish(tool, "1.2.3");
         }
         h
+    }
+    async fn pending_upgrade() -> (Self, Option<PathBuf>) {
+        let mut h = Self::new();
+        assert_eq!(h.run(&[Tool::Claude], false).await, 0);
+        let current = h.pointer("current");
+        assert!(current.is_some());
+        h.publish(Tool::Claude, "1.2.4");
+        (h, current)
+    }
+    // Inspect links independently of the profile manager being tested.
+    fn pointer(&self, name: &str) -> Option<PathBuf> {
+        match fs::read_link(self.f.root().join("ai/vendor/claude").join(name)) {
+            Ok(path) => Some(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("read {name} pointer: {error}"),
+        }
     }
     fn profiles(&self) -> Profiles<'_> {
         Profiles {
@@ -395,36 +411,24 @@ async fn unchanged_release_skips_build_and_only_pi_depends_on_extensions() {
 }
 #[tokio::test]
 async fn checks_refresh_freshness_not_activation_and_no_automatic_downgrades() {
-    let mut h = Harness::new();
-    h.run(&[Tool::Claude], false).await;
-    let installed = h.profiles().link(Tool::Claude, "current").unwrap();
-    h.publish(Tool::Claude, "1.2.4");
+    let (mut h, installed) = Harness::pending_upgrade().await;
     assert_eq!(h.run(&[Tool::Claude], true).await, 0);
-    assert_eq!(
-        h.profiles().link(Tool::Claude, "current").unwrap(),
-        installed
-    );
+    assert_eq!(h.pointer("current"), installed);
     let state = h.state(Tool::Claude);
     assert_eq!(state.phase, ToolPhase::Available);
     assert!(state.finished_at.is_some());
     assert!(!state.stale);
     h.publish(Tool::Claude, "1.2.2");
     assert_eq!(h.run(&[Tool::Claude], false).await, 1);
-    assert_eq!(
-        h.profiles().link(Tool::Claude, "current").unwrap(),
-        installed
-    );
+    assert_eq!(h.pointer("current"), installed);
     assert!(h.state(Tool::Claude).error.unwrap().contains("downgrade"));
 }
 #[tokio::test]
 async fn rollback_holds_before_publication_and_resume_is_explicit() {
-    let mut h = Harness::new();
-    h.run(&[Tool::Claude], false).await;
-    let first = h.profiles().link(Tool::Claude, "current").unwrap();
-    h.publish(Tool::Claude, "1.2.4");
+    let (h, first) = Harness::pending_upgrade().await;
     h.run(&[Tool::Claude], false).await;
     vendor::control(&h.f.config, &Operation::Rollback(Tool::Claude)).unwrap();
-    assert_eq!(h.profiles().link(Tool::Claude, "current").unwrap(), first);
+    assert_eq!(h.pointer("current"), first);
     assert_eq!(h.run(&[Tool::Claude], false).await, 1);
     let state = h.state(Tool::Claude);
     assert_eq!(state.phase, ToolPhase::Held);
@@ -442,19 +446,8 @@ async fn first_install_rolls_back_to_retained_bootstrap_and_can_toggle_back() {
     h.run(&[Tool::Claude], false).await;
     vendor::control(&h.f.config, &Operation::Rollback(Tool::Claude)).unwrap();
     assert_eq!(h.state(Tool::Claude).origin, "bootstrap");
-    assert!(
-        h.profiles()
-            .link(Tool::Claude, "current")
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        h.profiles()
-            .link(Tool::Claude, "previous")
-            .unwrap()
-            .unwrap()
-            .exists()
-    );
+    assert!(h.pointer("current").is_none());
+    assert!(h.pointer("previous").unwrap().exists());
     vendor::control(&h.f.config, &Operation::Rollback(Tool::Claude)).unwrap();
     assert_eq!(h.state(Tool::Claude).origin, "vendor");
     assert!(h.state(Tool::Claude).hold.is_some());
@@ -462,16 +455,10 @@ async fn first_install_rolls_back_to_retained_bootstrap_and_can_toggle_back() {
 #[tokio::test]
 async fn failed_build_or_receipt_preserves_current_and_removes_candidate_root() {
     for failure in ["fail-vendor-claude", "wrong-receipt", "fail-after-root"] {
-        let mut h = Harness::new();
-        h.run(&[Tool::Claude], false).await;
-        let installed = h.profiles().link(Tool::Claude, "current").unwrap();
-        h.publish(Tool::Claude, "1.2.4");
+        let (h, installed) = Harness::pending_upgrade().await;
         h.f.mark(failure);
         assert_eq!(h.run(&[Tool::Claude], false).await, 1, "{failure}");
-        assert_eq!(
-            h.profiles().link(Tool::Claude, "current").unwrap(),
-            installed
-        );
+        assert_eq!(h.pointer("current"), installed);
         assert_eq!(
             fs::read_dir(h.profiles().directory(Tool::Claude).join("generations"))
                 .unwrap()
@@ -578,9 +565,13 @@ async fn stale_reporting_is_read_only_and_network_failure_does_not_refresh_check
     let calls = h.calls();
     let requests = h.metadata.requests.lock().unwrap().len();
     assert_eq!(
-        worker::execute_with_metadata(&h.f.config, Job::AiStale, Some(&h.metadata))
-            .await
-            .unwrap(),
+        worker::execute_with_metadata(
+            &h.f.config,
+            Job::Vendor(Operation::Stale),
+            Some(&h.metadata)
+        )
+        .await
+        .unwrap(),
         0
     );
     let job = h.f.json("state/jobs/ai-tools-stale.json");
@@ -666,15 +657,39 @@ async fn cancellation_cleans_candidate_groups_and_releases_all_locks() {
     );
 }
 #[test]
+fn sparse_status_keeps_optional_defaults_but_never_defaults_tool_identity() {
+    for tool in Tool::ALL {
+        let state: vendor::ToolState = serde_json::from_value(json!({"tool": tool})).unwrap();
+        assert_eq!(state.phase, ToolPhase::NeverChecked);
+        let value = serde_json::to_value(state).unwrap();
+        for field in [
+            "installed_version",
+            "latest_version",
+            "latest_release",
+            "profile",
+            "last_activation",
+            "last_successful_check",
+            "last_attempt",
+            "finished_at",
+            "hold",
+            "error",
+        ] {
+            assert_eq!(value.get(field), Some(&Value::Null), "{field}");
+        }
+    }
+    for value in [
+        json!({}),
+        json!({"tool": "other"}),
+        json!({"tool":"pi", "last_attempt":"invalid"}),
+    ] {
+        assert!(serde_json::from_value::<vendor::ToolState>(value).is_err());
+    }
+}
+
+#[test]
 fn native_ai_cli_has_no_production_configuration_or_execution_override() {
     for args in [vec!["--help"], vec!["--version"]] {
-        assert!(
-            std::process::Command::new(env!("CARGO_BIN_EXE_ai-tools"))
-                .args(args)
-                .status()
-                .unwrap()
-                .success()
-        );
+        assert!(cli(env!("CARGO_BIN_EXE_ai-tools"), &args).status.success());
     }
     for args in [
         vec![],
@@ -689,12 +704,7 @@ fn native_ai_cli_has_no_production_configuration_or_execution_override() {
             Operation::parse(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()).is_err()
         );
         assert_eq!(
-            std::process::Command::new(env!("CARGO_BIN_EXE_ai-tools"))
-                .args(args)
-                .output()
-                .unwrap()
-                .status
-                .code(),
+            cli(env!("CARGO_BIN_EXE_ai-tools"), &args).status.code(),
             Some(2)
         );
     }

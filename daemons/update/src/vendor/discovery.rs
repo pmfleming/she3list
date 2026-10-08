@@ -209,13 +209,7 @@ async fn github_assets(
     )?;
     let bytes = client.get(&sums.url).await?;
     verify(&bytes, &sums)?;
-    let mut checksums = BTreeMap::new();
-    for line in std::str::from_utf8(&bytes)?.lines() {
-        let (digest, name) = line
-            .split_once(char::is_whitespace)
-            .context("malformed vendor checksum manifest")?;
-        checksums.insert(name.trim_start().trim_start_matches('*'), sha256(digest)?);
-    }
+    let checksums = checksums(&bytes)?;
     names
         .into_iter()
         .map(|(key, name)| {
@@ -230,6 +224,36 @@ async fn github_assets(
         })
         .collect()
 }
+fn checksums(bytes: &[u8]) -> Result<BTreeMap<&str, String>> {
+    std::str::from_utf8(bytes)?
+        .lines()
+        .map(|line| {
+            let (digest, name) = line
+                .split_once(char::is_whitespace)
+                .context("malformed vendor checksum manifest")?;
+            Ok((name.trim_start().trim_start_matches('*'), sha256(digest)?))
+        })
+        .collect()
+}
+
+async fn registry_integrity(client: &impl Metadata, name: &str, entry: &Value) -> Result<String> {
+    let package = name
+        .rsplit_once("node_modules/")
+        .map_or(name, |(_, name)| name);
+    let locked = string(entry, "version")?;
+    let _: Version = locked.parse()?;
+    let metadata = json(
+        client,
+        &format!("https://registry.npmjs.org/{package}/{locked}"),
+    )
+    .await?;
+    ensure!(
+        metadata["dist"]["tarball"] == entry["resolved"],
+        "registry URL disagrees with Pi lock: {name}"
+    );
+    Ok(string(&metadata["dist"], "integrity")?.to_owned())
+}
+
 fn integrity(value: &str) -> bool {
     let Some(encoded) = value
         .strip_prefix("sha256-")
@@ -279,29 +303,13 @@ async fn pi_integrities(
             entry["integrity"].is_null() || entry["integrity"].is_string(),
             "invalid Pi integrity type: {name}"
         );
-        let hash = if let Some(hash) = entry["integrity"].as_str().filter(|s| !s.is_empty()) {
-            hash.to_owned()
-        } else {
-            let package = name
-                .rsplit("node_modules/")
-                .next()
-                .context("invalid npm package path")?;
-            let locked = string(entry, "version")?;
-            let _: Version = locked.parse()?;
-            let metadata = json(
-                client,
-                &format!("https://registry.npmjs.org/{package}/{locked}"),
-            )
-            .await?;
-            ensure!(
-                metadata["dist"]["tarball"] == resolved,
-                "registry URL disagrees with Pi lock: {name}"
-            );
-            let hash = string(&metadata["dist"], "integrity")?.to_owned();
-            missing.insert(name.clone(), hash.clone());
-            hash
+        let hash: &str = match entry["integrity"].as_str().filter(|s| !s.is_empty()) {
+            Some(hash) => hash,
+            None => missing
+                .entry(name.clone())
+                .or_insert(registry_integrity(client, name, entry).await?),
         };
-        ensure!(integrity(&hash), "unpinned Pi dependency: {name}");
+        ensure!(integrity(hash), "unpinned Pi dependency: {name}");
     }
     Ok(missing)
 }

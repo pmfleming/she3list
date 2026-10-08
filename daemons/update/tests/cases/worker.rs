@@ -1,19 +1,22 @@
-use crate::common::Fixture;
+use crate::common::{Fixture, cli};
 use std::{fs, process::Command};
-use update_worker::{config::Config, fs::lock, job::Job, worker};
+use update_worker::{
+    config::Config,
+    fs::lock,
+    job::Job,
+    vendor::{Operation, Tool},
+    worker,
+};
+
+fn job(name: &str) -> Job {
+    Job::parse(&[name.into()]).unwrap()
+}
 
 #[test]
 fn cli_accepts_only_finite_operations_and_has_no_configuration_override() {
     let binary = env!("CARGO_BIN_EXE_update-worker");
     for args in [vec!["--help"], vec!["--version"], vec![]] {
-        assert!(
-            Command::new(binary)
-                .args(args)
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+        assert!(cli(binary, &args).status.success());
     }
     for args in [
         vec!["exec"],
@@ -25,15 +28,13 @@ fn cli_accepts_only_finite_operations_and_has_no_configuration_override() {
         vec!["--config", "/tmp/evil"],
     ] {
         assert!(Job::parse(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()).is_err());
-        assert!(
-            !Command::new(binary)
-                .args(args)
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+        assert!(!cli(binary, &args).status.success());
     }
+    assert_eq!(
+        job("ai-update"),
+        Job::Vendor(Operation::Update(Tool::ALL.to_vec(), false))
+    );
+    assert_eq!(job("ai-stale"), Job::Vendor(Operation::Stale));
     assert_eq!(
         Job::parse(&["check-delayed".into()]).unwrap(),
         Job::Check(false)
@@ -177,7 +178,7 @@ async fn deployment_and_state_locks_block_effects_without_deadlocking_approval()
 async fn failed_status_publication_stops_before_effects_and_releases_family_lock() {
     let f = Fixture::new();
     fs::create_dir_all(f.root().join("state/jobs/ai-tools.json")).unwrap();
-    assert!(worker::execute(&f.config, Job::AiUpdate).await.is_err());
+    assert!(worker::execute(&f.config, job("ai-update")).await.is_err());
     assert!(f.calls().is_empty());
     assert!(
         lock(&f.root().join("state/jobs/ai-tools.lock"), false)
@@ -187,7 +188,7 @@ async fn failed_status_publication_stops_before_effects_and_releases_family_lock
     // A later phase publication failure must stop before building as well.
     fs::create_dir(f.root().join("status.json")).unwrap();
     let mut status =
-        update_worker::job::Status::new(f.root().join("status.json"), &Job::AiStale).unwrap();
+        update_worker::job::Status::new(f.root().join("status.json"), &job("ai-stale")).unwrap();
     assert!(
         update_worker::vendor::batch(
             &f.config,
@@ -229,15 +230,18 @@ fn job_failure_is_reported_without_publishing_or_using_caller_overrides() {
 #[tokio::test]
 async fn ai_lanes_share_a_family_but_publish_separate_status() {
     let f = Fixture::new();
-    assert_eq!(Job::AiUpdate.family(), Job::AiStale.family());
-    assert_ne!(Job::AiUpdate.lane(), Job::AiStale.lane());
-    worker::execute(&f.config, Job::AiStale).await.unwrap();
+    assert_eq!(job("ai-update").family(), job("ai-stale").family());
+    assert_ne!(job("ai-update").lane(), job("ai-stale").lane());
+    worker::execute(&f.config, job("ai-stale")).await.unwrap();
     assert_eq!(f.json("state/jobs/ai-tools-stale.json")["phase"], "stale");
     let before = f.read("state/jobs/ai-tools-stale.json");
     let held = lock(&f.root().join("state/jobs/ai-tools.lock"), false)
         .unwrap()
         .unwrap();
-    assert_eq!(worker::execute(&f.config, Job::AiUpdate).await.unwrap(), 75);
+    assert_eq!(
+        worker::execute(&f.config, job("ai-update")).await.unwrap(),
+        75
+    );
     assert!(!f.root().join("state/jobs/ai-tools.json").exists());
     assert_eq!(f.read("state/jobs/ai-tools-stale.json"), before);
     drop(held);

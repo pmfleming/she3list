@@ -26,6 +26,20 @@ async fn quarantine_freezes_delayed_inputs_then_stages_only_for_next_boot() {
         f.json("flake/flake.lock")["nodes"]["fast"]["locked"]["rev"],
         "late-fast"
     );
+    let builds: Vec<_> = f
+        .calls()
+        .into_iter()
+        .filter(|args| args[0] == "build")
+        .collect();
+    assert_eq!(builds.len(), 2);
+    let target = format!(
+        "#nixosConfigurations.{}.config.system.build.toplevel",
+        f.config.host_name
+    );
+    for args in builds {
+        assert!(args.iter().any(|arg| arg == "--no-update-lock-file"));
+        assert_eq!(args.iter().filter(|arg| arg.ends_with(&target)).count(), 1);
+    }
     assert_eq!(f.read("switch-mode"), b"boot\n");
     assert_eq!(f.json("status.json")["phase"], "staged");
     assert_eq!(f.profile("active"), f.root().join("original"));
@@ -142,11 +156,7 @@ async fn only_an_approved_unchanged_baseline_may_discover_updates() {
         match scenario {
             "no-approval" => fs::remove_file(f.root().join("state/approval.json")).unwrap(),
             "lock" => fs::write(f.config.flake_directory.join("flake.lock"), "unapproved").unwrap(),
-            "active-system" => {
-                fs::remove_file(&f.config.active_system).unwrap();
-                std::os::unix::fs::symlink(f.root().join("candidate"), &f.config.active_system)
-                    .unwrap();
-            }
+            "active-system" => f.point_at_candidate(&f.config.active_system),
             _ => {
                 if scenario == "hidden" {
                     f.git(&["update-index", "--assume-unchanged", "source"]);
@@ -271,8 +281,7 @@ async fn post_boot_recovery_approves_the_captured_revision_not_current_head() {
     .unwrap();
     transaction::install_lock(&f.config, b"candidate-lock").unwrap();
     tx.phase(&f.config, transaction::Phase::BootStaged).unwrap();
-    fs::remove_file(&f.config.active_system).unwrap();
-    std::os::unix::fs::symlink(f.root().join("candidate"), &f.config.active_system).unwrap();
+    f.point_at_candidate(&f.config.active_system);
     fs::write(f.config.flake_directory.join("source"), "concurrent").unwrap();
     f.commit("concurrent");
     f.system_job(Job::Apply).await.unwrap();

@@ -35,15 +35,15 @@ impl Config {
             &self.deployment_lock,
             &self.active_system,
             &self.system_profile,
-        ] {
+        ]
+        .into_iter()
+        .chain(self.vendor.bootstrap.values())
+        {
             anyhow::ensure!(
                 path.is_absolute(),
                 "configuration path must be absolute: {}",
                 path.display()
             );
-        }
-        for path in self.vendor.bootstrap.values() {
-            anyhow::ensure!(path.is_absolute(), "bootstrap path must be absolute");
         }
         anyhow::ensure!(
             !self.username.is_empty() && !self.username.starts_with('-'),
@@ -52,7 +52,7 @@ impl Config {
         anyhow::ensure!(
             self.runtime_path
                 .split(':')
-                .all(|p| !p.is_empty() && std::path::Path::new(p).is_absolute()),
+                .all(|p| std::path::Path::new(p).is_absolute()),
             "runtime PATH must be absolute"
         );
         Ok(())

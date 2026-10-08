@@ -1,7 +1,8 @@
 # Rust quality review
 
-Historical 0.2 refactor measurements. For the subsequent native host-helper/vendor
-migration and its different scope, see [HOST-HELPERS.md](HOST-HELPERS.md).
+Historical 0.2 refactor measurements. See [QUALITY-REVIEW.md](QUALITY-REVIEW.md)
+for the current post-migration review, and [HOST-HELPERS.md](HOST-HELPERS.md) for
+native host-helper/vendor migration measurements with a different scope.
 
 ## Baseline and method
 

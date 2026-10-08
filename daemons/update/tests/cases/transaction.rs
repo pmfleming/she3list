@@ -70,9 +70,7 @@ async fn recovery_restores_complete_preimages_at_every_uncommitted_phase() {
             let preimage = tx.original_metadata.clone();
             transaction::install_lock(&f.config, b"new-lock").unwrap();
             if matches!(phase, Phase::ProfileInstalled | Phase::BootStaged) {
-                fs::remove_file(&f.config.system_profile).unwrap();
-                std::os::unix::fs::symlink(f.root().join("candidate"), &f.config.system_profile)
-                    .unwrap();
+                f.point_at_candidate(&f.config.system_profile);
             }
             tx.phase(&f.config, phase).unwrap();
             transaction::write_approval(&f.config, &tx.candidate).unwrap();

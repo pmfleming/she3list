@@ -47,12 +47,15 @@ impl Effect {
         .await?;
         Ok(())
     }
-    async fn nix(&self, args: &[String]) -> Result<()> {
+    fn log_call(&self, args: &[String]) -> Result<()> {
         let mut log = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.path("calls"))?;
-        writeln!(log, "{}", serde_json::to_string(args)?)?;
+        Ok(writeln!(log, "{}", serde_json::to_string(args)?)?)
+    }
+    async fn nix(&self, args: &[String]) -> Result<()> {
+        self.log_call(args)?;
         match args.first().map(String::as_str) {
             Some("flake") => match args.get(1).map(String::as_str) {
                 Some("update") => self.update_lock(args).await?,
@@ -61,7 +64,7 @@ impl Effect {
                 _ => bail!("unexpected flake command: {args:?}"),
             },
             Some("eval") => println!("{{}}"), // Root has no local inputs.
-            Some("build") => self.build(args).await?,
+            Some("build") => self.build_system(args).await?,
             _ => bail!("unexpected Nix command: {args:?}"),
         }
         Ok(())
@@ -97,23 +100,8 @@ impl Effect {
         )?;
         Ok(())
     }
-    async fn build(&self, args: &[String]) -> Result<()> {
-        ensure!(
-            has(args, "--no-update-lock-file"),
-            "build must freeze its lock"
-        );
-        ensure!(
-            self.has("system-mode"),
-            "vendor builds must never evaluate a flake"
-        );
-        self.build_system(args).await
-    }
     async fn vendor_build(&self, args: &[String]) -> Result<()> {
-        let mut log = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.path("calls"))?;
-        writeln!(log, "{}", serde_json::to_string(args)?)?;
+        self.log_call(args)?;
         ensure!(
             !args
                 .iter()
@@ -157,6 +145,14 @@ impl Effect {
         Ok(())
     }
     async fn build_system(&self, args: &[String]) -> Result<()> {
+        ensure!(
+            has(args, "--no-update-lock-file"),
+            "build must freeze its lock"
+        );
+        ensure!(
+            self.has("system-mode"),
+            "vendor builds must never evaluate a flake"
+        );
         self.pause("build").await?;
         if has(args, "--print-out-paths") {
             if self.has("edit-during-verify") {
@@ -208,26 +204,24 @@ impl Effect {
                 if self.has("change-helper-source") {
                     fs::write(dest.join("source"), "changed")?;
                 }
-                if self.has("local-source") {
-                    let mut lock: Value =
-                        serde_json::from_slice(&fs::read(dest.join("flake.lock"))?)?;
-                    lock["nodes"]["root"]["inputs"]["local"] = "local".into();
-                    lock["nodes"]["local"] = json!({"locked": {
-                        "path": format!("/nix/store/{}-source", update_worker::fs::hash(&fs::read(self.path("local-source"))?))
-                    }});
-                    fs::write(dest.join("flake.lock"), serde_json::to_vec(&lock)?)?;
-                }
                 let mut result = json!({"flake": format!("path:{}", dest.display())});
                 if flag == "--capture-root" {
                     let original = Path::new(destination).join(".approval-root");
                     copy_tree(Path::new(input), &original)?;
                     result["originalRoot"] = json!(original);
-                    if self.has("remote-drift") {
-                        let mut lock: Value =
-                            serde_json::from_slice(&fs::read(dest.join("flake.lock"))?)?;
-                        lock["nodes"]["stable"]["locked"]["rev"] = "changed".into();
-                        fs::write(dest.join("flake.lock"), serde_json::to_vec(&lock)?)?;
+                }
+                let remote_drift = flag == "--capture-root" && self.has("remote-drift");
+                if self.has("local-source") || remote_drift {
+                    let path = dest.join("flake.lock");
+                    let mut lock: Value = serde_json::from_slice(&fs::read(&path)?)?;
+                    if self.has("local-source") {
+                        lock["nodes"]["root"]["inputs"]["local"] = "local".into();
+                        lock["nodes"]["local"] = json!({"locked": {"path": format!("/nix/store/{}-source", update_worker::fs::hash(&fs::read(self.path("local-source"))?))}});
                     }
+                    if remote_drift {
+                        lock["nodes"]["stable"]["locked"]["rev"] = "changed".into();
+                    }
+                    fs::write(path, serde_json::to_vec(&lock)?)?;
                 }
                 if self.has("wrong-helper-root") {
                     result["flake"] = "path:/wrong".into();

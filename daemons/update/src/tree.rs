@@ -1,9 +1,48 @@
 //! Snapshot traversal never follows directory symlinks. Hash encoding is part of
 //! the durable approval contract; keep the original sorted JSON representation.
-use crate::fs::{hash, open_regular, read_regular};
+use crate::fs::{file_hash, hash, open_regular, optional_metadata, read_regular};
 use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, os::unix::fs::PermissionsExt, path::Path};
+
+// The entry wire format is shared, but manifest and approval hash encodings are not.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FileIdentity {
+    File(FileTag, bool, String),
+    Link(LinkTag, String),
+}
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub enum FileTag {
+    #[serde(rename = "file")]
+    File,
+}
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub enum LinkTag {
+    #[serde(rename = "symlink")]
+    Link,
+}
+pub fn file_identity(path: &Path) -> Result<Option<FileIdentity>> {
+    let Some(metadata) = optional_metadata(path)? else {
+        return Ok(None);
+    };
+    Ok(Some(if metadata.is_symlink() {
+        FileIdentity::Link(
+            LinkTag::Link,
+            fs::read_link(path)?
+                .to_str()
+                .context("non-UTF8 link")?
+                .into(),
+        )
+    } else {
+        ensure!(
+            metadata.is_file(),
+            "unsupported configuration file: {}",
+            path.display()
+        );
+        FileIdentity::File(FileTag::File, executable(&metadata), file_hash(path)?)
+    }))
+}
 
 pub(crate) fn walk(
     root: &Path,
@@ -45,7 +84,7 @@ pub fn validate(root: &Path) -> Result<()> {
 }
 
 pub fn identity(root: &Path) -> Result<String> {
-    let mut entries = BTreeMap::<String, Value>::new();
+    let mut entries = BTreeMap::new();
     walk(root, Path::new(""), &mut |relative, kind| {
         if kind.is_dir() || relative == Path::new("flake.lock") {
             return Ok(true);
@@ -55,16 +94,7 @@ pub fn identity(root: &Path) -> Result<String> {
             .context("non-UTF8 source name")?
             .to_owned();
         let path = root.join(relative);
-        let value = if kind.is_symlink() {
-            json!(["symlink", fs::read_link(path)?])
-        } else {
-            ensure!(kind.is_file(), "unsupported source type");
-            json!([
-                "file",
-                executable(&fs::metadata(&path)?),
-                hash(&fs::read(path)?)
-            ])
-        };
+        let value = file_identity(&path)?.context("source entry disappeared")?;
         entries.insert(name, value);
         Ok(true)
     })?;

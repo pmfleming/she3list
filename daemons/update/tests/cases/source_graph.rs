@@ -54,14 +54,19 @@ async fn source_preparation_resolves_changed_local_graphs_with_real_nix() {
         commit(&path);
     }
     let consumer = f.root().join("consumer");
-    fs::write(
-        consumer.join("flake.nix"),
-        r#"{
-      inputs.legacy.url = "git+file:../retired";
-      outputs = { self, legacy }: { payload = legacy.outPath; };
-    }"#,
-    )
-    .unwrap();
+    let consumer_input = |input: &str, directory: &str| {
+        fs::write(
+            consumer.join("flake.nix"),
+            format!(
+                r#"{{
+          inputs.{input}.url = "git+file:../{directory}";
+          outputs = {{ self, {input} }}: {{ payload = {input}.outPath; }};
+        }}"#
+            ),
+        )
+        .unwrap();
+    };
+    consumer_input("legacy", "retired");
     commit(&consumer);
     let root_flake = |legacy: bool| {
         format!(
@@ -104,14 +109,7 @@ async fn source_preparation_resolves_changed_local_graphs_with_real_nix() {
     )
     .unwrap();
     f.commit("retire old root input without refreshing local pins");
-    fs::write(
-        consumer.join("flake.nix"),
-        r#"{
-      inputs.sibling.url = "git+file:../sibling";
-      outputs = { self, sibling }: { payload = sibling.outPath; };
-    }"#,
-    )
-    .unwrap();
+    consumer_input("sibling", "sibling");
     fs::remove_dir_all(f.root().join("retired")).unwrap();
     // Prove this graph really fails without local-source preparation.
     let stage = f.source().stage().await.unwrap();

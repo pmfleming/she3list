@@ -2,7 +2,6 @@
 use super::model::{Hold, Release, Tool, ToolPhase, ToolState, Version};
 use crate::{
     config::Config,
-    encoding::fingerprint,
     fs::{atomic_link, private_directory, read_json, remove, sync_dir, write_json},
     job::{now, recent},
     process::Runner,
@@ -62,10 +61,11 @@ impl Profiles<'_> {
         Ok(Some(target))
     }
     pub fn installed(&self, tool: Tool) -> Result<Option<Release>> {
-        let Some(profile) = self.link(tool, "current")? else {
-            return Ok(None);
-        };
-        let release: Option<Release> = read_json(&profile.join("share/vendor-ai/release.json"))?;
+        let release: Option<Release> = self
+            .link(tool, "current")?
+            .map(|profile| read_json(&profile.join("share/vendor-ai/release.json")))
+            .transpose()?
+            .flatten();
         if let Some(release) = &release {
             ensure!(
                 release.tool == tool,
@@ -124,8 +124,7 @@ impl Profiles<'_> {
     pub fn report(&self, tool: Tool) -> ToolState {
         self.status(tool).unwrap_or_else(|error| {
             let mut state = ToolState::empty(tool);
-            state.phase = ToolPhase::Failed;
-            state.error = Some(format!("Cannot read {tool} state: {error:#}"));
+            state.fail(format!("Cannot read {tool} state: {error:#}"));
             state
         })
     }
@@ -136,24 +135,12 @@ impl Profiles<'_> {
             0o644,
         )
     }
-    pub fn fingerprint(&self, release: &Release) -> Result<String> {
-        let mut inputs =
-            json!({"nixpkgs":self.config.vendor.nixpkgs,"recipe":self.config.vendor.recipe});
-        if release.tool == Tool::Pi {
-            inputs["extensions"] = json!(self.config.vendor.extensions);
-        }
-        fingerprint(&json!([inputs, release]))
-    }
     pub fn current_fingerprint(&self, tool: Tool) -> Result<Option<String>> {
-        let Some(profile) = self.link(tool, "current")? else {
-            return Ok(None);
-        };
-        let value: Option<serde_json::Value> = read_json(
-            &profile
-                .parent()
-                .context("profile parent")?
-                .join("build.json"),
-        )?;
+        let value: Option<serde_json::Value> = self
+            .link(tool, "current")?
+            .map(|profile| read_json(&profile.with_file_name("build.json")))
+            .transpose()?
+            .flatten();
         Ok(value.and_then(|v| v["fingerprint"].as_str().map(str::to_owned)))
     }
     pub async fn build(&self, release: &Release, fingerprint: &str) -> Result<PathBuf> {

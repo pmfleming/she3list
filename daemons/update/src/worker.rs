@@ -4,7 +4,7 @@ use crate::{
     job::{Job, Outcome, Status},
     process::Runner,
     system::System,
-    vendor::{self, Operation, Tool, discovery::Http},
+    vendor::{self, Operation, discovery::Http},
 };
 use anyhow::{Result, ensure};
 use std::sync::atomic::Ordering;
@@ -81,29 +81,24 @@ async fn dispatch<M: vendor::discovery::Metadata>(
     status: &mut Status,
     metadata: Option<&M>,
 ) -> Result<Outcome> {
-    let operation = match job {
-        Job::AiUpdate => Operation::Update(Tool::ALL.to_vec(), false),
-        Job::AiStale => Operation::Stale,
-        Job::Vendor(operation) => operation.clone(),
-        _ => {
-            return Ok(Outcome::code(
-                System {
-                    config,
-                    runner,
-                    status,
-                }
-                .execute(job)
-                .await?,
-            ));
-        }
+    let Job::Vendor(operation) = job else {
+        return Ok(Outcome::code(
+            System {
+                config,
+                runner,
+                status,
+            }
+            .execute(job)
+            .await?,
+        ));
     };
     if let Some(metadata) = metadata {
-        return vendor::batch(config, runner, status, &operation, Some(metadata)).await;
+        return vendor::batch(config, runner, status, operation, Some(metadata)).await;
     }
     let client = if matches!(operation, Operation::Update(..)) {
         Some(Http::new(&config.vendor.ca_bundle, runner)?)
     } else {
         None
     };
-    vendor::batch(config, runner, status, &operation, client.as_ref()).await
+    vendor::batch(config, runner, status, operation, client.as_ref()).await
 }

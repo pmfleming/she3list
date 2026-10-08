@@ -1,6 +1,6 @@
 # Native regression tests
 
-The current suite has **73 default Rust tests plus one opt-in real-Nix test**.
+The current suite has **74 default Rust tests plus one opt-in real-Nix test**.
 The host's eight Python identity tests and 30 vendor tests have been replaced by
 native scenarios, not wrapped or run from Rust. The pre-migration worker had 53
 default tests plus one opt-in test; obsolete host-flake AI cases were retired or
@@ -9,7 +9,7 @@ moved to their actual system-source owner. Counts are not a quota or coverage %.
 | `tests/cases/` | Tests | Contracts |
 | --- | ---: | --- |
 | `manifest.rs` | 7 | Independent Python v1 fixtures, real Git, capture/verify races, modes/symlinks, original/resolved locks, helper failures, system lock projection |
-| `vendor.rs` | 20 | Release trust, Pi integrity, independent profiles, holds, rollback, retention, status, CLI and interruption |
+| `vendor.rs` | 21 | Release trust, Pi integrity, independent profiles, holds, rollback, retention, sparse status/required identity, CLI and interruption |
 | `http.rs` | 2 | Loopback TLS, HTTPS/redirect/status/body limits, cancellation/deadline |
 | `process.rs` | 6 | Output bounds, allowlisted environment/account HOME, errors, descendant cleanup and abandoned futures |
 | `source.rs` | 4 | Git failure/hook protection, unsafe trees, submodules and regular locks |
@@ -126,4 +126,5 @@ consumer; current host tests no longer source it.
 
 Real vendor validation is opt-in and uses the explicit private driver described in
 [nix/VENDOR.md](nix/VENDOR.md), never live update services. See
-[HOST-HELPERS.md](HOST-HELPERS.md) for recorded results and validation limitations.
+[HOST-HELPERS.md](HOST-HELPERS.md) for migration results and
+[QUALITY-REVIEW.md](QUALITY-REVIEW.md) for the subsequent refactor validation.

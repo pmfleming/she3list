@@ -292,7 +292,7 @@ impl System<'_> {
         }
         self.source().prepare(&mut stage).await?;
         let candidate = self.update_lock(&stage, &inputs).await?;
-        if serde_json::from_slice::<Value>(&base)? == serde_json::from_slice::<Value>(&candidate)? {
+        if lock == serde_json::from_slice::<Value>(&candidate)? {
             self.clear_queue()?;
             return self.status.phase(Phase::Current);
         }
@@ -304,6 +304,20 @@ impl System<'_> {
         })?;
         self.status.phase(Phase::Queued)
     }
+    fn retain_ready(&self, revision: &str, base_hash: &str, auto: bool) -> Result<bool> {
+        if let Some(mut ready) = self.read::<Ready>("ready.json")? {
+            if ready.revision == revision
+                && ready.base_hash == base_hash
+                && self.delayed().join("system").exists()
+            {
+                ready.auto_apply |= auto;
+                self.save_ready(&ready)?;
+                return Ok(true);
+            }
+            self.clear_ready()?;
+        }
+        Ok(false)
+    }
     async fn check(&mut self, auto: bool) -> Result<()> {
         self.status.phase(Phase::Checking)?;
         let Some(mut stage) = self.baseline().await? else {
@@ -311,17 +325,9 @@ impl System<'_> {
         };
         let live = stage.lock()?;
         let base_hash = hash(&live);
-        if let Some(mut ready) = self.read::<Ready>("ready.json")? {
-            if ready.revision == stage.revision
-                && ready.base_hash == base_hash
-                && self.delayed().join("system").exists()
-            {
-                ready.auto_apply |= auto;
-                self.save_ready(&ready)?;
-                self.record_check()?;
-                return self.status.phase(Phase::Ready);
-            }
-            self.clear_ready()?;
+        if self.retain_ready(&stage.revision, &base_hash, auto)? {
+            self.record_check()?;
+            return self.status.phase(Phase::Ready);
         }
         let queue = self.read::<Queue>("queue.json")?;
         let Some(queue) =
@@ -360,23 +366,31 @@ impl System<'_> {
         self.runner
             .run("nix", &["flake", "check", &flake, "--no-update-lock-file"])
             .await?;
-        self.runner
-            .run(
-                "nix",
-                &[
-                    "build".as_ref(),
-                    "--out-link".as_ref(),
-                    self.delayed().join("system").as_os_str(),
-                    "--no-update-lock-file".as_ref(),
-                    format!(
-                        "{flake}#nixosConfigurations.{}.config.system.build.toplevel",
-                        self.config.host_name
-                    )
-                    .as_ref(),
-                ],
-            )
-            .await?;
+        self.build_system(
+            stage,
+            &[
+                "--out-link".as_ref(),
+                self.delayed().join("system").as_os_str(),
+            ],
+        )
+        .await?;
         Ok(candidate)
+    }
+    // Discovery builds and independent verification must use the same target
+    // and frozen-lock policy; only output/root handling differs.
+    async fn build_system(&self, stage: &Stage, options: &[&std::ffi::OsStr]) -> Result<Vec<u8>> {
+        let target = format!(
+            "path:{}#nixosConfigurations.{}.config.system.build.toplevel",
+            stage.path.display(),
+            self.config.host_name
+        );
+        let mut args = vec![
+            "build".as_ref(),
+            "--no-update-lock-file".as_ref(),
+            target.as_ref(),
+        ];
+        args.extend_from_slice(options);
+        self.runner.run("nix", &args).await
     }
     async fn matches(&self, ready: &Ready) -> Result<Option<Stage>> {
         Ok(self.baseline().await?.filter(|stage| {
@@ -392,21 +406,7 @@ impl System<'_> {
         stage.replace_lock(&ready.lock)?;
         self.source().prepare(stage).await?;
         let output = match self
-            .runner
-            .run(
-                "nix",
-                &[
-                    "build",
-                    "--no-link",
-                    "--print-out-paths",
-                    "--no-update-lock-file",
-                    &format!(
-                        "path:{}#nixosConfigurations.{}.config.system.build.toplevel",
-                        stage.path.display(),
-                        self.config.host_name
-                    ),
-                ],
-            )
+            .build_system(stage, &["--no-link".as_ref(), "--print-out-paths".as_ref()])
             .await
         {
             Ok(bytes) => text(bytes)?,

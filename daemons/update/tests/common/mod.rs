@@ -14,6 +14,10 @@ use update_worker::{
     transaction,
 };
 
+pub fn cli(binary: &str, args: &[&str]) -> std::process::Output {
+    Command::new(binary).args(args).output().unwrap()
+}
+
 pub struct Fixture {
     pub temp: tempfile::TempDir,
     pub config: Config,
@@ -195,6 +199,10 @@ impl Fixture {
             config: &self.config,
             runner: &self.runner,
         }
+    }
+    pub fn point_at_candidate(&self, link: &Path) {
+        fs::remove_file(link).unwrap();
+        std::os::unix::fs::symlink(self.root().join("candidate"), link).unwrap();
     }
     pub fn profiles(&self) {
         for name in ["original", "candidate"] {

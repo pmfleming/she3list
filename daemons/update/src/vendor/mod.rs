@@ -39,8 +39,7 @@ async fn update(
         Ok(success) => success,
         Err(error) => {
             eprintln!("{tool}: {error:#}");
-            state.phase = ToolPhase::Failed;
-            state.error = Some(format!("{error:#}").chars().take(8000).collect());
+            state.fail(error);
             false
         }
     };
@@ -84,7 +83,7 @@ async fn update_inner(
         };
         return Ok(true);
     }
-    let fingerprint = profiles.fingerprint(&release)?;
+    let fingerprint = release.fingerprint(&profiles.config.vendor)?;
     if current && profiles.current_fingerprint(tool)?.as_deref() == Some(&fingerprint) {
         state.phase = ToolPhase::Current;
         return Ok(true);
@@ -164,45 +163,60 @@ pub async fn batch(
     } else {
         BTreeMap::new()
     };
-    let succeeded = results.values().all(|result| matches!(result, Ok(true)));
-    let states: Vec<_> = Tool::ALL
-        .into_iter()
-        .map(|tool| {
-            let mut state = profiles.report(tool);
-            if let Some(Err(error)) = results.get(&tool) {
-                state.phase = ToolPhase::Failed;
-                state.error = Some(format!("{error:#}").chars().take(8000).collect());
-            }
-            state
-        })
-        .collect();
-    let mut problems: Vec<_> = states.iter().filter_map(ToolState::problem).collect();
-    if !succeeded && problems.is_empty() {
-        problems.push("A tool is busy; retry after its current operation finishes".into());
-    }
-    let stale = matches!(operation, Operation::Stale);
-    let phase = if !problems.is_empty() {
-        if stale { Phase::Stale } else { Phase::Blocked }
-    } else if states.iter().any(|s| s.phase == ToolPhase::Available) {
-        Phase::Available
-    } else if states.iter().any(|s| s.phase == ToolPhase::Activated) {
-        Phase::Activated
-    } else {
-        Phase::Current
-    };
+    let (phase, outcome) = summarize(config, &results, matches!(operation, Operation::Stale));
     status.phase(phase)?;
-    let error =
-        (!problems.is_empty()).then(|| problems.join("; ").chars().take(6000).collect::<String>());
-    if let Some(error) = &error
+    if let Some(error) = &outcome.error
         && let Err(notification) = notify(&profiles, error).await
     {
         eprintln!("Desktop notification unavailable: {notification:#}");
     }
-    Ok(Outcome {
-        exit_code: i32::from(!succeeded),
-        status_code: i32::from(!stale && error.is_some()),
-        error,
-    })
+    Ok(outcome)
+}
+
+fn summarize(
+    config: &Config,
+    results: &BTreeMap<Tool, Result<bool>>,
+    stale: bool,
+) -> (Phase, Outcome) {
+    let succeeded = results.values().all(|result| matches!(result, Ok(true)));
+    let mut states = reports(config);
+    for state in &mut states {
+        if let Some(Err(error)) = results.get(&state.tool) {
+            state.fail(error);
+        }
+    }
+    let mut problems: Vec<_> = states.iter().filter_map(ToolState::problem).collect();
+    if !succeeded && problems.is_empty() {
+        problems.push("A tool is busy; retry after its current operation finishes".into());
+    }
+    // First matching row wins; availability outranks a previous activation.
+    let phase = [
+        (
+            !problems.is_empty(),
+            if stale { Phase::Stale } else { Phase::Blocked },
+        ),
+        (
+            states.iter().any(|s| s.phase == ToolPhase::Available),
+            Phase::Available,
+        ),
+        (
+            states.iter().any(|s| s.phase == ToolPhase::Activated),
+            Phase::Activated,
+        ),
+    ]
+    .into_iter()
+    .find(|(applies, _)| *applies)
+    .map_or(Phase::Current, |(_, phase)| phase);
+    let error =
+        (!problems.is_empty()).then(|| problems.join("; ").chars().take(6000).collect::<String>());
+    (
+        phase,
+        Outcome {
+            exit_code: i32::from(!succeeded),
+            status_code: i32::from(!stale && error.is_some()),
+            error,
+        },
+    )
 }
 pub fn control(config: &Config, operation: &Operation) -> Result<()> {
     let runner = Runner::new(config.runtime_path.as_str());
@@ -210,17 +224,18 @@ pub fn control(config: &Config, operation: &Operation) -> Result<()> {
         config,
         runner: &runner,
     };
-    let tool = match operation {
-        Operation::Rollback(tool) | Operation::Resume(tool) => *tool,
+    let (tool, rollback) = match operation {
+        Operation::Rollback(tool) => (*tool, true),
+        Operation::Resume(tool) => (*tool, false),
         _ => anyhow::bail!("not a tool control operation"),
     };
     profiles.initialize(tool)?;
     let _held = lock(&profiles.directory(tool).join("update.lock"), true)?
         .context("tool update is busy")?;
-    match operation {
-        Operation::Rollback(_) => profiles.rollback(tool),
-        Operation::Resume(_) => remove(&profiles.directory(tool).join("hold.json")),
-        _ => anyhow::bail!("not a tool control operation"),
+    if rollback {
+        profiles.rollback(tool)
+    } else {
+        remove(&profiles.directory(tool).join("hold.json"))
     }
 }
 pub fn reports(config: &Config) -> Vec<ToolState> {

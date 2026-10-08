@@ -2,10 +2,10 @@
 use crate::{
     config::Config,
     encoding::fingerprint,
-    fs::{file_hash, read_regular, write_json},
+    fs::{read_regular, write_json},
     process::Runner,
-    source::{Source, text},
-    tree,
+    source::Source,
+    tree::{self, FileIdentity, file_identity},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -13,52 +13,9 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum FileIdentity {
-    File(FileTag, bool, String),
-    Link(LinkTag, String),
-}
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub enum FileTag {
-    #[serde(rename = "file")]
-    File,
-}
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-pub enum LinkTag {
-    #[serde(rename = "symlink")]
-    Link,
-}
-
-pub fn file_identity(path: &Path) -> Result<Option<FileIdentity>> {
-    let Some(metadata) = crate::fs::optional_metadata(path)? else {
-        return Ok(None);
-    };
-    Ok(Some(if metadata.is_symlink() {
-        FileIdentity::Link(
-            LinkTag::Link,
-            fs::read_link(path)?
-                .to_str()
-                .context("non-UTF8 link")?
-                .into(),
-        )
-    } else {
-        ensure!(
-            metadata.is_file(),
-            "unsupported configuration file: {}",
-            path.display()
-        );
-        FileIdentity::File(
-            FileTag::File,
-            metadata.permissions().mode() & 0o111 != 0,
-            file_hash(path)?,
-        )
-    }))
-}
 fn identity(root: &Path, names: impl IntoIterator<Item = PathBuf>) -> Result<String> {
     let mut entries = BTreeMap::new();
     for name in names {
@@ -119,34 +76,22 @@ pub struct Inspector<'a> {
     pub root: &'a Path,
 }
 impl Inspector<'_> {
-    async fn git(&self, args: &[&str]) -> Result<Vec<u8>> {
+    fn source(&self) -> Source<'_> {
         Source {
             config: self.config,
             runner: self.runner,
         }
-        .git_at(self.root, args)
-        .await
-    }
-    pub async fn revision(&self) -> Result<String> {
-        text(self.git(&["rev-parse", "--verify", "HEAD"]).await?)
     }
     async fn matches(&self, manifest: &Manifest) -> Result<bool> {
-        if self.revision().await? != manifest.revision
-            || !self
-                .git(&[
-                    "status",
-                    "--porcelain=v1",
-                    "--untracked-files=all",
-                    "--",
-                    ".",
-                    ":(exclude)flake.lock",
-                ])
-                .await?
-                .is_empty()
+        if self.source().revision(self.root).await? != manifest.revision
+            || !self.source().clean_at(self.root).await?
         {
             return Ok(false);
         }
-        let names = self.git(&["ls-files", "--cached", "-z"]).await?;
+        let names = self
+            .source()
+            .git_at(self.root, &["ls-files", "--cached", "-z"])
+            .await?;
         let names = names
             .split(|b| *b == 0)
             .filter(|n| !n.is_empty())
@@ -215,7 +160,7 @@ impl Inspector<'_> {
         )?)?)?))
     }
     pub async fn prepare(&self, destination: &Path, path: &Path) -> Result<Value> {
-        let revision = self.revision().await?;
+        let revision = self.source().revision(self.root).await?;
         let result = self
             .helper(&[
                 "prepare".as_ref(),

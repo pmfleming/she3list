@@ -85,8 +85,11 @@ impl Source<'_> {
         command.extend(args.iter().map(OsStr::new));
         as_user(self.runner, self.config, "git", &command).await
     }
-    async fn revision(&self) -> Result<String> {
-        let rev = text(self.git(&["rev-parse", "--verify", "HEAD"]).await?)?;
+    pub async fn revision(&self, root: &Path) -> Result<String> {
+        let rev = text(
+            self.git_at(root, &["rev-parse", "--verify", "HEAD"])
+                .await?,
+        )?;
         ensure!(
             (rev.len() == 40 || rev.len() == 64) && rev.bytes().all(|c| c.is_ascii_hexdigit()),
             "invalid Git revision"
@@ -94,21 +97,27 @@ impl Source<'_> {
         Ok(rev)
     }
     pub async fn clean_except_lock(&self) -> Result<bool> {
+        self.clean_at(&self.config.flake_directory).await
+    }
+    pub async fn clean_at(&self, root: &Path) -> Result<bool> {
         // Failure MUST propagate, independently of whether stdout is empty.
         Ok(self
-            .git(&[
-                "status",
-                "--porcelain=v1",
-                "--untracked-files=all",
-                "--",
-                ".",
-                ":(exclude)flake.lock",
-            ])
+            .git_at(
+                root,
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=all",
+                    "--",
+                    ".",
+                    ":(exclude)flake.lock",
+                ],
+            )
             .await?
             .is_empty())
     }
     pub async fn stage(&self) -> Result<Stage> {
-        let revision = self.revision().await?;
+        let revision = self.revision(&self.config.flake_directory).await?;
         let temporary = tempfile::Builder::new()
             .prefix("update-worker-")
             .tempdir()?;
@@ -246,10 +255,7 @@ fn safe_relative(path: &Path) -> bool {
     !path.as_os_str().is_empty() && path.components().all(|c| matches!(c, Component::Normal(_)))
 }
 fn safe_link(relative: &Path, target: &Path) -> bool {
-    let mut depth = relative
-        .parent()
-        .map(|p| p.components().count())
-        .unwrap_or(0);
+    let mut depth = relative.parent().map_or(0, |p| p.components().count());
     for component in target.components() {
         match component {
             Component::Normal(_) => depth += 1,

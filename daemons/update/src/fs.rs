@@ -37,11 +37,10 @@ pub fn atomic_link(path: &Path, target: &Path) -> Result<()> {
 }
 
 pub fn remove(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => sync_dir(path.parent().context("missing parent")?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
+    if optional_io(fs::remove_file(path))?.is_some() {
+        sync_dir(path.parent().context("missing parent")?)?;
     }
+    Ok(())
 }
 
 fn optional_io<T>(result: std::io::Result<T>) -> Result<Option<T>> {

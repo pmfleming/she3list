@@ -69,7 +69,9 @@ fn status_contract_distinguishes_success_failure_and_interruption() {
     for (code, expected) in [(0, "completed"), (1, "failed"), (143, "interrupted")] {
         let mut status = Status::new(path.clone(), &Job::Run).unwrap();
         status.phase(Phase::Building).unwrap();
-        status.finish(code).unwrap();
+        status
+            .finish_report(update_worker::job::Outcome::code(code))
+            .unwrap();
         let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(value["schema_version"], 1);
         assert_eq!(value["operation"], "run-delayed");
