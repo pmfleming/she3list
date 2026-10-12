@@ -5,6 +5,7 @@ pub mod fs;
 pub mod job;
 pub mod manifest;
 pub mod process;
+pub mod readiness;
 pub mod source;
 pub mod system;
 pub mod transaction;

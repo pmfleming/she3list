@@ -57,7 +57,13 @@ impl System<'_> {
         }
         Ok(())
     }
+    fn invalidate_readiness(&self) -> Result<()> {
+        crate::readiness::publish(&self.delayed(), None)?;
+        Ok(())
+    }
     fn clear_ready(&self) -> Result<()> {
+        // Readers must see not-ready before any candidate artifact is retired.
+        self.invalidate_readiness()?;
         self.clear(&[
             "ready.json",
             "ready-flake.lock",
@@ -81,6 +87,7 @@ impl System<'_> {
         atomic_write(&self.delayed().join(name), bytes.as_ref(), 0o644)
     }
     fn save_ready(&self, ready: &Ready) -> Result<()> {
+        self.invalidate_readiness()?;
         self.write_field("ready-flake.lock", &ready.lock)?;
         self.write_field("ready-revision", format!("{}\n", ready.revision))?;
         self.write_field("ready-base-hash", format!("{}\n", ready.base_hash))?;
@@ -90,7 +97,20 @@ impl System<'_> {
         } else {
             self.clear(&["auto-apply"])?;
         }
-        self.write("ready.json", ready)
+        self.write("ready.json", ready)?;
+        crate::readiness::publish(
+            &self.delayed(),
+            Some(shelllist_update_status::Candidate {
+                revision: ready.revision.clone(),
+                source_hash: ready.source_hash.clone(),
+                lock_hash: hash(&ready.lock),
+                base_hash: ready.base_hash.clone(),
+                created_at: ready.created_at,
+                auto_apply: ready.auto_apply,
+                system: fs::canonicalize(self.delayed().join("system"))?,
+            }),
+        )?;
+        Ok(())
     }
     fn save_queue(&self, queue: &Queue) -> Result<()> {
         self.write_field("queued-flake.lock", &queue.lock)?;
@@ -134,7 +154,15 @@ impl System<'_> {
                 .exists(),
             "legacy transaction present; recover with the previous worker before migration"
         );
+        // Older workers never published the public projection. Do not infer
+        // ready from legacy fragments while migrating; a check revalidates it.
+        if crate::fs::optional_metadata(&self.delayed().join(shelllist_update_status::FILE_NAME))?
+            .is_none()
+        {
+            self.invalidate_readiness()?;
+        }
         if let Job::Approve(manifest) = job {
+            self.invalidate_readiness()?;
             return self.approve(manifest).await;
         }
         self.recover().await?;
@@ -305,20 +333,20 @@ impl System<'_> {
         self.status.phase(Phase::Queued)
     }
     fn retain_ready(&self, revision: &str, base_hash: &str, auto: bool) -> Result<bool> {
-        if let Some(mut ready) = self.read::<Ready>("ready.json")? {
-            if ready.revision == revision
-                && ready.base_hash == base_hash
-                && self.delayed().join("system").exists()
-            {
-                ready.auto_apply |= auto;
-                self.save_ready(&ready)?;
-                return Ok(true);
-            }
-            self.clear_ready()?;
+        if let Some(mut ready) = self.read::<Ready>("ready.json")?
+            && ready.revision == revision
+            && ready.base_hash == base_hash
+            && self.delayed().join("system").exists()
+        {
+            ready.auto_apply |= auto;
+            self.save_ready(&ready)?;
+            return Ok(true);
         }
+        self.clear_ready()?;
         Ok(false)
     }
     async fn check(&mut self, auto: bool) -> Result<()> {
+        self.invalidate_readiness()?;
         self.status.phase(Phase::Checking)?;
         let Some(mut stage) = self.baseline().await? else {
             return self.status.phase(Phase::Blocked);
@@ -429,6 +457,9 @@ impl System<'_> {
         Ok(expected)
     }
     async fn apply(&mut self, auto: bool) -> Result<()> {
+        // Verification, staging, or a crash must not leave an actionable public
+        // ready flag. Only private state and independent verification authorize apply.
+        self.invalidate_readiness()?;
         let Some(ready) = self.read::<Ready>("ready.json")? else {
             return self.status.phase(Phase::Skipped);
         };
@@ -497,6 +528,7 @@ impl System<'_> {
         let Some(mut tx) = Transaction::load(self.config)? else {
             return Ok(());
         };
+        self.invalidate_readiness()?;
         self.status.phase(Phase::Recovering)?;
         if tx.phase == transaction::Phase::Committed {
             return self.finish();

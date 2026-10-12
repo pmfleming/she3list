@@ -6,5 +6,12 @@
     # The host supplies its already-pinned package set and shared deployment
     # helpers. This package adds no competing framework/nixpkgs revision.
     lib.mkPackage = import ./package.nix;
+    # Pure public wire contract; consumers do not build or import the privileged worker.
+    lib.readinessSource =
+      pkgs:
+      pkgs.lib.fileset.toSource {
+        root = ./crates/shelllist-update-status;
+        fileset = ./crates/shelllist-update-status;
+      };
   };
 }

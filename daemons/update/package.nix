@@ -62,11 +62,13 @@ let
         ./Cargo.toml
         ./Cargo.lock
         ./build.rs
+        ./crates
         ./src
         ./tests
       ];
     };
     cargoLock.lockFile = ./Cargo.lock;
+    cargoTestFlags = [ "--workspace" ];
     UPDATE_WORKER_CONFIG_FILE = configuration;
     nativeCheckInputs = with pkgs; [
       git
