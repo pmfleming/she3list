@@ -105,12 +105,15 @@ let
     };
     meta = {
       description = "Rust privileged finite update worker with durable transactions";
-      platforms = lib.platforms.linux;
+      platforms = [ "x86_64-linux" ];
       mainProgram = "update-worker";
       outputsToInstall = [ "out" ];
     };
   };
 in
+assert lib.assertMsg (
+  pkgs.stdenv.hostPlatform.system == "x86_64-linux"
+) "update-worker supports x86_64-linux (primarily modern Intel/AMD PCs) only";
 assert lib.assertMsg (
   pkgs.rustPlatform.rust.rustc.version == expectedRust
   && pkgs.rustPlatform.rust.cargo.version == expectedRust
