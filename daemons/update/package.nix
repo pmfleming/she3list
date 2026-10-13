@@ -11,6 +11,7 @@
 }:
 let
   inherit (pkgs) lib;
+  expectedRust = (builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain.channel;
   runtimeInputs = with pkgs; [
     coreutils
     git
@@ -110,4 +111,8 @@ let
     };
   };
 in
+assert lib.assertMsg (
+  pkgs.rustPlatform.rust.rustc.version == expectedRust
+  && pkgs.rustPlatform.rust.cargo.version == expectedRust
+) "update-worker requires the product Rust/Cargo ${expectedRust}; align the host package set";
 worker
