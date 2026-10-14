@@ -14,6 +14,11 @@ spec = importlib.util.spec_from_file_location(
 )
 policy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy)
+ecosystem_spec = importlib.util.spec_from_file_location(
+    "ecosystem_cache", Path(__file__).with_name("ecosystem-cache.py")
+)
+ecosystem = importlib.util.module_from_spec(ecosystem_spec)
+ecosystem_spec.loader.exec_module(ecosystem)
 
 
 # Never search generated artifacts for checkouts. In particular, review runs
@@ -81,6 +86,15 @@ def run(config, dry_run=False):
     limit = config["max_gib"]
     repositories = config.get("repositories", [])
     workspace_roots = config.get("workspace_roots", [])
+    days = config.get("retention_days", 14)
+    shared_limit = config.get("shared_max_gib", 1)
+    cache_home = config.get("cache_home")
+    if type(days) is not int or days < 1:
+        raise ValueError("retention_days must be a positive integer")
+    if type(shared_limit) is not int or shared_limit < 1:
+        raise ValueError("shared_max_gib must be a positive integer")
+    if cache_home is not None and not isinstance(cache_home, str):
+        raise ValueError("cache_home must be an absolute directory or null")
     if type(limit) is not int or limit < 0:
         raise ValueError("max_gib must be a non-negative integer")
     for key, paths in (("repositories", repositories), ("workspace_roots", workspace_roots)):
@@ -121,8 +135,15 @@ def run(config, dry_run=False):
                 except (OSError, ValueError, subprocess.CalledProcessError) as error:
                     policy.log(f"failed target {target}: {error}")
                     failed = True
+            ecosystem.trim_repository(root, tracked, days, dry_run, policy)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
             policy.log(f"failed repository {name}: {error}")
+            failed = True
+    if cache_home is not None:
+        try:
+            ecosystem.trim_shared(Path(cache_home), shared_limit * policy.GIB, days, dry_run, policy)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            policy.log(f"shared cache cleanup failed: {error}")
             failed = True
     policy.log(f"checked {checked} repositories; {'errors encountered' if failed else 'complete'}")
     return int(failed)

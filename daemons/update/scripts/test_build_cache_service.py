@@ -227,6 +227,29 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(found, [str(self.root)])
         self.assertTrue(failed)
 
+    def test_ecosystem_and_shared_configuration_forwarded(self):
+        config = {**self.config, "retention_days": 30,
+                  "cache_home": str(self.root.parent), "shared_max_gib": 2}
+        with patch.object(service.ecosystem, "trim_repository") as repo_trim, \
+                patch.object(service.ecosystem, "trim_shared") as shared_trim:
+            self.assertEqual(self.run_service(config, dry_run=True)[0], 0)
+            repo_trim.assert_called_once_with(self.root, {self.source}, 30, True, service.policy)
+            shared_trim.assert_called_once_with(self.root.parent, 2 * service.policy.GIB,
+                                                30, True, service.policy)
+
+    def test_shared_cache_errors_reported(self):
+        config = {**self.config, "cache_home": str(self.root.parent)}
+        with patch.object(service.ecosystem, "trim_shared", side_effect=OSError("fixture")):
+            code, output = self.run_service(config)
+        self.assertEqual(code, 1)
+        self.assertIn("shared cache cleanup failed", output)
+
+    def test_retention_and_shared_budget_validated(self):
+        for key in ("retention_days", "shared_max_gib"):
+            for value in (0, -1, True, "14"):
+                with self.assertRaisesRegex(ValueError, "positive integer"):
+                    self.run_service({**self.config, key: value})
+
     def test_dry_run_and_cleanup_preserve_source_and_review_data(self):
         binary = self.artifact()
         report = self.root / "target/analysis/report.json"

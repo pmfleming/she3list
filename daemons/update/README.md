@@ -11,7 +11,10 @@ The independent `build-cache-trim` service applies the shared
 60-second timeout. The NixOS module is exported as `nixosModules.buildCache`;
 the host supplies a non-root user and workspace roots. Git repositories and
 worktrees are discovered on every run, automatically including new checkouts.
-It runs packaged code as that user, never through the privileged update worker.
+It also removes recognized non-Cargo outputs after 14 days and can bound shared
+npm, Gradle, rqlens, and other development caches. Installed dependencies and
+source/review data are preserved. It runs packaged code as that user, never
+through the privileged update worker.
 
 Use `build-cache-trim --dry-run` to preview all configured repositories, or
 `python3 scripts/trim-build-cache.py --dry-run` for this checkout alone.

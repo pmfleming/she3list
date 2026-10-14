@@ -8,13 +8,35 @@ let
   cfg = config.services.build-cache-trim;
   package = import ./build-cache-package.nix {
     inherit pkgs;
-    inherit (cfg) repositories workspaceRoots maxGiB;
+    inherit (cfg)
+      repositories
+      workspaceRoots
+      maxGiB
+      retentionDays
+      ;
+    cacheHome = if cfg.sharedCaches.enable then home else null;
+    sharedMaxGiB = cfg.sharedCaches.maxGiB;
   };
-  writableRoots = lib.unique (cfg.workspaceRoots ++ cfg.repositories);
+  home = config.users.users.${cfg.user}.home;
+  sharedPaths = lib.optionals cfg.sharedCaches.enable (
+    map (path: "${home}/${path}") [
+      ".npm/_cacache"
+      ".npm/_npx"
+      ".gradle/caches"
+      ".cache/rqlens/helpers"
+      ".cache/.bun/install/cache"
+      ".cache/bun"
+      ".cache/node-gyp"
+      ".cache/qmltestrunner/qmlcache"
+      ".cache/pip"
+      ".cache/Google"
+    ]
+  );
+  writableRoots = lib.unique (cfg.workspaceRoots ++ cfg.repositories ++ sharedPaths);
 in
 {
   options.services.build-cache-trim = {
-    enable = lib.mkEnableOption "unprivileged Cargo cache trimming at system shutdown";
+    enable = lib.mkEnableOption "unprivileged build-cache trimming at system shutdown";
     user = lib.mkOption {
       type = lib.types.str;
       description = "Non-root account that owns the configured repositories.";
@@ -32,7 +54,20 @@ in
     maxGiB = lib.mkOption {
       type = lib.types.ints.unsigned;
       default = 4;
-      description = "Soft budget per target directory; zero disables trimming.";
+      description = "Soft Cargo budget per target directory; zero disables all trimming.";
+    };
+    retentionDays = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 14;
+      description = "Minimum age of every entry before pruning non-Cargo outputs or shared caches.";
+    };
+    sharedCaches = {
+      enable = lib.mkEnableOption "age-gated cleanup of recognized shared development caches";
+      maxGiB = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 1;
+        description = "Soft budget per shared cache group; recent or active caches may exceed it.";
+      };
     };
   };
 
@@ -49,8 +84,12 @@ in
     ];
     environment.systemPackages = [ package ];
     systemd.services.build-cache-trim = {
-      description = "Trim local Cargo caches at system shutdown";
+      description = "Trim local build and development caches at system shutdown";
       wantedBy = [ "multi-user.target" ];
+      # user@ instances/session scopes start after logind, so reverse shutdown
+      # ordering stops them first. Do not order before user.slice: that slice
+      # precedes basic.target and would create a boot ordering cycle.
+      before = [ "systemd-logind.service" ];
       # Arm at boot without a resident process. ExecStop runs before the mounts
       # needed by the repositories are torn down (reverse of RequiresMountsFor).
       # A shutdown-target ExecStart would race their unmount jobs instead.
