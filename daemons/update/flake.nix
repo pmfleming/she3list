@@ -6,6 +6,9 @@
     # The host supplies its already-pinned package set and shared deployment
     # helpers. This package adds no competing framework/nixpkgs revision.
     lib.mkPackage = import ./package.nix;
+    # Independent unprivileged maintenance; never dispatched by the root worker.
+    lib.mkBuildCachePackage = import ./nix/build-cache-package.nix;
+    nixosModules.buildCache = import ./nix/build-cache-module.nix;
     # Pure public wire contract; consumers do not build or import the privileged worker.
     lib.readinessSource =
       pkgs:
