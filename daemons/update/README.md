@@ -36,7 +36,7 @@ update-worker ai-update
 update-worker ai-stale
 update-worker check-runtime
 
-ai-tools update|check [claude|codex|pi|t3|all]
+ai-tools update|check [claude|codex|gemini|pi|t3|all]
 ai-tools rollback TOOL
 ai-tools resume TOOL
 ai-tools stale

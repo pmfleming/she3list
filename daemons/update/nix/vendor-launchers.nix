@@ -20,6 +20,7 @@ pkgs.symlinkJoin {
     (launch "claude" "claude" fallbacks.claude-code)
     (launch "codex" "codex" fallbacks.codex)
     (launch "codex" "codex-code-mode-host" fallbacks.codex)
+    (launch "gemini" "gemini" fallbacks.gemini-cli)
     (launch "pi" "pi" fallbacks.pi-coding-agent)
     (launch "t3" "t3" fallbacks.t3code)
     (launch "t3" "t3code-desktop" fallbacks.t3code)

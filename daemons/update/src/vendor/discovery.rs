@@ -183,6 +183,14 @@ async fn github_assets(
     repo: &str,
     version: &str,
 ) -> Result<BTreeMap<String, Asset>> {
+    // Gemini publishes a self-contained JS bundle with a GitHub asset digest,
+    // but no separate SHA256SUMS file. Keep the checksum requirement for others.
+    if tool == Tool::Gemini {
+        return Ok(BTreeMap::from([(
+            "archive".into(),
+            asset(release, repo, "gemini-cli-bundle.zip")?,
+        )]));
+    }
     let names = match tool {
         Tool::Codex => vec![(
             "archive",
@@ -196,7 +204,7 @@ async fn github_assets(
             ("archive", format!("t3-{version}-linux-x64.tar.gz")),
             ("desktop", format!("T3-Code-{version}-amd64.deb")),
         ],
-        Tool::Claude => anyhow::bail!("Claude uses its own manifest"),
+        Tool::Gemini | Tool::Claude => anyhow::bail!("tool uses separate asset discovery"),
     };
     let sums = asset(
         release,
@@ -319,6 +327,7 @@ pub async fn discover(client: &impl Metadata, tool: Tool) -> Result<Release> {
     }
     let repo = match tool {
         Tool::Codex => "openai/codex",
+        Tool::Gemini => "google-gemini/gemini-cli",
         Tool::Pi => "earendil-works/pi",
         Tool::T3 => "pingdotgg/t3code",
         Tool::Claude => anyhow::bail!("Claude uses its own manifest"),

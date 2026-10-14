@@ -86,6 +86,9 @@ impl Harness {
                     b"archive".to_vec(),
                 );
             }
+            Tool::Gemini => {
+                files.insert("gemini-cli-bundle.zip".into(), b"bundle".to_vec());
+            }
             Tool::T3 => {
                 files.insert(
                     format!("t3-{version}-linux-x64.tar.gz"),
@@ -119,15 +122,17 @@ impl Harness {
             .iter()
             .map(|(name, bytes)| format!("{}  {name}\n", hash(bytes)))
             .collect::<String>();
-        files.insert(
-            if tool == Tool::Codex {
-                "codex-package_SHA256SUMS"
-            } else {
-                "SHA256SUMS"
-            }
-            .into(),
-            sums.into_bytes(),
-        );
+        if tool != Tool::Gemini {
+            files.insert(
+                if tool == Tool::Codex {
+                    "codex-package_SHA256SUMS"
+                } else {
+                    "SHA256SUMS"
+                }
+                .into(),
+                sums.into_bytes(),
+            );
+        }
         let assets: Vec<_> = files.into_iter().map(|(name, bytes)| {
             let url = format!("https://github.com/{repo}/releases/download/{tag}/{name}");
             let asset = json!({"name":name,"browser_download_url":url,"digest":format!("sha256:{}",hash(&bytes))});
@@ -164,6 +169,7 @@ impl Harness {
 fn repo(tool: Tool) -> &'static str {
     match tool {
         Tool::Codex => "openai/codex",
+        Tool::Gemini => "google-gemini/gemini-cli",
         Tool::Pi => "earendil-works/pi",
         Tool::T3 => "pingdotgg/t3code",
         Tool::Claude => unreachable!(),
@@ -199,6 +205,84 @@ async fn official_release_discovery_and_exact_pi_integrity_completion() {
             .any(|url| url.ends_with("pi-coding-agent/1.2.3"))
     );
 }
+#[tokio::test]
+async fn gemini_requires_a_stable_release_and_unique_hashed_official_bundle() {
+    let h = Harness::new();
+    let release = discovery::discover(&h.metadata, Tool::Gemini)
+        .await
+        .unwrap();
+    assert_eq!(release.assets.len(), 1);
+    assert_eq!(
+        release.assets["archive"].url,
+        "https://github.com/google-gemini/gemini-cli/releases/download/v1.2.3/gemini-cli-bundle.zip"
+    );
+    discovery::verify(b"bundle", &release.assets["archive"]).unwrap();
+    assert!(discovery::verify(b"tampered", &release.assets["archive"]).is_err());
+    assert_eq!(
+        *h.metadata.requests.lock().unwrap(),
+        vec![latest(Tool::Gemini)]
+    );
+    for mode in [
+        "draft",
+        "prerelease",
+        "tag",
+        "url",
+        "digest",
+        "missing",
+        "duplicate",
+    ] {
+        let mut h = Harness::new();
+        h.mutate_release(Tool::Gemini, |r| match mode {
+            "draft" | "prerelease" => r[mode] = true.into(),
+            "tag" => r["tag_name"] = "v1.2.3-preview.1".into(),
+            "url" => {
+                r["assets"][0]["browser_download_url"] = "https://evil.invalid/bundle.zip".into()
+            }
+            "digest" => r["assets"][0]["digest"] = Value::Null,
+            "missing" => r["assets"] = json!([]),
+            "duplicate" => {
+                let first = r["assets"][0].clone();
+                r["assets"].as_array_mut().unwrap().push(first);
+            }
+            _ => unreachable!(),
+        });
+        assert!(
+            discovery::discover(&h.metadata, Tool::Gemini)
+                .await
+                .is_err(),
+            "{mode}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn gemini_supports_check_activation_status_rollback_and_resume() {
+    let mut h = Harness::new();
+    let tool = Tool::Gemini;
+    for command in ["check", "update", "rollback", "resume"] {
+        assert!(Operation::parse(&[command.into(), "gemini".into()]).is_ok());
+    }
+    assert_eq!(h.run(&[tool], true).await, 0);
+    assert_eq!(h.state(tool).phase, ToolPhase::Available);
+    assert_eq!(h.calls(), 0);
+    assert_eq!(h.run(&[tool], false).await, 0);
+    assert_eq!(h.state(tool).installed_version.as_deref(), Some("1.2.3"));
+    h.publish(tool, "1.2.4");
+    h.f.mark("fail-vendor-gemini");
+    assert_eq!(h.run(&[tool], false).await, 1);
+    assert_eq!(h.state(tool).installed_version.as_deref(), Some("1.2.3"));
+    fs::remove_file(h.f.root().join("fail-vendor-gemini")).unwrap();
+    assert_eq!(h.run(&[tool], false).await, 0);
+    assert_eq!(h.state(tool).installed_version.as_deref(), Some("1.2.4"));
+    vendor::control(&h.f.config, &Operation::Rollback(tool)).unwrap();
+    assert_eq!(h.state(tool).installed_version.as_deref(), Some("1.2.3"));
+    assert!(h.state(tool).hold.is_some());
+    assert_eq!(h.run(&[tool], false).await, 1);
+    vendor::control(&h.f.config, &Operation::Resume(tool)).unwrap();
+    assert_eq!(h.run(&[tool], false).await, 0);
+    assert_eq!(h.state(tool).installed_version.as_deref(), Some("1.2.4"));
+}
+
 #[test]
 fn stable_versions_and_vendor_checksums_are_strict() {
     for version in [
@@ -356,11 +440,11 @@ async fn activation_failure_isolation_and_no_host_worktree_dependency() {
     fs::remove_dir_all(h.f.root().join("flake/.git")).unwrap();
     h.f.mark("fail-vendor-pi");
     assert_eq!(h.run(&Tool::ALL, false).await, 1);
-    for tool in [Tool::Claude, Tool::Codex, Tool::T3] {
+    for tool in [Tool::Claude, Tool::Codex, Tool::Gemini, Tool::T3] {
         assert_eq!(h.state(tool).installed_version.as_deref(), Some("1.2.3"));
     }
     assert_eq!(h.state(Tool::Pi).origin, "bootstrap");
-    assert_eq!(h.calls(), 4);
+    assert_eq!(h.calls(), Tool::ALL.len());
     assert_eq!(h.job()["phase"], "blocked");
     assert_eq!(h.f.profile("ai/current"), h.f.root().join("old-profile"));
 }
@@ -407,7 +491,7 @@ async fn unchanged_release_skips_build_and_only_pi_depends_on_extensions() {
     assert_eq!(h.calls(), calls + 1);
     h.f.config.vendor.recipe = h.f.root().join("new-recipe.nix");
     assert_eq!(h.run(&Tool::ALL, false).await, 0);
-    assert_eq!(h.calls(), calls + 5);
+    assert_eq!(h.calls(), calls + 1 + Tool::ALL.len());
 }
 #[tokio::test]
 async fn checks_refresh_freshness_not_activation_and_no_automatic_downgrades() {

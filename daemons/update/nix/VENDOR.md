@@ -12,6 +12,15 @@ The packaging recipes currently target this host's **x86_64-linux** platform.
   prerelease versions are rejected.
 - **Codex:** latest non-prerelease GitHub release in `openai/codex`, using the
   complete Linux x86_64 musl package (including its companion host/resources).
+- **Gemini:** latest non-prerelease GitHub release in `google-gemini/gemini-cli`,
+  using its official `gemini-cli-bundle.zip` and mandatory GitHub SHA-256 digest.
+  Unlike the other GitHub vendors it has no separate SHA256SUMS asset. The bundled
+  JavaScript runs with pinned Node.js and system ripgrep; no npm installation or
+  lifecycle scripts run. CLI self-updates and update notifications are disabled
+  by fail-closed patches to the bundle's runtime guards (Gemini rejects system
+  settings below Nix's group-writable store). Pinned ripgrep is linked at the
+  bundle's native lookup path. Optional native npm modules (for example PTY
+  integration) are not added to the published bundle. Provider sign-in is user-managed.
 - **Pi:** latest non-prerelease GitHub release in `earendil-works/pi`, using its
   official installer package.json/package-lock.json. Missing workspace integrity
   fields are filled from the npm registry for the **exact locked version**.
@@ -83,11 +92,13 @@ cargo test --locked
 ```
 
 The suite runs during the packaged worker build (`updater-state` in the host).
-`vendor-ai-tools` separately checks all six launchers, argument forwarding and
+`vendor-ai-tools` separately checks all seven launchers, argument forwarding and
 vendor/legacy/bootstrap precedence. Packaged commands are tested with an empty
 environment/missing PATH. Coverage includes failure isolation, unrelated untracked
 files, checksum/version rejection, activation, rollback holds, retained roots,
 stale checks, no-change builds, process cleanup and loopback TLS boundaries.
+Gemini coverage includes stable-release/digest/URL/duplicate-asset rejection,
+check-only discovery, isolated failed builds, activation, rollback holds and resume.
 Host validation still uses `local-build check /etc/nixos`.
 
 Real vendor builds can be tested **without evaluating the host flake or activating
@@ -125,6 +136,15 @@ Deploy with `rebuild`. Start a fresh login session for the new launcher PATH; th
 `sudo systemctl start nixos-ai-tools-update.service`. Existing sessions continue
 using their original executable. Packaging maintenance should preserve the
 per-tool failure boundary, not add host flake/worktree checks back into this path.
+
+### Gemini integration validation
+
+- Native tests and Clippy passed; host flake evaluation and packaged launcher tests passed.
+- Native HTTPS discovery, hash-verified Nix build and sandboxed `--version`/`--help`
+  checks passed for Gemini **0.64.0**, including pinned ripgrep and disabled CLI updates.
+- Isolated activation, rollback/hold/resume, no-change update and empty-PATH launch passed.
+- No production profile was activated. Provider authentication and interactive
+  model requests were not tested.
 
 ### Original Python implementation validation (2026-09-30)
 

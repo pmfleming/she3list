@@ -37,6 +37,7 @@ let
         bootstrap = {
           claude = "/run/current-system/sw/bin/claude";
           codex = "/etc/profiles/per-user/${username}/bin/codex";
+          gemini = "/etc/profiles/per-user/${username}/bin/gemini";
           pi = "/run/current-system/sw/bin/pi";
           t3 = "/run/current-system/sw/bin/t3";
         };

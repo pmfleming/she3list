@@ -50,7 +50,7 @@ pub async fn worker(args: &[String]) -> Result<i32> {
 pub async fn ai(args: &[String]) -> Result<i32> {
     if args == ["--help"] || args.is_empty() {
         println!(
-            "ai-tools: update|check [claude|codex|pi|t3|all] | rollback TOOL | resume TOOL | stale | status [--json]"
+            "ai-tools: update|check [claude|codex|gemini|pi|t3|all] | rollback TOOL | resume TOOL | stale | status [--json]"
         );
         return Ok(if args.is_empty() { 2 } else { 0 });
     }

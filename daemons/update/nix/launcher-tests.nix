@@ -4,6 +4,7 @@ let
     "claude"
     "codex"
     "codex-code-mode-host"
+    "gemini"
     "pi"
     "t3"
     "t3code-desktop"
@@ -21,6 +22,7 @@ let
     fallbacks = {
       claude-code = fallback;
       codex = fallback;
+      gemini-cli = fallback;
       pi-coding-agent = fallback;
       t3code = fallback;
     };
@@ -28,7 +30,7 @@ let
 in
 pkgs.runCommand "vendor-ai-launcher-tests" { } ''
   env -i PATH=/missing ${worker}/bin/ai-tools status --json > /dev/null
-  for pair in claude:claude codex:codex codex:codex-code-mode-host pi:pi t3:t3 t3:t3code-desktop; do
+  for pair in claude:claude codex:codex codex:codex-code-mode-host gemini:gemini pi:pi t3:t3 t3:t3code-desktop; do
     tool=''${pair%:*}
     command=''${pair#*:}
     launcher=${launchers}/bin/$command

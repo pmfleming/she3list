@@ -8,15 +8,17 @@ use std::{collections::BTreeMap, path::PathBuf, str::FromStr};
 pub enum Tool {
     Claude,
     Codex,
+    Gemini,
     Pi,
     T3,
 }
 impl Tool {
-    pub const ALL: [Self; 4] = [Self::Claude, Self::Codex, Self::Pi, Self::T3];
+    pub const ALL: [Self; 5] = [Self::Claude, Self::Codex, Self::Gemini, Self::Pi, Self::T3];
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Gemini => "gemini",
             Self::Pi => "pi",
             Self::T3 => "t3",
         }
