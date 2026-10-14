@@ -77,7 +77,7 @@ in
 assert builtins.elem release.tool [
   "claude"
   "codex"
-  "gemini"
+  "antigravity"
   "pi"
   "t3"
 ];
@@ -134,46 +134,29 @@ assert pkgs.stdenv.hostPlatform.system == "x86_64-linux";
     }
   );
 
-  gemini = pkgs.stdenvNoCC.mkDerivation (
+  antigravity = pkgs.stdenvNoCC.mkDerivation (
     common
     // {
-      pname = "vendor-gemini-cli";
+      pname = "vendor-antigravity-cli";
       src = fetch "archive";
-      nativeBuildInputs = common.nativeBuildInputs ++ [ pkgs.unzip ];
       sourceRoot = ".";
-      postPatch = ''
-        # Gemini rejects system settings under the group-writable /nix/store.
-        # Disable CLI self-update checks in the bundle instead, without replacing
-        # user settings. Fail closed if upstream changes these runtime guards.
-        for setting in enableAutoUpdateNotification enableAutoUpdate; do
-          matches=$(grep -rlF --include='*.js' "settings.merged.general.$setting" .)
-          test -n "$matches"
-          while IFS= read -r file; do
-            substituteInPlace "$file" \
-              --replace-fail "settings.merged.general.$setting" false
-          done <<< "$matches"
-        done
-      '';
       installPhase = ''
         runHook preInstall
-        mkdir -p "$out/libexec/gemini" "$out/bin"
-        cp -R . "$out/libexec/gemini/"
-        test -f "$out/libexec/gemini/gemini.js"
-        # Use Gemini's bundled-tool lookup, avoiding its non-Nix PATH trust rules.
-        ln -s ${lib.getExe pkgs.ripgrep} "$out/libexec/gemini/rg-linux-x64"
-        makeWrapper ${pkgs.nodejs}/bin/node "$out/bin/gemini" \
-          --add-flags "$out/libexec/gemini/gemini.js" \
+        # Fail closed if upstream removes the self-update opt-out.
+        grep -aFq AGY_CLI_DISABLE_AUTO_UPDATE antigravity
+        install -Dm755 antigravity "$out/libexec/agy"
+        makeWrapper "$out/libexec/agy" "$out/bin/agy" \
+          --set AGY_CLI_DISABLE_AUTO_UPDATE 1 \
           --prefix PATH : ${lib.makeBinPath [ pkgs.ripgrep ]}
         runHook postInstall
       '';
-      postInstallCheck = ''
-        if grep -rF --include='*.js' 'settings.merged.general.enableAutoUpdate' "$out/libexec/gemini"; then
-          echo "Gemini CLI self-update guards were not disabled" >&2
-          exit 1
-        fi
-        "$out/libexec/gemini/rg-linux-x64" --version
-        ${pkgs.coreutils}/bin/timeout 45 "$out/bin/gemini" --help > help.txt
-        grep -F 'gemini' help.txt
+      installCheckPhase = ''
+        runHook preInstallCheck
+        ${smoke "agy"}
+        # Go's flag help is written to stderr, even on success.
+        ${pkgs.coreutils}/bin/timeout 45 "$out/bin/agy" --help > help.txt 2>&1
+        grep -F 'Usage of agy:' help.txt
+        runHook postInstallCheck
       '';
     }
   );

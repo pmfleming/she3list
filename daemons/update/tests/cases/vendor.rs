@@ -3,6 +3,7 @@ use crate::{
     metadata::Metadata,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha512};
 use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
 use update_worker::{
     fs::{hash, lock},
@@ -24,7 +25,7 @@ impl Harness {
         fs::create_dir(h.f.root().join("old-profile/bin")).unwrap();
         for tool in Tool::ALL {
             fs::write(
-                h.f.root().join("old-profile/bin").join(tool.name()),
+                h.f.root().join("old-profile/bin").join(tool.command()),
                 "bootstrap",
             )
             .unwrap();
@@ -73,6 +74,15 @@ impl Harness {
             );
             return;
         }
+        if tool == Tool::Antigravity {
+            self.put(
+                &latest(tool),
+                json!({"version":version,
+                    "url":format!("https://storage.googleapis.com/antigravity-public/antigravity-cli/{version}-123456/linux-x64/cli_linux_x64.tar.gz"),
+                    "sha512":format!("{:x}", Sha512::digest(b"archive"))}),
+            );
+            return;
+        }
         let repo = repo(tool);
         let tag = format!(
             "{}{version}",
@@ -85,9 +95,6 @@ impl Harness {
                     "codex-package-x86_64-unknown-linux-musl.tar.gz".into(),
                     b"archive".to_vec(),
                 );
-            }
-            Tool::Gemini => {
-                files.insert("gemini-cli-bundle.zip".into(), b"bundle".to_vec());
             }
             Tool::T3 => {
                 files.insert(
@@ -107,7 +114,7 @@ impl Harness {
                 files.insert("pi-coding-agent-install-package-lock.json".into(), serde_json::to_vec(&json!({"packages":{"":{},"node_modules/@earendil-works/pi-coding-agent":{"version":version,"resolved":format!("https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/{version}.tgz")}}})).unwrap());
                 self.put(&format!("https://registry.npmjs.org/@earendil-works/pi-coding-agent/{version}"), json!({"dist":{"tarball":format!("https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/{version}.tgz"),"integrity":"sha512-YQ=="}}));
             }
-            Tool::Claude => unreachable!(),
+            Tool::Claude | Tool::Antigravity => unreachable!(),
         }
         self.github_files(tool, repo, &tag, files);
     }
@@ -122,17 +129,15 @@ impl Harness {
             .iter()
             .map(|(name, bytes)| format!("{}  {name}\n", hash(bytes)))
             .collect::<String>();
-        if tool != Tool::Gemini {
-            files.insert(
-                if tool == Tool::Codex {
-                    "codex-package_SHA256SUMS"
-                } else {
-                    "SHA256SUMS"
-                }
-                .into(),
-                sums.into_bytes(),
-            );
-        }
+        files.insert(
+            if tool == Tool::Codex {
+                "codex-package_SHA256SUMS"
+            } else {
+                "SHA256SUMS"
+            }
+            .into(),
+            sums.into_bytes(),
+        );
         let assets: Vec<_> = files.into_iter().map(|(name, bytes)| {
             let url = format!("https://github.com/{repo}/releases/download/{tag}/{name}");
             let asset = json!({"name":name,"browser_download_url":url,"digest":format!("sha256:{}",hash(&bytes))});
@@ -169,13 +174,15 @@ impl Harness {
 fn repo(tool: Tool) -> &'static str {
     match tool {
         Tool::Codex => "openai/codex",
-        Tool::Gemini => "google-gemini/gemini-cli",
         Tool::Pi => "earendil-works/pi",
         Tool::T3 => "pingdotgg/t3code",
-        Tool::Claude => unreachable!(),
+        Tool::Claude | Tool::Antigravity => unreachable!(),
     }
 }
 fn latest(tool: Tool) -> String {
+    if tool == Tool::Antigravity {
+        return "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json".into();
+    }
     format!(
         "https://api.github.com/repos/{}/releases/latest",
         repo(tool)
@@ -206,48 +213,61 @@ async fn official_release_discovery_and_exact_pi_integrity_completion() {
     );
 }
 #[tokio::test]
-async fn gemini_requires_a_stable_release_and_unique_hashed_official_bundle() {
+async fn antigravity_requires_a_stable_version_and_hashed_official_archive() {
     let h = Harness::new();
-    let release = discovery::discover(&h.metadata, Tool::Gemini)
+    let release = discovery::discover(&h.metadata, Tool::Antigravity)
         .await
         .unwrap();
     assert_eq!(release.assets.len(), 1);
     assert_eq!(
         release.assets["archive"].url,
-        "https://github.com/google-gemini/gemini-cli/releases/download/v1.2.3/gemini-cli-bundle.zip"
+        "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.2.3-123456/linux-x64/cli_linux_x64.tar.gz"
     );
-    discovery::verify(b"bundle", &release.assets["archive"]).unwrap();
+    assert!(release.assets["archive"].hash.starts_with("sha512-"));
+    discovery::verify(b"archive", &release.assets["archive"]).unwrap();
     assert!(discovery::verify(b"tampered", &release.assets["archive"]).is_err());
     assert_eq!(
         *h.metadata.requests.lock().unwrap(),
-        vec![latest(Tool::Gemini)]
+        vec![latest(Tool::Antigravity)]
     );
     for mode in [
-        "draft",
         "prerelease",
-        "tag",
+        "version",
         "url",
+        "platform",
+        "build",
+        "query",
         "digest",
+        "short",
         "missing",
-        "duplicate",
     ] {
         let mut h = Harness::new();
-        h.mutate_release(Tool::Gemini, |r| match mode {
-            "draft" | "prerelease" => r[mode] = true.into(),
-            "tag" => r["tag_name"] = "v1.2.3-preview.1".into(),
-            "url" => {
-                r["assets"][0]["browser_download_url"] = "https://evil.invalid/bundle.zip".into()
+        h.mutate_release(Tool::Antigravity, |r| match mode {
+            "prerelease" => r["version"] = "1.2.3-preview.1".into(),
+            "version" => r["version"] = "1.2.4".into(),
+            "url" => r["url"] = "https://evil.invalid/archive.tar.gz".into(),
+            "platform" => {
+                r["url"] = r["url"]
+                    .as_str()
+                    .unwrap()
+                    .replace("linux-x64", "linux-arm")
+                    .into()
             }
-            "digest" => r["assets"][0]["digest"] = Value::Null,
-            "missing" => r["assets"] = json!([]),
-            "duplicate" => {
-                let first = r["assets"][0].clone();
-                r["assets"].as_array_mut().unwrap().push(first);
+            "build" => {
+                r["url"] = r["url"]
+                    .as_str()
+                    .unwrap()
+                    .replace("123456", "../123456")
+                    .into()
             }
+            "query" => r["url"] = format!("{}?redirect=1", r["url"].as_str().unwrap()).into(),
+            "digest" => r["sha512"] = "g".repeat(128).into(),
+            "short" => r["sha512"] = "a".repeat(64).into(),
+            "missing" => r["sha512"] = Value::Null,
             _ => unreachable!(),
         });
         assert!(
-            discovery::discover(&h.metadata, Tool::Gemini)
+            discovery::discover(&h.metadata, Tool::Antigravity)
                 .await
                 .is_err(),
             "{mode}"
@@ -256,11 +276,12 @@ async fn gemini_requires_a_stable_release_and_unique_hashed_official_bundle() {
 }
 
 #[tokio::test]
-async fn gemini_supports_check_activation_status_rollback_and_resume() {
+async fn antigravity_supports_check_activation_status_rollback_and_resume() {
     let mut h = Harness::new();
-    let tool = Tool::Gemini;
+    let tool = Tool::Antigravity;
+    assert!(h.profiles().bootstrap(tool).unwrap().ends_with("bin/agy"));
     for command in ["check", "update", "rollback", "resume"] {
-        assert!(Operation::parse(&[command.into(), "gemini".into()]).is_ok());
+        assert!(Operation::parse(&[command.into(), "antigravity".into()]).is_ok());
     }
     assert_eq!(h.run(&[tool], true).await, 0);
     assert_eq!(h.state(tool).phase, ToolPhase::Available);
@@ -268,10 +289,10 @@ async fn gemini_supports_check_activation_status_rollback_and_resume() {
     assert_eq!(h.run(&[tool], false).await, 0);
     assert_eq!(h.state(tool).installed_version.as_deref(), Some("1.2.3"));
     h.publish(tool, "1.2.4");
-    h.f.mark("fail-vendor-gemini");
+    h.f.mark("fail-vendor-antigravity");
     assert_eq!(h.run(&[tool], false).await, 1);
     assert_eq!(h.state(tool).installed_version.as_deref(), Some("1.2.3"));
-    fs::remove_file(h.f.root().join("fail-vendor-gemini")).unwrap();
+    fs::remove_file(h.f.root().join("fail-vendor-antigravity")).unwrap();
     assert_eq!(h.run(&[tool], false).await, 0);
     assert_eq!(h.state(tool).installed_version.as_deref(), Some("1.2.4"));
     vendor::control(&h.f.config, &Operation::Rollback(tool)).unwrap();
@@ -440,7 +461,7 @@ async fn activation_failure_isolation_and_no_host_worktree_dependency() {
     fs::remove_dir_all(h.f.root().join("flake/.git")).unwrap();
     h.f.mark("fail-vendor-pi");
     assert_eq!(h.run(&Tool::ALL, false).await, 1);
-    for tool in [Tool::Claude, Tool::Codex, Tool::Gemini, Tool::T3] {
+    for tool in [Tool::Claude, Tool::Codex, Tool::Antigravity, Tool::T3] {
         assert_eq!(h.state(tool).installed_version.as_deref(), Some("1.2.3"));
     }
     assert_eq!(h.state(Tool::Pi).origin, "bootstrap");

@@ -5,11 +5,12 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use std::{collections::BTreeMap, future::Future, path::Path, time::Duration};
 
 const LIMIT: usize = 2_000_000;
 const CLAUDE: &str = "https://downloads.claude.ai/claude-code-releases";
+const ANTIGRAVITY: &str = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json";
 pub trait Metadata: Sync {
     fn get(&self, url: &str) -> impl Future<Output = Result<Vec<u8>>> + Send;
 }
@@ -86,7 +87,11 @@ pub fn sha256(hex: &str) -> Result<String> {
 }
 pub fn verify(bytes: &[u8], asset: &Asset) -> Result<()> {
     ensure!(
-        sri(&Sha256::digest(bytes)) == asset.hash,
+        (if asset.hash.starts_with("sha512-") {
+            format!("sha512-{}", STANDARD.encode(Sha512::digest(bytes)))
+        } else {
+            sri(&Sha256::digest(bytes))
+        }) == asset.hash,
         "vendor checksum mismatch for {}",
         asset.url
     );
@@ -126,6 +131,46 @@ async fn claude(client: &impl Metadata) -> Result<Release> {
             Asset {
                 url: format!("{CLAUDE}/{version}/linux-x64/claude"),
                 hash,
+            },
+        )]),
+        published_at: None,
+        npm_integrities: None,
+    })
+}
+async fn antigravity(client: &impl Metadata) -> Result<Release> {
+    let manifest = json(client, ANTIGRAVITY).await?;
+    let version = string(&manifest, "version")?;
+    let _: Version = version.parse()?;
+    let url = string(&manifest, "url")?;
+    // Accept only the versioned x86_64 Linux artifact in Google's official bucket.
+    let build = url
+        .strip_prefix(&format!(
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/{version}-"
+        ))
+        .and_then(|s| s.strip_suffix("/linux-x64/cli_linux_x64.tar.gz"))
+        .context("unexpected Antigravity asset URL")?;
+    ensure!(
+        !build.is_empty() && build.bytes().all(|b| b.is_ascii_digit()),
+        "invalid Antigravity build ID"
+    );
+    let hex = string(&manifest, "sha512")?;
+    ensure!(
+        hex.len() == 128 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        "missing or invalid vendor SHA-512 checksum"
+    );
+    let bytes = (0..128)
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(Release {
+        tool: Tool::Antigravity,
+        version: version.to_owned(),
+        source: ANTIGRAVITY.into(),
+        assets: BTreeMap::from([(
+            "archive".into(),
+            Asset {
+                url: url.into(),
+                hash: format!("sha512-{}", STANDARD.encode(bytes)),
             },
         )]),
         published_at: None,
@@ -183,14 +228,6 @@ async fn github_assets(
     repo: &str,
     version: &str,
 ) -> Result<BTreeMap<String, Asset>> {
-    // Gemini publishes a self-contained JS bundle with a GitHub asset digest,
-    // but no separate SHA256SUMS file. Keep the checksum requirement for others.
-    if tool == Tool::Gemini {
-        return Ok(BTreeMap::from([(
-            "archive".into(),
-            asset(release, repo, "gemini-cli-bundle.zip")?,
-        )]));
-    }
     let names = match tool {
         Tool::Codex => vec![(
             "archive",
@@ -204,7 +241,7 @@ async fn github_assets(
             ("archive", format!("t3-{version}-linux-x64.tar.gz")),
             ("desktop", format!("T3-Code-{version}-amd64.deb")),
         ],
-        Tool::Gemini | Tool::Claude => anyhow::bail!("tool uses separate asset discovery"),
+        Tool::Antigravity | Tool::Claude => anyhow::bail!("tool uses separate asset discovery"),
     };
     let sums = asset(
         release,
@@ -325,12 +362,14 @@ pub async fn discover(client: &impl Metadata, tool: Tool) -> Result<Release> {
     if tool == Tool::Claude {
         return claude(client).await;
     }
+    if tool == Tool::Antigravity {
+        return antigravity(client).await;
+    }
     let repo = match tool {
         Tool::Codex => "openai/codex",
-        Tool::Gemini => "google-gemini/gemini-cli",
         Tool::Pi => "earendil-works/pi",
         Tool::T3 => "pingdotgg/t3code",
-        Tool::Claude => anyhow::bail!("Claude uses its own manifest"),
+        Tool::Claude | Tool::Antigravity => anyhow::bail!("tool uses its own manifest"),
     };
     let release: GithubRelease = serde_json::from_slice(
         &client

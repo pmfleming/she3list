@@ -12,15 +12,16 @@ The packaging recipes currently target this host's **x86_64-linux** platform.
   prerelease versions are rejected.
 - **Codex:** latest non-prerelease GitHub release in `openai/codex`, using the
   complete Linux x86_64 musl package (including its companion host/resources).
-- **Gemini:** latest non-prerelease GitHub release in `google-gemini/gemini-cli`,
-  using its official `gemini-cli-bundle.zip` and mandatory GitHub SHA-256 digest.
-  Unlike the other GitHub vendors it has no separate SHA256SUMS asset. The bundled
-  JavaScript runs with pinned Node.js and system ripgrep; no npm installation or
-  lifecycle scripts run. CLI self-updates and update notifications are disabled
-  by fail-closed patches to the bundle's runtime guards (Gemini rejects system
-  settings below Nix's group-writable store). Pinned ripgrep is linked at the
-  bundle's native lookup path. Optional native npm modules (for example PTY
-  integration) are not added to the published bundle. Provider sign-in is user-managed.
+- **Antigravity CLI:** Google's `antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json`,
+  using the versioned Linux x64 archive in `storage.googleapis.com/antigravity-public/antigravity-cli/`
+  and its mandatory SHA-512 checksum. Only stable three-component versions and
+  numeric build IDs are accepted. The native executable runs as `agy`; wrappers
+  set `AGY_CLI_DISABLE_AUTO_UPDATE=1`, including for the nixpkgs bootstrap. The
+  vendor package checks that the opt-out still exists and supplies pinned ripgrep.
+  This replaces Gemini's updater/launcher without deleting its old profiles or
+  user data. Run `agy` for interactive migration/sign-in; see Google's
+  [migration guide](https://antigravity.google/docs/cli/gcli-migration/).
+  The CLI is distinct from the Antigravity IDE.
 - **Pi:** latest non-prerelease GitHub release in `earendil-works/pi`, using its
   official installer package.json/package-lock.json. Missing workspace integrity
   fields are filled from the npm registry for the **exact locked version**.
@@ -31,7 +32,8 @@ The packaging recipes currently target this host's **x86_64-linux** platform.
   disabled, and its setuid sandbox helper is removed (normal user-namespace
   sandboxing remains enabled; the launcher does not pass `--no-sandbox`).
 
-GitHub asset SHA-256 digests and Claude's platform checksum are mandatory.
+GitHub asset SHA-256 digests, Claude's platform checksum and Antigravity's SHA-512
+checksum are mandatory.
 Separately published SHA256SUMS entries are cross-checked where available; Nix
 verifies actual downloads against the recorded hashes. Pi dependencies additionally
 require registry integrity hashes. This trusts the official HTTPS release/registry
@@ -97,7 +99,7 @@ vendor/legacy/bootstrap precedence. Packaged commands are tested with an empty
 environment/missing PATH. Coverage includes failure isolation, unrelated untracked
 files, checksum/version rejection, activation, rollback holds, retained roots,
 stale checks, no-change builds, process cleanup and loopback TLS boundaries.
-Gemini coverage includes stable-release/digest/URL/duplicate-asset rejection,
+Antigravity coverage includes stable-version/checksum/URL/platform/build-ID rejection,
 check-only discovery, isolated failed builds, activation, rollback holds and resume.
 Host validation still uses `local-build check /etc/nixos`.
 
@@ -137,7 +139,18 @@ Deploy with `rebuild`. Start a fresh login session for the new launcher PATH; th
 using their original executable. Packaging maintenance should preserve the
 per-tool failure boundary, not add host flake/worktree checks back into this path.
 
-### Gemini integration validation
+### Antigravity CLI integration validation
+
+- Native tests and Clippy passed; host flake evaluation and packaged launcher tests passed.
+- Official HTTPS discovery and SHA-512-verified Nix build passed for **1.3.5**,
+  including sandboxed `--version`/`--help` checks and the self-update opt-out guard.
+- Pinned nixpkgs bootstrap **1.1.13** built and passed its version check.
+- Isolated activation, no-change update, bootstrap rollback/hold/resume and
+  empty-PATH launch passed. No live tool profiles or NixOS generation were changed.
+- Provider authentication, first-launch data migration and model requests remain
+  user-managed and were not tested.
+
+### Historical Gemini integration validation (replaced by Antigravity CLI)
 
 - Native tests and Clippy passed; host flake evaluation and packaged launcher tests passed.
 - Native HTTPS discovery, hash-verified Nix build and sandboxed `--version`/`--help`

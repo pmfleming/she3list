@@ -125,7 +125,8 @@ impl Effect {
         );
         fs::create_dir_all(profile.join("share/vendor-ai"))?;
         fs::create_dir_all(profile.join("bin"))?;
-        fs::write(profile.join("bin").join(&tool), "checked tool")?;
+        let command = if tool == "antigravity" { "agy" } else { &tool };
+        fs::write(profile.join("bin").join(command), "checked tool")?;
         if self.has("wrong-receipt") {
             release["version"] = "0.0.0".into();
         }

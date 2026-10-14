@@ -37,7 +37,7 @@ let
         bootstrap = {
           claude = "/run/current-system/sw/bin/claude";
           codex = "/etc/profiles/per-user/${username}/bin/codex";
-          gemini = "/etc/profiles/per-user/${username}/bin/gemini";
+          antigravity = "/etc/profiles/per-user/${username}/bin/agy";
           pi = "/run/current-system/sw/bin/pi";
           t3 = "/run/current-system/sw/bin/t3";
         };
@@ -116,7 +116,6 @@ assert lib.assertMsg (
   pkgs.stdenv.hostPlatform.system == "x86_64-linux"
 ) "update-worker supports x86_64-linux (primarily modern Intel/AMD PCs) only";
 assert lib.assertMsg (
-  pkgs.rustPlatform.rust.rustc.version == expectedRust
-  && pkgs.rustPlatform.rust.cargo.version == expectedRust
+  pkgs.rustc.version == expectedRust && pkgs.cargo.version == expectedRust
 ) "update-worker requires the product Rust/Cargo ${expectedRust}; align the host package set";
 worker

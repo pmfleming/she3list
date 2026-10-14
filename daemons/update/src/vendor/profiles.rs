@@ -79,7 +79,7 @@ impl Profiles<'_> {
             .config
             .ai_state_directory
             .join("current/bin")
-            .join(tool.name());
+            .join(tool.command());
         std::iter::once(legacy)
             .chain(self.config.vendor.bootstrap.get(&tool).cloned())
             .find(|path| path.is_file())
