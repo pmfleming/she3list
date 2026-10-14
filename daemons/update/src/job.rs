@@ -1,6 +1,7 @@
 use crate::vendor::{Operation, Tool};
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
+pub use shelllist_update_status::Phase;
+use shelllist_update_status::{JOB_SCHEMA_VERSION, JobState, JobStatus};
 use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -100,27 +101,6 @@ impl Job {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Phase {
-    Starting,
-    Checking,
-    Building,
-    Verifying,
-    Staging,
-    Staged,
-    Recovering,
-    Approved,
-    Blocked,
-    Queued,
-    Ready,
-    Current,
-    Activated,
-    Available,
-    Skipped,
-    Stale,
-}
-
 /// CLI outcome and aggregate tool health are intentionally independent.
 pub struct Outcome {
     pub exit_code: i32,
@@ -139,22 +119,8 @@ impl Outcome {
     }
 }
 
-#[derive(Serialize)]
 pub struct Status {
-    schema_version: u32,
-    id: String,
-    operation: &'static str,
-    status: &'static str,
-    phase: Phase,
-    started_at: u64,
-    updated_at: u64,
-    finished_at: Option<u64>,
-    exit_code: Option<i32>,
-    pid: u32,
-    boot_id: String,
-    process_start: String,
-    error: Option<String>,
-    #[serde(skip)]
+    record: JobStatus,
     path: PathBuf,
 }
 impl Status {
@@ -188,41 +154,43 @@ impl Status {
             .context("short proc stat")?
             .to_owned();
         Ok(Self {
-            schema_version: 1,
-            id: format!("{boot_id}-{}-{process_start}-{}", std::process::id(), now()),
-            operation: job.operation(),
-            status: "running",
-            phase: Phase::Starting,
-            started_at: now(),
-            updated_at: now(),
-            finished_at: None,
-            exit_code: None,
-            pid: std::process::id(),
-            boot_id,
-            process_start,
-            error: None,
+            record: JobStatus {
+                schema_version: JOB_SCHEMA_VERSION,
+                id: format!("{boot_id}-{}-{process_start}-{}", std::process::id(), now()),
+                operation: job.operation().into(),
+                status: JobState::Running,
+                phase: Phase::Starting,
+                started_at: now(),
+                updated_at: now(),
+                finished_at: None,
+                exit_code: None,
+                pid: std::process::id(),
+                boot_id,
+                process_start,
+                error: None,
+            },
             path,
         })
     }
     pub fn phase(&mut self, phase: Phase) -> Result<()> {
-        self.phase = phase;
-        self.updated_at = now();
+        self.record.phase = phase;
+        self.record.updated_at = now();
         self.save()
     }
     fn save(&self) -> Result<()> {
-        crate::fs::write_json(&self.path, self, 0o644)
+        crate::fs::atomic_write(&self.path, &self.record.encode()?, 0o644)
     }
     pub fn finish_report(&mut self, outcome: Outcome) -> Result<()> {
         let code = outcome.status_code;
-        self.status = match code {
-            0 => "completed",
-            130 | 137 | 143 => "interrupted",
-            _ => "failed",
+        self.record.status = match code {
+            0 => JobState::Completed,
+            130 | 137 | 143 => JobState::Interrupted,
+            _ => JobState::Failed,
         };
-        self.updated_at = now();
-        self.finished_at = Some(self.updated_at);
-        self.exit_code = Some(code);
-        self.error = outcome.error;
+        self.record.updated_at = now();
+        self.record.finished_at = Some(self.record.updated_at);
+        self.record.exit_code = Some(code);
+        self.record.error = outcome.error;
         self.save()
     }
 }

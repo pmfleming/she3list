@@ -6,6 +6,9 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+mod job;
+pub use job::{JOB_MAX_BYTES, JOB_SCHEMA_VERSION, JobState, JobStatus, Phase};
+
 pub const FILE_NAME: &str = "readiness.json";
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 16 * 1024;
