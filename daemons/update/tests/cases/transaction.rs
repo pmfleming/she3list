@@ -115,6 +115,17 @@ async fn failed_rollback_retains_a_recoverable_journal() {
 }
 
 #[test]
+fn original_profile_must_be_executable_before_journaling() {
+    let f = fixture();
+    let switch = f.root().join("original/bin/switch-to-configuration");
+    // Effects are hard-linked; replace this entry rather than chmod the shared binary.
+    fs::remove_file(&switch).unwrap();
+    fs::write(switch, b"not executable").unwrap();
+    assert!(Transaction::begin(&f.config, candidate(&f)).is_err());
+    assert!(!Transaction::path(&f.config).exists());
+}
+
+#[test]
 fn journal_validation_and_publication_fail_closed() {
     let f = fixture();
     let mut tx = Transaction::begin(&f.config, candidate(&f)).unwrap();

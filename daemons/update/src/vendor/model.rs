@@ -29,8 +29,6 @@ impl Tool {
             Self::T3 => "t3",
         }
     }
-}
-impl Tool {
     pub fn command(self) -> &'static str {
         match self {
             Self::Antigravity => "agy",

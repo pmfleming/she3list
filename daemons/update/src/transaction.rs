@@ -73,10 +73,7 @@ impl Transaction {
             original_metadata,
         };
         ensure!(
-            transaction
-                .original_system
-                .join("bin/switch-to-configuration")
-                .is_file(),
+            is_switchable(&transaction.original_system),
             "original profile is not switchable"
         );
         transaction.save(config)?;
@@ -104,6 +101,20 @@ impl Transaction {
     pub fn phase(&mut self, config: &Config, phase: Phase) -> Result<()> {
         self.phase = phase;
         self.save(config)
+    }
+    pub async fn stage(&mut self, config: &Config, runner: &Runner, lock: &[u8]) -> Result<()> {
+        install_lock(config, lock)?;
+        self.phase(config, Phase::LockInstalled)?;
+        set_profile(config, runner, &self.candidate.system).await?;
+        self.phase(config, Phase::ProfileInstalled)?;
+        runner
+            .run(
+                self.candidate.system.join("bin/switch-to-configuration"),
+                &["boot"],
+            )
+            .await?;
+        self.phase(config, Phase::BootStaged)?;
+        self.publish(config)
     }
     pub fn publish(&mut self, config: &Config) -> Result<()> {
         ensure!(
@@ -139,17 +150,7 @@ impl Transaction {
         if self.phase != Phase::Prepared
             || fs::canonicalize(&config.system_profile)? != self.original_system
         {
-            cleanup
-                .run(
-                    "nix-env",
-                    &[
-                        "--profile".as_ref(),
-                        config.system_profile.as_os_str(),
-                        "--set".as_ref(),
-                        self.original_system.as_os_str(),
-                    ],
-                )
-                .await?;
+            set_profile(config, &cleanup, &self.original_system).await?;
             cleanup
                 .run(
                     self.original_system.join("bin/switch-to-configuration"),
@@ -160,6 +161,21 @@ impl Transaction {
         self.restore_metadata(config)?;
         remove(&Self::path(config))
     }
+}
+
+async fn set_profile(config: &Config, runner: &Runner, system: &Path) -> Result<()> {
+    runner
+        .run(
+            "nix-env",
+            &[
+                "--profile".as_ref(),
+                config.system_profile.as_os_str(),
+                "--set".as_ref(),
+                system.as_os_str(),
+            ],
+        )
+        .await?;
+    Ok(())
 }
 
 pub fn write_approval(config: &Config, approval: &Approval) -> Result<()> {

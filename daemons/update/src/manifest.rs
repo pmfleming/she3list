@@ -7,23 +7,21 @@ use crate::{
     source::Source,
     tree::{self, FileIdentity, file_identity},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{collections::BTreeMap, fs, path::Path};
 
-fn identity(root: &Path, names: impl IntoIterator<Item = PathBuf>) -> Result<String> {
+fn identity(root: &Path, names: &[u8]) -> Result<String> {
     let mut entries = BTreeMap::new();
-    for name in names {
-        if name == Path::new("flake.lock") {
+    for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+        let name = std::str::from_utf8(name)?;
+        let path = Path::new(name);
+        if path == Path::new("flake.lock") {
             continue;
         }
         // A mutable parent symlink must not hide an edit from Git's index flags.
-        for parent in name
+        for parent in path
             .ancestors()
             .skip(1)
             .filter(|p| !p.as_os_str().is_empty())
@@ -31,26 +29,14 @@ fn identity(root: &Path, names: impl IntoIterator<Item = PathBuf>) -> Result<Str
             let metadata = fs::symlink_metadata(root.join(parent))?;
             ensure!(metadata.is_dir(), "configuration parent is not a directory");
         }
-        if let Some(value) = file_identity(&root.join(&name))? {
-            entries.insert(
-                name.to_str()
-                    .context("non-UTF8 configuration path")?
-                    .to_owned(),
-                value,
-            );
+        if let Some(value) = file_identity(&root.join(path))? {
+            entries.insert(name, value);
         }
     }
     fingerprint(&serde_json::to_value(entries)?)
 }
 pub fn frozen_identity(root: &Path) -> Result<String> {
-    let mut names = Vec::new();
-    tree::walk(root, Path::new(""), &mut |name, kind| {
-        if !kind.is_dir() {
-            names.push(name.to_owned());
-        }
-        Ok(true)
-    })?;
-    identity(root, names)
+    fingerprint(&serde_json::to_value(tree::entries(root)?)?)
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Manifest {
@@ -92,12 +78,7 @@ impl Inspector<'_> {
             .source()
             .git_at(self.root, &["ls-files", "--cached", "-z"])
             .await?;
-        let names = names
-            .split(|b| *b == 0)
-            .filter(|n| !n.is_empty())
-            .map(|name| Ok(PathBuf::from(std::str::from_utf8(name)?)))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(identity(self.root, names)? == manifest.configuration
+        Ok(identity(self.root, &names)? == manifest.configuration
             && file_identity(&self.root.join("flake.lock"))? == manifest.lock)
     }
     pub async fn capture(&self, frozen: &Path, revision: String) -> Result<Manifest> {

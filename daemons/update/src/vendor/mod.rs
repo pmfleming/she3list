@@ -57,7 +57,7 @@ async fn update_inner(
     let tool = state.tool;
     let release = discovery::discover(client, tool).await?;
     state.latest_version = Some(release.version.clone());
-    state.latest_release = Some(release.clone());
+    state.latest_release = Some(release);
     state.last_successful_check = Some(now());
     profiles.save(state)?;
     if state.hold.is_some() {
@@ -67,14 +67,17 @@ async fn update_inner(
         ));
         return Ok(false);
     }
-    let version: Version = release.version.parse()?;
+    let release = state
+        .latest_release
+        .as_ref()
+        .context("missing discovered release")?;
     if let Some(installed) = &state.installed_version {
         ensure!(
-            version >= installed.parse()?,
+            release.version.parse::<Version>()? >= installed.parse()?,
             "vendor latest moved backwards; refusing an automatic downgrade"
         );
     }
-    let current = profiles.installed(tool)?.as_ref() == Some(&release);
+    let current = profiles.installed(tool)?.as_ref() == Some(release);
     if check_only {
         state.phase = if current {
             ToolPhase::Current
@@ -90,7 +93,7 @@ async fn update_inner(
     }
     state.phase = ToolPhase::Building;
     profiles.save(state)?;
-    let profile = profiles.build(&release, &fingerprint).await?;
+    let profile = profiles.build(release, &fingerprint).await?;
     profiles.runner.check_cancelled()?;
     profiles.activate(tool, &profile)?;
     state.phase = ToolPhase::Activated;

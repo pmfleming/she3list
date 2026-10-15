@@ -65,27 +65,28 @@ impl Readiness {
         if self.ready != self.candidate.is_some() {
             return reject("Update readiness flag and candidate disagree");
         }
-        if let Some(candidate) = &self.candidate {
-            if candidate.revision.trim().is_empty() {
-                return reject("Update readiness revision is empty");
+        let Some(candidate) = &self.candidate else {
+            return Ok(());
+        };
+        if candidate.revision.trim().is_empty() {
+            return reject("Update readiness revision is empty");
+        }
+        for hash in [
+            &candidate.source_hash,
+            &candidate.lock_hash,
+            &candidate.base_hash,
+        ] {
+            if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return reject("Update readiness hash is not SHA-256");
             }
-            for hash in [
-                &candidate.source_hash,
-                &candidate.lock_hash,
-                &candidate.base_hash,
-            ] {
-                if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    return reject("Update readiness hash is not SHA-256");
-                }
-            }
-            if !candidate.system.is_absolute()
-                || candidate
-                    .system
-                    .components()
-                    .any(|part| matches!(part, Component::ParentDir))
-            {
-                return reject("Update readiness system must be an absolute normalized path");
-            }
+        }
+        if !candidate.system.is_absolute()
+            || candidate
+                .system
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+        {
+            return reject("Update readiness system must be an absolute normalized path");
         }
         Ok(())
     }
@@ -114,7 +115,7 @@ impl Readiness {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Candidate, MAX_BYTES, Readiness};
 
     #[test]
     fn additive_fields_within_v1_are_compatible_but_required_candidate_fields_are_not_optional() {
@@ -150,6 +151,21 @@ mod tests {
             partial["candidate"].as_object_mut().unwrap().remove(key);
             assert!(
                 Readiness::decode(&serde_json::to_vec(&partial).unwrap()).is_err(),
+                "{key}"
+            );
+        }
+        for (key, value) in [
+            ("revision", " ".into()),
+            ("source_hash", "g".repeat(64)),
+            ("lock_hash", "a".repeat(63)),
+            ("base_hash", "é".repeat(32)),
+            ("system", "relative".into()),
+            ("system", "/nix/store/../escape".into()),
+        ] {
+            let mut invalid = extended.clone();
+            invalid["candidate"][key] = value.into();
+            assert!(
+                Readiness::decode(&serde_json::to_vec(&invalid).unwrap()).is_err(),
                 "{key}"
             );
         }

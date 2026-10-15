@@ -80,9 +80,10 @@ impl Profiles<'_> {
             .ai_state_directory
             .join("current/bin")
             .join(tool.command());
-        std::iter::once(legacy)
-            .chain(self.config.vendor.bootstrap.get(&tool).cloned())
+        std::iter::once(&legacy)
+            .chain(self.config.vendor.bootstrap.get(&tool))
             .find(|path| path.is_file())
+            .cloned()
     }
     pub fn status(&self, tool: Tool) -> Result<ToolState> {
         let directory = self.directory(tool);

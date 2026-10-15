@@ -71,26 +71,26 @@ impl Metadata for Http {
         }
     }
 }
-fn sri(bytes: &[u8]) -> String {
-    format!("sha256-{}", STANDARD.encode(bytes))
-}
-pub fn sha256(hex: &str) -> Result<String> {
+fn checksum(hex: &str, bits: usize) -> Result<String> {
     ensure!(
-        hex.len() == 64 && hex.bytes().all(|c| c.is_ascii_hexdigit()),
-        "missing or invalid vendor SHA-256 checksum"
+        hex.len() == bits / 4 && hex.bytes().all(|c| c.is_ascii_hexdigit()),
+        "missing or invalid vendor SHA-{bits} checksum"
     );
-    let bytes = (0..64)
+    let bytes = (0..hex.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok(sri(&bytes))
+    Ok(format!("sha{bits}-{}", STANDARD.encode(bytes)))
+}
+pub fn sha256(hex: &str) -> Result<String> {
+    checksum(hex, 256)
 }
 pub fn verify(bytes: &[u8], asset: &Asset) -> Result<()> {
     ensure!(
         (if asset.hash.starts_with("sha512-") {
             format!("sha512-{}", STANDARD.encode(Sha512::digest(bytes)))
         } else {
-            sri(&Sha256::digest(bytes))
+            format!("sha256-{}", STANDARD.encode(Sha256::digest(bytes)))
         }) == asset.hash,
         "vendor checksum mismatch for {}",
         asset.url
@@ -124,7 +124,6 @@ async fn claude(client: &impl Metadata) -> Result<Release> {
     let hash = sha256(string(&manifest["platforms"]["linux-x64"], "checksum")?)?;
     Ok(Release {
         tool: Tool::Claude,
-        version: version.clone(),
         source,
         assets: BTreeMap::from([(
             "binary".into(),
@@ -133,6 +132,7 @@ async fn claude(client: &impl Metadata) -> Result<Release> {
                 hash,
             },
         )]),
+        version,
         published_at: None,
         npm_integrities: None,
     })
@@ -153,15 +153,7 @@ async fn antigravity(client: &impl Metadata) -> Result<Release> {
         !build.is_empty() && build.bytes().all(|b| b.is_ascii_digit()),
         "invalid Antigravity build ID"
     );
-    let hex = string(&manifest, "sha512")?;
-    ensure!(
-        hex.len() == 128 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
-        "missing or invalid vendor SHA-512 checksum"
-    );
-    let bytes = (0..128)
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let hash = checksum(string(&manifest, "sha512")?, 512)?;
     Ok(Release {
         tool: Tool::Antigravity,
         version: version.to_owned(),
@@ -170,7 +162,7 @@ async fn antigravity(client: &impl Metadata) -> Result<Release> {
             "archive".into(),
             Asset {
                 url: url.into(),
-                hash: format!("sha512-{}", STANDARD.encode(bytes)),
+                hash,
             },
         )]),
         published_at: None,
@@ -359,17 +351,12 @@ async fn pi_integrities(
     Ok(missing)
 }
 pub async fn discover(client: &impl Metadata, tool: Tool) -> Result<Release> {
-    if tool == Tool::Claude {
-        return claude(client).await;
-    }
-    if tool == Tool::Antigravity {
-        return antigravity(client).await;
-    }
     let repo = match tool {
+        Tool::Claude => return claude(client).await,
+        Tool::Antigravity => return antigravity(client).await,
         Tool::Codex => "openai/codex",
         Tool::Pi => "earendil-works/pi",
         Tool::T3 => "pingdotgg/t3code",
-        Tool::Claude | Tool::Antigravity => anyhow::bail!("tool uses its own manifest"),
     };
     let release: GithubRelease = serde_json::from_slice(
         &client

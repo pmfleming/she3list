@@ -239,6 +239,7 @@ async fn antigravity_requires_a_stable_version_and_hashed_official_archive() {
         "query",
         "digest",
         "short",
+        "unicode",
         "missing",
     ] {
         let mut h = Harness::new();
@@ -263,6 +264,7 @@ async fn antigravity_requires_a_stable_version_and_hashed_official_archive() {
             "query" => r["url"] = format!("{}?redirect=1", r["url"].as_str().unwrap()).into(),
             "digest" => r["sha512"] = "g".repeat(128).into(),
             "short" => r["sha512"] = "a".repeat(64).into(),
+            "unicode" => r["sha512"] = "é".repeat(64).into(),
             "missing" => r["sha512"] = Value::Null,
             _ => unreachable!(),
         });

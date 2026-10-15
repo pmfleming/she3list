@@ -289,7 +289,7 @@ impl System<'_> {
         }
         Ok(Some(stage))
     }
-    async fn update_lock(&self, stage: &Stage, inputs: &[String]) -> Result<Vec<u8>> {
+    async fn update_lock(&self, stage: &Stage, inputs: &[&str]) -> Result<Vec<u8>> {
         let output = stage.temporary.path().join("candidate.lock");
         let flake = format!("path:{}", stage.path.display());
         let mut command: Vec<&std::ffi::OsStr> = vec!["flake".as_ref(), "update".as_ref()];
@@ -307,12 +307,12 @@ impl System<'_> {
         let base = stage.lock()?;
         let lock: Value = serde_json::from_slice(&base)?;
         let root = lock["root"].as_str().context("missing lock root")?;
-        let inputs: Vec<String> = lock["nodes"][root]["inputs"]
+        let inputs: Vec<&str> = lock["nodes"][root]["inputs"]
             .as_object()
             .context("missing root inputs")?
             .keys()
             .filter(|name| name.as_str() != MANAGED && !self.config.manual_inputs.contains(name))
-            .cloned()
+            .map(String::as_str)
             .collect();
         if inputs.is_empty() {
             self.clear_queue()?;
@@ -365,7 +365,10 @@ impl System<'_> {
             self.seed(stage).await?;
             return self.record_check();
         };
-        if now() < queue.first_seen || now() - queue.first_seen < self.config.delay_seconds {
+        if now()
+            .checked_sub(queue.first_seen)
+            .is_none_or(|age| age < self.config.delay_seconds)
+        {
             self.record_check()?;
             return self.status.phase(Phase::Queued);
         }
@@ -385,7 +388,7 @@ impl System<'_> {
     async fn build(&mut self, stage: &mut Stage, queued_lock: &[u8]) -> Result<Vec<u8>> {
         stage.replace_lock(queued_lock)?;
         self.source().prepare(stage).await?;
-        let candidate = self.update_lock(stage, &[MANAGED.into()]).await?;
+        let candidate = self.update_lock(stage, &[MANAGED]).await?;
         stage.replace_lock(&candidate)?;
         self.source().prepare(stage).await?;
         self.clear_ready()?;
@@ -480,7 +483,7 @@ impl System<'_> {
             self.config,
             transaction::approval(ready.revision, expected, &ready.lock, ready.source_hash),
         )?;
-        if let Err(error) = self.stage_transaction(&mut tx, &ready.lock).await {
+        if let Err(error) = tx.stage(self.config, self.runner, &ready.lock).await {
             // Failed rename/fsync can leave either phase durable; reload it.
             let durable = Transaction::load(self.config)?.context("transaction disappeared")?;
             if durable.phase != transaction::Phase::Committed {
@@ -494,30 +497,6 @@ impl System<'_> {
         }
         self.finish()?;
         self.status.phase(Phase::Staged)
-    }
-    async fn stage_transaction(&self, tx: &mut Transaction, lock: &[u8]) -> Result<()> {
-        transaction::install_lock(self.config, lock)?;
-        tx.phase(self.config, transaction::Phase::LockInstalled)?;
-        self.runner
-            .run(
-                "nix-env",
-                &[
-                    "--profile".as_ref(),
-                    self.config.system_profile.as_os_str(),
-                    "--set".as_ref(),
-                    tx.candidate.system.as_os_str(),
-                ],
-            )
-            .await?;
-        tx.phase(self.config, transaction::Phase::ProfileInstalled)?;
-        self.runner
-            .run(
-                tx.candidate.system.join("bin/switch-to-configuration"),
-                &["boot"],
-            )
-            .await?;
-        tx.phase(self.config, transaction::Phase::BootStaged)?;
-        tx.publish(self.config)
     }
     fn finish(&self) -> Result<()> {
         self.clear_ready()?;

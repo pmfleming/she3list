@@ -83,7 +83,7 @@ pub fn validate(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn identity(root: &Path) -> Result<String> {
+pub(crate) fn entries(root: &Path) -> Result<BTreeMap<String, FileIdentity>> {
     let mut entries = BTreeMap::new();
     walk(root, Path::new(""), &mut |relative, kind| {
         if kind.is_dir() || relative == Path::new("flake.lock") {
@@ -98,7 +98,11 @@ pub fn identity(root: &Path) -> Result<String> {
         entries.insert(name, value);
         Ok(true)
     })?;
-    Ok(hash(&serde_json::to_vec(&entries)?))
+    Ok(entries)
+}
+
+pub fn identity(root: &Path) -> Result<String> {
+    Ok(hash(&serde_json::to_vec(&entries(root)?)?))
 }
 
 pub fn copy(root: &Path, destination: &Path) -> Result<()> {
