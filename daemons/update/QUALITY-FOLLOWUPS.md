@@ -26,3 +26,18 @@ paths have regression coverage.
 Validation: workspace/all-target tests, strict locked Clippy and formatting.
 This deliberately tightens acceptance of malformed vendor metadata, not valid
 release receipts. No dependencies were added.
+
+## 3. Stream Python-v1 JSON through serde
+
+`src/encoding.rs` uses a small serde formatter instead of recursively collecting
+strings, joining arrays and sorting temporary object-entry vectors. The locked
+serde_json configuration uses ordered BTreeMap keys; existing golden oracles
+verify sorting, escaping, spacing and hashes. Integer-only identity inputs remain
+mandatory, including nested values. Unicode fragments are escaped directly into
+the output buffer without allocating a formatted string for each UTF-16 unit.
+
+New frozen Python-generated oracles cover every ASCII character, DEL, Unicode
+boundaries/surrogate pairs, empty containers, integer extremes and nested key
+ordering. Python independently revalidated all five oracle cases. Formatting,
+strict locked Clippy and all workspace/all-target tests pass. No external Python
+interpreter is needed by the Rust tests.

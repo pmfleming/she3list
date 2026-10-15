@@ -65,6 +65,20 @@
       ],
       "encoded": "[{\"extensions\": \"/nix/store/extensions\", \"nixpkgs\": \"/nix/store/pinned\", \"recipe\": \"/nix/store/recipe\"}, {\"assets\": {}, \"source\": \"https://example.org/\\u00e9\", \"tool\": \"pi\", \"version\": \"1.2.3\"}]",
       "hash": "4016a03291900821f01b6d0df62a547b283594f1419284f633ad693b9a76a065"
+    },
+    {
+      "value": [
+        [], {}, "",
+        "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u007f\u0080\u2028\u2029\uffff\ud800\udc00\udbff\udfff",
+        -9223372036854775808, 18446744073709551615, true, false, null
+      ],
+      "encoded": "[[], {}, \"\", \"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f !\\\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\\u007f\\u0080\\u2028\\u2029\\uffff\\ud800\\udc00\\udbff\\udfff\", -9223372036854775808, 18446744073709551615, true, false, null]",
+      "hash": "b87a1bf7fd6307ef09b24bec1d997d69bb532521abdfca1ed340a94d48c1e112"
+    },
+    {
+      "value": {"z": [[]], "\ud800\udc00": null, "\uffff": "\\u007f", "a": ["trailing", {"b": {"empty": []}}]},
+      "encoded": "{\"a\": [\"trailing\", {\"b\": {\"empty\": []}}], \"z\": [[]], \"\\uffff\": \"\\\\u007f\", \"\\ud800\\udc00\": null}",
+      "hash": "d23c126337848f5d7502269bf2d27a37360497a4d0b4d77e902e6885c922b73f"
     }
   ],
   "configuration": "3489f50d126d5e1f01a4cc05543c8ec7b348b2aca2ec864d62f8afa29d121623"

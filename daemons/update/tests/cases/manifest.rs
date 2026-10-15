@@ -32,6 +32,18 @@ fn python_v1_encoding_and_filesystem_hashes_are_fixed_cross_language_oracles() {
         golden["configuration"]
     );
 }
+#[test]
+fn identity_encoding_rejects_floats_at_every_depth() {
+    for value in [
+        json!(1.0),
+        json!([1.25]),
+        json!({"nested": {"float": -0.0}}),
+    ] {
+        assert!(encoding::python_json(&value).is_err());
+        assert!(encoding::fingerprint(&value).is_err());
+    }
+}
+
 fn inspector(f: &Fixture) -> Inspector<'_> {
     Inspector {
         config: &f.config,
