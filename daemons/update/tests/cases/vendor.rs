@@ -339,6 +339,9 @@ async fn github_metadata_fails_closed_on_tag_url_digest_and_prerelease_errors() 
         "conflict",
         "sums-corrupt",
         "duplicate",
+        "duplicate-archive",
+        "missing",
+        "missing-sums",
     ] {
         let mut h = Harness::new();
         h.mutate_release(Tool::Codex, |r| match mode {
@@ -354,9 +357,24 @@ async fn github_metadata_fails_closed_on_tag_url_digest_and_prerelease_errors() 
                     .unwrap();
                 a["digest"] = format!("sha256:{}", "a".repeat(64)).into();
             }
-            "duplicate" => {
-                let first = r["assets"][0].clone();
-                r["assets"].as_array_mut().unwrap().push(first);
+            "duplicate" | "duplicate-archive" => {
+                let assets = r["assets"].as_array_mut().unwrap();
+                let suffix = if mode == "duplicate" {
+                    "SHA256SUMS"
+                } else {
+                    "tar.gz"
+                };
+                let entry = assets
+                    .iter()
+                    .find(|asset| asset["name"].as_str().unwrap().ends_with(suffix))
+                    .unwrap()
+                    .clone();
+                assets.push(entry);
+            }
+            "missing" | "missing-sums" => {
+                r["assets"].as_array_mut().unwrap().retain(|asset| {
+                    asset["name"].as_str().unwrap().ends_with("tar.gz") == (mode == "missing-sums")
+                });
             }
             _ => {}
         });

@@ -185,16 +185,10 @@ struct GithubRelease {
     published_at: String,
 }
 fn asset(release: &GithubRelease, repo: &str, name: &str) -> Result<Asset> {
-    let matches: Vec<_> = release
-        .assets
-        .iter()
-        .filter(|asset| asset.name == name)
-        .collect();
-    ensure!(
-        matches.len() == 1,
-        "missing or ambiguous vendor asset: {name}"
-    );
-    let entry = matches[0];
+    let mut matches = release.assets.iter().filter(|asset| asset.name == name);
+    let (Some(entry), None) = (matches.next(), matches.next()) else {
+        anyhow::bail!("missing or ambiguous vendor asset: {name}");
+    };
     let url = format!(
         "https://github.com/{repo}/releases/download/{}/{name}",
         release.tag_name
