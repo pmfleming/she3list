@@ -41,3 +41,14 @@ boundaries/surrogate pairs, empty containers, integer extremes and nested key
 ordering. Python independently revalidated all five oracle cases. Formatting,
 strict locked Clippy and all workspace/all-target tests pass. No external Python
 interpreter is needed by the Rust tests.
+
+## 4. Allocation-free stable version parsing
+
+`src/vendor/model.rs` pattern-matches exactly three components and the end of the
+iterator before parsing numeric fields. There is no temporary vector, indexed
+access or scan through an arbitrary number of extra components. Existing ASCII
+stable-version rules, leading-zero handling and numeric ordering are preserved.
+Tests add empty/extra/signed/whitespace components, overflow in every position,
+maximum-u64 ordering and leading-zero equivalence.
+
+Validation: formatting, strict locked Clippy and workspace/all-target tests.

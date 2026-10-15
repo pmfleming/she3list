@@ -318,10 +318,31 @@ fn stable_versions_and_vendor_checksums_are_strict() {
         "1.2.3.4",
         "-1.2.3",
         "١.2.3",
+        "",
+        ".2.3",
+        "1..3",
+        "1.2.",
+        "+1.2.3",
+        " 1.2.3",
+        "1.2.3.",
+        "1.2.3.4.5",
+        "18446744073709551616.0.0",
+        "0.18446744073709551616.0",
+        "0.0.18446744073709551616",
     ] {
         assert!(version.parse::<Version>().is_err(), "{version}");
     }
     assert!("1.10.0".parse::<Version>().unwrap() > "1.9.99".parse::<Version>().unwrap());
+    assert!(
+        "18446744073709551615.0.0".parse::<Version>().unwrap()
+            > "1.9.99".parse::<Version>().unwrap()
+    );
+    for (left, right) in [("0.0.0", "000.0.000"), ("01.002.0003", "1.2.3")] {
+        assert_eq!(
+            left.parse::<Version>().unwrap(),
+            right.parse::<Version>().unwrap()
+        );
+    }
     assert_eq!(
         discovery::sha256(&"0".repeat(64)).unwrap(),
         "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="

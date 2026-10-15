@@ -55,19 +55,19 @@ pub struct Version([u64; 3]);
 impl FromStr for Version {
     type Err = anyhow::Error;
     fn from_str(value: &str) -> Result<Self> {
-        let parts: Vec<_> = value.split('.').collect();
+        let mut parts = value.split('.');
+        let [Some(major), Some(minor), Some(patch), None] =
+            [parts.next(), parts.next(), parts.next(), parts.next()]
+        else {
+            bail!("not a stable three-component release version: {value}");
+        };
         ensure!(
-            parts.len() == 3
-                && parts
-                    .iter()
-                    .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())),
+            [major, minor, patch]
+                .iter()
+                .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())),
             "not a stable three-component release version: {value}"
         );
-        Ok(Self([
-            parts[0].parse()?,
-            parts[1].parse()?,
-            parts[2].parse()?,
-        ]))
+        Ok(Self([major.parse()?, minor.parse()?, patch.parse()?]))
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
