@@ -52,3 +52,50 @@ Tests add empty/extra/signed/whitespace components, overflow in every position,
 maximum-u64 ordering and leading-zero equivalence.
 
 Validation: formatting, strict locked Clippy and workspace/all-target tests.
+
+## 5. Reject invalid transaction staging before effects
+
+`Transaction::stage` now requires the prepared phase and lock bytes matching the
+verified candidate hash before installing any lock or changing any journal phase.
+Caller-held deployment/state locks remain required. Tests exercise a mismatched
+prepared lock and every non-prepared phase, including committed replay. Rejected
+calls preserve journal bytes, in-memory phase, live lock, profile, absent approval
+and boot state, and issue no Nix commands. Existing system tests cover valid
+staging and failure recovery.
+
+Validation: formatting, strict locked Clippy and workspace/all-target tests.
+The final run also passed doctests, the opt-in real-Nix/local-build graph test,
+and all 78 Python cache-policy tests. There are now 88 default Rust tests
+(86 integration + 2 DTO tests), up from 85 at the checkpoint. No existing tests
+or assertions were removed. No live service, update, activation or cache cleanup
+was run; Nix sandbox packaging and host integration were not rerun.
+
+## Final evidence and tradeoffs
+
+Same RQLens executable/configuration/toolchain and measurement scope as
+`QUALITY-REFACTOR.md`, compared with checkpoint `70695f6`:
+
+| Metric | Checkpoint | After five improvements |
+| --- | ---: | ---: |
+| Production cognitive sum / max | 238 / 10 | 237 / 10 |
+| Production cyclomatic sum / max | 929 / 19 | 931 / 19 |
+| Production Halstead effort sum / max | 1,979,410 / 62,071 | 1,976,063 / 62,071 |
+| Encoder-module Halstead effort sum | 36,392 | 17,881 |
+| Mean locality / observed leverage | 99.08 / 20.77 | 99.08 / 20.77 |
+| Clone records / duplicated lines | 2 / 22 | 2 / 22 |
+| Escape-hatch records | 0 | 0 |
+| Production Rust physical lines | 3,630 | 3,640 |
+| All production / test code lines | 5,633 / 4,466 | 5,643 / 4,585 |
+| Total code lines | 10,099 | 10,228 |
+
+These are allocation/validation improvements, **not a broad complexity or size
+reduction**: added guards and regression tests increase cyclomatic complexity and
+line count. No measured architecture-score or clone-count improvement is claimed.
+Source analysis remains partial: rust-analyzer resolves 277/448 references before
+and 277/449 after; unexpanded wire enums and incomplete Cargo helper fingerprints
+remain reported. No exclusions, thresholds or suppressions were added.
+
+Raw before/after reports, per-step verification logs, `summarize.py` and
+`comparison.json` are in `/tmp/update-worker-next-five/`. Each improvement has its
+own commit; the preceding refactor was checkpointed separately rather than folded
+into improvement 1.

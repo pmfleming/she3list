@@ -43,6 +43,39 @@ fn publication_uses_verified_identity_not_a_later_head() {
 }
 
 #[tokio::test]
+async fn staging_rejects_mismatched_locks_and_replayed_phases_before_effects() {
+    for phase in [
+        Phase::Prepared,
+        Phase::LockInstalled,
+        Phase::ProfileInstalled,
+        Phase::BootStaged,
+        Phase::Committed,
+    ] {
+        let f = fixture();
+        let mut tx = Transaction::begin(&f.config, candidate(&f)).unwrap();
+        tx.phase(&f.config, phase).unwrap();
+        let journal = fs::read(Transaction::path(&f.config)).unwrap();
+        let original = f.read("flake/flake.lock");
+        let lock: &[u8] = if phase == Phase::Prepared {
+            b"wrong-lock"
+        } else {
+            b"new-lock"
+        };
+        assert!(
+            tx.stage(&f.config, &f.runner, lock).await.is_err(),
+            "{phase:?}"
+        );
+        assert_eq!(tx.phase, phase);
+        assert_eq!(fs::read(Transaction::path(&f.config)).unwrap(), journal);
+        assert_eq!(f.read("flake/flake.lock"), original);
+        assert_eq!(f.profile("profile"), f.root().join("original"));
+        assert!(transaction::read_approval(&f.config).unwrap().is_none());
+        assert!(f.calls().is_empty());
+        assert!(!f.root().join("switch-mode").exists());
+    }
+}
+
+#[tokio::test]
 async fn recovery_restores_complete_preimages_at_every_uncommitted_phase() {
     for phase in [
         Phase::Prepared,

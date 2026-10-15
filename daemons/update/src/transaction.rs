@@ -102,7 +102,16 @@ impl Transaction {
         self.phase = phase;
         self.save(config)
     }
+    /// Stage once under the caller-held deployment/state locks, using verified lock bytes.
     pub async fn stage(&mut self, config: &Config, runner: &Runner, lock: &[u8]) -> Result<()> {
+        ensure!(
+            self.phase == Phase::Prepared,
+            "only a prepared transaction can be staged"
+        );
+        ensure!(
+            hash(lock) == self.candidate.lock_hash,
+            "transaction lock differs from verified candidate"
+        );
         install_lock(config, lock)?;
         self.phase(config, Phase::LockInstalled)?;
         set_profile(config, runner, &self.candidate.system).await?;
