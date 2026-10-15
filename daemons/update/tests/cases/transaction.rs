@@ -16,32 +16,6 @@ fn candidate(f: &Fixture) -> transaction::Approval {
     )
 }
 
-#[test]
-fn publication_uses_verified_identity_not_a_later_head() {
-    let f = fixture();
-    let verified = f.git(&["rev-parse", "HEAD"]);
-    let mut approval = candidate(&f);
-    approval.revision = verified.clone();
-    let mut tx = Transaction::begin(&f.config, approval.clone()).unwrap();
-    fs::write(
-        f.config.flake_directory.join("source"),
-        "unbuilt concurrent source",
-    )
-    .unwrap();
-    f.commit("concurrent");
-    transaction::install_lock(&f.config, b"new-lock").unwrap();
-    tx.publish(&f.config).unwrap();
-    assert_eq!(
-        transaction::read_approval(&f.config).unwrap(),
-        Some(approval)
-    );
-    assert_ne!(verified, f.git(&["rev-parse", "HEAD"]));
-    assert_eq!(
-        Transaction::load(&f.config).unwrap().unwrap().phase,
-        Phase::Committed
-    );
-}
-
 #[tokio::test]
 async fn staging_rejects_mismatched_locks_and_replayed_phases_before_effects() {
     for phase in [

@@ -116,17 +116,6 @@ async fn delayed_update_preserves_committed_symlinks() {
 }
 
 #[tokio::test]
-async fn saved_candidate_must_equal_independently_verified_system() {
-    let mut f = Fixture::system().await;
-    f.ready().await;
-    f.mark("wrong-candidate");
-    assert!(f.system_job(Job::Apply).await.is_err());
-    assert!(!f.root().join("switch-mode").exists());
-    assert!(!Transaction::path(&f.config).exists());
-    assert!(!f.root().join("state/delayed/ready.json").exists());
-}
-
-#[tokio::test]
 async fn failed_boot_restores_profile_lock_and_complete_approval() {
     let mut f = Fixture::system().await;
     f.ready().await;
@@ -245,21 +234,19 @@ async fn approval_requires_verified_manifest_revision_lock_and_source_identity()
 }
 
 #[tokio::test]
-async fn helper_source_mutation_is_rejected_before_building() {
-    let f = Fixture::system().await;
-    f.mark("change-helper-source");
-    assert!(f.system_job(Job::Check(true)).await.is_err());
-    assert!(f.calls().is_empty());
-}
-
-#[tokio::test]
-async fn check_or_build_failure_never_publishes_a_ready_candidate() {
-    for step in ["check", "build"] {
+async fn discovery_failures_never_build_mutated_sources_or_publish_ready_candidates() {
+    for step in ["helper-source", "check", "build"] {
         let mut f = Fixture::system().await;
-        f.system_job(Job::Check(true)).await.unwrap();
-        f.config.delay_seconds = 0;
-        f.mark(&format!("fail-{step}"));
-        assert!(f.system_job(Job::Run).await.is_err());
+        if step == "helper-source" {
+            f.mark("change-helper-source");
+            assert!(f.system_job(Job::Check(true)).await.is_err());
+            assert!(f.calls().is_empty());
+        } else {
+            f.system_job(Job::Check(true)).await.unwrap();
+            f.config.delay_seconds = 0;
+            f.mark(&format!("fail-{step}"));
+            assert!(f.system_job(Job::Run).await.is_err());
+        }
         assert!(!f.root().join("state/delayed/ready.json").exists());
         assert!(!f.root().join("switch-mode").exists());
     }
@@ -310,20 +297,6 @@ async fn baseline_is_rechecked_after_independent_verification() {
 }
 
 #[tokio::test]
-async fn manual_checks_leave_ready_updates_pending_until_explicit_apply() {
-    let mut f = Fixture::system().await;
-    f.ready().await;
-    assert_eq!(f.json("state/delayed/ready.json")["auto_apply"], false);
-    assert!(!f.root().join("switch-mode").exists());
-    let calls = f.calls();
-    f.system_job(Job::Check(false)).await.unwrap();
-    assert_eq!(f.calls(), calls);
-    assert!(!f.root().join("switch-mode").exists());
-    f.system_job(Job::Apply).await.unwrap();
-    assert_eq!(f.read("switch-mode"), b"boot\n");
-}
-
-#[tokio::test]
 async fn committing_the_already_approved_lock_can_advance_baseline_revision() {
     let f = Fixture::system().await;
     let mut lock = f.json("flake/flake.lock");
@@ -360,7 +333,13 @@ async fn changed_approved_baseline_discards_the_old_quarantine_candidate() {
 
 #[tokio::test]
 async fn verification_requires_one_absolute_existing_switchable_output() {
-    for mode in ["relative", "multiple", "missing", "not-switchable"] {
+    for mode in [
+        "relative",
+        "multiple",
+        "missing",
+        "not-switchable",
+        "mismatched-saved",
+    ] {
         let mut f = Fixture::system().await;
         f.ready().await;
         let output = match mode {
@@ -371,6 +350,10 @@ async fn verification_requires_one_absolute_existing_switchable_output() {
                 f.root().join("original").display()
             ),
             "missing" => format!("{}\n", f.root().join("missing").display()),
+            "mismatched-saved" => {
+                f.mark("wrong-candidate");
+                format!("{}\n", f.root().join("original").display())
+            }
             _ => {
                 fs::remove_file(f.root().join("candidate/bin/switch-to-configuration")).unwrap();
                 format!("{}\n", f.root().join("candidate").display())
@@ -378,6 +361,9 @@ async fn verification_requires_one_absolute_existing_switchable_output() {
         };
         fs::write(f.root().join("verification-output"), output).unwrap();
         assert!(f.system_job(Job::Apply).await.is_err(), "{mode}");
+        if mode == "mismatched-saved" {
+            assert!(!f.root().join("state/delayed/ready.json").exists());
+        }
         assert!(!Transaction::path(&f.config).exists());
         assert!(!f.root().join("switch-mode").exists());
     }

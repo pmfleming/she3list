@@ -77,14 +77,25 @@ async fn normal_completion_kills_surviving_descendants() {
 
 #[tokio::test]
 async fn cancellation_or_abandoned_future_kills_all_descendants() {
-    for abandoned in [false, true] {
+    for mode in ["before-spawn", "running", "abandoned"] {
         let mut f = Fixture::new();
+        if mode == "before-spawn" {
+            f.runner.cancelled.store(true, Ordering::SeqCst);
+            assert!(
+                f.runner
+                    .run(f.effect("touch", "touch"), &[] as &[&str])
+                    .await
+                    .is_err()
+            );
+            assert!(!f.root().join("effect").exists());
+            continue;
+        }
         f.runner.grace = Duration::from_millis(100);
         let r = f.runner.clone();
         let exe = f.effect("descendants", "descendants");
         let task = tokio::spawn(async move { r.run(exe, &[] as &[&str]).await });
         wait_for(&f.root().join("started")).await;
-        if abandoned {
+        if mode == "abandoned" {
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
         } else {
@@ -110,17 +121,4 @@ async fn deadline_grants_term_cleanup_before_returning_failure() {
     );
     assert!(f.root().join("started").exists());
     assert!(f.root().join("cleaned").exists());
-}
-
-#[tokio::test]
-async fn cancellation_before_spawn_has_no_effect() {
-    let f = Fixture::new();
-    f.runner.cancelled.store(true, Ordering::SeqCst);
-    assert!(
-        f.runner
-            .run(f.effect("touch", "touch"), &[] as &[&str])
-            .await
-            .is_err()
-    );
-    assert!(!f.root().join("effect").exists());
 }

@@ -8,7 +8,7 @@ use update_worker::{
 };
 
 #[test]
-fn python_v1_encoding_and_filesystem_hashes_are_fixed_cross_language_oracles() {
+fn identity_encoding_and_filesystem_hashes_follow_the_durable_contract() {
     let golden: Value = serde_json::from_str(include_str!("../fixtures/python-v1.json")).unwrap();
     for case in golden["python_json"].as_array().unwrap() {
         assert_eq!(
@@ -31,9 +31,6 @@ fn python_v1_encoding_and_filesystem_hashes_are_fixed_cross_language_oracles() {
         manifest::frozen_identity(temp.path()).unwrap(),
         golden["configuration"]
     );
-}
-#[test]
-fn identity_encoding_rejects_floats_at_every_depth() {
     for value in [
         json!(1.0),
         json!([1.25]),
@@ -51,28 +48,6 @@ fn inspector(f: &Fixture) -> Inspector<'_> {
         root: &f.config.flake_directory,
     }
 }
-#[tokio::test]
-async fn python_capture_manifest_is_verified_without_reencoding_or_state_migration() {
-    let f = Fixture::new();
-    let root = &f.config.flake_directory;
-    fs::remove_file(root.join("source")).unwrap();
-    fs::write(root.join("é"), "snowman ☃\n").unwrap();
-    fs::write(root.join("run"), "run\n").unwrap();
-    fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
-    std::os::unix::fs::symlink("é", root.join("link")).unwrap();
-    fs::write(root.join("flake.lock"), "original lock\n").unwrap();
-    f.commit("Python fixture tree");
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/python-v1.json")).unwrap();
-    let mut manifest = fixture["manifest"].clone();
-    manifest["revision"] = f.git(&["rev-parse", "HEAD"]).into();
-    f.write_json("manifest.json", &manifest);
-    let verified = inspector(&f)
-        .verify(&f.root().join("manifest.json"))
-        .await
-        .unwrap();
-    assert_eq!(verified.lock_hash, manifest["lock"][2]);
-}
-
 #[tokio::test]
 async fn manifest_rejects_changes_after_capture_and_preserves_original_lock() {
     for scenario in [

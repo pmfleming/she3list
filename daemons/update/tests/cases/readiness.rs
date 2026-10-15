@@ -11,7 +11,7 @@ fn read(f: &Fixture) -> Readiness {
 }
 
 #[tokio::test]
-async fn real_worker_publishes_complete_public_projection_and_keeps_legacy_outputs() {
+async fn real_worker_publishes_complete_public_projection_through_the_candidate_lifecycle() {
     let mut f = Fixture::system().await;
     f.system_job(Job::Check(false)).await.unwrap();
     let queued = read(&f);
@@ -36,22 +36,12 @@ async fn real_worker_publishes_complete_public_projection_and_keeps_legacy_outpu
         candidate.lock_hash,
         update_worker::fs::hash(&f.read("state/delayed/ready-flake.lock"))
     );
+    assert!(!candidate.auto_apply);
+    assert!(!f.root().join("switch-mode").exists());
     assert_eq!(candidate.system, f.root().join("candidate"));
     assert_eq!(
         candidate.system,
         fs::canonicalize(f.root().join("state/delayed/system")).unwrap()
-    );
-    assert_eq!(
-        f.read("state/delayed/ready-revision"),
-        format!("{}\n", candidate.revision).as_bytes()
-    );
-    assert_eq!(
-        f.read("state/delayed/ready-base-hash"),
-        format!("{}\n", candidate.base_hash).as_bytes()
-    );
-    assert_eq!(
-        f.read("state/delayed/ready-created-at"),
-        format!("{}\n", candidate.created_at).as_bytes()
     );
     assert_eq!(
         fs::metadata(f.root().join("state/delayed").join(FILE_NAME))
@@ -66,8 +56,14 @@ async fn real_worker_publishes_complete_public_projection_and_keeps_legacy_outpu
         "No private lock bytes in the public protocol"
     );
 
+    // Manual checks retain the candidate without rebuilding or staging it.
+    let calls = f.calls();
+    f.system_job(Job::Check(false)).await.unwrap();
+    assert!(!read(&f).candidate.unwrap().auto_apply);
     // A check can reuse an existing candidate while changing auto-apply policy.
     f.system_job(Job::Check(true)).await.unwrap();
+    assert_eq!(f.calls(), calls);
+    assert!(!f.root().join("switch-mode").exists());
     let reused = read(&f);
     assert!(reused.generation > ready.generation);
     assert!(reused.candidate.unwrap().auto_apply);
@@ -82,25 +78,8 @@ async fn real_worker_publishes_complete_public_projection_and_keeps_legacy_outpu
 }
 
 #[tokio::test]
-async fn old_private_ready_state_is_revalidated_before_public_migration() {
-    let mut f = Fixture::system().await;
-    f.ready().await;
-    fs::remove_file(f.root().join("state/delayed").join(FILE_NAME)).unwrap();
-    let private = f.read("state/delayed/ready.json");
-    f.system_job(Job::Check(false)).await.unwrap();
-    assert!(read(&f).ready);
-    assert_eq!(f.read("state/delayed/ready.json"), private);
-
-    // A blocked baseline must invalidate an otherwise complete old candidate.
-    fs::write(f.config.flake_directory.join("source"), "unapproved").unwrap();
-    f.system_job(Job::Check(false)).await.unwrap();
-    assert!(!read(&f).ready);
-    assert!(f.root().join("state/delayed/ready.json").exists());
-}
-
-#[tokio::test]
 async fn public_display_state_cannot_authorize_apply() {
-    let f = Fixture::system().await;
+    let mut f = Fixture::system().await;
     let candidate = Candidate {
         revision: "fabricated".into(),
         source_hash: "a".repeat(64),
@@ -113,6 +92,14 @@ async fn public_display_state_cannot_authorize_apply() {
     publish(&f.root().join("state/delayed"), Some(candidate)).unwrap();
     f.system_job(Job::Apply).await.unwrap();
     assert!(!read(&f).ready);
+    assert!(!f.root().join("switch-mode").exists());
+    assert_eq!(f.profile("profile"), f.root().join("original"));
+    // A real ready candidate also loses public readiness when its baseline becomes dirty.
+    f.ready().await;
+    fs::write(f.config.flake_directory.join("source"), "unapproved").unwrap();
+    f.system_job(Job::Check(false)).await.unwrap();
+    assert!(!read(&f).ready);
+    f.system_job(Job::Apply).await.unwrap();
     assert!(!f.root().join("switch-mode").exists());
     assert_eq!(f.profile("profile"), f.root().join("original"));
 }

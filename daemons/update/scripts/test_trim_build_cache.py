@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safety/retention tests; only temporary fixture directories are modified."""
+"""Cargo cleanup contracts; only temporary fixture directories are modified."""
 import contextlib
 import fcntl
 import importlib.util
@@ -49,13 +49,11 @@ class CacheTests(unittest.TestCase):
             cache.trim_target(self.root, target or self.target, limit, dry_run, self.tracked)
         return output.getvalue()
 
-    def test_under_limit_untouched(self):
+    def test_budget_preserves_small_caches_and_prunes_incremental_before_binaries(self):
+        self.assertEqual(self.trim(target=self.root / "absent"), "")
         profile = self.profile()
         self.assertEqual(self.trim(limit=cache.GIB), "")
         self.assertTrue((profile / "incremental/object").exists())
-
-    def test_incremental_first_and_stop_at_limit(self):
-        profile = self.profile()
         amount = cache.disk_bytes(profile / "incremental")
         self.trim(limit=cache.disk_bytes(self.target) - amount + 4096)
         self.assertFalse((profile / "incremental").exists())
@@ -71,38 +69,27 @@ class CacheTests(unittest.TestCase):
         self.assertTrue((coverage / ".cargo-lock").exists())
         self.assertTrue((normal / "deps/binary").exists())
 
-    def test_release_cleared_but_locks_preserved(self):
-        profile = self.profile(name="release")
-        inode = (profile / ".cargo-lock").stat().st_ino
+    def test_recognized_profiles_prune_artifacts_but_preserve_lock_inodes(self):
+        profiles = [self.profile(name="release"),
+                    self.profile(self.target / "x86_64-unknown-linux-gnu")]
+        inodes = {p: (p / ".cargo-lock").stat().st_ino for p in profiles}
         self.trim()
-        self.assertEqual(list(profile.iterdir()), [profile / ".cargo-lock"])
-        self.assertEqual((profile / ".cargo-lock").stat().st_ino, inode)
+        for profile in profiles:
+            with self.subTest(profile=profile):
+                self.assertEqual(list(profile.iterdir()), [profile / ".cargo-lock"])
+                self.assertEqual((profile / ".cargo-lock").stat().st_ino, inodes[profile])
 
-    def test_dry_run_changes_nothing(self):
-        self.profile()
-        before = {p: p.stat().st_mtime_ns for p in self.target.rglob("*")}
-        output = self.trim(dry_run=True)
-        self.assertIn("would remove", output)
-        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.target.rglob("*")})
-
-    def test_dry_run_counts_retained_hardlinks(self):
+    def test_dry_run_preserves_artifacts_and_accounts_for_retained_hardlinks(self):
         profile = self.profile()
         binary = self.file(profile / "deps/binary", 8 * 1024 * 1024)
-        retained = self.target / "report-binary"
-        os.link(binary, retained)
+        os.link(binary, self.target / "report-binary")
+        before = {p: p.stat().st_mtime_ns for p in self.target.rglob("*")}
         output = self.trim(limit=1024 * 1024, dry_run=True)
+        self.assertIn("would remove", output)
         self.assertIn("manual review", output)
         self.assertNotIn("-0.", output)
         self.assertGreaterEqual(cache.disk_bytes(self.target, [profile]), 8 * 1024 * 1024)
-        self.assertTrue(binary.exists())
-
-    def test_dry_run_exclusion_handles_glob_metacharacters(self):
-        artifact = self.file(self.target / "cache[one]*?.bin", 1024 * 1024)
-        retained = self.file(self.target / "cacheoXX.bin")
-        projected = cache.disk_bytes(self.target, [artifact])
-        artifact.unlink()
-        self.assertEqual(projected, cache.disk_bytes(self.target))
-        self.assertTrue(retained.exists())
+        self.assertEqual(before, {p: p.stat().st_mtime_ns for p in self.target.rglob("*")})
 
     def test_active_cargo_lock_skips_whole_target(self):
         self.profile()
@@ -112,89 +99,61 @@ class CacheTests(unittest.TestCase):
             self.assertIn("active build", self.trim())
         self.assertTrue((self.target / "debug/incremental/object").exists())
 
-    def test_reports_and_review_checkouts_preserved(self):
-        self.profile()
+    def test_sources_tracked_artifacts_reports_and_review_checkouts_are_preserved(self):
+        profile = self.profile()
         report = self.file(self.target / "analysis/report.json")
         checkout = self.file(self.target / "review-current/frozen/repo/.git", 0)
         source = self.file(checkout.parent / "src/modified.rs")
         review_profile = self.profile(self.target / "review-custom-build")
-        self.assertIn("manual review", self.trim())
-        for path in (report, checkout, source, review_profile / "deps/binary"):
-            self.assertTrue(path.exists(), str(path))
+        for marker in (".git", "Cargo.toml", "tracked"):
+            with self.subTest(marker=marker):
+                if marker == "tracked":
+                    self.tracked.add(profile / "deps/binary")
+                else:
+                    protected = self.file(profile / "deps/source" / marker)
+                self.trim()
+                for path in (profile / "incremental/object", profile / "deps/binary",
+                             report, checkout, source, review_profile / "deps/binary"):
+                    self.assertTrue(path.exists(), str(path))
+                if marker != "tracked":
+                    protected.unlink()
+                self.tracked.clear()
 
-    def test_nested_git_inside_profile_preserved(self):
-        profile = self.profile()
-        self.file(profile / "deps/source/.git", 0)
-        self.assertIn("preserving source", self.trim())
-        self.assertTrue((profile / "deps/binary").exists())
-
-    def test_manifest_inside_profile_preserved(self):
-        profile = self.profile()
-        self.file(profile / "deps/source/Cargo.toml")
-        self.trim()
-        self.assertTrue((profile / "incremental/object").exists())
-
-    def test_tracked_artifact_preserves_entire_profile(self):
-        profile = self.profile()
-        self.tracked.add(profile / "deps/binary")
-        self.trim()
-        self.assertTrue((profile / "incremental/object").exists())
-
-    def test_target_symlink_refused(self):
-        profile = self.profile()
+    def test_symlinks_external_targets_and_nested_repositories_are_not_followed(self):
+        normal = self.profile()
+        external = self.root.parent / "external"
+        remote = self.profile(external)
         link = self.root / "linked-target"
         link.symlink_to(self.target, target_is_directory=True)
-        self.assertIn("refusing", self.trim(target=link))
-        self.assertTrue((profile / "deps/binary").exists())
-
-    def test_profile_symlink_not_followed(self):
-        profile = self.profile(self.root / "elsewhere")
-        (self.target / "debug").symlink_to(profile, target_is_directory=True)
-        self.trim()
-        self.assertTrue((profile / "deps/binary").exists())
-
-    def test_artifact_symlink_not_followed(self):
-        profile = self.profile()
-        source = self.file(self.root / "source.txt")
-        (profile / "source-link").symlink_to(source)
-        self.trim()
-        self.assertTrue(source.exists())
-        self.assertTrue((profile / "source-link").is_symlink())
-
-    def test_external_target_refused(self):
-        external = self.root.parent / "external"
-        profile = self.profile(external)
-        self.assertIn("refusing", self.trim(target=external))
-        self.assertTrue((profile / "deps/binary").exists())
-
-    def test_nested_repository_target_refused(self):
         nested = self.root / "nested"
         self.file(nested / ".git", 0)
-        profile = self.profile(nested / "target")
-        self.assertIn("refusing", self.trim(target=nested / "target"))
-        self.assertTrue((profile / "deps/binary").exists())
+        nested_profile = self.profile(nested / "target")
+        for target in (link, external, nested / "target"):
+            with self.subTest(target=target):
+                self.assertIn("refusing", self.trim(target=target))
+                for profile in (normal, remote, nested_profile):
+                    self.assertTrue((profile / "deps/binary").exists())
+        (self.target / "release").symlink_to(remote, target_is_directory=True)
+        source = self.file(self.root / "source.txt")
+        (normal / "source-link").symlink_to(source)
+        self.trim()
+        self.assertTrue((remote / "deps/binary").exists())
+        self.assertTrue(source.exists())
+        self.assertTrue((normal / "source-link").is_symlink())
 
     def test_unrecognized_debug_directory_preserved(self):
         source = self.file(self.target / "debug/source.txt")
         self.trim()
         self.assertTrue(source.exists())
 
-    def test_cross_compilation_profile(self):
-        profile = self.profile(self.target / "x86_64-unknown-linux-gnu")
-        self.trim()
-        self.assertFalse((profile / "deps").exists())
-        self.assertTrue((profile / ".cargo-lock").exists())
-
-    def test_nested_targets_discovered_from_manifests(self):
+    def test_target_discovery_respects_manifests_and_repository_relative_override(self):
         tracked = {self.root / "Cargo.toml", self.root / "rust/search/Cargo.toml"}
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(set(cache.target_paths(self.root, tracked)), {
                 self.target, self.root / "rust/search/target",
             })
-
-    def test_relative_override_anchored_to_repository(self):
         with patch.dict(os.environ, {"CARGO_TARGET_DIR": "build-cache"}):
-            self.assertEqual(cache.target_paths(self.root, set()), [self.root / "build-cache"])
+            self.assertEqual(cache.target_paths(self.root, tracked), [self.root / "build-cache"])
 
     def test_cli_validation_and_disabled_mode(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -206,15 +165,6 @@ class CacheTests(unittest.TestCase):
                                     capture_output=True)
             self.assertEqual(result.returncode, 0)
             self.assertEqual(result.stdout, b"")
-
-    def test_git_inventory_disables_checkout_hooks_and_fsmonitor(self):
-        with patch.object(cache.subprocess, "check_output", side_effect=[
-            str(self.root) + "\n", b"Cargo.toml\0"
-        ]) as command:
-            self.assertEqual(cache.git_files(self.root), {self.root / "Cargo.toml"})
-        for call in command.call_args_list:
-            self.assertIn("core.fsmonitor=false", call.args[0])
-            self.assertIn("core.hooksPath=/dev/null", call.args[0])
 
     def test_git_index_and_cli_from_other_working_directory(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)

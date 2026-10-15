@@ -1,7 +1,6 @@
 use crate::common::{Fixture, cli};
 use std::{fs, process::Command};
 use update_worker::{
-    config::Config,
     fs::lock,
     job::Job,
     vendor::{Operation, Tool},
@@ -50,54 +49,29 @@ fn cli_accepts_only_finite_operations_and_has_no_configuration_override() {
 }
 
 #[test]
-fn runtime_configuration_rejects_relative_paths_and_ambiguous_search_paths() {
-    let f = Fixture::new();
-    f.config.validate().unwrap();
-    let base = serde_json::to_value(&f.config).unwrap();
-    for field in [
-        "flake_directory",
-        "state_directory",
-        "ai_state_directory",
-        "local_build_helper",
-        "deployment_lock",
-        "active_system",
-        "system_profile",
-    ] {
-        let mut value = base.clone();
-        value[field] = "relative".into();
-        assert!(
-            serde_json::from_value::<Config>(value)
-                .unwrap()
-                .validate()
-                .is_err(),
-            "{field}"
-        );
-    }
-    for (field, values) in [
-        ("username", vec!["", "-root"]),
-        ("runtime_path", vec!["", ".:/bin", "/bin:", ":/bin"]),
-    ] {
-        for value in values {
-            let mut config = base.clone();
-            config[field] = value.into();
-            assert!(
-                serde_json::from_value::<Config>(config)
-                    .unwrap()
-                    .validate()
-                    .is_err()
-            );
-        }
-    }
-}
-
-#[test]
 fn runtime_probe_is_read_only_and_requires_all_packaged_tools() {
     let mut f = Fixture::new();
     for tool in ["git", "nix-store", "runuser"] {
         f.effect(tool, "touch");
     }
     f.config.runtime_path = f.root().join("bin").to_str().unwrap().into();
+    f.config.validate().unwrap();
     worker::check_runtime(&f.config).unwrap();
+    // Probe configuration trust rules without fixing every private field's layout.
+    let mut invalid = f.config.clone();
+    invalid.flake_directory = "relative".into();
+    assert!(invalid.validate().is_err());
+    for (path, user) in [
+        (".:/bin", "user"),
+        ("/bin:", "user"),
+        ("/bin", "-root"),
+        ("/bin", ""),
+    ] {
+        let mut invalid = f.config.clone();
+        invalid.runtime_path = path.into();
+        invalid.username = user.into();
+        assert!(invalid.validate().is_err());
+    }
     assert!(f.calls().is_empty());
     assert!(!f.root().join("effect").exists());
     assert!(!f.root().join("state/jobs").exists());

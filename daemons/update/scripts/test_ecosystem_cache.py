@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Multi-ecosystem cleanup tests, confined to temporary fixtures."""
+"""Cleanup eligibility and safety contracts, confined to temporary fixtures."""
 import contextlib
 import fcntl
 import importlib.util
@@ -16,11 +16,13 @@ from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 
+
 def load(name, filename):
     spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
 
 cache = load("ecosystem", "ecosystem-cache.py")
 policy = load("policy", "trim-build-cache.py")
@@ -68,78 +70,65 @@ class EcosystemTests(unittest.TestCase):
     def trim(self, dry_run=False):
         cache.trim_repository(self.root, self.tracked, 14, dry_run, policy)
 
-    def test_old_ignored_node_output_removed_without_running_scripts(self):
-        artifact = self.node()
-        self.trim()
-        self.assertFalse(artifact.exists())
-        self.assertTrue((self.root / "package.json").exists())
-
-    def test_recent_content_preserves_entire_output(self):
-        artifact = self.node()
-        self.file(artifact.parent / "recent.js")
-        self.trim()
-        self.assertTrue(artifact.exists())
-
-    def test_tracked_output_preserved(self):
-        artifact = self.node()
-        self.track("dist/app.js", "tracked")
-        self.age(artifact.parent)
-        self.trim()
-        self.assertTrue(artifact.exists())
-
-    def test_unignored_output_preserved(self):
-        artifact = self.node()
-        (self.root / ".gitignore").write_text("")
-        self.trim()
-        self.assertTrue(artifact.exists())
-
-    def test_undeclared_builder_preserved(self):
-        artifact = self.node()
-        (self.root / "package.json").write_text('{"scripts":{"build":"echo hello"}}')
-        self.trim()
-        self.assertTrue(artifact.exists())
-
-    def test_nested_git_or_manifest_protects_output(self):
-        artifact = self.node()
-        for marker in (".git", "Cargo.toml"):
-            nested = self.file(artifact.parent / "snapshot" / marker)
-            self.age(artifact.parent)
-            self.trim()
-            self.assertTrue(artifact.exists())
-            nested.unlink()
-
-    def test_symlink_inside_output_preserves_tree_and_external_file(self):
-        artifact = self.node()
-        external = self.file(self.home / "external.txt")
-        (artifact.parent / "link").symlink_to(external)
-        self.age(artifact.parent)
-        self.trim()
-        self.assertTrue(artifact.exists())
-        self.assertTrue(external.exists())
-
-    def test_active_tools_skip_output(self):
-        artifact = self.node()
-        self.tools.return_value = {"node"}
-        self.trim()
-        self.assertTrue(artifact.exists())
-        self.assertIn("active node", self.output.getvalue())
-
-    def test_new_activity_after_inventory_skips_output(self):
-        artifact = self.node()
-        self.tools.side_effect = [set(), {"node"}]
-        self.trim()
-        self.assertTrue(artifact.exists())
-
-    def test_dry_run_changes_nothing(self):
+    def test_ignored_generated_output_is_only_removed_on_real_cleanup(self):
         artifact = self.node()
         before = {p: p.stat().st_mtime_ns for p in artifact.parent.rglob("*")}
         self.trim(dry_run=True)
         self.assertEqual(before, {p: p.stat().st_mtime_ns for p in artifact.parent.rglob("*")})
         self.assertIn("would prune", self.output.getvalue())
+        self.trim()
+        self.assertFalse(artifact.exists())
+        self.assertTrue((self.root / "package.json").exists())
 
-    def test_gradle_generated_output_and_project_cache(self):
+    def test_recent_unignored_undeclared_and_tracked_outputs_are_preserved(self):
+        for reason in ("recent", "unignored", "undeclared", "tracked"):
+            with self.subTest(reason=reason):
+                artifact = self.node()
+                if reason == "recent":
+                    self.file(artifact.parent / "recent.js")
+                elif reason == "unignored":
+                    (self.root / ".gitignore").write_text("")
+                elif reason == "undeclared":
+                    (self.root / "package.json").write_text('{"scripts":{"build":"echo hello"}}')
+                else:
+                    self.track("dist/app.js", "tracked")
+                    self.age(artifact.parent)
+                self.trim()
+                self.assertTrue(artifact.exists())
+
+    def test_nested_sources_and_symlinks_protect_the_entire_output(self):
+        artifact = self.node()
+        external = self.file(self.home / "external.txt")
+        for marker in (".git", "Cargo.toml", "link"):
+            with self.subTest(marker=marker):
+                protected = artifact.parent / "snapshot" / marker
+                protected.parent.mkdir(exist_ok=True)
+                if marker == "link":
+                    protected.symlink_to(external)
+                else:
+                    protected.write_text("fixture")
+                self.age(artifact.parent)
+                self.trim()
+                self.assertTrue(artifact.exists())
+                self.assertEqual(external.read_text(), "fixture")
+                protected.unlink()
+
+    def test_active_tools_at_either_scan_preserve_output(self):
+        for started_during_inventory in (False, True):
+            with self.subTest(started_during_inventory=started_during_inventory):
+                artifact = self.node()
+                self.tools.return_value = {"node"}
+                self.tools.side_effect = [set(), {"node"}] if started_during_inventory else None
+                self.trim()
+                self.assertTrue(artifact.exists())
+
+    def test_gradle_requires_generated_markers_before_pruning(self):
         self.track("app/build.gradle.kts", "plugins {}")
         self.track(".gitignore", "build/\n.gradle/\n")
+        notes = self.file(self.root / "app/build/notes.txt")
+        self.age(notes.parent)
+        self.trim()
+        self.assertTrue(notes.exists())
         output = self.file(self.root / "app/build/outputs/app.apk")
         local_cache = self.file(self.root / "app/.gradle/state")
         self.age(output.parent.parent)
@@ -148,17 +137,9 @@ class EcosystemTests(unittest.TestCase):
         self.assertFalse(output.exists())
         self.assertFalse(local_cache.exists())
 
-    def test_generic_build_directory_not_recognized(self):
-        self.track("build.gradle", "plugins {}")
-        self.track(".gitignore", "build/\n")
-        source = self.file(self.root / "build/notes.txt")
-        self.age(source.parent)
-        self.trim()
-        self.assertTrue(source.exists())
-
-    def test_cmake_source_identity_required(self):
+    def test_native_outputs_require_matching_build_system_identity(self):
         self.track("CMakeLists.txt", "project(Fixture)")
-        self.track(".gitignore", "build/\n")
+        self.track(".gitignore", "build/\nbuilddir/\n")
         artifact = self.file(self.root / "build/binary")
         marker = self.file(self.root / "build/CMakeCache.txt", "CMAKE_HOME_DIRECTORY:INTERNAL=/other")
         self.age(artifact.parent)
@@ -168,10 +149,7 @@ class EcosystemTests(unittest.TestCase):
         self.age(artifact.parent)
         self.trim()
         self.assertFalse(artifact.exists())
-
-    def test_meson_generated_output(self):
         source = self.track("meson.build", "project('fixture')")
-        self.track(".gitignore", "builddir/\n")
         artifact = self.file(self.root / "builddir/binary")
         self.file(self.root / "builddir/meson-private/coredata.dat")
         self.file(self.root / "builddir/meson-info/intro-buildsystem_files.json", json.dumps([str(source)]))
@@ -192,28 +170,15 @@ class EcosystemTests(unittest.TestCase):
         self.assertFalse(pytest.exists())
         self.assertTrue(venv.exists())
 
-    def test_lock_file_inode_preserved(self):
+    def test_flock_and_posix_locks_block_cleanup_and_keep_the_same_inode(self):
         artifact = self.node()
         lock = self.file(artifact.parent / "build.lock", "")
         self.age(artifact.parent)
         inode = lock.stat().st_ino
-        self.trim()
-        self.assertFalse(artifact.exists())
-        self.assertEqual(lock.stat().st_ino, inode)
-
-    def test_active_flock_preserves_cache(self):
-        artifact = self.node()
-        lock = self.file(artifact.parent / "build.lock", "")
-        self.age(artifact.parent)
         with lock.open("r+b") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.trim()
         self.assertTrue(artifact.exists())
-
-    def test_active_posix_lock_preserves_cache(self):
-        artifact = self.node()
-        lock = self.file(artifact.parent / "build.lock", "")
-        self.age(artifact.parent)
         program = "import fcntl,sys; f=open(sys.argv[1],'r+b'); fcntl.lockf(f,fcntl.LOCK_EX); print('ready',flush=True); sys.stdin.read(1)"
         process = subprocess.Popen([sys.executable, "-c", program, str(lock)],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -223,41 +188,33 @@ class EcosystemTests(unittest.TestCase):
             self.assertTrue(artifact.exists())
         finally:
             process.communicate("x", timeout=5)
+        self.trim()
+        self.assertFalse(artifact.exists())
+        self.assertEqual(lock.stat().st_ino, inode)
 
-    def test_shared_budget_age_and_dependency_exclusions(self):
+    def test_shared_budget_age_dry_run_and_allowlist_preserve_user_data(self):
         cachefile = self.file(self.home / ".npm/_cacache/content-v2/blob", "x" * 16384)
-        installed = self.file(self.home / "repo/node_modules/library/index.js")
-        browser = self.file(self.home / ".cache/ms-playwright/browser")
-        sdk = self.file(self.home / "Android/Sdk/tool")
-        self.age(self.home / ".npm/_cacache")
-        cache.trim_shared(self.home, policy.GIB, 14, False, policy)
-        self.assertTrue(cachefile.exists())
-        cache.trim_shared(self.home, 1, 14, True, policy)
-        self.assertTrue(cachefile.exists())
-        cache.trim_shared(self.home, 1, 14, False, policy)
-        self.assertFalse(cachefile.exists())
-        for kept in (installed, browser, sdk):
-            self.assertTrue(kept.exists())
-
-    def test_downloaded_cache_manifests_are_not_repository_sources(self):
         downloaded = self.file(self.home / ".npm/_npx/012345/package.json", "{}")
-        self.age(self.home / ".npm/_npx")
-        cache.trim_shared(self.home, 1, 14, False, policy)
-        self.assertFalse(downloaded.exists())
-
-    def test_shared_recent_cache_over_budget_preserved(self):
-        artifact = self.file(self.home / ".gradle/caches/9.4.1/data", "x" * 16384)
-        cache.trim_shared(self.home, 1, 14, False, policy)
-        self.assertTrue(artifact.exists())
-
-    def test_android_studio_local_history_preserved(self):
+        recent = self.file(self.home / ".gradle/caches/9.4.1/data", "x" * 16384)
         studio = self.home / ".cache/Google/AndroidStudio2025.3.4"
         index = self.file(studio / "index/data")
         history = self.file(studio / "LocalHistory/important")
-        self.age(studio)
+        installed = self.file(self.home / "repo/node_modules/library/index.js")
+        browser = self.file(self.home / ".cache/ms-playwright/browser")
+        sdk = self.file(self.home / "Android/Sdk/tool")
+        for path in (self.home / ".npm/_cacache", self.home / ".npm/_npx", studio):
+            self.age(path)
+        cache.trim_shared(self.home, policy.GIB, 14, False, policy)
+        for path in (cachefile, downloaded, index):
+            self.assertTrue(path.exists())
+        cache.trim_shared(self.home, 1, 14, True, policy)
+        for path in (cachefile, downloaded, index):
+            self.assertTrue(path.exists())
         cache.trim_shared(self.home, 1, 14, False, policy)
-        self.assertFalse(index.exists())
-        self.assertTrue(history.exists())
+        for path in (cachefile, downloaded, index):
+            self.assertFalse(path.exists())
+        for kept in (installed, browser, sdk, history, recent):
+            self.assertTrue(kept.exists(), str(kept))
 
     def test_rqlens_builds_pruned_but_bundled_sources_and_locks_retained(self):
         helpers = self.home / ".cache/rqlens/helpers"
@@ -274,15 +231,13 @@ class EcosystemTests(unittest.TestCase):
             self.assertTrue((profile / ".cargo-lock").exists())
         self.assertTrue(source.exists())
 
-    def test_shared_symlink_not_followed(self):
+    def test_shared_symlinks_and_git_checkout_homes_are_protected(self):
         external = self.file(self.home / "outside/blob")
         parent = self.home / ".gradle"
         parent.mkdir()
         (parent / "caches").symlink_to(external.parent, target_is_directory=True)
         cache.trim_shared(self.home, 1, 14, False, policy)
         self.assertTrue(external.exists())
-
-    def test_shared_home_git_checkout_preserved(self):
         subprocess.run(["git", "init", "-q", str(self.home)], check=True)
         artifact = self.file(self.home / ".npm/_cacache/content-v2/blob")
         self.age(artifact.parent.parent)
@@ -298,7 +253,7 @@ class EcosystemTests(unittest.TestCase):
 
 
 class ProcessTests(unittest.TestCase):
-    def test_tool_families_and_own_process_exclusion(self):
+    def test_tool_family_scan_excludes_self_and_fails_closed_when_unreadable(self):
         with tempfile.TemporaryDirectory() as name:
             proc = Path(name)
             for pid, command in ((999991, "node"), (999992, "java"), (999993, "cmake"),
@@ -308,8 +263,6 @@ class ProcessTests(unittest.TestCase):
                 (entry / "status").write_text(f"Uid:\t{os.getuid()}\n")
                 (entry / "cmdline").write_bytes(command.encode() + b"\0")
             self.assertEqual(cache.active_tools(proc), {"node", "gradle", "native", "rust"})
-
-    def test_unreadable_proc_fails_closed(self):
         self.assertEqual(cache.active_tools(Path("/nonexistent-proc-fixture")), cache.FAMILIES)
 
 
