@@ -2,7 +2,10 @@
 use super::model::{Asset, Release, Tool, Version};
 use crate::process::Runner;
 use anyhow::{Context, Result, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+};
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256, Sha512};
@@ -286,17 +289,16 @@ async fn registry_integrity(client: &impl Metadata, name: &str, entry: &Value) -
 }
 
 fn integrity(value: &str) -> bool {
-    let Some(encoded) = value
-        .strip_prefix("sha256-")
-        .or_else(|| value.strip_prefix("sha512-"))
-    else {
-        return false;
+    let (encoded, expected) = match value.split_once('-') {
+        Some(("sha256", encoded)) => (encoded, 32),
+        Some(("sha512", encoded)) => (encoded, 64),
+        _ => return false,
     };
-    let data = encoded.trim_end_matches('=');
-    !data.is_empty()
-        && data
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    let mut digest = [0; 64];
+    STANDARD
+        .decode_slice(encoded, &mut digest)
+        .or_else(|_| STANDARD_NO_PAD.decode_slice(encoded, &mut digest))
+        .is_ok_and(|length| length == expected)
 }
 async fn pi_integrities(
     client: &impl Metadata,

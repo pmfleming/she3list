@@ -12,6 +12,8 @@ use update_worker::{
     worker,
 };
 
+const PI_INTEGRITY: &str = "sha512-FR+9HzdrqtYBUQJz4FkL50fN2Qs42/74SEcuf5EPM30fl+vR9BKarSYL9GE1ExEITJiG9Dmb1hjiNq5N+lUv3g==";
+
 struct Harness {
     f: Fixture,
     metadata: Metadata,
@@ -112,7 +114,7 @@ impl Harness {
                     .unwrap(),
                 );
                 files.insert("pi-coding-agent-install-package-lock.json".into(), serde_json::to_vec(&json!({"packages":{"":{},"node_modules/@earendil-works/pi-coding-agent":{"version":version,"resolved":format!("https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/{version}.tgz")}}})).unwrap());
-                self.put(&format!("https://registry.npmjs.org/@earendil-works/pi-coding-agent/{version}"), json!({"dist":{"tarball":format!("https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/{version}.tgz"),"integrity":"sha512-YQ=="}}));
+                self.put(&format!("https://registry.npmjs.org/@earendil-works/pi-coding-agent/{version}"), json!({"dist":{"tarball":format!("https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/{version}.tgz"),"integrity":PI_INTEGRITY}}));
             }
             Tool::Claude | Tool::Antigravity => unreachable!(),
         }
@@ -199,7 +201,7 @@ async fn official_release_discovery_and_exact_pi_integrity_completion() {
         if tool == Tool::Pi {
             assert_eq!(
                 release.npm_integrities.unwrap()["node_modules/@earendil-works/pi-coding-agent"],
-                "sha512-YQ=="
+                PI_INTEGRITY
             );
         }
     }
@@ -417,6 +419,7 @@ async fn pi_hashed_installer_still_requires_registry_only_pinned_dependencies() 
         "link-type",
         "integrity-type",
         "integrity",
+        "truncated",
         "tarball",
         "existing",
     ] {
@@ -449,14 +452,15 @@ async fn pi_hashed_installer_still_requires_registry_only_pinned_dependencies() 
             "link-type" => entry["link"] = "true".into(),
             "integrity-type" => entry["integrity"] = 42.into(),
             "integrity" => entry["integrity"] = "sha512-unpinned!".into(),
-            "existing" => entry["integrity"] = "sha512-YQ==".into(),
+            "truncated" => entry["integrity"] = "sha512-YQ==".into(),
+            "existing" => entry["integrity"] = PI_INTEGRITY.into(),
             _ => {}
         }
         files.insert(names[0].into(), serde_json::to_vec(&package).unwrap());
         files.insert(names[1].into(), serde_json::to_vec(&lock).unwrap());
         h.github_files(Tool::Pi, repo(Tool::Pi), "v1.2.3", files);
         if mode == "tarball" {
-            h.put("https://registry.npmjs.org/@earendil-works/pi-coding-agent/1.2.3", json!({"dist":{"tarball":"https://registry.npmjs.org/other.tgz","integrity":"sha512-YQ=="}}));
+            h.put("https://registry.npmjs.org/@earendil-works/pi-coding-agent/1.2.3", json!({"dist":{"tarball":"https://registry.npmjs.org/other.tgz","integrity":PI_INTEGRITY}}));
         }
         let result = discovery::discover(&h.metadata, Tool::Pi).await;
         if mode == "existing" {
@@ -474,6 +478,37 @@ async fn pi_hashed_installer_still_requires_registry_only_pinned_dependencies() 
         }
     }
 }
+#[tokio::test]
+async fn registry_integrities_require_complete_base64_digests() {
+    let sha256 = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    for (integrity, valid) in [
+        (sha256.to_owned(), true),
+        (PI_INTEGRITY.to_owned(), true),
+        (sha256.trim_end_matches('=').to_owned(), true),
+        (PI_INTEGRITY.trim_end_matches('=').to_owned(), true),
+        ("sha512-YQ==".into(), false),
+        (sha256.replacen("sha256", "sha512", 1), false),
+        (format!("{sha256}="), false),
+        (sha256.replace("AAA=", "AAB="), false),
+        ("sha256-".into(), false),
+        (sha256.replacen("sha256", "sha1", 1), false),
+    ] {
+        let mut h = Harness::new();
+        h.put(
+            "https://registry.npmjs.org/@earendil-works/pi-coding-agent/1.2.3",
+            json!({"dist":{
+                "tarball":"https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/1.2.3.tgz",
+                "integrity":integrity,
+            }}),
+        );
+        assert_eq!(
+            discovery::discover(&h.metadata, Tool::Pi).await.is_ok(),
+            valid,
+            "{integrity}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn activation_failure_isolation_and_no_host_worktree_dependency() {
     let h = Harness::new();
