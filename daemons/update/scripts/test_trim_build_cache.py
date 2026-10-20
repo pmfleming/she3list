@@ -83,6 +83,13 @@ class CacheTests(unittest.TestCase):
         profile = self.profile()
         binary = self.file(profile / "deps/binary", 8 * 1024 * 1024)
         os.link(binary, self.target / "report-binary")
+        # Exclusions are literal paths, not du patterns; a similarly named
+        # retained file must still contribute to the projected size.
+        artifact = self.file(self.target / "cache[one]*?.bin", 1024 * 1024)
+        self.file(self.target / "cacheoXX.bin")
+        projected = cache.disk_bytes(self.target, [artifact])
+        artifact.unlink()
+        self.assertEqual(projected, cache.disk_bytes(self.target))
         before = {p: p.stat().st_mtime_ns for p in self.target.rglob("*")}
         output = self.trim(limit=1024 * 1024, dry_run=True)
         self.assertIn("would remove", output)
@@ -170,7 +177,14 @@ class CacheTests(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         tracked = self.file(self.root / "Cargo.toml")
         subprocess.run(["git", "-C", str(self.root), "add", "Cargo.toml"], check=True)
+        # Exercise hook suppression with Git, rather than pinning its argv.
+        marker = self.root / "fsmonitor-ran"
+        monitor = self.root / "monitor"
+        monitor.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        monitor.chmod(0o755)
+        subprocess.run(["git", "-C", str(self.root), "config", "core.fsmonitor", str(monitor)], check=True)
         self.assertEqual(cache.git_files(self.root), {tracked})
+        self.assertFalse(marker.exists())
         destination = self.root / "scripts/trim-build-cache.py"
         destination.parent.mkdir()
         shutil.copyfile(SCRIPT, destination)
