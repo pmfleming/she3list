@@ -113,7 +113,13 @@ async fn manifest_rejects_changes_after_capture_and_preserves_original_lock() {
         if matches!(scenario, "unchanged" | "sibling") {
             assert_eq!(result.unwrap().lock_hash, captured["lock"][2]);
         } else {
-            assert!(result.is_err(), "{scenario}");
+            let error = result.err().unwrap().to_string();
+            if scenario == "lock" {
+                assert!(error.contains("flake.lock"), "{error}");
+            }
+            if matches!(scenario, "hidden" | "skip-worktree" | "mode") {
+                assert!(error.contains("source"), "{error}");
+            }
         }
     }
 }
@@ -126,6 +132,14 @@ async fn dirty_capture_does_not_become_eligible_after_commit() {
         .await
         .unwrap();
     assert_eq!(f.json("manifest.json")["eligible"], false);
+    let blocker = f.json("manifest.json")["approvalBlocker"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(blocker.contains("dirty at capture") && blocker.contains("source"));
+    let eligibility = inspector(&f).eligibility().await.unwrap();
+    assert_eq!(eligibility["eligible"], false);
+    assert!(eligibility["blockers"].to_string().contains("source"));
     f.commit("later commit");
     assert!(
         inspector(&f)

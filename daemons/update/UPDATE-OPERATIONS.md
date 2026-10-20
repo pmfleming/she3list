@@ -14,5 +14,13 @@ a rollback hold; use `resume` explicitly first. `check` preserves unresolved bui
 failure status. Stderr remains in the journal and its bounded tail is saved in
 status. Old status records without failure metadata remain readable.
 
+## Baseline diagnostics
+
+`source preflight` includes a prediction for configuration eligibility. Dirty
+sibling worktrees remain supported. Captured manifests include optional per-file
+identities for path-specific refusal reasons; old v1 manifests still verify.
+`source prepare` also returns `sourceManifest` for display-only deployed-source
+comparisons. These records never authorize a deployment.
+
 Validation: workspace/all-target Rust suite, fingerprint/backoff unit test,
 end-to-end suppression/recipe/retry/hold test, and clippy with warnings denied.

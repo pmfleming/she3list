@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
 
-fn identity(root: &Path, names: &[u8]) -> Result<String> {
+fn identities(root: &Path, names: &[u8]) -> Result<BTreeMap<String, FileIdentity>> {
     let mut entries = BTreeMap::new();
     for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
         let name = std::str::from_utf8(name)?;
@@ -30,10 +30,13 @@ fn identity(root: &Path, names: &[u8]) -> Result<String> {
             ensure!(metadata.is_dir(), "configuration parent is not a directory");
         }
         if let Some(value) = file_identity(&root.join(path))? {
-            entries.insert(name, value);
+            entries.insert(name.to_owned(), value);
         }
     }
-    fingerprint(&serde_json::to_value(entries)?)
+    Ok(entries)
+}
+fn identity(root: &Path, names: &[u8]) -> Result<String> {
+    fingerprint(&serde_json::to_value(identities(root, names)?)?)
 }
 pub fn frozen_identity(root: &Path) -> Result<String> {
     fingerprint(&serde_json::to_value(tree::entries(root)?)?)
@@ -49,6 +52,8 @@ pub struct Manifest {
     pub remote_lock: Option<String>,
     #[serde(rename = "approvalBlocker", skip_serializing_if = "Option::is_none")]
     pub approval_blocker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<BTreeMap<String, FileIdentity>>,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Verified {
@@ -90,8 +95,25 @@ impl Inspector<'_> {
             eligible: false,
             remote_lock: None,
             approval_blocker: None,
+            files: Some(tree::entries(frozen)?),
         };
         manifest.eligible = self.matches(&manifest).await?;
+        if !manifest.eligible {
+            let dirty = self.dirty().await?;
+            manifest.approval_blocker = Some(if dirty.is_empty() {
+                format!(
+                    "{} changed during capture: {}",
+                    self.root.display(),
+                    self.differences(&manifest).await?
+                )
+            } else {
+                format!(
+                    "{} dirty at capture: {}",
+                    self.root.display(),
+                    dirty.join(", ")
+                )
+            });
+        }
         Ok(manifest)
     }
     pub async fn verify(&self, path: &Path) -> Result<Verified> {
@@ -106,7 +128,9 @@ impl Inspector<'_> {
         );
         ensure!(
             self.matches(&manifest).await?,
-            "baseline not approved: sources changed during build"
+            "baseline not approved: sources changed during build: {}: {}",
+            self.root.display(),
+            self.differences(&manifest).await?
         );
         let Some(FileIdentity::File(_, _, lock_hash)) = manifest.lock else {
             bail!("baseline not approved: missing regular configuration lock file");
@@ -115,6 +139,66 @@ impl Inspector<'_> {
             revision: manifest.revision,
             lock_hash,
         })
+    }
+    async fn dirty(&self) -> Result<Vec<String>> {
+        let bytes = self
+            .source()
+            .git_at(
+                self.root,
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "--untracked-files=all",
+                    "--",
+                    ".",
+                    ":(exclude)flake.lock",
+                ],
+            )
+            .await?;
+        Ok(bytes
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("{:?}", String::from_utf8_lossy(s)))
+            .collect())
+    }
+    pub async fn eligibility(&self) -> Result<Value> {
+        let dirty = self.dirty().await?;
+        Ok(
+            json!({"eligible":dirty.is_empty(), "repository":self.root, "blockers":dirty,
+            "prediction":true, "policy":"Only configuration edits block approval; dirty sibling projects are allowed. Snapshot and final verification still required."}),
+        )
+    }
+    async fn differences(&self, manifest: &Manifest) -> Result<String> {
+        let mut changed = self.dirty().await?;
+        if self.source().revision(self.root).await? != manifest.revision {
+            changed.push("HEAD revision changed".into());
+        }
+        if file_identity(&self.root.join("flake.lock"))? != manifest.lock {
+            changed.push("flake.lock changed".into());
+        }
+        if let Some(before) = &manifest.files {
+            let names = self
+                .source()
+                .git_at(self.root, &["ls-files", "--cached", "-z"])
+                .await?;
+            let after = identities(self.root, &names)?;
+            for name in before
+                .keys()
+                .chain(after.keys())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                if before.get(name) != after.get(name) {
+                    changed.push(format!("{name:?} content/type/mode changed"));
+                }
+            }
+        }
+        if changed.is_empty() {
+            changed.push(
+                "configuration identity changed (legacy manifest has no file details)".into(),
+            );
+        }
+        Ok(changed.join(", "))
     }
     async fn helper(&self, args: &[&std::ffi::OsStr]) -> Result<Value> {
         let output = self
@@ -142,7 +226,7 @@ impl Inspector<'_> {
     }
     pub async fn prepare(&self, destination: &Path, path: &Path) -> Result<Value> {
         let revision = self.source().revision(self.root).await?;
-        let result = self
+        let mut result = self
             .helper(&[
                 "prepare".as_ref(),
                 self.root.as_os_str(),
@@ -170,6 +254,25 @@ impl Inspector<'_> {
             manifest.approval_blocker = Some("remote pins changed during snapshot resolution; update the remote lock and rebuild".into());
         }
         manifest.remote_lock = remote;
+        let mut sources = BTreeMap::new();
+        if let Some(captured) = result["sources"].as_object() {
+            for (repo, directory) in captured {
+                let directory = Path::new(
+                    directory
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("invalid captured source"))?,
+                );
+                sources.insert(repo.clone(), tree::entries(directory)?);
+            }
+        }
+        sources.insert(
+            self.root.to_string_lossy().into_owned(),
+            tree::entries(&original)?,
+        );
+        result["sourceManifest"] =
+            json!({"schema_version":1,"sources":sources,"remote_lock":manifest.remote_lock});
+        result["baseline"] =
+            json!({"eligible":manifest.eligible,"reason":manifest.approval_blocker});
         write_json(path, &manifest, 0o644)?;
         Ok(result)
     }
@@ -193,9 +296,11 @@ pub async fn command(config: &Config, args: &[String]) -> Result<Value> {
     };
     match (operation.as_str(), rest) {
         ("preflight", []) => {
-            inspector
+            let mut result = inspector
                 .helper(&["preflight".as_ref(), root.as_os_str()])
-                .await
+                .await?;
+            result["baseline"] = inspector.eligibility().await?;
+            Ok(result)
         }
         ("verify", [manifest]) => Ok(serde_json::to_value(
             inspector.verify(Path::new(manifest)).await?,
