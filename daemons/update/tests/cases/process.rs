@@ -109,6 +109,34 @@ async fn cancellation_or_abandoned_future_kills_all_descendants() {
 }
 
 #[tokio::test]
+async fn source_command_cancellation_drains_nested_process_groups() {
+    let f = Fixture::new();
+    f.effect_at(&f.config.local_build_helper, "descendants");
+    let mut command = f.worker("source");
+    command.args(["preflight", f.config.flake_directory.to_str().unwrap()]);
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    wait_for(&f.root().join("started")).await;
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(child.id().unwrap() as i32),
+        nix::sys::signal::Signal::SIGTERM,
+    )
+    .unwrap();
+    assert!(
+        !tokio::time::timeout(Duration::from_secs(2), child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    f.mark("allow-effect");
+    tokio::time::sleep(Duration::from_millis(850)).await;
+    assert!(!f.root().join("escaped").exists());
+}
+
+#[tokio::test]
 async fn deadline_grants_term_cleanup_before_returning_failure() {
     let mut f = Fixture::new();
     f.runner.timeout = Duration::from_millis(500);

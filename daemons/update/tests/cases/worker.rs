@@ -51,7 +51,7 @@ fn cli_accepts_only_finite_operations_and_has_no_configuration_override() {
 #[test]
 fn runtime_probe_is_read_only_and_requires_all_packaged_tools() {
     let mut f = Fixture::new();
-    for tool in ["git", "nix-store", "runuser"] {
+    for tool in ["git", "nix-store", "runuser", "systemctl"] {
         f.effect(tool, "touch");
     }
     f.config.runtime_path = f.root().join("bin").to_str().unwrap().into();
@@ -165,6 +165,7 @@ fn job_failure_is_reported_without_publishing_or_using_caller_overrides() {
     let status = f.json("state/jobs/ai-tools.json");
     assert_eq!(status["status"], "failed");
     assert_eq!(status["phase"], "starting");
+    assert!(status["error"].as_str().unwrap().contains("No such file"));
     assert_eq!(status["exit_code"], 1);
     assert!(status["finished_at"].is_number());
     assert_eq!(f.profile("ai/current"), f.root().join("old-profile"));

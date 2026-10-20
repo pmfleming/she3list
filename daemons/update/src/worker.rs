@@ -18,6 +18,7 @@ pub fn check_runtime(config: &Config) -> Result<()> {
         "nix-build",
         "runuser",
         "notify-send",
+        "systemctl",
     ] {
         ensure!(
             config
@@ -63,7 +64,11 @@ pub async fn execute_with_metadata<M: vendor::discovery::Metadata>(
         Ok(outcome) => outcome,
         Err(error) => {
             eprintln!("Update operation failed: {error:#}");
-            Outcome::code(1)
+            Outcome {
+                exit_code: 1,
+                status_code: 1,
+                error: Some(format!("{error:#}").chars().take(6000).collect()),
+            }
         }
     };
     if runner.cancelled.load(Ordering::SeqCst) {

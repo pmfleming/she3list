@@ -571,6 +571,16 @@ async fn failed_inputs_are_suppressed_until_retry_or_changed_recipe() {
     assert_eq!(h.run(&[Tool::Claude], true).await, 1);
     assert_eq!(h.calls(), calls);
     assert_eq!(h.state(Tool::Claude).phase, ToolPhase::Failed);
+    let mut expired = h.state(Tool::Claude);
+    expired.build_failure.as_mut().unwrap().retry_at = Some(1);
+    h.profiles().save(&expired).unwrap();
+    assert_eq!(h.run(&[Tool::Claude], true).await, 1);
+    assert_eq!(h.state(Tool::Claude).phase, ToolPhase::Failed);
+    assert_eq!(
+        h.calls(),
+        calls,
+        "check-only must neither retry nor hide an overdue failure"
+    );
     h.f.config.vendor.recipe = h.f.root().join("new-recipe.nix");
     assert_eq!(h.run(&[Tool::Claude], false).await, 1);
     assert_eq!(h.calls(), calls + 1);

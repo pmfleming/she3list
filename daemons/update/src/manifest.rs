@@ -288,45 +288,60 @@ pub async fn command(config: &Config, args: &[String]) -> Result<Value> {
         bail!("source requires operation and root");
     };
     let root = fs::canonicalize(root)?;
-    let runner = Runner::new(config.runtime_path.as_str());
+    let mut runner = Runner::new(config.runtime_path.as_str());
+    // Source helpers themselves spawn process groups. Drain those groups before
+    // the privileged parent's two-second TERM grace expires.
+    runner.grace = std::time::Duration::from_millis(500);
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let inspector = Inspector {
         config,
         runner: &runner,
         root: &root,
     };
-    match (operation.as_str(), rest) {
-        ("preflight", []) => {
-            let mut result = inspector
-                .helper(&["preflight".as_ref(), root.as_os_str()])
-                .await?;
-            result["baseline"] = inspector.eligibility().await?;
-            Ok(result)
-        }
-        ("archive", [destination]) => {
-            let mut source_config = config.clone();
-            source_config.flake_directory = root.clone();
-            let stage = Source {
-                config: &source_config,
-                runner: &runner,
+    let operation = async {
+        match (operation.as_str(), rest) {
+            ("preflight", []) => {
+                let mut result = inspector
+                    .helper(&["preflight".as_ref(), root.as_os_str()])
+                    .await?;
+                result["baseline"] = inspector.eligibility().await?;
+                Ok(result)
             }
-            .stage()
-            .await?;
-            tree::copy(&stage.path, Path::new(destination))?;
-            Ok(
-                json!({"revision":stage.revision,"source_hash":stage.identity()?,"lock_hash":crate::fs::hash(&stage.lock()?)}),
-            )
-        }
-        ("verify", [manifest]) => Ok(serde_json::to_value(
-            inspector.verify(Path::new(manifest)).await?,
-        )?),
-        ("prepare", [destination, manifest]) => {
-            inspector
-                .prepare(
-                    &std::path::absolute(destination)?,
-                    &std::path::absolute(manifest)?,
+            ("archive", [destination]) => {
+                let mut source_config = config.clone();
+                source_config.flake_directory = root.clone();
+                let stage = Source {
+                    config: &source_config,
+                    runner: &runner,
+                }
+                .stage()
+                .await?;
+                tree::copy(&stage.path, Path::new(destination))?;
+                Ok(
+                    json!({"revision":stage.revision,"source_hash":stage.identity()?,"lock_hash":crate::fs::hash(&stage.lock()?)}),
                 )
-                .await
+            }
+            ("verify", [manifest]) => Ok(serde_json::to_value(
+                inspector.verify(Path::new(manifest)).await?,
+            )?),
+            ("prepare", [destination, manifest]) => {
+                inspector
+                    .prepare(
+                        &std::path::absolute(destination)?,
+                        &std::path::absolute(manifest)?,
+                    )
+                    .await
+            }
+            _ => bail!("unknown source command or unexpected arguments"),
         }
-        _ => bail!("unknown source command or unexpected arguments"),
-    }
+    };
+    tokio::pin!(operation);
+    let cancelled = async {
+        tokio::select! { _ = term.recv() => {}, _ = interrupt.recv() => {} }
+        runner
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    };
+    tokio::select! { result = &mut operation => result, _ = cancelled => operation.await }
 }

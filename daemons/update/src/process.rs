@@ -146,8 +146,11 @@ impl std::fmt::Display for CommandFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "command {:?} exited with status {:?}\n{}",
-            self.program, self.code, self.stderr
+            "command {:?} exited with {}\n{}",
+            self.program,
+            self.code
+                .map_or("a signal".into(), |code| format!("status {code}")),
+            self.stderr
         )
     }
 }

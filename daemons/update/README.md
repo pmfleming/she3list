@@ -24,6 +24,7 @@ The Python maintenance tool is not a runtime dependency of the Rust worker.
 ## Commands and privileges
 
 ```text
+update-worker status [--json]
 update-worker source preflight ROOT
 update-worker source prepare ROOT DESTINATION MANIFEST
 update-worker source verify ROOT MANIFEST
@@ -39,6 +40,7 @@ update-worker check-runtime
 ai-tools update|check [claude|codex|antigravity|pi|t3|all]
 ai-tools rollback TOOL
 ai-tools resume TOOL
+ai-tools retry TOOL
 ai-tools stale
 ai-tools status [--json]
 ```
@@ -49,7 +51,11 @@ help/version and runtime probing are also unprivileged; mutations require root.
 `ai-stale` now invoke the independent vendor engine, not the retired host-flake AI
 updater. `ai-tools check` discovers releases without building or activating them.
 
-The installed commands have no configuration-file, executable, endpoint or state
+See [update operations](UPDATE-OPERATIONS.md) for failed-input suppression,
+manual retries, baseline diagnostics, status history and incident notifications.
+Read-only rebuild telemetry follows the user's `XDG_STATE_HOME`.
+
+The installed mutation commands have no configuration-file, executable, endpoint or state
 path override. Subprocesses receive a clean environment, a fixed PATH and HOME
 from the executing account (not the caller's environment). Source Git reads and
 helpers invoked by root run through `runuser` as the configured source owner.

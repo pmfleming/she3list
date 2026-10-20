@@ -5,7 +5,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -29,6 +29,38 @@ fn display_file(path: &Path) -> Value {
         Ok(None) => json!({"available":false,"reason":"not recorded"}),
         Err(error) => json!({"available":false,"error":format!("{}: {error:#}",path.display())}),
     }
+}
+fn latest_rebuild(directory: &Path) -> Value {
+    let record = display_file(&directory.join("latest-run.json"));
+    if record.get("reason").and_then(Value::as_str) != Some("not recorded") {
+        return record;
+    }
+    let legacy = || -> Result<Value> {
+        let path = std::fs::canonicalize(directory.join("latest.log"))?;
+        anyhow::ensure!(
+            path.parent() == Some(std::fs::canonicalize(directory)?.as_path()),
+            "legacy log escapes rebuild directory"
+        );
+        let mut file = fs::open_regular(&path)?;
+        let metadata = file.metadata()?;
+        file.seek(SeekFrom::Start(metadata.len().saturating_sub(32768)))?;
+        let mut bytes = Vec::new();
+        file.take(32768).read_to_end(&mut bytes)?;
+        let text = String::from_utf8_lossy(&bytes);
+        let outcome = text
+            .lines()
+            .rev()
+            .find_map(|line| {
+                line.strip_prefix("=== REBUILD ")
+                    .and_then(|s| s.split_once(" ("))
+                    .map(|(outcome, _)| outcome)
+            })
+            .unwrap_or("UNKNOWN (legacy run has no terminal summary)");
+        Ok(
+            json!({"legacy":true,"outcome":outcome,"log":path,"finished_at":metadata.modified()?.duration_since(std::time::UNIX_EPOCH)?.as_secs(),"timestamp_source":"log mtime"}),
+        )
+    };
+    legacy().unwrap_or_else(|error| json!({"available":false,"reason":format!("no readable rebuild record: {error:#}")}))
 }
 fn pointer(path: &Path) -> Value {
     match std::fs::canonicalize(path) {
@@ -121,7 +153,7 @@ pub async fn report(config: &Config) -> Result<Value> {
         .await
         .and_then(|bytes| Ok(serde_json::from_slice::<Value>(&bytes)?))
         .unwrap_or_else(|error| json!({"error":format!("timer status unavailable: {error:#}")}));
-    let jobs: serde_json::Map<String, Value> = ["system", "ai-tools", "ai-tools-stale"]
+    let mut jobs: serde_json::Map<String, Value> = ["system", "ai-tools", "ai-tools-stale"]
         .into_iter()
         .map(|name| {
             let mut value = display_file(
@@ -140,6 +172,21 @@ pub async fn report(config: &Config) -> Result<Value> {
             (name.into(), value)
         })
         .collect();
+    let fresh = jobs
+        .get("ai-tools")
+        .filter(|job| {
+            job["status"] == "completed"
+                && matches!(job["phase"].as_str(), Some("activated" | "current"))
+        })
+        .and_then(|job| job["finished_at"].as_u64());
+    if let Some(stale) = jobs.get_mut("ai-tools-stale")
+        && stale["phase"] == "stale"
+        && fresh.is_some_and(|at| at >= stale["finished_at"].as_u64().unwrap_or(u64::MAX))
+    {
+        stale["phase"] = json!("current");
+        stale["error"] = Value::Null;
+        stale["superseded_by"] = json!(fresh);
+    }
     let running: Vec<_> = std::fs::read_dir(&rebuild)
         .into_iter()
         .flatten()
@@ -157,7 +204,7 @@ pub async fn report(config: &Config) -> Result<Value> {
         .collect();
     Ok(
         json!({"schema_version":1,"observed_at":now(),"baseline":baseline,
-        "rebuild":{"latest":display_file(&rebuild.join("latest-run.json")),"last_deployment":display_file(&rebuild.join("last-deployment.json")),"running_or_abandoned":running},
+        "rebuild":{"latest":latest_rebuild(&rebuild),"last_deployment":display_file(&rebuild.join("last-deployment.json")),"running_or_abandoned":running},
         "system":{"active":active,"booted":boot,"profile":profile,"staged_for_next_boot":staged,"pending_transaction":pending_transaction,
             "readiness":display_file(&config.state_directory.join("delayed/readiness.json")),
             "queued":fs::optional_metadata(&config.state_directory.join("delayed/queue.json"))?.is_some()},
@@ -190,22 +237,36 @@ pub async fn print(config: &Config, json_output: bool) -> Result<()> {
         return Ok(());
     }
     let latest = &value["rebuild"]["latest"];
+    let text = |value: &Value| {
+        value.as_str().map(str::to_owned).unwrap_or_else(|| {
+            if value.is_null() {
+                "unknown".into()
+            } else {
+                value.to_string()
+            }
+        })
+    };
     println!(
         "Last rebuild: {} (finished {}, log {})",
-        latest["outcome"], latest["finished_at"], latest["log"]
+        text(&latest["outcome"]),
+        text(&latest["finished_at"]),
+        text(&latest["log"])
     );
     let deployed = &value["rebuild"]["last_deployment"];
     println!(
         "Last deployment: {} (finished {})",
-        deployed["system_after"], deployed["finished_at"]
+        text(&deployed["system_after"]),
+        text(&deployed["finished_at"])
     );
     if let Some(reason) = latest.get("error").and_then(Value::as_str) {
         println!("  {reason}");
     }
     println!(
-        "Baseline: valid={} age={}s {}",
-        value["baseline"]["valid"],
-        value["baseline"]["age_seconds"],
+        "Baseline: valid={} age={} {}",
+        text(&value["baseline"]["valid"]),
+        value["baseline"]["age_seconds"]
+            .as_u64()
+            .map_or("unknown".into(), |seconds| format!("{seconds}s")),
         value["baseline"]
             .get("error")
             .or_else(|| value["baseline"].get("reason"))
@@ -220,10 +281,10 @@ pub async fn print(config: &Config, json_output: bool) -> Result<()> {
     for tool in value["tools"].as_array().into_iter().flatten() {
         println!(
             "{}: installed={} latest={} phase={}{}",
-            tool["tool"],
-            tool["installed_version"],
-            tool["latest_version"],
-            tool["phase"],
+            text(&tool["tool"]),
+            text(&tool["installed_version"]),
+            text(&tool["latest_version"]),
+            text(&tool["phase"]),
             if tool["stale"] == true {
                 " (stale)"
             } else {
@@ -280,6 +341,22 @@ pub async fn print(config: &Config, json_output: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_logs_are_read_as_diagnostics_not_invented_approval_timestamps() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = temp.path().join("rebuild-test.failed.log");
+        std::fs::write(
+            &log,
+            format!("{}\n=== REBUILD FAILED (2s) ===\n", "x".repeat(40000)),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("rebuild-test.failed.log", temp.path().join("latest.log"))
+            .unwrap();
+        let report = latest_rebuild(temp.path());
+        assert_eq!(report["outcome"], "FAILED");
+        assert_eq!(report["legacy"], true);
+        assert_eq!(report["timestamp_source"], "log mtime");
+    }
     #[test]
     fn malformed_missing_and_symlinked_records_are_explicit_and_never_followed() {
         let temp = tempfile::tempdir().unwrap();
