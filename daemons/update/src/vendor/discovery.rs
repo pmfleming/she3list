@@ -70,7 +70,7 @@ impl Metadata for Http {
     async fn get(&self, url: &str) -> Result<Vec<u8>> {
         tokio::select! {
             result = self.download(url) => result,
-            _ = self.runner.interrupted() => anyhow::bail!("metadata request interrupted or timed out"),
+            reason = self.runner.interrupted() => Err(reason.into()),
         }
     }
 }

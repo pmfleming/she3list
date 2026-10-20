@@ -596,6 +596,57 @@ async fn failed_inputs_are_suppressed_until_retry_or_changed_recipe() {
 }
 
 #[tokio::test]
+async fn build_deadlines_back_off_but_user_cancellation_does_not() {
+    use std::sync::atomic::Ordering;
+    use update_worker::job::Status;
+
+    for mode in ["command-timeout", "job-timeout", "cancelled"] {
+        let mut h = Harness::new();
+        h.f.mark("pause-vendor-claude");
+        h.f.runner.grace = Duration::from_millis(20);
+        h.f.runner.timeout = Duration::from_millis(500);
+        let mut status = Status::new(
+            h.f.root().join("status.json"),
+            &Job::Vendor(Operation::Update(vec![Tool::Claude], false)),
+        )
+        .unwrap();
+        let stop = async {
+            wait_for(&h.f.root().join("started")).await;
+            match mode {
+                "job-timeout" => h.f.runner.timed_out.store(true, Ordering::SeqCst),
+                "cancelled" => h.f.runner.cancelled.store(true, Ordering::SeqCst),
+                _ => {}
+            }
+        };
+        let operation = Operation::Update(vec![Tool::Claude], false);
+        let (_, outcome) = tokio::join!(
+            stop,
+            vendor::batch(
+                &h.f.config,
+                &h.f.runner,
+                &mut status,
+                &operation,
+                Some(&h.metadata)
+            )
+        );
+        assert_eq!(outcome.unwrap().exit_code, 1);
+        let state = h.state(Tool::Claude);
+        if mode == "cancelled" {
+            assert!(state.build_failure.is_none());
+        } else {
+            let failure = state.build_failure.unwrap();
+            assert!(!failure.deterministic);
+            assert!(failure.retry_at.unwrap() > failure.last_failed_at);
+            assert!(failure.error.contains("timed out"));
+            let calls = h.calls();
+            assert_eq!(h.run(&[Tool::Claude], false).await, 1);
+            assert_eq!(h.calls(), calls, "deadline failure was retried immediately");
+        }
+        assert!(h.profiles().installed(Tool::Claude).unwrap().is_none());
+    }
+}
+
+#[tokio::test]
 async fn retention_removes_abandoned_candidates_but_keeps_current_and_previous() {
     let mut h = Harness::new();
     for version in ["1.2.3", "1.2.4", "1.2.5"] {
@@ -706,6 +757,7 @@ async fn cancellation_cleans_candidate_groups_and_releases_all_locks() {
     );
     assert_eq!(h.job()["status"], "interrupted");
     assert!(h.profiles().installed(Tool::Pi).unwrap().is_none());
+    assert!(h.state(Tool::Pi).build_failure.is_none());
     assert_eq!(
         fs::read_dir(h.profiles().directory(Tool::Pi).join("generations"))
             .unwrap()

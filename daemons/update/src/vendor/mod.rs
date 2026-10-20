@@ -11,7 +11,7 @@ use crate::{
     config::Config,
     fs::{lock, private_directory, read_json, remove, write_json},
     job::{Outcome, Phase, Status, now},
-    process::Runner,
+    process::{Interruption, Runner},
 };
 use anyhow::{Context, Result, ensure};
 use discovery::Metadata;
@@ -115,8 +115,11 @@ async fn update_inner(
         Ok(profile) => profile,
         Err(error) => {
             // Cancellation is not evidence that these immutable inputs are bad.
-            if profiles.runner.check_cancelled().is_ok()
-                && !format!("{error:#}").contains("interrupted")
+            if !profiles
+                .runner
+                .cancelled
+                .load(std::sync::atomic::Ordering::SeqCst)
+                && error.downcast_ref::<Interruption>() != Some(&Interruption::Cancelled)
             {
                 state.build_failure = Some(failure::BuildFailure::record(
                     state.build_failure.as_ref(),

@@ -141,11 +141,14 @@ async fn deadline_grants_term_cleanup_before_returning_failure() {
     let mut f = Fixture::new();
     f.runner.timeout = Duration::from_millis(500);
     f.runner.grace = Duration::from_millis(500);
-    assert!(
-        f.runner
-            .run(f.effect("graceful", "graceful"), &[] as &[&str])
-            .await
-            .is_err()
+    let error = f
+        .runner
+        .run(f.effect("graceful", "graceful"), &[] as &[&str])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<update_worker::process::Interruption>(),
+        Some(&update_worker::process::Interruption::TimedOut)
     );
     assert!(f.root().join("started").exists());
     assert!(f.root().join("cleaned").exists());

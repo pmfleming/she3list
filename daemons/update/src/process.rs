@@ -1,6 +1,6 @@
 //! Every external effect owns a process group, cleaned on completion, error or
 //! cancellation. Output and exit futures stay in this scope: no detached readers.
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use nix::{
     sys::signal::{Signal, killpg},
     unistd::Pid,
@@ -25,6 +25,7 @@ use tokio::{
 pub struct Runner {
     pub path: Arc<str>,
     pub cancelled: Arc<AtomicBool>,
+    pub timed_out: Arc<AtomicBool>,
     pub grace: Duration,
     pub timeout: Duration,
 }
@@ -39,6 +40,7 @@ impl Runner {
         Self {
             path: path.into(),
             cancelled: Arc::new(AtomicBool::new(false)),
+            timed_out: Arc::new(AtomicBool::new(false)),
             grace: Duration::from_secs(2),
             timeout: Duration::from_secs(6 * 3600),
         }
@@ -46,13 +48,16 @@ impl Runner {
     pub fn cleanup(&self) -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
+            timed_out: Arc::new(AtomicBool::new(false)),
             timeout: Duration::from_secs(120),
             ..self.clone()
         }
     }
     pub fn check_cancelled(&self) -> Result<()> {
-        ensure!(!self.cancelled.load(Ordering::SeqCst), "update interrupted");
-        Ok(())
+        match self.interruption() {
+            Some(reason) => Err(reason.into()),
+            None => Ok(()),
+        }
     }
     pub async fn run<S: AsRef<OsStr>>(
         &self,
@@ -118,24 +123,52 @@ impl Runner {
     async fn wait(&self, child: &mut Child, pid: Pid) -> Result<ExitStatus> {
         tokio::select! {
             status = child.wait() => Ok(status?),
-            _ = self.interrupted() => {
+            reason = self.interrupted() => {
                 let _ = killpg(pid, Signal::SIGTERM);
                 // Always grant the group the full grace period, even if its
                 // leader exits on TERM while a descendant ignores the signal.
                 sleep(self.grace).await;
-                bail!("update command interrupted or timed out")
+                Err(reason.into())
             }
         }
     }
-    pub(crate) async fn interrupted(&self) {
-        let _ = timeout(self.timeout, async {
-            while !self.cancelled.load(Ordering::SeqCst) {
+    fn interruption(&self) -> Option<Interruption> {
+        if self.cancelled.load(Ordering::SeqCst) {
+            Some(Interruption::Cancelled)
+        } else if self.timed_out.load(Ordering::SeqCst) {
+            Some(Interruption::TimedOut)
+        } else {
+            None
+        }
+    }
+    pub(crate) async fn interrupted(&self) -> Interruption {
+        timeout(self.timeout, async {
+            loop {
+                if let Some(reason) = self.interruption() {
+                    return reason;
+                }
                 sleep(Duration::from_millis(20)).await;
             }
         })
-        .await;
+        .await
+        .unwrap_or(Interruption::TimedOut)
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interruption {
+    Cancelled,
+    TimedOut,
+}
+impl std::fmt::Display for Interruption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Cancelled => "update interrupted",
+            Self::TimedOut => "update timed out",
+        })
+    }
+}
+impl std::error::Error for Interruption {}
+
 #[derive(Debug)]
 pub struct CommandFailure {
     pub program: String,

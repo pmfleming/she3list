@@ -54,8 +54,11 @@ pub async fn execute_with_metadata<M: vendor::discovery::Metadata>(
         let operation = dispatch(config, &job, &runner, &mut status, metadata);
         tokio::pin!(operation);
         let cancelled = async {
-            tokio::select! { _ = term.recv() => {}, _ = interrupt.recv() => {}, _ = tokio::time::sleep(runner.timeout) => {} }
-            runner.cancelled.store(true, Ordering::SeqCst);
+            tokio::select! {
+                _ = term.recv() => runner.cancelled.store(true, Ordering::SeqCst),
+                _ = interrupt.recv() => runner.cancelled.store(true, Ordering::SeqCst),
+                _ = tokio::time::sleep(runner.timeout) => runner.timed_out.store(true, Ordering::SeqCst),
+            }
         };
         // Both futures are scoped to this job; dropping execute leaves no listener.
         tokio::select! { result = &mut operation => result, _ = cancelled => operation.await }
@@ -73,6 +76,12 @@ pub async fn execute_with_metadata<M: vendor::discovery::Metadata>(
     };
     if runner.cancelled.load(Ordering::SeqCst) {
         outcome = Outcome::code(143);
+    } else if runner.timed_out.load(Ordering::SeqCst) {
+        outcome.exit_code = 1;
+        outcome.status_code = 1;
+        outcome
+            .error
+            .get_or_insert_with(|| "Update job timed out".into());
     }
     let code = outcome.exit_code;
     status.finish_report(outcome)?;
