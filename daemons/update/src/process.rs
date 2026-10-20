@@ -7,6 +7,7 @@ use nix::{
 };
 use std::{
     ffi::OsStr,
+    io::Write,
     process::{ExitStatus, Stdio},
     sync::{
         Arc,
@@ -16,7 +17,7 @@ use std::{
 };
 use tokio::{
     io::AsyncReadExt,
-    process::{Child, ChildStdout, Command},
+    process::{Child, ChildStderr, ChildStdout, Command},
     time::{sleep, timeout},
 };
 
@@ -67,11 +68,12 @@ impl Runner {
         let pid = Pid::from_raw(child.id().context("missing child pid")? as i32);
         let mut group = Some(Group(pid));
         let stdout = child.stdout.take().context("missing stdout")?;
+        let stderr = child.stderr.take().context("missing stderr")?;
         let result = async {
-            let output = capture(stdout);
+            let output = async { tokio::try_join!(capture(stdout), capture_stderr(stderr)) };
             let exit = self.wait(&mut child, pid);
             tokio::pin!(output, exit);
-            let (status, bytes) = tokio::select! {
+            let (status, (bytes, stderr)) = tokio::select! {
                 bytes = &mut output => { let bytes = bytes?; (exit.await?, bytes) },
                 status = &mut exit => {
                     let status = status?;
@@ -81,7 +83,9 @@ impl Runner {
                     (status, bytes)
                 }
             };
-            ensure!(status.success(), "command {:?} exited with {status}", program.as_ref());
+            if !status.success() {
+                return Err(CommandFailure { program: program.as_ref().to_string_lossy().into_owned(), code: status.code(), stderr }.into());
+            }
             Ok(bytes)
         }.await;
         drop(group); // also runs on read errors, timeout, or abandoned futures
@@ -106,7 +110,7 @@ impl Runner {
             .env("GIT_OPTIONAL_LOCKS", "0")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
         Ok(command)
@@ -132,6 +136,41 @@ impl Runner {
         .await;
     }
 }
+#[derive(Debug)]
+pub struct CommandFailure {
+    pub program: String,
+    pub code: Option<i32>,
+    pub stderr: String,
+}
+impl std::fmt::Display for CommandFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "command {:?} exited with status {:?}\n{}",
+            self.program, self.code, self.stderr
+        )
+    }
+}
+impl std::error::Error for CommandFailure {}
+
+async fn capture_stderr(mut stderr: ChildStderr) -> Result<String> {
+    let mut tail = Vec::new();
+    let mut buffer = [0; 4096];
+    loop {
+        let count = stderr.read(&mut buffer).await?;
+        if count == 0 {
+            break;
+        }
+        // Journal/terminal output remains complete; only the saved tail is bounded.
+        let _ = std::io::stderr().write_all(&buffer[..count]);
+        tail.extend_from_slice(&buffer[..count]);
+        if tail.len() > 8192 {
+            tail.drain(..tail.len() - 8192);
+        }
+    }
+    Ok(String::from_utf8_lossy(&tail).into_owned())
+}
+
 async fn capture(stdout: ChildStdout) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     stdout

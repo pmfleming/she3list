@@ -1,5 +1,6 @@
 //! Independent vendor updates: no Git, host flake, or local project dependency.
 pub mod discovery;
+pub mod failure;
 mod model;
 pub mod profiles;
 pub use model::{
@@ -78,6 +79,22 @@ async fn update_inner(
         );
     }
     let current = profiles.installed(tool)?.as_ref() == Some(release);
+    let fingerprint = release.fingerprint(&profiles.config.vendor)?;
+    if let Some(failure) = &state.build_failure
+        && failure.blocked(&fingerprint, now())
+    {
+        state.phase = ToolPhase::Failed;
+        state.error = Some(format!(
+            "{}\nBuild suppressed: {}; use ai-tools retry {tool}",
+            failure.error,
+            failure
+                .retry_at
+                .map_or("unchanged failed inputs".into(), |at| format!(
+                    "retry after {at}"
+                ))
+        ));
+        return Ok(false);
+    }
     if check_only {
         state.phase = if current {
             ToolPhase::Current
@@ -86,14 +103,30 @@ async fn update_inner(
         };
         return Ok(true);
     }
-    let fingerprint = release.fingerprint(&profiles.config.vendor)?;
     if current && profiles.current_fingerprint(tool)?.as_deref() == Some(&fingerprint) {
         state.phase = ToolPhase::Current;
         return Ok(true);
     }
     state.phase = ToolPhase::Building;
     profiles.save(state)?;
-    let profile = profiles.build(release, &fingerprint).await?;
+    let profile = match profiles.build(release, &fingerprint).await {
+        Ok(profile) => profile,
+        Err(error) => {
+            // Cancellation is not evidence that these immutable inputs are bad.
+            if profiles.runner.check_cancelled().is_ok()
+                && !format!("{error:#}").contains("interrupted")
+            {
+                state.build_failure = Some(failure::BuildFailure::record(
+                    state.build_failure.as_ref(),
+                    fingerprint,
+                    &error,
+                    now(),
+                ));
+            }
+            return Err(error);
+        }
+    };
+    state.build_failure = None;
     profiles.runner.check_cancelled()?;
     profiles.activate(tool, &profile)?;
     state.phase = ToolPhase::Activated;
@@ -229,13 +262,21 @@ pub fn control(config: &Config, operation: &Operation) -> Result<()> {
     };
     let (tool, rollback) = match operation {
         Operation::Rollback(tool) => (*tool, true),
-        Operation::Resume(tool) => (*tool, false),
+        Operation::Resume(tool) | Operation::Retry(tool) => (*tool, false),
         _ => anyhow::bail!("not a tool control operation"),
     };
     profiles.initialize(tool)?;
     let _held = lock(&profiles.directory(tool).join("update.lock"), true)?
         .context("tool update is busy")?;
-    if rollback {
+    if matches!(operation, Operation::Retry(_)) {
+        let mut state = profiles.status(tool)?;
+        ensure!(
+            state.hold.is_none(),
+            "{tool} is held after rollback; use resume first"
+        );
+        state.build_failure = None;
+        profiles.save(&state)
+    } else if rollback {
         profiles.rollback(tool)
     } else {
         remove(&profiles.directory(tool).join("hold.json"))

@@ -142,6 +142,8 @@ pub struct ToolState {
     #[serde(default)]
     pub stale: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub build_failure: Option<super::failure::BuildFailure>,
 }
 impl ToolState {
     pub fn empty(tool: Tool) -> Self {
@@ -160,6 +162,7 @@ impl ToolState {
             hold: None,
             stale: true,
             error: None,
+            build_failure: None,
         }
     }
     pub(super) fn fail(&mut self, error: impl std::fmt::Display) {
@@ -184,6 +187,7 @@ pub enum Operation {
     Stale,
     Rollback(Tool),
     Resume(Tool),
+    Retry(Tool),
     Status(bool),
 }
 impl Operation {
@@ -204,6 +208,7 @@ impl Operation {
             ("stale", []) => Ok(Self::Stale),
             ("rollback", [tool]) => Ok(Self::Rollback(tool.parse()?)),
             ("resume", [tool]) => Ok(Self::Resume(tool.parse()?)),
+            ("retry", [tool]) => Ok(Self::Retry(tool.parse()?)),
             ("status", []) => Ok(Self::Status(false)),
             ("status", [flag]) if flag == "--json" => Ok(Self::Status(true)),
             _ => bail!("unexpected ai-tools command or arguments"),

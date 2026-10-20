@@ -561,6 +561,31 @@ async fn failed_build_or_receipt_preserves_current_and_removes_candidate_root() 
     }
 }
 #[tokio::test]
+async fn failed_inputs_are_suppressed_until_retry_or_changed_recipe() {
+    let mut h = Harness::new();
+    h.f.mark("fail-vendor-claude");
+    assert_eq!(h.run(&[Tool::Claude], false).await, 1);
+    let calls = h.calls();
+    assert!(h.state(Tool::Claude).build_failure.is_some());
+    assert_eq!(h.run(&[Tool::Claude], false).await, 1);
+    assert_eq!(h.run(&[Tool::Claude], true).await, 1);
+    assert_eq!(h.calls(), calls);
+    assert_eq!(h.state(Tool::Claude).phase, ToolPhase::Failed);
+    h.f.config.vendor.recipe = h.f.root().join("new-recipe.nix");
+    assert_eq!(h.run(&[Tool::Claude], false).await, 1);
+    assert_eq!(h.calls(), calls + 1);
+    vendor::control(&h.f.config, &Operation::Retry(Tool::Claude)).unwrap();
+    assert_eq!(h.run(&[Tool::Claude], false).await, 1);
+    assert_eq!(h.calls(), calls + 2);
+    h.publish(Tool::Claude, "1.2.4");
+    fs::remove_file(h.f.root().join("fail-vendor-claude")).unwrap();
+    assert_eq!(h.run(&[Tool::Claude], false).await, 0);
+    assert!(h.state(Tool::Claude).build_failure.is_none());
+    vendor::control(&h.f.config, &Operation::Rollback(Tool::Claude)).unwrap();
+    assert!(vendor::control(&h.f.config, &Operation::Retry(Tool::Claude)).is_err());
+}
+
+#[tokio::test]
 async fn retention_removes_abandoned_candidates_but_keeps_current_and_previous() {
     let mut h = Harness::new();
     for version in ["1.2.3", "1.2.4", "1.2.5"] {

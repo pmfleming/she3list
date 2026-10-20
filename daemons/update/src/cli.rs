@@ -50,7 +50,7 @@ pub async fn worker(args: &[String]) -> Result<i32> {
 pub async fn ai(args: &[String]) -> Result<i32> {
     if args == ["--help"] || args.is_empty() {
         println!(
-            "ai-tools: update|check [claude|codex|antigravity|pi|t3|all] | rollback TOOL | resume TOOL | stale | status [--json]"
+            "ai-tools: update|check [claude|codex|antigravity|pi|t3|all] | rollback TOOL | resume TOOL | retry TOOL | stale | status [--json]"
         );
         return Ok(if args.is_empty() { 2 } else { 0 });
     }
@@ -71,6 +71,10 @@ pub async fn ai(args: &[String]) -> Result<i32> {
         return Ok(0);
     }
     privileged()?;
+    if let Operation::Retry(tool) = operation {
+        vendor::control(&config, &operation)?;
+        return worker::execute(&config, Job::Vendor(Operation::Update(vec![tool], false))).await;
+    }
     if matches!(operation, Operation::Rollback(_) | Operation::Resume(_)) {
         vendor::control(&config, &operation)?;
         return Ok(0);
