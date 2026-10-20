@@ -124,6 +124,44 @@ async fn manifest_rejects_changes_after_capture_and_preserves_original_lock() {
     }
 }
 #[tokio::test]
+async fn archive_batches_git_reads_and_exports_only_committed_source_with_live_lock() {
+    let f = Fixture::new();
+    std::os::unix::fs::symlink("source", f.root().join("flake/link")).unwrap();
+    f.commit("link");
+    fs::write(f.root().join("flake/source"), "unapproved edit").unwrap();
+    fs::write(f.root().join("flake/flake.lock"), "live lock").unwrap();
+    let destination = f.root().join("export");
+    let report = manifest::command(
+        &f.config,
+        &[
+            "archive".into(),
+            f.config.flake_directory.display().to_string(),
+            destination.display().to_string(),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(fs::read(destination.join("source")).unwrap(), b"committed");
+    assert_eq!(
+        fs::read(destination.join("flake.lock")).unwrap(),
+        b"live lock"
+    );
+    assert_eq!(
+        fs::read_link(destination.join("link")).unwrap(),
+        std::path::Path::new("source")
+    );
+    assert_eq!(
+        report["source_hash"],
+        f.source().stage().await.unwrap().identity().unwrap()
+    );
+    assert_eq!(report["lock_hash"], update_worker::fs::hash(b"live lock"));
+    assert_eq!(
+        fs::read(f.root().join("flake/source")).unwrap(),
+        b"unapproved edit"
+    );
+}
+
+#[tokio::test]
 async fn dirty_capture_does_not_become_eligible_after_commit() {
     let f = Fixture::new();
     fs::write(f.root().join("flake/source"), "dirty").unwrap();

@@ -117,6 +117,60 @@ impl Source<'_> {
             .is_empty())
     }
     pub async fn stage(&self) -> Result<Stage> {
+        if nix::unistd::geteuid().is_root() {
+            return self.stage_as_owner().await;
+        }
+        self.stage_local().await
+    }
+    async fn stage_as_owner(&self) -> Result<Stage> {
+        let workspace = tempfile::Builder::new()
+            .prefix("update-inspect-")
+            .tempdir()?;
+        self.user_owned(workspace.path())?;
+        let exported = workspace.path().join("source");
+        let report: Value = serde_json::from_slice(
+            &as_user(
+                self.runner,
+                self.config,
+                std::env::current_exe()?,
+                &[
+                    OsStr::new("source"),
+                    OsStr::new("archive"),
+                    self.config.flake_directory.as_os_str(),
+                    exported.as_os_str(),
+                ],
+            )
+            .await?,
+        )?;
+        let revision = report["revision"]
+            .as_str()
+            .context("missing archived revision")?
+            .to_owned();
+        ensure!(
+            (revision.len() == 40 || revision.len() == 64)
+                && revision.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid archived revision"
+        );
+        let temporary = tempfile::Builder::new()
+            .prefix("update-worker-")
+            .tempdir()?;
+        let path = temporary.path().join("flake");
+        // Never evaluate the source-user-owned export. Copy through the existing
+        // regular-file/symlink validator, then verify the complete copied identity.
+        tree::copy(&exported, &path)?;
+        ensure!(
+            report["source_hash"] == tree::identity(&path)?
+                && report["lock_hash"] == crate::fs::hash(&read_regular(&path.join("flake.lock"))?),
+            "source export changed while copying"
+        );
+        Ok(Stage {
+            temporary,
+            path,
+            revision,
+            workspaces: vec![workspace],
+        })
+    }
+    async fn stage_local(&self) -> Result<Stage> {
         let revision = self.revision(&self.config.flake_directory).await?;
         let temporary = tempfile::Builder::new()
             .prefix("update-worker-")
