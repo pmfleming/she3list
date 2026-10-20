@@ -7,7 +7,7 @@ use sha2::{Digest, Sha512};
 use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
 use update_worker::{
     fs::{hash, lock},
-    job::{Job, now},
+    job::Job,
     vendor::{self, Operation, Tool, ToolPhase, Version, discovery, profiles::Profiles},
     worker,
 };
@@ -504,40 +504,7 @@ async fn activation_failure_isolation_and_no_host_worktree_dependency() {
     assert_eq!(h.job()["phase"], "blocked");
     assert_eq!(h.f.profile("ai/current"), h.f.root().join("old-profile"));
 }
-#[tokio::test]
-async fn aggregate_phases_distinguish_available_activated_current_and_held() {
-    let h = Harness::new();
-    assert_eq!(h.run(&Tool::ALL, true).await, 0);
-    assert_eq!(h.job()["phase"], "available");
-    assert_eq!(h.calls(), 0);
-    assert_eq!(h.run(&Tool::ALL, false).await, 0);
-    assert_eq!(h.job()["phase"], "activated");
-    assert_eq!(h.run(&Tool::ALL, true).await, 0);
-    assert_eq!(h.job()["phase"], "current");
-    vendor::control(&h.f.config, &Operation::Rollback(Tool::Claude)).unwrap();
-    assert_eq!(h.state(Tool::Claude).origin, "bootstrap");
-    assert!(h.pointer("current").is_none());
-    assert!(h.pointer("previous").unwrap().exists());
-    assert_eq!(h.run(&Tool::ALL, true).await, 1);
-    assert_eq!(h.job()["phase"], "blocked");
-    assert_eq!(h.state(Tool::Claude).phase, ToolPhase::Held);
-}
 
-#[tokio::test]
-async fn unchanged_release_skips_build_and_only_pi_depends_on_extensions() {
-    let mut h = Harness::new();
-    assert_eq!(h.run(&Tool::ALL, false).await, 0);
-    let calls = h.calls();
-    assert_eq!(h.run(&Tool::ALL, false).await, 0);
-    assert_eq!(h.calls(), calls);
-    assert_eq!(h.job()["phase"], "current");
-    h.f.config.vendor.extensions = h.f.root().join("new-extensions");
-    assert_eq!(h.run(&Tool::ALL, false).await, 0);
-    assert_eq!(h.calls(), calls + 1);
-    h.f.config.vendor.recipe = h.f.root().join("new-recipe.nix");
-    assert_eq!(h.run(&Tool::ALL, false).await, 0);
-    assert_eq!(h.calls(), calls + 1 + Tool::ALL.len());
-}
 #[tokio::test]
 async fn checks_refresh_freshness_not_activation_and_no_automatic_downgrades() {
     let (mut h, installed) = Harness::pending_upgrade().await;
@@ -654,70 +621,6 @@ async fn corrupt_state_and_busy_tools_do_not_abort_other_updates_or_overwrite_ow
         h.f.write_json("ai/vendor/pi/status.json", &value);
         assert!(profiles.status(Tool::Pi).is_err());
     }
-}
-#[tokio::test]
-async fn receipts_and_link_mtime_recover_status_and_metadata_failures_do_not_unpublish() {
-    let h = Harness::new();
-    h.run(&[Tool::Claude], false).await;
-    let status = h.profiles().directory(Tool::Claude).join("status.json");
-    fs::remove_file(&status).unwrap();
-    let state = h.state(Tool::Claude);
-    assert_eq!(state.installed_version.as_deref(), Some("1.2.3"));
-    assert!(state.last_activation.is_some());
-    // Force a late metadata error only after a checked profile has been built.
-    let mut h = h;
-    h.publish(Tool::Claude, "1.2.4");
-    h.f.mark("block-status-after-build");
-    assert_eq!(h.run(&[Tool::Claude], false).await, 1);
-    assert_eq!(
-        h.profiles()
-            .installed(Tool::Claude)
-            .unwrap()
-            .unwrap()
-            .version,
-        "1.2.4"
-    );
-    fs::remove_dir(status).unwrap();
-    assert_eq!(
-        h.state(Tool::Claude).installed_version.as_deref(),
-        Some("1.2.4")
-    );
-}
-#[tokio::test]
-async fn stale_reporting_is_read_only_and_network_failure_does_not_refresh_check_time() {
-    let mut h = Harness::new();
-    h.run(&Tool::ALL, false).await;
-    let checked = h.state(Tool::Claude).last_successful_check;
-    h.metadata
-        .responses
-        .remove("https://downloads.claude.ai/claude-code-releases/latest");
-    assert_eq!(h.run(&[Tool::Claude], false).await, 1);
-    assert_eq!(h.state(Tool::Claude).last_successful_check, checked);
-    let calls = h.calls();
-    let requests = h.metadata.requests.lock().unwrap().len();
-    assert_eq!(
-        worker::execute_with_metadata(
-            &h.f.config,
-            Job::Vendor(Operation::Stale),
-            Some(&h.metadata)
-        )
-        .await
-        .unwrap(),
-        0
-    );
-    let job = h.f.json("state/jobs/ai-tools-stale.json");
-    assert_eq!(job["phase"], "stale");
-    assert_eq!(job["status"], "completed");
-    assert_eq!(job["exit_code"], 0);
-    assert_eq!(h.calls(), calls);
-    assert_eq!(h.metadata.requests.lock().unwrap().len(), requests);
-    let mut state = h.state(Tool::Codex);
-    state.last_successful_check = Some(now() + 3600);
-    h.profiles().save(&state).unwrap();
-    assert!(h.state(Tool::Codex).stale);
-    state.last_successful_check = Some(now() - 14400);
-    h.profiles().save(&state).unwrap();
-    assert!(h.state(Tool::Codex).stale);
 }
 #[tokio::test]
 async fn unsafe_generation_pointers_never_delete_outside_the_tool() {

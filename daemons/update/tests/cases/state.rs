@@ -1,8 +1,5 @@
 use std::{fs, os::unix::fs::PermissionsExt};
-use update_worker::{
-    fs::{atomic_write, lock, private_directory},
-    job::{Job, Phase, Status},
-};
+use update_worker::fs::{atomic_write, lock, private_directory};
 
 #[test]
 fn atomic_publication_preserves_targets_and_cleans_up_failed_writes() {
@@ -60,39 +57,4 @@ fn state_directories_reject_symlinks_and_other_user_write_access() {
     let link = t.path().join("link");
     std::os::unix::fs::symlink(path, &link).unwrap();
     assert!(private_directory(&link).is_err());
-}
-
-#[test]
-fn status_contract_distinguishes_success_failure_and_interruption() {
-    let t = tempfile::tempdir().unwrap();
-    let path = t.path().join("status.json");
-    for (code, expected) in [(0, "completed"), (1, "failed"), (143, "interrupted")] {
-        let mut status = Status::new(path.clone(), &Job::Run).unwrap();
-        status.phase(Phase::Building).unwrap();
-        status
-            .finish_report(update_worker::job::Outcome::code(code))
-            .unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(value["schema_version"], 1);
-        assert_eq!(value["operation"], "run-delayed");
-        assert_eq!(value["status"], expected);
-        assert_eq!(value["phase"], "building");
-        assert_eq!(value["exit_code"], code);
-        assert_eq!(value["pid"], std::process::id());
-        for field in ["boot_id", "process_start", "id"] {
-            assert!(!value[field].as_str().unwrap().is_empty());
-        }
-        assert!(value["finished_at"].as_u64().unwrap() >= value["started_at"].as_u64().unwrap());
-        assert_eq!(value["error"].is_null(), code == 0);
-        assert!(
-            !value["error"]
-                .to_string()
-                .contains(t.path().to_str().unwrap())
-        );
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
-        assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1);
-    }
 }

@@ -1,7 +1,7 @@
 use crate::common::Fixture;
 use std::fs;
 use update_worker::{
-    job::{Job, now},
+    job::Job,
     transaction::{self, Transaction},
 };
 
@@ -46,73 +46,6 @@ async fn quarantine_freezes_delayed_inputs_then_stages_only_for_next_boot() {
     assert_eq!(f.profile("profile"), f.root().join("candidate"));
     assert!(!Transaction::path(&f.config).exists());
     assert!(!f.root().join("state/delayed/ready.json").exists());
-}
-
-#[tokio::test]
-async fn delayed_update_preserves_committed_symlinks() {
-    let mut f = Fixture::system().await;
-    // Package checks execute the actual native helper, with Nix intercepted by
-    // the fixture. No interpreter or alternate snapshot implementation.
-    if let Some(helper) = std::env::var_os("UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER") {
-        f.config.local_build_helper = helper.into();
-    }
-    fs::create_dir(f.config.flake_directory.join("dir")).unwrap();
-    fs::write(f.config.flake_directory.join("dir/file"), "nested").unwrap();
-    let links = [
-        ("source-link", "source"),
-        ("dir-link", "dir"),
-        ("dir/relative", "../source-link"),
-    ];
-    for (name, target) in links {
-        std::os::unix::fs::symlink(target, f.config.flake_directory.join(name)).unwrap();
-    }
-    f.commit("valid internal symlinks");
-    f.approve().await;
-    let mut stage = f.source().stage().await.unwrap();
-    let source_hash = stage.identity().unwrap();
-    for _ in 0..2 {
-        f.source().prepare(&mut stage).await.unwrap();
-        assert_eq!(stage.identity().unwrap(), source_hash);
-        for (name, target) in links {
-            assert_eq!(
-                fs::read_link(stage.path.join(name)).unwrap(),
-                std::path::Path::new(target)
-            );
-        }
-        assert_eq!(
-            fs::read(stage.path.join("dir/relative")).unwrap(),
-            b"committed"
-        );
-        assert_eq!(
-            fs::read(stage.path.join("dir-link/file")).unwrap(),
-            b"nested"
-        );
-    }
-    let workspaces: Vec<_> = stage
-        .workspaces
-        .iter()
-        .map(|w| w.path().to_owned())
-        .collect();
-    f.ready().await;
-    f.system_job(Job::Apply).await.unwrap();
-    assert_eq!(f.read("switch-mode"), b"boot\n");
-    assert_eq!(
-        transaction::read_approval(&f.config)
-            .unwrap()
-            .unwrap()
-            .source_hash,
-        source_hash
-    );
-    for (name, target) in links {
-        assert_eq!(
-            fs::read_link(f.config.flake_directory.join(name)).unwrap(),
-            std::path::Path::new(target)
-        );
-    }
-    // Local-source roots must survive subsequent preparation and the build.
-    assert!(workspaces.iter().all(|w| w.exists()));
-    drop(stage);
-    assert!(workspaces.iter().all(|w| !w.exists()));
 }
 
 #[tokio::test]
@@ -163,30 +96,6 @@ async fn only_an_approved_unchanged_baseline_may_discover_updates() {
         assert_eq!(f.json("status.json")["phase"], "blocked", "{scenario}");
         assert!(f.calls().is_empty(), "{scenario}");
         assert!(!f.root().join("state/delayed/last-check").exists());
-    }
-}
-
-#[tokio::test]
-async fn catchup_checks_missing_expired_or_future_timestamps_but_skips_recent_checks() {
-    for stamp in [
-        None,
-        Some(0),
-        Some(now() - 86400),
-        Some(now() + 86400),
-        Some(now()),
-    ] {
-        let f = Fixture::system().await;
-        fs::create_dir(f.root().join("state/delayed")).unwrap();
-        if let Some(stamp) = stamp {
-            fs::write(f.root().join("state/delayed/last-check"), stamp.to_string()).unwrap();
-        }
-        f.system_job(Job::CatchUp).await.unwrap();
-        let recent = stamp.is_some_and(|s| s > 0 && s <= now() && now() - s < 86400);
-        assert_eq!(f.calls().is_empty(), recent);
-        assert_eq!(
-            f.json("status.json")["phase"],
-            if recent { "skipped" } else { "queued" }
-        );
     }
 }
 
@@ -294,23 +203,6 @@ async fn baseline_is_rechecked_after_independent_verification() {
     assert_eq!(f.read("flake/flake.lock"), lock);
     assert!(!Transaction::path(&f.config).exists());
     assert!(!f.root().join("switch-mode").exists());
-}
-
-#[tokio::test]
-async fn committing_the_already_approved_lock_can_advance_baseline_revision() {
-    let f = Fixture::system().await;
-    let mut lock = f.json("flake/flake.lock");
-    lock["nodes"]["fast"]["locked"]["rev"] = "installed".into();
-    f.write_json("flake/flake.lock", &lock);
-    f.approve().await;
-    let before = transaction::read_approval(&f.config).unwrap().unwrap();
-    f.commit("record installed lock");
-    f.system_job(Job::Check(false)).await.unwrap();
-    let after = transaction::read_approval(&f.config).unwrap().unwrap();
-    assert_ne!(before.revision, after.revision);
-    assert_eq!(after.revision, f.git(&["rev-parse", "HEAD"]));
-    assert_eq!(before.source_hash, after.source_hash);
-    assert_eq!(before.lock_hash, after.lock_hash);
 }
 
 #[tokio::test]

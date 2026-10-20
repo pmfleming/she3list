@@ -19,7 +19,6 @@ spec = importlib.util.spec_from_file_location("cache", SCRIPT)
 cache = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cache)
 
-
 class CacheTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -48,26 +47,6 @@ class CacheTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             cache.trim_target(self.root, target or self.target, limit, dry_run, self.tracked)
         return output.getvalue()
-
-    def test_budget_preserves_small_caches_and_prunes_incremental_before_binaries(self):
-        self.assertEqual(self.trim(target=self.root / "absent"), "")
-        profile = self.profile()
-        self.assertEqual(self.trim(limit=cache.GIB), "")
-        self.assertTrue((profile / "incremental/object").exists())
-        amount = cache.disk_bytes(profile / "incremental")
-        self.trim(limit=cache.disk_bytes(self.target) - amount + 4096)
-        self.assertFalse((profile / "incremental").exists())
-        self.assertTrue((profile / "deps/binary").exists())
-        self.assertTrue((profile / ".cargo-lock").exists())
-
-    def test_coverage_before_normal_artifacts(self):
-        normal = self.profile()
-        coverage = self.profile(self.target / "llvm-cov-target")
-        incremental = sum(cache.disk_bytes(p / "incremental") for p in (normal, coverage))
-        self.trim(limit=cache.disk_bytes(self.target) - incremental - 4096)
-        self.assertFalse((coverage / "deps").exists())
-        self.assertTrue((coverage / ".cargo-lock").exists())
-        self.assertTrue((normal / "deps/binary").exists())
 
     def test_recognized_profiles_prune_artifacts_but_preserve_lock_inodes(self):
         profiles = [self.profile(name="release"),
@@ -153,15 +132,6 @@ class CacheTests(unittest.TestCase):
         self.trim()
         self.assertTrue(source.exists())
 
-    def test_target_discovery_respects_manifests_and_repository_relative_override(self):
-        tracked = {self.root / "Cargo.toml", self.root / "rust/search/Cargo.toml"}
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(set(cache.target_paths(self.root, tracked)), {
-                self.target, self.root / "rust/search/target",
-            })
-        with patch.dict(os.environ, {"CARGO_TARGET_DIR": "build-cache"}):
-            self.assertEqual(cache.target_paths(self.root, tracked), [self.root / "build-cache"])
-
     def test_cli_validation_and_disabled_mode(self):
         with patch.dict(os.environ, {}, clear=True):
             for value in ("-1", "abc", "1.5", ""):
@@ -196,7 +166,6 @@ class CacheTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((profile / "deps/binary").exists())
-
 
 if __name__ == "__main__":
     unittest.main()

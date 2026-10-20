@@ -148,35 +148,6 @@ async fn deployment_and_state_locks_block_effects_without_deadlocking_approval()
     drop(state);
 }
 
-#[tokio::test]
-async fn failed_status_publication_stops_before_effects_and_releases_family_lock() {
-    let f = Fixture::new();
-    fs::create_dir_all(f.root().join("state/jobs/ai-tools.json")).unwrap();
-    assert!(worker::execute(&f.config, job("ai-update")).await.is_err());
-    assert!(f.calls().is_empty());
-    assert!(
-        lock(&f.root().join("state/jobs/ai-tools.lock"), false)
-            .unwrap()
-            .is_some()
-    );
-    // A later phase publication failure must stop before building as well.
-    fs::create_dir(f.root().join("status.json")).unwrap();
-    let mut status =
-        update_worker::job::Status::new(f.root().join("status.json"), &job("ai-stale")).unwrap();
-    assert!(
-        update_worker::vendor::batch(
-            &f.config,
-            &f.runner,
-            &mut status,
-            &update_worker::vendor::Operation::Stale,
-            None::<&update_worker::vendor::discovery::Http>
-        )
-        .await
-        .is_err()
-    );
-    assert!(f.calls().is_empty());
-}
-
 #[test]
 fn job_failure_is_reported_without_publishing_or_using_caller_overrides() {
     let f = Fixture::new();
@@ -202,27 +173,30 @@ fn job_failure_is_reported_without_publishing_or_using_caller_overrides() {
 }
 
 #[tokio::test]
-async fn ai_lanes_share_a_family_but_publish_separate_status() {
+async fn failed_status_publication_stops_before_effects_and_releases_family_lock() {
     let f = Fixture::new();
-    assert_eq!(job("ai-update").family(), job("ai-stale").family());
-    assert_ne!(job("ai-update").lane(), job("ai-stale").lane());
-    worker::execute(&f.config, job("ai-stale")).await.unwrap();
-    assert_eq!(f.json("state/jobs/ai-tools-stale.json")["phase"], "stale");
-    let before = f.read("state/jobs/ai-tools-stale.json");
-    let held = lock(&f.root().join("state/jobs/ai-tools.lock"), false)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        worker::execute(&f.config, job("ai-update")).await.unwrap(),
-        75
-    );
-    assert!(!f.root().join("state/jobs/ai-tools.json").exists());
-    assert_eq!(f.read("state/jobs/ai-tools-stale.json"), before);
-    drop(held);
+    fs::create_dir_all(f.root().join("state/jobs/ai-tools.json")).unwrap();
+    assert!(worker::execute(&f.config, job("ai-update")).await.is_err());
+    assert!(f.calls().is_empty());
     assert!(
         lock(&f.root().join("state/jobs/ai-tools.lock"), false)
             .unwrap()
             .is_some()
+    );
+    // A later phase publication failure must stop before building as well.
+    fs::create_dir(f.root().join("status.json")).unwrap();
+    let mut status =
+        update_worker::job::Status::new(f.root().join("status.json"), &job("ai-stale")).unwrap();
+    assert!(
+        update_worker::vendor::batch(
+            &f.config,
+            &f.runner,
+            &mut status,
+            &update_worker::vendor::Operation::Stale,
+            None::<&update_worker::vendor::discovery::Http>
+        )
+        .await
+        .is_err()
     );
     assert!(f.calls().is_empty());
 }

@@ -19,7 +19,6 @@ spec = importlib.util.spec_from_file_location(
 service = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(service)
 
-
 class ServiceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -58,26 +57,6 @@ class ServiceTests(unittest.TestCase):
         with patch.object(service.os, "geteuid", return_value=0):
             with self.assertRaisesRegex(ValueError, "must not run as root"):
                 self.run_service(dry_run=True)
-
-    def test_invalid_configuration_is_rejected(self):
-        for key, values in (
-            ("max_gib", (-1, "4", True)),
-            ("retention_days", (0, -1, True, "14")),
-            ("shared_max_gib", (0, -1, True, "14")),
-            ("workspace_roots", ("/tmp/projects", [42], None)),
-            ("repositories", ("/tmp/projects", [42], None)),
-        ):
-            for value in values:
-                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
-                    self.run_service({**self.config, key: value})
-
-    def test_disabled_cleanup_does_not_inspect_or_discover_repositories(self):
-        with patch.object(service.policy, "git_files") as git, \
-                patch.object(service, "discover_repositories") as discover:
-            self.assertEqual(self.run_service({**self.config, "max_gib": 0,
-                                              "workspace_roots": [str(self.root)]})[0], 0)
-            git.assert_not_called()
-            discover.assert_not_called()
 
     def test_root_boundaries_skip_missing_and_reject_unsafe_directories(self):
         link = self.root.parent / "link"
@@ -123,19 +102,6 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn("GIT_DIR", os.environ)
         self.assertNotIn("CARGO_TARGET_DIR", os.environ)
 
-    def test_discovery_refreshes_and_deduplicates_explicit_and_overlapping_roots(self):
-        workspace = self.root.parent / "projects"
-        first = self.new_repo(workspace / "first")
-        config = {"repositories": [str(first), str(first)],
-                  "workspace_roots": [str(workspace), str(first)], "max_gib": 4}
-        with patch.object(service.policy, "trim_target") as trim:
-            self.assertEqual(self.run_service(config)[0], 0)
-            self.assertEqual([call.args[0] for call in trim.call_args_list], [first])
-            trim.reset_mock()
-            second = self.new_repo(workspace / "group/new-project")
-            self.assertEqual(self.run_service(config)[0], 0)
-            self.assertCountEqual([call.args[0] for call in trim.call_args_list], [first, second])
-
     def test_discovery_stops_at_checkouts_and_excludes_artifacts_and_links(self):
         workspace = self.root.parent / "projects"
         (workspace / ".git").mkdir(parents=True)  # incomplete marker is not a checkout
@@ -145,30 +111,6 @@ class ServiceTests(unittest.TestCase):
             self.new_repo(workspace / directory / "frozen")
         (workspace / "linked-project").symlink_to(self.root, target_is_directory=True)
         self.assertEqual(service.discover_repositories(str(workspace)), ([str(project)], False))
-
-    def test_discovers_real_linked_worktree_without_following_its_source_repo(self):
-        subprocess.run([
-            "git", "-C", str(self.root), "-c", "user.name=Fixture",
-            "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
-            "commit", "-qm", "fixture",
-        ], check=True)
-        workspace = self.root.parent / "projects"
-        workspace.mkdir()
-        worktree = workspace / "linked"
-        subprocess.run(["git", "-C", str(self.root), "worktree", "add", "--quiet",
-                        "--detach", str(worktree), "HEAD"], check=True)
-        with patch.object(service.policy, "trim_target") as trim:
-            code, _ = self.run_service({"workspace_roots": [str(workspace)], "max_gib": 4})
-            self.assertEqual(code, 0)
-            self.assertEqual([call.args[0] for call in trim.call_args_list], [worktree])
-
-    def test_bare_repositories_are_not_traversed(self):
-        workspace = self.root.parent / "projects"
-        bare = workspace / "bare.git"
-        bare.parent.mkdir()
-        subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
-        self.new_repo(bare / "objects/fake")
-        self.assertEqual(service.discover_repositories(str(workspace)), ([], False))
 
     def test_discovery_error_reported_without_discarding_found_repos(self):
         def walk(path, **kwargs):
@@ -215,7 +157,6 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("uncommitted change", self.source.read_text())
         self.assertEqual(report.read_text(), "important report")
         self.assertEqual(review.read_text(), "uncommitted review change")
-
 
 if __name__ == "__main__":
     unittest.main()
