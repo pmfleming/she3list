@@ -16,7 +16,6 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use discovery::Metadata;
 use profiles::Profiles;
-use serde_json::json;
 use std::{collections::BTreeMap, os::unix::fs::FileTypeExt};
 
 async fn update(
@@ -151,7 +150,14 @@ fn incident_keys(states: &[ToolState]) -> Vec<String> {
                 format!(
                     "{}:failure:{}",
                     state.tool,
-                    state.error.as_deref().unwrap_or("unknown")
+                    state
+                        .error
+                        .as_deref()
+                        .and_then(|error| error.lines().next())
+                        .unwrap_or("unknown")
+                        .chars()
+                        .take(256)
+                        .collect::<String>()
                 )
             } else {
                 format!("{}:stale", state.tool)
@@ -167,20 +173,36 @@ fn reconcile_incidents(previous: Vec<String>, active: &[String]) -> (Vec<String>
     let fresh = active.iter().any(|key| !seen.contains(key));
     (seen, fresh)
 }
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct NotificationState {
+    at: Option<u64>,
+    incidents: Vec<String>,
+}
+impl NotificationState {
+    fn reconcile(&mut self, active: &[String], now: u64, interval: u64) -> bool {
+        let (seen, fresh) = reconcile_incidents(std::mem::take(&mut self.incidents), active);
+        self.incidents = seen;
+        // Retain the last successful delivery time even while recovering or
+        // throttled. Pending incidents are acknowledged only after delivery.
+        fresh && self.at.is_none_or(|at| now.saturating_sub(at) >= interval)
+    }
+    fn delivered(&mut self, active: Vec<String>, now: u64) {
+        self.at = Some(now);
+        self.incidents = active;
+    }
+}
 async fn notify(profiles: &Profiles<'_>, message: Option<&str>) -> Result<()> {
     let marker = profiles.root().join("last-notification.json");
-    let last: Option<serde_json::Value> = read_json(&marker)?;
+    let mut last: NotificationState = read_json(&marker)?.unwrap_or_default();
     let active = incident_keys(&reports(profiles.config));
-    let previous: Vec<String> = last
-        .and_then(|v| serde_json::from_value(v["incidents"].clone()).ok())
-        .unwrap_or_default();
-    let (mut seen, fresh) = reconcile_incidents(previous, &active);
+    let due = last.reconcile(&active, now(), profiles.config.notify_interval);
     private_directory(&profiles.config.ai_state_directory)?;
     private_directory(&profiles.root())?;
     // Clear recovered incidents even without a desktop session. Never acknowledge
     // a new incident until delivery succeeds.
-    write_json(&marker, &json!({"incidents":seen}), 0o644)?;
-    if !fresh || message.is_none() {
+    write_json(&marker, &last, 0o644)?;
+    if !due || message.is_none() {
         return Ok(());
     }
     let message = message.unwrap_or_default();
@@ -209,8 +231,8 @@ async fn notify(profiles: &Profiles<'_>, message: Option<&str>) -> Result<()> {
             ],
         )
         .await?;
-    seen = active;
-    write_json(&marker, &json!({"at":now(),"incidents":seen}), 0o644)
+    last.delivered(active, now());
+    write_json(&marker, &last, 0o644)
 }
 /// The caller holds the AI family lock. Per-tool outcomes never mutate shared
 /// status from concurrent futures; ordinary failures do not cancel other tools.
@@ -335,6 +357,44 @@ pub fn reports(config: &Config) -> Vec<ToolState> {
 #[cfg(test)]
 mod notification_tests {
     use super::*;
+    #[test]
+    fn failure_keys_ignore_diagnostic_bodies_but_preserve_distinct_summaries() {
+        let mut state = ToolState::empty(Tool::T3);
+        state.fail("command nix-build exited with status 1\n/tmp/first: timing 1ms");
+        let first = incident_keys(&[state.clone()]);
+        state.fail("command nix-build exited with status 1\n/tmp/second: timing 9ms");
+        assert_eq!(incident_keys(&[state.clone()]), first);
+        state.fail("release metadata is invalid\nnew details");
+        assert_ne!(incident_keys(&[state]), first);
+    }
+    #[test]
+    fn throttling_preserves_delivery_time_and_never_acknowledges_pending_incidents() {
+        let first = vec!["t3:failure:first".into()];
+        let next = vec!["pi:failure:second".into()];
+        let mut state = NotificationState::default();
+        assert!(state.reconcile(&first, 100, 60));
+        // No session or failed delivery: the next run must still attempt it.
+        assert!(state.reconcile(&first, 101, 60));
+        assert!(state.at.is_none() && state.incidents.is_empty());
+        state.delivered(first.clone(), 101);
+        assert!(!state.reconcile(&first, 500, 60));
+        assert!(!state.reconcile(&next, 120, 60));
+        assert_eq!(state.at, Some(101));
+        assert!(state.incidents.is_empty());
+        // Persist/reload while throttled; the deadline must survive that write.
+        let mut state: NotificationState =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        assert!(!state.reconcile(&next, 160, 60));
+        assert!(state.reconcile(&next, 161, 60));
+        state.delivered(next.clone(), 161);
+        assert!(!state.reconcile(&[], 170, 60));
+        assert!(state.incidents.is_empty());
+        assert!(!state.reconcile(&next, 180, 60));
+        assert!(state.reconcile(&next, 221, 60));
+        let mut legacy: NotificationState = serde_json::from_str(r#"{"at":10}"#).unwrap();
+        assert!(!legacy.reconcile(&first, 20, 60));
+        assert!(legacy.reconcile(&first, 70, 60));
+    }
     #[test]
     fn incidents_alert_once_recover_independently_and_realert_on_recurrence() {
         let first = vec!["t3:build:a".into()];

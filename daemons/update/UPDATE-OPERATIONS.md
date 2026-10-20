@@ -43,10 +43,13 @@ alone is not proof of completed boot staging, especially during a transaction.
 Run identity includes boot ID and process start time so PID reuse cannot hide an
 abandoned rebuild/worker. Rebuild history respects the user's XDG_STATE_HOME.
 
-Notifications are deduplicated by unresolved per-tool incident, not a global
-six-hour interval. Recovery clears an incident; a new failed fingerprint or a
-recurrence can alert. Missing desktop bus or delivery failure does not acknowledge
-the alert. Per-tool failures remain visible during skipped builds.
+Notifications are deduplicated by unresolved per-tool incident and bounded by
+`notify_interval` (six hours in the host package). Non-build keys use the first
+error line, never the changing diagnostic body. Recovery clears an incident; a
+new failed fingerprint or recurrence can alert once the minimum interval passes.
+This also delays alerts for a different tool during that interval; status and the
+bar remain immediate. Throttling, a missing desktop bus or delivery failure never
+acknowledges a pending alert. Per-tool failures remain visible during skipped builds.
 
 Validation: workspace/all-target Rust suite, fingerprint/backoff unit test,
 end-to-end suppression/recipe/retry/hold test, and clippy with warnings denied.
