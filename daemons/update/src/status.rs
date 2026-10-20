@@ -5,6 +5,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
+    fmt::Write as _,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::Duration,
@@ -243,52 +244,151 @@ pub async fn print(config: &Config, json_output: bool) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
-    let latest = &value["rebuild"]["latest"];
-    let text = |value: &Value| {
-        value.as_str().map(str::to_owned).unwrap_or_else(|| {
-            if value.is_null() {
-                "unknown".into()
-            } else {
-                value.to_string()
-            }
-        })
+    print!("{}", render(&value)?);
+    Ok(())
+}
+
+fn text(value: &Value) -> String {
+    match value {
+        Value::String(value) => value.clone(),
+        Value::Bool(value) => value.to_string(),
+        _ => "unknown".into(),
+    }
+}
+fn duration(seconds: u64) -> String {
+    let (whole, rest, unit, smaller) = if seconds >= 86400 {
+        (seconds / 86400, seconds % 86400 / 3600, "d", "h")
+    } else if seconds >= 3600 {
+        (seconds / 3600, seconds % 3600 / 60, "h", "m")
+    } else if seconds >= 60 {
+        (seconds / 60, seconds % 60, "m", "s")
+    } else {
+        return format!("{seconds}s");
     };
-    println!(
+    if rest == 0 {
+        format!("{whole}{unit}")
+    } else {
+        format!("{whole}{unit} {rest}{smaller}")
+    }
+}
+fn timestamp(at: Option<u64>, observed: u64) -> String {
+    let Some(at) = at else {
+        return "unknown".into();
+    };
+    let Some(date) = i64::try_from(at)
+        .ok()
+        .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+    else {
+        return "unknown (invalid timestamp)".into();
+    };
+    let relative = if at > observed {
+        format!("in {}", duration(at - observed))
+    } else {
+        format!("{} ago", duration(observed - at))
+    };
+    format!(
+        "{} ({relative})",
+        date.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    )
+}
+fn detail(output: &mut String, message: &str) -> std::fmt::Result {
+    for line in message.lines() {
+        writeln!(output, "  {line}")?;
+    }
+    Ok(())
+}
+fn tool_error(tool: &Value) -> Option<&str> {
+    tool["error"]
+        .as_str()
+        .or_else(|| tool["build_failure"]["error"].as_str())
+}
+fn job_error_summary(error: &str, tools: &[Value]) -> String {
+    let related: Vec<_> = tools
+        .iter()
+        .filter(|tool| {
+            tool_error(tool)
+                .and_then(|error| error.lines().next())
+                .is_some_and(|line| !line.is_empty() && error.contains(line))
+        })
+        .filter_map(|tool| tool["tool"].as_str())
+        .collect();
+    if !related.is_empty() {
+        return format!(
+            "See {} diagnostics above (full job error: --json)",
+            related.join(", ")
+        );
+    }
+    let first = error.lines().next().unwrap_or("unknown error");
+    let short: String = first.chars().take(160).collect();
+    if short.len() < first.len() || error.lines().count() > 1 {
+        format!("{short} … (full diagnostics: --json)")
+    } else {
+        short
+    }
+}
+fn render(value: &Value) -> Result<String> {
+    let mut output = String::new();
+    let observed = value["observed_at"].as_u64().unwrap_or(0);
+    let latest = &value["rebuild"]["latest"];
+    writeln!(
+        output,
         "Last rebuild: {} (finished {}, log {})",
         text(&latest["outcome"]),
-        text(&latest["finished_at"]),
+        timestamp(latest["finished_at"].as_u64(), observed),
         text(&latest["log"])
-    );
+    )?;
+    if let Some(reason) = latest["error"]
+        .as_str()
+        .or_else(|| latest["reason"].as_str())
+    {
+        detail(&mut output, reason)?;
+    }
     let deployed = &value["rebuild"]["last_deployment"];
-    println!(
+    writeln!(
+        output,
         "Last deployment: {} (finished {})",
         text(&deployed["system_after"]),
-        text(&deployed["finished_at"])
-    );
-    if let Some(reason) = latest.get("error").and_then(Value::as_str) {
-        println!("  {reason}");
-    }
-    println!(
-        "Baseline: valid={} age={} {}",
-        text(&value["baseline"]["valid"]),
-        value["baseline"]["age_seconds"]
+        timestamp(deployed["finished_at"].as_u64(), observed)
+    )?;
+    let baseline = &value["baseline"];
+    writeln!(
+        output,
+        "Baseline: valid={} age={}",
+        text(&baseline["valid"]),
+        baseline["age_seconds"]
             .as_u64()
-            .map_or("unknown".into(), |seconds| format!("{seconds}s")),
-        value["baseline"]
-            .get("error")
-            .or_else(|| value["baseline"].get("reason"))
-            .unwrap_or(&value["baseline"]["reasons"])
-    );
-    println!(
+            .map_or("unknown".into(), duration)
+    )?;
+    if let Some(reason) = baseline["error"]
+        .as_str()
+        .or_else(|| baseline["reason"].as_str())
+    {
+        detail(&mut output, reason)?;
+    }
+    for reason in baseline["reasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        detail(&mut output, reason)?;
+    }
+    writeln!(
+        output,
         "System: staged for next boot={} queued={} ready={}",
-        value["system"]["staged_for_next_boot"],
-        value["system"]["queued"],
-        value["system"]["readiness"]["ready"]
-    );
-    for tool in value["tools"].as_array().into_iter().flatten() {
-        println!(
-            "{}: installed={} latest={} phase={}{}",
-            text(&tool["tool"]),
+        text(&value["system"]["staged_for_next_boot"]),
+        text(&value["system"]["queued"]),
+        text(&value["system"]["readiness"]["ready"])
+    )?;
+    let tools = value["tools"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for tool in tools {
+        let name = text(&tool["tool"]);
+        writeln!(
+            output,
+            "{name}: installed={} latest={} phase={}{}",
             text(&tool["installed_version"]),
             text(&tool["latest_version"]),
             text(&tool["phase"]),
@@ -297,57 +397,139 @@ pub async fn print(config: &Config, json_output: bool) -> Result<()> {
             } else {
                 ""
             }
-        );
-        if !tool["error"].is_null() {
-            println!("  {}", tool["error"].as_str().unwrap_or("unknown error"));
+        )?;
+        let failure = &tool["build_failure"];
+        if let Some(error) = tool_error(tool) {
+            // The structured retry fields below replace the producer's raw
+            // epoch-bearing suppression suffix, not the original build error.
+            let error = if failure.is_object() {
+                error.split("\nBuild suppressed: ").next().unwrap_or(error)
+            } else {
+                error
+            };
+            detail(&mut output, error)?;
         }
-        if tool["build_failure"].is_object() {
-            println!(
-                "  retry_at={} deterministic={}",
-                tool["build_failure"]["retry_at"], tool["build_failure"]["deterministic"]
-            );
+        if failure.is_object() {
+            let retry = if let Some(at) = failure["retry_at"].as_u64() {
+                let label = if at > observed {
+                    "after"
+                } else {
+                    "eligible since"
+                };
+                format!("{label} {}", timestamp(Some(at), observed))
+            } else {
+                "blocked until packaging inputs change".into()
+            };
+            writeln!(output, "  Retry: {retry}; override: ai-tools retry {name}")?;
         }
     }
     for (name, job) in value["jobs"].as_object().into_iter().flatten() {
-        println!(
-            "Job {name}: {} / {} {}",
-            job["status"],
-            job["phase"],
-            job.get("error").unwrap_or(&Value::Null)
-        );
+        writeln!(
+            output,
+            "Job {name}: {} / {} (finished {})",
+            text(&job["status"]),
+            text(&job["phase"]),
+            timestamp(job["finished_at"].as_u64(), observed)
+        )?;
+        if let Some(error) = job["error"].as_str().or_else(|| job["reason"].as_str()) {
+            detail(&mut output, &job_error_summary(error, tools))?;
+        }
     }
     for run in value["rebuild"]["running_or_abandoned"]
         .as_array()
         .into_iter()
         .flatten()
     {
-        println!("Rebuild {}: {}", run["status"], run["log"]);
+        writeln!(
+            output,
+            "Rebuild {}: {}",
+            text(&run["status"]),
+            text(&run["log"])
+        )?;
     }
-    println!("Timers (systemd's next scheduled times):");
+    writeln!(output, "Timers (systemd's next scheduled times):")?;
     if let Some(timers) = value["timers"].as_array() {
         for timer in timers {
             let next = timer["next"]
                 .as_u64()
                 .filter(|n| *n != u64::MAX)
                 .map(|n| n / 1_000_000);
-            println!(
+            writeln!(
+                output,
                 "  {}: {}",
-                timer["unit"].as_str().unwrap_or("unknown"),
-                next.map_or("not scheduled".into(), |at| format!(
-                    "in {}s (Unix {at})",
-                    at.saturating_sub(now())
-                ))
-            );
+                text(&timer["unit"]),
+                next.map_or("not scheduled".into(), |at| timestamp(Some(at), observed))
+            )?;
         }
     } else {
-        println!("  {}", value["timers"]);
+        detail(
+            &mut output,
+            value["timers"]["error"].as_str().unwrap_or("unavailable"),
+        )?;
     }
-    Ok(())
+    Ok(output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn human_status_prints_diagnostics_once_and_formats_times_without_mutating_json() {
+        let error = format!(
+            "Cannot build '/nix/store/test.drv'.\n{}\nlast diagnostic line",
+            "build details\n".repeat(100)
+        );
+        let aggregate = format!("t3: {error}");
+        let value = json!({
+            "observed_at":1700000000,
+            "rebuild":{"latest":{"outcome":"FAILED","finished_at":1699996400,"log":"/tmp/build.log"}},
+            "baseline":{"valid":false,"age_seconds":90000,"reasons":["configuration changed"]},
+            "tools":[{"tool":"t3","phase":"failed","installed_version":"1.0.0","latest_version":"1.0.1",
+                "error":format!("{error}\nBuild suppressed: retry after 1700001800; use ai-tools retry t3"),
+                "build_failure":{"error":error,"retry_at":1700001800,"deterministic":false}}],
+            "jobs":{
+                "ai-tools":{"status":"failed","phase":"blocked","finished_at":1700000000,"error":aggregate},
+                "ai-tools-stale":{"status":"completed","phase":"stale","error":aggregate},
+                "system":{"status":"failed","phase":"checking","error":"unique job problem\nextra detail"}},
+            "timers":[{"unit":"updates.timer","next":1700000060000000u64},{"unit":"disabled.timer","next":u64::MAX}]
+        });
+        let original = value.clone();
+        let output = render(&value).unwrap();
+        assert_eq!(output.matches("last diagnostic line").count(), 1);
+        assert!(output.contains("\n  build details\n"));
+        assert!(output.contains("Job ai-tools: failed / blocked"));
+        assert!(output.contains("See t3 diagnostics above"));
+        assert!(output.contains("unique job problem … (full diagnostics: --json)"));
+        assert!(output.contains("2023-11-14T21:13:20Z (1h ago)"));
+        assert!(output.contains("Retry: after 2023-11-14T22:43:20Z (in 30m)"));
+        assert!(output.contains("age=1d 1h"));
+        assert!(output.contains("2023-11-14T22:14:20Z (in 1m)"));
+        assert!(output.contains("disabled.timer: not scheduled"));
+        assert!(!output.contains("1700001800") && !output.contains("\\n"));
+        assert!(!output.contains("\"failed\"") && !output.contains("null"));
+        assert_eq!(value, original);
+        assert!(
+            serde_json::to_string(&value)
+                .unwrap()
+                .contains("1700001800")
+        );
+    }
+    #[test]
+    fn human_status_handles_unknown_invalid_and_overdue_times_and_bounded_job_summaries() {
+        assert_eq!(timestamp(None, 10), "unknown");
+        assert_eq!(timestamp(Some(u64::MAX), 10), "unknown (invalid timestamp)");
+        assert_eq!(timestamp(Some(0), 60), "1970-01-01T00:00:00Z (1m ago)");
+        let value = json!({"observed_at":60,"tools":[
+            {"tool":"t3","build_failure":{"retry_at":0}},
+            {"tool":"pi","build_failure":{"retry_at":null,"deterministic":true}}
+        ]});
+        let output = render(&value).unwrap();
+        assert!(output.contains("Last deployment: unknown (finished unknown)"));
+        assert!(output.contains("Retry: eligible since 1970-01-01T00:00:00Z (1m ago)"));
+        assert!(output.contains("Retry: blocked until packaging inputs change"));
+        let summary = job_error_summary(&"x".repeat(8000), &[]);
+        assert!(summary.len() < 220 && summary.contains("--json"));
+    }
     #[test]
     fn stale_projection_clears_only_superseded_diagnostics_without_changing_history() {
         let mut jobs = json!({

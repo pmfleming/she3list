@@ -42,6 +42,9 @@ invalid data is explicit; old approvals have unknown age. A differing profile
 alone is not proof of completed boot staging, especially during a transaction.
 Run identity includes boot ID and process start time so PID reuse cannot hide an
 abandoned rebuild/worker. Rebuild history respects the user's XDG_STATE_HOME.
+Human output uses UTC dates with relative times, indented tool diagnostics and
+compact job summaries. Repeated job errors refer back to the tool details;
+`--json` retains the complete diagnostics and numeric timestamps.
 
 Notifications are deduplicated by unresolved per-tool incident and bounded by
 `notify_interval` (six hours in the host package). Non-build keys use the first
