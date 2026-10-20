@@ -240,7 +240,14 @@ assert pkgs.stdenv.hostPlatform.system == "x86_64-linux";
         mkdir -p "$out/libexec/t3" "$out/bin"
         cp -R . "$out/libexec/t3/"
         dpkg-deb -x ${fetch "desktop"} desktop
-        cp -R "desktop/opt/T3 Code (Alpha)" "$out/libexec/t3-desktop"
+        # The directory carries the release label ("T3 Code (Alpha)", "T3 Code (Beta)"),
+        # so take the single packaged app rather than one spelling of its name.
+        desktopApps=(desktop/opt/*/)
+        if [ "''${#desktopApps[@]}" -ne 1 ] || [ ! -x "''${desktopApps[0]}t3code" ]; then
+          echo "expected one desktop/opt app containing t3code, found: ''${desktopApps[*]}" >&2
+          exit 1
+        fi
+        cp -R "''${desktopApps[0]}" "$out/libexec/t3-desktop"
         # Do not bundle an installation mechanism or a setuid sandbox helper.
         rm -f "$out/libexec/t3-desktop/chrome-sandbox" \
           "$out/libexec/t3-desktop/resources/app-update.yml"
