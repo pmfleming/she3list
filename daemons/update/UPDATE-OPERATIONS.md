@@ -32,5 +32,21 @@ checks source/lock hashes before using it. Other transaction-boundary inspection
 remain separate so a long build never reuses stale verification. Git hardening,
 symlink validation, cancellation and the shared deployment lock are unchanged.
 
+## Read-only overview and alerts
+
+`update-worker status` (or `status --json`) reports rebuild history, active/booted/
+profile systems, queued versus checked versus boot-staged updates, baseline
+validity/age, every tool, job outcomes, and systemd's actual next timer times.
+It needs no sudo and never repairs, approves or stages anything. Missing or
+invalid data is explicit; old approvals have unknown age. A differing profile
+alone is not proof of completed boot staging, especially during a transaction.
+Run identity includes boot ID and process start time so PID reuse cannot hide an
+abandoned rebuild/worker. Rebuild history respects the user's XDG_STATE_HOME.
+
+Notifications are deduplicated by unresolved per-tool incident, not a global
+six-hour interval. Recovery clears an incident; a new failed fingerprint or a
+recurrence can alert. Missing desktop bus or delivery failure does not acknowledge
+the alert. Per-tool failures remain visible during skipped builds.
+
 Validation: workspace/all-target Rust suite, fingerprint/backoff unit test,
 end-to-end suppression/recipe/retry/hold test, and clippy with warnings denied.

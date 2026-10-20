@@ -33,6 +33,8 @@ pub struct Approval {
     pub system: PathBuf,
     pub lock_hash: String,
     pub source_hash: String,
+    #[serde(default)]
+    pub approved_at: Option<u64>,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Phase {
@@ -237,6 +239,7 @@ pub fn install_lock(config: &Config, bytes: &[u8]) -> Result<()> {
 }
 pub fn approval(revision: String, system: PathBuf, lock: &[u8], source_hash: String) -> Approval {
     Approval {
+        approved_at: Some(crate::job::now()),
         revision,
         system,
         lock_hash: hash(lock),

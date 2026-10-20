@@ -7,6 +7,7 @@ pub mod manifest;
 pub mod process;
 pub mod readiness;
 pub mod source;
+pub mod status;
 pub mod system;
 pub mod transaction;
 mod tree;

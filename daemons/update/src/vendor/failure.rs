@@ -57,7 +57,7 @@ impl BuildFailure {
             last_failed_at: now,
             attempts,
             retry_at: (!deterministic).then(|| {
-                now.saturating_add((900u64.saturating_mul(1u64 << attempts.min(6))).min(86400))
+                now.saturating_add((900u64.saturating_mul(1u64 << attempts.min(7))).min(86400))
             }),
         }
     }

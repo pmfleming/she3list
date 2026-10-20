@@ -25,7 +25,7 @@ fn privileged() -> Result<()> {
 pub async fn worker(args: &[String]) -> Result<i32> {
     if args == ["--help"] || args.is_empty() {
         println!(
-            "update-worker: source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-runtime"
+            "update-worker: status [--json] | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-runtime"
         );
         return Ok(0);
     }
@@ -35,6 +35,10 @@ pub async fn worker(args: &[String]) -> Result<i32> {
     }
     if args.first().is_some_and(|arg| arg == "source") {
         println!("{}", manifest::command(&config()?, &args[1..]).await?);
+        return Ok(0);
+    }
+    if args == ["status"] || args == ["status", "--json"] {
+        crate::status::print(&config()?, args.len() == 2).await?;
         return Ok(0);
     }
     let job = Job::parse(args)?;

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
 
-fn identities(root: &Path, names: &[u8]) -> Result<BTreeMap<String, FileIdentity>> {
+pub(crate) fn identities(root: &Path, names: &[u8]) -> Result<BTreeMap<String, FileIdentity>> {
     let mut entries = BTreeMap::new();
     for name in names.split(|b| *b == 0).filter(|n| !n.is_empty()) {
         let name = std::str::from_utf8(name)?;

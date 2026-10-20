@@ -10,7 +10,7 @@ pub use model::{
 use crate::{
     config::Config,
     fs::{lock, private_directory, read_json, remove, write_json},
-    job::{Outcome, Phase, Status, now, recent},
+    job::{Outcome, Phase, Status, now},
     process::Runner,
 };
 use anyhow::{Context, Result, ensure};
@@ -80,8 +80,10 @@ async fn update_inner(
     }
     let current = profiles.installed(tool)?.as_ref() == Some(release);
     let fingerprint = release.fingerprint(&profiles.config.vendor)?;
+    let current = current && profiles.current_fingerprint(tool)?.as_deref() == Some(&fingerprint);
     if let Some(failure) = &state.build_failure
-        && failure.blocked(&fingerprint, now())
+        && failure.fingerprint == fingerprint
+        && (check_only || failure.blocked(&fingerprint, now()))
     {
         state.phase = ToolPhase::Failed;
         state.error = Some(format!(
@@ -103,7 +105,7 @@ async fn update_inner(
         };
         return Ok(true);
     }
-    if current && profiles.current_fingerprint(tool)?.as_deref() == Some(&fingerprint) {
+    if current {
         state.phase = ToolPhase::Current;
         return Ok(true);
     }
@@ -133,16 +135,52 @@ async fn update_inner(
     state.last_activation = Some(now());
     Ok(true)
 }
-async fn notify(profiles: &Profiles<'_>, message: &str) -> Result<()> {
+fn incident_keys(states: &[ToolState]) -> Vec<String> {
+    states
+        .iter()
+        .filter(|s| s.problem().is_some())
+        .map(|state| {
+            if let Some(failure) = &state.build_failure {
+                format!("{}:build:{}", state.tool, failure.fingerprint)
+            } else if let Some(hold) = &state.hold {
+                format!("{}:hold:{}", state.tool, hold.since)
+            } else if state.phase == ToolPhase::Failed {
+                format!(
+                    "{}:failure:{}",
+                    state.tool,
+                    state.error.as_deref().unwrap_or("unknown")
+                )
+            } else {
+                format!("{}:stale", state.tool)
+            }
+        })
+        .collect()
+}
+fn reconcile_incidents(previous: Vec<String>, active: &[String]) -> (Vec<String>, bool) {
+    let seen: Vec<_> = previous
+        .into_iter()
+        .filter(|key| active.contains(key))
+        .collect();
+    let fresh = active.iter().any(|key| !seen.contains(key));
+    (seen, fresh)
+}
+async fn notify(profiles: &Profiles<'_>, message: Option<&str>) -> Result<()> {
     let marker = profiles.root().join("last-notification.json");
     let last: Option<serde_json::Value> = read_json(&marker)?;
-    if recent(
-        last.and_then(|v| v["at"].as_u64()).unwrap_or(0),
-        now(),
-        profiles.config.notify_interval,
-    ) {
+    let active = incident_keys(&reports(profiles.config));
+    let previous: Vec<String> = last
+        .and_then(|v| serde_json::from_value(v["incidents"].clone()).ok())
+        .unwrap_or_default();
+    let (mut seen, fresh) = reconcile_incidents(previous, &active);
+    private_directory(&profiles.config.ai_state_directory)?;
+    private_directory(&profiles.root())?;
+    // Clear recovered incidents even without a desktop session. Never acknowledge
+    // a new incident until delivery succeeds.
+    write_json(&marker, &json!({"incidents":seen}), 0o644)?;
+    if !fresh || message.is_none() {
         return Ok(());
     }
+    let message = message.unwrap_or_default();
     let user = nix::unistd::User::from_name(&profiles.config.username)?
         .context("notification user missing")?;
     let bus = std::path::PathBuf::from(format!("/run/user/{}/bus", user.uid));
@@ -168,9 +206,8 @@ async fn notify(profiles: &Profiles<'_>, message: &str) -> Result<()> {
             ],
         )
         .await?;
-    private_directory(&profiles.config.ai_state_directory)?;
-    private_directory(&profiles.root())?;
-    write_json(&marker, &json!({"at":now()}), 0o644)
+    seen = active;
+    write_json(&marker, &json!({"at":now(),"incidents":seen}), 0o644)
 }
 /// The caller holds the AI family lock. Per-tool outcomes never mutate shared
 /// status from concurrent futures; ordinary failures do not cancel other tools.
@@ -201,9 +238,7 @@ pub async fn batch(
     };
     let (phase, outcome) = summarize(config, &results, matches!(operation, Operation::Stale));
     status.phase(phase)?;
-    if let Some(error) = &outcome.error
-        && let Err(notification) = notify(&profiles, error).await
-    {
+    if let Err(notification) = notify(&profiles, outcome.error.as_deref()).await {
         eprintln!("Desktop notification unavailable: {notification:#}");
     }
     Ok(outcome)
@@ -292,4 +327,24 @@ pub fn reports(config: &Config) -> Vec<ToolState> {
         .into_iter()
         .map(|tool| profiles.report(tool))
         .collect()
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+    #[test]
+    fn incidents_alert_once_recover_independently_and_realert_on_recurrence() {
+        let first = vec!["t3:build:a".into()];
+        let (seen, fresh) = reconcile_incidents(Vec::new(), &first);
+        assert!(fresh && seen.is_empty()); // no delivery yet: don't acknowledge
+        let (seen, fresh) = reconcile_incidents(first.clone(), &first);
+        assert!(!fresh && seen == first);
+        let next = vec!["t3:build:a".into(), "pi:build:b".into()];
+        assert!(reconcile_incidents(first.clone(), &next).1);
+        let (seen, fresh) = reconcile_incidents(next, &first);
+        assert!(!fresh && seen == first);
+        let (seen, fresh) = reconcile_incidents(seen, &[]);
+        assert!(!fresh && seen.is_empty());
+        assert!(reconcile_incidents(seen, &first).1);
+    }
 }

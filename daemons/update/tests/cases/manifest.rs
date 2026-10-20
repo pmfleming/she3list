@@ -254,6 +254,42 @@ async fn links_missing_locks_and_parent_replacement_fail_closed() {
         );
     }
 }
+#[tokio::test]
+async fn overall_status_is_read_only_and_reports_baseline_drift_and_legacy_age() {
+    let f = Fixture::system().await;
+    let before = f.read("state/approval.json");
+    let report = update_worker::status::report(&f.config).await.unwrap();
+    assert_eq!(report["baseline"]["valid"], true);
+    assert!(report["baseline"]["age_seconds"].is_number());
+    assert_eq!(report["system"]["staged_for_next_boot"], false);
+    assert_eq!(f.read("state/approval.json"), before);
+    let mut old: Value = serde_json::from_slice(&before).unwrap();
+    old.as_object_mut().unwrap().remove("approved_at");
+    f.write_json("state/approval.json", &old);
+    let report = update_worker::status::report(&f.config).await.unwrap();
+    assert!(report["baseline"]["age_seconds"].is_null());
+    assert_eq!(report["baseline"]["valid"], true);
+    fs::write(f.root().join("flake/source"), "changed").unwrap();
+    let report = update_worker::status::report(&f.config).await.unwrap();
+    assert_eq!(report["baseline"]["valid"], false);
+    assert!(
+        report["baseline"]["reasons"]
+            .to_string()
+            .contains("configuration")
+    );
+    fs::write(
+        f.root().join("state/transaction.json"),
+        "pending private transaction",
+    )
+    .unwrap();
+    let report = update_worker::status::report(&f.config).await.unwrap();
+    assert!(report["system"]["staged_for_next_boot"].is_null());
+    assert_eq!(
+        fs::read(f.root().join("state/transaction.json")).unwrap(),
+        b"pending private transaction"
+    );
+}
+
 #[test]
 fn managed_lock_projection_still_protects_system_quarantine() {
     let f = Fixture::new();

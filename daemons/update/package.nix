@@ -17,6 +17,7 @@ let
     git
     libnotify
     nix
+    systemd
     util-linux
   ];
   configuration = pkgs.writeText "update-worker-config.json" (
