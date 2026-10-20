@@ -23,6 +23,24 @@ wire_enum!(JobState {
     Running => "running", Completed => "completed", Interrupted => "interrupted", Failed => "failed",
 });
 
+/// Display-only reconciliation. A successful update supersedes a stale warning
+/// only when both terminal timestamps are known and it is at least as recent.
+/// Readers keep the original records on disk; this never authorizes an update.
+pub fn stale_superseded_at(
+    update_status: &str,
+    update_phase: &str,
+    update_finished_at: Option<u64>,
+    stale_phase: &str,
+    stale_finished_at: Option<u64>,
+) -> Option<u64> {
+    let (fresh, stale) = (update_finished_at?, stale_finished_at?);
+    (update_status == JobState::Completed.as_str()
+        && matches!(update_phase, "activated" | "current")
+        && stale_phase == Phase::Stale.as_str()
+        && fresh >= stale)
+        .then_some(fresh)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct JobStatus {
     pub schema_version: u32,
@@ -65,5 +83,42 @@ impl JobStatus {
             return Err(InvalidRecord("Worker status exceeds size limit".into()));
         }
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_known_success_at_least_as_recent_supersedes_stale() {
+        for phase in ["current", "activated"] {
+            assert_eq!(
+                stale_superseded_at("completed", phase, Some(10), "stale", Some(10)),
+                Some(10)
+            );
+            assert_eq!(
+                stale_superseded_at("completed", phase, Some(11), "stale", Some(10)),
+                Some(11)
+            );
+            assert_eq!(
+                stale_superseded_at("completed", phase, Some(9), "stale", Some(10)),
+                None
+            );
+        }
+        for (status, phase, fresh, stale_phase, stale) in [
+            ("running", "current", Some(11), "stale", Some(10)),
+            ("failed", "current", Some(11), "stale", Some(10)),
+            ("interrupted", "current", Some(11), "stale", Some(10)),
+            ("completed", "available", Some(11), "stale", Some(10)),
+            ("completed", "current", None, "stale", Some(10)),
+            ("completed", "current", Some(11), "stale", None),
+            ("completed", "current", Some(11), "blocked", Some(10)),
+        ] {
+            assert_eq!(
+                stale_superseded_at(status, phase, fresh, stale_phase, stale),
+                None
+            );
+        }
     }
 }

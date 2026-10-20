@@ -172,21 +172,7 @@ pub async fn report(config: &Config) -> Result<Value> {
             (name.into(), value)
         })
         .collect();
-    let fresh = jobs
-        .get("ai-tools")
-        .filter(|job| {
-            job["status"] == "completed"
-                && matches!(job["phase"].as_str(), Some("activated" | "current"))
-        })
-        .and_then(|job| job["finished_at"].as_u64());
-    if let Some(stale) = jobs.get_mut("ai-tools-stale")
-        && stale["phase"] == "stale"
-        && fresh.is_some_and(|at| at >= stale["finished_at"].as_u64().unwrap_or(u64::MAX))
-    {
-        stale["phase"] = json!("current");
-        stale["error"] = Value::Null;
-        stale["superseded_by"] = json!(fresh);
-    }
+    reconcile_stale(&mut jobs);
     let running: Vec<_> = std::fs::read_dir(&rebuild)
         .into_iter()
         .flatten()
@@ -210,6 +196,27 @@ pub async fn report(config: &Config) -> Result<Value> {
             "queued":fs::optional_metadata(&config.state_directory.join("delayed/queue.json"))?.is_some()},
         "jobs":jobs,"tools":vendor::reports(config),"timers":timers}),
     )
+}
+fn reconcile_stale(jobs: &mut serde_json::Map<String, Value>) {
+    let superseded = jobs
+        .get("ai-tools")
+        .zip(jobs.get("ai-tools-stale"))
+        .and_then(|(update, stale)| {
+            shelllist_update_status::stale_superseded_at(
+                update["status"].as_str().unwrap_or_default(),
+                update["phase"].as_str().unwrap_or_default(),
+                update["finished_at"].as_u64(),
+                stale["phase"].as_str().unwrap_or_default(),
+                stale["finished_at"].as_u64(),
+            )
+        });
+    if let Some(at) = superseded
+        && let Some(stale) = jobs.get_mut("ai-tools-stale")
+    {
+        stale["phase"] = json!("current");
+        stale["error"] = Value::Null;
+        stale["superseded_by"] = json!(at);
+    }
 }
 fn process_alive(value: &Value) -> bool {
     let Some(pid) = value["pid"].as_u64() else {
@@ -341,6 +348,18 @@ pub async fn print(config: &Config, json_output: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_projection_clears_only_superseded_diagnostics_without_changing_history() {
+        let mut jobs = json!({
+            "ai-tools":{"status":"completed","phase":"activated","finished_at":20},
+            "ai-tools-stale":{"status":"completed","phase":"stale","finished_at":10,"error":"old warning"}
+        }).as_object().unwrap().clone();
+        reconcile_stale(&mut jobs);
+        assert_eq!(jobs["ai-tools-stale"]["phase"], "current");
+        assert!(jobs["ai-tools-stale"]["error"].is_null());
+        assert_eq!(jobs["ai-tools-stale"]["superseded_by"], 20);
+        assert_eq!(jobs["ai-tools-stale"]["finished_at"], 10);
+    }
     #[test]
     fn legacy_logs_are_read_as_diagnostics_not_invented_approval_timestamps() {
         let temp = tempfile::tempdir().unwrap();
