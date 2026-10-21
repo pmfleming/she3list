@@ -32,6 +32,30 @@ checks source/lock hashes before using it. Other transaction-boundary inspection
 remain separate so a long build never reuses stale verification. Git hardening,
 symlink validation, cancellation and the shared deployment lock are unchanged.
 
+## Durable desktop history and notification ownership
+
+Each finite worker job now retains a versioned `history/RUN_ID.json` display
+record as well as the latest per-lane status. Rapid runs have distinct IDs.
+Terminal records capture bounded tool diagnostics and before/after versions;
+`changed` describes this run, not a tool's retained activation phase. History
+retention is 90 days / 1,000 completed or abandoned runs, pruned on terminal
+publication; live jobs are never pruned. History publication errors are logged
+separately and do not replay or relabel an already verified deployment.
+
+The package argument `notificationOwner` defaults to `"desktop"` for coordinated
+Shelllist Updates deployments. The embedded config's `notification_owner` is
+written into each run. `desktop` disables the old worker AI-tool notify-send path;
+bar-daemon consumes the ledger and owns meaningful success/failure notifications.
+For a staged migration or rollback explicitly select `notificationOwner =
+"legacy"`. Old configs without the field remain legacy. Never switch ownership by
+probing whether a desktop happens to be running. Deploy the matching desktop
+backend before changing an installed worker to desktop ownership.
+
+The ledger is display-only. It cannot authorize staging/activation, restore an
+approval, bypass a rollback hold or change deployment locking. Manual rebuilds
+outside the worker have no invented ledger entries. The overview CLI remains the
+fallback for detailed current baseline/generation diagnostics.
+
 ## Read-only overview and alerts
 
 `update-worker status` (or `status --json`) reports rebuild history, active/booted/
@@ -46,7 +70,7 @@ Human output uses UTC dates with relative times, indented tool diagnostics and
 compact job summaries. Repeated job errors refer back to the tool details;
 `--json` retains the complete diagnostics and numeric timestamps.
 
-Notifications are deduplicated by unresolved per-tool incident and bounded by
+In legacy-owner mode, notifications are deduplicated by unresolved per-tool incident and bounded by
 `notify_interval` (six hours in the host package). Non-build keys use the first
 error line, never the changing diagnostic body. Recovery clears an incident; a
 new failed fingerprint or recurrence can alert once the minimum interval passes.

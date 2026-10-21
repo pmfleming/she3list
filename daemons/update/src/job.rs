@@ -122,6 +122,9 @@ impl Outcome {
 pub struct Status {
     record: JobStatus,
     path: PathBuf,
+    history_directory: Option<PathBuf>,
+    pub notification_owner: shelllist_update_status::NotificationOwner,
+    pub components: Vec<shelllist_update_status::ComponentResult>,
 }
 impl Status {
     /// Hold the family lock before publishing status, and retain it on return.
@@ -136,7 +139,8 @@ impl Status {
         else {
             return Ok(None);
         };
-        let status = Self::new(jobs.join(format!("{}.json", job.lane())), job)?;
+        let mut status = Self::new(jobs.join(format!("{}.json", job.lane())), job)?;
+        status.history_directory = Some(state.join("history"));
         status.save()?;
         Ok(Some((held, status)))
     }
@@ -156,7 +160,11 @@ impl Status {
         Ok(Self {
             record: JobStatus {
                 schema_version: JOB_SCHEMA_VERSION,
-                id: format!("{boot_id}-{}-{process_start}-{}", std::process::id(), now()),
+                id: format!(
+                    "{boot_id}-{}-{process_start}-{}",
+                    std::process::id(),
+                    SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+                ),
                 operation: job.operation().into(),
                 status: JobState::Running,
                 phase: Phase::Starting,
@@ -170,6 +178,9 @@ impl Status {
                 error: None,
             },
             path,
+            history_directory: None,
+            notification_owner: Default::default(),
+            components: Vec::new(),
         })
     }
     pub fn phase(&mut self, phase: Phase) -> Result<()> {
@@ -178,6 +189,27 @@ impl Status {
         self.save()
     }
     fn save(&self) -> Result<()> {
+        // History is published first so replacing a lane never erases its run.
+        // Display storage failure must not retry or misreport an applied update.
+        if let Some(directory) = &self.history_directory {
+            let record = shelllist_update_status::RunRecord {
+                schema_version: shelllist_update_status::HISTORY_VERSION,
+                lane: self
+                    .path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                notification_owner: self.notification_owner,
+                job: self.record.clone(),
+                components: self.components.clone(),
+            };
+            if let Err(error) = crate::history::publish(directory, &record) {
+                eprintln!(
+                    "Update history publication failed (execution outcome unchanged): {error:#}"
+                );
+            }
+        }
         crate::fs::atomic_write(&self.path, &self.record.encode()?, 0o644)
     }
     pub fn finish_report(&mut self, outcome: Outcome) -> Result<()> {

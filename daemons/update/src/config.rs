@@ -20,6 +20,8 @@ pub struct Config {
     pub check_seconds: u64,
     pub stale_seconds: u64,
     pub notify_interval: u64,
+    #[serde(default)]
+    pub notification_owner: shelllist_update_status::NotificationOwner,
 }
 impl Config {
     pub fn validate(&self) -> anyhow::Result<()> {

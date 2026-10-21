@@ -248,6 +248,7 @@ pub async fn batch(
         "not a vendor batch operation"
     );
     let profiles = Profiles { config, runner };
+    let before = reports(config);
     status.phase(Phase::Checking)?;
     let results = if let Operation::Update(tools, check_only) = operation {
         let client = client.context("missing metadata client")?;
@@ -262,8 +263,43 @@ pub async fn batch(
         BTreeMap::new()
     };
     let (phase, outcome) = summarize(config, &results, matches!(operation, Operation::Stale));
+    status.components = reports(config)
+        .into_iter()
+        .map(|mut state| {
+            if let Some(Err(error)) = results.get(&state.tool) {
+                state.fail(error);
+            }
+            let old = before.iter().find(|old| old.tool == state.tool);
+            let changed = matches!(operation, Operation::Update(_, false))
+                && state.phase == ToolPhase::Activated
+                && old.is_some_and(|old| {
+                    old.installed_version != state.installed_version
+                        || old.profile != state.profile
+                        || old.last_activation != state.last_activation
+                });
+            let incident = incident_keys(std::slice::from_ref(&state))
+                .into_iter()
+                .next();
+            shelllist_update_status::ComponentResult {
+                name: state.tool.to_string(),
+                before: old.and_then(|old| old.installed_version.clone()),
+                after: state.installed_version.clone(),
+                changed,
+                phase: serde_json::to_value(state.phase)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                error: state
+                    .problem()
+                    .map(|message| message.chars().take(1200).collect()),
+                incident,
+            }
+        })
+        .collect();
     status.phase(phase)?;
-    if let Err(notification) = notify(&profiles, outcome.error.as_deref()).await {
+    if config.notification_owner == shelllist_update_status::NotificationOwner::Legacy
+        && let Err(notification) = notify(&profiles, outcome.error.as_deref()).await
+    {
         eprintln!("Desktop notification unavailable: {notification:#}");
     }
     Ok(outcome)

@@ -45,6 +45,7 @@ pub async fn execute_with_metadata<M: vendor::discovery::Metadata>(
         eprintln!("Another {} update operation is running", job.family());
         return Ok(job.collision_code());
     };
+    status.notification_owner = config.notification_owner;
     let mut runner = Runner::new(config.runtime_path.as_str());
     runner.timeout = job.timeout();
     // Register before any effect starts; cancellation is shared with subprocesses.

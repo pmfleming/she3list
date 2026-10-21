@@ -8,6 +8,7 @@
   piExtensions,
   fallbacks,
   deploymentLockFile ? "/run/lock/nixos-deployment/lock",
+  notificationOwner ? "desktop",
 }:
 let
   inherit (pkgs) lib;
@@ -50,6 +51,7 @@ let
       check_seconds = 24 * 60 * 60;
       stale_seconds = 4 * 60 * 60;
       notify_interval = 6 * 60 * 60;
+      notification_owner = notificationOwner;
     }
   );
   worker = pkgs.rustPlatform.buildRustPackage {
@@ -113,6 +115,7 @@ let
     };
   };
 in
+assert lib.assertMsg (builtins.elem notificationOwner [ "legacy" "desktop" ]) "notificationOwner must be legacy or desktop";
 assert lib.assertMsg (
   pkgs.stdenv.hostPlatform.system == "x86_64-linux"
 ) "update-worker supports x86_64-linux (primarily modern Intel/AMD PCs) only";

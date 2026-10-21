@@ -60,6 +60,7 @@ impl Fixture {
             check_seconds: 86400,
             stale_seconds: 14400,
             notify_interval: 21600,
+            notification_owner: Default::default(),
         };
         let runner = Runner::new(config.runtime_path.as_str());
         let f = Self {
