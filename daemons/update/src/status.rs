@@ -118,6 +118,14 @@ fn rebuild_directory(config: &Config) -> Result<PathBuf> {
     Ok(state.join("nixos-rebuild"))
 }
 pub async fn report(config: &Config) -> Result<Value> {
+    // The desktop's outer read deadline is five seconds. Retire this future
+    // first so Runner can drop/kill its separately owned subprocess groups,
+    // rather than requiring the desktop to kill a worker with live children.
+    tokio::time::timeout(Duration::from_secs(4), report_inner(config))
+        .await
+        .context("Update status report timed out")?
+}
+async fn report_inner(config: &Config) -> Result<Value> {
     let mut runner = Runner::new(config.runtime_path.as_str());
     runner.timeout = Duration::from_secs(15);
     let rebuild = rebuild_directory(config)?;
@@ -139,6 +147,18 @@ pub async fn report(config: &Config) -> Result<Value> {
     } else {
         Value::Null // A profile pointer alone does not prove boot staging completed.
     };
+    let staged_since = if staged == true {
+        baseline["approval"]["approved_at"].clone()
+    } else {
+        Value::Null
+    };
+    // Written only after a successful check, independently of a later apply.
+    let last_successful_check =
+        match crate::job::timestamp(&config.state_directory.join("delayed/last-check")) {
+            Ok(0) => Value::Null,
+            Ok(at) => json!(at),
+            Err(error) => json!({"error": format!("last successful check unavailable: {error:#}")}),
+        };
     let timers = runner
         .run(
             "systemctl",
@@ -192,7 +212,8 @@ pub async fn report(config: &Config) -> Result<Value> {
     Ok(
         json!({"schema_version":1,"observed_at":now(),"baseline":baseline,
         "rebuild":{"latest":latest_rebuild(&rebuild),"last_deployment":display_file(&rebuild.join("last-deployment.json")),"running_or_abandoned":running},
-        "system":{"active":active,"booted":boot,"profile":profile,"staged_for_next_boot":staged,"pending_transaction":pending_transaction,
+        "system":{"active":active,"booted":boot,"profile":profile,"staged_for_next_boot":staged,"staged_since":staged_since,
+            "last_successful_check":last_successful_check,"pending_transaction":pending_transaction,
             "readiness":display_file(&config.state_directory.join("delayed/readiness.json")),
             "queued":fs::optional_metadata(&config.state_directory.join("delayed/queue.json"))?.is_some()},
         "jobs":jobs,"tools":vendor::reports(config),"timers":timers}),

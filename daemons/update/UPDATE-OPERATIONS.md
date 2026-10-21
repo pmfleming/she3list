@@ -54,7 +54,8 @@ backend before changing an installed worker to desktop ownership.
 The ledger is display-only. It cannot authorize staging/activation, restore an
 approval, bypass a rollback hold or change deployment locking. Manual rebuilds
 outside the worker have no invented ledger entries. The overview CLI remains the
-fallback for detailed current baseline/generation diagnostics.
+fallback for full current baseline/generation diagnostics; the desktop reads a
+bounded projection through the backend's `updates.getOverview`.
 
 ## Read-only overview and alerts
 
@@ -68,7 +69,14 @@ Run identity includes boot ID and process start time so PID reuse cannot hide an
 abandoned rebuild/worker. Rebuild history respects the user's XDG_STATE_HOME.
 Human output uses UTC dates with relative times, indented tool diagnostics and
 compact job summaries. Repeated job errors refer back to the tool details;
-`--json` retains the complete diagnostics and numeric timestamps.
+`--json` retains the complete diagnostics and numeric timestamps. The system
+report adds `last_successful_check` from the successful delayed-check marker and
+`staged_since` from matching staging approval evidence; neither is inferred from
+a historical run. Missing/legacy timestamps remain null. Reports have a
+four-second overall deadline, cancelling their owned subprocess groups before
+the desktop's five-second outer read limit. The shared history decoder bounds
+component fields and rejects control characters in incident identifiers; those
+identifiers are display/recovery metadata, never execution authority.
 
 In legacy-owner mode, notifications are deduplicated by unresolved per-tool incident and bounded by
 `notify_interval` (six hours in the host package). Non-build keys use the first
