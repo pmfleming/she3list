@@ -134,6 +134,17 @@ by bar-daemon/Shelllist: `system.json`, `ai-tools.json`, `ai-tools-stale.json`.
 Records retain boot/PID/start identity, phases, timestamps and bounded error text.
 Detailed per-tool status is available with `ai-tools status --json`.
 
+The overall `update-worker status --json` report additionally observes the
+configured local Git repository (not a machine-wide inventory). Its 750 ms read
+compares cached tracking refs, suppresses lazy fetching/optional index writes,
+and fences concurrent changes. Shallow graphs and absent upstreams leave distance
+unknown. Local observation time is not a remote-check timestamp; status never
+fetches or pulls. AI tool status recomputes installed-versus-latest-known comparison
+from the installed receipt, version and packaging fingerprint rather than trusting
+a saved comparison field. Current/newer/ahead/rebuild/unknown, stale discovery,
+holds and execution phase remain separate. No application release inventory or
+exact system release distance is inferred from successful jobs.
+
 System timer collisions skip; interactive approval and AI family collisions return
 75 without replacing the active owner's status. Vendor batch commands share the
 existing AI family lock with older generations. Rollback/resume use the same

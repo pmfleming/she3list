@@ -294,6 +294,47 @@ async fn overall_status_is_read_only_and_reports_baseline_drift_and_legacy_age()
     );
 }
 
+#[tokio::test]
+async fn status_compares_cached_configuration_refs_without_fetch_or_index_writes() {
+    let f = Fixture::new();
+    f.git(&["branch", "-M", "main"]);
+    f.git(&["remote", "add", "origin", "/nonexistent-read-only-fixture"]);
+    f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    f.git(&["branch", "--set-upstream-to=origin/main"]);
+    let index = f.read("flake/.git/index");
+    let read = update_worker::status::report(&f.config).await.unwrap();
+    assert_eq!(read["git"]["available"], true);
+    assert_eq!(read["git"]["ahead"], 0);
+    assert_eq!(read["git"]["behind"], 0);
+    assert_eq!(read["git"]["dirty"], false);
+    assert!(read["git"]["target_observed_at"].is_null());
+    assert_eq!(f.read("flake/.git/index"), index);
+    f.git(&["checkout", "-qb", "remote-fixture"]);
+    fs::write(f.root().join("flake/remote-change"), "remote").unwrap();
+    f.commit("remote change");
+    f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    f.git(&["checkout", "-q", "main"]);
+    let read = update_worker::status::report(&f.config).await.unwrap();
+    assert_eq!(read["git"]["ahead"], 0);
+    assert_eq!(read["git"]["behind"], 1);
+    fs::write(f.root().join("flake/local-change"), "local").unwrap();
+    f.commit("local change");
+    fs::write(f.root().join("flake/source"), "dirty").unwrap();
+    let read = update_worker::status::report(&f.config).await.unwrap();
+    assert_eq!(read["git"]["ahead"], 1);
+    assert_eq!(read["git"]["behind"], 1);
+    assert_eq!(read["git"]["dirty"], true);
+    assert!(
+        f.calls().is_empty(),
+        "status must not run an update/build effect"
+    );
+    assert!(!f.root().join("flake/.git/FETCH_HEAD").exists());
+    assert_eq!(
+        fs::read_to_string(f.root().join("flake/source")).unwrap(),
+        "dirty"
+    );
+}
+
 #[test]
 fn managed_lock_projection_still_protects_system_quarantine() {
     let f = Fixture::new();

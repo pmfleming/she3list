@@ -1,4 +1,5 @@
 //! Display only. Reading status never acquires mutation locks or authorizes work.
+mod git;
 use crate::{
     config::Config, fs, job::now, process::Runner, source::Source, transaction::Approval, vendor,
 };
@@ -216,7 +217,8 @@ async fn report_inner(config: &Config) -> Result<Value> {
             "last_successful_check":last_successful_check,"pending_transaction":pending_transaction,
             "readiness":display_file(&config.state_directory.join("delayed/readiness.json")),
             "queued":fs::optional_metadata(&config.state_directory.join("delayed/queue.json"))?.is_some()},
-        "jobs":jobs,"tools":vendor::reports(config),"timers":timers}),
+        "jobs":jobs,"tools":vendor::reports(config),"timers":timers,
+        "git":git::report(config, &runner).await}),
     )
 }
 fn reconcile_stale(jobs: &mut serde_json::Map<String, Value>) {

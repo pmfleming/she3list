@@ -173,6 +173,40 @@ impl Harness {
         self.put(&url, release);
     }
 }
+#[tokio::test]
+async fn reported_freshness_compares_versions_receipts_and_packaging_without_mutation() {
+    let mut h = Harness::new();
+    assert!(h.state(Tool::Claude).comparison.is_none());
+    assert_eq!(h.run(&[Tool::Claude], false).await, 0);
+    assert_eq!(h.state(Tool::Claude).comparison.as_deref(), Some("current"));
+    let status = h.f.read("ai/vendor/claude/status.json");
+    let calls = h.calls();
+    h.state(Tool::Claude);
+    assert_eq!(h.f.read("ai/vendor/claude/status.json"), status);
+    assert_eq!(h.calls(), calls);
+    h.publish(Tool::Claude, "1.2.4");
+    assert_eq!(h.run(&[Tool::Claude], true).await, 0);
+    assert_eq!(h.state(Tool::Claude).comparison.as_deref(), Some("newer"));
+    // Neither a forged cached comparison nor a hold changes release evidence.
+    let mut saved = h.f.json("ai/vendor/claude/status.json");
+    saved["comparison"] = json!("current");
+    h.f.write_json("ai/vendor/claude/status.json", &saved);
+    h.f.write_json(
+        "ai/vendor/claude/hold.json",
+        &json!({"since":1,"reason":"rollback"}),
+    );
+    assert_eq!(h.state(Tool::Claude).comparison.as_deref(), Some("newer"));
+    assert!(h.state(Tool::Claude).hold.is_some());
+    fs::remove_file(h.f.root().join("ai/vendor/claude/hold.json")).unwrap();
+    h.publish(Tool::Claude, "1.2.3");
+    assert_eq!(h.run(&[Tool::Claude], true).await, 0);
+    h.f.config.vendor.recipe = h.f.root().join("different-recipe.nix");
+    assert_eq!(h.state(Tool::Claude).comparison.as_deref(), Some("rebuild"));
+    h.publish(Tool::Claude, "1.2.2");
+    assert_eq!(h.run(&[Tool::Claude], true).await, 1);
+    assert_eq!(h.state(Tool::Claude).comparison.as_deref(), Some("ahead"));
+}
+
 fn repo(tool: Tool) -> &'static str {
     match tool {
         Tool::Codex => "openai/codex",

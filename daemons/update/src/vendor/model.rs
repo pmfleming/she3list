@@ -130,6 +130,9 @@ pub struct ToolState {
     pub phase: ToolPhase,
     pub installed_version: Option<String>,
     pub latest_version: Option<String>,
+    // Recomputed from receipts on each read; never trust a saved comparison.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<String>,
     pub latest_release: Option<Release>,
     #[serde(default)]
     pub origin: String,
@@ -152,6 +155,7 @@ impl ToolState {
             phase: ToolPhase::NeverChecked,
             installed_version: None,
             latest_version: None,
+            comparison: None,
             latest_release: None,
             origin: "bootstrap".into(),
             profile: None,

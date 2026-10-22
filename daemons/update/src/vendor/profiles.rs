@@ -90,8 +90,9 @@ impl Profiles<'_> {
         let mut state = read_json::<ToolState>(&directory.join("status.json"))?
             .unwrap_or_else(|| ToolState::empty(tool));
         ensure!(state.tool == tool, "tool status identity mismatch");
-        if let Some(release) = self.installed(tool)? {
-            state.installed_version = Some(release.version);
+        let installed = self.installed(tool)?;
+        if let Some(release) = &installed {
+            state.installed_version = Some(release.version.clone());
             state.origin = "vendor".into();
             state.profile = Some(fs::canonicalize(directory.join("current"))?);
             state.last_activation = Some(
@@ -120,6 +121,30 @@ impl Profiles<'_> {
             now(),
             self.config.stale_seconds,
         );
+        state.comparison = state.latest_release.as_ref().and_then(|target| {
+            if target.tool != tool || state.latest_version.as_ref() != Some(&target.version) {
+                return None;
+            }
+            let installed_version = state.installed_version.as_ref()?.parse::<Version>().ok()?;
+            let target_version = target.version.parse::<Version>().ok()?;
+            let relation = match installed_version.cmp(&target_version) {
+                std::cmp::Ordering::Less => "newer",
+                std::cmp::Ordering::Greater => "ahead",
+                std::cmp::Ordering::Equal => {
+                    // Bootstrap versions alone cannot prove an artifact is current.
+                    let receipt = installed.as_ref()?;
+                    let fingerprint = self.current_fingerprint(tool).ok()??;
+                    if receipt == target
+                        && fingerprint == target.fingerprint(&self.config.vendor).ok()?
+                    {
+                        "current"
+                    } else {
+                        "rebuild"
+                    }
+                }
+            };
+            Some(relation.to_owned())
+        });
         Ok(state)
     }
     pub fn report(&self, tool: Tool) -> ToolState {
