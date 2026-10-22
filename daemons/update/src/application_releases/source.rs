@@ -1,0 +1,86 @@
+//! Explicit upstream identities, never inferred from a package name or version.
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(tag = "provider", rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum Source {
+    Github { repo: String, tag_prefix: String },
+    ChromeStable,
+    VscodeStable,
+}
+impl Source {
+    pub(crate) fn validate(&self) -> bool {
+        match self {
+            Self::Github { repo, tag_prefix } => {
+                let parts: Vec<_> = repo.split('/').collect();
+                parts.len() == 2
+                    && parts.iter().all(|part| {
+                        !part.is_empty()
+                            && part.len() <= 100
+                            && ![".", ".."].contains(part)
+                            && part
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    })
+                    && tag_prefix.len() <= 32
+                    && tag_prefix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            }
+            Self::ChromeStable | Self::VscodeStable => true,
+        }
+    }
+    pub(crate) fn url(&self) -> String {
+        match self {
+            Self::Github { repo, .. } => format!("https://api.github.com/repos/{repo}/releases/latest"),
+            Self::ChromeStable => "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Linux&num=1".into(),
+            Self::VscodeStable => "https://update.code.visualstudio.com/api/update/linux-x64/stable/latest".into(),
+        }
+    }
+    pub(crate) fn parse(&self, bytes: &[u8]) -> Result<String> {
+        ensure!(
+            bytes.len() <= 2_000_000,
+            "Release metadata exceeds size limit"
+        );
+        let value: Value = serde_json::from_slice(bytes)?;
+        let version = match self {
+            Self::Github { tag_prefix, .. } => {
+                ensure!(
+                    value["draft"] == false && value["prerelease"] == false,
+                    "Upstream did not report a stable public release"
+                );
+                value["tag_name"]
+                    .as_str()
+                    .and_then(|tag| tag.strip_prefix(tag_prefix))
+                    .context("Unexpected upstream release tag")?
+            }
+            Self::ChromeStable => {
+                let rows = value.as_array().context("Invalid Chrome release list")?;
+                ensure!(
+                    rows.len() == 1
+                        && rows[0]["channel"] == "Stable"
+                        && rows[0]["platform"] == "Linux",
+                    "Unexpected Chrome channel or platform"
+                );
+                rows[0]["version"]
+                    .as_str()
+                    .context("Missing Chrome version")?
+            }
+            Self::VscodeStable => value["productVersion"]
+                .as_str()
+                .context("Missing VS Code product version")?,
+        };
+        ensure!(valid_version(version), "Invalid upstream release version");
+        Ok(version.into())
+    }
+}
+pub(crate) fn valid_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= 80
+        && version.as_bytes()[0].is_ascii_digit()
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".+-_~".contains(&b))
+}

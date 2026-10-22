@@ -35,6 +35,7 @@ update-worker apply-delayed
 update-worker approve-current /absolute/successful-rebuild-manifest
 update-worker ai-update
 update-worker ai-stale
+update-worker check-applications
 update-worker check-runtime
 
 ai-tools update|check [claude|codex|antigravity|pi|t3|all]
@@ -142,8 +143,60 @@ unknown. Local observation time is not a remote-check timestamp; status never
 fetches or pulls. AI tool status recomputes installed-versus-latest-known comparison
 from the installed receipt, version and packaging fingerprint rather than trusting
 a saved comparison field. Current/newer/ahead/rebuild/unknown, stale discovery,
-holds and execution phase remain separate. No application release inventory or
-exact system release distance is inferred from successful jobs.
+holds and execution phase remain separate. Neither application releases nor
+exact system release distance are inferred from successful update jobs.
+
+Optional `applications` status reads `etc/shelllist/application-inventory.json`
+from the resolved active system, not mutable `/etc` or the next-boot profile.
+The host generates schema-v1 `{packages: [{scope, name, version}]}` metadata from
+NixOS and Home Manager package declarations; unknown versions are null. This is
+not a live vendor/profile inventory, proof of home activation or an upstream
+release check. Reads resolve NixOS etc symlinks, require a regular file, cap input
+at 1 MiB/4096 entries and publish at most 512 sorted unique entries plus the total.
+Missing, malformed or oversized manifests report unavailable independently of
+system/tools/history. No evaluation, build, network or mutation occurs during status.
+
+Packages may additionally declare an explicit `release_source`: a
+`{"provider":"github","repo":"owner/project","tag_prefix":"v"}` stable-release
+identity, `{"provider":"chrome-stable"}` (Linux), or
+`{"provider":"vscode-stable"}` (Linux x64). Names/homepages are never guessed into
+sources. Unknown providers/invalid identities reject the manifest. GitHub's
+`releases/latest` must report a non-draft, non-prerelease tag with the configured
+prefix; no tag sorting or Nix-target substitution is performed. Chrome uses
+Chromium Dash's Linux Stable release and VS Code its stable update metadata.
+
+The separate root-only **`check-applications`** command reads these sources over
+bounded HTTPS and atomically caches metadata in `application-releases.json` in
+the configured state directory. It never runs a package manager, build, installer,
+activation, Git fetch or desktop command. A separate nonblocking lock returns 75
+on collision. Up to 32 distinct-source requests run sequentially per invocation,
+10 seconds each and five minutes overall; metadata is capped at 2 MB and the
+cache at 512 KiB/512 source entries. Fresh successes are reused for six hours;
+failures retry after an hour. Oldest/unattempted sources go first to avoid
+starvation, with system/home duplicates sharing a request. HTTPS uses the embedded
+CA bundle and no proxy or credentials. Existing HTTPS-only redirect bounds apply.
+
+Each package's status adds nullable `release` containing `version`, authoritative
+`source` URL, `checked_at`, `attempted_at`, `stale` and `error`. Missing sources stay
+null; configured-but-unchecked versions/timestamps stay null. Failures retain the
+last successful version/timestamp with stale/error evidence. Expired or future
+check timestamps are stale. Source identity, not package name or generation,
+controls reuse: changing a source cannot inherit another project's version.
+Malformed/oversized/symlink caches leave local versions readable but release
+values unavailable; only a real check may replace the cache. Cancellation retains
+completed atomic observations without publishing an interrupted read as success.
+
+The host's `modules/application-inventory.nix` owns reviewed source mappings and
+the `nixos-update-application-releases` service/timer (ten minutes after boot,
+then hourly with jitter). Unsupported packages remain unknown; add a reviewed
+mapping or `passthru.shelllistReleaseSource`, not a guessed version. The timer
+only starts after normal deployment/activation. This job uses its own cache and
+systemd journal, not deployment history or approval/readiness state. Deploy the
+worker, host inventory/timer, bar-daemon projection and Shelllist together. Native
+offline fixtures cover sources, caching, fairness, failures, cancellation and
+read-only status. Separate public-response probes verified the current GitHub
+(cli/cli), Chrome and VS Code response shapes; these do not establish the
+scheduled worker's post-deployment acceptance.
 
 System timer collisions skip; interactive approval and AI family collisions return
 75 without replacing the active owner's status. Vendor batch commands share the
