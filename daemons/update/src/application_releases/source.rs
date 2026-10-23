@@ -1,4 +1,5 @@
 //! Explicit upstream identities, never inferred from a package name or version.
+use super::catalogue;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -7,6 +8,8 @@ use serde_json::Value;
 #[serde(tag = "provider", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Source {
     Github { repo: String, tag_prefix: String },
+    Archive { project: String },
+    Gnome { project: String },
     ChromeStable,
     VscodeStable,
 }
@@ -29,12 +32,16 @@ impl Source {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
             }
+            Self::Archive { project } => catalogue::archive_url(project).is_some(),
+            Self::Gnome { project } => catalogue::gnome_project(project),
             Self::ChromeStable | Self::VscodeStable => true,
         }
     }
     pub(crate) fn url(&self) -> String {
         match self {
             Self::Github { repo, .. } => format!("https://api.github.com/repos/{repo}/releases/latest"),
+            Self::Archive { project } => catalogue::archive_url(project).unwrap_or_default(),
+            Self::Gnome { project } => format!("https://download.gnome.org/sources/{project}/cache.json"),
             Self::ChromeStable => "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Linux&num=1".into(),
             Self::VscodeStable => "https://update.code.visualstudio.com/api/update/linux-x64/stable/latest".into(),
         }
@@ -44,8 +51,14 @@ impl Source {
             bytes.len() <= 2_000_000,
             "Release metadata exceeds size limit"
         );
+        ensure!(self.validate(), "Invalid release source");
+        if let Self::Archive { project } = self {
+            return catalogue::archive(project, bytes);
+        }
         let value: Value = serde_json::from_slice(bytes)?;
         let version = match self {
+            Self::Archive { .. } => unreachable!("archive parsed above"),
+            Self::Gnome { project } => return catalogue::gnome(project, &value),
             Self::Github { tag_prefix, .. } => {
                 ensure!(
                     value["draft"] == false && value["prerelease"] == false,

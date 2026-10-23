@@ -158,12 +158,27 @@ system/tools/history. No evaluation, build, network or mutation occurs during st
 
 Packages may additionally declare an explicit `release_source`: a
 `{"provider":"github","repo":"owner/project","tag_prefix":"v"}` stable-release
-identity, `{"provider":"chrome-stable"}` (Linux), or
-`{"provider":"vscode-stable"}` (Linux x64). Names/homepages are never guessed into
+identity, `{"provider":"chrome-stable"}` (Linux),
+`{"provider":"vscode-stable"}` (Linux x64),
+`{"provider":"archive","project":"acl"}`, or
+`{"provider":"gnome","project":"adwaita-icon-theme"}`. Names/homepages are never guessed into
 sources. Unknown providers/invalid identities reject the manifest. GitHub's
 `releases/latest` must report a non-draft, non-prerelease tag with the configured
 prefix; no tag sorting or Nix-target substitution is performed. Chrome uses
 Chromium Dash's Linux Stable release and VS Code its stable update metadata.
+
+Archive identities are allowlisted in `src/application_releases/catalogue.rs`:
+ACL/attr use Savannah, libfido2 uses Yubico's official release archive (its GitHub
+repository publishes no release objects), and selected GNU tools use ftp.gnu.org.
+Only exact project archive links with numeric release versions participate;
+signatures, unrelated projects, paths, lettered prereleases and patches do not.
+Versions are ordered by numeric components, not lexically. GNOME's schema-v4
+catalogue covers Adwaita icons and GNOME Keyring; candidates require a matching
+source archive and exclude legacy odd-minor/.90+ development series as well as
+modern alpha/beta/rc releases. Malformed/empty catalogues fail the check and retain
+last-known evidence. These providers share all existing transport/cache bounds.
+No arbitrary catalogue URLs or runtime-discovered package identities are accepted.
+Bash is deliberately unmapped because its base tarball omits later patchlevels.
 
 The separate root-only **`check-applications`** command reads these sources over
 bounded HTTPS and atomically caches metadata in `application-releases.json` in
@@ -188,11 +203,16 @@ completed atomic observations without publishing an interrupted read as success.
 
 The host's `modules/application-inventory.nix` owns reviewed source mappings and
 the `nixos-update-application-releases` service/timer (ten minutes after boot,
-then hourly with jitter). Unsupported packages remain unknown; add a reviewed
+then hourly with jitter). The expanded mappings cover common desktop tools and
+GNU utilities as well as the original vendor sources. Initial population may span
+multiple hourly runs because the 32-request budget is unchanged; unqueried sources
+are prioritized over refreshes. Unsupported packages remain unknown; add a reviewed
 mapping or `passthru.shelllistReleaseSource`, not a guessed version. The timer
 only starts after normal deployment/activation. This job uses its own cache and
 systemd journal, not deployment history or approval/readiness state. Deploy the
-worker, host inventory/timer, bar-daemon projection and Shelllist together. Native
+worker and host inventory together when adding provider types (older workers
+reject unknown providers). The existing bar-daemon projection and Shelllist consume
+the same source-URL/version evidence; no rendering changes are required. Native
 offline fixtures cover sources, caching, fairness, failures, cancellation and
 read-only status. Separate public-response probes verified the current GitHub
 (cli/cli), Chrome and VS Code response shapes; these do not establish the

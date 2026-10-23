@@ -1,4 +1,5 @@
 //! Finite metadata-only checks. Status/UI reads only the bounded atomic cache.
+mod catalogue;
 mod source;
 #[cfg(test)]
 mod tests;

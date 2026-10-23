@@ -108,6 +108,156 @@ fn provider_identity_and_channel_validation() {
             .is_err()
     );
 }
+#[test]
+fn catalogues_select_numeric_stable_versions_only() {
+    let archive = Source::Archive {
+        project: "acl".into(),
+    };
+    assert!(archive.validate());
+    assert_eq!(
+        archive.url(),
+        "https://download.savannah.gnu.org/releases/acl/"
+    );
+    assert_eq!(
+        archive
+            .parse(
+                br#"
+        <a href="acl-2.9.tar.gz">old</a>
+        <a href="acl-2.10.tar.xz">release</a>
+        <a href="acl-2.8.src.tar.gz">legacy</a>
+        <a href="acl-3.0-rc1.tar.gz">prerelease</a>
+        <a href="acl-3.0.tar.gz.sig">signature only</a>
+        <a href="attr-9.0.tar.gz">different project</a>
+        <a href="https://example.org/acl-9.0.tar.gz">external</a>
+        <a href="acl-9.0/acl-9.0.tar.gz">nested</a>
+        <a href="acl-999999999999999999999999.tar.gz">overflow</a>
+    "#
+            )
+            .unwrap(),
+        "2.10"
+    );
+    for bytes in [
+        b"<html>Unavailable</html>".as_slice(),
+        b"acl-3.0.tar.gz",
+        b"\xff",
+    ] {
+        assert!(archive.parse(bytes).is_err());
+    }
+    assert!(archive.parse(&vec![b' '; 2_000_001]).is_err());
+    let yubico = Source::Archive {
+        project: "libfido2".into(),
+    };
+    assert_eq!(
+        yubico.url(),
+        "https://developers.yubico.com/libfido2/Releases/"
+    );
+    assert_eq!(
+        yubico
+            .parse(br#"<a href="libfido2-1.17.0.tar.gz">release</a>"#)
+            .unwrap(),
+        "1.17.0"
+    );
+    for project in ["../acl", "acl?redirect=evil", "bash", "unknown"] {
+        let invalid = Source::Archive {
+            project: project.into(),
+        };
+        assert!(!invalid.validate());
+        assert!(invalid.parse(b"{}").is_err());
+    }
+    let gnome = Source::Gnome {
+        project: "adwaita-icon-theme".into(),
+    };
+    assert!(gnome.validate());
+    assert_eq!(
+        gnome.url(),
+        "https://download.gnome.org/sources/adwaita-icon-theme/cache.json"
+    );
+    let mut releases = json!({});
+    for version in ["3.38.0", "3.39.99", "3.38.90", "50.0", "51.beta", "51.rc"] {
+        releases[version] = json!({"tar.xz":format!("series/adwaita-icon-theme-{version}.tar.xz")});
+    }
+    releases["99.0"] = json!({"sha256sum":"99/adwaita-icon-theme-99.0.sha256sum"});
+    releases["98.0"] = json!({"tar.xz":"98/different-project-98.0.tar.xz"});
+    let mut value = json!([4, {"adwaita-icon-theme":releases}, {}, {}]);
+    assert_eq!(
+        gnome.parse(&serde_json::to_vec(&value).unwrap()).unwrap(),
+        "50.0"
+    );
+    value[1]["adwaita-icon-theme"]
+        .as_object_mut()
+        .unwrap()
+        .remove("50.0");
+    assert_eq!(
+        gnome.parse(&serde_json::to_vec(&value).unwrap()).unwrap(),
+        "3.38.0"
+    );
+    value[0] = json!(5);
+    assert!(gnome.parse(&serde_json::to_vec(&value).unwrap()).is_err());
+    assert!(
+        gnome
+            .parse(br#"[4, {"another-project":{}}, {}, {}]"#)
+            .is_err()
+    );
+    assert!(
+        !Source::Gnome {
+            project: "../other".into()
+        }
+        .validate()
+    );
+}
+
+#[tokio::test]
+async fn catalogue_sources_populate_status_and_replace_obsolete_github_identity() {
+    let root = tempfile::tempdir().unwrap();
+    let config = config(root.path());
+    let old = Source::Github {
+        repo: "Yubico/libfido2".into(),
+        tag_prefix: "".into(),
+    };
+    inventory(&config, &[Some(old)]);
+    assert_eq!(
+        check_with_metadata(&config, &Fake::default(), now())
+            .await
+            .unwrap(),
+        1
+    );
+    let yubico = Source::Archive {
+        project: "libfido2".into(),
+    };
+    let gnome = Source::Gnome {
+        project: "adwaita-icon-theme".into(),
+    };
+    inventory(
+        &config,
+        &[
+            Some(yubico.clone()),
+            Some(yubico.clone()),
+            Some(gnome.clone()),
+            None,
+        ],
+    );
+    let client = Fake {
+        responses: BTreeMap::from([
+            (yubico.url(), br#"<a href="libfido2-1.17.0.tar.gz">release</a>"#.to_vec()),
+            (gnome.url(), br#"[4,{"adwaita-icon-theme":{"50.0":{"tar.xz":"50/adwaita-icon-theme-50.0.tar.xz"}}},{},{}]"#.to_vec()),
+        ]),
+        ..Default::default()
+    };
+    assert_eq!(
+        check_with_metadata(&config, &client, now()).await.unwrap(),
+        0
+    );
+    assert_eq!(client.requests.lock().unwrap().len(), 2);
+    assert_eq!(load(&config.state_directory).unwrap().entries.len(), 2);
+    let view = crate::status::applications::report(&config);
+    for index in [0, 1] {
+        assert_eq!(view["packages"][index]["release"]["version"], "1.17.0");
+        assert!(view["packages"][index]["release"]["error"].is_null());
+    }
+    assert_eq!(view["packages"][2]["release"]["version"], "50.0");
+    assert!(view["packages"][3]["release"].is_null());
+}
+
 #[tokio::test]
 async fn checks_are_deduplicated_cached_read_only_and_keep_failed_last_known_versions() {
     let root = tempfile::tempdir().unwrap();
