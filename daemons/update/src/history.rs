@@ -4,7 +4,7 @@ use anyhow::Result;
 use shelllist_update_status::{
     HISTORY_DAYS, HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, RunRecord,
 };
-use std::{io::Read, path::Path};
+use std::path::Path;
 
 pub fn publish(directory: &Path, record: &RunRecord) -> Result<()> {
     fs::private_directory(directory)?;
@@ -27,24 +27,23 @@ pub fn publish(directory: &Path, record: &RunRecord) -> Result<()> {
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let mut bytes = Vec::new();
-        if fs::open_regular(&path)
-            .and_then(|file| {
-                file.take(HISTORY_MAX_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes)?;
-                Ok(())
-            })
-            .is_err()
-        {
+        let Ok(bytes) =
+            fs::read_bounded(&path, HISTORY_MAX_BYTES as u64, "History record too large")
+        else {
+            continue;
+        };
+        let Ok(run) = RunRecord::decode(&bytes) else {
+            continue;
+        };
+        // Retire abandoned records, but preserve genuine running processes.
+        if run.job.status == JobState::Running && process_alive(&run.job) {
             continue;
         }
-        if let Ok(run) = RunRecord::decode(&bytes) {
-            // Retire abandoned records, but preserve genuine running processes.
-            let at = run.job.finished_at.unwrap_or(run.job.started_at);
-            if run.job.status != JobState::Running || !process_alive(&run.job) {
-                terminal.push((at, run.job.id, path));
-            }
-        }
+        terminal.push((
+            run.job.finished_at.unwrap_or(run.job.started_at),
+            run.job.id,
+            path,
+        ));
     }
     terminal.sort_by(|a, b| b.cmp(a));
     for (index, (at, _, path)) in terminal.into_iter().enumerate() {
@@ -56,25 +55,17 @@ pub fn publish(directory: &Path, record: &RunRecord) -> Result<()> {
 }
 
 pub fn process_alive(record: &shelllist_update_status::JobStatus) -> bool {
-    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .ok()
-        .is_some_and(|boot| boot.trim() == record.boot_id)
-        && std::fs::read_to_string(format!("/proc/{}/stat", record.pid))
-            .ok()
-            .is_some_and(|stat| {
-                let Some((_, rest)) = stat.rsplit_once(')') else {
-                    return false;
-                };
-                let fields: Vec<_> = rest.split_whitespace().collect();
-                fields.first().is_some_and(|s| !matches!(*s, "Z" | "X"))
-                    && fields.get(19).is_some_and(|s| *s == record.process_start)
-            })
+    crate::job::alive(
+        u64::from(record.pid),
+        &record.boot_id,
+        &record.process_start,
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::job::{Job, Outcome, Phase, Status};
+    use shelllist_update_status::{JobState, RunRecord};
 
     #[test]
     fn new_runs_do_not_overwrite_history_and_staging_is_not_activation() {

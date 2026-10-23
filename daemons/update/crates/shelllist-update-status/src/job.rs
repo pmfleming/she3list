@@ -88,7 +88,7 @@ impl JobStatus {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::stale_superseded_at;
 
     #[test]
     fn only_a_known_success_at_least_as_recent_supersedes_stale() {

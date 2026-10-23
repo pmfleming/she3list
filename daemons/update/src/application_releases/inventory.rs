@@ -1,49 +1,42 @@
 //! Installed package metadata from the active immutable generation, not a release check.
-use crate::{
-    application_releases::{self, Source},
-    config::Config,
-    fs,
-    job::now,
-};
+use super::Source;
+use crate::{fs, job::now};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{io::Read, path::Path};
+use std::path::Path;
 
 const MANIFEST: &str = "etc/shelllist/application-inventory.json";
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_PACKAGES: usize = 512;
 
 #[derive(Deserialize)]
-struct Inventory {
+pub(super) struct Inventory {
     schema_version: u32,
-    packages: Vec<Package>,
+    pub packages: Vec<Package>,
+    #[serde(skip)]
+    active: std::path::PathBuf,
+    #[serde(skip)]
+    total: usize,
 }
 #[derive(Deserialize, serde::Serialize, PartialEq, Eq, PartialOrd, Ord)]
-struct Package {
+pub(super) struct Package {
     scope: String,
     name: String,
     version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    release_source: Option<Source>,
+    pub release_source: Option<Source>,
 }
 fn field(value: &str, limit: usize) -> bool {
     !value.is_empty() && value.len() <= limit && !value.chars().any(char::is_control)
 }
-pub(crate) fn read(active: &Path) -> Result<Value> {
+pub(super) fn read(active: &Path) -> Result<Inventory> {
     let active = std::fs::canonicalize(active).context("Resolve active system")?;
     // NixOS etc entries are symlinks into the store. Resolve once, then use the
     // regular-file reader (no FIFO/device or last-component symlink following).
     let manifest = std::fs::canonicalize(active.join(MANIFEST))
         .context("Active generation has no application inventory")?;
-    let mut bytes = Vec::new();
-    fs::open_regular(&manifest)?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= MAX_BYTES,
-        "Application inventory exceeds 1 MiB"
-    );
+    let bytes = fs::read_bounded(&manifest, MAX_BYTES, "Application inventory exceeds 1 MiB")?;
     let mut inventory: Inventory = serde_json::from_slice(&bytes)?;
     ensure!(
         inventory.schema_version == 1 && inventory.packages.len() <= 4096,
@@ -58,23 +51,22 @@ pub(crate) fn read(active: &Path) -> Result<Value> {
     );
     inventory.packages.sort();
     inventory.packages.dedup();
-    let total = inventory.packages.len();
+    inventory.total = inventory.packages.len();
     inventory.packages.truncate(MAX_PACKAGES);
-    Ok(
-        json!({"available":true,"active_system":active,"observed_at":now(),
-        "packages":inventory.packages,"total":total,"error":null}),
-    )
+    inventory.active = active;
+    Ok(inventory)
 }
-pub(crate) fn report(config: &Config) -> Value {
-    let mut value = read(&config.active_system).unwrap_or_else(|error| json!({"available":false,
-        "active_system":null,"observed_at":null,"packages":[],"total":0,"error":format!("{error:#}")}));
-    application_releases::decorate(config, &mut value);
-    value
+impl Inventory {
+    pub(super) fn into_value(self) -> Value {
+        json!({"available":true,"active_system":self.active,"observed_at":now(),
+            "packages":self.packages,"total":self.total,"error":null})
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{MANIFEST, MAX_BYTES, read};
+    use serde_json::json;
     #[test]
     fn reads_only_active_generation_metadata_and_bounds_partial_coverage() {
         let root = tempfile::tempdir().unwrap();
@@ -92,7 +84,7 @@ mod tests {
             json!({"schema_version":1,"packages":packages}).to_string(),
         )
         .unwrap();
-        let value = read(&active).unwrap();
+        let value = read(&active).unwrap().into_value();
         assert_eq!(value["total"], 513);
         assert_eq!(value["packages"].as_array().unwrap().len(), 512);
         assert_eq!(value["active_system"], system.to_str().unwrap());
@@ -130,7 +122,7 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let value = read(root.path()).unwrap();
+        let value = read(root.path()).unwrap().into_value();
         assert_eq!(value["total"], 2);
         assert_eq!(value["packages"][0]["version"], "1.1");
         assert_eq!(value["packages"][1]["version"], "1.2");

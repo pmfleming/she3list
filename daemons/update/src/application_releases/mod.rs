@@ -1,5 +1,6 @@
 //! Finite metadata-only checks. Status/UI reads only the bounded atomic cache.
 mod catalogue;
+mod inventory;
 mod source;
 #[cfg(test)]
 mod tests;
@@ -13,8 +14,8 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-pub(crate) use source::Source;
-use std::{collections::BTreeSet, io::Read, path::Path, time::Duration};
+use source::Source;
+use std::{collections::BTreeSet, path::Path, time::Duration};
 
 const MAX_BYTES: u64 = 512 * 1024;
 const MAX_ENTRIES: usize = 512;
@@ -23,7 +24,7 @@ const FRESH_SECONDS: u64 = 6 * 3600;
 const RETRY_SECONDS: u64 = 3600;
 const FILE: &str = "application-releases.json";
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 struct Entry {
     source: Source,
     version: Option<String>,
@@ -52,14 +53,7 @@ fn load(directory: &Path) -> Result<Cache> {
     if fs::optional_metadata(&path)?.is_none() {
         return Ok(Cache::default());
     }
-    let mut bytes = Vec::new();
-    fs::open_regular(&path)?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= MAX_BYTES,
-        "Release cache exceeds size limit"
-    );
+    let bytes = fs::read_bounded(&path, MAX_BYTES, "Release cache exceeds size limit")?;
     let cache: Cache = serde_json::from_slice(&bytes)?;
     let mut sources = BTreeSet::new();
     ensure!(
@@ -86,7 +80,14 @@ fn save(directory: &Path, cache: &Cache) -> Result<()> {
     fs::atomic_write(&directory.join(FILE), &bytes, 0o644)
 }
 
-pub(crate) fn decorate(config: &Config, inventory: &mut Value) {
+pub(crate) fn report(config: &Config) -> Value {
+    let mut value = inventory::read(&config.active_system).map(inventory::Inventory::into_value)
+        .unwrap_or_else(|error| json!({"available":false,
+            "active_system":null,"observed_at":null,"packages":[],"total":0,"error":format!("{error:#}")}));
+    decorate(config, &mut value);
+    value
+}
+fn decorate(config: &Config, inventory: &mut Value) {
     if inventory["available"] != true {
         return;
     }
@@ -107,8 +108,8 @@ pub(crate) fn decorate(config: &Config, inventory: &mut Value) {
                 let error = cache
                     .as_ref()
                     .err()
-                    .map(|_| "Release cache unavailable".to_string())
-                    .or_else(|| entry.and_then(|entry| entry.error.clone()));
+                    .map(|_| "Release cache unavailable")
+                    .or_else(|| entry.and_then(|entry| entry.error.as_deref()));
                 json!({"version":entry.and_then(|entry| entry.version.as_ref()), "source":source.url(),
                     "checked_at":entry.and_then(|entry| entry.checked_at),
                     "attempted_at":entry.map(|entry| entry.attempted_at),
@@ -142,14 +143,11 @@ async fn check_with_metadata(config: &Config, client: &impl Metadata, at: u64) -
     else {
         return Ok(75);
     };
-    let inventory = crate::status::applications::read(&config.active_system)?;
-    let sources: BTreeSet<Source> = inventory["packages"]
-        .as_array()
-        .context("Missing packages")?
-        .iter()
-        .filter_map(|p| p.get("release_source"))
-        .map(|value| serde_json::from_value(value.clone()))
-        .collect::<std::result::Result<_, _>>()?;
+    let sources: BTreeSet<_> = inventory::read(&config.active_system)?
+        .packages
+        .into_iter()
+        .filter_map(|package| package.release_source)
+        .collect();
     // A broken cache may be replaced by fresh observations, never trusted as
     // release evidence. Removed/changed sources cannot supply another identity.
     let mut cache = load(&config.state_directory).unwrap_or_default();
@@ -161,74 +159,62 @@ async fn check_with_metadata(config: &Config, client: &impl Metadata, at: u64) -
         save(&config.state_directory, &cache)?;
     }
     let mut due: Vec<_> = sources
-        .iter()
-        .filter(|source| {
-            cache
-                .entries
-                .iter()
-                .find(|entry| &entry.source == *source)
-                .is_none_or(|entry| {
-                    !recent(
-                        entry.attempted_at,
-                        at,
-                        if entry.error.is_some() {
-                            RETRY_SECONDS
-                        } else {
-                            FRESH_SECONDS
-                        },
-                    )
-                })
+        .into_iter()
+        .filter_map(|source| {
+            let entry = cache.entries.iter().find(|entry| entry.source == source);
+            let attempted = entry.map_or(0, |entry| entry.attempted_at);
+            let interval = if entry.is_some_and(|entry| entry.error.is_some()) {
+                RETRY_SECONDS
+            } else {
+                FRESH_SECONDS
+            };
+            (!recent(attempted, at, interval)).then_some((attempted, source))
         })
-        .cloned()
         .collect();
-    // Oldest attempts first, including unqueried identities, so the request cap
-    // cannot starve later packages. Identical system/home sources share one read.
-    due.sort_by_key(|source| {
-        cache
-            .entries
-            .iter()
-            .find(|entry| &entry.source == source)
-            .map_or(0, |entry| entry.attempted_at)
-    });
+    // Oldest attempts first, then source identity, so the cap cannot starve
+    // later packages. Identical system/home sources share one read.
+    due.sort();
     let mut failed = false;
-    for source in due.into_iter().take(MAX_REQUESTS) {
-        let result = async {
-            let bytes = client.get(&source.url()).await?;
-            source.parse(&bytes)
-        };
-        let result = tokio::time::timeout(Duration::from_secs(10), result)
-            .await
-            .context("Release request timed out")
-            .and_then(|result| result);
+    for (_, source) in due.into_iter().take(MAX_REQUESTS) {
         let previous = cache
             .entries
             .iter()
-            .find(|entry| entry.source == source)
-            .cloned();
-        let mut entry = previous.unwrap_or(Entry {
-            source: source.clone(),
-            version: None,
-            checked_at: None,
-            attempted_at: at,
-            error: None,
-        });
-        entry.attempted_at = at;
-        match result {
-            Ok(version) => {
-                entry.version = Some(version);
-                entry.checked_at = Some(at);
-                entry.error = None;
-            }
-            Err(error) => {
-                failed = true;
-                // Bounded UTF-8 diagnostics; full transport details stay in the journal.
-                eprintln!("Application release check {}: {error:#}", source.url());
-                entry.error = Some(format!("{error:#}").chars().take(120).collect());
-            }
-        }
-        cache.entries.retain(|entry| entry.source != source);
+            .position(|entry| entry.source == source);
+        let mut entry = previous
+            .map(|index| cache.entries.remove(index))
+            .unwrap_or(Entry {
+                source,
+                version: None,
+                checked_at: None,
+                attempted_at: at,
+                error: None,
+            });
+        entry.refresh(client, at).await;
+        failed |= entry.error.is_some();
         cache.entries.push(entry);
         save(&config.state_directory, &cache)?;
     }
     Ok(i32::from(failed))
+}
+impl Entry {
+    async fn refresh(&mut self, client: &impl Metadata, at: u64) {
+        let request = async { self.source.parse(&client.get(&self.source.url()).await?) };
+        let result = tokio::time::timeout(Duration::from_secs(10), request)
+            .await
+            .context("Release request timed out")
+            .and_then(|result| result);
+        self.attempted_at = at;
+        self.error = match result {
+            Ok(version) => {
+                self.version = Some(version);
+                self.checked_at = Some(at);
+                None
+            }
+            Err(error) => {
+                // Keep the last successful observation; bound UTF-8 diagnostics.
+                eprintln!("Application release check {}: {error:#}", self.source.url());
+                Some(format!("{error:#}").chars().take(120).collect())
+            }
+        };
+    }
 }

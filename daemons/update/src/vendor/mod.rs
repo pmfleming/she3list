@@ -110,26 +110,23 @@ async fn update_inner(
     }
     state.phase = ToolPhase::Building;
     profiles.save(state)?;
-    let profile = match profiles.build(release, &fingerprint).await {
-        Ok(profile) => profile,
-        Err(error) => {
-            // Cancellation is not evidence that these immutable inputs are bad.
-            if !profiles
-                .runner
-                .cancelled
-                .load(std::sync::atomic::Ordering::SeqCst)
-                && error.downcast_ref::<Interruption>() != Some(&Interruption::Cancelled)
-            {
-                state.build_failure = Some(failure::BuildFailure::record(
-                    state.build_failure.as_ref(),
-                    fingerprint,
-                    &error,
-                    now(),
-                ));
-            }
-            return Err(error);
-        }
-    };
+    let built = profiles.build(release, &fingerprint).await;
+    // Cancellation is not evidence that these immutable inputs are bad.
+    if let Err(error) = &built
+        && !profiles
+            .runner
+            .cancelled
+            .load(std::sync::atomic::Ordering::SeqCst)
+        && error.downcast_ref::<Interruption>() != Some(&Interruption::Cancelled)
+    {
+        state.build_failure = Some(failure::BuildFailure::record(
+            state.build_failure.as_ref(),
+            fingerprint,
+            error,
+            now(),
+        ));
+    }
+    let profile = built?;
     state.build_failure = None;
     profiles.runner.check_cancelled()?;
     profiles.activate(tool, &profile)?;
@@ -138,32 +135,7 @@ async fn update_inner(
     Ok(true)
 }
 fn incident_keys(states: &[ToolState]) -> Vec<String> {
-    states
-        .iter()
-        .filter(|s| s.problem().is_some())
-        .map(|state| {
-            if let Some(failure) = &state.build_failure {
-                format!("{}:build:{}", state.tool, failure.fingerprint)
-            } else if let Some(hold) = &state.hold {
-                format!("{}:hold:{}", state.tool, hold.since)
-            } else if state.phase == ToolPhase::Failed {
-                format!(
-                    "{}:failure:{}",
-                    state.tool,
-                    state
-                        .error
-                        .as_deref()
-                        .and_then(|error| error.lines().next())
-                        .unwrap_or("unknown")
-                        .chars()
-                        .take(256)
-                        .collect::<String>()
-                )
-            } else {
-                format!("{}:stale", state.tool)
-            }
-        })
-        .collect()
+    states.iter().filter_map(ToolState::incident).collect()
 }
 fn reconcile_incidents(previous: Vec<String>, active: &[String]) -> (Vec<String>, bool) {
     let seen: Vec<_> = previous
@@ -262,13 +234,17 @@ pub async fn batch(
     } else {
         BTreeMap::new()
     };
-    let (phase, outcome) = summarize(config, &results, matches!(operation, Operation::Stale));
-    status.components = reports(config)
+    let mut states = reports(config);
+    for state in &mut states {
+        if let Some(Err(error)) = results.get(&state.tool) {
+            state.fail(error);
+        }
+    }
+    let succeeded = results.values().all(|result| matches!(result, Ok(true)));
+    let (phase, outcome) = summarize(&states, succeeded, matches!(operation, Operation::Stale));
+    status.components = states
         .into_iter()
-        .map(|mut state| {
-            if let Some(Err(error)) = results.get(&state.tool) {
-                state.fail(error);
-            }
+        .map(|state| {
             let old = before.iter().find(|old| old.tool == state.tool);
             let changed = matches!(operation, Operation::Update(_, false))
                 && state.phase == ToolPhase::Activated
@@ -277,25 +253,21 @@ pub async fn batch(
                         || old.profile != state.profile
                         || old.last_activation != state.last_activation
                 });
-            let incident = incident_keys(std::slice::from_ref(&state))
-                .into_iter()
-                .next();
-            shelllist_update_status::ComponentResult {
+            let incident = state.incident();
+            let error = state
+                .problem()
+                .map(|message| message.chars().take(1200).collect());
+            Ok(shelllist_update_status::ComponentResult {
                 name: state.tool.to_string(),
                 before: old.and_then(|old| old.installed_version.clone()),
-                after: state.installed_version.clone(),
+                after: state.installed_version,
                 changed,
-                phase: serde_json::to_value(state.phase)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_default(),
-                error: state
-                    .problem()
-                    .map(|message| message.chars().take(1200).collect()),
+                phase: serde_json::from_value(serde_json::to_value(state.phase)?)?,
+                error,
                 incident,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_>>()?;
     status.phase(phase)?;
     if config.notification_owner == shelllist_update_status::NotificationOwner::Legacy
         && let Err(notification) = notify(&profiles, outcome.error.as_deref()).await
@@ -305,18 +277,7 @@ pub async fn batch(
     Ok(outcome)
 }
 
-fn summarize(
-    config: &Config,
-    results: &BTreeMap<Tool, Result<bool>>,
-    stale: bool,
-) -> (Phase, Outcome) {
-    let succeeded = results.values().all(|result| matches!(result, Ok(true)));
-    let mut states = reports(config);
-    for state in &mut states {
-        if let Some(Err(error)) = results.get(&state.tool) {
-            state.fail(error);
-        }
-    }
+fn summarize(states: &[ToolState], succeeded: bool, stale: bool) -> (Phase, Outcome) {
     let mut problems: Vec<_> = states.iter().filter_map(ToolState::problem).collect();
     if !succeeded && problems.is_empty() {
         problems.push("A tool is busy; retry after its current operation finishes".into());
@@ -392,14 +353,14 @@ pub fn reports(config: &Config) -> Vec<ToolState> {
 
 #[cfg(test)]
 mod notification_tests {
-    use super::*;
+    use super::{NotificationState, Tool, ToolState, incident_keys, reconcile_incidents};
     #[test]
     fn failure_keys_ignore_diagnostic_bodies_but_preserve_distinct_summaries() {
         let mut state = ToolState::empty(Tool::T3);
         state.fail("command nix-build exited with status 1\n/tmp/first: timing 1ms");
-        let first = incident_keys(&[state.clone()]);
+        let first = incident_keys(std::slice::from_ref(&state));
         state.fail("command nix-build exited with status 1\n/tmp/second: timing 9ms");
-        assert_eq!(incident_keys(&[state.clone()]), first);
+        assert_eq!(incident_keys(std::slice::from_ref(&state)), first);
         state.fail("release metadata is invalid\nnew details");
         assert_ne!(incident_keys(&[state]), first);
     }

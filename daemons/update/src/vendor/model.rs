@@ -173,8 +173,34 @@ impl ToolState {
         self.phase = ToolPhase::Failed;
         self.error = Some(format!("{error:#}").chars().take(8000).collect());
     }
+    fn needs_attention(&self) -> bool {
+        self.stale || matches!(self.phase, ToolPhase::Failed | ToolPhase::Held)
+    }
+    pub(super) fn incident(&self) -> Option<String> {
+        if !self.needs_attention() {
+            return None;
+        }
+        let detail = if let Some(failure) = &self.build_failure {
+            format!("build:{}", failure.fingerprint)
+        } else if let Some(hold) = &self.hold {
+            format!("hold:{}", hold.since)
+        } else if self.phase == ToolPhase::Failed {
+            let summary: String = self
+                .error
+                .as_deref()
+                .and_then(|error| error.lines().next())
+                .unwrap_or("unknown")
+                .chars()
+                .take(256)
+                .collect();
+            format!("failure:{summary}")
+        } else {
+            "stale".into()
+        };
+        Some(format!("{}:{detail}", self.tool))
+    }
     pub fn problem(&self) -> Option<String> {
-        (self.stale || matches!(self.phase, ToolPhase::Failed | ToolPhase::Held)).then(|| {
+        self.needs_attention().then(|| {
             format!(
                 "{}: {}",
                 self.tool,

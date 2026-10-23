@@ -87,14 +87,16 @@ pub fn open_regular(path: &Path) -> Result<File> {
 }
 
 pub fn read_regular(path: &Path) -> Result<Vec<u8>> {
+    read_bounded(path, 64 * 1024 * 1024, "source file exceeds size limit")
+}
+
+/// Bounded regular-file reads preserve the no-symlink/no-device policy.
+pub(crate) fn read_bounded(path: &Path, limit: u64, message: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     open_regular(path)?
-        .take(64 * 1024 * 1024 + 1)
+        .take(limit + 1)
         .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() <= 64 * 1024 * 1024,
-        "source file exceeds size limit"
-    );
+    ensure!(bytes.len() as u64 <= limit, "{message}");
     Ok(bytes)
 }
 
@@ -138,5 +140,29 @@ pub fn lock(path: &Path, create: bool) -> Result<Option<Flock<File>>> {
         Ok(lock) => Ok(Some(lock)),
         Err((_, nix::errno::Errno::EWOULDBLOCK)) => Ok(None),
         Err((_, e)) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_bounded;
+
+    #[test]
+    fn bounded_reads_accept_the_limit_but_reject_oversize_and_non_regular_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record");
+        std::fs::write(&path, b"abc").unwrap();
+        assert_eq!(read_bounded(&path, 3, "too large").unwrap(), b"abc");
+        assert_eq!(
+            read_bounded(&path, 2, "too large").unwrap_err().to_string(),
+            "too large"
+        );
+        assert!(read_bounded(dir.path(), 3, "too large").is_err());
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert!(read_bounded(&link, 3, "too large").is_err());
+        let fifo = dir.path().join("fifo");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRUSR).unwrap();
+        assert!(read_bounded(&fifo, 3, "too large").is_err());
     }
 }

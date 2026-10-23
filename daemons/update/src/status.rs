@@ -1,5 +1,4 @@
 //! Display only. Reading status never acquires mutation locks or authorizes work.
-pub(crate) mod applications;
 mod git;
 use crate::{
     config::Config, fs, job::now, process::Runner, source::Source, transaction::Approval, vendor,
@@ -7,7 +6,6 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
-    fmt::Write as _,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::Duration,
@@ -17,11 +15,7 @@ fn optional_json(path: &Path) -> Result<Option<Value>> {
     if fs::optional_metadata(path)?.is_none() {
         return Ok(None);
     }
-    let mut bytes = Vec::new();
-    fs::open_regular(path)?
-        .take(1024 * 1024 + 1)
-        .read_to_end(&mut bytes)?;
-    anyhow::ensure!(bytes.len() <= 1024 * 1024, "status record too large");
+    let bytes = fs::read_bounded(path, 1024 * 1024, "status record too large")?;
     let value: Value = serde_json::from_slice(&bytes)?;
     anyhow::ensure!(value.is_object(), "status record must be an object");
     Ok(Some(value))
@@ -176,26 +170,7 @@ async fn report_inner(config: &Config) -> Result<Value> {
         .await
         .and_then(|bytes| Ok(serde_json::from_slice::<Value>(&bytes)?))
         .unwrap_or_else(|error| json!({"error":format!("timer status unavailable: {error:#}")}));
-    let mut jobs: serde_json::Map<String, Value> = ["system", "ai-tools", "ai-tools-stale"]
-        .into_iter()
-        .map(|name| {
-            let mut value = display_file(
-                &config
-                    .state_directory
-                    .join("jobs")
-                    .join(format!("{name}.json")),
-            );
-            if value.get("available").is_none() && shelllist_update_status::JobStatus::decode(&serde_json::to_vec(&value).unwrap_or_default()).is_err() {
-                value = json!({"available":false,"status":"failed","error":"invalid or unsupported worker status"});
-            }
-            if value["status"] == "running" && !process_alive(&value) {
-                value["status"] = json!("interrupted");
-                value["error"] = json!("worker exited without a terminal status");
-            }
-            (name.into(), value)
-        })
-        .collect();
-    reconcile_stale(&mut jobs);
+    let jobs = jobs(&config.state_directory.join("jobs"));
     let running: Vec<_> = std::fs::read_dir(&rebuild)
         .into_iter()
         .flatten()
@@ -219,8 +194,37 @@ async fn report_inner(config: &Config) -> Result<Value> {
             "readiness":display_file(&config.state_directory.join("delayed/readiness.json")),
             "queued":fs::optional_metadata(&config.state_directory.join("delayed/queue.json"))?.is_some()},
         "jobs":jobs,"tools":vendor::reports(config),"timers":timers,
-        "git":git::report(config, &runner).await,"applications":applications::report(config)}),
+        "git":git::report(config, &runner).await,"applications":crate::application_releases::report(config)}),
     )
+}
+fn jobs(directory: &Path) -> serde_json::Map<String, Value> {
+    let mut jobs = ["system", "ai-tools", "ai-tools-stale"]
+        .into_iter()
+        .map(|name| {
+            (
+                name.into(),
+                job_file(&directory.join(format!("{name}.json"))),
+            )
+        })
+        .collect();
+    reconcile_stale(&mut jobs);
+    jobs
+}
+fn job_file(path: &Path) -> Value {
+    let mut value = display_file(path);
+    if value.get("available").is_none()
+        && shelllist_update_status::JobStatus::decode(
+            &serde_json::to_vec(&value).unwrap_or_default(),
+        )
+        .is_err()
+    {
+        return json!({"available":false,"status":"failed","error":"invalid or unsupported worker status"});
+    }
+    if value["status"] == "running" && !process_alive(&value) {
+        value["status"] = json!("interrupted");
+        value["error"] = json!("worker exited without a terminal status");
+    }
+    value
 }
 fn reconcile_stale(jobs: &mut serde_json::Map<String, Value>) {
     let superseded = jobs
@@ -244,23 +248,14 @@ fn reconcile_stale(jobs: &mut serde_json::Map<String, Value>) {
     }
 }
 fn process_alive(value: &Value) -> bool {
-    let Some(pid) = value["pid"].as_u64() else {
-        return false;
-    };
-    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
-    if value["boot_id"].as_str() != Some(boot.trim()) {
-        return false;
+    match (
+        value["pid"].as_u64(),
+        value["boot_id"].as_str(),
+        value["process_start"].as_str(),
+    ) {
+        (Some(pid), Some(boot), Some(start)) => crate::job::alive(pid, boot, start),
+        _ => false,
     }
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .is_some_and(|stat| {
-            let Some((_, fields)) = stat.rsplit_once(')') else {
-                return false;
-            };
-            let fields: Vec<_> = fields.split_whitespace().collect();
-            !matches!(fields.first(), Some(&"Z" | &"X"))
-                && value["process_start"].as_str() == fields.get(19).copied()
-        })
 }
 pub async fn print(config: &Config, json_output: bool) -> Result<()> {
     let value = report(config).await?;
@@ -268,15 +263,16 @@ pub async fn print(config: &Config, json_output: bool) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
-    print!("{}", render(&value)?);
+    print!("{}", render(&value));
     Ok(())
 }
 
-fn text(value: &Value) -> String {
+fn text(value: &Value) -> &str {
     match value {
-        Value::String(value) => value.clone(),
-        Value::Bool(value) => value.to_string(),
-        _ => "unknown".into(),
+        Value::String(value) => value,
+        Value::Bool(true) => "true",
+        Value::Bool(false) => "false",
+        _ => "unknown",
     }
 }
 fn duration(seconds: u64) -> String {
@@ -315,11 +311,10 @@ fn timestamp(at: Option<u64>, observed: u64) -> String {
         date.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
     )
 }
-fn detail(output: &mut String, message: &str) -> std::fmt::Result {
+fn detail(output: &mut String, message: &str) {
     for line in message.lines() {
-        writeln!(output, "  {line}")?;
+        output.extend(["  ", line, "\n"]);
     }
-    Ok(())
 }
 fn tool_error(tool: &Value) -> Option<&str> {
     tool["error"]
@@ -350,44 +345,87 @@ fn job_error_summary(error: &str, tools: &[Value]) -> String {
         short
     }
 }
-fn render(value: &Value) -> Result<String> {
+fn render_tool(output: &mut String, tool: &Value, observed: u64) {
+    let name = text(&tool["tool"]);
+    output.push_str(&format!(
+        "{name}: installed={} latest={} phase={}{}\n",
+        text(&tool["installed_version"]),
+        text(&tool["latest_version"]),
+        text(&tool["phase"]),
+        if tool["stale"] == true {
+            " (stale)"
+        } else {
+            ""
+        }
+    ));
+    let failure = &tool["build_failure"];
+    if let Some(error) = tool_error(tool) {
+        // Structured retry fields replace only the producer's suppression suffix.
+        detail(
+            output,
+            if failure.is_object() {
+                error.split("\nBuild suppressed: ").next().unwrap_or(error)
+            } else {
+                error
+            },
+        );
+    }
+    if !failure.is_object() {
+        return;
+    }
+    let retry = failure["retry_at"].as_u64().map_or_else(
+        || "blocked until packaging inputs change".into(),
+        |at| {
+            format!(
+                "{} {}",
+                if at > observed {
+                    "after"
+                } else {
+                    "eligible since"
+                },
+                timestamp(Some(at), observed)
+            )
+        },
+    );
+    output.push_str(&format!(
+        "  Retry: {retry}; override: ai-tools retry {name}\n"
+    ));
+}
+fn render(value: &Value) -> String {
     let mut output = String::new();
     let observed = value["observed_at"].as_u64().unwrap_or(0);
     let latest = &value["rebuild"]["latest"];
-    writeln!(
-        output,
-        "Last rebuild: {} (finished {}, log {})",
+    output.push_str(&format!(
+        "Last rebuild: {} (finished {}, log {})\n",
         text(&latest["outcome"]),
         timestamp(latest["finished_at"].as_u64(), observed),
         text(&latest["log"])
-    )?;
+    ));
     if let Some(reason) = latest["error"]
         .as_str()
         .or_else(|| latest["reason"].as_str())
     {
-        detail(&mut output, reason)?;
+        detail(&mut output, reason);
     }
     let deployed = &value["rebuild"]["last_deployment"];
-    writeln!(
-        output,
-        "Last deployment: {} (finished {})",
+    output.push_str(&format!(
+        "Last deployment: {} (finished {})\n",
         text(&deployed["system_after"]),
         timestamp(deployed["finished_at"].as_u64(), observed)
-    )?;
+    ));
     let baseline = &value["baseline"];
-    writeln!(
-        output,
-        "Baseline: valid={} age={}",
+    output.push_str(&format!(
+        "Baseline: valid={} age={}\n",
         text(&baseline["valid"]),
         baseline["age_seconds"]
             .as_u64()
             .map_or("unknown".into(), duration)
-    )?;
+    ));
     if let Some(reason) = baseline["error"]
         .as_str()
         .or_else(|| baseline["reason"].as_str())
     {
-        detail(&mut output, reason)?;
+        detail(&mut output, reason);
     }
     for reason in baseline["reasons"]
         .as_array()
@@ -395,68 +433,30 @@ fn render(value: &Value) -> Result<String> {
         .flatten()
         .filter_map(Value::as_str)
     {
-        detail(&mut output, reason)?;
+        detail(&mut output, reason);
     }
-    writeln!(
-        output,
-        "System: staged for next boot={} queued={} ready={}",
+    output.push_str(&format!(
+        "System: staged for next boot={} queued={} ready={}\n",
         text(&value["system"]["staged_for_next_boot"]),
         text(&value["system"]["queued"]),
         text(&value["system"]["readiness"]["ready"])
-    )?;
+    ));
     let tools = value["tools"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
     for tool in tools {
-        let name = text(&tool["tool"]);
-        writeln!(
-            output,
-            "{name}: installed={} latest={} phase={}{}",
-            text(&tool["installed_version"]),
-            text(&tool["latest_version"]),
-            text(&tool["phase"]),
-            if tool["stale"] == true {
-                " (stale)"
-            } else {
-                ""
-            }
-        )?;
-        let failure = &tool["build_failure"];
-        if let Some(error) = tool_error(tool) {
-            // The structured retry fields below replace the producer's raw
-            // epoch-bearing suppression suffix, not the original build error.
-            let error = if failure.is_object() {
-                error.split("\nBuild suppressed: ").next().unwrap_or(error)
-            } else {
-                error
-            };
-            detail(&mut output, error)?;
-        }
-        if failure.is_object() {
-            let retry = if let Some(at) = failure["retry_at"].as_u64() {
-                let label = if at > observed {
-                    "after"
-                } else {
-                    "eligible since"
-                };
-                format!("{label} {}", timestamp(Some(at), observed))
-            } else {
-                "blocked until packaging inputs change".into()
-            };
-            writeln!(output, "  Retry: {retry}; override: ai-tools retry {name}")?;
-        }
+        render_tool(&mut output, tool, observed);
     }
     for (name, job) in value["jobs"].as_object().into_iter().flatten() {
-        writeln!(
-            output,
-            "Job {name}: {} / {} (finished {})",
+        output.push_str(&format!(
+            "Job {name}: {} / {} (finished {})\n",
             text(&job["status"]),
             text(&job["phase"]),
             timestamp(job["finished_at"].as_u64(), observed)
-        )?;
+        ));
         if let Some(error) = job["error"].as_str().or_else(|| job["reason"].as_str()) {
-            detail(&mut output, &job_error_summary(error, tools))?;
+            detail(&mut output, &job_error_summary(error, tools));
         }
     }
     for run in value["rebuild"]["running_or_abandoned"]
@@ -464,39 +464,41 @@ fn render(value: &Value) -> Result<String> {
         .into_iter()
         .flatten()
     {
-        writeln!(
-            output,
-            "Rebuild {}: {}",
+        output.push_str(&format!(
+            "Rebuild {}: {}\n",
             text(&run["status"]),
             text(&run["log"])
-        )?;
+        ));
     }
-    writeln!(output, "Timers (systemd's next scheduled times):")?;
-    if let Some(timers) = value["timers"].as_array() {
+    render_timers(&mut output, &value["timers"], observed);
+    output
+}
+fn render_timers(output: &mut String, value: &Value, observed: u64) {
+    output.push_str("Timers (systemd's next scheduled times):\n");
+    if let Some(timers) = value.as_array() {
         for timer in timers {
             let next = timer["next"]
                 .as_u64()
                 .filter(|n| *n != u64::MAX)
                 .map(|n| n / 1_000_000);
-            writeln!(
-                output,
-                "  {}: {}",
+            output.push_str(&format!(
+                "  {}: {}\n",
                 text(&timer["unit"]),
                 next.map_or("not scheduled".into(), |at| timestamp(Some(at), observed))
-            )?;
+            ));
         }
     } else {
-        detail(
-            &mut output,
-            value["timers"]["error"].as_str().unwrap_or("unavailable"),
-        )?;
+        detail(output, value["error"].as_str().unwrap_or("unavailable"));
     }
-    Ok(output)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        display_file, job_error_summary, latest_rebuild, process_alive, reconcile_stale, render,
+        timestamp,
+    };
+    use serde_json::json;
     #[test]
     fn human_status_prints_diagnostics_once_and_formats_times_without_mutating_json() {
         let error = format!(
@@ -518,7 +520,7 @@ mod tests {
             "timers":[{"unit":"updates.timer","next":1700000060000000u64},{"unit":"disabled.timer","next":u64::MAX}]
         });
         let original = value.clone();
-        let output = render(&value).unwrap();
+        let output = render(&value);
         assert_eq!(output.matches("last diagnostic line").count(), 1);
         assert!(output.contains("\n  build details\n"));
         assert!(output.contains("Job ai-tools: failed / blocked"));
@@ -547,7 +549,7 @@ mod tests {
             {"tool":"t3","build_failure":{"retry_at":0}},
             {"tool":"pi","build_failure":{"retry_at":null,"deterministic":true}}
         ]});
-        let output = render(&value).unwrap();
+        let output = render(&value);
         assert!(output.contains("Last deployment: unknown (finished unknown)"));
         assert!(output.contains("Retry: eligible since 1970-01-01T00:00:00Z (1m ago)"));
         assert!(output.contains("Retry: blocked until packaging inputs change"));

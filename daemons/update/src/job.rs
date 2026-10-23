@@ -7,6 +7,22 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// Linux stat comm may contain spaces and closing parentheses. Fields after its
+/// final ')' start at state (field 3); starttime is field 22.
+fn stat_identity(stat: &str) -> Option<(&str, &str)> {
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    Some((fields.next()?, fields.nth(18)?))
+}
+
+pub(crate) fn alive(pid: u64, boot_id: &str, process_start: &str) -> bool {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .is_ok_and(|boot| boot.trim() == boot_id)
+        && std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+            stat_identity(&stat)
+                .is_some_and(|(state, start)| !matches!(state, "Z" | "X") && start == process_start)
+        })
+}
+
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -149,13 +165,9 @@ impl Status {
             .trim()
             .to_owned();
         let stat = std::fs::read_to_string("/proc/self/stat")?;
-        let process_start = stat
-            .rsplit_once(')')
-            .context("invalid proc stat")?
+        let process_start = stat_identity(&stat)
+            .context("invalid or short proc stat")?
             .1
-            .split_whitespace()
-            .nth(19)
-            .context("short proc stat")?
             .to_owned();
         Ok(Self {
             record: JobStatus {
@@ -224,5 +236,29 @@ impl Status {
         self.record.exit_code = Some(code);
         self.record.error = outcome.error;
         self.save()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{alive, stat_identity};
+
+    #[test]
+    fn proc_identity_handles_comm_delimiters_short_records_and_pid_reuse() {
+        for state in ["S", "Z", "X"] {
+            let stat = format!("123 (a tricky) name)) {state} {}42 99", "0 ".repeat(18));
+            assert_eq!(stat_identity(&stat), Some((state, "42")));
+        }
+        for stat in ["", "123 (no end", "123 (short) S 0 1"] {
+            assert_eq!(stat_identity(stat), None);
+        }
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        let (_, start) = stat_identity(&stat).unwrap();
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+        let pid = u64::from(std::process::id());
+        assert!(alive(pid, boot.trim(), start));
+        assert!(!alive(pid, "previous boot", start));
+        assert!(!alive(pid, boot.trim(), "wrong start"));
+        assert!(!alive(u64::MAX, boot.trim(), start));
     }
 }

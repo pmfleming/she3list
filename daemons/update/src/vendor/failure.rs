@@ -65,7 +65,7 @@ impl BuildFailure {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::BuildFailure;
     #[test]
     fn deterministic_blocks_only_same_inputs_and_unknown_failures_back_off() {
         let error = anyhow::anyhow!(

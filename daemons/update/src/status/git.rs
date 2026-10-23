@@ -5,7 +5,7 @@ use crate::{
     process::Runner,
     source::{Source, text},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 fn parse(bytes: &[u8], shallow: bool) -> Result<Value> {
@@ -27,28 +27,16 @@ fn parse(bytes: &[u8], shallow: bool) -> Result<Value> {
             continue;
         }
         let line = std::str::from_utf8(line)?;
-        if let Some(value) = line.strip_prefix("# branch.oid ") {
-            if value != "(initial)" {
-                revision = Some(value.to_owned());
+        match line[2..].split_once(' ') {
+            Some(("branch.oid", value)) if value != "(initial)" => revision = Some(value),
+            Some(("branch.head", value)) => branch = Some(value),
+            Some(("branch.upstream", value)) => upstream = Some(value),
+            Some(("branch.ab", value)) => {
+                let (a, b) = distance(value)?;
+                ahead = Some(a);
+                behind = Some(b);
             }
-        } else if let Some(value) = line.strip_prefix("# branch.head ") {
-            branch = Some(value.to_owned());
-        } else if let Some(value) = line.strip_prefix("# branch.upstream ") {
-            upstream = Some(value.to_owned());
-        } else if let Some(value) = line.strip_prefix("# branch.ab ") {
-            let (a, b) = value
-                .split_once(' ')
-                .ok_or_else(|| anyhow::anyhow!("Invalid Git distance"))?;
-            ahead = Some(
-                a.strip_prefix('+')
-                    .ok_or_else(|| anyhow::anyhow!("Invalid ahead count"))?
-                    .parse::<u32>()?,
-            );
-            behind = Some(
-                b.strip_prefix('-')
-                    .ok_or_else(|| anyhow::anyhow!("Invalid behind count"))?
-                    .parse::<u32>()?,
-            );
+            _ => {}
         }
     }
     ensure!(branch.is_some(), "Missing Git branch observation");
@@ -66,6 +54,20 @@ fn parse(bytes: &[u8], shallow: bool) -> Result<Value> {
         json!({"revision":revision,"branch":branch,"upstream":upstream,"ahead":ahead,"behind":behind,
         "dirty":dirty,"shallow":shallow,"target_observed_at":null}),
     )
+}
+
+fn distance(value: &str) -> Result<(u32, u32)> {
+    let (ahead, behind) = value.split_once(' ').context("Invalid Git distance")?;
+    Ok((
+        ahead
+            .strip_prefix('+')
+            .context("Invalid ahead count")?
+            .parse()?,
+        behind
+            .strip_prefix('-')
+            .context("Invalid behind count")?
+            .parse()?,
+    ))
 }
 
 pub(super) async fn report(config: &Config, runner: &Runner) -> Value {
@@ -112,7 +114,7 @@ pub(super) async fn report(config: &Config, runner: &Runner) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::parse;
     #[test]
     fn local_distance_is_not_remote_freshness_and_shallow_counts_are_unknown() {
         let status = format!(
@@ -130,5 +132,21 @@ mod tests {
         assert!(detached["ahead"].is_null());
         assert!(parse(b"# branch.oid invalid\0# branch.head main\0", false).is_err());
         assert!(parse(&vec![0; 32769], false).is_err());
+        for counts in ["+1", "1 -2", "+1 2", "+4294967296 -0", "+1 -x"] {
+            assert!(
+                parse(
+                    format!("# branch.head main\0# branch.ab {counts}\0").as_bytes(),
+                    false
+                )
+                .is_err()
+            );
+        }
+        let renamed = parse(
+            b"# branch.head main\0# unknown ignored\x002 rename\0# branch.head fake\0\xff\0",
+            false,
+        )
+        .unwrap();
+        assert_eq!(renamed["branch"], "main");
+        assert_eq!(renamed["dirty"], true);
     }
 }

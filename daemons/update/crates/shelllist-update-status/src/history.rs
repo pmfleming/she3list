@@ -138,7 +138,7 @@ impl RunRecord {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ComponentResult, HISTORY_MAX_BYTES, JobState, Phase, RunRecord, valid_run_id};
     #[test]
     fn outcomes_require_actual_changes_and_never_promote_readiness_to_activation() {
         let mut record: RunRecord = serde_json::from_value(serde_json::json!({

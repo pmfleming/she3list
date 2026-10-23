@@ -1,5 +1,11 @@
-use super::*;
-use std::{collections::BTreeMap, sync::Mutex};
+use super::{
+    FILE, FRESH_SECONDS, MAX_BYTES, MAX_REQUESTS, RETRY_SECONDS, Source, check_with_metadata, load,
+    report,
+};
+use crate::{config::Config, fs, job::now, vendor::discovery::Metadata};
+use anyhow::{Context, Result};
+use serde_json::json;
+use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Duration};
 
 #[derive(Default)]
 struct Fake {
@@ -249,7 +255,7 @@ async fn catalogue_sources_populate_status_and_replace_obsolete_github_identity(
     );
     assert_eq!(client.requests.lock().unwrap().len(), 2);
     assert_eq!(load(&config.state_directory).unwrap().entries.len(), 2);
-    let view = crate::status::applications::report(&config);
+    let view = report(&config);
     for index in [0, 1] {
         assert_eq!(view["packages"][index]["release"]["version"], "1.17.0");
         assert!(view["packages"][index]["release"]["error"].is_null());
@@ -277,7 +283,7 @@ async fn checks_are_deduplicated_cached_read_only_and_keep_failed_last_known_ver
     );
     assert_eq!(client.requests.lock().unwrap().len(), 1);
     let bytes = std::fs::read(config.state_directory.join(FILE)).unwrap();
-    let view = crate::status::applications::report(&config);
+    let view = report(&config);
     assert_eq!(view["packages"][0]["release"]["version"], "2.0");
     assert_eq!(view["packages"][1]["release"]["version"], "2.0");
     assert_eq!(view["packages"][0]["version"], "1.0");
@@ -294,7 +300,7 @@ async fn checks_are_deduplicated_cached_read_only_and_keep_failed_last_known_ver
             .unwrap(),
         1
     );
-    let view = crate::status::applications::report(&config);
+    let view = report(&config);
     assert_eq!(view["packages"][0]["release"]["version"], "2.0");
     assert_eq!(view["packages"][0]["release"]["checked_at"], at);
     assert_eq!(view["packages"][0]["release"]["stale"], true);
@@ -309,12 +315,12 @@ async fn checks_are_deduplicated_cached_read_only_and_keep_failed_last_known_ver
             .unwrap(),
         0
     );
-    let recovered = crate::status::applications::report(&config);
+    let recovered = report(&config);
     assert!(recovered["packages"][0]["release"]["error"].is_null());
     // A future observation after a clock correction is not called fresh.
     assert_eq!(recovered["packages"][0]["release"]["stale"], true);
     inventory(&config, &[Some(github("different/app"))]);
-    let view = crate::status::applications::report(&config);
+    let view = report(&config);
     assert!(view["packages"][0]["release"]["version"].is_null());
     assert!(view["packages"][0]["release"]["checked_at"].is_null());
 }
@@ -397,7 +403,7 @@ fn corrupt_oversized_and_symlink_caches_do_not_hide_local_versions() {
         br#"{"schema_version":2,"entries":[]}"#.to_vec(),
     ] {
         std::fs::write(&path, &bytes).unwrap();
-        let report = crate::status::applications::report(&config);
+        let report = report(&config);
         assert_eq!(report["available"], true);
         assert_eq!(report["packages"][0]["version"], "1.0");
         assert!(report["packages"][0]["release"]["version"].is_null());
