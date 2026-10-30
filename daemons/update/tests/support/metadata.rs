@@ -1,4 +1,4 @@
-//! Offline transport fixture shared by native tests and subprocess effects.
+//! Offline transport fixture shared by unit/native tests and subprocess effects.
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Mutex};
@@ -8,7 +8,7 @@ pub struct Metadata {
     #[serde(skip)]
     pub requests: Mutex<Vec<String>>,
 }
-impl update_worker::vendor::discovery::Metadata for Metadata {
+impl crate::vendor::discovery::Metadata for Metadata {
     async fn get(&self, url: &str) -> Result<Vec<u8>> {
         self.requests.lock().unwrap().push(url.into());
         self.responses

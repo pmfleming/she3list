@@ -2,22 +2,14 @@ use super::{
     FILE, FRESH_SECONDS, MAX_BYTES, MAX_REQUESTS, RETRY_SECONDS, Source, check_with_metadata, load,
     report,
 };
-use crate::{config::Config, fs, job::now, vendor::discovery::Metadata};
-use anyhow::{Context, Result};
+use crate::{
+    config::Config, fs, job::now, test_config::config, test_metadata::Metadata as Fake,
+    vendor::discovery::Metadata,
+};
+use anyhow::Result;
 use serde_json::json;
-use std::{collections::BTreeMap, path::Path, sync::Mutex, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
-#[derive(Default)]
-struct Fake {
-    responses: BTreeMap<String, Vec<u8>>,
-    requests: Mutex<Vec<String>>,
-}
-impl Metadata for Fake {
-    async fn get(&self, url: &str) -> Result<Vec<u8>> {
-        self.requests.lock().unwrap().push(url.into());
-        self.responses.get(url).cloned().context("offline")
-    }
-}
 fn github(repo: &str) -> Source {
     Source::Github {
         repo: repo.into(),
@@ -27,33 +19,6 @@ fn github(repo: &str) -> Source {
 fn release(version: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({"draft":false,"prerelease":false,"tag_name":format!("v{version}")}))
         .unwrap()
-}
-fn config(root: &Path) -> Config {
-    Config {
-        flake_directory: root.join("flake"),
-        state_directory: root.join("state"),
-        ai_state_directory: root.join("ai"),
-        username: "test".into(),
-        host_name: "test".into(),
-        runtime_path: "/nonexistent".into(),
-        manual_inputs: vec![],
-        local_build_helper: root.join("helper"),
-        vendor: crate::vendor::VendorConfig {
-            nixpkgs: root.join("nixpkgs"),
-            recipe: root.join("recipe"),
-            extensions: root.join("extensions"),
-            ca_bundle: root.join("ca"),
-            bootstrap: Default::default(),
-        },
-        deployment_lock: root.join("deployment.lock"),
-        active_system: root.join("active"),
-        system_profile: root.join("profile"),
-        delay_seconds: 1,
-        check_seconds: 1,
-        stale_seconds: 1,
-        notify_interval: 1,
-        notification_owner: Default::default(),
-    }
 }
 fn inventory(config: &Config, sources: &[Option<Source>]) {
     let directory = config.active_system.join("etc/shelllist");
@@ -290,6 +255,8 @@ async fn checks_are_deduplicated_cached_read_only_and_keep_failed_last_known_ver
         ..Default::default()
     };
     let at = now();
+    let expires = at + FRESH_SECONDS;
+    let retry = expires + RETRY_SECONDS;
     assert_eq!(check_with_metadata(&config, &client, at).await.unwrap(), 0);
     assert_eq!(client.requests.lock().unwrap().len(), 1);
     assert_eq!(
@@ -312,7 +279,7 @@ async fn checks_are_deduplicated_cached_read_only_and_keep_failed_last_known_ver
     );
     let offline = Fake::default();
     assert_eq!(
-        check_with_metadata(&config, &offline, at + FRESH_SECONDS)
+        check_with_metadata(&config, &offline, expires)
             .await
             .unwrap(),
         1
@@ -322,14 +289,12 @@ async fn checks_are_deduplicated_cached_read_only_and_keep_failed_last_known_ver
     assert_eq!(view["packages"][0]["release"]["checked_at"], at);
     assert_eq!(view["packages"][0]["release"]["stale"], true);
     assert!(view["packages"][0]["release"]["error"].is_string());
-    check_with_metadata(&config, &offline, at + FRESH_SECONDS + 1)
+    check_with_metadata(&config, &offline, expires + 1)
         .await
         .unwrap();
     assert_eq!(offline.requests.lock().unwrap().len(), 1);
     assert_eq!(
-        check_with_metadata(&config, &client, at + FRESH_SECONDS + RETRY_SECONDS)
-            .await
-            .unwrap(),
+        check_with_metadata(&config, &client, retry).await.unwrap(),
         0
     );
     let recovered = report(&config);

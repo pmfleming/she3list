@@ -536,12 +536,8 @@ async fn activation_failure_isolation_and_no_host_worktree_dependency() {
     assert_eq!(h.state(Tool::Pi).origin, "bootstrap");
     assert_eq!(h.calls(), Tool::ALL.len());
     assert_eq!(h.job()["phase"], "blocked");
-    let history = fs::read_dir(h.f.root().join("state/history"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .unwrap();
-    let run = shelllist_update_status::RunRecord::decode(&fs::read(history).unwrap()).unwrap();
+    let history = format!("state/history/{}.json", h.job()["id"].as_str().unwrap());
+    let run = shelllist_update_status::RunRecord::decode(&h.f.read(&history)).unwrap();
     assert_eq!(run.components.len(), Tool::ALL.len());
     for (component, tool) in run.components.iter().zip(Tool::ALL) {
         assert_eq!(component.name, tool.name());

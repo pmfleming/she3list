@@ -15,3 +15,10 @@ pub mod transaction;
 mod tree;
 pub mod vendor;
 pub mod worker;
+
+#[cfg(test)]
+#[path = "../tests/support/config.rs"]
+mod test_config;
+#[cfg(test)]
+#[path = "../tests/support/metadata.rs"]
+mod test_metadata;

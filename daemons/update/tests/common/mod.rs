@@ -30,38 +30,12 @@ impl Fixture {
         for directory in ["flake", "bin", "state", "ai", "old-profile", "new-profile"] {
             fs::create_dir(root.join(directory)).unwrap();
         }
-        let config = Config {
-            flake_directory: root.join("flake"),
-            state_directory: root.join("state"),
-            ai_state_directory: root.join("ai"),
-            username: nix::unistd::User::from_uid(nix::unistd::geteuid())
-                .unwrap()
-                .unwrap()
-                .name,
-            host_name: "test".into(),
-            runtime_path: format!(
-                "{}:{}",
-                root.join("bin").display(),
-                std::env::var("PATH").unwrap()
-            ),
-            manual_inputs: vec!["local".into()],
-            local_build_helper: root.join("local-helper"),
-            vendor: update_worker::vendor::VendorConfig {
-                nixpkgs: root.join("packaging-nixpkgs"),
-                recipe: root.join("recipe.nix"),
-                extensions: root.join("extensions"),
-                ca_bundle: root.join("ca.pem"),
-                bootstrap: Default::default(),
-            },
-            deployment_lock: root.join("deployment.lock"),
-            active_system: root.join("active"),
-            system_profile: root.join("profile"),
-            delay_seconds: 259200,
-            check_seconds: 86400,
-            stale_seconds: 14400,
-            notify_interval: 21600,
-            notification_owner: Default::default(),
-        };
+        let mut config = crate::test_config::config(root);
+        config.runtime_path = format!(
+            "{}:{}",
+            root.join("bin").display(),
+            std::env::var("PATH").unwrap()
+        );
         let runner = Runner::new(config.runtime_path.as_str());
         let f = Self {
             temp,

@@ -11,6 +11,7 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
+use update_worker::vendor;
 
 #[derive(Deserialize)]
 struct Effect {
