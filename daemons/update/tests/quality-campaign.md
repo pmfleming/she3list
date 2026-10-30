@@ -153,3 +153,17 @@ owner and project (eight extra matrix rows, no new registered test).
 Passed: `cargo test --locked --lib application_releases::` (9 tests), strict
 workspace/all-target Clippy, formatting and `git diff --check`; logs `stage3-*`.
 Stage 2 commit: `666f482`.
+
+## Stage 4: carry checked catalogue keys
+
+The latest-release selector accepts `(numeric key, original spelling)` pairs.
+Archive parsing supplies a checked key once; GNOME supplies the key already used
+to reject development series. Numeric ordering and the original lexical tie-break
+are unchanged, with a new leading-zero tie row in the existing archive oracle.
+One ASCII scan rejects nonnumeric text; component parsing retains empty-part and
+overflow rejection without a second hand-written emptiness/character predicate.
+No transport bounds, catalogue allowlists or upstream URLs change.
+
+Passed: `cargo test --locked --lib application_releases::` (9 tests), strict
+workspace/all-target Clippy, formatting and `git diff --check`; logs `stage4-*`.
+Stage 3 commit: `dc8feed`.

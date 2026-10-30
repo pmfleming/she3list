@@ -144,6 +144,7 @@ fn catalogues_select_numeric_stable_versions_only() {
                 br#"
         <a href="acl-2.9.tar.gz">old</a>
         <a href="acl-2.10.tar.xz">release</a>
+        <a href="acl-02.010.tar.gz">same numeric key, lower lexical tie</a>
         <a href="acl-2.8.src.tar.gz">legacy</a>
         <a href="acl-3.0-rc1.tar.gz">prerelease</a>
         <a href="acl-3.0.tar.gz.sig">signature only</a>

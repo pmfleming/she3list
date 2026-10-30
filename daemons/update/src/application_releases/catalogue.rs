@@ -23,21 +23,14 @@ pub(super) fn gnome_project(project: &str) -> bool {
 // Compare decimal components, not lexical strings (9.10 > 9.9). Lettered
 // prereleases, snapshots, signatures and patches are never release candidates.
 fn numeric(version: &str) -> Option<Vec<u64>> {
-    if version.is_empty() || version.len() > 80 {
+    if version.len() > 80 || !version.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
-    version
-        .split('.')
-        .map(|part| {
-            (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| part.parse().ok())
-                .flatten()
-        })
-        .collect()
+    // Numeric parsing also rejects empty components and u64 overflow.
+    version.split('.').map(|part| part.parse().ok()).collect()
 }
-fn latest<'a>(versions: impl Iterator<Item = &'a str>) -> Result<String> {
+fn latest<'a>(versions: impl Iterator<Item = (Vec<u64>, &'a str)>) -> Result<String> {
     versions
-        .filter_map(|version| numeric(version).map(|key| (key, version)))
         .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)))
         .map(|(_, version)| version.to_owned())
         .context("No stable release found in upstream catalogue")
@@ -54,7 +47,8 @@ pub(super) fn archive(project: &str, bytes: &[u8]) -> Result<String> {
         let version = [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.lz"]
             .iter()
             .find_map(|suffix| name.strip_suffix(suffix))?;
-        Some(version.strip_suffix(".src").unwrap_or(version))
+        let version = version.strip_suffix(".src").unwrap_or(version);
+        Some((numeric(version)?, version))
     }))
 }
 
@@ -76,6 +70,6 @@ pub(super) fn gnome(project: &str, value: &Value) -> Result<String> {
                 .as_str()
                 .is_some_and(|path| path.ends_with(&format!("/{project}-{version}.{kind}")))
         });
-        (stable && has_archive).then_some(version.as_str())
+        (stable && has_archive).then_some((parts, version.as_str()))
     }))
 }
