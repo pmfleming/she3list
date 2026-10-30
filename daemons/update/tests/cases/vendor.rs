@@ -536,6 +536,22 @@ async fn activation_failure_isolation_and_no_host_worktree_dependency() {
     assert_eq!(h.state(Tool::Pi).origin, "bootstrap");
     assert_eq!(h.calls(), Tool::ALL.len());
     assert_eq!(h.job()["phase"], "blocked");
+    let history = fs::read_dir(h.f.root().join("state/history"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .unwrap();
+    let run = shelllist_update_status::RunRecord::decode(&fs::read(history).unwrap()).unwrap();
+    assert_eq!(run.components.len(), Tool::ALL.len());
+    for (component, tool) in run.components.iter().zip(Tool::ALL) {
+        assert_eq!(component.name, tool.name());
+        assert!(component.before.is_none());
+        assert_eq!(
+            component.after.as_deref(),
+            (tool != Tool::Pi).then_some("1.2.3")
+        );
+        assert_eq!(component.changed, tool != Tool::Pi);
+    }
     assert_eq!(h.f.profile("ai/current"), h.f.root().join("old-profile"));
 }
 

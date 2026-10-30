@@ -242,24 +242,23 @@ pub async fn batch(
     }
     let succeeded = results.values().all(|result| matches!(result, Ok(true)));
     let (phase, outcome) = summarize(&states, succeeded, matches!(operation, Operation::Stale));
+    // Both reports enumerate Tool::ALL in order, including unreadable tool state.
     status.components = states
         .into_iter()
-        .map(|state| {
-            let old = before.iter().find(|old| old.tool == state.tool);
+        .zip(before)
+        .map(|(state, old)| {
             let changed = matches!(operation, Operation::Update(_, false))
                 && state.phase == ToolPhase::Activated
-                && old.is_some_and(|old| {
-                    old.installed_version != state.installed_version
-                        || old.profile != state.profile
-                        || old.last_activation != state.last_activation
-                });
+                && (old.installed_version != state.installed_version
+                    || old.profile != state.profile
+                    || old.last_activation != state.last_activation);
             let incident = state.incident();
             let error = state
                 .problem()
                 .map(|message| message.chars().take(1200).collect());
             Ok(shelllist_update_status::ComponentResult {
                 name: state.tool.to_string(),
-                before: old.and_then(|old| old.installed_version.clone()),
+                before: old.installed_version,
                 after: state.installed_version,
                 changed,
                 phase: serde_json::from_value(serde_json::to_value(state.phase)?)?,

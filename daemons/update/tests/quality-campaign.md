@@ -89,3 +89,42 @@ The repeated baseline instrumented run passed 99 tests, with this one filtered
 and the real-Nix test ignored. Baseline default LLVM report: 3,965/4,309 lines
 (92.02%), 523/549 functions (95.26%), including in-source unit tests. This is not
 branch coverage. JSON: `target/quality-campaign/baseline-coverage.json`.
+
+## Ranked next five (after the initial refactor)
+
+1. **Consume ordered vendor snapshots.** `vendor::batch` remains the highest
+   function-effort hotspot after stage 0 (120,200; cognitive 8 / cyclomatic 16).
+   Both snapshots enumerate `Tool::ALL`; consume corresponding previous states
+   instead of searching the same five rows and cloning installed versions.
+2. **Capture frozen identities once.** `Inspector::capture` reads/hashes the
+   entire frozen tree twice to produce configuration and file details. Reuse one
+   entry map so those two manifest fields describe the same observation. Keep
+   independent live verification, golden encoding and the public identity API.
+3. **Bound GitHub identity validation without a vector.** Cache loading validates
+   up to 512 identities and inventory loading up to 4096. Split owner/project
+   once and keep exact ASCII, component, length and tag-prefix rejection rules.
+4. **Parse catalogue numeric keys once.** GNOME selection allocates/parses each
+   accepted version twice (filter and maximum selection). Carry its checked key
+   through selection, preserving stable-series, archive identity and tie policy.
+5. **Reuse the existing offline transport fixture.** The lens identifies duplicate
+   application/native `Metadata` fixtures. Share the existing test owner across
+   unit/integration/subprocess suites; retain every scenario and assertion rather
+   than introducing another test framework or deleting behavior checks.
+
+These target observed work/duplication, not just function size. Generic public
+wire codecs and deployment ordering were deliberately left alone: preserving
+their explicit compatibility/error contracts is more valuable than removing a
+short repeated decoder solely to lower the clone count.
+
+## Stage 1: consume vendor snapshots
+
+Both complete snapshots remain ordered by `Tool::ALL`, including failed reads.
+The component projection consumes previous states and moves their installed
+versions instead of searching/cloning. No build/hold/retry/notification policy
+changes. The existing mixed-success integration owner now also decodes real
+persisted history and checks all five component identities, before/after
+versions and actual-change flags (four activations, one failed tool).
+
+Passed: `cargo test --locked --test native cases::vendor::` (19 tests), strict
+workspace/all-target Clippy, formatting and `git diff --check`; logs `stage1-*`.
+Initial refactor commit: `dcff645`.
