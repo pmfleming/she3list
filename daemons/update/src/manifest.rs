@@ -87,15 +87,16 @@ impl Inspector<'_> {
             && file_identity(&self.root.join("flake.lock"))? == manifest.lock)
     }
     pub async fn capture(&self, frozen: &Path, revision: String) -> Result<Manifest> {
+        let files = tree::entries(frozen)?;
         let mut manifest = Manifest {
             version: 1,
             revision,
-            configuration: frozen_identity(frozen)?,
+            configuration: fingerprint(&serde_json::to_value(&files)?)?,
             lock: file_identity(&frozen.join("flake.lock"))?,
             eligible: false,
             remote_lock: None,
             approval_blocker: None,
-            files: Some(tree::entries(frozen)?),
+            files: Some(files),
         };
         manifest.eligible = self.matches(&manifest).await?;
         if !manifest.eligible {

@@ -72,6 +72,10 @@ async fn manifest_rejects_changes_after_capture_and_preserves_original_lock() {
             .await
             .unwrap();
         let captured = f.json("manifest.json");
+        assert_eq!(
+            encoding::fingerprint(&captured["files"]).unwrap(),
+            captured["configuration"]
+        );
         fs::write(destination.join("root/flake.lock"), "disposable resolution").unwrap();
         match scenario {
             "sibling" => fs::write(f.root().join("dirty-sibling"), "dirty").unwrap(),

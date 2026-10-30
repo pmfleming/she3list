@@ -128,3 +128,16 @@ versions and actual-change flags (four activations, one failed tool).
 Passed: `cargo test --locked --test native cases::vendor::` (19 tests), strict
 workspace/all-target Clippy, formatting and `git diff --check`; logs `stage1-*`.
 Initial refactor commit: `dcff645`.
+
+## Stage 2: one frozen manifest observation
+
+`Inspector::capture` fingerprints and stores one entry map. The public
+`frozen_identity` API remains available; final live matching and remote-pin
+checks are independent and unchanged. The existing ten-scenario manifest owner
+now checks that the stored file map hashes to its configuration fingerprint in
+every scenario. Golden Python-v1/hash tests remain independent encoding oracles.
+
+Passed: `cargo test --locked --test native cases::manifest::` (9 tests),
+`cargo test --locked --test native cases::system::` (10 tests), strict
+workspace/all-target Clippy, formatting and `git diff --check`; logs `stage2-*`.
+Stage 1 commit: `b739c50`.
