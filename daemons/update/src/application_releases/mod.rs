@@ -81,26 +81,17 @@ fn save(directory: &Path, cache: &Cache) -> Result<()> {
 }
 
 pub(crate) fn report(config: &Config) -> Value {
-    let mut value = inventory::read(&config.active_system).map(inventory::Inventory::into_value)
-        .unwrap_or_else(|error| json!({"available":false,
-            "active_system":null,"observed_at":null,"packages":[],"total":0,"error":format!("{error:#}")}));
-    decorate(config, &mut value);
-    value
-}
-fn decorate(config: &Config, inventory: &mut Value) {
-    if inventory["available"] != true {
-        return;
-    }
+    let inventory = match inventory::read(&config.active_system) {
+        Ok(inventory) => inventory,
+        Err(error) => {
+            return json!({"available":false,
+            "active_system":null,"observed_at":null,"packages":[],"total":0,"error":format!("{error:#}")});
+        }
+    };
     let cache = load(&config.state_directory);
     let at = now();
-    for package in inventory["packages"].as_array_mut().into_iter().flatten() {
-        let source = package
-            .as_object_mut()
-            .and_then(|p| p.remove("release_source"))
-            .and_then(|value| serde_json::from_value::<Source>(value).ok());
-        package["release"] = match source {
-            None => Value::Null,
-            Some(source) => {
+    let packages: Vec<_> = inventory.packages.into_iter().map(|mut package| {
+        let release = package.release_source.take().map(|source| {
                 let entry = cache
                     .as_ref()
                     .ok()
@@ -115,9 +106,13 @@ fn decorate(config: &Config, inventory: &mut Value) {
                     "attempted_at":entry.map(|entry| entry.attempted_at),
                     "stale":error.is_some() || !entry.and_then(|entry| entry.checked_at).is_some_and(|checked| recent(checked, at, FRESH_SECONDS)),
                     "error":error})
-            }
-        };
-    }
+        });
+        let mut value = json!(package);
+        value["release"] = release.unwrap_or(Value::Null);
+        value
+    }).collect();
+    json!({"available":true,"active_system":inventory.active,"observed_at":at,
+        "packages":packages,"total":inventory.total,"error":null})
 }
 
 /// The installed CLI supplies embedded paths/CA roots, never arbitrary endpoints.

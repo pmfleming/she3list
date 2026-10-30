@@ -1,9 +1,8 @@
 //! Installed package metadata from the active immutable generation, not a release check.
 use super::Source;
-use crate::{fs, job::now};
+use crate::fs;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use serde_json::{Value, json};
 use std::path::Path;
 
 const MANIFEST: &str = "etc/shelllist/application-inventory.json";
@@ -15,9 +14,9 @@ pub(super) struct Inventory {
     schema_version: u32,
     pub packages: Vec<Package>,
     #[serde(skip)]
-    active: std::path::PathBuf,
+    pub(super) active: std::path::PathBuf,
     #[serde(skip)]
-    total: usize,
+    pub(super) total: usize,
 }
 #[derive(Deserialize, serde::Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Package {
@@ -56,13 +55,6 @@ pub(super) fn read(active: &Path) -> Result<Inventory> {
     inventory.active = active;
     Ok(inventory)
 }
-impl Inventory {
-    pub(super) fn into_value(self) -> Value {
-        json!({"available":true,"active_system":self.active,"observed_at":now(),
-            "packages":self.packages,"total":self.total,"error":null})
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{MANIFEST, MAX_BYTES, read};
@@ -84,12 +76,11 @@ mod tests {
             json!({"schema_version":1,"packages":packages}).to_string(),
         )
         .unwrap();
-        let value = read(&active).unwrap().into_value();
-        assert_eq!(value["total"], 513);
-        assert_eq!(value["packages"].as_array().unwrap().len(), 512);
-        assert_eq!(value["active_system"], system.to_str().unwrap());
-        assert!(value["packages"][0]["version"].is_null());
-        assert!(value.get("latest_version").is_none());
+        let inventory = read(&active).unwrap();
+        assert_eq!(inventory.total, 513);
+        assert_eq!(inventory.packages.len(), 512);
+        assert_eq!(inventory.active, system);
+        assert!(inventory.packages[0].version.is_none());
         assert_eq!(
             std::fs::read(&manifest).unwrap(),
             json!({"schema_version":1,"packages":packages})
@@ -122,9 +113,9 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let value = read(root.path()).unwrap().into_value();
-        assert_eq!(value["total"], 2);
-        assert_eq!(value["packages"][0]["version"], "1.1");
-        assert_eq!(value["packages"][1]["version"], "1.2");
+        let inventory = read(root.path()).unwrap();
+        assert_eq!(inventory.total, 2);
+        assert_eq!(inventory.packages[0].version.as_deref(), Some("1.1"));
+        assert_eq!(inventory.packages[1].version.as_deref(), Some("1.2"));
     }
 }

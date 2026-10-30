@@ -287,6 +287,8 @@ async fn checks_are_deduplicated_cached_read_only_and_keep_failed_last_known_ver
     assert_eq!(view["packages"][0]["release"]["version"], "2.0");
     assert_eq!(view["packages"][1]["release"]["version"], "2.0");
     assert_eq!(view["packages"][0]["version"], "1.0");
+    assert!(view["packages"][0].get("release_source").is_none());
+    assert!(view.get("latest_version").is_none());
     assert_eq!(view["packages"][0]["release"]["stale"], false);
     assert!(view["packages"][2]["release"].is_null());
     assert_eq!(
