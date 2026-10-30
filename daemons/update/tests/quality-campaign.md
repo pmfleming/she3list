@@ -141,3 +141,15 @@ Passed: `cargo test --locked --test native cases::manifest::` (9 tests),
 `cargo test --locked --test native cases::system::` (10 tests), strict
 workspace/all-target Clippy, formatting and `git diff --check`; logs `stage2-*`.
 Stage 1 commit: `b739c50`.
+
+## Stage 3: allocation-free GitHub identity bounds
+
+Validation splits once at the owner separator. Extra separators remain invalid
+project characters; empty/dot/dot-dot components, non-ASCII names, unsupported
+characters and tag-prefix limits keep their prior rules. The existing provider
+owner adds four malformed identities and both sides of the 100-byte bound for
+owner and project (eight extra matrix rows, no new registered test).
+
+Passed: `cargo test --locked --lib application_releases::` (9 tests), strict
+workspace/all-target Clippy, formatting and `git diff --check`; logs `stage3-*`.
+Stage 2 commit: `666f482`.

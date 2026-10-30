@@ -17,17 +17,16 @@ impl Source {
     pub(crate) fn validate(&self) -> bool {
         match self {
             Self::Github { repo, tag_prefix } => {
-                let parts: Vec<_> = repo.split('/').collect();
-                parts.len() == 2
-                    && parts.iter().all(|part| {
+                repo.split_once('/').is_some_and(|(owner, project)| {
+                    [owner, project].into_iter().all(|part| {
                         !part.is_empty()
                             && part.len() <= 100
-                            && ![".", ".."].contains(part)
+                            && ![".", ".."].contains(&part)
                             && part
                                 .bytes()
                                 .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
                     })
-                    && tag_prefix.len() <= 32
+                }) && tag_prefix.len() <= 32
                     && tag_prefix
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))

@@ -77,8 +77,22 @@ fn provider_identity_and_channel_validation() {
         "owner/app?bad",
         "https://evil/app",
         "owner/",
+        "/app",
+        "owner/app/extra",
+        "owner/..",
+        "owner/é",
     ] {
         assert!(!github(repo).validate());
+    }
+    for length in [100, 101] {
+        assert_eq!(
+            github(&format!("{}/app", "o".repeat(length))).validate(),
+            length == 100
+        );
+        assert_eq!(
+            github(&format!("owner/{}", "a".repeat(length))).validate(),
+            length == 100
+        );
     }
     assert_eq!(source.parse(&release("2.0")).unwrap(), "2.0");
     for value in [
