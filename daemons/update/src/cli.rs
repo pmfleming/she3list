@@ -25,7 +25,7 @@ fn privileged() -> Result<()> {
 pub async fn worker(args: &[String]) -> Result<i32> {
     if args == ["--help"] || args.is_empty() {
         println!(
-            "update-worker: status [--json] | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime"
+            "update-worker: status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime"
         );
         return Ok(0);
     }
@@ -39,6 +39,18 @@ pub async fn worker(args: &[String]) -> Result<i32> {
     }
     if args == ["status"] || args == ["status", "--json"] {
         crate::status::print(&config()?, args.len() == 2).await?;
+        return Ok(0);
+    }
+    if args == ["application-status", "--json"] {
+        let config = config()?;
+        // Metadata-only input for the user-owned application catalog. No system
+        // commands, release checks, evaluation, installation or privilege needed.
+        println!(
+            "{}",
+            serde_json::json!({"schema_version":1,
+            "applications":crate::application_releases::report(&config),
+            "tools":vendor::reports(&config)})
+        );
         return Ok(0);
     }
     if args == ["check-applications"] {

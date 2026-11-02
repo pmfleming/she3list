@@ -24,6 +24,14 @@ pub(super) struct Package {
     name: String,
     version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    store_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    desktop_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vendor_tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_source: Option<Source>,
 }
 fn field(value: &str, limit: usize) -> bool {
@@ -45,6 +53,20 @@ pub(super) fn read(active: &Path) -> Result<Inventory> {
         inventory.packages.iter().all(|p| field(&p.name, 160)
             && field(&p.scope, 80)
             && p.version.as_deref().is_none_or(|v| field(v, 80))
+            && p.store_path.as_deref().is_none_or(|v| field(v, 512)
+                && v.starts_with("/nix/store/")
+                && !v[11..].is_empty()
+                && !v[11..].contains('/'))
+            && p.desktop_ids.len() <= 32
+            && p.desktop_ids
+                .iter()
+                .all(|v| field(v, 160) && v.ends_with(".desktop") && !v.contains('/'))
+            && p.kind
+                .as_deref()
+                .is_none_or(|v| matches!(v, "command-line" | "system" | "local-helper"))
+            && p.vendor_tool
+                .as_deref()
+                .is_none_or(|v| matches!(v, "claude" | "codex" | "antigravity" | "pi" | "t3"))
             && p.release_source.as_ref().is_none_or(Source::validate)),
         "Invalid application package metadata"
     );
@@ -59,6 +81,38 @@ pub(super) fn read(active: &Path) -> Result<Inventory> {
 mod tests {
     use super::{MANIFEST, MAX_BYTES, read};
     use serde_json::json;
+    #[test]
+    fn catalog_identity_metadata_is_preserved_and_validated() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("etc/shelllist")).unwrap();
+        let package = json!({"scope":"system","name":"editor","version":"1.0",
+            "store_path":"/nix/store/abc-editor-1.0","desktop_ids":["editor.desktop"],
+            "kind":"command-line","vendor_tool":"codex"});
+        let write = |package| {
+            std::fs::write(
+                root.path().join(MANIFEST),
+                json!({"schema_version":1,"packages":[package]}).to_string(),
+            )
+            .unwrap()
+        };
+        write(package.clone());
+        assert_eq!(
+            serde_json::to_value(&read(root.path()).unwrap().packages[0]).unwrap(),
+            package
+        );
+        for (field, value) in [
+            ("store_path", json!("/tmp/editor")),
+            ("store_path", json!("/nix/store/")),
+            ("desktop_ids", json!(["../editor.desktop"])),
+            ("kind", json!("guessed")),
+            ("vendor_tool", json!("unknown")),
+        ] {
+            let mut invalid = package.clone();
+            invalid[field] = value;
+            write(invalid);
+            assert!(read(root.path()).is_err(), "accepted invalid {field}");
+        }
+    }
     #[test]
     fn reads_only_active_generation_metadata_and_bounds_partial_coverage() {
         let root = tempfile::tempdir().unwrap();

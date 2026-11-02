@@ -36,6 +36,7 @@ update-worker approve-current /absolute/successful-rebuild-manifest
 update-worker ai-update
 update-worker ai-stale
 update-worker check-applications
+update-worker application-status --json
 update-worker check-runtime
 
 ai-tools update|check [claude|codex|antigravity|pi|t3|all]
@@ -155,6 +156,17 @@ release check. Reads resolve NixOS etc symlinks, require a regular file, cap inp
 at 1 MiB/4096 entries and publish at most 512 sorted unique entries plus the total.
 Missing, malformed or oversized manifests report unavailable independently of
 system/tools/history. No evaluation, build, network or mutation occurs during status.
+
+`application-status --json` exposes only this inventory and managed-tool receipts
+for app-daemon's shared Turso catalog. It is unprivileged and performs no system
+command, release check or installation. The host inventory additionally supplies
+the exact `store_path`, reviewed `desktop_ids`, a package-only `kind`
+(`command-line`, `system`, or `local-helper`), and optional `vendor_tool` identity.
+The worker validates and preserves these fields. app-daemon owns catalog storage,
+desktop identity joins and user category preferences; the worker remains the owner
+of update observations and operations. Deploy the inventory, worker, app-daemon
+and Shelllist together. Existing release coverage is not expanded by identity
+mapping, and unsupported upstream versions remain unknown.
 
 Packages may additionally declare an explicit `release_source`: a
 `{"provider":"github","repo":"owner/project","tag_prefix":"v"}` stable-release
