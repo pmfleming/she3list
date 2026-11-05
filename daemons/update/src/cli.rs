@@ -118,9 +118,7 @@ fn print_status(config: &Config, json: bool) -> Result<()> {
                 .as_deref()
                 .unwrap_or("bootstrap fallback"),
             state.latest_version.as_deref().unwrap_or("unknown"),
-            serde_json::to_value(state.phase)?
-                .as_str()
-                .unwrap_or("unknown"),
+            state.phase.as_str(),
             if state.stale { " (stale check)" } else { "" },
             stamp(state.last_successful_check),
             stamp(state.last_activation)

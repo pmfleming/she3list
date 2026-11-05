@@ -1,5 +1,5 @@
 use crate::{
-    common::{Fixture, cli, wait_for},
+    common::{Fixture, cli, terminate, wait_for},
     metadata::Metadata,
 };
 use serde_json::{Value, json};
@@ -788,19 +788,7 @@ async fn cancellation_cleans_candidate_groups_and_releases_all_locks() {
         .spawn()
         .unwrap();
     wait_for(&h.f.root().join("started")).await;
-    nix::sys::signal::kill(
-        nix::unistd::Pid::from_raw(child.id().unwrap() as i32),
-        nix::sys::signal::Signal::SIGTERM,
-    )
-    .unwrap();
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(10), child.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .code(),
-        Some(143)
-    );
+    assert_eq!(terminate(&mut child, 10).await.code(), Some(143));
     assert_eq!(h.job()["status"], "interrupted");
     assert!(h.profiles().installed(Tool::Pi).unwrap().is_none());
     assert!(h.state(Tool::Pi).build_failure.is_none());

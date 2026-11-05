@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitStatus},
     time::Duration,
 };
 use update_worker::{
@@ -16,6 +16,16 @@ use update_worker::{
 
 pub fn cli(binary: &str, args: &[&str]) -> std::process::Output {
     Command::new(binary).args(args).output().unwrap()
+}
+
+/// Bound termination of a spawned worker while retaining each caller's exit assertions.
+pub async fn terminate(child: &mut tokio::process::Child, seconds: u64) -> ExitStatus {
+    let pid = nix::unistd::Pid::from_raw(child.id().unwrap() as i32);
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM).unwrap();
+    tokio::time::timeout(Duration::from_secs(seconds), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 pub struct Fixture {

@@ -159,10 +159,7 @@ async fn archive_batches_git_reads_and_exports_only_committed_source_with_live_l
         f.source().stage().await.unwrap().identity().unwrap()
     );
     assert_eq!(report["lock_hash"], update_worker::fs::hash(b"live lock"));
-    assert_eq!(
-        fs::read(f.root().join("flake/source")).unwrap(),
-        b"unapproved edit"
-    );
+    assert_eq!(f.read("flake/source"), b"unapproved edit");
 }
 
 #[tokio::test]
@@ -293,7 +290,7 @@ async fn overall_status_is_read_only_and_reports_baseline_drift_and_legacy_age()
     let report = update_worker::status::report(&f.config).await.unwrap();
     assert!(report["system"]["staged_for_next_boot"].is_null());
     assert_eq!(
-        fs::read(f.root().join("state/transaction.json")).unwrap(),
+        f.read("state/transaction.json"),
         b"pending private transaction"
     );
 }

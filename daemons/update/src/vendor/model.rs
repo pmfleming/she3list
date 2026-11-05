@@ -118,6 +118,20 @@ pub enum ToolPhase {
     Held,
     Failed,
 }
+impl ToolPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NeverChecked => "never-checked",
+            Self::Checking => "checking",
+            Self::Building => "building",
+            Self::Available => "available",
+            Self::Current => "current",
+            Self::Activated => "activated",
+            Self::Held => "held",
+            Self::Failed => "failed",
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Hold {
     pub since: u64,

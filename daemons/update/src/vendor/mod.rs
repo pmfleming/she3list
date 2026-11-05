@@ -96,16 +96,12 @@ async fn update_inner(
         ));
         return Ok(false);
     }
-    if check_only {
+    if current || check_only {
         state.phase = if current {
             ToolPhase::Current
         } else {
             ToolPhase::Available
         };
-        return Ok(true);
-    }
-    if current {
-        state.phase = ToolPhase::Current;
         return Ok(true);
     }
     state.phase = ToolPhase::Building;
@@ -137,14 +133,6 @@ async fn update_inner(
 fn incident_keys(states: &[ToolState]) -> Vec<String> {
     states.iter().filter_map(ToolState::incident).collect()
 }
-fn reconcile_incidents(previous: Vec<String>, active: &[String]) -> (Vec<String>, bool) {
-    let seen: Vec<_> = previous
-        .into_iter()
-        .filter(|key| active.contains(key))
-        .collect();
-    let fresh = active.iter().any(|key| !seen.contains(key));
-    (seen, fresh)
-}
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct NotificationState {
@@ -153,8 +141,8 @@ struct NotificationState {
 }
 impl NotificationState {
     fn reconcile(&mut self, active: &[String], now: u64, interval: u64) -> bool {
-        let (seen, fresh) = reconcile_incidents(std::mem::take(&mut self.incidents), active);
-        self.incidents = seen;
+        self.incidents.retain(|key| active.contains(key));
+        let fresh = active.iter().any(|key| !self.incidents.contains(key));
         // Retain the last successful delivery time even while recovering or
         // throttled. Pending incidents are acknowledged only after delivery.
         fresh && self.at.is_none_or(|at| now.saturating_sub(at) >= interval)
@@ -256,17 +244,17 @@ pub async fn batch(
             let error = state
                 .problem()
                 .map(|message| message.chars().take(1200).collect());
-            Ok(shelllist_update_status::ComponentResult {
+            shelllist_update_status::ComponentResult {
                 name: state.tool.to_string(),
                 before: old.installed_version,
                 after: state.installed_version,
                 changed,
-                phase: serde_json::from_value(serde_json::to_value(state.phase)?)?,
+                phase: state.phase.as_str().into(),
                 error,
                 incident,
-            })
+            }
         })
-        .collect::<Result<_>>()?;
+        .collect();
     status.phase(phase)?;
     if config.notification_owner == shelllist_update_status::NotificationOwner::Legacy
         && let Err(notification) = notify(&profiles, outcome.error.as_deref()).await
@@ -352,9 +340,25 @@ pub fn reports(config: &Config) -> Vec<ToolState> {
 
 #[cfg(test)]
 mod notification_tests {
-    use super::{NotificationState, Tool, ToolState, incident_keys, reconcile_incidents};
+    use super::{NotificationState, Tool, ToolPhase, ToolState, incident_keys};
     #[test]
-    fn failure_keys_ignore_diagnostic_bodies_but_preserve_distinct_summaries() {
+    fn phase_wire_names_and_failure_keys_preserve_identity() -> serde_json::Result<()> {
+        for phase in [
+            ToolPhase::NeverChecked,
+            ToolPhase::Checking,
+            ToolPhase::Building,
+            ToolPhase::Available,
+            ToolPhase::Current,
+            ToolPhase::Activated,
+            ToolPhase::Held,
+            ToolPhase::Failed,
+        ] {
+            assert_eq!(serde_json::to_value(phase)?, phase.as_str());
+            assert_eq!(
+                serde_json::from_value::<ToolPhase>(phase.as_str().into())?,
+                phase
+            );
+        }
         let mut state = ToolState::empty(Tool::T3);
         state.fail("command nix-build exited with status 1\n/tmp/first: timing 1ms");
         let first = incident_keys(std::slice::from_ref(&state));
@@ -362,6 +366,7 @@ mod notification_tests {
         assert_eq!(incident_keys(std::slice::from_ref(&state)), first);
         state.fail("release metadata is invalid\nnew details");
         assert_ne!(incident_keys(&[state]), first);
+        Ok(())
     }
     #[test]
     fn throttling_preserves_delivery_time_and_never_acknowledges_pending_incidents() {
@@ -387,23 +392,23 @@ mod notification_tests {
         assert!(state.incidents.is_empty());
         assert!(!state.reconcile(&next, 180, 60));
         assert!(state.reconcile(&next, 221, 60));
+        // Partial recovery preserves delivered keys; a new component stays
+        // pending through throttling and a recurrence must alert again.
+        state.delivered(first.clone(), 221);
+        let both = vec![first[0].clone(), next[0].clone()];
+        for (active, at, due, retained) in [(&both, 222, false, &first), (&both, 281, true, &first)]
+        {
+            assert_eq!(state.reconcile(active, at, 60), due);
+            assert_eq!(&state.incidents, retained);
+        }
+        state.delivered(both, 281);
+        assert!(!state.reconcile(&first, 282, 60));
+        assert_eq!(state.incidents, first);
+        assert!(!state.reconcile(&[], 283, 60));
+        assert!(!state.reconcile(&first, 284, 60));
+        assert!(state.reconcile(&first, 341, 60));
         let mut legacy: NotificationState = serde_json::from_str(r#"{"at":10}"#).unwrap();
         assert!(!legacy.reconcile(&first, 20, 60));
         assert!(legacy.reconcile(&first, 70, 60));
-    }
-    #[test]
-    fn incidents_alert_once_recover_independently_and_realert_on_recurrence() {
-        let first = vec!["t3:build:a".into()];
-        let (seen, fresh) = reconcile_incidents(Vec::new(), &first);
-        assert!(fresh && seen.is_empty()); // no delivery yet: don't acknowledge
-        let (seen, fresh) = reconcile_incidents(first.clone(), &first);
-        assert!(!fresh && seen == first);
-        let next = vec!["t3:build:a".into(), "pi:build:b".into()];
-        assert!(reconcile_incidents(first.clone(), &next).1);
-        let (seen, fresh) = reconcile_incidents(next, &first);
-        assert!(!fresh && seen == first);
-        let (seen, fresh) = reconcile_incidents(seen, &[]);
-        assert!(!fresh && seen.is_empty());
-        assert!(reconcile_incidents(seen, &first).1);
     }
 }

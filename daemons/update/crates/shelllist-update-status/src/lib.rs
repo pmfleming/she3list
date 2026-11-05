@@ -49,7 +49,45 @@ impl fmt::Display for InvalidRecord {
 }
 impl std::error::Error for InvalidRecord {}
 
+// Each public DTO keeps its validation and diagnostics; byte bounds and JSON
+// mechanics share one implementation so readers and writers cannot drift.
+struct WireFormat<T> {
+    limit: usize,
+    oversized: &'static str,
+    malformed: &'static str,
+    encoding: &'static str,
+    validate: fn(&T) -> Result<(), InvalidRecord>,
+}
+impl<T: Serialize + serde::de::DeserializeOwned> WireFormat<T> {
+    fn check_size(&self, bytes: &[u8]) -> Result<(), InvalidRecord> {
+        if bytes.len() > self.limit {
+            return Err(InvalidRecord(self.oversized.into()));
+        }
+        Ok(())
+    }
+    fn decode(&self, bytes: &[u8]) -> Result<T, InvalidRecord> {
+        self.check_size(bytes)?;
+        let record =
+            serde_json::from_slice(bytes).map_err(|_| InvalidRecord(self.malformed.into()))?;
+        (self.validate)(&record)?;
+        Ok(record)
+    }
+    fn encode(&self, record: &T) -> Result<Vec<u8>, InvalidRecord> {
+        (self.validate)(record)?;
+        let bytes = serde_json::to_vec(record).map_err(|_| InvalidRecord(self.encoding.into()))?;
+        self.check_size(&bytes)?;
+        Ok(bytes)
+    }
+}
+
 impl Readiness {
+    const WIRE: crate::WireFormat<Self> = crate::WireFormat {
+        limit: MAX_BYTES,
+        oversized: "Update readiness exceeds size limit",
+        malformed: "Malformed update readiness record",
+        encoding: "Cannot encode update readiness record",
+        validate: Self::validate,
+    };
     pub fn new(generation: u64, candidate: Option<Candidate>) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
@@ -98,51 +136,51 @@ impl Readiness {
 
     /// The worker's writer and bar's reader use the same bounded wire decoder.
     pub fn decode(bytes: &[u8]) -> Result<Self, InvalidRecord> {
-        if bytes.len() > MAX_BYTES {
-            return Err(InvalidRecord("Update readiness exceeds size limit".into()));
-        }
-        let record: Self = serde_json::from_slice(bytes)
-            .map_err(|_| InvalidRecord("Malformed update readiness record".into()))?;
-        record.validate()?;
-        Ok(record)
+        Self::WIRE.decode(bytes)
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, InvalidRecord> {
-        self.validate()?;
-        let bytes = serde_json::to_vec(self)
-            .map_err(|_| InvalidRecord("Cannot encode update readiness record".into()))?;
-        if bytes.len() > MAX_BYTES {
-            return Err(InvalidRecord("Update readiness exceeds size limit".into()));
-        }
-        Ok(bytes)
+        Self::WIRE.encode(self)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, MAX_BYTES, Readiness};
+    use super::{MAX_BYTES, Readiness};
+    use serde_json::{Value, json};
 
     #[test]
-    fn additive_fields_within_v1_are_compatible_but_required_candidate_fields_are_not_optional() {
-        let good = Readiness::new(
-            1,
-            Some(Candidate {
-                revision: "revision".into(),
-                source_hash: "a".repeat(64),
-                lock_hash: "b".repeat(64),
-                base_hash: "c".repeat(64),
-                created_at: 1,
-                auto_apply: false,
-                system: "/nix/store/candidate".into(),
-            }),
-        );
+    fn readiness_wire_validation_and_bounds() -> Result<(), Box<dyn std::error::Error>> {
+        let candidate = serde_json::from_value(json!({
+            "revision":"revision", "source_hash":"a".repeat(64), "lock_hash":"b".repeat(64),
+            "base_hash":"c".repeat(64), "created_at":1, "auto_apply":false,
+            "system":"/nix/store/candidate"
+        }))?;
+        let good = Readiness::new(1, Some(candidate));
+        let decode = |value: &Value| Readiness::decode(value.to_string().as_bytes());
         let mut extended = serde_json::to_value(&good).unwrap();
         extended["future_display_hint"] = true.into();
         extended["candidate"]["future_field"] = true.into();
+        assert_eq!(decode(&extended)?, good);
+        let empty = Readiness::new(1, None);
+        assert_eq!(Readiness::decode(&empty.encode()?)?, empty);
+        assert!(Readiness::decode(b"{").is_err());
+        let mut padded = empty.encode()?;
+        padded.resize(MAX_BYTES, b' ');
+        assert!(Readiness::decode(&padded).is_ok());
+        padded.push(b' ');
+        let too_large = Readiness::WIRE.oversized;
         assert_eq!(
-            Readiness::decode(&serde_json::to_vec(&extended).unwrap()).unwrap(),
-            good
+            Readiness::decode(&padded).unwrap_err().to_string(),
+            too_large
         );
+        let mut oversized = good.clone();
+        oversized
+            .candidate
+            .as_mut()
+            .ok_or("missing candidate")?
+            .revision = "x".repeat(MAX_BYTES);
+        assert_eq!(oversized.encode().unwrap_err().to_string(), too_large);
         for key in [
             "revision",
             "source_hash",
@@ -153,42 +191,28 @@ mod tests {
             "system",
         ] {
             let mut partial = extended.clone();
-            partial["candidate"].as_object_mut().unwrap().remove(key);
-            assert!(
-                Readiness::decode(&serde_json::to_vec(&partial).unwrap()).is_err(),
-                "{key}"
-            );
+            partial["candidate"]
+                .as_object_mut()
+                .ok_or("missing candidate object")?
+                .remove(key);
+            assert!(decode(&partial).is_err(), "{key}");
         }
-        for (key, value) in [
-            ("revision", " ".into()),
-            ("source_hash", "g".repeat(64)),
-            ("lock_hash", "a".repeat(63)),
-            ("base_hash", "é".repeat(32)),
-            ("system", "relative".into()),
-            ("system", "/nix/store/../escape".into()),
+        for (path, value) in [
+            ("/schema_version", 2.into()),
+            ("/generation", 0.into()),
+            ("/ready", false.into()),
+            ("/candidate", Value::Null),
+            ("/candidate/revision", " ".into()),
+            ("/candidate/source_hash", "g".repeat(64).into()),
+            ("/candidate/lock_hash", "a".repeat(63).into()),
+            ("/candidate/base_hash", "é".repeat(32).into()),
+            ("/candidate/system", "relative".into()),
+            ("/candidate/system", "/nix/store/../escape".into()),
         ] {
             let mut invalid = extended.clone();
-            invalid["candidate"][key] = value.into();
-            assert!(
-                Readiness::decode(&serde_json::to_vec(&invalid).unwrap()).is_err(),
-                "{key}"
-            );
+            *invalid.pointer_mut(path).ok_or("missing fixture field")? = value;
+            assert!(decode(&invalid).is_err(), "{path}");
         }
-    }
-
-    #[test]
-    fn rejects_unknown_versions_partial_candidates_and_inconsistent_readiness() {
-        let empty = Readiness::new(1, None);
-        assert_eq!(Readiness::decode(&empty.encode().unwrap()).unwrap(), empty);
-        for value in [
-            serde_json::json!({"schema_version": 2, "generation": 1, "ready": false, "candidate": null}),
-            serde_json::json!({"schema_version": 1, "generation": 0, "ready": false, "candidate": null}),
-            serde_json::json!({"schema_version": 1, "generation": 1, "ready": true, "candidate": null}),
-            serde_json::json!({"schema_version": 1, "generation": 1, "ready": true, "candidate": {"revision": "partial"}}),
-        ] {
-            assert!(Readiness::decode(&serde_json::to_vec(&value).unwrap()).is_err());
-        }
-        assert!(Readiness::decode(b"{").is_err());
-        assert!(Readiness::decode(&vec![b' '; MAX_BYTES + 1]).is_err());
+        Ok(())
     }
 }

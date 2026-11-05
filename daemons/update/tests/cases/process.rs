@@ -1,4 +1,4 @@
-use crate::common::{Fixture, wait_for};
+use crate::common::{Fixture, terminate, wait_for};
 use std::{sync::atomic::Ordering, time::Duration};
 
 #[tokio::test]
@@ -9,18 +9,15 @@ async fn subprocess_output_is_complete_bounded_and_not_success_on_error() {
         f.runner.run(output, &[] as &[&str]).await.unwrap(),
         b"complete output"
     );
-    assert!(
-        f.runner
-            .run(f.effect("failure", "exit-error"), &[] as &[&str])
-            .await
-            .is_err()
-    );
-    assert!(
-        f.runner
-            .run(f.effect("huge", "huge-output"), &[] as &[&str])
-            .await
-            .is_err()
-    );
+    for role in ["exit-error", "huge-output"] {
+        assert!(
+            f.runner
+                .run(f.effect(role, role), &[] as &[&str])
+                .await
+                .is_err(),
+            "{role}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -119,18 +116,7 @@ async fn source_command_cancellation_drains_nested_process_groups() {
         .spawn()
         .unwrap();
     wait_for(&f.root().join("started")).await;
-    nix::sys::signal::kill(
-        nix::unistd::Pid::from_raw(child.id().unwrap() as i32),
-        nix::sys::signal::Signal::SIGTERM,
-    )
-    .unwrap();
-    assert!(
-        !tokio::time::timeout(Duration::from_secs(2), child.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success()
-    );
+    assert!(!terminate(&mut child, 2).await.success());
     f.mark("allow-effect");
     tokio::time::sleep(Duration::from_millis(850)).await;
     assert!(!f.root().join("escaped").exists());

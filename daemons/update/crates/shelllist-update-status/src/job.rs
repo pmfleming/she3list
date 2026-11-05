@@ -58,14 +58,15 @@ pub struct JobStatus {
     pub error: Option<String>,
 }
 impl JobStatus {
+    const WIRE: crate::WireFormat<Self> = crate::WireFormat {
+        limit: JOB_MAX_BYTES,
+        oversized: "Worker status exceeds size limit",
+        malformed: "Malformed worker status",
+        encoding: "Cannot encode worker status",
+        validate: Self::validate,
+    };
     pub fn decode(bytes: &[u8]) -> Result<Self, InvalidRecord> {
-        if bytes.len() > JOB_MAX_BYTES {
-            return Err(InvalidRecord("Worker status exceeds size limit".into()));
-        }
-        let record: Self = serde_json::from_slice(bytes)
-            .map_err(|_| InvalidRecord("Malformed worker status".into()))?;
-        record.validate()?;
-        Ok(record)
+        Self::WIRE.decode(bytes)
     }
     pub fn validate(&self) -> Result<(), InvalidRecord> {
         if self.schema_version != JOB_SCHEMA_VERSION {
@@ -76,13 +77,7 @@ impl JobStatus {
         Ok(())
     }
     pub fn encode(&self) -> Result<Vec<u8>, InvalidRecord> {
-        self.validate()?;
-        let bytes = serde_json::to_vec(self)
-            .map_err(|_| InvalidRecord("Cannot encode worker status".into()))?;
-        if bytes.len() > JOB_MAX_BYTES {
-            return Err(InvalidRecord("Worker status exceeds size limit".into()));
-        }
-        Ok(bytes)
+        Self::WIRE.encode(self)
     }
 }
 

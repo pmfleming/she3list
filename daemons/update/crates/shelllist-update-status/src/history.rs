@@ -41,6 +41,13 @@ pub fn valid_run_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 impl RunRecord {
+    const WIRE: crate::WireFormat<Self> = crate::WireFormat {
+        limit: HISTORY_MAX_BYTES,
+        oversized: "Update history record too large",
+        malformed: "Malformed update history record",
+        encoding: "Cannot encode update history",
+        validate: Self::validate,
+    };
     pub fn validate(&self) -> Result<(), InvalidRecord> {
         self.job.validate()?;
         if self.schema_version != HISTORY_VERSION
@@ -69,22 +76,10 @@ impl RunRecord {
         Ok(())
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, InvalidRecord> {
-        if bytes.len() > HISTORY_MAX_BYTES {
-            return Err(InvalidRecord("Update history record too large".into()));
-        }
-        let record: Self = serde_json::from_slice(bytes)
-            .map_err(|_| InvalidRecord("Malformed update history record".into()))?;
-        record.validate()?;
-        Ok(record)
+        Self::WIRE.decode(bytes)
     }
     pub fn encode(&self) -> Result<Vec<u8>, InvalidRecord> {
-        self.validate()?;
-        let bytes = serde_json::to_vec(self)
-            .map_err(|_| InvalidRecord("Cannot encode update history".into()))?;
-        if bytes.len() > HISTORY_MAX_BYTES {
-            return Err(InvalidRecord("Update history record too large".into()));
-        }
-        Ok(bytes)
+        Self::WIRE.encode(self)
     }
     pub fn outcome(&self) -> &'static str {
         match self.job.status {
@@ -138,28 +133,26 @@ impl RunRecord {
 
 #[cfg(test)]
 mod tests {
-    use super::{ComponentResult, HISTORY_MAX_BYTES, JobState, Phase, RunRecord, valid_run_id};
-    #[test]
-    fn outcomes_require_actual_changes_and_never_promote_readiness_to_activation() {
-        let mut record: RunRecord = serde_json::from_value(serde_json::json!({
+    use super::{HISTORY_MAX_BYTES, JobState, Phase, RunRecord, valid_run_id};
+    fn record() -> RunRecord {
+        serde_json::from_value(serde_json::json!({
             "schema_version":1,"lane":"ai-tools","notification_owner":"desktop","components":[],
             "job":{"schema_version":1,"id":"run-1","operation":"ai-update","status":"completed","phase":"activated",
             "started_at":1,"updated_at":2,"finished_at":2,"pid":1,"boot_id":"boot","process_start":"1","exit_code":0,"error":null}
-        })).unwrap();
+        })).unwrap()
+    }
+    #[test]
+    fn outcomes_require_actual_changes_and_never_promote_readiness_to_activation() {
+        let mut record = record();
         assert_eq!(
             record.outcome(),
             "current",
             "an old activation is not a new change"
         );
-        record.components.push(ComponentResult {
-            name: "tool".into(),
-            before: Some("1".into()),
-            after: Some("2".into()),
-            changed: true,
-            phase: "activated".into(),
-            error: None,
-            incident: None,
-        });
+        record.components = serde_json::from_value(serde_json::json!([
+            {"name":"tool","before":"1","after":"2","changed":true,"phase":"activated","error":null}
+        ]))
+        .unwrap();
         assert_eq!(record.outcome(), "activated");
         record.job.status = JobState::Failed;
         assert_eq!(record.outcome(), "partial");
@@ -180,12 +173,10 @@ mod tests {
 
     #[test]
     fn component_incidents_are_optional_but_bounded_and_printable() {
-        let mut record: RunRecord = serde_json::from_value(serde_json::json!({
-            "schema_version":1,"lane":"ai-tools","notification_owner":"desktop",
-            "job":{"schema_version":1,"id":"run-1","operation":"ai-update","status":"failed","phase":"blocked",
-                "started_at":1,"updated_at":2,"finished_at":2,"pid":1,"boot_id":"boot","process_start":"1","exit_code":1,"error":null},
-            "components":[{"name":"pi","phase":"failed","before":null,"after":null,"changed":false,"error":"build failed"}]
-        })).unwrap();
+        let mut record = record();
+        record.components = serde_json::from_value(serde_json::json!([
+            {"name":"pi","phase":"failed","before":null,"after":null,"changed":false,"error":"build failed"}
+        ])).unwrap();
         assert!(
             record.encode().is_ok(),
             "old records need no incident field"
