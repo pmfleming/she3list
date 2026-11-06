@@ -15,7 +15,7 @@ use tokio::{
     time::Instant,
 };
 use zbus::{Connection, fdo, message::Header};
-use zvariant::{Type, Value};
+use zvariant::Type;
 
 pub(crate) mod client;
 mod mgmt;
@@ -87,32 +87,15 @@ struct SystemBackend;
 #[async_trait]
 impl Backend for SystemBackend {
     async fn authorize(&self, connection: &Connection, sender: &str) -> fdo::Result<()> {
-        let proxy = zbus::Proxy::new(
+        let sender = zbus::names::UniqueName::try_from(sender).map_err(failed)?;
+        shelllist_daemon_tokio::authorize_polkit(
             connection,
-            "org.freedesktop.PolicyKit1",
-            "/org/freedesktop/PolicyKit1/Authority",
-            "org.freedesktop.PolicyKit1.Authority",
+            &sender,
+            ACTION,
+            Duration::from_secs(1),
+            false,
         )
         .await
-        .map_err(failed)?;
-        let subject = (
-            "system-bus-name",
-            HashMap::from([("name", Value::from(sender))]),
-        );
-        let details = HashMap::<&str, &str>::new();
-        // Never open an authentication prompt from telemetry polling. Polkit
-        // derives uid/session from the unique bus sender, not a supplied PID/uid.
-        let (authorized, _, _): (bool, bool, HashMap<String, String>) = proxy
-            .call("CheckAuthorization", &(subject, ACTION, details, 0_u32, ""))
-            .await
-            .map_err(failed)?;
-        if authorized {
-            Ok(())
-        } else {
-            Err(fdo::Error::AccessDenied(
-                "connected RSSI read not authorized".into(),
-            ))
-        }
     }
 
     async fn connected(

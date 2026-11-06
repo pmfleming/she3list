@@ -234,7 +234,8 @@ impl Authority {
         assert_eq!(subject.1.len(), 1);
         assert_eq!(action, ACTION);
         assert_eq!(flags, 0, "polling must never prompt for authentication");
-        assert!(details.is_empty() && cancellation_id.is_empty());
+        assert!(details.is_empty());
+        assert!(!cancellation_id.is_empty());
         (self.allowed.load(Ordering::SeqCst), false, HashMap::new())
     }
 }
