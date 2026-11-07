@@ -12,6 +12,7 @@ pub(crate) enum Source {
     Gnome { project: String },
     ChromeStable,
     VscodeStable,
+    KernelStable,
 }
 impl Source {
     pub(crate) fn validate(&self) -> bool {
@@ -33,7 +34,7 @@ impl Source {
             }
             Self::Archive { project } => catalogue::archive_url(project).is_some(),
             Self::Gnome { project } => catalogue::gnome_project(project),
-            Self::ChromeStable | Self::VscodeStable => true,
+            Self::ChromeStable | Self::VscodeStable | Self::KernelStable => true,
         }
     }
     pub(crate) fn url(&self) -> String {
@@ -43,6 +44,7 @@ impl Source {
             Self::Gnome { project } => format!("https://download.gnome.org/sources/{project}/cache.json"),
             Self::ChromeStable => "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Linux&num=1".into(),
             Self::VscodeStable => "https://update.code.visualstudio.com/api/update/linux-x64/stable/latest".into(),
+            Self::KernelStable => "https://www.kernel.org/releases.json".into(),
         }
     }
     pub(crate) fn parse(&self, bytes: &[u8]) -> Result<String> {
@@ -58,6 +60,27 @@ impl Source {
         let version = match self {
             Self::Archive { .. } => unreachable!("archive parsed above"),
             Self::Gnome { project } => return catalogue::gnome(project, &value),
+            Self::KernelStable => {
+                let version = value["latest_stable"]["version"]
+                    .as_str()
+                    .context("Missing latest stable kernel version")?;
+                ensure!(
+                    version.split('.').count() >= 2
+                        && version.split('.').all(
+                            |part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+                        )
+                        && value["releases"].as_array().is_some_and(|releases| releases
+                            .iter()
+                            .any(|release| release["version"] == version
+                                && release["iseol"] == false
+                                && matches!(
+                                    release["moniker"].as_str(),
+                                    Some("stable" | "mainline")
+                                ))),
+                    "Latest stable kernel is not a supported public release"
+                );
+                version
+            }
             Self::Github { tag_prefix, .. } => {
                 ensure!(
                     value["draft"] == false && value["prerelease"] == false,

@@ -94,6 +94,92 @@ fn provider_identity_and_channel_validation() {
     );
 }
 #[test]
+fn kernel_latest_stable_excludes_release_candidates_and_eol() {
+    let source = Source::KernelStable;
+    assert!(source.validate());
+    assert_eq!(source.url(), "https://www.kernel.org/releases.json");
+    let mut value = json!({"latest_stable":{"version":"6.19.2"},"releases":[
+        {"moniker":"mainline","version":"7.0-rc1","iseol":false},
+        {"moniker":"stable","version":"6.19.2","iseol":false},
+        {"moniker":"longterm","version":"6.12.99","iseol":false}
+    ]});
+    assert_eq!(
+        source.parse(&serde_json::to_vec(&value).unwrap()).unwrap(),
+        "6.19.2"
+    );
+    for version in ["7.0-rc1", "6.12.99", "99.0", "6..2", ""] {
+        value["latest_stable"]["version"] = json!(version);
+        assert!(source.parse(&serde_json::to_vec(&value).unwrap()).is_err());
+    }
+    value["latest_stable"]["version"] = json!("6.19.2");
+    value["releases"][1]["iseol"] = json!(true);
+    assert!(source.parse(&serde_json::to_vec(&value).unwrap()).is_err());
+    // A final mainline release can be latest_stable before the first patch.
+    value["releases"][1]["iseol"] = json!(false);
+    value["releases"][1]["moniker"] = json!("mainline");
+    assert_eq!(
+        source.parse(&serde_json::to_vec(&value).unwrap()).unwrap(),
+        "6.19.2"
+    );
+    assert!(source.parse(br#"{"releases":[]}"#).is_err());
+}
+
+#[tokio::test]
+async fn system_versions_flow_from_generation_through_release_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let config = config(root.path());
+    let hyprland = github("hyprwm/Hyprland");
+    inventory(
+        &config,
+        &[Some(Source::KernelStable), Some(hyprland.clone())],
+    );
+    let manifest = config
+        .active_system
+        .join("etc/shelllist/application-inventory.json");
+    let mut data: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    data["packages"][0]["name"] = json!("linux");
+    data["packages"][0]["version"] = json!("6.18.9");
+    data["packages"][1]["name"] = json!("hyprland");
+    data["packages"][1]["version"] = json!("0.53.0");
+    fs::write_json(&manifest, &data, 0o644).unwrap();
+    let client = Fake {
+        responses: BTreeMap::from([
+            (Source::KernelStable.url(), br#"{"latest_stable":{"version":"6.19.2"},"releases":[{"moniker":"stable","version":"6.19.2","iseol":false}]}"#.to_vec()),
+            (hyprland.url(), release("0.54.0")),
+        ]),
+        ..Default::default()
+    };
+    let at = now();
+    assert_eq!(check_with_metadata(&config, &client, at).await.unwrap(), 0);
+    let view = report(&config);
+    let packages = view["packages"].as_array().unwrap();
+    let kernel = packages.iter().find(|p| p["name"] == "linux").unwrap();
+    assert_eq!(kernel["version"], "6.18.9");
+    assert_eq!(kernel["release"]["version"], "6.19.2");
+    assert_eq!(kernel["release"]["source"], Source::KernelStable.url());
+    let compositor = packages.iter().find(|p| p["name"] == "hyprland").unwrap();
+    assert_eq!(compositor["version"], "0.53.0");
+    assert_eq!(compositor["release"]["version"], "0.54.0");
+    assert_eq!(client.requests.lock().unwrap().len(), 2);
+    assert_eq!(
+        check_with_metadata(&config, &Fake::default(), at + FRESH_SECONDS)
+            .await
+            .unwrap(),
+        1
+    );
+    let failed = report(&config);
+    let kernel = failed["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "linux")
+        .unwrap();
+    assert_eq!(kernel["release"]["version"], "6.19.2");
+    assert_eq!(kernel["release"]["stale"], true);
+    assert_eq!(kernel["release"]["checked_at"], at);
+}
+#[test]
 fn catalogues_select_numeric_stable_versions_only() {
     let archive = Source::Archive {
         project: "acl".into(),

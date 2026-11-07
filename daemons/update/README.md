@@ -213,6 +213,14 @@ Malformed/oversized/symlink caches leave local versions readable but release
 values unavailable; only a real check may replace the cache. Cancellation retains
 completed atomic observations without publishing an interrupted read as success.
 
+The `kernel-stable` provider reads `https://www.kernel.org/releases.json` and
+validates `latest_stable.version` against a matching non-EOL stable/final-mainline
+entry. RCs and linux-next are excluded. This is the newest upstream stable release,
+not necessarily the latest patch for the installed LTS branch or the host's Nix
+target. The host inventories its selected kernel as `linux`; installed package
+metadata is from the active generation, not evidence of the running kernel.
+Shelllist's System tab shows this and Hyprland beside their cached stable releases.
+
 The host's `modules/application-inventory.nix` owns reviewed source mappings and
 the `nixos-update-application-releases` service/timer (ten minutes after boot,
 then hourly with jitter). The expanded mappings cover common desktop tools and
