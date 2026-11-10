@@ -23,7 +23,7 @@ Moved manual rebuild orchestration, reporting and their tests from the host into
 this project; the host supplies paths through lib.mkRebuild. Shared framework
 source is supplied to Nix packaging and the host follows its existing input.
 
-Validation: session suite 57 passed, one pre-existing ignored subprocess helper;
+Validation: session suite 57 passed, one pre-existing ignored performance probe;
 real private-bus tray registration/activation/restart passes. Manual rebuild
 report tests and shell/Nix parsing pass. bar-daemon-core compiles through the
 adapter. Shared dependency audit passes with 53 dependencies. Existing session
@@ -40,7 +40,7 @@ separate. The new Nix session module is opt-in until consumer cutover. Existing
 system/tool unit definitions and their shared service composition moved from the
 host to update-daemon without changing schedules or execution semantics.
 
-Validation: 60 session tests pass, one existing helper ignored, including a real
+Validation: 60 session tests pass, one existing performance probe ignored, including a real
 private D-Bus call/signal/service-loss test. Clippy with warnings denied passes;
 new and changed Nix modules parse. The service was not started on the live bus.
 
@@ -82,3 +82,32 @@ the entire Rust workspace and moved rebuild-report, rebuild-source identity,
 deployment-lock and generation-pruning tests, and installs update-daemon,
 update-ledger and update-worker together. Build-input alignment passes. No live
 deployment, service restart or update operation was performed.
+
+## Stage 6 — migration qualification
+
+The private-bus test now publishes through the real worker, removes the JSON
+history/job projections, replaces the service owner and reads the completed run
+from Turso. Manual database/WAL writes invalidate the watcher; report replay
+retries failed imports without duplicating records or changing deployment outcomes.
+The storage boundary preserves orphaned sidecars and refuses to create a new
+database over them. Downgrade export covers both legacy namespaces and migrated
+observations, rejects active writers/pending recovery, and never lets stale JSON
+override a migrated release cache. These regression tests pass.
+
+Qualification uses a native local-build snapshot of the eleven-repository host
+graph. The complete host flake evaluates with `nix flake check --no-build`; the
+Nix quality, application inventory, daemon ownership, generation retention,
+rebuild source identity and deployment lock checks pass. The packaged worker and
+manual rebuild wrapper build successfully. The worker package runs the entire
+Rust workspace plus the moved script suites inside the Nix sandbox. Workspace
+Clippy passes with warnings denied. bar-daemon-core passes 274 tests (four
+pre-existing opt-in probes/helper entries ignored); the actual Qt update-panel
+suite passes 49 tests. Host assertions bind the session executable and its status
+worker to the same package. No actual Qt interaction behavior was changed.
+
+The migration is an implementation/configuration change, not a live activation.
+Deploy the matched host generation through its normal checked rebuild. The
+session service then owns monitoring, reads and desktop delivery; the next
+producer publication imports legacy observations transactionally. Existing
+journals, approval, hold and profile evidence keep their existing authority.
+For rollback, use the stopped-writer/export procedure in contracts/storage.md.

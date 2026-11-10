@@ -87,7 +87,12 @@ impl EventPolicy {
                     || path
                         .file_name()
                         .and_then(|name| name.to_str())
-                        .is_some_and(|name| name == "history.jsonl" || name.ends_with(".run.json"))
+                        .is_some_and(|name| {
+                            matches!(
+                                name,
+                                "history.jsonl" | "manual-turso-v1.db" | "manual-turso-v1.db-wal"
+                            ) || name.ends_with(".run.json")
+                        })
             })
     }
 

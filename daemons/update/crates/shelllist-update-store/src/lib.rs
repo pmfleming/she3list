@@ -82,17 +82,26 @@ impl Store {
         } else {
             None
         };
-        let file = regular(path, write, write, owner, mode)?;
+        let exists = match fs::symlink_metadata(path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
         for suffix in ["-wal", "-shm"] {
             let side = PathBuf::from(format!("{}{suffix}", path.display()));
             match fs::symlink_metadata(&side) {
                 Ok(_) => {
+                    ensure!(
+                        exists,
+                        "Orphaned update database sidecar; restore the matched database and WAL"
+                    );
                     regular(&side, write, false, owner, mode)?;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
         }
+        let file = regular(path, write, write, owner, mode)?;
         let database = block_on(
             turso::Builder::new_local(path.to_str().context("Non-UTF8 database path")?)
                 .with_io(turso::IoBackend::Syscall)
@@ -144,7 +153,10 @@ impl Store {
             return Ok(());
         }
         ensure!(
-            self.integer("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")? == 0,
+            self.integer("PRAGMA application_id")? == 0
+                && self
+                    .integer("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")?
+                    == 0,
             "Refusing to initialize an unrelated database"
         );
         self.transaction(|| {

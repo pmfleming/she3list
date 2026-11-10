@@ -120,6 +120,9 @@ fn event_policy_distinguishes_ledger_changes_and_topology() {
     };
     for (name, relevant) in [
         ("history.jsonl", true),
+        ("manual-turso-v1.db", true),
+        ("manual-turso-v1.db-wal", true),
+        ("manual-turso-v1.db.lock", false),
         ("rebuild.run.json", true),
         ("build.log", false),
         ("check-cache", false),

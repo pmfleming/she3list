@@ -1,5 +1,5 @@
 """No Nix/system effects: diagnostic extraction and concurrent history writers."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 import importlib.util
 import io
 import json
@@ -82,6 +82,18 @@ with tempfile.TemporaryDirectory() as temporary:
     assert json.loads((root / "latest-run.json").read_text())["outcome"] == "INTERRUPTED"
     marker.write_text(json.dumps(pending))
     report.recover(root)
+    assert len((root / "history.jsonl").read_text().splitlines()) == 9
+    # Failed database publication keeps the outcome and retries on marker replay.
+    errors = io.StringIO()
+    with patch.object(report, "LEDGER_HELPER", "/test/update-ledger"), \
+            patch.object(report.subprocess, "run", side_effect=[OSError("disk unavailable"), None]) as publish, \
+            redirect_stderr(errors):
+        completed = json.loads((root / "latest-run.json").read_text())
+        report.save(completed, root)
+        report.save(completed, root)
+        assert publish.call_count == 2
+        publish.assert_called_with(["/test/update-ledger", "import-manual", str(root)], check=True, timeout=10)
+    assert "outcome unchanged" in errors.getvalue()
     assert len((root / "history.jsonl").read_text().splitlines()) == 9
     history = root / "history.jsonl"
     history.write_text('{}\n' * 1001 + '{torn append')

@@ -7,6 +7,8 @@ initialize schemas, migrate sources or obtain mutation locks. Database identity
 and schema version must match. Files and sidecars reject symlinks, special files,
 foreign ownership and group/other writes. Public system observations are 0644;
 user observations are 0600. Privileged approval/journal/hold state is excluded.
+Orphaned WAL/shared-memory files block database creation; restore the matched
+database and sidecars instead of discarding recovery evidence.
 
 System updates-turso-v1.db contains bounded validated runs with indexed identity,
 lane, start/retention timestamps and running state; latest jobs are committed in
@@ -33,7 +35,9 @@ For downgrade, stop update services/timers and the session service. Recover any
 pending deployment journal with its matching worker. `update-worker export-state`
 requires root, rejects active family/state/release locks and pending recovery,
 and writes a new rollback-export directory. Only exports with complete.json are
-usable. Restore the exported history/jobs/release cache as a matched set under
+usable. Export imports any not-yet-migrated history/jobs and validates the
+authoritative release cache, including its legacy source before migration.
+Restore the exported history/jobs/release cache as a matched set under
 writer exclusion; retain retired files and the Turso database for audit. User
 manual reports and notification cursor JSON remain compatibility exports. Never
 copy a live database file without its WAL or delete approvals to make rollback

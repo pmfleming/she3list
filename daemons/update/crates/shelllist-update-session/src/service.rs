@@ -150,6 +150,7 @@ mod tests {
                 "BAR_DAEMON_UPDATE_STATE_DIR",
                 root.path().join("absent-worker"),
             )
+            .env("BAR_DAEMON_REBUILD_STATE_DIR", root.path().join("manual"))
             .output()
             .unwrap();
         assert!(
@@ -240,6 +241,44 @@ mod tests {
                 .await
                 .is_err()
         );
+        // Real worker publication survives service replacement without JSON projections.
+        let directory = updates::state_dir();
+        use update_worker::job::{Job, Outcome, Phase, Status};
+        let (held, mut job) = Status::start(&directory, &Job::Check(false))
+            .unwrap()
+            .unwrap();
+        job.phase(Phase::Ready).unwrap();
+        job.finish_report(Outcome::code(0)).unwrap();
+        drop(held);
+        std::fs::remove_dir_all(directory.join("history")).unwrap();
+        std::fs::remove_dir_all(directory.join("jobs")).unwrap();
+        let replacement = connection::Builder::session()
+            .unwrap()
+            .name(BUS)
+            .unwrap()
+            .serve_at(
+                PATH,
+                Service {
+                    state: StateStore::default(),
+                    slots: Semaphore::new(1),
+                },
+            )
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let reply = crate::client::call("updates.queryHistory", serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["data"]["history"]["total"], 1);
+        assert!(reply["data"]["history"]["error"].is_null(), "{reply}");
+        let state = crate::client::refresh().await.unwrap();
+        assert_eq!(state.jobs.len(), 1);
+        assert_eq!(state.jobs[0].status, "completed");
+        assert!(!directory.join("history").exists());
+        assert!(!directory.join("jobs").exists());
+        replacement.release_name(BUS).await.unwrap();
     }
 
     #[tokio::test]

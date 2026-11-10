@@ -11,6 +11,8 @@ import sys
 import tempfile
 import time
 
+LEDGER_HELPER = "@LEDGER_HELPER@"
+
 
 def error_excerpt(text):
     lines = text.splitlines()
@@ -55,25 +57,24 @@ def save(record, directory):
                 except ValueError:
                     pass  # A crash can leave an incomplete last append.
         record["run_id"] = str(record["started_at"]) + ":" + re.sub(r"\.(running|success|failed)\.log$", "", Path(record["log"]).name)
-        if any(entry.get("run_id") == record["run_id"] for entry in entries):
-            return  # A crash after publication but before marker cleanup.
-        entries.append(record)
-        # Rewrite under the lock to bound history and discard torn appends.
-        atomic_json_lines(history, entries[-1000:])
-        latest = directory / "latest-run.json"
-        try:
-            old = json.loads(latest.read_text())
-        except (OSError, ValueError):
-            old = {}
-        if record["started_at"] >= old.get("started_at", 0):
-            atomic_json(latest, record)
-        if record.get("deployed"):
-            atomic_json(directory / "last-deployment.json", record)
-        # Packaged absolute helper; raw source tests retain the JSON compatibility ledger.
-        ledger_helper = "@LEDGER_HELPER@"
-        if not ledger_helper.startswith("@"):
+        if not any(entry.get("run_id") == record["run_id"] for entry in entries):
+            entries.append(record)
+            # Rewrite under the lock to bound history and discard torn appends.
+            atomic_json_lines(history, entries[-1000:])
+            latest = directory / "latest-run.json"
             try:
-                subprocess.run([ledger_helper, "import-manual", str(directory)], check=True, timeout=10)
+                old = json.loads(latest.read_text())
+            except (OSError, ValueError):
+                old = {}
+            if record["started_at"] >= old.get("started_at", 0):
+                atomic_json(latest, record)
+            if record.get("deployed"):
+                atomic_json(directory / "last-deployment.json", record)
+        # Replay also retries an interrupted/failed import without duplicating a run.
+        # Packaged absolute helper; raw source tests retain the JSON compatibility ledger.
+        if not LEDGER_HELPER.startswith("@"):
+            try:
+                subprocess.run([LEDGER_HELPER, "import-manual", str(directory)], check=True, timeout=10)
             except (OSError, subprocess.SubprocessError) as error:
                 print(f"Update database publication failed (rebuild outcome unchanged): {error}", file=sys.stderr)
 

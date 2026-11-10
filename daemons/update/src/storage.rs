@@ -26,6 +26,7 @@ pub fn export(config: &Config) -> Result<()> {
         true,
         true,
     )?;
+    store.import_history(&state.join("history"))?;
     let target = state.join("rollback-export");
     std::fs::create_dir(&target)
         .context("Export destination must be new; retain or move the previous export")?;
@@ -51,18 +52,7 @@ pub fn export(config: &Config) -> Result<()> {
             0o644,
         )?;
     }
-    if store.has_namespace("releases")? {
-        let entries = store
-            .observations("releases")?
-            .into_iter()
-            .map(|(_, payload)| serde_json::from_str::<serde_json::Value>(&payload))
-            .collect::<Result<Vec<_>, _>>()?;
-        fs::write_json(
-            &target.join("application-releases.json"),
-            &serde_json::json!({"schema_version":1,"entries":entries}),
-            0o644,
-        )?;
-    }
+    crate::application_releases::export(state, &target)?;
     fs::write_json(
         &target.join("complete.json"),
         &serde_json::json!({"schema_version":1,"complete":true}),
@@ -74,6 +64,57 @@ pub fn export(config: &Config) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn export_preserves_observations_before_and_during_namespace_migration() {
+        use crate::job::{Job, Outcome, Status};
+        use serde_json::json;
+        use shelllist_update_store::{FILE_NAME, Store};
+        for migrated in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let config = crate::test_config::config(root.path());
+            let state = &config.state_directory;
+            let (held, mut status) = Status::start(state, &Job::Run).unwrap().unwrap();
+            status.finish_report(Outcome::code(0)).unwrap();
+            drop(held);
+            let source = json!({"provider":"kernel-stable"});
+            let mut entry = json!({"source":source,"version":"6.18.9","checked_at":1,"attempted_at":1,"error":null});
+            if migrated {
+                Store::open(&state.join(FILE_NAME), true, true)
+                    .unwrap()
+                    .replace("releases", &[(source.to_string(), entry.to_string())])
+                    .unwrap();
+                // An old JSON projection must not override committed observations.
+                entry["version"] = json!("old");
+            } else {
+                for suffix in ["", "-wal", "-shm"] {
+                    let path = state.join(format!("{FILE_NAME}{suffix}"));
+                    if path.exists() {
+                        std::fs::remove_file(path).unwrap();
+                    }
+                }
+            }
+            crate::fs::write_json(
+                &state.join("application-releases.json"),
+                &json!({"schema_version":1,"entries":[entry]}),
+                0o644,
+            )
+            .unwrap();
+            super::export(&config).unwrap();
+            let target = state.join("rollback-export");
+            let releases: serde_json::Value =
+                crate::fs::read_json(&target.join("application-releases.json"))
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(releases["entries"][0]["version"], "6.18.9");
+            assert_eq!(
+                std::fs::read_dir(target.join("history")).unwrap().count(),
+                1
+            );
+            assert!(target.join("jobs/system.json").is_file());
+            assert!(target.join("complete.json").is_file());
+        }
+    }
+
     #[test]
     fn export_refuses_active_jobs_and_pending_recovery() {
         let root = tempfile::tempdir().unwrap();

@@ -125,6 +125,11 @@ fn save(directory: &Path, cache: &Cache) -> Result<()> {
     fs::atomic_write(&directory.join(FILE), &bytes, 0o644)
 }
 
+/// Export the authoritative namespace, including validated legacy data before import.
+pub(crate) fn export(directory: &Path, destination: &Path) -> Result<()> {
+    fs::write_json(&destination.join(FILE), &load(directory)?, 0o644)
+}
+
 pub(crate) fn report(config: &Config) -> Value {
     let inventory = match inventory::read(&config.active_system) {
         Ok(inventory) => inventory,
