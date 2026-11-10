@@ -1,0 +1,238 @@
+//! Unprivileged session endpoint. Privileged work has no entrypoint on this bus.
+use crate::{api, notification::NotificationService, state::StateStore, updates};
+use anyhow::{Context, Result, ensure};
+use tokio::sync::Semaphore;
+use zbus::{connection, object_server::SignalEmitter};
+
+pub const BUS: &str = "org.laufan.UpdateDaemon";
+pub const PATH: &str = "/org/laufan/UpdateDaemon";
+pub const INTERFACE: &str = "org.laufan.UpdateDaemon1";
+
+pub struct Service {
+    state: StateStore,
+    slots: Semaphore,
+}
+
+#[zbus::interface(name = "org.laufan.UpdateDaemon1")]
+impl Service {
+    async fn call(&self, method: &str, params: &str) -> String {
+        let error = |message: &str| api::error("update-service-error", message).to_string();
+        if params.len() > 64 * 1024 || method.len() > 128 {
+            return error("Update request exceeds size limit");
+        }
+        let Ok(_permit) = self.slots.try_acquire() else {
+            return error("Update service is busy");
+        };
+        let value = match serde_json::from_str(params) {
+            Ok(value) => value,
+            Err(_) => return error("Invalid update request JSON"),
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            if method == "updates.refresh" {
+                if serde_json::from_value::<shelllist_update_status::api::EmptyQuery>(value)
+                    .is_err()
+                {
+                    return api::error("validation-error", "Refresh takes no parameters");
+                }
+                match updates::refresh_default(&self.state).await {
+                    Ok(value) => api::success(serde_json::json!({"updates":value})),
+                    Err(error) => api::error("updates-error", error.to_string()),
+                }
+            } else {
+                api::dispatch(method, value).await
+            }
+        })
+        .await
+        {
+            Ok(reply) => reply.to_string(),
+            Err(_) => error("Update request timed out"),
+        }
+    }
+
+    async fn open(&self, run_id: &str, activation_token: &str) -> zbus::fdo::Result<()> {
+        let _permit = self
+            .slots
+            .try_acquire()
+            .map_err(|_| zbus::fdo::Error::LimitsExceeded("Update service is busy".into()))?;
+        updates::open(run_id, Some(activation_token))
+            .await
+            .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
+    }
+
+    #[zbus(signal)]
+    async fn changed(emitter: &SignalEmitter<'_>, state_json: &str) -> zbus::Result<()>;
+}
+
+pub async fn serve() -> Result<()> {
+    ensure!(
+        !rustix::process::geteuid().is_root(),
+        "The update session service must run as a user"
+    );
+    let state = StateStore::default();
+    let mut events = state.subscribe();
+    let connection = connection::Builder::session()?
+        .name(BUS)?
+        .serve_at(
+            PATH,
+            Service {
+                state: state.clone(),
+                slots: Semaphore::new(8),
+            },
+        )?
+        .build()
+        .await?;
+    let emitter = SignalEmitter::new(&connection, PATH)?;
+    let notifications = NotificationService::new(true, move |key, run, incoming| {
+        Box::pin(async move {
+            let connection = zbus::Connection::session().await?;
+            let proxy = zbus::Proxy::new(
+                &connection,
+                "org.laufan.BarNotificationDaemon",
+                "/org/laufan/BarDaemon",
+                "org.laufan.BarNotificationInternal1",
+            )
+            .await?;
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                proxy.call::<_, _, ()>(
+                    "NotifyUpdateOnce",
+                    &(key, run, serde_json::to_string(&incoming)?),
+                ),
+            )
+            .await
+            .context("Notification delivery timed out")??;
+            Ok(())
+        })
+    });
+    let forward = async {
+        loop {
+            let value = match events.recv().await {
+                Ok(event) => event.data,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    serde_json::json!(state.snapshot().await)
+                }
+                Err(_) => return Ok::<_, anyhow::Error>(()),
+            };
+            Service::changed(&emitter, &value.to_string()).await?;
+        }
+    };
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    tokio::select! {
+        _ = updates::monitor(state.clone(), notifications) => anyhow::bail!("Update monitor exited"),
+        result = forward => result?,
+        _ = tokio::signal::ctrl_c() => {},
+        _ = terminate.recv() => {},
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn private_bus_api_boundary() {
+        let result = std::process::Command::new("dbus-run-session")
+            .arg(concat!(
+                "--config-file=",
+                env!("CARGO_MANIFEST_DIR"),
+                "/test_support/dbus-session.conf"
+            ))
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "service::tests::private_bus_api_child",
+                "--nocapture",
+            ])
+            .env("UPDATE_API_TEST_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn private_bus_api_child() {
+        if std::env::var("UPDATE_API_TEST_CHILD").as_deref() != Ok("1") {
+            return;
+        }
+        use futures::StreamExt;
+        let connection = connection::Builder::session()
+            .unwrap()
+            .name(BUS)
+            .unwrap()
+            .serve_at(
+                PATH,
+                Service {
+                    state: StateStore::default(),
+                    slots: Semaphore::new(1),
+                },
+            )
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let response = crate::client::call("apply-delayed", serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(response["error"]["code"], "unsupported-method");
+        let response = crate::client::call("updates.refresh", serde_json::json!({"approve":true}))
+            .await
+            .unwrap();
+        assert_eq!(response["error"]["code"], "validation-error");
+        let reader = zbus::Connection::session().await.unwrap();
+        let proxy = zbus::Proxy::new(&reader, BUS, PATH, INTERFACE)
+            .await
+            .unwrap();
+        let mut changes = proxy.receive_signal("Changed").await.unwrap();
+        let emitter = SignalEmitter::new(&connection, PATH).unwrap();
+        Service::changed(&emitter, "{\"available\":false}")
+            .await
+            .unwrap();
+        let message = tokio::time::timeout(std::time::Duration::from_secs(2), changes.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let data: String = message.body().deserialize().unwrap();
+        assert_eq!(data, "{\"available\":false}");
+        drop(emitter);
+        connection.release_name(BUS).await.unwrap();
+        assert!(
+            crate::client::call("updates.refresh", serde_json::json!({}))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn session_api_has_no_effect_route_and_bounds_admission() {
+        let service = Service {
+            state: StateStore::default(),
+            slots: Semaphore::new(1),
+        };
+        for method in ["apply-delayed", "approve-current", "ai-tools.rollback"] {
+            let response: serde_json::Value =
+                serde_json::from_str(&service.call(method, "{}").await).unwrap();
+            assert_eq!(response["error"]["code"], "unsupported-method");
+        }
+        let permit = service.slots.acquire().await.unwrap();
+        assert!(service.call("updates.refresh", "{}").await.contains("busy"));
+        drop(permit);
+        assert!(
+            service
+                .call("updates.refresh", &" ".repeat(65537))
+                .await
+                .contains("size limit")
+        );
+        assert!(
+            service
+                .call("updates.refresh", "{\"install\":true}")
+                .await
+                .contains("validation-error")
+        );
+    }
+}

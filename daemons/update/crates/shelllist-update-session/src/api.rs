@@ -28,10 +28,10 @@ fn reply(result: anyhow::Result<Value>, code: &str) -> Value {
 
 const IDENTITY: shelllist_daemon_core::ApiIdentity =
     shelllist_daemon_core::ApiIdentity::new("bar-api", shelllist_daemon_core::CONTRACT_VERSION);
-fn success(data: Value) -> Value {
+pub(crate) fn success(data: Value) -> Value {
     shelllist_daemon_core::success(IDENTITY, data)
 }
-fn error(code: &str, message: impl Into<String>) -> Value {
+pub(crate) fn error(code: &str, message: impl Into<String>) -> Value {
     shelllist_daemon_core::error(
         IDENTITY,
         shelllist_daemon_core::ApiError::new(code, message),

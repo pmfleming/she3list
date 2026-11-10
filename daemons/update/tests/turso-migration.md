@@ -29,3 +29,17 @@ report tests and shell/Nix parsing pass. bar-daemon-core compiles through the
 adapter. Shared dependency audit passes with 53 dependencies. Existing session
 separation tests passed all six cases before extraction. Full host rebuild
 orchestration and package qualification remain stage 6 gates. No live effects.
+
+## Stage 3 — session/worker separation
+
+Added the user-only org.laufan.UpdateDaemon1 service and a bounded transport
+client. It accepts read API methods and panel opening only, rejects unknown
+effect commands, limits request bytes/concurrency/deadlines, and emits state
+changes. Privileged worker entrypoints and their immutable configuration remain
+separate. The new Nix session module is opt-in until consumer cutover. Existing
+system/tool unit definitions and their shared service composition moved from the
+host to update-daemon without changing schedules or execution semantics.
+
+Validation: 60 session tests pass, one existing helper ignored, including a real
+private D-Bus call/signal/service-loss test. Clippy with warnings denied passes;
+new and changed Nix modules parse. The service was not started on the live bus.
