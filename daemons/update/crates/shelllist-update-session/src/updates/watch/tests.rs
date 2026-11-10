@@ -8,10 +8,7 @@ use std::{
     fs,
     os::unix::fs::{MetadataExt, symlink},
     path::Path,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
@@ -49,21 +46,38 @@ fn manual_ledger_watch_does_not_descend_into_build_caches() {
     );
 }
 
-#[test]
-fn worker_watch_keeps_real_subdirectories_but_not_symlink_targets() {
+#[tokio::test]
+async fn worker_watch_ignores_checkout_io_but_observes_published_history() {
     let state = tempfile::tempdir().unwrap();
     let closure = tempfile::tempdir().unwrap();
     let history = state.path().join("history");
     fs::create_dir(&history).unwrap();
+    let checkout = state.path().join("checkout");
+    fs::create_dir(&checkout).unwrap();
+    for i in 0..DEFAULT_WATCH_LIMIT {
+        fs::create_dir(checkout.join(i.to_string())).unwrap();
+    }
     symlink(closure.path(), state.path().join("candidate-system")).unwrap();
     let mut watch = Watch::new();
     watch.refresh(state.path());
     assert!(watches_inode(&history));
+    assert!(!watches_inode(&checkout));
     assert!(!watches_inode(closure.path()));
+    fs::write(checkout.join("build.log"), b"unrelated output").unwrap();
+    fs::write(state.path().join("temporary"), b"not published yet").unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), watch.wait())
+            .await
+            .is_err()
+    );
+    fs::write(history.join("run.json"), b"published").unwrap();
+    tokio::time::timeout(Duration::from_secs(2), watch.wait())
+        .await
+        .unwrap();
 }
 
 #[test]
-fn rebuild_storms_back_off_and_watch_budget_falls_back_to_polling() {
+fn rebuild_storms_back_off_and_unrelated_directories_cannot_disable_watches() {
     let state = tempfile::tempdir().unwrap();
     let mut watch = Watch::new();
     let mut now = Instant::now();
@@ -86,11 +100,9 @@ fn rebuild_storms_back_off_and_watch_budget_falls_back_to_polling() {
     }
     let mut watch = Watch::new();
     watch.refresh(state.path());
-    assert!(watch.watcher.is_none());
-    assert!(
-        !watches_inode(state.path()),
-        "budget failure must not leave partial watches"
-    );
+    assert!(watch.watcher.is_some());
+    assert!(watches_inode(state.path()));
+    assert!(!watches_inode(&state.path().join("0")));
 }
 
 #[tokio::test]
@@ -98,7 +110,7 @@ async fn new_subdirectories_are_registered_after_bounded_recovery() {
     let state = tempfile::tempdir().unwrap();
     let mut watch = Watch::new();
     watch.refresh(state.path());
-    let child = state.path().join("new-history");
+    let child = state.path().join("history");
     fs::create_dir(&child).unwrap();
     tokio::time::timeout(Duration::from_secs(2), watch.wait())
         .await
@@ -115,8 +127,6 @@ fn event_policy_distinguishes_ledger_changes_and_topology() {
     let manual = EventPolicy {
         directory: directory.path().to_owned(),
         rebuilds_only: true,
-        recursive: false,
-        registered: Arc::from([directory.path().join("removed")]),
     };
     for (name, relevant) in [
         ("history.jsonl", true),
@@ -135,21 +145,36 @@ fn event_policy_distinguishes_ledger_changes_and_topology() {
     assert!(manual.relevant(&parent));
     let worker = EventPolicy {
         rebuilds_only: false,
-        recursive: true,
         ..manual
     };
+    assert!(worker.topology_changed(&Event::new(EventKind::Any)));
     for kind in [
         EventKind::Create(CreateKind::Folder),
         EventKind::Remove(RemoveKind::Folder),
         EventKind::Any,
         EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
     ] {
-        let event = Event::new(kind).add_path(worker.registered[0].clone());
+        let event = Event::new(kind).add_path(directory.path().join("history"));
         assert!(worker.topology_changed(&event)); // Includes a removed registered directory.
     }
     let rename = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To)));
     assert!(worker.topology_changed(&rename.clone().add_path(directory.path().to_owned())));
     assert!(!worker.topology_changed(&rename.add_path(directory.path().join("missing-file"))));
+    for (name, relevant) in [
+        ("updates-turso-v1.db", true),
+        ("updates-turso-v1.db-wal", true),
+        ("updates-turso-v1.db.lock", false),
+        ("jobs/system.json", true),
+        ("delayed/readiness.json", true),
+        ("delayed/queue.json", false),
+        ("history/run.json", true),
+        ("history/retention.lock", false),
+        ("checkout/history.json", false),
+        ("checkout", false),
+    ] {
+        let event = Event::new(EventKind::Any).add_path(directory.path().join(name));
+        assert_eq!(worker.relevant(&event), relevant, "{name}");
+    }
 }
 
 #[test]
@@ -157,8 +182,6 @@ fn overflow_and_errors_survive_a_full_queue_but_reads_do_not_invalidate() {
     let policy = EventPolicy {
         directory: "/ledger".into(),
         rebuilds_only: true,
-        recursive: false,
-        registered: Arc::from([]),
     };
     let (tx, mut rx) = mpsc::channel(1);
     let rebuild = AtomicBool::new(false);
@@ -203,6 +226,24 @@ fn profile_manual_watch_registration() {
     }
     println!(
         "25 manual watcher registrations, 1000-dir cache symlink: {:.3} ms",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+    let worker = tempfile::tempdir().unwrap();
+    for child in ["history", "jobs", "delayed", "checkout"] {
+        fs::create_dir(worker.path().join(child)).unwrap();
+    }
+    for i in 0..DEFAULT_WATCH_LIMIT {
+        fs::create_dir(worker.path().join("checkout").join(i.to_string())).unwrap();
+    }
+    let start = Instant::now();
+    let mut active = 0;
+    for _ in 0..25 {
+        let mut watch = Watch::new();
+        watch.refresh(worker.path());
+        active += usize::from(watch.watcher.is_some());
+    }
+    println!(
+        "25 worker registrations, 512-dir checkout: {:.3} ms; active: {active}",
         start.elapsed().as_secs_f64() * 1000.0
     );
 }

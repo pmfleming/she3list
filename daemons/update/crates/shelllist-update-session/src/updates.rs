@@ -75,6 +75,7 @@ async fn monitor_path(
     let mut history = service.map(|service| HistoryMonitor {
         publisher: enabled.then(|| desktop::Publisher::new(service)),
         last_revision: None,
+        delivered_revision: None,
     });
     let _tray = if enabled {
         tray::start()
@@ -105,6 +106,7 @@ async fn monitor_path(
 
 struct HistoryMonitor {
     last_revision: Option<u64>,
+    delivered_revision: Option<u64>,
     publisher: Option<desktop::Publisher>,
 }
 impl HistoryMonitor {
@@ -121,13 +123,16 @@ impl HistoryMonitor {
             store.invalidate_update_history().await;
             self.last_revision = Some(revision);
         }
-        // Delivery retries even when the catalog is unchanged, but a delivery
-        // failure must not prevent or repeatedly emit history invalidation.
-        if let Some(publisher) = &mut self.publisher {
+        // Successful delivery needs no repeated cursor I/O or reconciliation.
+        // Keep failures retryable even when history itself has not changed.
+        if self.delivered_revision != Some(revision)
+            && let Some(publisher) = &mut self.publisher
+        {
             publisher
                 .reconcile(&catalog)
                 .await
                 .context("Deliver update outcomes")?;
+            self.delivered_revision = Some(revision);
         }
         Ok(())
     }

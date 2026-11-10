@@ -160,8 +160,12 @@ impl Delivery {
         self.initialized = true;
         self.manual_initialized = true;
         // Retention follows the producer's bounded catalog, not an unbounded outbox.
-        self.seen
-            .retain(|id| catalog.entries.iter().any(|e| &e.record.job.id == id));
+        let retained: BTreeSet<_> = catalog
+            .entries
+            .iter()
+            .map(|e| e.record.job.id.as_str())
+            .collect();
+        self.seen.retain(|id| retained.contains(id.as_str()));
         events.retain(|entry| {
             !initial(entry)
                 || incident_pairs(entry)
@@ -265,6 +269,51 @@ mod tests {
     use super::{
         Delivery, Entry, NotificationService, Publisher, incident_pairs, update_incidents,
     };
+    #[tokio::test]
+    #[ignore = "manual resource audit; run alone with --ignored --nocapture"]
+    async fn profile_update_idle_history() {
+        use super::super::{
+            HistoryMonitor, manual,
+            manual_tests::{publish, report},
+        };
+        let root = tempfile::tempdir().unwrap();
+        let rows: Vec<_> = (0..1000).map(|i| report(root.path(), i, 0, true)).collect();
+        publish(root.path(), &rows);
+        manual::import_history(root.path()).unwrap();
+        let mut monitor = HistoryMonitor {
+            last_revision: None,
+            delivered_revision: None,
+            publisher: Some(Publisher {
+                service: NotificationService::swaync(),
+                path: root.path().join("delivery.json"),
+                first_scan: true,
+            }),
+        };
+        let store = crate::state::StateStore::default();
+        monitor
+            .refresh(
+                &store,
+                root.path().join("missing"),
+                Some(root.path().into()),
+            )
+            .await
+            .unwrap();
+        let start = std::time::Instant::now();
+        for _ in 0..25 {
+            monitor
+                .refresh(
+                    &store,
+                    root.path().join("missing"),
+                    Some(root.path().into()),
+                )
+                .await
+                .unwrap();
+        }
+        println!(
+            "25 unchanged 1000-run refreshes: {:.3} ms",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     async fn reconcile_manual(publisher: &mut Publisher, root: &std::path::Path) {
         publisher
             .reconcile(&super::super::history::load_catalog(
@@ -283,6 +332,7 @@ mod tests {
         std::fs::write(&path, "broken").unwrap();
         let mut monitor = HistoryMonitor {
             last_revision: None,
+            delivered_revision: None,
             publisher: Some(Publisher {
                 service: NotificationService::swaync(),
                 path: path.clone(),
@@ -318,6 +368,34 @@ mod tests {
             "unchanged catalog still retries cursor persistence"
         );
         assert!(events.try_recv().is_err());
+        // A successful revision does not reopen delivery storage on every poll.
+        std::fs::write(path.with_file_name("update-session-turso-v1.db"), b"broken").unwrap();
+        monitor
+            .refresh(
+                &store,
+                root.path().join("absent-worker"),
+                Some(root.path().into()),
+            )
+            .await
+            .unwrap();
+        super::super::manual_tests::publish(
+            root.path(),
+            &[super::super::manual_tests::report(root.path(), 1, 0, true)],
+        );
+        assert!(
+            monitor
+                .refresh(
+                    &store,
+                    root.path().join("absent-worker"),
+                    Some(root.path().into())
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            events.try_recv().is_ok(),
+            "changed history still invalidates before a delivery error"
+        );
     }
 
     #[tokio::test]

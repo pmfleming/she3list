@@ -295,25 +295,18 @@ pub(super) fn load(directory: &Path) -> Result<Catalog> {
     let cached = if std::fs::symlink_metadata(&database).is_ok() {
         let store = shelllist_update_store::Store::open(&database, false, false)?;
         if store.has_namespace("manual")? {
-            Some(
-                store
-                    .observations("manual")?
-                    .into_iter()
-                    .map(|(_, payload)| payload)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .into_bytes(),
-            )
+            Some(store.observations("manual")?)
         } else {
             None
         }
     } else {
         None
     };
-    let raw = match cached
-        .map(Ok)
-        .unwrap_or_else(|| files::read(&history, owner, 16 * 1024 * 1024))
-    {
+    let raw = match if cached.is_some() {
+        Ok(Vec::new())
+    } else {
+        files::read(&history, owner, 16 * 1024 * 1024)
+    } {
         Ok(raw) => raw,
         Err(error)
             if error
@@ -327,11 +320,13 @@ pub(super) fn load(directory: &Path) -> Result<Catalog> {
             Vec::new()
         }
     };
-    for (index, line) in raw
-        .split(|b| *b == b'\n')
-        .filter(|line| !line.is_empty())
-        .enumerate()
-    {
+    // Parse stored rows directly, without joining and copying the entire ledger.
+    let lines = cached
+        .iter()
+        .flatten()
+        .map(|(_, payload)| payload.as_bytes())
+        .chain(raw.split(|b| *b == b'\n').filter(|line| !line.is_empty()));
+    for (index, line) in lines.enumerate() {
         ensure!(index < HISTORY_LIMIT, "Too many rebuild records");
         if let Err(error) = Report::completed(line).and_then(&mut add) {
             catalog.record_error("Rebuild history", error);

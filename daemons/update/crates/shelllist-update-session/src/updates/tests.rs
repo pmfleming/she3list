@@ -111,6 +111,7 @@ async fn history_invalidation_observes_catalog_errors_and_recovery_without_deskt
     let directory = root.path().join("absent-worker");
     let mut monitor = HistoryMonitor {
         last_revision: None,
+        delivered_revision: None,
         publisher: None,
     };
     let store = StateStore::default();

@@ -12,7 +12,7 @@ use notify::{
     EventKind, RecommendedWatcher, RecursiveMode, Watcher,
     event::{AccessKind, AccessMode, CreateKind, ModifyKind, RemoveKind},
 };
-use shelllist_daemon_core::watch::{DEFAULT_WATCH_LIMIT, WatchBackoff, bounded_watch_paths};
+use shelllist_daemon_core::watch::WatchBackoff;
 use tokio::{sync::mpsc, time};
 
 #[cfg(test)]
@@ -20,13 +20,13 @@ mod tests;
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(60);
 const COALESCE_WINDOW: Duration = Duration::from_millis(75);
+const WORKER_DIRECTORIES: [&str; 3] = ["delayed", "history", "jobs"];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Target {
     path: PathBuf,
     device: u64,
     inode: u64,
-    recursive: bool,
 }
 
 fn target(directory: &Path) -> Option<Target> {
@@ -36,7 +36,6 @@ fn target(directory: &Path) -> Option<Target> {
             path: path.to_owned(),
             device: metadata.dev(),
             inode: metadata.ino(),
-            recursive: path == directory,
         })
     })
 }
@@ -75,39 +74,62 @@ fn signal(tx: &mpsc::Sender<()>, rebuild: &AtomicBool, result: notify::Result<no
 struct EventPolicy {
     directory: PathBuf,
     rebuilds_only: bool,
-    recursive: bool,
-    registered: Arc<[PathBuf]>,
 }
 impl EventPolicy {
+    fn directory_changed(&self, path: &Path) -> bool {
+        self.directory.starts_with(path)
+            || (!self.rebuilds_only
+                && path.parent() == Some(self.directory.as_path())
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| WORKER_DIRECTORIES.contains(&n)))
+    }
+
     fn relevant(&self, event: &notify::Event) -> bool {
-        !self.rebuilds_only
-            || event.need_rescan()
+        event.need_rescan()
+            || event.paths.is_empty()
             || event.paths.iter().any(|path| {
-                self.directory.starts_with(path)
-                    || path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| {
-                            matches!(
-                                name,
-                                "history.jsonl" | "manual-turso-v1.db" | "manual-turso-v1.db-wal"
-                            ) || name.ends_with(".run.json")
-                        })
+                if self.directory_changed(path) {
+                    return true;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    return false;
+                };
+                if self.rebuilds_only {
+                    path.parent() == Some(self.directory.as_path())
+                        && (matches!(
+                            name,
+                            "history.jsonl" | "manual-turso-v1.db" | "manual-turso-v1.db-wal"
+                        ) || name.ends_with(".run.json"))
+                } else if path.parent() == Some(self.directory.as_path()) {
+                    matches!(name, "updates-turso-v1.db" | "updates-turso-v1.db-wal")
+                } else {
+                    path.parent().is_some_and(|parent| {
+                        parent.parent() == Some(self.directory.as_path())
+                            && match parent.file_name().and_then(|n| n.to_str()) {
+                                Some("history" | "jobs") => {
+                                    path.extension().is_some_and(|e| e == "json")
+                                }
+                                Some("delayed") => name == "readiness.json",
+                                _ => false,
+                            }
+                    })
+                }
             })
     }
 
     fn topology_changed(&self, event: &notify::Event) -> bool {
-        self.recursive
-            && match event.kind {
+        !self.rebuilds_only
+            && (event.paths.is_empty()
+                || event.paths.iter().any(|path| self.directory_changed(path)))
+            && matches!(
+                event.kind,
                 EventKind::Create(CreateKind::Folder)
-                | EventKind::Remove(RemoveKind::Folder)
-                | EventKind::Any => true,
-                EventKind::Modify(ModifyKind::Name(_)) => event
-                    .paths
-                    .iter()
-                    .any(|path| self.registered.contains(path) || path.is_dir()),
-                _ => false,
-            }
+                    | EventKind::Remove(RemoveKind::Folder)
+                    | EventKind::Any
+                    | EventKind::Modify(ModifyKind::Name(_))
+            )
     }
 
     fn signal(
@@ -164,14 +186,7 @@ impl Watch {
     }
 
     fn refresh_at(&mut self, directory: &Path, now: Instant) {
-        let next = target(directory).map(|mut next| {
-            // The manual ledger is flat. Its check-cache can point at enormous
-            // Nix closures; watching those trees cannot reveal a ledger change.
-            if self.rebuilds_only {
-                next.recursive = false;
-            }
-            next
-        });
+        let next = target(directory);
         let invalidated = self.rebuild.swap(false, Ordering::Relaxed) || self.target != next;
         if invalidated && self.watcher.take().is_some() {
             self.target = None;
@@ -199,13 +214,23 @@ impl Watch {
     }
 
     fn install(&self, directory: &Path, next: &Target) -> anyhow::Result<RecommendedWatcher> {
-        let paths: Arc<[PathBuf]> =
-            bounded_watch_paths([(next.path.clone(), next.recursive)], DEFAULT_WATCH_LIMIT)?.into();
+        // Only published observations can change this view. Never traverse build
+        // checkouts/caches, or let their size disable observation watches.
+        let mut paths = vec![next.path.clone()];
+        if !self.rebuilds_only && next.path == directory {
+            for name in WORKER_DIRECTORIES {
+                let path = directory.join(name);
+                match std::fs::symlink_metadata(&path) {
+                    Ok(meta) if meta.is_dir() => paths.push(path),
+                    Ok(_) => {} // Do not follow descendant symlinks.
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
         let policy = EventPolicy {
             directory: directory.to_owned(),
             rebuilds_only: self.rebuilds_only,
-            recursive: next.recursive,
-            registered: Arc::clone(&paths),
         };
         let tx = self.tx.clone();
         let rebuild = Arc::clone(&self.rebuild);

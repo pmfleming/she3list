@@ -198,53 +198,40 @@ async fn report_inner(config: &Config) -> Result<Value> {
     )
 }
 fn jobs(directory: &Path) -> serde_json::Map<String, Value> {
+    // Read the namespace once, so lanes share one snapshot and one database open.
+    let cached = cached_jobs(directory);
     let mut jobs = ["system", "ai-tools", "ai-tools-stale"]
         .into_iter()
         .map(|name| {
-            (
-                name.into(),
-                job_file(&directory.join(format!("{name}.json"))),
-            )
+            let value = match &cached {
+                Ok(Some(rows)) => rows.iter().find(|(key, _)| key == name)
+                    .map_or_else(|| json!({"available":false,"reason":"not recorded"}),
+                        |(_, payload)| serde_json::from_str(payload).unwrap_or_else(|error| json!({"available":false,"error":format!("Update storage unavailable: {error}")}))),
+                Ok(None) => display_file(&directory.join(format!("{name}.json"))),
+                Err(error) => json!({"available":false,"error":format!("Update storage unavailable: {error:#}")}),
+            };
+            (name.into(), project_job(value))
         })
         .collect();
     reconcile_stale(&mut jobs);
     jobs
 }
-fn job_file(path: &Path) -> Value {
-    let cached = || -> Result<Option<Value>> {
-        let Some(state) = path.parent().and_then(Path::parent) else {
-            return Ok(None);
-        };
-        let database = state.join(shelllist_update_store::FILE_NAME);
-        if fs::optional_metadata(&database)?.is_none() {
-            return Ok(None);
-        }
-        let store = shelllist_update_store::Store::open(&database, false, true)?;
-        if !store.has_namespace("jobs")? {
-            return Ok(None);
-        }
-        let lane = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .context("Invalid job path")?;
-        Ok(Some(
-            match store
-                .observations("jobs")?
-                .into_iter()
-                .find(|(key, _)| key == lane)
-            {
-                Some((_, payload)) => serde_json::from_str(&payload)?,
-                None => json!({"available":false,"reason":"not recorded"}),
-            },
-        ))
+fn cached_jobs(directory: &Path) -> Result<Option<Vec<(String, String)>>> {
+    let Some(state) = directory.parent() else {
+        return Ok(None);
     };
-    let mut value = match cached() {
-        Ok(Some(value)) => value,
-        Ok(None) => display_file(path),
-        Err(error) => {
-            json!({"available":false,"error":format!("Update storage unavailable: {error:#}")})
-        }
-    };
+    let database = state.join(shelllist_update_store::FILE_NAME);
+    if fs::optional_metadata(&database)?.is_none() {
+        return Ok(None);
+    }
+    let store = shelllist_update_store::Store::open(&database, false, true)?;
+    if store.has_namespace("jobs")? {
+        Ok(Some(store.observations("jobs")?))
+    } else {
+        Ok(None)
+    }
+}
+fn project_job(mut value: Value) -> Value {
     if value.get("available").is_none()
         && shelllist_update_status::JobStatus::decode(
             &serde_json::to_vec(&value).unwrap_or_default(),
@@ -527,6 +514,74 @@ fn render_timers(output: &mut String, value: &Value, observed: u64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn batched_jobs_preserve_lane_validation_and_fail_closed_on_storage_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let (held, mut status) = crate::job::Status::start(root.path(), &crate::job::Job::Run)
+            .unwrap()
+            .unwrap();
+        status.finish_report(crate::job::Outcome::code(0)).unwrap();
+        drop(held);
+        let directory = root.path().join("jobs");
+        let path = root.path().join(shelllist_update_store::FILE_NAME);
+        let system = std::fs::read_to_string(directory.join("system.json")).unwrap();
+        shelllist_update_store::Store::open(&path, true, true)
+            .unwrap()
+            .replace(
+                "jobs",
+                &[
+                    ("system".into(), system.clone()),
+                    ("ai-tools".into(), "broken".into()),
+                ],
+            )
+            .unwrap();
+        std::fs::write(directory.join("system.json"), "old projection").unwrap();
+        let jobs = super::jobs(&directory);
+        assert_eq!(jobs["system"]["status"], "completed");
+        assert_eq!(jobs["ai-tools"]["available"], false);
+        assert_eq!(jobs["ai-tools-stale"]["reason"], "not recorded");
+        std::fs::write(&path, "broken").unwrap();
+        assert!(
+            super::jobs(&directory)
+                .values()
+                .all(|job| job["available"] == false)
+        );
+        for suffix in ["", "-wal", "-shm"] {
+            let file = root
+                .path()
+                .join(format!("{}{suffix}", shelllist_update_store::FILE_NAME));
+            if file.exists() {
+                std::fs::remove_file(file).unwrap();
+            }
+        }
+        std::fs::write(directory.join("system.json"), &system).unwrap();
+        assert_eq!(super::jobs(&directory)["system"]["status"], "completed");
+        assert_eq!(
+            std::fs::read_to_string(directory.join("system.json")).unwrap(),
+            system
+        );
+    }
+    #[test]
+    #[ignore = "manual resource audit; run alone with --ignored --nocapture"]
+    fn profile_update_jobs() {
+        let root = tempfile::tempdir().unwrap();
+        let (held, mut status) = crate::job::Status::start(root.path(), &crate::job::Job::Run)
+            .unwrap()
+            .unwrap();
+        status.finish_report(crate::job::Outcome::code(0)).unwrap();
+        drop(held);
+        let start = std::time::Instant::now();
+        for _ in 0..100 {
+            assert_eq!(
+                super::jobs(&root.path().join("jobs"))["system"]["status"],
+                "completed"
+            );
+        }
+        println!(
+            "100 three-lane job snapshots: {:.3} ms",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     use super::{
         display_file, job_error_summary, latest_rebuild, process_alive, reconcile_stale, render,
         timestamp,
