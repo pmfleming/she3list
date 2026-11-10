@@ -71,6 +71,7 @@ let
         ./crates
         ./src
         ./tests
+        ./scripts
       ];
     };
     postUnpack = ''
@@ -87,10 +88,21 @@ let
       git
       util-linux
       dbus
+      python3
+      jq
+      gawk
     ];
     doCheck = true;
     preCheck = ''
       export UPDATE_WORKER_TEST_LOCAL_BUILD_HELPER=${localBuildTestHelper}
+    '';
+    postCheck = ''
+      fixture=$(find target -type f -path '*/release/examples/test-effects' -print -quit)
+      test -n "$fixture"
+      python3 -B scripts/tests/rebuild-report.py
+      bash scripts/tests/prune-nixos-generations.sh scripts/prune-nixos-generations.sh
+      bash scripts/tests/deployment-lock.sh scripts "$fixture" "$UPDATE_WORKER_CONFIG_FILE"
+      python3 -B scripts/tests/rebuild-sources.py scripts "$fixture" "$UPDATE_WORKER_CONFIG_FILE"
     '';
     postInstall = ''
       ln -s update-worker $out/bin/delayed-nixos-update

@@ -64,3 +64,21 @@ Clippy with warnings denied, producer-to-reader tests, bar compilation, report
 tests and the shared dependency audit pass. Turso requires the worker's ICU
 family to align with 2.4 and exact rand/rustix transitive lock exceptions;
 original worker HTTP dependency resolutions otherwise remain preserved.
+
+## Stage 5 — consumer cutover
+
+bar-daemon now forwards every update request to the session owner and mirrors its
+bounded state signals. It marks the view unavailable on owner loss and reconnects;
+it no longer opens update files or embeds update monitoring. The host enables
+the matched session package with immutable worker and per-user frontend paths.
+Application inventory/provider metadata, deployment locking, rollback and
+generation retention implementations/tests now belong to update-daemon; machine
+choices remain host policy. Rebuild restarts include the separated session owners.
+
+Validation: private D-Bus snapshot/signal/owner-loss tests, all six bar session
+separation tests, the session suite and both projects' Clippy checks pass. The
+actual Qt update-panel suite passes 49 tests. A sandboxed Nix package build passes
+the entire Rust workspace and moved rebuild-report, rebuild-source identity,
+deployment-lock and generation-pruning tests, and installs update-daemon,
+update-ledger and update-worker together. Build-input alignment passes. No live
+deployment, service restart or update operation was performed.

@@ -39,3 +39,28 @@ pub async fn open(run: &str, token: Option<&str>) -> Result<()> {
     .await
     .context("Update launcher timed out")?
 }
+
+/// Subscribe before reading a snapshot; owner replacement forces a fresh session.
+pub async fn watch<F, Fut>(mut publish: F) -> Result<()>
+where
+    F: FnMut(UpdateState) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    use futures::StreamExt;
+    let connection = zbus::Connection::session().await?;
+    let proxy = zbus::Proxy::new(&connection, BUS, PATH, INTERFACE).await?;
+    let mut owners = proxy.receive_owner_changed().await?;
+    let mut changes = proxy.receive_signal("Changed").await?;
+    publish(refresh().await?).await;
+    loop {
+        tokio::select! {
+            _ = owners.next() => anyhow::bail!("Update service owner changed"),
+            message = changes.next() => {
+                let message = message.context("Update service disconnected")?;
+                let raw: String = message.body().deserialize()?;
+                ensure!(raw.len() <= 2 * 1024 * 1024, "Update event exceeds size limit");
+                publish(serde_json::from_str(&raw)?).await;
+            }
+        }
+    }
+}

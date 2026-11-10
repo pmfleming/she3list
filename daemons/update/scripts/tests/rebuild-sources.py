@@ -9,14 +9,14 @@ import subprocess
 import sys
 import tempfile
 
-host_scripts = Path(sys.argv[1]).resolve()
+source_scripts = Path(sys.argv[1]).resolve()
 scripts = Path(__file__).resolve().parents[1]
 driver = Path(sys.argv[2]).resolve()
 template = json.loads(Path(sys.argv[3]).read_text())
 with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
     rendered_scripts = root / "scripts"
-    subprocess.run(["bash", str(host_scripts / "tests/render-deployment.sh"), str(host_scripts), str(rendered_scripts)], check=True)
+    subprocess.run(["bash", str(source_scripts / "tests/render-deployment.sh"), str(source_scripts), str(rendered_scripts)], check=True)
     (rendered_scripts / "rebuild.sh").write_text((scripts / "rebuild.sh").read_text().replace("@DEPLOYMENT_LOCK_HELPER@", str(rendered_scripts / "deployment-lock.sh")))
     flake = root / "flake"
     flake.mkdir()

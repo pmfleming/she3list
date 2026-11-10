@@ -131,6 +131,7 @@ mod tests {
     use super::*;
     #[test]
     fn private_bus_api_boundary() {
+        let root = tempfile::tempdir().unwrap();
         let result = std::process::Command::new("dbus-run-session")
             .arg(concat!(
                 "--config-file=",
@@ -145,6 +146,10 @@ mod tests {
                 "--nocapture",
             ])
             .env("UPDATE_API_TEST_CHILD", "1")
+            .env(
+                "BAR_DAEMON_UPDATE_STATE_DIR",
+                root.path().join("absent-worker"),
+            )
             .output()
             .unwrap();
         assert!(
@@ -184,23 +189,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response["error"]["code"], "validation-error");
+        let (published, mut received) = tokio::sync::mpsc::channel(4);
+        let watch = tokio::spawn(crate::client::watch(move |state| {
+            let published = published.clone();
+            async move {
+                let _ = published.send(state).await;
+            }
+        }));
+        let initial = tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!initial.available);
         let reader = zbus::Connection::session().await.unwrap();
         let proxy = zbus::Proxy::new(&reader, BUS, PATH, INTERFACE)
             .await
             .unwrap();
         let mut changes = proxy.receive_signal("Changed").await.unwrap();
         let emitter = SignalEmitter::new(&connection, PATH).unwrap();
-        Service::changed(&emitter, "{\"available\":false}")
-            .await
-            .unwrap();
+        let changed = serde_json::to_string(&crate::model::UpdateState {
+            available: true,
+            ..Default::default()
+        })
+        .unwrap();
+        Service::changed(&emitter, &changed).await.unwrap();
         let message = tokio::time::timeout(std::time::Duration::from_secs(2), changes.next())
             .await
             .unwrap()
             .unwrap();
         let data: String = message.body().deserialize().unwrap();
-        assert_eq!(data, "{\"available\":false}");
+        assert_eq!(data, changed);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .available
+        );
         drop(emitter);
         connection.release_name(BUS).await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), watch)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
         assert!(
             crate::client::call("updates.refresh", serde_json::json!({}))
                 .await

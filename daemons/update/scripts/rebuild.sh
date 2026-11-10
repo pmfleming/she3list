@@ -72,6 +72,11 @@ parse_build_arguments() {
 shelllist_daemons=(
   app-daemon.service
   bar-daemon.service
+  update-daemon.service
+  notification-daemon.service
+  power-daemon.service
+  compositor-daemon.service
+  activity-daemon.service
   bt-daemon.service
   clip-daemon.service
   nm-daemon.service
