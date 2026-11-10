@@ -349,3 +349,18 @@ async fn rebuild_watch_ignores_log_chatter_but_observes_terminal_publication() {
         .await
         .unwrap();
 }
+#[test]
+fn completed_reports_survive_turso_import_without_the_legacy_ledger() {
+    let root = tempfile::tempdir().unwrap();
+    publish(root.path(), &[report(root.path(), 1, 0, true)]);
+    let before = super::manual::load(root.path()).unwrap();
+    super::manual::import_history(root.path()).unwrap();
+    std::fs::remove_file(root.path().join("history.jsonl")).unwrap();
+    let after = super::manual::load(root.path()).unwrap();
+    assert_eq!(after.entries.len(), 1);
+    assert_eq!(
+        serde_json::to_value(&after.entries[0]).unwrap(),
+        serde_json::to_value(&before.entries[0]).unwrap()
+    );
+    assert_eq!(after.entries[0].manual_log, before.entries[0].manual_log);
+}

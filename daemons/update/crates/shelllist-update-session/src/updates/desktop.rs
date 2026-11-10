@@ -41,6 +41,13 @@ impl Publisher {
         }
         let path = self.path.clone();
         let mut state: Delivery = tokio::task::spawn_blocking(move || -> Result<Delivery> {
+            let database = path.with_file_name("update-session-turso-v1.db");
+            if std::fs::symlink_metadata(&database).is_ok() {
+                let store = shelllist_update_store::Store::open(&database, false, false)?;
+                if let Some((_, payload)) = store.observations("delivery")?.into_iter().next() {
+                    return Ok(serde_json::from_str(&payload)?);
+                }
+            }
             Ok(
                 shelllist_daemon_core::read_bytes_bounded(&path, 512 * 1024)?
                     .map(|bytes| serde_json::from_slice(&bytes))
@@ -57,12 +64,18 @@ impl Publisher {
         let bytes = serde_json::to_vec(&state)?;
         if bytes != old {
             let path = self.path.clone();
-            tokio::task::spawn_blocking(move || {
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                let database = path.with_file_name("update-session-turso-v1.db");
+                shelllist_update_store::Store::open(&database, true, false)?.replace(
+                    "delivery",
+                    &[("session".into(), String::from_utf8(bytes.clone())?)],
+                )?;
                 shelllist_daemon_core::write_bytes_atomic(
                     &path,
                     &bytes,
                     shelllist_daemon_core::AtomicFilePolicy::PRIVATE,
-                )
+                )?;
+                Ok(())
             })
             .await
             .context("Join update delivery persistence")??;

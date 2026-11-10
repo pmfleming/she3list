@@ -8,6 +8,20 @@ use std::path::Path;
 
 pub fn publish(directory: &Path, record: &RunRecord) -> Result<()> {
     fs::private_directory(directory)?;
+    let state = directory
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("History has no state directory"))?;
+    let store = shelllist_update_store::Store::open(
+        &state.join(shelllist_update_store::FILE_NAME),
+        true,
+        true,
+    )?;
+    store.import_history(directory)?;
+    store.publish(record)?;
+    if record.job.status != JobState::Running {
+        store.prune(now(), process_alive)?;
+    }
+    drop(store);
     fs::atomic_write(
         &directory.join(format!("{}.json", record.job.id)),
         &record.encode()?,

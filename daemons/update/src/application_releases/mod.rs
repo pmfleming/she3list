@@ -49,12 +49,41 @@ fn stamp(at: u64) -> bool {
     (1..253402300800).contains(&at)
 }
 fn load(directory: &Path) -> Result<Cache> {
+    let database = directory.join(shelllist_update_store::FILE_NAME);
+    if fs::optional_metadata(&database)?.is_some() {
+        let store = shelllist_update_store::Store::open(&database, false, true)?;
+        if store.has_namespace("releases")? {
+            let entries = store
+                .observations("releases")?
+                .into_iter()
+                .map(|(key, payload)| -> Result<Entry> {
+                    let entry: Entry = serde_json::from_str(&payload)?;
+                    ensure!(
+                        serde_json::to_string(&entry.source)? == key,
+                        "Release identity mismatch"
+                    );
+                    Ok(entry)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            return validate(Cache {
+                schema_version: 1,
+                entries,
+            });
+        }
+    }
     let path = directory.join(FILE);
     if fs::optional_metadata(&path)?.is_none() {
         return Ok(Cache::default());
     }
     let bytes = fs::read_bounded(&path, MAX_BYTES, "Release cache exceeds size limit")?;
     let cache: Cache = serde_json::from_slice(&bytes)?;
+    validate(cache)
+}
+fn validate(cache: Cache) -> Result<Cache> {
+    ensure!(
+        serde_json::to_vec(&cache)?.len() as u64 <= MAX_BYTES,
+        "Release cache exceeds size limit"
+    );
     let mut sources = BTreeSet::new();
     ensure!(
         cache.schema_version == 1
@@ -77,6 +106,22 @@ fn save(directory: &Path, cache: &Cache) -> Result<()> {
         bytes.len() as u64 <= MAX_BYTES,
         "Release cache exceeds size limit"
     );
+    let entries = cache
+        .entries
+        .iter()
+        .map(|entry| {
+            Ok((
+                serde_json::to_string(&entry.source)?,
+                serde_json::to_string(entry)?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    shelllist_update_store::Store::open(
+        &directory.join(shelllist_update_store::FILE_NAME),
+        true,
+        true,
+    )?
+    .replace("releases", &entries)?;
     fs::atomic_write(&directory.join(FILE), &bytes, 0o644)
 }
 

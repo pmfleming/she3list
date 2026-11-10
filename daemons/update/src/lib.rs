@@ -22,3 +22,5 @@ mod test_config;
 #[cfg(test)]
 #[path = "../tests/support/metadata.rs"]
 mod test_metadata;
+
+pub mod storage;

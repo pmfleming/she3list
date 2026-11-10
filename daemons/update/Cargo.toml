@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/shelllist-update-status", "crates/shelllist-update-session"]
+members = ["crates/shelllist-update-status", "crates/shelllist-update-session", "crates/shelllist-update-store"]
 
 [package]
 name = "update-worker"
@@ -17,6 +17,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 nix = { version = "0.29", features = ["fs", "signal", "process", "user"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+shelllist-update-store = { path = "crates/shelllist-update-store" }
 shelllist-update-status = { path = "crates/shelllist-update-status" }
 sha2 = "0.10"
 tempfile = "3"

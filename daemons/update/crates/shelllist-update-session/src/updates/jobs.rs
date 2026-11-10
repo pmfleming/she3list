@@ -8,21 +8,54 @@ use shelllist_update_status::{JOB_MAX_BYTES, JobState, JobStatus};
 use crate::model::UpdateJob;
 
 pub(super) fn read(directory: &Path) -> Vec<UpdateJob> {
-    let mut jobs: Vec<_> = ["system", "ai-tools", "ai-tools-stale"]
-        .into_iter()
-        .filter_map(|name| {
-            let path = directory.join("jobs").join(format!("{name}.json"));
-            match fs::symlink_metadata(&path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                _ => Some(read_one(&path, name).unwrap_or_else(|error| UpdateJob {
-                    name: name.into(),
-                    status: "failed".into(),
-                    error: Some(format!("Update status is unavailable: {error:#}")),
-                    ..Default::default()
-                })),
+    let legacy = || -> Vec<UpdateJob> {
+        ["system", "ai-tools", "ai-tools-stale"]
+            .into_iter()
+            .filter_map(|name| {
+                let path = directory.join("jobs").join(format!("{name}.json"));
+                match fs::symlink_metadata(&path) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    _ => Some(read_one(&path, name).unwrap_or_else(|error| UpdateJob {
+                        name: name.into(),
+                        status: "failed".into(),
+                        error: Some(format!("Update status is unavailable: {error:#}")),
+                        ..Default::default()
+                    })),
+                }
+            })
+            .collect()
+    };
+    let database = directory.join(shelllist_update_store::FILE_NAME);
+    let mut jobs = if std::fs::symlink_metadata(&database).is_ok() {
+        let read = || -> Result<Option<Vec<UpdateJob>>> {
+            let store = shelllist_update_store::Store::open(&database, false, true)?;
+            if !store.has_namespace("jobs")? {
+                return Ok(None);
             }
-        })
-        .collect();
+            Ok(Some(
+                store
+                    .observations("jobs")?
+                    .into_iter()
+                    .map(|(lane, payload)| {
+                        let record = JobStatus::decode(payload.as_bytes())?;
+                        Ok(project(record, &lane))
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            ))
+        };
+        match read() {
+            Ok(Some(jobs)) => jobs,
+            Ok(None) => legacy(),
+            Err(error) => vec![UpdateJob {
+                name: "system".into(),
+                status: "failed".into(),
+                error: Some(format!("Update status unavailable: {error:#}")),
+                ..Default::default()
+            }],
+        }
+    } else {
+        legacy()
+    };
     // Reconcile immediately, without waiting for the next stale-check timer.
     let superseded = jobs
         .iter()
@@ -58,8 +91,11 @@ fn read_one(path: &Path, name: &str) -> Result<UpdateJob> {
         .take(JOB_MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     let record = JobStatus::decode(&bytes).context("Decode worker status")?;
+    Ok(project(record, name))
+}
+fn project(record: JobStatus, name: &str) -> UpdateJob {
     let interrupted = record.status == JobState::Running && !is_running(&record);
-    Ok(UpdateJob {
+    UpdateJob {
         name: name.into(),
         operation: record.operation,
         status: if interrupted {
@@ -76,7 +112,7 @@ fn read_one(path: &Path, name: &str) -> Result<UpdateJob> {
         } else {
             record.error
         },
-    })
+    }
 }
 
 pub(super) fn is_running(record: &JobStatus) -> bool {

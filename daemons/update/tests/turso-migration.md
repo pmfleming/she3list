@@ -43,3 +43,24 @@ host to update-daemon without changing schedules or execution semantics.
 Validation: 60 session tests pass, one existing helper ignored, including a real
 private D-Bus call/signal/service-loss test. Clippy with warnings denied passes;
 new and changed Nix modules parse. The service was not started on the live bus.
+
+## Stage 4 — observation storage
+
+Added shelllist-update-store with the pinned embedded Turso engine. System history
+and current jobs publish together; release observations use source keys; manual
+completed reports and session delivery bookkeeping have separate user stores.
+The migration retains JSON compatibility exports and provides an explicit
+root-only export-state command with writer/recovery exclusion. Safety state
+(including vendor failure/hold/profile state) keeps its existing recovery owner
+and format. See contracts/storage.md for the authority and downgrade rules.
+
+Eight real database tests cover read-only committed WAL under non-writable paths,
+no-create reads, schema/link rejection, idempotent import, transaction failure,
+database-full rollback, process death without destructors, concurrent subprocess
+writers and live-run retention. The complete Rust workspace passes, including
+71 native worker tests and the existing ignored opt-in Nix fixture. Manual
+report import preserves outcomes and private log identity without the JSON ledger.
+Clippy with warnings denied, producer-to-reader tests, bar compilation, report
+tests and the shared dependency audit pass. Turso requires the worker's ICU
+family to align with 2.4 and exact rand/rustix transitive lock exceptions;
+original worker HTTP dependency resolutions otherwise remain preserved.

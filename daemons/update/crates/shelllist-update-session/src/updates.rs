@@ -16,7 +16,7 @@ mod files;
 pub mod history;
 mod jobs;
 mod json;
-mod manual;
+pub mod manual;
 #[cfg(test)]
 mod manual_tests;
 pub mod overview;

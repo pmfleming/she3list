@@ -1,0 +1,205 @@
+use super::*;
+
+#[test]
+fn subprocess_writer() {
+    let Some(path) = std::env::var_os("UPDATE_STORE_TEST_PATH") else {
+        return;
+    };
+    let store = Store::open(Path::new(&path), true, false).unwrap();
+    let mode = std::env::var("UPDATE_STORE_TEST_MODE").unwrap();
+    if mode == "before" {
+        block_on(store.connection.execute("BEGIN IMMEDIATE", ())).unwrap();
+        store.put_run(&record("uncommitted")).unwrap();
+    } else {
+        store.publish(&record(&mode)).unwrap();
+    }
+    // Skip destructors and checkpoint: exercise recovery from the committed WAL.
+    std::process::exit(77);
+}
+
+#[test]
+fn process_death_and_concurrent_writers_preserve_committed_runs() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(FILE_NAME);
+    let spawn = |mode: &str| {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::subprocess_writer"])
+            .env("UPDATE_STORE_TEST_PATH", &path)
+            .env("UPDATE_STORE_TEST_MODE", mode)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut first = spawn("one");
+    let mut second = spawn("two");
+    assert_eq!(first.wait().unwrap().code(), Some(77));
+    assert_eq!(second.wait().unwrap().code(), Some(77));
+    assert_eq!(spawn("before").wait().unwrap().code(), Some(77));
+    let store = Store::open(&path, false, false).unwrap();
+    let ids: Vec<_> = store
+        .runs()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.job.id)
+        .collect();
+    assert_eq!(ids, ["two", "one"]);
+}
+
+fn record(id: &str) -> RunRecord {
+    serde_json::from_value(serde_json::json!({
+        "schema_version":1,"lane":"system","notification_owner":"desktop","components":[],
+        "job":{"schema_version":1,"id":id,"operation":"run-delayed","status":"completed","phase":"staged",
+        "started_at":1,"updated_at":2,"finished_at":2,"pid":1,"boot_id":"boot","process_start":"1","exit_code":0,"error":null}
+    })).unwrap()
+}
+
+#[test]
+fn read_only_sees_committed_wal_without_write_access() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(FILE_NAME);
+    let writer = Store::open(&path, true, true).unwrap();
+    writer.publish(&record("one")).unwrap();
+    // Keep the writer alive so the observation requires reading its committed WAL.
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o555)).unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        let path = PathBuf::from(format!("{}{suffix}", path.display()));
+        if path.exists() {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
+        }
+    }
+    let reader = Store::open(&path, false, true).unwrap();
+    assert_eq!(reader.runs().unwrap()[0].job.id, "one");
+    assert!(reader.publish(&record("forbidden")).is_err());
+    drop(reader);
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        let path = PathBuf::from(format!("{}{suffix}", path.display()));
+        if path.exists() {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn import_is_atomic_idempotent_and_preserves_invalid_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let history = root.path().join("history");
+    fs::create_dir(&history).unwrap();
+    fs::write(history.join("one.json"), record("one").encode().unwrap()).unwrap();
+    fs::write(history.join("bad.json"), b"broken").unwrap();
+    let path = root.path().join(FILE_NAME);
+    let store = Store::open(&path, true, false).unwrap();
+    store.import_history(&history).unwrap();
+    store.publish(&record("two")).unwrap();
+    store.import_history(&history).unwrap();
+    assert_eq!(store.runs().unwrap().len(), 2);
+    assert_eq!(store.observations("import-errors").unwrap().len(), 1);
+    assert_eq!(fs::read(history.join("bad.json")).unwrap(), b"broken");
+    drop(store);
+    assert_eq!(
+        Store::open(&path, false, false)
+            .unwrap()
+            .runs()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn transaction_failure_does_not_publish_partial_replacement() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(FILE_NAME);
+    let store = Store::open(&path, true, false).unwrap();
+    store
+        .replace("releases", &[("one".into(), "old".into())])
+        .unwrap();
+    assert!(
+        store
+            .replace(
+                "releases",
+                &[
+                    ("two".into(), "new".into()),
+                    ("bad".into(), "x".repeat(512 * 1024 + 1))
+                ]
+            )
+            .is_err()
+    );
+    assert_eq!(
+        store.observations("releases").unwrap(),
+        vec![("one".into(), "old".into())]
+    );
+}
+
+#[test]
+fn full_database_preserves_the_previous_committed_observation() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join(FILE_NAME), true, false).unwrap();
+    store
+        .replace("releases", &[("one".into(), "old".into())])
+        .unwrap();
+    let pages = store.integer("PRAGMA page_count").unwrap();
+    assert_eq!(
+        store
+            .integer(&format!("PRAGMA max_page_count={pages}"))
+            .unwrap(),
+        pages
+    );
+    assert!(
+        store
+            .replace("releases", &[("one".into(), "x".repeat(256 * 1024))])
+            .is_err()
+    );
+    assert_eq!(
+        store.observations("releases").unwrap(),
+        [("one".into(), "old".into())]
+    );
+}
+
+#[test]
+fn retention_caps_terminal_runs_but_preserves_live_processes() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(&root.path().join(FILE_NAME), true, false).unwrap();
+    let now = HISTORY_DAYS * 86400 + 2000;
+    store
+        .transaction(|| {
+            for i in 0..1002 {
+                let mut run = record(&format!("run-{i}"));
+                run.job.started_at = now - i;
+                run.job.finished_at = Some(now - i);
+                store.put_run(&run)?;
+            }
+            for id in ["alive", "abandoned"] {
+                let mut run = record(id);
+                run.job.status = JobState::Running;
+                run.job.finished_at = None;
+                store.put_run(&run)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    store.prune(now, |job| job.id == "alive").unwrap();
+    let runs = store.runs().unwrap();
+    assert_eq!(runs.len(), 1001);
+    assert!(runs.iter().any(|r| r.job.id == "alive"));
+    assert!(
+        !runs
+            .iter()
+            .any(|r| r.job.id == "abandoned" || r.job.id == "run-1001")
+    );
+}
+
+#[test]
+fn readers_do_not_create_and_unknown_schema_or_symlinks_fail_closed() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(FILE_NAME);
+    assert!(Store::open(&path, false, false).is_err());
+    assert!(!path.exists());
+    let store = Store::open(&path, true, false).unwrap();
+    block_on(store.connection.execute("PRAGMA user_version=999", ())).unwrap();
+    drop(store);
+    assert!(Store::open(&path, true, false).is_err());
+    let link = root.path().join("link.db");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert!(Store::open(&link, false, false).is_err());
+}

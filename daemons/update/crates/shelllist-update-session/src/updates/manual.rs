@@ -291,7 +291,29 @@ pub(super) fn load(directory: &Path) -> Result<Catalog> {
     };
     let history = directory.join("history.jsonl");
     let owner = rustix::process::geteuid().as_raw();
-    let raw = match files::read(&history, owner, 16 * 1024 * 1024) {
+    let database = directory.join("manual-turso-v1.db");
+    let cached = if std::fs::symlink_metadata(&database).is_ok() {
+        let store = shelllist_update_store::Store::open(&database, false, false)?;
+        if store.has_namespace("manual")? {
+            Some(
+                store
+                    .observations("manual")?
+                    .into_iter()
+                    .map(|(_, payload)| payload)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .into_bytes(),
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let raw = match cached
+        .map(Ok)
+        .unwrap_or_else(|| files::read(&history, owner, 16 * 1024 * 1024))
+    {
         Ok(raw) => raw,
         Err(error)
             if error
@@ -334,6 +356,29 @@ pub(super) fn load(directory: &Path) -> Result<Catalog> {
     }
     catalog.entries = records.into_values().collect();
     Ok(catalog)
+}
+
+/// Import completed user reports only. Live markers and log bytes stay as files.
+/// The reporter holds history.lock while publishing and importing its snapshot.
+pub fn import_history(directory: &Path) -> Result<()> {
+    ensure!(trusted_directory(directory)?, "Untrusted rebuild directory");
+    let history = directory.join("history.jsonl");
+    if !history.try_exists()? {
+        return Ok(());
+    }
+    let raw = files::read(
+        &history,
+        rustix::process::geteuid().as_raw(),
+        16 * 1024 * 1024,
+    )?;
+    let mut rows = Vec::new();
+    for line in raw.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+        ensure!(rows.len() < HISTORY_LIMIT, "Too many rebuild records");
+        let record = entry(directory, Report::completed(line)?)?;
+        rows.push((record.record.job.id, String::from_utf8(line.to_vec())?));
+    }
+    shelllist_update_store::Store::open(&directory.join("manual-turso-v1.db"), true, false)?
+        .replace("manual", &rows)
 }
 
 pub(super) fn read_log(path: &Path) -> Result<(String, bool)> {

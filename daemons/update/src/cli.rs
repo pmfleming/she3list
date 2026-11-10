@@ -25,7 +25,7 @@ fn privileged() -> Result<()> {
 pub async fn worker(args: &[String]) -> Result<i32> {
     if args == ["--help"] || args.is_empty() {
         println!(
-            "update-worker: status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime"
+            "update-worker: status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime | export-state"
         );
         return Ok(0);
     }
@@ -51,6 +51,11 @@ pub async fn worker(args: &[String]) -> Result<i32> {
             "applications":crate::application_releases::report(&config),
             "tools":vendor::reports(&config)})
         );
+        return Ok(0);
+    }
+    if args == ["export-state"] {
+        privileged()?;
+        crate::storage::export(&config()?)?;
         return Ok(0);
     }
     if args == ["check-applications"] {

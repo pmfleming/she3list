@@ -211,7 +211,40 @@ fn jobs(directory: &Path) -> serde_json::Map<String, Value> {
     jobs
 }
 fn job_file(path: &Path) -> Value {
-    let mut value = display_file(path);
+    let cached = || -> Result<Option<Value>> {
+        let Some(state) = path.parent().and_then(Path::parent) else {
+            return Ok(None);
+        };
+        let database = state.join(shelllist_update_store::FILE_NAME);
+        if fs::optional_metadata(&database)?.is_none() {
+            return Ok(None);
+        }
+        let store = shelllist_update_store::Store::open(&database, false, true)?;
+        if !store.has_namespace("jobs")? {
+            return Ok(None);
+        }
+        let lane = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .context("Invalid job path")?;
+        Ok(Some(
+            match store
+                .observations("jobs")?
+                .into_iter()
+                .find(|(key, _)| key == lane)
+            {
+                Some((_, payload)) => serde_json::from_str(&payload)?,
+                None => json!({"available":false,"reason":"not recorded"}),
+            },
+        ))
+    };
+    let mut value = match cached() {
+        Ok(Some(value)) => value,
+        Ok(None) => display_file(path),
+        Err(error) => {
+            json!({"available":false,"error":format!("Update storage unavailable: {error:#}")})
+        }
+    };
     if value.get("available").is_none()
         && shelllist_update_status::JobStatus::decode(
             &serde_json::to_vec(&value).unwrap_or_default(),

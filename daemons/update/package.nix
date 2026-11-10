@@ -79,6 +79,9 @@ let
     cargoLock.lockFile = ./Cargo.lock;
     cargoBuildFlags = [ "--workspace" ];
     cargoTestFlags = [ "--workspace" ];
+    nativeBuildInputs = [ pkgs.llvmPackages.libclang ];
+    LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+    BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.stdenv.cc.libc.dev}/include";
     UPDATE_WORKER_CONFIG_FILE = configuration;
     nativeCheckInputs = with pkgs; [
       git

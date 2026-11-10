@@ -35,6 +35,31 @@ pub struct Query {
     pub anchor_ids: Vec<String>,
 }
 fn load(root: &Path) -> Result<Catalog> {
+    let database = root.join(shelllist_update_store::FILE_NAME);
+    if std::fs::symlink_metadata(&database).is_ok() {
+        let store = shelllist_update_store::Store::open(&database, false, true)?;
+        if store.has_namespace("history")? {
+            let cutoff = (crate::time::unix_ms() / 1000)
+                .saturating_sub(shelllist_update_status::HISTORY_DAYS * 86400);
+            let mut result = Catalog {
+                available: true,
+                ..Default::default()
+            };
+            for record in store.runs()? {
+                let entry = from_record(record);
+                if entry.retained_since(cutoff) {
+                    result.entries.push(entry);
+                }
+            }
+            result.errors.extend(
+                store
+                    .observations("import-errors")?
+                    .into_iter()
+                    .map(|(_, error)| error),
+            );
+            return Ok(result);
+        }
+    }
     let directory = root.join("history");
     let metadata = match std::fs::symlink_metadata(&directory) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Catalog::default()),
@@ -78,9 +103,12 @@ fn read_entry(path: &Path, owner: u32) -> Result<Entry> {
         path.file_stem().and_then(|name| name.to_str()) == Some(&record.job.id),
         "History identity mismatch"
     );
+    Ok(from_record(record))
+}
+fn from_record(record: RunRecord) -> Entry {
     let interrupted =
         record.job.status == JobState::Running && !super::jobs::is_running(&record.job);
-    Ok(Entry {
+    Entry {
         outcome: if interrupted {
             "interrupted"
         } else {
@@ -98,7 +126,7 @@ fn read_entry(path: &Path, owner: u32) -> Result<Entry> {
         deployed: None,
         issues: Vec::new(),
         manual_log: None,
-    })
+    }
 }
 
 pub(super) fn load_catalog(root: &Path, manual: Option<&Path>) -> Catalog {

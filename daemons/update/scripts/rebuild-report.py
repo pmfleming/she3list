@@ -69,6 +69,13 @@ def save(record, directory):
             atomic_json(latest, record)
         if record.get("deployed"):
             atomic_json(directory / "last-deployment.json", record)
+        # Packaged absolute helper; raw source tests retain the JSON compatibility ledger.
+        ledger_helper = "@LEDGER_HELPER@"
+        if not ledger_helper.startswith("@"):
+            try:
+                subprocess.run([ledger_helper, "import-manual", str(directory)], check=True, timeout=10)
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f"Update database publication failed (rebuild outcome unchanged): {error}", file=sys.stderr)
 
 
 def process_alive(record):
