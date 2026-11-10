@@ -292,16 +292,7 @@ pub(super) fn load(directory: &Path) -> Result<Catalog> {
     let history = directory.join("history.jsonl");
     let owner = rustix::process::geteuid().as_raw();
     let database = directory.join("manual-turso-v1.db");
-    let cached = if std::fs::symlink_metadata(&database).is_ok() {
-        let store = shelllist_update_store::Store::open(&database, false, false)?;
-        if store.has_namespace("manual")? {
-            Some(store.observations("manual")?)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let cached = shelllist_update_store::Store::read_namespace(&database, "manual", false)?;
     let raw = match if cached.is_some() {
         Ok(Vec::new())
     } else {

@@ -50,26 +50,23 @@ fn stamp(at: u64) -> bool {
 }
 fn load(directory: &Path) -> Result<Cache> {
     let database = directory.join(shelllist_update_store::FILE_NAME);
-    if fs::optional_metadata(&database)?.is_some() {
-        let store = shelllist_update_store::Store::open(&database, false, true)?;
-        if store.has_namespace("releases")? {
-            let entries = store
-                .observations("releases")?
-                .into_iter()
-                .map(|(key, payload)| -> Result<Entry> {
-                    let entry: Entry = serde_json::from_str(&payload)?;
-                    ensure!(
-                        serde_json::to_string(&entry.source)? == key,
-                        "Release identity mismatch"
-                    );
-                    Ok(entry)
-                })
-                .collect::<Result<Vec<_>>>()?;
-            return validate(Cache {
-                schema_version: 1,
-                entries,
-            });
-        }
+    if let Some(rows) = shelllist_update_store::Store::read_namespace(&database, "releases", true)?
+    {
+        let entries = rows
+            .into_iter()
+            .map(|(key, payload)| -> Result<Entry> {
+                let entry: Entry = serde_json::from_str(&payload)?;
+                ensure!(
+                    serde_json::to_string(&entry.source)? == key,
+                    "Release identity mismatch"
+                );
+                Ok(entry)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return validate(Cache {
+            schema_version: 1,
+            entries,
+        });
     }
     let path = directory.join(FILE);
     if fs::optional_metadata(&path)?.is_none() {

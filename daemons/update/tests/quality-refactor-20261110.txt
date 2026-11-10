@@ -1,0 +1,119 @@
+Rust Quality Lens review - 2026-11-10
+Repository: update-daemon; clean baseline d716fa289726bd4d6c236f30840326c8f6a1d6a3.
+Scope: worker plus owned session/status/store crates, including their tests.
+Read README.md, TESTING.md, rqlens.toml, prior review and local lens guidance.
+
+Changes and preserved contracts
+1. Store::read_namespace centralizes optional read-only namespace access for
+   jobs, manual history, application releases and desktop delivery. Only absent
+   storage or an unmigrated namespace allows legacy fallback. Migrated-empty is
+   Some(empty); corrupt/schema-incompatible/untrusted/inaccessible storage fails.
+   symlink_metadata errors other than absence propagate. Existing ownership,
+   mode, link, schema, bounds and row-validation guards remain in their owners.
+   Worker status still opens the jobs namespace once per three-lane request.
+   Remove its now-redundant private cached_jobs forwarding function.
+2. EventPolicy matches published paths once relative to the watched root instead
+   of nesting repeated parent/name tests. Keep the four-directory watch bound,
+   rescan/pathless/ancestor handling, 60-second recovery, 75 ms coalescing and
+   backoff. No recursive checkout/cache watches or polling-frequency changes.
+3. Consolidate manual-delivery outcome/restart cases into one table, checking
+   restart idempotence for failed, completed and unchanged outcomes. Extend the
+   delivery retry test to migrated-empty storage with malformed legacy JSON still
+   present: it must use the migrated namespace and recover successfully. Existing
+   assertions still prove failed delivery retries, unchanged successful delivery
+   skips cursor I/O, and changed catalogs invalidate before retrying delivery.
+4. Extend the store's existing trust-boundary scenario with missing/unmigrated/
+   migrated-empty namespace, newer schema, symlink and traversal-error cases.
+   Merge serializer content/hash/Unicode and serialization-error checks into one
+   test. Replace one test glob import with explicit dependencies.
+
+Comparable measurements (heuristics, not measured developer effort)
+                                        Before             After
+Production function records             441                442
+Cognitive sum / maximum                 773 / 23           750 / 23
+Cyclomatic sum / maximum                2144 / 33          2129 / 33
+Halstead effort sum / maximum           5993360 / 132851   5952373 / 132851
+Mean locality, all modules              97.271875          97.262500
+Mean locality, production modules       96.915323          96.903226
+Mean observed leverage, all modules     26.875000          27.000000
+Mean observed leverage, production      32.419355          32.580645
+Clone records / duplicated lines        26 / 359           23 / 333
+Clone records, token / AST              25 / 1             22 / 1
+Escape-hatch records                    5                  4
+Production .clone()/.cloned() sites      41                 41
+Physical production Rust LOC            9106               9097
+Physical all-production LOC             12660              12651
+Physical test LOC                       9161               9157
+Physical total code LOC                 21821              21808
+
+Locality slightly decreases: explicit store-test imports expose an existing DTO
+job dependency hidden by the glob (observed inbound dependencies 15 -> 16).
+No locality or Rust Clone-call improvement claimed. Escape records are test glob
+imports; no new unsafe/suppression escapes. Reliability findings 824 -> 827 are
+all test scope; added assertions/setup account for the increase. Zero observed
+production findings is not a completeness proof. Test-quality inventory:
+178 -> 177 registrations; three assertionless, four ignored, seven findings
+unchanged. Assertionless entries include opt-in timing probes/helper machinery.
+LOC includes comments/blanks in tracked Rust/Nix/shell/Python/JS/TS. Inline
+cfg(test), test modules/support/scripts and nix/launcher-tests.nix count as tests.
+Generated target/, documentation, data fixtures and lockfiles are excluded in
+both states. Shared store extraction is included, not hidden in a dependency.
+
+Executed coverage, all four owned packages
+Lines:     7924/8705 (91.0281%) -> 7914/8688 (91.0912%)
+Functions: 963/1045 (92.1531%)  -> 963/1045 (92.1531%)
+Regions:   13979/15988 (87.4343%) -> 13930/15921 (87.4945%)
+The smaller source denominator and additional trust/restart cases improve line
+and region coverage; function coverage is unchanged. Store lib lines rise from
+290/312 to 304/326. No branch/MCDC or full behavioral completeness claim.
+The same strict subprocess-environment test is filtered during instrumentation
+because LLVM adds runtime state; it passes in the ordinary suite. Reports cover
+owned package source including inline unit tests; native test source is excluded
+by the coverage tool default. Environment-cleared children emit default profiles
+outside the target; these were collected into the matching stage before reporting.
+Baseline and after raw profiles are isolated, not accumulated together.
+
+Validation
+  cargo check --workspace --locked
+  cargo test --workspace --locked
+    173 passed, no failures (baseline 174); four opt-in/helper tests ignored.
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+  cargo fmt --all --check
+  python3 -B -m unittest discover -s scripts -p 'test_*.py'
+    28 passed. Existing fixture diagnostics are expected.
+  cargo test --workspace --locked profile_ -- --ignored --nocapture
+    All three probes pass: 25 unchanged 1000-run refreshes 897.021 ms;
+    100 three-lane snapshots 185.805 ms; all 25 bounded watcher registrations
+    healthy with a 512-directory checkout. These are single debug timing samples,
+    not new performance claims; prior performance-audit.txt describes the baseline.
+  git diff --check
+No live updates, services, Nix deployment, or dependency/config changes.
+
+Reproduction/provenance
+source /tmp/update-env.sh; CARGO_BUILD_JOBS <= 4. Rust/Cargo 1.95.0,
+LLVM 21.1.8, cargo-llvm-cov 0.8.5; analyzer reports rust-analyzer 2026-04-27.
+Frozen RQLens 0.1.0 executable SHA-256:
+846b0ad58ade1483a04e5a19cc938c7ef4f011f18d8c2688a976c978a4b8092c
+Lens source HEAD observed d137d8d8f219b4ee788935aff27115374626d2f8; this observation
+does not establish a reproducible binary-to-source build. Both static runs use
+that same binary, same live Git HEAD/history and producer/config scope; generated
+configs change only absolute project/output roots. No exclusion/waiver changes.
+rqlens.toml SHA-256:
+579492e4207454cdd682d754eb874bcfedc2640faa3cd4d30d941252252dd3af
+Cargo.lock SHA-256:
+cf75c071db05652bddc84dd2467432560543445ae9c00366c3b4f0f4ef30c972
+Raw local evidence: target/quality-20261110/{before,after}, source.tar baseline,
+comparison.json, summarize.py, pinned rqlens, configs and coverage-target.
+Run each producer with:
+  rqlens measure PRODUCER --config target/quality-20261110/STAGE.toml
+Producers: hotspots locality leverage clones reliability test-quality escape-hatches.
+Coverage: set CARGO_TARGET_DIR, CARGO_LLVM_COV_TARGET_DIR and
+CARGO_LLVM_COV_BUILD_DIR to the same isolated absolute coverage-target directory;
+eval "$(cargo llvm-cov show-env --sh)"; build --workspace --locked --example
+test-effects; test --workspace --all-targets --locked -- --skip
+cases::process::subprocess_environment_is_allowlisted. Collect child profiles,
+then cargo llvm-cov report -p update-worker -p shelllist-update-status
+-p shelllist-update-session -p shelllist-update-store --json --output-path FILE.
+Two existing unexpanded wire_enum! macros remain partial inventory in both lens
+runs. Collected dependency references resolve 900/900 -> 909/909; this describes
+collected references only, not generated-code or whole-program completeness.

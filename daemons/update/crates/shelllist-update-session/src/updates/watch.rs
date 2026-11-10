@@ -86,37 +86,35 @@ impl EventPolicy {
                     .is_some_and(|n| WORKER_DIRECTORIES.contains(&n)))
     }
 
+    fn published(&self, path: &Path) -> bool {
+        let Ok(path) = path.strip_prefix(&self.directory) else {
+            return false;
+        };
+        let parent = path.parent().and_then(Path::to_str);
+        let name = path.file_name().and_then(|name| name.to_str());
+        match (self.rebuilds_only, parent, name) {
+            (true, Some(""), Some(name)) => {
+                matches!(
+                    name,
+                    "history.jsonl" | "manual-turso-v1.db" | "manual-turso-v1.db-wal"
+                ) || name.ends_with(".run.json")
+            }
+            (false, Some(""), Some("updates-turso-v1.db" | "updates-turso-v1.db-wal")) => true,
+            (false, Some("jobs" | "history"), Some(_)) => {
+                path.extension().is_some_and(|ext| ext == "json")
+            }
+            (false, Some("delayed"), Some("readiness.json")) => true,
+            _ => false,
+        }
+    }
+
     fn relevant(&self, event: &notify::Event) -> bool {
         event.need_rescan()
             || event.paths.is_empty()
-            || event.paths.iter().any(|path| {
-                if self.directory_changed(path) {
-                    return true;
-                }
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    return false;
-                };
-                if self.rebuilds_only {
-                    path.parent() == Some(self.directory.as_path())
-                        && (matches!(
-                            name,
-                            "history.jsonl" | "manual-turso-v1.db" | "manual-turso-v1.db-wal"
-                        ) || name.ends_with(".run.json"))
-                } else if path.parent() == Some(self.directory.as_path()) {
-                    matches!(name, "updates-turso-v1.db" | "updates-turso-v1.db-wal")
-                } else {
-                    path.parent().is_some_and(|parent| {
-                        parent.parent() == Some(self.directory.as_path())
-                            && match parent.file_name().and_then(|n| n.to_str()) {
-                                Some("history" | "jobs") => {
-                                    path.extension().is_some_and(|e| e == "json")
-                                }
-                                Some("delayed") => name == "readiness.json",
-                                _ => false,
-                            }
-                    })
-                }
-            })
+            || event
+                .paths
+                .iter()
+                .any(|path| self.directory_changed(path) || self.published(path))
     }
 
     fn topology_changed(&self, event: &notify::Event) -> bool {

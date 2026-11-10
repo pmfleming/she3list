@@ -42,11 +42,15 @@ impl Publisher {
         let path = self.path.clone();
         let mut state: Delivery = tokio::task::spawn_blocking(move || -> Result<Delivery> {
             let database = path.with_file_name("update-session-turso-v1.db");
-            if std::fs::symlink_metadata(&database).is_ok() {
-                let store = shelllist_update_store::Store::open(&database, false, false)?;
-                if let Some((_, payload)) = store.observations("delivery")?.into_iter().next() {
-                    return Ok(serde_json::from_str(&payload)?);
-                }
+            if let Some(rows) =
+                shelllist_update_store::Store::read_namespace(&database, "delivery", false)?
+            {
+                return Ok(rows
+                    .into_iter()
+                    .next()
+                    .map(|(_, payload)| serde_json::from_str(&payload))
+                    .transpose()?
+                    .unwrap_or_default());
             }
             Ok(
                 shelllist_daemon_core::read_bytes_bounded(&path, 512 * 1024)?
@@ -354,7 +358,15 @@ mod tests {
             );
             assert_eq!(events.try_recv().is_ok(), changed);
         }
-        std::fs::remove_file(&path).unwrap();
+        // A migrated empty namespace must not revive even malformed legacy state.
+        shelllist_update_store::Store::open(
+            &path.with_file_name("update-session-turso-v1.db"),
+            true,
+            false,
+        )
+        .unwrap()
+        .replace("delivery", &[])
+        .unwrap();
         monitor
             .refresh(
                 &store,
@@ -408,11 +420,12 @@ mod tests {
             .await
             .unwrap();
         let service = NotificationService::native(engine.clone());
-        let mut publisher = Publisher {
+        let new_publisher = || Publisher {
             service: service.clone(),
             path: root.join("delivery.json"),
             first_scan: true,
         };
+        let mut publisher = new_publisher();
         // Upgrade from the worker-only coordinator: its initialized bit must not
         // turn an old manual ledger into a new notification backlog.
         std::fs::write(
@@ -427,46 +440,22 @@ mod tests {
             engine.active().await.is_empty(),
             "old successful rebuilds import silently"
         );
-        reports.push(report(root, 2, 1, false));
-        publish(root, &reports);
-        reconcile_manual(&mut publisher, root).await;
-        assert_eq!(engine.active().await.len(), 1);
-        assert_eq!(engine.active().await[0].summary, "Manual rebuild failed");
-        let mut publisher = Publisher {
-            service,
-            path: root.join("delivery.json"),
-            first_scan: true,
-        };
-        reconcile_manual(&mut publisher, root).await;
-        assert_eq!(engine.active().await.len(), 1);
-        reports.push(report(root, 3, 0, true));
-        publish(root, &reports);
-        reconcile_manual(&mut publisher, root).await;
-        assert_eq!(engine.active().await.len(), 2);
-        assert!(
-            engine
-                .active()
-                .await
-                .iter()
-                .any(|n| n.summary == "System rebuilt successfully")
-        );
-        reconcile_manual(&mut publisher, root).await;
-        assert_eq!(engine.active().await.len(), 2);
-        reports.push(report(root, 4, 0, false));
-        publish(root, &reports);
-        reconcile_manual(&mut publisher, root).await;
-        assert_eq!(
-            engine.active().await.len(),
-            3,
-            "explicit rebuild completion notifies even when unchanged"
-        );
-        assert!(
-            engine
-                .active()
-                .await
-                .iter()
-                .any(|n| n.summary.contains("system unchanged"))
-        );
+        for (index, code, changed, summary) in [
+            (2, 1, false, "Manual rebuild failed"),
+            (3, 0, true, "System rebuilt successfully"),
+            (4, 0, false, "system unchanged"),
+        ] {
+            reports.push(report(root, index, code, changed));
+            publish(root, &reports);
+            reconcile_manual(&mut publisher, root).await;
+            let active = engine.active().await;
+            assert_eq!(active.len(), index as usize - 1);
+            assert!(active.iter().any(|n| n.summary.contains(summary)));
+            // Every outcome remains idempotent across a coordinator restart.
+            publisher = new_publisher();
+            reconcile_manual(&mut publisher, root).await;
+            assert_eq!(engine.active().await.len(), active.len());
+        }
     }
 
     fn entry(name: &str, incident: Option<&str>) -> Entry {

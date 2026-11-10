@@ -199,7 +199,11 @@ async fn report_inner(config: &Config) -> Result<Value> {
 }
 fn jobs(directory: &Path) -> serde_json::Map<String, Value> {
     // Read the namespace once, so lanes share one snapshot and one database open.
-    let cached = cached_jobs(directory);
+    let cached = shelllist_update_store::Store::read_namespace(
+        &directory.with_file_name(shelllist_update_store::FILE_NAME),
+        "jobs",
+        true,
+    );
     let mut jobs = ["system", "ai-tools", "ai-tools-stale"]
         .into_iter()
         .map(|name| {
@@ -215,21 +219,6 @@ fn jobs(directory: &Path) -> serde_json::Map<String, Value> {
         .collect();
     reconcile_stale(&mut jobs);
     jobs
-}
-fn cached_jobs(directory: &Path) -> Result<Option<Vec<(String, String)>>> {
-    let Some(state) = directory.parent() else {
-        return Ok(None);
-    };
-    let database = state.join(shelllist_update_store::FILE_NAME);
-    if fs::optional_metadata(&database)?.is_none() {
-        return Ok(None);
-    }
-    let store = shelllist_update_store::Store::open(&database, false, true)?;
-    if store.has_namespace("jobs")? {
-        Ok(Some(store.observations("jobs")?))
-    } else {
-        Ok(None)
-    }
 }
 fn project_job(mut value: Value) -> Value {
     if value.get("available").is_none()

@@ -26,35 +26,26 @@ pub(super) fn read(directory: &Path) -> Vec<UpdateJob> {
             .collect()
     };
     let database = directory.join(shelllist_update_store::FILE_NAME);
-    let mut jobs = if std::fs::symlink_metadata(&database).is_ok() {
-        let read = || -> Result<Option<Vec<UpdateJob>>> {
-            let store = shelllist_update_store::Store::open(&database, false, true)?;
-            if !store.has_namespace("jobs")? {
-                return Ok(None);
-            }
-            Ok(Some(
-                store
-                    .observations("jobs")?
-                    .into_iter()
+    let cached =
+        shelllist_update_store::Store::read_namespace(&database, "jobs", true).and_then(|rows| {
+            rows.map(|rows| {
+                rows.into_iter()
                     .map(|(lane, payload)| {
-                        let record = JobStatus::decode(payload.as_bytes())?;
-                        Ok(project(record, &lane))
+                        Ok(project(JobStatus::decode(payload.as_bytes())?, &lane))
                     })
-                    .collect::<Result<Vec<_>>>()?,
-            ))
-        };
-        match read() {
-            Ok(Some(jobs)) => jobs,
-            Ok(None) => legacy(),
-            Err(error) => vec![UpdateJob {
-                name: "system".into(),
-                status: "failed".into(),
-                error: Some(format!("Update status unavailable: {error:#}")),
-                ..Default::default()
-            }],
-        }
-    } else {
-        legacy()
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()
+        });
+    let mut jobs = match cached {
+        Ok(Some(jobs)) => jobs,
+        Ok(None) => legacy(),
+        Err(error) => vec![UpdateJob {
+            name: "system".into(),
+            status: "failed".into(),
+            error: Some(format!("Update status unavailable: {error:#}")),
+            ..Default::default()
+        }],
     };
     // Reconcile immediately, without waiting for the next stale-check timer.
     let superseded = jobs

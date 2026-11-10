@@ -44,6 +44,27 @@ fn regular(path: &Path, write: bool, create: bool, owner: u32, mode: u32) -> Res
 }
 
 impl Store {
+    /// Legacy fallback is allowed only before this namespace is migrated.
+    /// Missing storage is not an error; malformed, inaccessible or untrusted storage is.
+    pub fn read_namespace(
+        path: &Path,
+        namespace: &str,
+        public: bool,
+    ) -> Result<Option<Vec<(String, String)>>> {
+        match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            metadata => {
+                metadata?;
+            }
+        }
+        let store = Self::open(path, false, public)?;
+        if store.has_namespace(namespace)? {
+            Ok(Some(store.observations(namespace)?))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn open(path: &Path, write: bool, public: bool) -> Result<Self> {
         let parent = path.parent().context("Missing update database parent")?;
         let mode = if public { 0o644 } else { 0o600 };

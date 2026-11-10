@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    FILE_NAME, HISTORY_DAYS, JobState, Path, PathBuf, PermissionsExt, RunRecord, Store, block_on,
+    fs,
+};
 
 #[test]
 fn subprocess_writer() {
@@ -194,6 +197,7 @@ fn readers_do_not_create_and_unknown_schema_or_symlinks_fail_closed() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(FILE_NAME);
     assert!(Store::open(&path, false, false).is_err());
+    assert_eq!(Store::read_namespace(&path, "jobs", false).unwrap(), None);
     assert!(!path.exists());
     let orphan = root.path().join(format!("{FILE_NAME}-wal"));
     fs::write(&orphan, b"recovery evidence").unwrap();
@@ -202,10 +206,21 @@ fn readers_do_not_create_and_unknown_schema_or_symlinks_fail_closed() {
     assert_eq!(fs::read(&orphan).unwrap(), b"recovery evidence");
     fs::remove_file(orphan).unwrap();
     let store = Store::open(&path, true, false).unwrap();
+    assert_eq!(Store::read_namespace(&path, "jobs", false).unwrap(), None);
+    store.replace("jobs", &[]).unwrap();
+    assert_eq!(
+        Store::read_namespace(&path, "jobs", false).unwrap(),
+        Some(vec![])
+    );
     block_on(store.connection.execute("PRAGMA user_version=999", ())).unwrap();
     drop(store);
     assert!(Store::open(&path, true, false).is_err());
+    assert!(Store::read_namespace(&path, "jobs", false).is_err());
     let link = root.path().join("link.db");
     std::os::unix::fs::symlink(&path, &link).unwrap();
     assert!(Store::open(&link, false, false).is_err());
+    assert!(Store::read_namespace(&link, "jobs", false).is_err());
+    let blocked = root.path().join("not-a-directory");
+    fs::write(&blocked, b"preserve traversal errors").unwrap();
+    assert!(Store::read_namespace(&blocked.join(FILE_NAME), "jobs", false).is_err());
 }

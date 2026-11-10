@@ -32,7 +32,7 @@ mod tests {
     use std::{collections::hash_map::DefaultHasher, hash::Hasher};
 
     #[test]
-    fn streamed_measurement_matches_bytes_including_unicode_and_escaping() {
+    fn streamed_measurement_preserves_content_and_serialization_errors() {
         for value in [
             serde_json::json!(null),
             serde_json::json!({"text":"é\n\"\\", "array":[1,true,null]}),
@@ -44,10 +44,6 @@ mod tests {
             assert_eq!(measured.bytes, bytes.len());
             assert_eq!(measured.hash.finish(), hash.finish());
         }
-    }
-
-    #[test]
-    fn serialization_errors_are_not_empty_fingerprints() {
         struct Invalid;
         impl Serialize for Invalid {
             fn serialize<S: Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
