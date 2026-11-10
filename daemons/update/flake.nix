@@ -1,11 +1,13 @@
 {
   description = "Systemd-scheduled privileged update worker";
-  # Explicit even though empty: local-build inspects every project's input graph.
-  inputs = { };
-  outputs = _: {
+  inputs.daemonFramework.url = "git+file:../daemon-framework";
+  outputs = { daemonFramework, ... }: {
     # The host supplies its already-pinned package set and shared deployment
     # helpers. This package adds no competing framework/nixpkgs revision.
-    lib.mkPackage = import ./package.nix;
+    lib.mkPackage = args: import ./package.nix (args // {
+      daemonSource = daemonFramework.lib.daemonSource args.pkgs;
+    });
+    lib.mkRebuild = import ./nix/rebuild-package.nix;
     # Independent unprivileged maintenance; never dispatched by the root worker.
     lib.mkBuildCachePackage = import ./nix/build-cache-package.nix;
     nixosModules.buildCache = import ./nix/build-cache-module.nix;

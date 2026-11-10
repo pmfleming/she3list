@@ -1,5 +1,6 @@
 {
   pkgs,
+  daemonSource,
   hostName,
   username,
   manualInputs,
@@ -72,12 +73,16 @@ let
         ./tests
       ];
     };
+    postUnpack = ''
+      cp -R --no-preserve=mode ${daemonSource} "$(dirname "$sourceRoot")/daemon-framework"
+    '';
     cargoLock.lockFile = ./Cargo.lock;
     cargoTestFlags = [ "--workspace" ];
     UPDATE_WORKER_CONFIG_FILE = configuration;
     nativeCheckInputs = with pkgs; [
       git
       util-linux
+      dbus
     ];
     doCheck = true;
     preCheck = ''

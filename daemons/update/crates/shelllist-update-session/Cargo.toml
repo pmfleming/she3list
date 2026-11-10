@@ -1,0 +1,28 @@
+[package]
+name = "shelllist-update-session"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures = "0.3"
+ksni = "0.3"
+notify = "8"
+rustix = { version = "1", features = ["fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shelllist-update-status = { path = "../shelllist-update-status" }
+shelllist-daemon-core = { path = "../../../daemon-framework/crates/shelllist-daemon-core" }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+zbus = { version = "5.18", features = ["tokio"] }
+
+[dev-dependencies]
+chrono-tz = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+update-worker = { path = "../.." }
+zvariant = "5.13.1"

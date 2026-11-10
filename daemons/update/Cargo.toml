@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/shelllist-update-status"]
+members = ["crates/shelllist-update-status", "crates/shelllist-update-session"]
 
 [package]
 name = "update-worker"
