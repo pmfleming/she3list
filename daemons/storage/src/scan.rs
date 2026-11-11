@@ -276,7 +276,17 @@ fn command_active(family: &str, command: &[u8]) -> bool {
         .filter(|s| !s.is_empty())
         .map(|s| String::from_utf8_lossy(s).to_lowercase())
         .collect();
-    let name = |s: &str| s.rsplit('/').next().unwrap_or_default().to_owned();
+    let name = |s: &str| {
+        let basename = s
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('.');
+        basename
+            .strip_suffix("-wrapped")
+            .unwrap_or(basename)
+            .to_owned()
+    };
     let Some(executable) = args.first().map(|s| name(s)) else {
         return false;
     };
@@ -390,6 +400,8 @@ mod activity_tests {
             ("node", "/usr/bin/env\0npm"),
             ("python", "pip3.13\0install"),
             ("python", "python3\0-m\0pip\0install"),
+            ("python", "python3\0/nix/store/example/bin/.pip3-wrapped"),
+            ("gradle", "/nix/store/example/bin/.gradle-wrapped\0build"),
             (
                 "gradle",
                 "java\0-Xmx1G\0org.gradle.launcher.daemon.bootstrap.GradleDaemon",
