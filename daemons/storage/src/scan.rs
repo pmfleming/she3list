@@ -470,6 +470,7 @@ impl Scanner<'_> {
             fingerprint: 0,
             eligible: false,
             protected: false,
+            activity_blocked: false,
             reason: String::new(),
         };
         match data {
@@ -491,9 +492,11 @@ impl Scanner<'_> {
                 }
                 if kind.starts_with("cargo") && cargo_lock(path).is_err() {
                     candidate.reason = "Active build or unavailable Cargo lock".into();
+                    candidate.activity_blocked = true;
                 }
                 if active(kind) {
                     candidate.reason = "Active ecosystem tools".into();
+                    candidate.activity_blocked = true;
                 }
                 // A real home repository is supported; only its tracked cache
                 // paths are protected. An empty .git directory is not a checkout.
@@ -507,16 +510,17 @@ impl Scanner<'_> {
                         .is_none_or(|files| files.iter().any(|p| p.starts_with(path)))
                     {
                         candidate.reason = "Tracked source or unavailable Git inventory".into();
+                        candidate.protected = true;
                     }
                 }
             }
             Err(error) => {
                 candidate.reason = error.to_string();
+                candidate.protected = true;
                 self.error(format!("{}: {error}", path.display()));
                 let _ = self.walk(path, project, "preserved", false);
             }
         }
-        candidate.protected = !candidate.reason.is_empty();
         self.result.candidates.push(candidate);
     }
     fn walk(&mut self, root: &Path, owner: &Path, category: &str, discover: bool) -> Result<()> {

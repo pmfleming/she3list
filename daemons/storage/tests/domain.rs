@@ -91,8 +91,40 @@ fn active_cargo_lock_is_preserved_even_when_acquired_after_preview() {
         scan::scan(&c, &c.policy, &AtomicBool::new(false))
             .unwrap()
             .candidates[0]
-            .protected
+            .activity_blocked
     );
+}
+#[test]
+fn shutdown_rechecks_activity_without_expanding_a_manual_preview() {
+    let (_temp, c) = fixture();
+    let p = profile(&c.workspace_roots[0], "project/target");
+    let lock = fs::File::open(p.join(".cargo-lock")).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let s = preview(&c);
+    assert!(s.candidates[0].activity_blocked);
+    assert!(!s.candidates[0].eligible);
+    let shutdown = |snapshot: &Snapshot| {
+        clean::clean(
+            &c,
+            &c.policy,
+            snapshot,
+            "shutdown",
+            &AtomicBool::new(false),
+            30,
+            now() + 31 * DAY,
+        )
+        .unwrap()
+    };
+    assert_eq!(shutdown(&s).removed, 0);
+    drop(lock);
+    assert_eq!(execute(&c, &s).removed, 0);
+    let mut structurally_protected = s.clone();
+    structurally_protected.candidates[0].protected = true;
+    structurally_protected.candidates[0].reason =
+        "Tracked source or unavailable Git inventory".into();
+    assert_eq!(shutdown(&structurally_protected).removed, 0);
+    assert_eq!(shutdown(&s).removed, 1);
+    assert!(!p.join("deps/artifact").exists());
 }
 #[test]
 fn changed_tree_and_symlink_replacement_are_refused() {

@@ -124,6 +124,8 @@ pub struct Candidate {
     pub fingerprint: u64,
     pub eligible: bool,
     pub protected: bool,
+    #[serde(default)]
+    pub activity_blocked: bool,
     pub reason: String,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -156,7 +158,7 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) {
         .sort_by(|a, b| a.newest.cmp(&b.newest).then(a.path.cmp(&b.path)));
     for c in &mut snapshot.candidates {
         c.eligible = false;
-        if c.protected {
+        if c.protected || c.activity_blocked {
             continue;
         }
         c.reason.clear();
