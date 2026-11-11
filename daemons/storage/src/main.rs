@@ -24,8 +24,12 @@ async fn main() -> Result<()> {
     match command.as_str() {
         "daemon" => service::serve(config).await,
         "scan" | "inventory" => {
+            let guard = state::try_lock(&config)?;
+            if command == "inventory" && guard.is_none() {
+                return Ok(());
+            }
+            let _guard = guard.context("Another storage inventory or cleanup is running")?;
             let policy = state::policy(&config)?;
-            let _guard = state::lock(&config)?;
             let snapshot = scan::scan(&config, &policy, &AtomicBool::new(false))?;
             if command == "inventory" {
                 state::save(&state::directory(&config).join("snapshot.json"), &snapshot)?;

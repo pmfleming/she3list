@@ -40,16 +40,10 @@ struct Selection {
 impl Service {
     pub fn new(config: Config) -> Result<Arc<Self>> {
         config.validate()?;
-        let _guard = state::lock(&config)?;
-        let directory = state::directory(&config);
-        if let Some(mut run) = state::load::<Run>(&directory.join("running.json"))? {
-            run.cancelled = true;
-            run.finished_at = now();
-            run.details
-                .push("Previous cleanup interrupted; recorded bytes are a lower bound".into());
-            state::record(&config, &run)?;
-            std::fs::remove_file(directory.join("running.json"))?;
+        if let Some(_guard) = state::try_lock(&config)? {
+            state::recover(&config)?;
         }
+        let directory = state::directory(&config);
         let view = View {
             snapshot: state::load(&directory.join("snapshot.json"))?,
             policy: state::policy(&config)?,
@@ -74,15 +68,22 @@ impl Service {
         match method {
             "storage.getState" => {
                 serde_json::from_value::<Empty>(params)?;
-                if view.busy.is_empty()
-                    && let Ok(_lock) = state::lock(&self.config)
-                {
-                    view.snapshot =
-                        state::load(&state::directory(&self.config).join("snapshot.json"))?;
+                let mut busy = view.busy.clone();
+                if busy.is_empty() {
+                    if let Some(_lock) = state::try_lock(&self.config)? {
+                        state::recover(&self.config)?;
+                        let directory = state::directory(&self.config);
+                        view.snapshot = state::load(&directory.join("snapshot.json"))?;
+                        view.policy = state::policy(&self.config)?;
+                        view.history =
+                            state::load(&directory.join("history.json"))?.unwrap_or_default();
+                    } else {
+                        busy = "external inventory or cleanup".into();
+                    }
                 }
                 Ok(
                     json!({"snapshot": view.snapshot, "policy": view.policy, "history": view.history,
-                    "busy": view.busy, "error": view.error}),
+                    "busy": busy, "error": view.error}),
                 )
             }
             "storage.cancel" => {
@@ -126,6 +127,9 @@ impl Service {
                 } else {
                     serde_json::from_value::<Empty>(params)?;
                 }
+                let guard = state::try_lock(&self.config)?.ok_or_else(|| {
+                    anyhow::anyhow!("Another storage inventory or cleanup is running")
+                })?;
                 self.cancel.store(false, Ordering::Relaxed);
                 view.busy = if cleanup { "cleanup" } else { "scan" }.into();
                 view.error.clear();
@@ -133,9 +137,10 @@ impl Service {
                 let policy = view.policy.clone();
                 let service = Arc::clone(self);
                 tokio::task::spawn_blocking(move || {
+                    let _guard = guard;
                     let result = (|| -> Result<Snapshot> {
                         if cleanup {
-                            clean::clean(
+                            clean::clean_locked(
                                 &service.config,
                                 &policy,
                                 &snapshot.unwrap(),
@@ -145,7 +150,6 @@ impl Service {
                                 now(),
                             )?;
                         }
-                        let _guard = state::lock(&service.config)?;
                         let snapshot = scan::scan(&service.config, &policy, &service.cancel)?;
                         state::save(
                             &state::directory(&service.config).join("snapshot.json"),

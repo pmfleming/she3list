@@ -49,6 +49,32 @@ pub fn lock(config: &Config) -> Result<File> {
     rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
     Ok(file)
 }
+pub fn try_lock(config: &Config) -> Result<Option<File>> {
+    match lock(config) {
+        Ok(file) => Ok(Some(file)),
+        Err(error)
+            if error.downcast_ref::<rustix::io::Errno>()
+                == Some(&rustix::io::Errno::WOULDBLOCK) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+// Call only while holding the operation lock: an existing running checkpoint
+// may belong to the independent shutdown worker until that lock is available.
+pub(crate) fn recover(config: &Config) -> Result<()> {
+    let path = directory(config).join("running.json");
+    if let Some(mut run) = load::<Run>(&path)? {
+        run.cancelled = true;
+        run.finished_at = now();
+        run.details
+            .push("Previous cleanup interrupted; recorded bytes are a lower bound".into());
+        record(config, &run)?;
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
 pub fn policy(config: &Config) -> Result<Policy> {
     let value: Policy =
         load(&directory(config).join("policy.json"))?.unwrap_or_else(|| config.policy.clone());

@@ -49,3 +49,47 @@ fn policy_changes_keep_measurements_and_invalidate_only_the_manual_revision() {
             .is_err()
     );
 }
+
+#[test]
+fn service_starts_during_external_work_and_defers_checkpoint_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let config = Config {
+        home: home.clone(),
+        workspace_roots: vec![home.join("Projects")],
+        observation_roots: vec![],
+        policy: Policy::default(),
+    };
+    let lock = state::lock(&config).unwrap();
+    let checkpoint = state::directory(&config).join("running.json");
+    state::save(
+        &checkpoint,
+        &Run {
+            removed: 7,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let service = Service::new(config.clone()).unwrap();
+    assert!(checkpoint.exists());
+    let busy = service.dispatch("storage.getState", json!({})).unwrap();
+    assert_eq!(busy["busy"], "external inventory or cleanup");
+    assert!(service.dispatch("storage.scan", json!({})).is_err());
+    let config_path = home.join("config.json");
+    state::save(&config_path, &config).unwrap();
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_storage-daemon"))
+        .arg("inventory")
+        .env("STORAGE_DAEMON_CONFIG", config_path)
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "Scheduled inventory should yield to existing work"
+    );
+    drop(lock);
+    let idle = service.dispatch("storage.getState", json!({})).unwrap();
+    assert_eq!(idle["busy"], "");
+    assert_eq!(idle["history"][0]["removed"], 7);
+    assert_eq!(idle["history"][0]["cancelled"], true);
+    assert!(!checkpoint.exists());
+}

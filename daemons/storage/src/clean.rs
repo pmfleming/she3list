@@ -252,9 +252,22 @@ pub fn clean(
     seconds: u64,
     at: u64,
 ) -> Result<Run> {
+    let _exclusive = state::lock(config)?;
+    clean_locked(config, policy, snapshot, trigger, cancel, seconds, at)
+}
+
+// The caller owns the operation lock through cleanup and its follow-up scan.
+pub(crate) fn clean_locked(
+    config: &Config,
+    policy: &Policy,
+    snapshot: &Snapshot,
+    trigger: &str,
+    cancel: &AtomicBool,
+    seconds: u64,
+    at: u64,
+) -> Result<Run> {
     config.validate()?;
     policy.validate()?;
-    let _exclusive = state::lock(config)?;
     let mut run = Run {
         started_at: at,
         trigger: trigger.into(),
