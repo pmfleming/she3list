@@ -13,6 +13,8 @@ pub(crate) enum Source {
     ChromeStable,
     VscodeStable,
     KernelStable,
+    ElectrumStable,
+    AndroidStudioStable,
 }
 impl Source {
     pub(crate) fn validate(&self) -> bool {
@@ -34,7 +36,11 @@ impl Source {
             }
             Self::Archive { project } => catalogue::archive_url(project).is_some(),
             Self::Gnome { project } => catalogue::gnome_project(project),
-            Self::ChromeStable | Self::VscodeStable | Self::KernelStable => true,
+            Self::ChromeStable
+            | Self::VscodeStable
+            | Self::KernelStable
+            | Self::ElectrumStable
+            | Self::AndroidStudioStable => true,
         }
     }
     pub(crate) fn url(&self) -> String {
@@ -45,6 +51,8 @@ impl Source {
             Self::ChromeStable => "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Linux&num=1".into(),
             Self::VscodeStable => "https://update.code.visualstudio.com/api/update/linux-x64/stable/latest".into(),
             Self::KernelStable => "https://www.kernel.org/releases.json".into(),
+            Self::ElectrumStable => "https://download.electrum.org/".into(),
+            Self::AndroidStudioStable => "https://dl.google.com/android/studio/patches/updates.xml".into(),
         }
     }
     pub(crate) fn parse(&self, bytes: &[u8]) -> Result<String> {
@@ -53,12 +61,20 @@ impl Source {
             "Release metadata exceeds size limit"
         );
         ensure!(self.validate(), "Invalid release source");
+        if matches!(self, Self::ElectrumStable) {
+            return catalogue::electrum(bytes);
+        }
+        if matches!(self, Self::AndroidStudioStable) {
+            return catalogue::android_studio(bytes);
+        }
         if let Self::Archive { project } = self {
             return catalogue::archive(project, bytes);
         }
         let value: Value = serde_json::from_slice(bytes)?;
         let version = match self {
-            Self::Archive { .. } => unreachable!("archive parsed above"),
+            Self::Archive { .. } | Self::ElectrumStable | Self::AndroidStudioStable => {
+                unreachable!("catalogue parsed above")
+            }
             Self::Gnome { project } => return catalogue::gnome(project, &value),
             Self::KernelStable => {
                 let version = value["latest_stable"]["version"]

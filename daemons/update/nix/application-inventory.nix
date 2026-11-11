@@ -79,6 +79,9 @@ let
     google-chrome = {
       provider = "chrome-stable";
     };
+    electrum.provider = "electrum-stable";
+    android-studio.provider = "android-studio-stable";
+    neovim-unwrapped = github "neovim/neovim" "v";
     vscode = {
       provider = "vscode-stable";
     };
@@ -103,6 +106,8 @@ let
       in
       {
         inherit scope name;
+        update_route = package.passthru.shelllistUpdateRoute or "nixos";
+        channel = package.passthru.shelllistReleaseChannel or (if source != null then "stable" else null);
         version = package.version or null;
         store_path = toString package;
         # Exact desktop IDs handle wrappers whose .desktop files originate in a
@@ -118,6 +123,9 @@ let
                 "com.t3tools.T3Code.desktop"
               ];
               zen-browser = [ "zen.desktop" ];
+              neovim = [ "nvim.desktop" ];
+              neovim-unwrapped = [ "nvim.desktop" ];
+              pi-coding-agent = [ "pi.desktop" ];
             }
             .${name} or [ ]
           );
@@ -201,6 +209,7 @@ let
   inventory = lib.unique (
     packages "system" config.environment.systemPackages
     ++ kernelInventory
+    ++ config.services.update-daemon.extraApplications
     ++ lib.concatLists (
       lib.mapAttrsToList (user: home: packages "user:${user}" home.home.packages) (
         config.home-manager.users or { }
@@ -209,8 +218,15 @@ let
   );
 in
 {
+  options.services.update-daemon.extraApplications = lib.mkOption {
+    type = lib.types.listOf lib.types.attrs;
+    default = [ ];
+    description = "Explicit identities for local desktop applications and wrappers outside package metadata.";
+  };
+  config = {
   environment.etc."shelllist/application-inventory.json".text = builtins.toJSON {
     schema_version = 1;
     packages = inventory;
+  };
   };
 }

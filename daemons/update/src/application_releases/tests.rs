@@ -20,6 +20,23 @@ fn release(version: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({"draft":false,"prerelease":false,"tag_name":format!("v{version}")}))
         .unwrap()
 }
+
+#[test]
+fn official_electrum_and_android_catalogues_filter_channels_and_compare_numerically() {
+    let html = br#"<a href="4.9.1/">old</a><a href="4.10.0/">latest</a><a href="5.0rc1/">rc</a><a href="https://evil/99.0/">external</a>"#;
+    assert_eq!(Source::ElectrumStable.parse(html).unwrap(), "4.10.0");
+    assert!(Source::ElectrumStable.parse(b"no releases").is_err());
+    let xml = br#"<products><product name="Android Studio"><channel status="release"><build version="Rabbit | 2026.2.2 Patch 1"/><build version="Rabbit | 2026.2.2"/></channel><channel status="eap"><build version="2027.1.1"/></channel></product></products>"#;
+    assert_eq!(
+        Source::AndroidStudioStable.parse(xml).unwrap(),
+        "2026.2.2.1"
+    );
+    assert!(
+        Source::AndroidStudioStable
+            .parse(b"<product name=\"Other\"/>")
+            .is_err()
+    );
+}
 fn inventory(config: &Config, sources: &[Option<Source>]) {
     let directory = config.active_system.join("etc/shelllist");
     std::fs::create_dir_all(&directory).unwrap();

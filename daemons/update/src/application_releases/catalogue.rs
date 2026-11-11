@@ -36,6 +36,59 @@ fn latest<'a>(versions: impl Iterator<Item = (Vec<u64>, &'a str)>) -> Result<Str
         .context("No stable release found in upstream catalogue")
 }
 
+pub(super) fn electrum(bytes: &[u8]) -> Result<String> {
+    let text = std::str::from_utf8(bytes)?;
+    latest(text.split("href=\"").skip(1).filter_map(|part| {
+        let version = part.split_once('"')?.0.strip_suffix('/')?;
+        let parts = numeric(version)?;
+        (parts.len() >= 2).then_some((parts, version))
+    }))
+}
+
+// Google's fixed update feed, not arbitrary caller-supplied XML. Read only
+// release-channel build attributes; CDATA, patch URLs and beta channels cannot
+// become versions. No entities, external resources or executable content.
+pub(super) fn android_studio(bytes: &[u8]) -> Result<String> {
+    let text = std::str::from_utf8(bytes)?;
+    ensure!(
+        text.contains("<product name=\"Android Studio\">"),
+        "Unexpected Android product"
+    );
+    let mut versions = Vec::new();
+    for channel in text.split("<channel ").skip(1) {
+        let Some((attrs, body)) = channel.split_once('>') else {
+            continue;
+        };
+        if !attrs
+            .split_whitespace()
+            .any(|part| part == "status=\"release\"")
+        {
+            continue;
+        }
+        let body = body.split("</channel>").next().unwrap_or_default();
+        for build in body.split("<build ").skip(1) {
+            let attrs = format!(" {}", build.split('>').next().unwrap_or_default());
+            let Some(version) = attrs
+                .split(" version=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+            else {
+                continue;
+            };
+            let version = version.split(" | ").last().unwrap_or_default();
+            let (base, patch) = version.split_once(" Patch ").unwrap_or((version, "0"));
+            if numeric(base).is_some_and(|parts| parts.len() == 3) && patch.parse::<u64>().is_ok() {
+                versions.push(format!("{base}.{patch}"));
+            }
+        }
+    }
+    latest(
+        versions
+            .iter()
+            .filter_map(|v| Some((numeric(v)?, v.as_str()))),
+    )
+}
+
 pub(super) fn archive(project: &str, bytes: &[u8]) -> Result<String> {
     ensure!(archive_url(project).is_some(), "Unknown archive project");
     let text = std::str::from_utf8(bytes)?;

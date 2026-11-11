@@ -32,6 +32,10 @@ pub(super) struct Package {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     vendor_tool: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    update_route: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_source: Option<Source>,
 }
 fn field(value: &str, limit: usize) -> bool {
@@ -67,6 +71,11 @@ pub(super) fn read(active: &Path) -> Result<Inventory> {
             && p.vendor_tool
                 .as_deref()
                 .is_none_or(|v| matches!(v, "claude" | "codex" | "antigravity" | "pi" | "t3"))
+            && p.update_route.as_deref().is_none_or(|v| matches!(
+                v,
+                "nixos" | "vendor" | "self-updater" | "local" | "unknown"
+            ))
+            && p.channel.as_deref().is_none_or(|v| field(v, 80))
             && p.release_source.as_ref().is_none_or(Source::validate)),
         "Invalid application package metadata"
     );
