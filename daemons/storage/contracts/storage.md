@@ -17,20 +17,31 @@ concurrent callers to 16. Methods reject unknown parameters.
 | storage.scan | `{}` | Accept a bounded background inventory |
 | storage.clean | `{revision}` | Clean the matching preview; revalidate every candidate |
 | storage.cancel | `{}` | Cooperative stop, retaining partial results |
-| storage.setPolicy | Complete policy | Validate, atomically persist, invalidate preview |
+| storage.setPolicy | Complete policy | Persist changed policy and replan the measured inventory with a new preview revision |
 
 One operation runs at a time. The daemon, scheduled inventory and shutdown worker
 share a nonblocking filesystem lock. Closing the panel does not abandon accepted
 work. Cancellation is an explicit same-user operation; it is not rollback.
 Interrupted cleanup is recovered into bounded history with a lower-bound warning.
+The session daemon starts while an external operation holds the lock, reports
+external work as busy and defers checkpoint recovery until that lock is free.
+Scheduled inventory yields successfully to existing work. Manual cleanup holds
+one lock through deletion and its refresh scan. Unchanged policy saves are no-ops;
+changed policies retain measurement identities for shutdown and reject old manual
+preview revisions. Temporary scan-time activity is rechecked at shutdown;
+structural/source protection remains final until a fresh scan.
 
 Inventory counts allocated blocks and deduplicates device/inode identities across
 roots. Usage can be partial (permissions, mounts, time or entry limits). Cleanup
-recognizes Cargo debug/release profiles by their lock and artifact layout, including
-custom target directories and profile names. Candidate trees reject special/foreign files,
-mount crossings, source manifests and nested repositories. Git tracked files are
+recognizes Cargo profiles by their lock and artifact layout, including custom
+target directories and profile names. Candidate trees reject special/foreign
+files, mount crossings and nested repositories. Cargo output trees also reject
+source manifests; downloaded dependency caches can contain manifests. Git tracked files are
 protected; an empty `.git` is not a repository. Native Cargo locks stay held during
 deletion. Ecosystem caches are allowlisted and active tool processes block cleanup.
+Observation-only roots have independent limits: 100,000 entries/five seconds per
+root, thirty seconds total. Their expected permission exclusions and truncated
+coverage appear on usage rows, separately from cleanup inventory errors.
 Files are revalidated and removed relative to open, non-symlink directory handles;
 new or changed files remain. Directory and lock inodes survive when required.
 Cargo outputs reject symlinks. Dependency/browser caches may unlink measured
