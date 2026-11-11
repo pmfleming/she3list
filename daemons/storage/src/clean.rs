@@ -157,6 +157,7 @@ fn remove(
     cancel: &AtomicBool,
     deadline: Instant,
     run: &mut Run,
+    activity: &dyn Fn(&str) -> bool,
 ) -> Result<()> {
     let root = directory(&candidate.path)?;
     let cargo = matches!(candidate.kind.as_str(), "cargo" | "cargo-shared");
@@ -174,7 +175,7 @@ fn remove(
         "cargo-registry" => scan::cargo_cache_locks(&config.home)?,
         _ => vec![],
     };
-    ensure!(!scan::active(&candidate.kind), "Active ecosystem tools");
+    ensure!(!activity(&candidate.kind), "Active ecosystem tools");
     let source_guard = cargo || matches!(candidate.kind.as_str(), "cargo-aux" | "logs");
     let links = matches!(
         candidate.kind.as_str(),
@@ -224,7 +225,7 @@ fn remove(
             locks.push(file);
         }
     }
-    ensure!(!scan::active(&candidate.kind), "Cache became active");
+    ensure!(!activity(&candidate.kind), "Cache became active");
 
     let parents: std::collections::BTreeMap<_, _> = tree
         .dirs
@@ -334,6 +335,159 @@ fn is_lock(path: &Path) -> bool {
         .is_some_and(|s| s == ".cargo-lock" || s.ends_with(".lock") || s == "gc.properties")
 }
 
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    fn fixture(suffix: &str) -> (tempfile::TempDir, Config, PathBuf, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let cache = home.join(suffix);
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("data"), "reproducible data").unwrap();
+        let proc = home.join("proc");
+        fs::create_dir_all(proc.join("123")).unwrap();
+        fs::write(proc.join("123/cmdline"), b"pipewire\0").unwrap();
+        let config = Config {
+            home: home.clone(),
+            workspace_roots: vec![home.join("Projects")],
+            observation_roots: vec![],
+            policy: Policy::default(),
+        };
+        (temp, config, cache, proc)
+    }
+    #[test]
+    fn shared_caches_recheck_tools_at_deletion_and_shutdown_after_tools_exit() {
+        for (suffix, kind, writer) in [
+            (".npm/_cacache/content-v2/sha512/ab", "node", "npm"),
+            (".npm/_npx/job", "node", "node"),
+            (
+                ".gradle/caches/9.0",
+                "gradle",
+                "java\0org.gradle.launcher.daemon.bootstrap.GradleDaemon",
+            ),
+            (".cache/pip/http-v2", "python", "python3\0-m\0pip"),
+            (".cache/bun/pkg", "node", "bun"),
+            (".cache/.bun/install/cache/pkg", "node", "bun"),
+            (".cache/ms-playwright/chromium-123", "playwright", "node"),
+            ("Projects/web/node_modules", "node-modules", "node"),
+        ] {
+            let (_temp, config, cache, proc) = fixture(suffix);
+            if kind == "node-modules" {
+                fs::write(cache.parent().unwrap().join("package.json"), "{}").unwrap();
+                fs::write(cache.parent().unwrap().join("package-lock.json"), "{}").unwrap();
+            }
+            let original = config.home.join("source.js");
+            fs::write(&original, "source").unwrap();
+            if matches!(kind, "node" | "node-modules" | "playwright") {
+                std::os::unix::fs::symlink(&original, cache.join("external-link")).unwrap();
+            }
+            fs::write(cache.join("cache.lock"), "").unwrap();
+            let activity = |kind: &str| scan::active_in(kind, &proc);
+            let scan = || {
+                let mut snapshot = scan::scan_with_activity(
+                    &config,
+                    &config.policy,
+                    &AtomicBool::new(false),
+                    &activity,
+                )
+                .unwrap();
+                plan(&mut snapshot, &config.policy, now() + 31 * DAY);
+                snapshot
+            };
+            let cleanup = Cleanup {
+                config: &config,
+                activity: &activity,
+            };
+            let _operation = state::lock(&config).unwrap();
+            let preview = scan();
+            assert_eq!(preview.candidates.len(), 1, "{suffix}");
+            assert!(
+                preview.candidates[0].eligible,
+                "{suffix}: {:?}",
+                preview.candidates
+            );
+            fs::write(proc.join("123/cmdline"), writer).unwrap();
+            let blocked = cleanup
+                .run(
+                    &config.policy,
+                    &preview,
+                    "manual",
+                    &AtomicBool::new(false),
+                    30,
+                    now() + 31 * DAY,
+                )
+                .unwrap();
+            assert_eq!(blocked.removed, 0, "{suffix}");
+            assert_eq!(blocked.skipped, 1);
+            let active_preview = scan();
+            assert!(active_preview.candidates[0].activity_blocked);
+            assert!(!active_preview.candidates[0].eligible);
+            fs::write(proc.join("123/cmdline"), "pipewire-pulse").unwrap();
+            let run = cleanup
+                .run(
+                    &config.policy,
+                    &active_preview,
+                    "shutdown",
+                    &AtomicBool::new(false),
+                    30,
+                    now() + 31 * DAY,
+                )
+                .unwrap();
+            assert!(run.removed >= 1, "{suffix}: {:?}", run.details);
+            assert_eq!(run.skipped, 0, "{suffix}: {:?}", run.details);
+            assert!(!cache.join("data").exists());
+            assert!(cache.join("cache.lock").exists());
+            assert_eq!(fs::read_to_string(original).unwrap(), "source");
+        }
+    }
+    #[test]
+    fn native_shared_cache_locks_block_deletion_even_without_a_named_tool() {
+        let (_temp, config, cache, proc) = fixture(".gradle/caches/9.0");
+        let lock_path = cache.join("fileHashes.lock");
+        fs::write(&lock_path, "").unwrap();
+        let lock = File::open(&lock_path).unwrap();
+        rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+        let activity = |kind: &str| scan::active_in(kind, &proc);
+        let mut preview =
+            scan::scan_with_activity(&config, &config.policy, &AtomicBool::new(false), &activity)
+                .unwrap();
+        plan(&mut preview, &config.policy, now() + 31 * DAY);
+        let _operation = state::lock(&config).unwrap();
+        let cleanup = Cleanup {
+            config: &config,
+            activity: &activity,
+        };
+        let blocked = cleanup
+            .run(
+                &config.policy,
+                &preview,
+                "manual",
+                &AtomicBool::new(false),
+                30,
+                now() + 31 * DAY,
+            )
+            .unwrap();
+        assert_eq!(blocked.skipped, 1);
+        assert!(cache.join("data").exists());
+        drop(lock);
+        assert_eq!(
+            cleanup
+                .run(
+                    &config.policy,
+                    &preview,
+                    "manual",
+                    &AtomicBool::new(false),
+                    30,
+                    now() + 31 * DAY
+                )
+                .unwrap()
+                .removed,
+            1
+        );
+        assert!(lock_path.exists());
+    }
+}
+
 pub fn clean(
     config: &Config,
     policy: &Policy,
@@ -357,80 +511,103 @@ pub(crate) fn clean_locked(
     seconds: u64,
     at: u64,
 ) -> Result<Run> {
-    config.validate()?;
-    policy.validate()?;
-    let mut run = Run {
-        started_at: at,
-        trigger: trigger.into(),
-        ..Default::default()
-    };
-    if trigger == "shutdown" && !policy.shutdown_enabled {
-        return Ok(run);
+    Cleanup {
+        config,
+        activity: &scan::active,
     }
-    let deadline = Instant::now() + Duration::from_secs(seconds.min(300));
-    // The persisted plan is never permission to expand the displayed selection.
-    // Recompute age/budgets, then intersect with the selected eligible paths.
-    let mut checked = snapshot.clone();
-    for c in &mut checked.candidates {
-        if trigger == "shutdown" {
-            c.activity_blocked = false;
-            // Migrate snapshots written before temporary activity was separate
-            // from structural/source protection. remove() rechecks every lock.
-            if matches!(
-                c.reason.as_str(),
-                "Active build or unavailable Cargo lock" | "Active ecosystem tools"
-            ) {
-                c.protected = false;
-            }
+    .run(policy, snapshot, trigger, cancel, seconds, at)
+}
+
+struct Cleanup<'a> {
+    config: &'a Config,
+    activity: &'a dyn Fn(&str) -> bool,
+}
+impl Cleanup<'_> {
+    fn run(
+        &self,
+        policy: &Policy,
+        snapshot: &Snapshot,
+        trigger: &str,
+        cancel: &AtomicBool,
+        seconds: u64,
+        at: u64,
+    ) -> Result<Run> {
+        let config = self.config;
+        config.validate()?;
+        policy.validate()?;
+        let mut run = Run {
+            started_at: at,
+            trigger: trigger.into(),
+            ..Default::default()
+        };
+        if trigger == "shutdown" && !policy.shutdown_enabled {
+            return Ok(run);
         }
-        if c.eligible {
-            c.reason.clear();
-        }
-    }
-    plan(&mut checked, policy, at);
-    state::save(&state::directory(config).join("running.json"), &run)?;
-    for candidate in &checked.candidates {
-        if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
-            run.cancelled = true;
-            break;
-        }
-        if !candidate.eligible
-            || (trigger != "shutdown"
-                && !snapshot
-                    .candidates
-                    .iter()
-                    .any(|c| c.path == candidate.path && c.eligible))
-        {
-            continue;
-        }
-        if !allowed(config, candidate)
-            || policy
-                .excluded_projects
-                .iter()
-                .any(|p| candidate.path.starts_with(p))
-        {
-            run.skipped += 1;
-            run.details.push(format!(
-                "Preserved unrecognized path {}",
-                candidate.path.display()
-            ));
-            continue;
-        }
-        match remove(config, candidate, cancel, deadline, &mut run) {
-            Ok(()) => {}
-            Err(error) => {
-                run.skipped += 1;
-                if run.details.len() < 64 {
-                    run.details
-                        .push(format!("{}: {error}", candidate.path.display()));
+        let deadline = Instant::now() + Duration::from_secs(seconds.min(300));
+        // The persisted plan is never permission to expand the displayed selection.
+        // Recompute age/budgets, then intersect with the selected eligible paths.
+        let mut checked = snapshot.clone();
+        for c in &mut checked.candidates {
+            if trigger == "shutdown" {
+                c.activity_blocked = false;
+                // Migrate snapshots written before temporary activity was separate
+                // from structural/source protection. remove() rechecks every lock.
+                if matches!(
+                    c.reason.as_str(),
+                    "Active build or unavailable Cargo lock" | "Active ecosystem tools"
+                ) {
+                    c.protected = false;
                 }
             }
+            if c.eligible {
+                c.reason.clear();
+            }
         }
-        run.cancelled |= cancel.load(Ordering::Relaxed) || Instant::now() >= deadline;
+        plan(&mut checked, policy, at);
         state::save(&state::directory(config).join("running.json"), &run)?;
+        for candidate in &checked.candidates {
+            if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                run.cancelled = true;
+                break;
+            }
+            if !candidate.eligible
+                || (trigger != "shutdown"
+                    && !snapshot
+                        .candidates
+                        .iter()
+                        .any(|c| c.path == candidate.path && c.eligible))
+            {
+                continue;
+            }
+            if !allowed(config, candidate)
+                || policy
+                    .excluded_projects
+                    .iter()
+                    .any(|p| candidate.path.starts_with(p))
+            {
+                run.skipped += 1;
+                run.details.push(format!(
+                    "Preserved unrecognized path {}",
+                    candidate.path.display()
+                ));
+                continue;
+            }
+            match remove(config, candidate, cancel, deadline, &mut run, self.activity) {
+                Ok(()) => {}
+                Err(error) => {
+                    run.skipped += 1;
+                    if run.details.len() < 64 {
+                        run.details
+                            .push(format!("{}: {error}", candidate.path.display()));
+                    }
+                }
+            }
+            run.cancelled |= cancel.load(Ordering::Relaxed) || Instant::now() >= deadline;
+            state::save(&state::directory(config).join("running.json"), &run)?;
+        }
+        run.finished_at = now();
+        state::record(config, &run)?;
+        fs::remove_file(state::directory(config).join("running.json"))?;
+        Ok(run)
     }
-    run.finished_at = now();
-    state::record(config, &run)?;
-    fs::remove_file(state::directory(config).join("running.json"))?;
-    Ok(run)
 }

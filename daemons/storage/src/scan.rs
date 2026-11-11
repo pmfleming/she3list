@@ -241,7 +241,16 @@ pub(crate) fn cargo_lock(path: &Path) -> Result<File> {
     Ok(file)
 }
 pub(crate) fn active(family: &str) -> bool {
-    let Ok(entries) = fs::read_dir("/proc") else {
+    active_in(family, Path::new("/proc"))
+}
+pub(crate) fn active_in(family: &str, proc: &Path) -> bool {
+    if !matches!(
+        family,
+        "node" | "node-modules" | "gradle" | "python" | "playwright"
+    ) {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(proc) else {
         return true;
     };
     for entry in entries.flatten() {
@@ -315,7 +324,53 @@ fn command_active(family: &str, command: &[u8]) -> bool {
 
 #[cfg(test)]
 mod activity_tests {
-    use super::command_active;
+    use super::{active, active_in, command_active};
+    #[test]
+    fn real_same_user_process_is_observed_and_missing_proc_is_conservative() {
+        use std::os::unix::process::CommandExt;
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .arg0("pip3")
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "scan::activity_tests::process_child",
+                ])
+                .env("STORAGE_ACTIVITY_TEST_CHILD", "1")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let path = format!("/proc/{}/cmdline", child.0.id());
+        let mut ready = false;
+        for _ in 0..100 {
+            if std::fs::read(&path).is_ok_and(|cmd| command_active("python", &cmd)) {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(ready);
+        assert!(active("python"));
+        assert!(active_in(
+            "python",
+            std::path::Path::new("/nonexistent-storage-proc")
+        ));
+    }
+    #[test]
+    #[ignore = "invoked with pip argv0 by real_same_user_process_is_observed_and_missing_proc_is_conservative"]
+    fn process_child() {
+        if std::env::var_os("STORAGE_ACTIVITY_TEST_CHILD").is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+    }
     #[test]
     fn tool_identity_does_not_confuse_unrelated_services_with_cache_writers() {
         for cmd in [
@@ -405,7 +460,8 @@ mod observation_tests {
             );
         }
         let limited =
-            scan_with_observation_budget(&c, &c.policy, &AtomicBool::new(false), 1).unwrap();
+            scan_with_observation_budget(&c, &c.policy, &AtomicBool::new(false), 1, &active)
+                .unwrap();
         assert!(limited.complete);
         assert!(limited.errors.is_empty());
         assert_eq!(limited.candidates.len(), 1);
@@ -510,7 +566,16 @@ pub(crate) fn tree(
 }
 
 pub fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
-    scan_with_observation_budget(config, policy, cancel, 100_000)
+    scan_with_activity(config, policy, cancel, &active)
+}
+
+pub(crate) fn scan_with_activity(
+    config: &Config,
+    policy: &Policy,
+    cancel: &AtomicBool,
+    activity: &dyn Fn(&str) -> bool,
+) -> Result<Snapshot> {
+    scan_with_observation_budget(config, policy, cancel, 100_000, activity)
 }
 
 fn scan_with_observation_budget(
@@ -518,6 +583,7 @@ fn scan_with_observation_budget(
     policy: &Policy,
     cancel: &AtomicBool,
     observation_entries: usize,
+    activity: &dyn Fn(&str) -> bool,
 ) -> Result<Snapshot> {
     config.validate()?;
     let started = now();
@@ -542,6 +608,7 @@ fn scan_with_observation_budget(
         partial: BTreeSet::new(),
         unreadable: BTreeMap::new(),
         entry_limit: 5_000_000,
+        activity,
     };
     let mut roots = config.workspace_roots.clone();
     roots.sort();
@@ -660,6 +727,7 @@ struct Scanner<'a> {
     partial: BTreeSet<PathBuf>,
     unreadable: BTreeMap<PathBuf, usize>,
     entry_limit: usize,
+    activity: &'a dyn Fn(&str) -> bool,
 }
 impl Scanner<'_> {
     fn error(&mut self, message: String) {
@@ -740,7 +808,7 @@ impl Scanner<'_> {
                     candidate.reason = "Active build or unavailable Cargo lock".into();
                     candidate.activity_blocked = true;
                 }
-                if active(kind) {
+                if (self.activity)(kind) {
                     candidate.reason = "Active ecosystem tools".into();
                     candidate.activity_blocked = true;
                 }

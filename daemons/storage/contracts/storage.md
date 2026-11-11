@@ -80,3 +80,9 @@ Validation: `cargo test` includes isolated temporary filesystem fixtures and a r
 private D-Bus session. `cargo clippy --all-targets -- -D warnings`; Shelllist's
 `tst_storage.qml` covers explicit cleanup, cancellation, bounded delegates and
 policy save/discard/acknowledgement. Tests never clean the user's real artifacts.
+Activity fixtures exercise the same proc-directory reader with controlled
+command lines, plus a real same-user process. Full scan/plan/delete cases cover
+npm, Gradle, pip, bun, node_modules and Playwright, including a writer appearing
+after preview, native lock contention, shutdown after writers exit and symlink
+target preservation. Activity injection is internal Rust composition; no CLI,
+configuration or session API can disable live activity checks.
