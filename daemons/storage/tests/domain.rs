@@ -197,6 +197,24 @@ fn dependency_and_browser_downloads_are_recognized_without_following_links() {
     );
     assert!(source.exists());
 }
+
+#[test]
+fn quality_run_evidence_is_measured_separately_and_preserved() {
+    let (_temp, c) = fixture();
+    let evidence = c.workspace_roots[0].join("project/target/quality-runs");
+    fs::create_dir_all(evidence.join("review/artifacts")).unwrap();
+    let report = evidence.join("review/artifacts/report.json");
+    fs::write(&report, "historical report").unwrap();
+    fs::write(evidence.join("review/source.patch"), "source evidence").unwrap();
+    let s = preview(&c);
+    assert!(s.candidates.is_empty());
+    let usage: Vec<_> = s.usage.iter().filter(|u| u.path == evidence).collect();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].category, "quality-run evidence (preserved)");
+    assert!(usage[0].bytes >= fs::metadata(&report).unwrap().blocks() * 512);
+    assert_eq!(execute(&c, &s).removed, 0);
+    assert!(report.exists());
+}
 #[test]
 fn active_cargo_lock_is_preserved_even_when_acquired_after_preview() {
     let (_temp, c) = fixture();

@@ -872,6 +872,15 @@ impl Scanner<'_> {
                 self.error(format!("Mount excluded: {}", path.display()));
                 continue;
             }
+            let category = if owner.file_name().is_some_and(|n| n == "quality-runs")
+                || (discover
+                    && meta.is_dir()
+                    && path.file_name().is_some_and(|n| n == "quality-runs"))
+            {
+                "quality-run evidence (preserved)"
+            } else {
+                category
+            };
             if meta.is_dir() && !meta.file_type().is_symlink() {
                 if discover && completed_logs(&path) {
                     self.candidate(&path, &owner, "logs", true);
@@ -906,11 +915,6 @@ impl Scanner<'_> {
                 if discover && path.file_name().is_some_and(|n| n == "quality-runs") {
                     owner = path.clone();
                 }
-                let category = if owner.file_name().is_some_and(|n| n == "quality-runs") {
-                    "quality-run evidence (preserved)"
-                } else {
-                    category
-                };
                 self.bytes(&path, &owner, category);
                 match fs::read_dir(&path) {
                     Ok(entries) => {
