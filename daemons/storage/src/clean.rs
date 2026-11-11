@@ -175,16 +175,18 @@ fn remove(
     let mut locks = Vec::new();
     for (path, _) in &tree.files {
         if is_lock(path) {
+            // Cargo's only synchronization inode is .cargo-lock (already held
+            // read-only above). Build outputs can contain read-only Cargo.lock
+            // or other *.lock data files; preserve them without opening writable.
+            if cargo {
+                continue;
+            }
             use std::os::unix::fs::OpenOptionsExt;
             let file = fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .custom_flags(OFlags::NOFOLLOW.bits() as i32)
                 .open(path)?;
-            // The Cargo lock is already held on a separate descriptor.
-            if cargo && path == &candidate.path.join(".cargo-lock") {
-                continue;
-            }
             rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
             rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
             locks.push(file);

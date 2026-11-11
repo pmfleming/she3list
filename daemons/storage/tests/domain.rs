@@ -77,6 +77,24 @@ fn custom_profiles_are_discovered_and_cleaned_but_source_and_lock_remain() {
     assert_eq!(history[0].removed, 1);
 }
 #[test]
+fn readonly_cargo_lock_data_does_not_block_artifact_cleanup() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_temp, c) = fixture();
+    let p = profile(&c.workspace_roots[0], "project/target");
+    let lock_data = p.join("deps/Cargo.lock");
+    fs::write(&lock_data, "immutable lock data").unwrap();
+    fs::set_permissions(&lock_data, fs::Permissions::from_mode(0o444)).unwrap();
+    fs::set_permissions(p.join(".cargo-lock"), fs::Permissions::from_mode(0o444)).unwrap();
+    let run = execute(&c, &preview(&c));
+    assert_eq!(run.removed, 1);
+    assert_eq!(run.skipped, 0);
+    assert_eq!(
+        fs::read_to_string(lock_data).unwrap(),
+        "immutable lock data"
+    );
+    assert!(p.join(".cargo-lock").exists());
+}
+#[test]
 fn active_cargo_lock_is_preserved_even_when_acquired_after_preview() {
     let (_temp, c) = fixture();
     let p = profile(&c.workspace_roots[0], "project/target");
