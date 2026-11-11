@@ -27,12 +27,19 @@ Interrupted cleanup is recovered into bounded history with a lower-bound warning
 Inventory counts allocated blocks and deduplicates device/inode identities across
 roots. Usage can be partial (permissions, mounts, time or entry limits). Cleanup
 recognizes Cargo debug/release profiles by their lock and artifact layout, including
-custom target directories. Candidate trees reject symlinks, special/foreign files,
+custom target directories and profile names. Candidate trees reject special/foreign files,
 mount crossings, source manifests and nested repositories. Git tracked files are
 protected; an empty `.git` is not a repository. Native Cargo locks stay held during
 deletion. Ecosystem caches are allowlisted and active tool processes block cleanup.
 Files are revalidated and removed relative to open, non-symlink directory handles;
 new or changed files remain. Directory and lock inodes survive when required.
+Cargo outputs reject symlinks. Dependency/browser caches may unlink measured
+symlink inodes but never traverse their targets. Only node_modules beside a
+package manifest and package-manager lock qualifies. Cargo doc/criterion outputs
+require a recognized target root and sibling native profile locks. Cargo registry
+archives/extracted crates require both package-cache locks; registry indexes,
+Git checkouts and .global-cache remain owned by Cargo. Playwright keeps .links
+and only versioned browser/runtime download directories qualify.
 Hard links may reduce actual reclaimed bytes or cause a later candidate to be
 preserved after another link changes; another scan reflects that change.
 Fingerprints use fixed FNV-1a/64 over sorted traversal entries: raw path bytes
@@ -53,6 +60,9 @@ Completed log batches require a producer-owned directory containing only `.log`,
 lock while writing and atomically publish `{"schema_version":1,"completed_at":UNIX_SECONDS}`
 after completion. Cleanup preserves the marker and lock. Unmarked historical logs,
 reports and review checkouts are measured, never inferred to be disposable.
+In particular quality-runs is broken out as preserved evidence: historical
+summaries, source patches and frozen review reports are not completion markers.
+Generated Cargo outputs inside such trees can still qualify independently.
 
 The system inventory timer measures every 12 hours without deleting. The shutdown
 unit arms at boot and stops after logind/user sessions and inventory, before home

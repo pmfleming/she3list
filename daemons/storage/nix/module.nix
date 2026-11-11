@@ -15,6 +15,9 @@ let
     ".cache/pip"
     ".cache/bun"
     ".cache/.bun/install/cache"
+    ".cache/ms-playwright"
+    ".cargo/registry/cache"
+    ".cargo/registry/src"
   ];
   writable = cfg.workspaceRoots ++ shared ++ [ state ];
   environment.STORAGE_DAEMON_CONFIG = "/etc/storage-daemon.json";

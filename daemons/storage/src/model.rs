@@ -144,6 +144,9 @@ pub struct Candidate {
     pub activity_blocked: bool,
     pub reason: String,
 }
+pub(crate) fn project_kind(kind: &str) -> bool {
+    matches!(kind, "cargo" | "cargo-aux" | "node-modules" | "logs")
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Run {
     pub started_at: u64,
@@ -160,13 +163,13 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) {
     let mut project: u64 = snapshot
         .candidates
         .iter()
-        .filter(|c| c.kind == "cargo" || c.kind == "logs")
+        .filter(|c| project_kind(&c.kind))
         .map(|c| c.bytes)
         .sum();
     let mut shared: u64 = snapshot
         .candidates
         .iter()
-        .filter(|c| c.kind != "cargo" && c.kind != "logs")
+        .filter(|c| !project_kind(&c.kind))
         .map(|c| c.bytes)
         .sum();
     snapshot
@@ -190,7 +193,7 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) {
             c.reason = "Recently written; warm cache protection".into();
             continue;
         }
-        let is_project = c.kind == "cargo" || c.kind == "logs";
+        let is_project = project_kind(&c.kind);
         let (remaining, budget) = if is_project {
             (&mut project, policy.project_budget_gib * GIB)
         } else {

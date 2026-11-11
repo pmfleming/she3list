@@ -114,6 +114,27 @@ fn allowed(config: &Config, candidate: &Candidate) -> bool {
             .starts_with(config.home.join(".cache/rqlens/helpers"))
             && scan::profile(&candidate.path);
     }
+    if matches!(candidate.kind.as_str(), "cargo-aux" | "node-modules") {
+        return config
+            .workspace_roots
+            .iter()
+            .any(|root| candidate.path.starts_with(root) && candidate.path != *root)
+            && if candidate.kind == "cargo-aux" {
+                scan::auxiliary(&candidate.path)
+            } else {
+                scan::node_modules(&candidate.path)
+            };
+    }
+    if candidate.kind == "cargo-registry" {
+        return candidate.path.parent()
+            == Some(config.home.join(".cargo/registry/cache").as_path())
+            || candidate.path.parent().and_then(Path::parent)
+                == Some(config.home.join(".cargo/registry/src").as_path());
+    }
+    if candidate.kind == "playwright" {
+        return candidate.path.parent() == Some(config.home.join(".cache/ms-playwright").as_path())
+            && scan::playwright(&candidate.path);
+    }
     let roots: &[&str] = match candidate.kind.as_str() {
         "node" => &[
             ".npm/_cacache/content-v2/sha512",
@@ -131,13 +152,14 @@ fn allowed(config: &Config, candidate: &Candidate) -> bool {
 }
 
 fn remove(
+    config: &Config,
     candidate: &Candidate,
     cancel: &AtomicBool,
     deadline: Instant,
     run: &mut Run,
 ) -> Result<()> {
     let root = directory(&candidate.path)?;
-    let cargo = candidate.kind.starts_with("cargo");
+    let cargo = matches!(candidate.kind.as_str(), "cargo" | "cargo-shared");
     ensure!(
         candidate.kind != "logs" || scan::completed_logs(&candidate.path),
         "Log completion changed"
@@ -147,8 +169,18 @@ fn remove(
     } else {
         None
     };
+    let _extra_locks = match candidate.kind.as_str() {
+        "cargo-aux" => scan::auxiliary_locks(&candidate.path)?,
+        "cargo-registry" => scan::cargo_cache_locks(&config.home)?,
+        _ => vec![],
+    };
     ensure!(!scan::active(&candidate.kind), "Active ecosystem tools");
-    let tree = scan::tree(&candidate.path, cargo, cancel, deadline)?;
+    let source_guard = cargo || matches!(candidate.kind.as_str(), "cargo-aux" | "logs");
+    let links = matches!(
+        candidate.kind.as_str(),
+        "node" | "node-modules" | "playwright"
+    );
+    let tree = scan::tree(&candidate.path, source_guard, links, cancel, deadline)?;
     ensure!(
         tree.fingerprint == candidate.fingerprint,
         "Artifact changed since scan"
@@ -178,7 +210,7 @@ fn remove(
             // Cargo's only synchronization inode is .cargo-lock (already held
             // read-only above). Build outputs can contain read-only Cargo.lock
             // or other *.lock data files; preserve them without opening writable.
-            if cargo {
+            if candidate.kind.starts_with("cargo") {
                 continue;
             }
             use std::os::unix::fs::OpenOptionsExt;
@@ -384,7 +416,7 @@ pub(crate) fn clean_locked(
             ));
             continue;
         }
-        match remove(candidate, cancel, deadline, &mut run) {
+        match remove(config, candidate, cancel, deadline, &mut run) {
             Ok(()) => {}
             Err(error) => {
                 run.skipped += 1;

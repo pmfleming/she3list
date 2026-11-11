@@ -113,11 +113,80 @@ pub(crate) fn tracked(root: &Path) -> Result<BTreeSet<PathBuf>> {
         .collect())
 }
 pub(crate) fn profile(path: &Path) -> bool {
+    path.join(".cargo-lock").is_file()
+        && (path.join("deps").is_dir() || path.join(".fingerprint").is_dir())
+}
+pub(crate) fn auxiliary(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
     matches!(
         path.file_name().and_then(|s| s.to_str()),
-        Some("debug" | "release")
-    ) && path.join(".cargo-lock").is_file()
-        && (path.join("deps").is_dir() || path.join(".fingerprint").is_dir())
+        Some("doc" | "criterion")
+    ) && parent.join(".rustc_info.json").is_file()
+        && fs::read_dir(parent).is_ok_and(|entries| entries.flatten().any(|e| profile(&e.path())))
+}
+pub(crate) fn node_modules(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    path.file_name().is_some_and(|n| n == "node_modules")
+        && parent.join("package.json").is_file()
+        && [
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "bun.lock",
+            "bun.lockb",
+        ]
+        .iter()
+        .any(|p| parent.join(p).is_file())
+}
+pub(crate) fn playwright(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    [
+        "chromium-",
+        "chromium_headless_shell-",
+        "firefox-",
+        "webkit-",
+        "ffmpeg-",
+    ]
+    .iter()
+    .any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+pub(crate) fn cargo_cache_locks(home: &Path) -> Result<Vec<File>> {
+    [".package-cache", ".package-cache-mutate"]
+        .iter()
+        .map(|name| lock_file(&home.join(".cargo").join(name)))
+        .collect()
+}
+fn lock_file(path: &Path) -> Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path)?;
+    ensure!(
+        file.metadata()?.is_file() && file.metadata()?.uid() == rustix::process::getuid().as_raw(),
+        "Unsafe cache lock"
+    );
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    Ok(file)
+}
+pub(crate) fn auxiliary_locks(path: &Path) -> Result<Vec<File>> {
+    let mut locks = vec![];
+    for entry in fs::read_dir(path.parent().context("Missing Cargo target root")?)? {
+        let path = entry?.path();
+        if profile(&path) {
+            ensure!(locks.len() < 128, "Too many Cargo profile locks");
+            locks.push(cargo_lock(&path)?);
+        }
+    }
+    ensure!(!locks.is_empty(), "Cargo profile locks unavailable");
+    Ok(locks)
 }
 // Only producer-declared completed log batches qualify. Arbitrary .log files,
 // review evidence and worktrees remain measurement-only.
@@ -210,7 +279,13 @@ fn command_active(family: &str, command: &[u8]) -> bool {
             })
     };
     match family {
-        "node" => {
+        "playwright" => {
+            command_active("node", command)
+                || args
+                    .first()
+                    .is_some_and(|s| s.contains("/.cache/ms-playwright/"))
+        }
+        "node" | "node-modules" => {
             matches!(
                 executable.as_str(),
                 "node" | "nodejs" | "npm" | "npx" | "bun"
@@ -354,6 +429,7 @@ mod observation_tests {
 pub(crate) fn tree(
     path: &Path,
     manifests: bool,
+    links: bool,
     cancel: &AtomicBool,
     deadline: Instant,
 ) -> Result<Tree> {
@@ -406,7 +482,7 @@ pub(crate) fn tree(
             let path = entry.path();
             let meta = fs::symlink_metadata(&path)?;
             ensure!(
-                !meta.file_type().is_symlink()
+                (!meta.file_type().is_symlink() || links)
                     && meta.dev() == device
                     && meta.uid() == rustix::process::getuid().as_raw(),
                 "Foreign, mounted or symlinked artifact"
@@ -414,7 +490,10 @@ pub(crate) fn tree(
             if meta.is_dir() {
                 todo.push(path);
             } else {
-                ensure!(meta.is_file(), "Special file in artifact");
+                ensure!(
+                    meta.is_file() || (links && meta.file_type().is_symlink()),
+                    "Special file in artifact"
+                );
                 result.newest = result
                     .newest
                     .max(meta.mtime().max(meta.ctime()).max(0) as u64);
@@ -458,6 +537,7 @@ fn scan_with_observation_budget(
         deadline: Instant::now() + Duration::from_secs(300),
         count: 0,
         tracked: BTreeMap::new(),
+        home: config.home.clone(),
         observation: None,
         partial: BTreeSet::new(),
         unreadable: BTreeMap::new(),
@@ -490,6 +570,7 @@ fn scan_with_observation_budget(
         (".cache/pip", "python"),
         (".cache/bun", "node"),
         (".cache/.bun/install/cache", "node"),
+        (".cache/ms-playwright", "playwright"),
     ] {
         let root = config.home.join(suffix);
         if let Ok(entries) = fs::read_dir(&root) {
@@ -499,7 +580,34 @@ fn scan_with_observation_budget(
                 if !path.is_dir() || !owned(&path) {
                     continue;
                 }
+                if family == "playwright" && !playwright(&path) {
+                    continue;
+                }
                 scanner.candidate(&path, &root, family, false);
+            }
+        }
+    }
+    // Cargo registry index/source checkouts remain owned by Cargo. Only cached
+    // crate archives and extracted crates are reclaimable, under Cargo's locks.
+    for suffix in [".cargo/registry/cache", ".cargo/registry/src"] {
+        let root = config.home.join(suffix);
+        if let Ok(indices) = fs::read_dir(&root) {
+            for index in indices
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| owned(p) && p.is_dir())
+            {
+                if suffix.ends_with("cache") {
+                    scanner.candidate(&index, &root, "cargo-registry", false);
+                } else if let Ok(crates) = fs::read_dir(&index) {
+                    for path in crates
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| owned(p) && p.is_dir())
+                    {
+                        scanner.candidate(&path, &root, "cargo-registry", false);
+                    }
+                }
             }
         }
     }
@@ -547,6 +655,7 @@ struct Scanner<'a> {
     deadline: Instant,
     count: usize,
     tracked: BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>,
+    home: PathBuf,
     observation: Option<PathBuf>,
     partial: BTreeSet<PathBuf>,
     unreadable: BTreeMap<PathBuf, usize>,
@@ -591,7 +700,8 @@ impl Scanner<'_> {
             self.error("Candidate limit reached".into());
             return;
         }
-        let data = tree(path, source_guard, self.cancel, self.deadline);
+        let links = matches!(kind, "node" | "node-modules" | "playwright");
+        let data = tree(path, source_guard, links, self.cancel, self.deadline);
         let mut candidate = Candidate {
             path: path.into(),
             project: project.into(),
@@ -608,20 +718,25 @@ impl Scanner<'_> {
             Ok(data) => {
                 candidate.newest = data.newest;
                 candidate.fingerprint = data.fingerprint;
-                let category = if project.to_string_lossy().contains("/.cache/")
-                    || !matches!(kind, "cargo" | "logs")
-                {
-                    "shared"
-                } else {
-                    "projects"
-                };
+                let category =
+                    if project.to_string_lossy().contains("/.cache/") || !project_kind(kind) {
+                        "shared"
+                    } else {
+                        "projects"
+                    };
                 for (p, meta) in data.files.iter().chain(&data.dirs) {
                     if !self.seen.contains(&(meta.dev(), meta.ino())) {
                         candidate.bytes += meta.blocks() * 512;
                     }
                     self.bytes(p, project, category);
                 }
-                if kind.starts_with("cargo") && cargo_lock(path).is_err() {
+                let locks_available = match kind {
+                    "cargo" | "cargo-shared" => cargo_lock(path).map(|_| ()),
+                    "cargo-aux" => auxiliary_locks(path).map(|_| ()),
+                    "cargo-registry" => cargo_cache_locks(&self.home).map(|_| ()),
+                    _ => Ok(()),
+                };
+                if locks_available.is_err() {
                     candidate.reason = "Active build or unavailable Cargo lock".into();
                     candidate.activity_blocked = true;
                 }
@@ -698,6 +813,24 @@ impl Scanner<'_> {
                     );
                     continue;
                 }
+                if discover && owned(&path) && (auxiliary(&path) || node_modules(&path)) {
+                    let node = node_modules(&path);
+                    self.candidate(
+                        &path,
+                        &owner,
+                        if node { "node-modules" } else { "cargo-aux" },
+                        !node,
+                    );
+                    continue;
+                }
+                if discover && path.file_name().is_some_and(|n| n == "quality-runs") {
+                    owner = path.clone();
+                }
+                let category = if owner.file_name().is_some_and(|n| n == "quality-runs") {
+                    "quality-run evidence (preserved)"
+                } else {
+                    category
+                };
                 self.bytes(&path, &owner, category);
                 match fs::read_dir(&path) {
                     Ok(entries) => {

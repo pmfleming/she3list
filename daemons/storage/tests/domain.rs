@@ -94,6 +94,109 @@ fn readonly_cargo_lock_data_does_not_block_artifact_cleanup() {
     );
     assert!(p.join(".cargo-lock").exists());
 }
+
+#[test]
+fn custom_named_profiles_and_cargo_auxiliary_outputs_are_reclaimable() {
+    let (_temp, c) = fixture();
+    let debug = profile(&c.workspace_roots[0], "project/target");
+    let target = debug.parent().unwrap();
+    fs::rename(&debug, target.join("profiling")).unwrap();
+    fs::write(target.join(".rustc_info.json"), "{}").unwrap();
+    for name in ["doc", "criterion"] {
+        fs::create_dir(target.join(name)).unwrap();
+        fs::write(target.join(name).join("output.json"), "generated").unwrap();
+    }
+    let s = preview(&c);
+    assert_eq!(s.candidates.len(), 3);
+    assert_eq!(
+        s.candidates
+            .iter()
+            .filter(|p| p.kind == "cargo-aux")
+            .count(),
+        2
+    );
+    let run = execute(&c, &s);
+    assert_eq!(run.removed, 3);
+    assert_eq!(run.skipped, 0);
+}
+
+#[test]
+fn cargo_registry_data_uses_native_locks_and_preserves_index_checkouts() {
+    let (_temp, c) = fixture();
+    fs::create_dir_all(c.home.join(".cargo/registry/cache/index")).unwrap();
+    fs::create_dir_all(c.home.join(".cargo/registry/src/index/crate-1")).unwrap();
+    fs::create_dir_all(c.home.join(".cargo/registry/index/checkout/.git")).unwrap();
+    for file in [".package-cache", ".package-cache-mutate"] {
+        fs::write(c.home.join(".cargo").join(file), "").unwrap();
+    }
+    fs::write(
+        c.home.join(".cargo/registry/cache/index/crate-1.crate"),
+        "archive",
+    )
+    .unwrap();
+    fs::write(
+        c.home.join(".cargo/registry/src/index/crate-1/Cargo.toml"),
+        "downloaded manifest",
+    )
+    .unwrap();
+    fs::write(
+        c.home.join(".cargo/registry/src/index/crate-1/lib.rs"),
+        "downloaded source",
+    )
+    .unwrap();
+    let index = c.home.join(".cargo/registry/index/checkout/.git/HEAD");
+    fs::write(&index, "index source").unwrap();
+    let lock = fs::File::open(c.home.join(".cargo/.package-cache-mutate")).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+    let s = preview(&c);
+    assert_eq!(s.candidates.len(), 2);
+    assert!(s.candidates.iter().all(|p| p.activity_blocked));
+    drop(lock);
+    let run = clean::clean(
+        &c,
+        &c.policy,
+        &s,
+        "shutdown",
+        &AtomicBool::new(false),
+        30,
+        now() + 31 * DAY,
+    )
+    .unwrap();
+    assert_eq!(run.removed, 3);
+    assert!(index.exists());
+}
+
+#[test]
+fn dependency_and_browser_downloads_are_recognized_without_following_links() {
+    let (_temp, c) = fixture();
+    let project = c.workspace_roots[0].join("web");
+    let dependencies = project.join("node_modules/pkg");
+    fs::create_dir_all(&dependencies).unwrap();
+    fs::write(project.join("package.json"), "{}").unwrap();
+    fs::write(project.join("package-lock.json"), "{}").unwrap();
+    fs::write(dependencies.join("package.json"), "{}").unwrap();
+    let source = project.join("source.js");
+    fs::write(&source, "user source").unwrap();
+    symlink(&source, dependencies.join("linked-source")).unwrap();
+    for name in ["chromium-123", ".links"] {
+        let path = c.home.join(".cache/ms-playwright").join(name);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("data"), "cache").unwrap();
+    }
+    let s = preview(&c);
+    assert_eq!(s.candidates.len(), 2);
+    assert!(
+        s.candidates
+            .iter()
+            .any(|p| p.kind == "node-modules" && !p.protected)
+    );
+    assert!(
+        s.candidates
+            .iter()
+            .any(|p| p.kind == "playwright" && !p.protected)
+    );
+    assert!(source.exists());
+}
 #[test]
 fn active_cargo_lock_is_preserved_even_when_acquired_after_preview() {
     let (_temp, c) = fixture();
