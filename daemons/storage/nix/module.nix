@@ -1,0 +1,134 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.services.storage-daemon;
+  home = config.users.users.${cfg.user}.home;
+  state = "${home}/.local/state/storage-daemon";
+  shared = map (p: "${home}/${p}") [
+    ".npm"
+    ".gradle/caches"
+    ".cache/rqlens/helpers"
+    ".cache/pip"
+    ".cache/bun"
+    ".cache/.bun/install/cache"
+  ];
+  writable = cfg.workspaceRoots ++ shared ++ [ state ];
+  environment.STORAGE_DAEMON_CONFIG = "/etc/storage-daemon.json";
+  limits = {
+    NoNewPrivileges = true;
+    UMask = "0077";
+    Nice = 19;
+    IOSchedulingClass = "idle";
+    MemoryMax = "1G";
+    RestrictSUIDSGID = true;
+    LockPersonality = true;
+  };
+in
+{
+  options.services.storage-daemon = {
+    enable = lib.mkEnableOption "Shelllist storage inventory and shutdown cleanup";
+    package = lib.mkOption { type = lib.types.package; };
+    user = lib.mkOption { type = lib.types.str; };
+    workspaceRoots = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+    };
+  };
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.user != "root" && cfg.user != "0" && cfg.user != "";
+        message = "Storage cleanup must run as a non-root user";
+      }
+    ];
+    environment.systemPackages = [ cfg.package ];
+    environment.etc."storage-daemon.json".text = builtins.toJSON {
+      inherit home;
+      workspace_roots = cfg.workspaceRoots;
+      observation_roots = [
+        "/nix/store"
+        "/tmp"
+        "/var/tmp"
+        "/var/log/journal"
+        "${home}/.cache"
+        "/swapfile"
+      ];
+    };
+    services.dbus.packages = [
+      (pkgs.writeTextDir "share/dbus-1/services/org.laufan.StorageDaemon.service" ''
+        [D-BUS Service]
+        Name=org.laufan.StorageDaemon
+        Exec=${cfg.package}/bin/storage-daemon
+        SystemdService=storage-daemon.service
+      '')
+    ];
+    systemd.user.services.storage-daemon = {
+      description = "Shelllist storage inventory and cleanup";
+      inherit environment;
+      unitConfig.ConditionUser = cfg.user;
+      serviceConfig = limits // {
+        Type = "dbus";
+        BusName = "org.laufan.StorageDaemon";
+        ExecStart = "${cfg.package}/bin/storage-daemon";
+        TimeoutStopSec = "15s";
+      };
+    };
+    # Read-only inventory runs independently of the desktop. It takes the same
+    # lock as manual work. Shutdown uses this bounded, persisted observation.
+    systemd.services.storage-inventory = {
+      description = "Measure storage without deleting files";
+      inherit environment;
+      after = [ "local-fs.target" ];
+      unitConfig.RequiresMountsFor = [ home ] ++ cfg.workspaceRoots;
+      serviceConfig = limits // {
+        Type = "oneshot";
+        User = cfg.user;
+        ExecStart = "${cfg.package}/bin/storage-daemon inventory";
+        TimeoutStartSec = "6min";
+        ProtectSystem = "strict";
+        ProtectHome = "read-only";
+        ReadWritePaths = [ "-${state}" ];
+      };
+    };
+    systemd.timers.storage-inventory = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "5min";
+        OnUnitActiveSec = "12h";
+        RandomizedDelaySec = "5min";
+      };
+    };
+    systemd.tmpfiles.rules = [
+      "d ${state} 0700 ${cfg.user} ${config.users.users.${cfg.user}.group} - -"
+    ];
+    systemd.services.storage-shutdown = {
+      description = "Clean eligible development caches after user sessions stop";
+      wantedBy = [ "multi-user.target" ];
+      before = [
+        "systemd-logind.service"
+        "storage-inventory.service"
+      ];
+      unitConfig.RequiresMountsFor = [ home ] ++ cfg.workspaceRoots;
+      restartIfChanged = false;
+      stopIfChanged = false;
+      inherit environment;
+      serviceConfig = limits // {
+        Type = "oneshot";
+        User = cfg.user;
+        RemainAfterExit = true;
+        ExecStart = "${pkgs.coreutils}/bin/true";
+        ExecStop = "${cfg.package}/bin/storage-daemon shutdown";
+        TimeoutStopSec = "60s";
+        TimeoutStopFailureMode = "kill";
+        KillMode = "control-group";
+        ProtectSystem = "strict";
+        ProtectHome = "read-only";
+        ReadWritePaths = map (p: "-" + p) writable;
+      };
+    };
+  };
+}

@@ -6,7 +6,11 @@ use std::{
 
 #[test]
 fn real_session_bus_contract() {
+    let temporary = tempfile::tempdir().unwrap();
+    let config = temporary.path().join("bus.conf");
+    std::fs::write(&config, format!(r#"<busconfig><type>session</type><listen>unix:tmpdir={}</listen><policy context="default"><allow user="*"/><allow own="*"/><allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>"#, temporary.path().display())).unwrap();
     let output = Command::new("dbus-run-session")
+        .arg(format!("--config-file={}", config.display()))
         .arg("--")
         .arg(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "transport_child", "--nocapture"])
