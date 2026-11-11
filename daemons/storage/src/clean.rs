@@ -4,7 +4,7 @@ use rustix::fs::{AtFlags, Mode, OFlags};
 use std::{
     fs::{self, File, Metadata},
     os::unix::fs::MetadataExt,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -35,6 +35,36 @@ fn directory(path: &Path) -> Result<File> {
         }
     }
     Ok(fd)
+}
+// tree() groups files by parent. Keep a single validated directory descriptor,
+// bounding descriptor use while avoiding an absolute no-follow walk per file.
+#[derive(Default)]
+struct ParentDirectory {
+    current: Option<(PathBuf, File)>,
+    #[cfg(test)]
+    opens: usize,
+}
+impl ParentDirectory {
+    fn get(&mut self, path: &Path, expected: &Metadata) -> Result<&File> {
+        if self
+            .current
+            .as_ref()
+            .is_none_or(|(current, _)| current != path)
+        {
+            let fd = directory(path)?;
+            let actual = fd.metadata()?;
+            ensure!(
+                actual.dev() == expected.dev() && actual.ino() == expected.ino(),
+                "Artifact parent replaced"
+            );
+            self.current = Some((path.into(), fd));
+            #[cfg(test)]
+            {
+                self.opens += 1;
+            }
+        }
+        Ok(&self.current.as_ref().unwrap().1)
+    }
 }
 fn same(meta: &Metadata, actual: &rustix::fs::Stat) -> bool {
     meta.dev() == actual.st_dev
@@ -168,6 +198,7 @@ fn remove(
         .map(|(path, meta)| (path.as_path(), meta))
         .collect();
     let mut unlinked = std::collections::HashMap::new();
+    let mut parent_directory = ParentDirectory::default();
     for (path, meta) in &tree.files {
         if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
             break;
@@ -180,15 +211,10 @@ fn remove(
             continue;
         }
         let parent = path.parent().context("Artifact parent")?;
-        let fd = directory(parent)?;
         let expected_parent = parents.get(parent).context("Unmeasured parent")?;
-        ensure!(
-            fd.metadata()?.dev() == expected_parent.dev()
-                && fd.metadata()?.ino() == expected_parent.ino(),
-            "Artifact parent replaced"
-        );
+        let fd = parent_directory.get(parent, expected_parent)?;
         let name = path.file_name().unwrap();
-        let actual = rustix::fs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let actual = rustix::fs::statat(fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
         let inode = (actual.st_dev, actual.st_ino);
         let expected = unlinked.get(&inode);
         ensure!(
@@ -199,7 +225,7 @@ fn remove(
         // unlink changes ctime/link count; record exactly that resulting metadata
         // rather than treating every later link as an external write.
         let handle = rustix::fs::openat(
-            &fd,
+            fd,
             name,
             OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::empty(),
@@ -208,7 +234,7 @@ fn remove(
             unchanged(&actual, &rustix::fs::fstat(&handle)?),
             "Artifact replaced before deletion"
         );
-        rustix::fs::unlinkat(&fd, name, AtFlags::empty())?;
+        rustix::fs::unlinkat(fd, name, AtFlags::empty())?;
         if actual.st_nlink == 1 {
             run.reclaimed += actual.st_blocks as u64 * 512;
         }
@@ -225,17 +251,48 @@ fn remove(
         if path == &candidate.path || cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
             continue;
         }
-        let parent = directory(path.parent().unwrap())?;
-        let actual = rustix::fs::statat(
-            &parent,
-            path.file_name().unwrap(),
-            AtFlags::SYMLINK_NOFOLLOW,
+        let parent_path = path.parent().unwrap();
+        let parent = parent_directory.get(
+            parent_path,
+            parents
+                .get(parent_path)
+                .context("Unmeasured directory parent")?,
         )?;
+        let actual =
+            rustix::fs::statat(parent, path.file_name().unwrap(), AtFlags::SYMLINK_NOFOLLOW)?;
         if meta.ino() == actual.st_ino && meta.dev() == actual.st_dev {
-            let _ = rustix::fs::unlinkat(&parent, path.file_name().unwrap(), AtFlags::REMOVEDIR);
+            let _ = rustix::fs::unlinkat(parent, path.file_name().unwrap(), AtFlags::REMOVEDIR);
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+    #[test]
+    fn one_parent_handle_serves_many_files_and_replacements_are_refused() {
+        let temporary = tempfile::tempdir().unwrap();
+        let parent = temporary.path().canonicalize().unwrap().join("parent");
+        fs::create_dir(&parent).unwrap();
+        let expected = fs::metadata(&parent).unwrap();
+        let mut cache = ParentDirectory::default();
+        for i in 0..1000 {
+            let name = i.to_string();
+            fs::write(parent.join(&name), "artifact").unwrap();
+            let fd = cache.get(&parent, &expected).unwrap();
+            rustix::fs::unlinkat(fd, name.as_str(), AtFlags::empty()).unwrap();
+        }
+        assert_eq!(cache.opens, 1);
+        // Opening a new parent always checks its measured identity.
+        cache.current = None;
+        fs::rename(&parent, parent.with_file_name("saved")).unwrap();
+        fs::create_dir(&parent).unwrap();
+        assert!(cache.get(&parent, &expected).is_err());
+        fs::remove_dir(&parent).unwrap();
+        std::os::unix::fs::symlink(parent.with_file_name("saved"), &parent).unwrap();
+        assert!(cache.get(&parent, &expected).is_err());
+    }
 }
 fn is_lock(path: &Path) -> bool {
     path.file_name()
