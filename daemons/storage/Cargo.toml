@@ -1,0 +1,21 @@
+[package]
+name = "storage-daemon"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rustix = { version = "1", features = ["fs", "process"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "signal"] }
+zbus = { version = "5.18", features = ["tokio"] }
+shelllist-daemon-core = { path = "../daemon-framework/crates/shelllist-daemon-core" }
+shelllist-daemon-tokio = { path = "../daemon-framework/crates/shelllist-daemon-tokio" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"

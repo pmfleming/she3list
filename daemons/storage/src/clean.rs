@@ -1,0 +1,286 @@
+use crate::{model::*, scan, state};
+use anyhow::{Context, Result, ensure};
+use rustix::fs::{AtFlags, Mode, OFlags};
+use std::{
+    fs::{self, File, Metadata},
+    os::unix::fs::MetadataExt,
+    path::{Component, Path},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+// Resolve every directory component with O_NOFOLLOW. Subsequent effects are
+// relative to an open directory, never a freshly resolved absolute pathname.
+fn directory(path: &Path) -> Result<File> {
+    ensure!(path.is_absolute(), "Absolute artifact path required");
+    let mut fd: File = rustix::fs::open(
+        "/",
+        OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?
+    .into();
+    for component in path.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(name) => {
+                fd = rustix::fs::openat(
+                    &fd,
+                    name,
+                    OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+                    Mode::empty(),
+                )?
+                .into()
+            }
+            _ => anyhow::bail!("Non-normal artifact path"),
+        }
+    }
+    Ok(fd)
+}
+fn same(meta: &Metadata, actual: &rustix::fs::Stat) -> bool {
+    meta.dev() == actual.st_dev
+        && meta.ino() == actual.st_ino
+        && meta.len() == actual.st_size as u64
+        && meta.mtime() == actual.st_mtime
+        && meta.mtime_nsec() as u64 == actual.st_mtime_nsec
+        && meta.ctime() == actual.st_ctime
+        && meta.ctime_nsec() as u64 == actual.st_ctime_nsec
+}
+fn allowed(config: &Config, candidate: &Candidate) -> bool {
+    if candidate
+        .path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
+    if candidate.kind == "logs" {
+        return config
+            .workspace_roots
+            .iter()
+            .any(|root| candidate.path.starts_with(root) && candidate.path != *root)
+            && scan::completed_logs(&candidate.path);
+    }
+    if candidate.kind == "cargo" {
+        return config
+            .workspace_roots
+            .iter()
+            .any(|root| candidate.path.starts_with(root) && candidate.path != *root)
+            && scan::profile(&candidate.path);
+    }
+    if candidate.kind == "cargo-shared" {
+        return candidate
+            .path
+            .starts_with(config.home.join(".cache/rqlens/helpers"))
+            && scan::profile(&candidate.path);
+    }
+    let roots: &[&str] = match candidate.kind.as_str() {
+        "node" => &[
+            ".npm/_cacache/content-v2/sha512",
+            ".npm/_npx",
+            ".cache/bun",
+            ".cache/.bun/install/cache",
+        ],
+        "gradle" => &[".gradle/caches"],
+        "python" => &[".cache/pip"],
+        _ => &[],
+    };
+    roots
+        .iter()
+        .any(|root| candidate.path.parent() == Some(config.home.join(root).as_path()))
+}
+
+fn remove(
+    candidate: &Candidate,
+    cancel: &AtomicBool,
+    deadline: Instant,
+    run: &mut Run,
+) -> Result<()> {
+    let root = directory(&candidate.path)?;
+    let cargo = candidate.kind.starts_with("cargo");
+    ensure!(
+        candidate.kind != "logs" || scan::completed_logs(&candidate.path),
+        "Log completion changed"
+    );
+    let _cargo_lock = if cargo {
+        Some(scan::cargo_lock(&candidate.path)?)
+    } else {
+        None
+    };
+    ensure!(!scan::active(&candidate.kind), "Active ecosystem tools");
+    let tree = scan::tree(&candidate.path, cargo, cancel, deadline)?;
+    ensure!(
+        tree.fingerprint == candidate.fingerprint,
+        "Artifact changed since scan"
+    );
+    ensure!(
+        root.metadata()?.ino() == fs::metadata(&candidate.path)?.ino(),
+        "Artifact root replaced"
+    );
+    if let Some(repo) = candidate
+        .path
+        .ancestors()
+        .skip(1)
+        .find(|p| scan::repository(p))
+    {
+        ensure!(
+            !scan::tracked(repo)?
+                .iter()
+                .any(|p| p.starts_with(&candidate.path)),
+            "Artifact now contains tracked source"
+        );
+    }
+    // Download caches use both POSIX and BSD locks where present. Preserve every
+    // lock inode, including those not currently locked, for subsequent users.
+    let mut locks = Vec::new();
+    for (path, _) in &tree.files {
+        if is_lock(path) {
+            use std::os::unix::fs::OpenOptionsExt;
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+                .open(path)?;
+            // The Cargo lock is already held on a separate descriptor.
+            if cargo && path == &candidate.path.join(".cargo-lock") {
+                continue;
+            }
+            rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+            rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+            locks.push(file);
+        }
+    }
+    ensure!(!scan::active(&candidate.kind), "Cache became active");
+
+    let parents: std::collections::BTreeMap<_, _> = tree
+        .dirs
+        .iter()
+        .map(|(path, meta)| (path.as_path(), meta))
+        .collect();
+    for (path, meta) in &tree.files {
+        if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            break;
+        }
+        if is_lock(path)
+            || path
+                .file_name()
+                .is_some_and(|n| n == ".storage-completed.json")
+        {
+            continue;
+        }
+        let parent = path.parent().context("Artifact parent")?;
+        let fd = directory(parent)?;
+        let expected_parent = parents.get(parent).context("Unmeasured parent")?;
+        ensure!(
+            fd.metadata()?.dev() == expected_parent.dev()
+                && fd.metadata()?.ino() == expected_parent.ino(),
+            "Artifact parent replaced"
+        );
+        let name = path.file_name().unwrap();
+        let actual = rustix::fs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        ensure!(same(meta, &actual), "Artifact changed before deletion");
+        rustix::fs::unlinkat(&fd, name, AtFlags::empty())?;
+        if actual.st_nlink == 1 {
+            run.reclaimed += actual.st_blocks as u64 * 512;
+        }
+        run.removed += 1;
+    }
+    // Keep the profile root and all lock-bearing ancestors. Removing empty
+    // directories cannot erase newly created files: ENOTEMPTY leaves them intact.
+    for (path, meta) in tree.dirs.iter().rev() {
+        if path == &candidate.path || cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            continue;
+        }
+        let parent = directory(path.parent().unwrap())?;
+        let actual = rustix::fs::statat(
+            &parent,
+            path.file_name().unwrap(),
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?;
+        if meta.ino() == actual.st_ino && meta.dev() == actual.st_dev {
+            let _ = rustix::fs::unlinkat(&parent, path.file_name().unwrap(), AtFlags::REMOVEDIR);
+        }
+    }
+    Ok(())
+}
+fn is_lock(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|s| s == ".cargo-lock" || s.ends_with(".lock") || s == "gc.properties")
+}
+
+pub fn clean(
+    config: &Config,
+    policy: &Policy,
+    snapshot: &Snapshot,
+    trigger: &str,
+    cancel: &AtomicBool,
+    seconds: u64,
+    at: u64,
+) -> Result<Run> {
+    config.validate()?;
+    policy.validate()?;
+    let _exclusive = state::lock(config)?;
+    let mut run = Run {
+        started_at: at,
+        trigger: trigger.into(),
+        ..Default::default()
+    };
+    if trigger == "shutdown" && !policy.shutdown_enabled {
+        return Ok(run);
+    }
+    let deadline = Instant::now() + Duration::from_secs(seconds.min(300));
+    // The persisted plan is never permission to expand the displayed selection.
+    // Recompute age/budgets, then intersect with the selected eligible paths.
+    let mut checked = snapshot.clone();
+    for c in &mut checked.candidates {
+        if c.eligible {
+            c.reason.clear();
+        }
+    }
+    plan(&mut checked, policy, at);
+    state::save(&state::directory(config).join("running.json"), &run)?;
+    for candidate in &checked.candidates {
+        if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            run.cancelled = true;
+            break;
+        }
+        if !candidate.eligible
+            || (trigger != "shutdown"
+                && !snapshot
+                    .candidates
+                    .iter()
+                    .any(|c| c.path == candidate.path && c.eligible))
+        {
+            continue;
+        }
+        if !allowed(config, candidate)
+            || policy
+                .excluded_projects
+                .iter()
+                .any(|p| candidate.path.starts_with(p))
+        {
+            run.skipped += 1;
+            run.details.push(format!(
+                "Preserved unrecognized path {}",
+                candidate.path.display()
+            ));
+            continue;
+        }
+        match remove(candidate, cancel, deadline, &mut run) {
+            Ok(()) => {}
+            Err(error) => {
+                run.skipped += 1;
+                if run.details.len() < 64 {
+                    run.details
+                        .push(format!("{}: {error}", candidate.path.display()));
+                }
+            }
+        }
+        run.cancelled |= cancel.load(Ordering::Relaxed) || Instant::now() >= deadline;
+        state::save(&state::directory(config).join("running.json"), &run)?;
+    }
+    run.finished_at = now();
+    state::record(config, &run)?;
+    fs::remove_file(state::directory(config).join("running.json"))?;
+    Ok(run)
+}

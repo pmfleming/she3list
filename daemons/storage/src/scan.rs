@@ -1,0 +1,512 @@
+use crate::model::*;
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fs::{self, File, Metadata},
+    hash::{Hash, Hasher},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+pub(crate) const MAX_FILES: usize = 2_000_000;
+#[derive(Debug)]
+pub(crate) struct Tree {
+    pub files: Vec<(PathBuf, Metadata)>,
+    pub dirs: Vec<(PathBuf, Metadata)>,
+    pub fingerprint: u64,
+    pub newest: u64,
+    pub bytes: u64,
+}
+pub(crate) fn stamp(meta: &Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
+    (
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+    )
+}
+pub(crate) fn owned(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| m.uid() == rustix::process::getuid().as_raw() && !m.file_type().is_symlink())
+}
+pub fn repository(path: &Path) -> bool {
+    let marker = path.join(".git");
+    marker.is_file() || marker.join("HEAD").is_file()
+}
+pub(crate) fn tracked(root: &Path) -> Result<BTreeSet<PathBuf>> {
+    let mut command = Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    let mut child = command
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-C",
+        ])
+        .arg(root)
+        .args(["ls-files", "-z"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("Read tracked source paths")?;
+    let stdout = child.stdout.take().context("Git output missing")?;
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        stdout
+            .take(16 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            break child.wait()?;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let bytes = reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("Git reader stopped"))??;
+    ensure!(
+        status.success() && bytes.len() <= 16 * 1024 * 1024,
+        "Cannot establish tracked source ownership"
+    );
+    use std::os::unix::ffi::OsStrExt;
+    Ok(bytes
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| root.join(std::ffi::OsStr::from_bytes(p)))
+        .collect())
+}
+pub(crate) fn profile(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|s| s.to_str()),
+        Some("debug" | "release")
+    ) && path.join(".cargo-lock").is_file()
+        && (path.join("deps").is_dir() || path.join(".fingerprint").is_dir())
+}
+// Only producer-declared completed log batches qualify. Arbitrary .log files,
+// review evidence and worktrees remain measurement-only.
+pub(crate) fn completed_logs(path: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Completion {
+        schema_version: u32,
+        completed_at: u64,
+    }
+    let Ok(Some(bytes)) =
+        shelllist_daemon_core::read_bytes_bounded(&path.join(".storage-completed.json"), 4096)
+    else {
+        return false;
+    };
+    let Ok(done) = serde_json::from_slice::<Completion>(&bytes) else {
+        return false;
+    };
+    if done.schema_version != 1
+        || done.completed_at == 0
+        || done.completed_at > now()
+        || !path.join(".storage.lock").is_file()
+    {
+        return false;
+    }
+    let Ok(mut entries) = fs::read_dir(path) else {
+        return false;
+    };
+    entries.all(|entry| {
+        entry.is_ok_and(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            entry.file_type().is_ok_and(|t| t.is_file())
+                && (name == ".storage-completed.json"
+                    || name == ".storage.lock"
+                    || name.ends_with(".log")
+                    || name.ends_with(".jsonl"))
+        })
+    })
+}
+pub(crate) fn cargo_lock(path: &Path) -> Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path.join(".cargo-lock"))?;
+    ensure!(
+        file.metadata()?.is_file() && file.metadata()?.uid() == rustix::process::getuid().as_raw(),
+        "Unsafe Cargo lock"
+    );
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    Ok(file)
+}
+pub(crate) fn active(family: &str) -> bool {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return true;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().parse::<u32>().is_err() || !owned(&path) {
+            continue;
+        }
+        let cmd = match fs::read(path.join("cmdline")) {
+            Ok(cmd) => cmd,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return true,
+        };
+        for word in cmd.split(|b| *b == 0).take(2) {
+            let text = String::from_utf8_lossy(word).to_lowercase();
+            let name = text.rsplit('/').next().unwrap_or_default();
+            let matches = match family {
+                "node" => ["node", "npm", "npx", "bun"]
+                    .iter()
+                    .any(|s| name.contains(s)),
+                "gradle" => ["java", "gradle", "studio"]
+                    .iter()
+                    .any(|s| name.contains(s)),
+                "python" => ["python", "pip"].iter().any(|s| name.contains(s)),
+                _ => false,
+            };
+            if matches {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn tree(
+    path: &Path,
+    manifests: bool,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Result<Tree> {
+    ensure!(
+        path.is_absolute() && fs::canonicalize(path)? == path && owned(path),
+        "Unsafe artifact path"
+    );
+    let device = fs::symlink_metadata(path)?.dev();
+    let mut result = Tree {
+        files: vec![],
+        dirs: vec![],
+        fingerprint: 0,
+        newest: 0,
+        bytes: 0,
+    };
+    let mut todo = vec![path.to_owned()];
+    let mut seen = HashSet::new();
+    let mut digest = std::collections::hash_map::DefaultHasher::new();
+    while let Some(directory) = todo.pop() {
+        ensure!(
+            !cancel.load(Ordering::Relaxed) && Instant::now() < deadline,
+            "Scan interrupted"
+        );
+        let dm = fs::symlink_metadata(&directory)?;
+        ensure!(
+            dm.is_dir() && !dm.file_type().is_symlink() && dm.dev() == device && owned(&directory),
+            "Unsafe artifact directory"
+        );
+        result.newest = result.newest.max(dm.mtime().max(dm.ctime()).max(0) as u64);
+        directory.hash(&mut digest);
+        stamp(&dm).hash(&mut digest);
+        result.dirs.push((directory.clone(), dm));
+        let mut entries: Vec<_> = fs::read_dir(&directory)?.collect::<std::io::Result<_>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            ensure!(
+                result.files.len() + result.dirs.len() < MAX_FILES,
+                "Artifact entry limit exceeded"
+            );
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            ensure!(
+                name != ".git"
+                    && !(manifests
+                        && matches!(
+                            &*name,
+                            "Cargo.toml" | "package.json" | "CMakeLists.txt" | "pyproject.toml"
+                        )),
+                "Source or nested repository in artifact"
+            );
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
+            ensure!(
+                !meta.file_type().is_symlink()
+                    && meta.dev() == device
+                    && meta.uid() == rustix::process::getuid().as_raw(),
+                "Foreign, mounted or symlinked artifact"
+            );
+            if meta.is_dir() {
+                todo.push(path);
+            } else {
+                ensure!(meta.is_file(), "Special file in artifact");
+                result.newest = result
+                    .newest
+                    .max(meta.mtime().max(meta.ctime()).max(0) as u64);
+                path.hash(&mut digest);
+                stamp(&meta).hash(&mut digest);
+                if seen.insert((meta.dev(), meta.ino())) {
+                    result.bytes += meta.blocks() * 512;
+                }
+                result.files.push((path, meta));
+            }
+        }
+    }
+    result.fingerprint = digest.finish();
+    Ok(result)
+}
+
+pub fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
+    config.validate()?;
+    let started = now();
+    let disk = rustix::fs::statvfs(&config.home)?;
+    let mut scanner = Scanner {
+        result: Snapshot {
+            revision: format!("{}-{}", started, std::process::id()),
+            scanned_at: started,
+            complete: true,
+            filesystem_total: disk.f_blocks * disk.f_frsize,
+            filesystem_available: disk.f_bavail * disk.f_frsize,
+            ..Default::default()
+        },
+        seen: HashSet::new(),
+        usage: BTreeMap::new(),
+        cancel,
+        deadline: Instant::now() + Duration::from_secs(300),
+        count: 0,
+        tracked: BTreeMap::new(),
+    };
+    let mut roots = config.workspace_roots.clone();
+    roots.sort();
+    roots.dedup();
+    let mut visited = Vec::<PathBuf>::new();
+    for root in roots {
+        if visited.iter().any(|p| root.starts_with(p)) {
+            continue;
+        }
+        visited.push(root.clone());
+        if !root.exists() {
+            continue;
+        }
+        if fs::canonicalize(&root)? != root || !owned(&root) {
+            scanner.error(format!("Skipped unsafe workspace {}", root.display()));
+            continue;
+        }
+        scanner.walk(&root, &root, "projects", true)?;
+    }
+    // Fixed cache layouts only. Never SDKs, browser profiles, installed tools or
+    // vendor rollback generations. Split caches into independently ageing units.
+    for (suffix, family) in [
+        (".npm/_cacache/content-v2/sha512", "node"),
+        (".npm/_npx", "node"),
+        (".gradle/caches", "gradle"),
+        (".cache/pip", "python"),
+        (".cache/bun", "node"),
+        (".cache/.bun/install/cache", "node"),
+    ] {
+        let root = config.home.join(suffix);
+        if let Ok(entries) = fs::read_dir(&root) {
+            let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            paths.sort();
+            for path in paths {
+                if !path.is_dir() || !owned(&path) {
+                    continue;
+                }
+                scanner.candidate(&path, &root, family, false);
+            }
+        }
+    }
+    let helpers = config.home.join(".cache/rqlens/helpers");
+    if helpers.exists() {
+        scanner.walk(&helpers, &helpers, "shared", true)?;
+    }
+    // These owners retain deletion policy; this daemon supplies measurement only.
+    for path in &config.observation_roots {
+        if path.exists() {
+            scanner.walk(path, path, "managed elsewhere", false)?;
+        }
+    }
+    scanner.result.usage = scanner
+        .usage
+        .into_iter()
+        .map(|((path, category), bytes)| Usage {
+            path,
+            category,
+            bytes,
+        })
+        .collect();
+    scanner
+        .result
+        .usage
+        .sort_by_key(|b| std::cmp::Reverse(b.bytes));
+    plan(&mut scanner.result, policy, started);
+    Ok(scanner.result)
+}
+
+struct Scanner<'a> {
+    result: Snapshot,
+    seen: HashSet<(u64, u64)>,
+    usage: BTreeMap<(PathBuf, String), u64>,
+    cancel: &'a AtomicBool,
+    deadline: Instant,
+    count: usize,
+    tracked: BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>,
+}
+impl Scanner<'_> {
+    fn error(&mut self, message: String) {
+        self.result.complete = false;
+        if self.result.errors.len() < 64 {
+            self.result.errors.push(message);
+        }
+    }
+    fn bytes(&mut self, path: &Path, owner: &Path, category: &str) {
+        if let Ok(meta) = fs::symlink_metadata(path)
+            && self.seen.insert((meta.dev(), meta.ino()))
+        {
+            *self
+                .usage
+                .entry((owner.into(), category.into()))
+                .or_default() += meta.blocks() * 512;
+        }
+    }
+    fn candidate(&mut self, path: &Path, project: &Path, kind: &str, source_guard: bool) {
+        if self.result.candidates.len() >= 4096 {
+            self.error("Candidate limit reached".into());
+            return;
+        }
+        let data = tree(path, source_guard, self.cancel, self.deadline);
+        let mut candidate = Candidate {
+            path: path.into(),
+            project: project.into(),
+            kind: kind.into(),
+            bytes: 0,
+            newest: now(),
+            fingerprint: 0,
+            eligible: false,
+            protected: false,
+            reason: String::new(),
+        };
+        match data {
+            Ok(data) => {
+                candidate.newest = data.newest;
+                candidate.fingerprint = data.fingerprint;
+                let category = if project.to_string_lossy().contains("/.cache/") || kind != "cargo"
+                {
+                    "shared"
+                } else {
+                    "projects"
+                };
+                for (p, meta) in data.files.iter().chain(&data.dirs) {
+                    if !self.seen.contains(&(meta.dev(), meta.ino())) {
+                        candidate.bytes += meta.blocks() * 512;
+                    }
+                    self.bytes(p, project, category);
+                }
+                if kind.starts_with("cargo") && cargo_lock(path).is_err() {
+                    candidate.reason = "Active build or unavailable Cargo lock".into();
+                }
+                if active(kind) {
+                    candidate.reason = "Active ecosystem tools".into();
+                }
+                // A real home repository is supported; only its tracked cache
+                // paths are protected. An empty .git directory is not a checkout.
+                if let Some(repo) = path.ancestors().skip(1).find(|p| repository(p)) {
+                    let files = self
+                        .tracked
+                        .entry(repo.into())
+                        .or_insert_with(|| tracked(repo).ok());
+                    if files
+                        .as_ref()
+                        .is_none_or(|files| files.iter().any(|p| p.starts_with(path)))
+                    {
+                        candidate.reason = "Tracked source or unavailable Git inventory".into();
+                    }
+                }
+            }
+            Err(error) => {
+                candidate.reason = error.to_string();
+                self.error(format!("{}: {error}", path.display()));
+                let _ = self.walk(path, project, "preserved", false);
+            }
+        }
+        candidate.protected = !candidate.reason.is_empty();
+        self.result.candidates.push(candidate);
+    }
+    fn walk(&mut self, root: &Path, owner: &Path, category: &str, discover: bool) -> Result<()> {
+        let mut todo = vec![(root.to_path_buf(), owner.to_path_buf(), discover)];
+        let device = fs::symlink_metadata(root)?.dev();
+        while let Some((path, mut owner, discover)) = todo.pop() {
+            if self.cancel.load(Ordering::Relaxed)
+                || Instant::now() >= self.deadline
+                || self.count >= 5_000_000
+            {
+                self.error("Inventory incomplete: cancelled, time or entry budget reached".into());
+                return Ok(());
+            }
+            self.count += 1;
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(e) => {
+                    self.error(format!("{}: {e}", path.display()));
+                    continue;
+                }
+            };
+            if meta.dev() != device {
+                self.error(format!("Mount excluded: {}", path.display()));
+                continue;
+            }
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                if discover && completed_logs(&path) {
+                    self.candidate(&path, &owner, "logs", true);
+                    continue;
+                }
+                if discover && repository(&path) {
+                    owner = path.clone();
+                }
+                if discover && owned(&path) && profile(&path) {
+                    self.candidate(
+                        &path,
+                        &owner,
+                        if category == "shared" {
+                            "cargo-shared"
+                        } else {
+                            "cargo"
+                        },
+                        true,
+                    );
+                    continue;
+                }
+                self.bytes(&path, &owner, category);
+                match fs::read_dir(&path) {
+                    Ok(entries) => {
+                        let mut children: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+                        children.sort();
+                        for child in children.into_iter().rev() {
+                            let discover = discover
+                                && child.file_name().is_none_or(|n| n != ".git")
+                                && owned(&child);
+                            todo.push((child, owner.clone(), discover));
+                        }
+                    }
+                    Err(e) => self.error(format!("{}: {e}", path.display())),
+                }
+            } else {
+                self.bytes(&path, &owner, category);
+            }
+        }
+        Ok(())
+    }
+}

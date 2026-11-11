@@ -1,0 +1,234 @@
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, symlink},
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+use storage_daemon::{clean, model::*, scan, state};
+use tempfile::TempDir;
+fn fixture() -> (TempDir, Config) {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    fs::create_dir(home.join("Projects")).unwrap();
+    let config = Config {
+        home: home.clone(),
+        workspace_roots: vec![home.join("Projects")],
+        observation_roots: vec![],
+        policy: Policy::default(),
+    };
+    (temp, config)
+}
+fn profile(root: &Path, name: &str) -> PathBuf {
+    let path = root.join(name).join("debug");
+    fs::create_dir_all(path.join("deps")).unwrap();
+    fs::write(path.join(".cargo-lock"), "").unwrap();
+    fs::write(path.join("deps/artifact"), vec![1u8; 8192]).unwrap();
+    path
+}
+fn preview(config: &Config) -> Snapshot {
+    let mut s = scan::scan(config, &config.policy, &AtomicBool::new(false)).unwrap();
+    plan(&mut s, &config.policy, now() + 31 * DAY);
+    s
+}
+fn execute(config: &Config, s: &Snapshot) -> Run {
+    clean::clean(
+        config,
+        &config.policy,
+        s,
+        "manual",
+        &AtomicBool::new(false),
+        30,
+        now() + 31 * DAY,
+    )
+    .unwrap()
+}
+#[test]
+fn custom_profiles_are_discovered_and_cleaned_but_source_and_lock_remain() {
+    let (_temp, c) = fixture();
+    let p = profile(&c.workspace_roots[0], "project/quality-stage-2-build");
+    let source = c.workspace_roots[0].join("project/Cargo.toml");
+    fs::write(&source, "source").unwrap();
+    let s = preview(&c);
+    assert_eq!(s.candidates.len(), 1);
+    assert!(s.candidates[0].eligible);
+    let r = execute(&c, &s);
+    assert_eq!(r.removed, 1);
+    assert!(r.reclaimed >= 8192);
+    assert!(source.exists());
+    assert!(p.join(".cargo-lock").exists());
+    let history: Vec<Run> = state::load(&state::directory(&c).join("history.json"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(history[0].removed, 1);
+}
+#[test]
+fn active_cargo_lock_is_preserved_even_when_acquired_after_preview() {
+    let (_temp, c) = fixture();
+    let p = profile(&c.workspace_roots[0], "project/target");
+    let s = preview(&c);
+    let lock = fs::File::open(p.join(".cargo-lock")).unwrap();
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let r = execute(&c, &s);
+    assert_eq!(r.removed, 0);
+    assert_eq!(r.skipped, 1);
+    assert!(p.join("deps/artifact").exists());
+    assert!(
+        scan::scan(&c, &c.policy, &AtomicBool::new(false))
+            .unwrap()
+            .candidates[0]
+            .protected
+    );
+}
+#[test]
+fn changed_tree_and_symlink_replacement_are_refused() {
+    let (_temp, c) = fixture();
+    let p = profile(&c.workspace_roots[0], "project/target");
+    let s = preview(&c);
+    fs::write(p.join("deps/new"), "new data").unwrap();
+    assert_eq!(execute(&c, &s).removed, 0);
+    let moved = p.with_file_name("saved");
+    fs::rename(&p, &moved).unwrap();
+    symlink(&moved, &p).unwrap();
+    assert_eq!(execute(&c, &s).removed, 0);
+    assert!(moved.join("deps/artifact").exists());
+}
+#[test]
+fn source_manifests_nested_worktrees_and_git_tracked_files_are_protected() {
+    let (_temp, c) = fixture();
+    let root = &c.workspace_roots[0];
+    for marker in ["Cargo.toml", ".git"] {
+        let p = profile(root, marker);
+        fs::write(p.join(marker), "source").unwrap();
+    }
+    let repo = root.join("tracked");
+    fs::create_dir(&repo).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .arg("init")
+            .arg(&repo)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let p = profile(&repo, "target");
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["add", "target/debug/deps/artifact"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let s = preview(&c);
+    assert!(s.candidates.iter().all(|c| c.protected && !c.eligible));
+    assert_eq!(execute(&c, &s).removed, 0);
+    assert!(p.join("deps/artifact").exists());
+}
+#[test]
+fn empty_home_git_does_not_disable_cache_measurement_and_hardlinks_are_counted_once() {
+    let (_temp, c) = fixture();
+    fs::create_dir(c.home.join(".git")).unwrap();
+    let p = profile(&c.home.join(".cache/rqlens/helpers"), "helper/target");
+    fs::hard_link(p.join("deps/artifact"), p.join("deps/alias")).unwrap();
+    let s = preview(&c);
+    assert!(!s.candidates[0].protected);
+    assert!(s.candidates[0].eligible);
+    assert_eq!(s.candidates[0].kind, "cargo-shared");
+    let bytes = fs::metadata(p.join("deps/artifact")).unwrap().blocks() * 512;
+    assert!(s.candidates[0].bytes < 2 * bytes + 12288);
+}
+#[test]
+fn warm_and_pinned_data_survive_and_small_profiles_obey_one_budget() {
+    let (_temp, mut c) = fixture();
+    profile(&c.workspace_roots[0], "a/target");
+    profile(&c.workspace_roots[0], "b/target");
+    let mut s = scan::scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
+    assert!(s.candidates.iter().all(|c| !c.eligible));
+    c.policy.project_budget_gib = 1;
+    for candidate in &mut s.candidates {
+        candidate.bytes = GIB * 3 / 4;
+    }
+    plan(&mut s, &c.policy, now() + 2 * DAY);
+    assert_eq!(s.candidates.iter().filter(|c| c.eligible).count(), 1);
+    c.policy.excluded_projects = vec![c.workspace_roots[0].clone()];
+    plan(&mut s, &c.policy, now() + 31 * DAY);
+    assert!(s.candidates.iter().all(|c| !c.eligible));
+}
+#[test]
+fn cancellations_locks_and_shutdown_opt_out_produce_no_deletions() {
+    let (_temp, mut c) = fixture();
+    let p = profile(&c.workspace_roots[0], "target");
+    let s = preview(&c);
+    let r = clean::clean(
+        &c,
+        &c.policy,
+        &s,
+        "manual",
+        &AtomicBool::new(true),
+        30,
+        now() + 31 * DAY,
+    )
+    .unwrap();
+    assert!(r.cancelled);
+    assert_eq!(r.removed, 0);
+    let lock = state::lock(&c).unwrap();
+    assert!(
+        clean::clean(
+            &c,
+            &c.policy,
+            &s,
+            "manual",
+            &AtomicBool::new(false),
+            30,
+            now() + 31 * DAY
+        )
+        .is_err()
+    );
+    drop(lock);
+    c.policy.shutdown_enabled = false;
+    let r = clean::clean(
+        &c,
+        &c.policy,
+        &s,
+        "shutdown",
+        &AtomicBool::new(false),
+        30,
+        now() + 31 * DAY,
+    )
+    .unwrap();
+    assert_eq!(r.removed, 0);
+    assert!(p.join("deps/artifact").exists());
+}
+#[test]
+fn nested_and_duplicate_workspace_roots_do_not_duplicate_candidates() {
+    let (_temp, mut c) = fixture();
+    profile(&c.workspace_roots[0], "p/target");
+    c.workspace_roots.push(c.workspace_roots[0].join("p"));
+    c.workspace_roots.push(c.workspace_roots[0].clone());
+    assert_eq!(preview(&c).candidates.len(), 1);
+}
+
+#[test]
+fn only_explicitly_completed_log_batches_are_eligible() {
+    let (_temp, c) = fixture();
+    let logs = c.workspace_roots[0].join("run/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("build.log"), "log data").unwrap();
+    assert!(preview(&c).candidates.is_empty());
+    fs::write(logs.join(".storage.lock"), "").unwrap();
+    fs::write(
+        logs.join(".storage-completed.json"),
+        format!("{{\"schema_version\":1,\"completed_at\":{}}}", now()),
+    )
+    .unwrap();
+    let s = preview(&c);
+    assert_eq!(s.candidates[0].kind, "logs");
+    assert!(s.candidates[0].eligible);
+    assert_eq!(execute(&c, &s).removed, 1);
+    assert!(logs.join(".storage-completed.json").exists());
+    assert!(logs.join(".storage.lock").exists());
+    fs::write(logs.join("report.md"), "evidence").unwrap();
+    assert!(preview(&c).candidates.is_empty());
+}

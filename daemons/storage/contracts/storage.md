@@ -1,0 +1,61 @@
+# Storage ownership and API
+
+`storage-daemon` is the user-owned Rust inventory and cleanup service. QML owns
+presentation and drafts. Cargo uses the current sibling daemon-framework; Nix
+validation uses its `tools/local-build` snapshot graph.
+
+The session bus is `org.laufan.StorageDaemon`, path `/org/laufan/StorageDaemon`,
+interface `org.laufan.StorageDaemon1`. `Call(method, paramsJson)` returns the shared
+`storage-api` v1 envelope. The framework JSONL bridge is `storage-daemon client`.
+There are no event streams. The open panel polls cached state; polling never scans
+or deletes. Bus admission limits requests to 64 KiB, replies/state to 16 MiB and
+concurrent callers to 16. Methods reject unknown parameters.
+
+| Method | Parameters | Effect |
+| --- | --- | --- |
+| storage.getState | `{}` | Cached inventory, policy, history, busy/error |
+| storage.scan | `{}` | Accept a bounded background inventory |
+| storage.clean | `{revision}` | Clean the matching preview; revalidate every candidate |
+| storage.cancel | `{}` | Cooperative stop, retaining partial results |
+| storage.setPolicy | Complete policy | Validate, atomically persist, invalidate preview |
+
+One operation runs at a time. The daemon, scheduled inventory and shutdown worker
+share a nonblocking filesystem lock. Closing the panel does not abandon accepted
+work. Cancellation is an explicit same-user operation; it is not rollback.
+Interrupted cleanup is recovered into bounded history with a lower-bound warning.
+
+Inventory counts allocated blocks and deduplicates device/inode identities across
+roots. Usage can be partial (permissions, mounts, time or entry limits). Cleanup
+recognizes Cargo debug/release profiles by their lock and artifact layout, including
+custom target directories. Candidate trees reject symlinks, special/foreign files,
+mount crossings, source manifests and nested repositories. Git tracked files are
+protected; an empty `.git` is not a repository. Native Cargo locks stay held during
+deletion. Ecosystem caches are allowlisted and active tool processes block cleanup.
+Files are revalidated and removed relative to open, non-symlink directory handles;
+new or changed files remain. Directory and lock inodes survive when required.
+Hard links may reduce actual reclaimed bytes or cause a later candidate to be
+preserved after another link changes; another scan reflects that change.
+
+Default policy: shutdown enabled; project/shared budgets 64/8 GiB; warm artifacts
+24 hours; inactive artifacts 14 days; explicitly completed log batches 30 days.
+Budgets are soft and apply across candidates, including protected candidates.
+Pinned paths are never selected. Nix store/GC, system temporary files, journals,
+browser profiles, SDKs and updater rollback generations keep their existing owners.
+
+Completed log batches require a producer-owned directory containing only `.log`,
+`.jsonl`, `.storage.lock` and `.storage-completed.json`. The producer must hold the
+lock while writing and atomically publish `{"schema_version":1,"completed_at":UNIX_SECONDS}`
+after completion. Cleanup preserves the marker and lock. Unmarked historical logs,
+reports and review checkouts are measured, never inferred to be disposable.
+
+The system inventory timer measures every 12 hours without deleting. The shutdown
+unit arms at boot and stops after logind/user sessions and inventory, before home
+unmounts. It runs unprivileged with a 45-second engine budget/60-second hard limit.
+It re-evaluates age/budgets within the existing measured candidates; it does not
+scan the disk at shutdown. Changed artifacts are skipped. NixOS switches do not
+restart the armed unit. No inventory means no shutdown deletion until measured.
+
+Validation: `cargo test` includes isolated temporary filesystem fixtures and a real
+private D-Bus session. `cargo clippy --all-targets -- -D warnings`; Shelllist's
+`tst_storage.qml` covers explicit cleanup, cancellation, bounded delegates and
+policy save/discard/acknowledgement. Tests never clean the user's real artifacts.
