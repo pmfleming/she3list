@@ -35,6 +35,12 @@ Files are revalidated and removed relative to open, non-symlink directory handle
 new or changed files remain. Directory and lock inodes survive when required.
 Hard links may reduce actual reclaimed bytes or cause a later candidate to be
 preserved after another link changes; another scan reflects that change.
+Fingerprints use fixed FNV-1a/64 over sorted traversal entries: raw path bytes
+prefixed with a little-endian u64 length, a directory byte, then device, inode,
+length, mtime seconds/nanoseconds and ctime seconds/nanoseconds as little-endian
+u64 values. They detect changes and are not authenticity proofs. Changing from
+the original Rust DefaultHasher requires one fresh inventory; future compiler
+upgrades do not change this encoding.
 
 Default policy: shutdown enabled; project/shared budgets 64/8 GiB; warm artifacts
 24 hours; inactive artifacts 14 days; explicitly completed log batches 30 days.

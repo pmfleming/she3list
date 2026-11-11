@@ -3,8 +3,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File, Metadata},
-    hash::{Hash, Hasher},
-    os::unix::fs::MetadataExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
@@ -12,6 +11,36 @@ use std::{
 };
 
 pub(crate) const MAX_FILES: usize = 2_000_000;
+// FNV-1a/64 over an explicit byte encoding; never Rust's version-dependent
+// Hash implementations. This is a change detector, not an authenticity proof.
+struct Fingerprint(u64);
+impl Fingerprint {
+    fn new() -> Self {
+        Self(0xcbf29ce484222325)
+    }
+    fn bytes(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+        }
+    }
+    fn entry(&mut self, path: &Path, meta: &Metadata) {
+        let bytes = path.as_os_str().as_bytes();
+        self.bytes(&(bytes.len() as u64).to_le_bytes());
+        self.bytes(bytes);
+        self.bytes(&[u8::from(meta.is_dir())]);
+        for value in [
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mtime() as u64,
+            meta.mtime_nsec() as u64,
+            meta.ctime() as u64,
+            meta.ctime_nsec() as u64,
+        ] {
+            self.bytes(&value.to_le_bytes());
+        }
+    }
+}
 #[derive(Debug)]
 pub(crate) struct Tree {
     pub files: Vec<(PathBuf, Metadata)>,
@@ -19,17 +48,6 @@ pub(crate) struct Tree {
     pub fingerprint: u64,
     pub newest: u64,
     pub bytes: u64,
-}
-pub(crate) fn stamp(meta: &Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
-    (
-        meta.dev(),
-        meta.ino(),
-        meta.len(),
-        meta.mtime(),
-        meta.mtime_nsec(),
-        meta.ctime(),
-        meta.ctime_nsec(),
-    )
 }
 pub(crate) fn owned(path: &Path) -> bool {
     fs::symlink_metadata(path)
@@ -255,6 +273,22 @@ mod activity_tests {
 }
 
 #[cfg(test)]
+mod fingerprint_tests {
+    use super::Fingerprint;
+    #[test]
+    fn fnv1a_vectors_stay_fixed_across_toolchains() {
+        let mut digest = Fingerprint::new();
+        assert_eq!(digest.0, 0xcbf29ce484222325);
+        digest.bytes(b"hello");
+        assert_eq!(digest.0, 0xa430d84680aabd0b);
+        let mut split = Fingerprint::new();
+        split.bytes(b"he");
+        split.bytes(b"llo");
+        assert_eq!(split.0, digest.0);
+    }
+}
+
+#[cfg(test)]
 mod observation_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -337,7 +371,7 @@ pub(crate) fn tree(
     };
     let mut todo = vec![path.to_owned()];
     let mut seen = HashSet::new();
-    let mut digest = std::collections::hash_map::DefaultHasher::new();
+    let mut digest = Fingerprint::new();
     while let Some(directory) = todo.pop() {
         ensure!(
             !cancel.load(Ordering::Relaxed) && Instant::now() < deadline,
@@ -349,8 +383,7 @@ pub(crate) fn tree(
             "Unsafe artifact directory"
         );
         result.newest = result.newest.max(dm.mtime().max(dm.ctime()).max(0) as u64);
-        directory.hash(&mut digest);
-        stamp(&dm).hash(&mut digest);
+        digest.entry(&directory, &dm);
         result.dirs.push((directory.clone(), dm));
         let mut entries: Vec<_> = fs::read_dir(&directory)?.collect::<std::io::Result<_>>()?;
         entries.sort_by_key(|e| e.file_name());
@@ -385,8 +418,7 @@ pub(crate) fn tree(
                 result.newest = result
                     .newest
                     .max(meta.mtime().max(meta.ctime()).max(0) as u64);
-                path.hash(&mut digest);
-                stamp(&meta).hash(&mut digest);
+                digest.entry(&path, &meta);
                 if seen.insert((meta.dev(), meta.ino())) {
                     result.bytes += meta.blocks() * 512;
                 }
@@ -394,7 +426,7 @@ pub(crate) fn tree(
             }
         }
     }
-    result.fingerprint = digest.finish();
+    result.fingerprint = digest.0;
     Ok(result)
 }
 
