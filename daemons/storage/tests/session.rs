@@ -104,6 +104,44 @@ async fn transport_child() {
     assert_eq!(result["data"]["snapshot"]["complete"], true);
     assert!(result["data"]["snapshot"]["revision"].is_string());
     assert!(result["data"]["history"].as_array().unwrap().is_empty());
+    // Exercise the same shared JSONL bridge used by the QML backend.
+    use std::io::{BufRead, Write};
+    let mut bridge = Server(
+        Command::new(env!("CARGO_BIN_EXE_storage-daemon"))
+            .arg("client")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let output = bridge.0.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(output).lines() {
+            if send.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    writeln!(
+        bridge.0.stdin.as_mut().unwrap(),
+        "{}",
+        json!({"op":"call","id":"state","method":"storage.getState","params":{}})
+    )
+    .unwrap();
+    let mut delivered = false;
+    for _ in 0..8 {
+        let line = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        let message: Value = serde_json::from_str(&line).unwrap();
+        if message["id"] == "state" {
+            assert_eq!(message["response"]["ok"], true, "{message}");
+            delivered = true;
+            break;
+        }
+    }
+    assert!(delivered);
+    drop(bridge);
+    reader.join().unwrap();
     let oversized = " ".repeat(65537);
     let reply: String = proxy
         .call("Call", &("storage.getState", oversized))

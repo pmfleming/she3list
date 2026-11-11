@@ -138,6 +138,9 @@ fn empty_home_git_does_not_disable_cache_measurement_and_hardlinks_are_counted_o
     assert_eq!(s.candidates[0].kind, "cargo-shared");
     let bytes = fs::metadata(p.join("deps/artifact")).unwrap().blocks() * 512;
     assert!(s.candidates[0].bytes < 2 * bytes + 12288);
+    let run = execute(&c, &s);
+    assert_eq!(run.removed, 2);
+    assert_eq!(run.reclaimed, bytes);
 }
 #[test]
 fn warm_and_pinned_data_survive_and_small_profiles_obey_one_budget() {

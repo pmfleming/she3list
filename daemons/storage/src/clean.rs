@@ -45,6 +45,17 @@ fn same(meta: &Metadata, actual: &rustix::fs::Stat) -> bool {
         && meta.ctime() == actual.st_ctime
         && meta.ctime_nsec() as u64 == actual.st_ctime_nsec
 }
+fn unchanged(a: &rustix::fs::Stat, b: &rustix::fs::Stat) -> bool {
+    a.st_dev == b.st_dev
+        && a.st_ino == b.st_ino
+        && a.st_size == b.st_size
+        && a.st_mtime == b.st_mtime
+        && a.st_mtime_nsec == b.st_mtime_nsec
+        && a.st_ctime == b.st_ctime
+        && a.st_ctime_nsec == b.st_ctime_nsec
+        && a.st_nlink == b.st_nlink
+        && a.st_mode == b.st_mode
+}
 fn allowed(config: &Config, candidate: &Candidate) -> bool {
     if candidate
         .path
@@ -156,6 +167,7 @@ fn remove(
         .iter()
         .map(|(path, meta)| (path.as_path(), meta))
         .collect();
+    let mut unlinked = std::collections::HashMap::new();
     for (path, meta) in &tree.files {
         if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
             break;
@@ -177,12 +189,31 @@ fn remove(
         );
         let name = path.file_name().unwrap();
         let actual = rustix::fs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        ensure!(same(meta, &actual), "Artifact changed before deletion");
+        let inode = (actual.st_dev, actual.st_ino);
+        let expected = unlinked.get(&inode);
+        ensure!(
+            expected.map_or_else(|| same(meta, &actual), |last| unchanged(last, &actual)),
+            "Artifact changed before deletion"
+        );
+        // Keep an inode handle for internally hard-linked Cargo outputs. Our own
+        // unlink changes ctime/link count; record exactly that resulting metadata
+        // rather than treating every later link as an external write.
+        let handle = rustix::fs::openat(
+            &fd,
+            name,
+            OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )?;
+        ensure!(
+            unchanged(&actual, &rustix::fs::fstat(&handle)?),
+            "Artifact replaced before deletion"
+        );
         rustix::fs::unlinkat(&fd, name, AtFlags::empty())?;
         if actual.st_nlink == 1 {
             run.reclaimed += actual.st_blocks as u64 * 512;
         }
         run.removed += 1;
+        unlinked.insert(inode, rustix::fs::fstat(&handle)?);
     }
     // Keep the profile root and all lock-bearing ancestors. Removing empty
     // directories cannot erase newly created files: ENOTEMPTY leaves them intact.
