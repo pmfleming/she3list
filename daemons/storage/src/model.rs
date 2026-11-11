@@ -88,7 +88,10 @@ impl Policy {
         );
         ensure!(
             self.excluded_projects.len() <= 128
-                && self.excluded_projects.iter().all(|p| p.is_absolute()),
+                && self.excluded_projects.iter().all(|p| p.is_absolute()
+                    && !p
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))),
             "Invalid exclusions"
         );
         Ok(())

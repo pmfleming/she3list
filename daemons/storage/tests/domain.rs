@@ -149,6 +149,8 @@ fn warm_and_pinned_data_survive_and_small_profiles_obey_one_budget() {
     profile(&c.workspace_roots[0], "b/target");
     let mut s = scan::scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
     assert!(s.candidates.iter().all(|c| !c.eligible));
+    c.policy.excluded_projects = vec![c.home.join("Projects/../elsewhere")];
+    assert!(c.policy.validate().is_err());
     c.policy.project_budget_gib = 1;
     for candidate in &mut s.candidates {
         candidate.bytes = GIB * 3 / 4;
