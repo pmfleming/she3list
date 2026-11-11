@@ -117,12 +117,18 @@ pub struct Snapshot {
     pub usage: Vec<Usage>,
     pub candidates: Vec<Candidate>,
     pub errors: Vec<String>,
+    #[serde(default)]
+    pub observation_notes: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Usage {
     pub path: PathBuf,
     pub category: String,
     pub bytes: u64,
+    #[serde(default)]
+    pub partial: bool,
+    #[serde(default)]
+    pub unreadable: usize,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Candidate {

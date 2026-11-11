@@ -254,6 +254,69 @@ mod activity_tests {
     }
 }
 
+#[cfg(test)]
+mod observation_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn private_observations_and_their_budget_do_not_obscure_cleanup_inventory() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path().canonicalize().unwrap();
+        let projects = home.join("Projects");
+        let profile = projects.join("p/target/debug");
+        fs::create_dir_all(profile.join("deps")).unwrap();
+        fs::write(profile.join(".cargo-lock"), "").unwrap();
+        fs::write(profile.join("deps/data"), "artifact").unwrap();
+        let observation = home.join("system");
+        fs::create_dir_all(observation.join("private")).unwrap();
+        fs::set_permissions(
+            observation.join("private"),
+            fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+        let c = Config {
+            home,
+            workspace_roots: vec![projects],
+            observation_roots: vec![observation.clone()],
+            policy: Policy::default(),
+        };
+        let result = scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
+        assert!(result.complete);
+        assert!(result.errors.is_empty());
+        assert_eq!(result.candidates.len(), 1);
+        if !rustix::process::getuid().is_root() {
+            assert_eq!(
+                result
+                    .usage
+                    .iter()
+                    .find(|u| u.path == observation)
+                    .unwrap()
+                    .unreadable,
+                1
+            );
+        }
+        let limited =
+            scan_with_observation_budget(&c, &c.policy, &AtomicBool::new(false), 1).unwrap();
+        assert!(limited.complete);
+        assert!(limited.errors.is_empty());
+        assert_eq!(limited.candidates.len(), 1);
+        assert!(!limited.observation_notes.is_empty());
+        assert!(
+            limited
+                .usage
+                .iter()
+                .find(|u| u.path == observation)
+                .unwrap()
+                .partial
+        );
+        fs::set_permissions(
+            observation.join("private"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+    }
+}
+
 pub(crate) fn tree(
     path: &Path,
     manifests: bool,
@@ -336,6 +399,15 @@ pub(crate) fn tree(
 }
 
 pub fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
+    scan_with_observation_budget(config, policy, cancel, 100_000)
+}
+
+fn scan_with_observation_budget(
+    config: &Config,
+    policy: &Policy,
+    cancel: &AtomicBool,
+    observation_entries: usize,
+) -> Result<Snapshot> {
     config.validate()?;
     let started = now();
     let disk = rustix::fs::statvfs(&config.home)?;
@@ -354,6 +426,10 @@ pub fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Sna
         deadline: Instant::now() + Duration::from_secs(300),
         count: 0,
         tracked: BTreeMap::new(),
+        observation: None,
+        partial: BTreeSet::new(),
+        unreadable: BTreeMap::new(),
+        entry_limit: 5_000_000,
     };
     let mut roots = config.workspace_roots.clone();
     roots.sort();
@@ -400,8 +476,15 @@ pub fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Sna
         scanner.walk(&helpers, &helpers, "shared", true)?;
     }
     // These owners retain deletion policy; this daemon supplies measurement only.
+    // Their traversal cannot consume the workspace discovery budget or turn
+    // expected private system directories into cleanup inventory failures.
+    let observation_deadline = Instant::now() + Duration::from_secs(30);
     for path in &config.observation_roots {
         if path.exists() {
+            scanner.observation = Some(path.clone());
+            scanner.count = 0;
+            scanner.entry_limit = observation_entries;
+            scanner.deadline = observation_deadline.min(Instant::now() + Duration::from_secs(5));
             scanner.walk(path, path, "managed elsewhere", false)?;
         }
     }
@@ -409,6 +492,8 @@ pub fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Sna
         .usage
         .into_iter()
         .map(|((path, category), bytes)| Usage {
+            partial: scanner.partial.contains(&path),
+            unreadable: scanner.unreadable.get(&path).copied().unwrap_or_default(),
             path,
             category,
             bytes,
@@ -430,12 +515,33 @@ struct Scanner<'a> {
     deadline: Instant,
     count: usize,
     tracked: BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>,
+    observation: Option<PathBuf>,
+    partial: BTreeSet<PathBuf>,
+    unreadable: BTreeMap<PathBuf, usize>,
+    entry_limit: usize,
 }
 impl Scanner<'_> {
     fn error(&mut self, message: String) {
+        if let Some(root) = &self.observation {
+            self.partial.insert(root.clone());
+            if self.result.observation_notes.len() < 16 {
+                self.result.observation_notes.push(message);
+            }
+            return;
+        }
         self.result.complete = false;
         if self.result.errors.len() < 64 {
             self.result.errors.push(message);
+        }
+    }
+    fn io_error(&mut self, path: &Path, error: std::io::Error) {
+        if error.kind() == std::io::ErrorKind::PermissionDenied
+            && let Some(root) = &self.observation
+        {
+            self.partial.insert(root.clone());
+            *self.unreadable.entry(root.clone()).or_default() += 1;
+        } else {
+            self.error(format!("{}: {error}", path.display()));
         }
     }
     fn bytes(&mut self, path: &Path, owner: &Path, category: &str) {
@@ -522,7 +628,7 @@ impl Scanner<'_> {
         while let Some((path, mut owner, discover)) = todo.pop() {
             if self.cancel.load(Ordering::Relaxed)
                 || Instant::now() >= self.deadline
-                || self.count >= 5_000_000
+                || self.count >= self.entry_limit
             {
                 self.error("Inventory incomplete: cancelled, time or entry budget reached".into());
                 return Ok(());
@@ -531,7 +637,7 @@ impl Scanner<'_> {
             let meta = match fs::symlink_metadata(&path) {
                 Ok(m) => m,
                 Err(e) => {
-                    self.error(format!("{}: {e}", path.display()));
+                    self.io_error(&path, e);
                     continue;
                 }
             };
@@ -572,7 +678,7 @@ impl Scanner<'_> {
                             todo.push((child, owner.clone(), discover));
                         }
                     }
-                    Err(e) => self.error(format!("{}: {e}", path.display())),
+                    Err(e) => self.io_error(&path, e),
                 }
             } else {
                 self.bytes(&path, &owner, category);
