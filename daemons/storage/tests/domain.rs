@@ -6,7 +6,16 @@ use std::{
 };
 use storage_daemon::{clean, model::*, scan, state};
 use tempfile::TempDir;
-fn fixture() -> (TempDir, Config) {
+// Git child processes briefly inherit CLOEXEC descriptors before exec. Keep
+// independent fixtures from inheriting each other's deliberate lock handles;
+// contention itself is tested with separate open-file descriptions below.
+static FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+struct Fixture {
+    _temp: TempDir,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+fn fixture() -> (Fixture, Config) {
+    let guard = FIXTURE.lock().unwrap_or_else(|error| error.into_inner());
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
     fs::create_dir(home.join("Projects")).unwrap();
@@ -16,7 +25,13 @@ fn fixture() -> (TempDir, Config) {
         observation_roots: vec![],
         policy: Policy::default(),
     };
-    (temp, config)
+    (
+        Fixture {
+            _temp: temp,
+            _guard: guard,
+        },
+        config,
+    )
 }
 fn profile(root: &Path, name: &str) -> PathBuf {
     let path = root.join(name).join("debug");
