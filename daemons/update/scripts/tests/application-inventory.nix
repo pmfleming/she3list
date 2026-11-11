@@ -10,7 +10,7 @@ let
     builtins.fromJSON
       (import ../../nix/application-inventory.nix {
         inherit config lib;
-      }).environment.etc."shelllist/application-inventory.json".text;
+      }).config.environment.etc."shelllist/application-inventory.json".text;
   fixturePath =
     name: version:
     "/nix/store/00000000000000000000000000000000-${name}"
@@ -25,6 +25,8 @@ let
     desktop_ids = [ ];
     vendor_tool = null;
     kind = "system";
+    update_route = "nixos";
+    channel = null;
   };
   customSource = {
     provider = "github";
@@ -106,10 +108,17 @@ assert
         (entry "system" "google-chrome" "130.0")
         // {
           release_source.provider = "chrome-stable";
+          channel = "stable";
           desktop_ids = [ "google-chrome.desktop" ];
         }
       )
-      ((entry "system" "custom-editor" "2.0") // { release_source = customSource; })
+      (
+        (entry "system" "custom-editor" "2.0")
+        // {
+          release_source = customSource;
+          channel = "stable";
+        }
+      )
       (entry "user:test" "editor" "1.3")
     ];
   };
@@ -131,6 +140,7 @@ assert builtins.elem (
   // {
     store_path = fixturePath "linux-zen" "6.18.9";
     release_source.provider = "kernel-stable";
+    channel = "stable";
   }
 ) kernelFixture.packages;
 assert builtins.any (

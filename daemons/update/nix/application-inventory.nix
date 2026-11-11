@@ -155,7 +155,7 @@ let
                 "bar-location-integration"
                 "bar-battery-integration"
                 "bt-rssi-helper-system"
-                "build-cache-trim"
+                "storage-daemon"
                 "scratchpad-hyprland"
                 "ts-react-quality-lens"
               ]
@@ -204,12 +204,14 @@ let
     desktop_ids = [ ];
     vendor_tool = null;
     kind = "system";
+    update_route = "nixos";
+    channel = "stable";
     release_source.provider = "kernel-stable";
   };
   inventory = lib.unique (
     packages "system" config.environment.systemPackages
     ++ kernelInventory
-    ++ config.services.update-daemon.extraApplications
+    ++ (config.services.update-daemon.extraApplications or [ ])
     ++ lib.concatLists (
       lib.mapAttrsToList (user: home: packages "user:${user}" home.home.packages) (
         config.home-manager.users or { }
@@ -224,9 +226,9 @@ in
     description = "Explicit identities for local desktop applications and wrappers outside package metadata.";
   };
   config = {
-  environment.etc."shelllist/application-inventory.json".text = builtins.toJSON {
-    schema_version = 1;
-    packages = inventory;
-  };
+    environment.etc."shelllist/application-inventory.json".text = builtins.toJSON {
+      schema_version = 1;
+      packages = inventory;
+    };
   };
 }

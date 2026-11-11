@@ -17,12 +17,10 @@
     nixosModules.generationRetention = import ./nix/generation-retention.nix;
     lib.mkRebuild = import ./nix/rebuild-package.nix;
     # Independent unprivileged maintenance; never dispatched by the root worker.
-    lib.mkBuildCachePackage = import ./nix/build-cache-package.nix;
     nixosModules.inventory = import ./nix/application-inventory.nix;
     nixosModules.system = import ./nix/system-updates.nix;
     nixosModules.tools = import ./nix/tool-updates.nix;
     nixosModules.session = import ./nix/session-module.nix;
-    nixosModules.buildCache = import ./nix/build-cache-module.nix;
     # Pure public wire contract; consumers do not build or import the privileged worker.
     lib.readinessSource =
       pkgs:

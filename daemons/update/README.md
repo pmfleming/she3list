@@ -4,22 +4,12 @@ A **Rust, finite update worker** for NixOS. systemd supplies scheduling; there i
 no resident polling loop, network server or arbitrary-command endpoint. Nix
 supplies immutable configuration, executable paths, packaging inputs and CA trust.
 
-## Local build cache
+## Development storage
 
-The independent `build-cache-trim` service applies the shared
-[4 GiB Cargo cache policy](BUILD-CACHE.md) at system shutdown/reboot, with a
-60-second timeout. The NixOS module is exported as `nixosModules.buildCache`;
-the host supplies a non-root user and workspace roots. Git repositories and
-worktrees are discovered on every run, automatically including new checkouts.
-It also removes recognized non-Cargo outputs after 14 days and can bound shared
-npm, Gradle, rqlens, and other development caches. Installed dependencies and
-source/review data are preserved. It runs packaged code as that user, never
-through the privileged update worker.
-
-Use `build-cache-trim --dry-run` to preview all configured repositories, or
-`python3 scripts/trim-build-cache.py --dry-run` for this checkout alone.
-See [service configuration and operations](BUILD-CACHE.md#shutdown-service).
-The Python maintenance tool is not a runtime dependency of the Rust worker.
+Cleanup is owned by the independent Rust storage-daemon. Use `shelllist storage`
+for inventory and manual cleanup; automatic cleanup defaults to shutdown.
+See [development storage](BUILD-CACHE.md). The update worker retains ownership
+of vendor installations, generations and rollback roots.
 
 ## Commands and privileges
 
