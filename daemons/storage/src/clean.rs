@@ -211,7 +211,7 @@ fn remove(
             // Cargo's only synchronization inode is .cargo-lock (already held
             // read-only above). Build outputs can contain read-only Cargo.lock
             // or other *.lock data files; preserve them without opening writable.
-            if candidate.kind.starts_with("cargo") {
+            if candidate.kind.starts_with("cargo") || lock_manifest(path) {
                 continue;
             }
             use std::os::unix::fs::OpenOptionsExt;
@@ -334,6 +334,24 @@ fn is_lock(path: &Path) -> bool {
         .and_then(|n| n.to_str())
         .is_some_and(|s| s == ".cargo-lock" || s.ends_with(".lock") || s == "gc.properties")
 }
+fn lock_manifest(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| {
+            matches!(
+                name,
+                "Cargo.lock"
+                    | "yarn.lock"
+                    | "bun.lock"
+                    | "poetry.lock"
+                    | "uv.lock"
+                    | "Pipfile.lock"
+                    | "composer.lock"
+                    | "Gemfile.lock"
+                    | "flake.lock"
+            )
+        })
+}
 
 #[cfg(test)]
 mod cache_tests {
@@ -382,6 +400,10 @@ mod cache_tests {
                 std::os::unix::fs::symlink(&original, cache.join("external-link")).unwrap();
             }
             fs::write(cache.join("cache.lock"), "").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            let manifest = cache.join("Cargo.lock");
+            fs::write(&manifest, "immutable dependency manifest").unwrap();
+            fs::set_permissions(&manifest, fs::Permissions::from_mode(0o444)).unwrap();
             let activity = |kind: &str| scan::active_in(kind, &proc);
             let scan = || {
                 let mut snapshot = scan::scan_with_activity(
@@ -437,6 +459,10 @@ mod cache_tests {
             assert_eq!(run.skipped, 0, "{suffix}: {:?}", run.details);
             assert!(!cache.join("data").exists());
             assert!(cache.join("cache.lock").exists());
+            assert_eq!(
+                fs::read_to_string(manifest).unwrap(),
+                "immutable dependency manifest"
+            );
             assert_eq!(fs::read_to_string(original).unwrap(), "source");
         }
     }
