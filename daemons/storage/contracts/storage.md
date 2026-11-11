@@ -54,6 +54,11 @@ unmounts. It runs unprivileged with a 45-second engine budget/60-second hard lim
 It re-evaluates age/budgets within the existing measured candidates; it does not
 scan the disk at shutdown. Changed artifacts are skipped. NixOS switches do not
 restart the armed unit. No inventory means no shutdown deletion until measured.
+An inert `build-cache-trim.service` definition retires the previous persistent
+oneshot: it has no ExecStop and no target dependencies. The switch does not stop
+the old definition before daemon-reload clears its Python cleanup command.
+See the systemd [unit lifecycle](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#StopWhenUnneeded=)
+and [service stop-command](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#ExecStop=) contracts.
 
 Validation: `cargo test` includes isolated temporary filesystem fixtures and a real
 private D-Bus session. `cargo clippy --all-targets -- -D warnings`; Shelllist's

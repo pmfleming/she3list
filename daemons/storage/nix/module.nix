@@ -105,6 +105,20 @@ in
     systemd.tmpfiles.rules = [
       "d ${state} 0700 ${cfg.user} ${config.users.users.${cfg.user}.group} - -"
     ];
+    # The previous unit used stopIfChanged=false and remained armed across
+    # switches. Keep its name with an inert definition so daemon-reload clears
+    # the old ExecStop before it becomes unneeded or the machine shuts down.
+    # Never stop/restart the old definition during the switch itself.
+    systemd.services.build-cache-trim = {
+      description = "Retired cleanup unit; storage-daemon owns development storage";
+      restartIfChanged = false;
+      stopIfChanged = false;
+      unitConfig.StopWhenUnneeded = true;
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${pkgs.coreutils}/bin/true";
+      };
+    };
     systemd.services.storage-shutdown = {
       description = "Clean eligible development caches after user sessions stop";
       wantedBy = [ "multi-user.target" ];
