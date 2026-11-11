@@ -213,7 +213,11 @@ fn remove(
             run.reclaimed += actual.st_blocks as u64 * 512;
         }
         run.removed += 1;
-        unlinked.insert(inode, rustix::fs::fstat(&handle)?);
+        if actual.st_nlink > 1 {
+            unlinked.insert(inode, rustix::fs::fstat(&handle)?);
+        } else {
+            unlinked.remove(&inode);
+        }
     }
     // Keep the profile root and all lock-bearing ancestors. Removing empty
     // directories cannot erase newly created files: ENOTEMPTY leaves them intact.
