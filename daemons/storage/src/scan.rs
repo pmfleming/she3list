@@ -167,25 +167,91 @@ pub(crate) fn active(family: &str) -> bool {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return true,
         };
-        for word in cmd.split(|b| *b == 0).take(2) {
-            let text = String::from_utf8_lossy(word).to_lowercase();
-            let name = text.rsplit('/').next().unwrap_or_default();
-            let matches = match family {
-                "node" => ["node", "npm", "npx", "bun"]
-                    .iter()
-                    .any(|s| name.contains(s)),
-                "gradle" => ["java", "gradle", "studio"]
-                    .iter()
-                    .any(|s| name.contains(s)),
-                "python" => ["python", "pip"].iter().any(|s| name.contains(s)),
-                _ => false,
-            };
-            if matches {
-                return true;
-            }
+        if command_active(family, &cmd) {
+            return true;
         }
     }
     false
+}
+
+fn command_active(family: &str, command: &[u8]) -> bool {
+    let args: Vec<_> = command
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).to_lowercase())
+        .collect();
+    let name = |s: &str| s.rsplit('/').next().unwrap_or_default().to_owned();
+    let Some(executable) = args.first().map(|s| name(s)) else {
+        return false;
+    };
+    let script = args.get(1).map(|s| name(s)).unwrap_or_default();
+    let pip = |s: &str| {
+        s == "pip"
+            || s.strip_prefix("pip").is_some_and(|v| {
+                !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            })
+    };
+    match family {
+        "node" => {
+            matches!(
+                executable.as_str(),
+                "node" | "nodejs" | "npm" | "npx" | "bun"
+            ) || matches!(script.as_str(), "npm" | "npx" | "npm-cli.js" | "npx-cli.js")
+        }
+        "gradle" => {
+            matches!(
+                executable.as_str(),
+                "gradle" | "gradlew" | "studio" | "studio.sh"
+            ) || (executable == "java"
+                && args.iter().skip(1).any(|s| {
+                    s.starts_with("org.gradle.")
+                        || s.contains("/gradle-launcher-")
+                        || s.contains("/gradle-wrapper.jar")
+                        || s.starts_with("-didea.platform.prefix=androidstudio")
+                }))
+        }
+        "python" => {
+            pip(&executable)
+                || pip(&script)
+                || (executable.starts_with("python")
+                    && args.windows(2).any(|p| p[0] == "-m" && p[1] == "pip"))
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::command_active;
+    #[test]
+    fn tool_identity_does_not_confuse_unrelated_services_with_cache_writers() {
+        for cmd in [
+            "pipewire",
+            "pipewire-pulse",
+            "python3\0server.py",
+            "java\0-jar\0server.jar",
+            "node-exporter",
+            "bun-service",
+        ] {
+            for family in ["node", "python", "gradle"] {
+                assert!(!command_active(family, cmd.as_bytes()), "{family}: {cmd:?}");
+            }
+        }
+        for (family, cmd) in [
+            ("node", "/usr/bin/node\0app.js"),
+            ("node", "/usr/bin/env\0npm"),
+            ("python", "pip3.13\0install"),
+            ("python", "python3\0-m\0pip\0install"),
+            (
+                "gradle",
+                "java\0-Xmx1G\0org.gradle.launcher.daemon.bootstrap.GradleDaemon",
+            ),
+            ("gradle", "gradlew\0build"),
+            ("gradle", "studio.sh"),
+        ] {
+            assert!(command_active(family, cmd.as_bytes()), "{cmd:?}");
+        }
+    }
 }
 
 pub(crate) fn tree(
