@@ -7,6 +7,16 @@ use std::{
 
 pub const GIB: u64 = 1024 * 1024 * 1024;
 pub const DAY: u64 = 86400;
+pub fn revision() -> String {
+    format!(
+        "{}-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos(),
+        std::process::id()
+    )
+}
 pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -95,13 +95,20 @@ impl Service {
                 let policy: Policy = serde_json::from_value(params)?;
                 policy.validate()?;
                 let _lock = state::lock(&self.config)?;
+                if policy == state::policy(&self.config)? {
+                    return Ok(json!({"policy": policy}));
+                }
                 state::save(&state::directory(&self.config).join("policy.json"), &policy)?;
                 view.policy = policy;
-                // A changed policy requires a new preview before any deletion.
-                view.snapshot = None;
-                let snapshot = state::directory(&self.config).join("snapshot.json");
-                if snapshot.exists() {
-                    std::fs::remove_file(snapshot)?;
+                // Keep measured identities for shutdown, but require the UI to
+                // acknowledge a newly planned revision before manual cleanup.
+                let path = state::directory(&self.config).join("snapshot.json");
+                view.snapshot = state::load(&path)?;
+                let policy = view.policy.clone();
+                if let Some(snapshot) = &mut view.snapshot {
+                    snapshot.revision = revision();
+                    plan(snapshot, &policy, now());
+                    state::save(&path, snapshot)?;
                 }
                 Ok(json!({"policy": view.policy}))
             }

@@ -341,14 +341,7 @@ pub fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Sna
     let disk = rustix::fs::statvfs(&config.home)?;
     let mut scanner = Scanner {
         result: Snapshot {
-            revision: format!(
-                "{}-{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos(),
-                std::process::id()
-            ),
+            revision: revision(),
             scanned_at: started,
             complete: true,
             filesystem_total: disk.f_blocks * disk.f_frsize,
