@@ -26,17 +26,18 @@ pub(super) fn read(directory: &Path) -> Vec<UpdateJob> {
             .collect()
     };
     let database = directory.join(shelllist_update_store::FILE_NAME);
-    let cached =
-        shelllist_update_store::Store::read_namespace(&database, "jobs", true).and_then(|rows| {
-            rows.map(|rows| {
-                rows.into_iter()
-                    .map(|(lane, payload)| {
-                        Ok(project(JobStatus::decode(payload.as_bytes())?, &lane))
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })
-            .transpose()
-        });
+    let cached = shelllist_update_store::public::namespace(
+        &database,
+        shelllist_update_store::public::Namespace::Jobs,
+    )
+    .and_then(|rows| {
+        rows.map(|rows| {
+            rows.into_iter()
+                .map(|(lane, payload)| Ok(project(JobStatus::decode(payload.as_bytes())?, &lane)))
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()
+    });
     let mut jobs = match cached {
         Ok(Some(jobs)) => jobs,
         Ok(None) => legacy(),

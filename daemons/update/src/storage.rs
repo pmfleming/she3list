@@ -86,7 +86,7 @@ mod tests {
                 // An old JSON projection must not override committed observations.
                 entry["version"] = json!("old");
             } else {
-                for suffix in ["", "-wal", "-shm"] {
+                for suffix in ["", "-wal", "-shm", "-tshm"] {
                     let path = state.join(format!("{FILE_NAME}{suffix}"));
                     if path.exists() {
                         std::fs::remove_file(path).unwrap();

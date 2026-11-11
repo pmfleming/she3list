@@ -2,10 +2,14 @@
 
 The pinned engine is turso =0.8.3, Syscall I/O, multiprocess WAL, synchronous FULL.
 An exclusive producer lock bounds writer admission to two seconds; database busy
-waiting is bounded to 500 ms. Readers open existing files read-only and never
+waiting is bounded to 500 ms. Readers open existing databases logically read-only and never
 initialize schemas, migrate sources or obtain mutation locks. Database identity
 and schema version must match. Files and sidecars reject symlinks, special files,
-foreign ownership and group/other writes. Public system observations are 0644;
+foreign ownership and group/other writes, including Turso's `-tshm` sidecar.
+Cross-user system reads use the [fixed observation reader](observation-reader.md):
+Turso needs an owner-writable coordination mapping even for read-only queries.
+The system service can write that mapping only; its database and WAL are mounted
+read-only. Public system observations are 0644;
 user observations are 0600. Privileged approval/journal/hold state is excluded.
 Orphaned WAL/shared-memory files block database creation; restore the matched
 database and sidecars instead of discarding recovery evidence.

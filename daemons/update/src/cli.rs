@@ -141,3 +141,29 @@ pub fn exit(result: Result<i32>) -> ! {
     });
     std::process::exit(code)
 }
+
+/// Dedicated socket-activated reader: no worker dispatch or caller configuration.
+pub fn observation_reader() -> Result<i32> {
+    ensure!(
+        std::env::args_os().len() == 1,
+        "Observation reader takes no arguments"
+    );
+    ensure!(
+        nix::unistd::geteuid().is_root(),
+        "Observation reader requires system ownership"
+    );
+    let config = config()?;
+    ensure!(
+        config
+            .state_directory
+            .join(shelllist_update_store::FILE_NAME)
+            == std::path::Path::new(shelllist_update_store::public::DATABASE),
+        "Unsupported observation directory"
+    );
+    shelllist_update_store::public::serve(
+        &config.state_directory,
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+    )?;
+    Ok(0)
+}

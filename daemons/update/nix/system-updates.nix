@@ -21,7 +21,54 @@ in
   environment.systemPackages = [ updateWorker ];
 
   systemd = {
+    sockets.nixos-update-observations = {
+      description = "Public update observation reader";
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenStream = "/run/nixos-update-observations.sock";
+        SocketMode = "0666";
+        Accept = true;
+        MaxConnections = 8;
+        Backlog = 8;
+        RemoveOnStop = true;
+      };
+    };
     services = {
+      "nixos-update-observations@" = {
+        description = "Read public update observations for one local connection";
+        serviceConfig = {
+          Type = "exec";
+          ExecStart = "${updateWorker}/bin/update-observation-reader";
+          StandardInput = "socket";
+          StandardOutput = "inherit";
+          StandardError = "journal";
+          RuntimeMaxSec = "3s";
+          TimeoutStopSec = "1s";
+          MemoryMax = "256M";
+          TasksMax = 16;
+          UMask = "0022";
+          NoNewPrivileges = true;
+          CapabilityBoundingSet = "";
+          PrivateTmp = true;
+          PrivateDevices = true;
+          PrivateNetwork = true;
+          ProtectSystem = "strict";
+          ProtectHome = true;
+          # Turso's logically read-only connection must coordinate the WAL as
+          # its owner. Only the existing coordination file is writable; database,
+          # WAL, approvals, journals and producer locks stay read-only.
+          ReadWritePaths = [ "-/var/lib/nixos-delayed-updates-v2/updates-turso-v1.db-tshm" ];
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictSUIDSGID = true;
+          RestrictNamespaces = true;
+          RestrictAddressFamilies = [ "AF_UNIX" ];
+          LockPersonality = true;
+          MemoryDenyWriteExecute = true;
+        };
+      };
+
       # One process discovers, matures, builds, and stages the delayed lane.
       # There is no OnSuccess apply chain: a skipped check is not an update.
       nixos-update-delayed = onACPower (

@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod public;
+
 pub const FILE_NAME: &str = "updates-turso-v1.db";
 const APPLICATION: i64 = 0x53555044;
 const SCHEMA: i64 = 1;
@@ -108,7 +110,7 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(error.into()),
         };
-        for suffix in ["-wal", "-shm"] {
+        for suffix in ["-wal", "-shm", "-tshm"] {
             let side = PathBuf::from(format!("{}{suffix}", path.display()));
             match fs::symlink_metadata(&side) {
                 Ok(_) => {
@@ -195,7 +197,7 @@ impl Store {
     }
 
     fn permissions(&self) -> Result<()> {
-        for suffix in ["", "-wal", "-shm"] {
+        for suffix in ["", "-wal", "-shm", "-tshm"] {
             let path = PathBuf::from(format!("{}{suffix}", self.path.display()));
             if path.try_exists()? {
                 let owner = self._file.metadata()?.uid();

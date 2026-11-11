@@ -36,29 +36,21 @@ pub struct Query {
 }
 fn load(root: &Path) -> Result<Catalog> {
     let database = root.join(shelllist_update_store::FILE_NAME);
-    if std::fs::symlink_metadata(&database).is_ok() {
-        let store = shelllist_update_store::Store::open(&database, false, true)?;
-        if store.has_namespace("history")? {
-            let cutoff = (crate::time::unix_ms() / 1000)
-                .saturating_sub(shelllist_update_status::HISTORY_DAYS * 86400);
-            let mut result = Catalog {
-                available: true,
-                ..Default::default()
-            };
-            for record in store.runs()? {
-                let entry = from_record(record);
-                if entry.retained_since(cutoff) {
-                    result.entries.push(entry);
-                }
+    if let Some(history) = shelllist_update_store::public::history(&database)? {
+        let cutoff = (crate::time::unix_ms() / 1000)
+            .saturating_sub(shelllist_update_status::HISTORY_DAYS * 86400);
+        let mut result = Catalog {
+            available: true,
+            errors: history.errors,
+            ..Default::default()
+        };
+        for record in history.runs {
+            let entry = from_record(record);
+            if entry.retained_since(cutoff) {
+                result.entries.push(entry);
             }
-            result.errors.extend(
-                store
-                    .observations("import-errors")?
-                    .into_iter()
-                    .map(|(_, error)| error),
-            );
-            return Ok(result);
         }
+        return Ok(result);
     }
     let directory = root.join("history");
     let metadata = match std::fs::symlink_metadata(&directory) {

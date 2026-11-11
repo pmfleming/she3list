@@ -50,8 +50,10 @@ fn stamp(at: u64) -> bool {
 }
 fn load(directory: &Path) -> Result<Cache> {
     let database = directory.join(shelllist_update_store::FILE_NAME);
-    if let Some(rows) = shelllist_update_store::Store::read_namespace(&database, "releases", true)?
-    {
+    if let Some(rows) = shelllist_update_store::public::namespace(
+        &database,
+        shelllist_update_store::public::Namespace::Releases,
+    )? {
         let entries = rows
             .into_iter()
             .map(|(key, payload)| -> Result<Entry> {

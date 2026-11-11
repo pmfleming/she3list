@@ -1,5 +1,6 @@
 //! Display only. Reading status never acquires mutation locks or authorizes work.
 mod git;
+mod inputs;
 use crate::{
     config::Config, fs, job::now, process::Runner, source::Source, transaction::Approval, vendor,
 };
@@ -186,23 +187,25 @@ async fn report_inner(config: &Config) -> Result<Value> {
             value
         })
         .collect();
+    let git = git::report(config, &runner).await;
+    let inputs = inputs::report(config, git["revision"].as_str());
     Ok(
         json!({"schema_version":1,"observed_at":now(),"baseline":baseline,
+        "inputs":inputs,
         "rebuild":{"latest":latest_rebuild(&rebuild),"last_deployment":display_file(&rebuild.join("last-deployment.json")),"running_or_abandoned":running},
         "system":{"active":active,"booted":boot,"profile":profile,"staged_for_next_boot":staged,"staged_since":staged_since,
             "last_successful_check":last_successful_check,"pending_transaction":pending_transaction,
             "readiness":display_file(&config.state_directory.join("delayed/readiness.json")),
             "queued":fs::optional_metadata(&config.state_directory.join("delayed/queue.json"))?.is_some()},
         "jobs":jobs,"tools":vendor::reports(config),"timers":timers,
-        "git":git::report(config, &runner).await,"applications":crate::application_releases::report(config)}),
+        "git":git,"applications":crate::application_releases::report(config)}),
     )
 }
 fn jobs(directory: &Path) -> serde_json::Map<String, Value> {
     // Read the namespace once, so lanes share one snapshot and one database open.
-    let cached = shelllist_update_store::Store::read_namespace(
+    let cached = shelllist_update_store::public::namespace(
         &directory.with_file_name(shelllist_update_store::FILE_NAME),
-        "jobs",
-        true,
+        shelllist_update_store::public::Namespace::Jobs,
     );
     let mut jobs = ["system", "ai-tools", "ai-tools-stale"]
         .into_iter()
@@ -535,7 +538,7 @@ mod tests {
                 .values()
                 .all(|job| job["available"] == false)
         );
-        for suffix in ["", "-wal", "-shm"] {
+        for suffix in ["", "-wal", "-shm", "-tshm"] {
             let file = root
                 .path()
                 .join(format!("{}{suffix}", shelllist_update_store::FILE_NAME));

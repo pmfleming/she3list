@@ -57,12 +57,13 @@ fn record(id: &str) -> RunRecord {
 }
 
 #[test]
-fn read_only_sees_committed_wal_without_write_access() {
+fn same_owner_reader_sees_committed_wal_without_database_write_access() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join(FILE_NAME);
     let writer = Store::open(&path, true, true).unwrap();
     writer.publish(&record("one")).unwrap();
     // Keep the writer alive so the observation requires reading its committed WAL.
+    // The owner still needs a writable -tshm. Cross-UID coverage is in public/tests.rs.
     fs::set_permissions(root.path(), fs::Permissions::from_mode(0o555)).unwrap();
     for suffix in ["", "-wal", "-shm"] {
         let path = PathBuf::from(format!("{}{suffix}", path.display()));
@@ -223,4 +224,22 @@ fn readers_do_not_create_and_unknown_schema_or_symlinks_fail_closed() {
     let blocked = root.path().join("not-a-directory");
     fs::write(&blocked, b"preserve traversal errors").unwrap();
     assert!(Store::read_namespace(&blocked.join(FILE_NAME), "jobs", false).is_err());
+}
+
+#[test]
+fn turso_coordination_sidecar_is_private_and_rejects_substitution() {
+    use std::os::unix::fs::MetadataExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(FILE_NAME);
+    let sidecar = root.path().join(format!("{FILE_NAME}-tshm"));
+    let store = Store::open(&path, true, false).unwrap();
+    store.publish(&record("private")).unwrap();
+    assert_eq!(fs::metadata(&sidecar).unwrap().mode() & 0o777, 0o600);
+    drop(store);
+    let saved = root.path().join("saved-coordination");
+    fs::rename(&sidecar, &saved).unwrap();
+    std::os::unix::fs::symlink(&saved, &sidecar).unwrap();
+    assert!(Store::open(&path, false, false).is_err());
+    assert!(Store::open(&path, true, false).is_err());
+    assert_eq!(fs::metadata(saved).unwrap().mode() & 0o777, 0o600);
 }

@@ -208,11 +208,23 @@ fn baseline_overview(baseline: &Value) -> Value {
     json!({"valid":baseline["valid"].as_bool(),"approved_at":stamp(&baseline["approval"]["approved_at"]),
         "revision":text(&baseline["approval"]["revision"]),"reasons":reasons,"error":text(&baseline["error"])})
 }
-fn tool_overview(tool: &Value) -> Value {
+fn tool_overview(tool: &Value, applications: &Value) -> Value {
+    // The vendor profile and generation package can both remain installed.
+    // Never replace the generation's version with the vendor observation.
+    let fallbacks = (applications["available"] == true).then(|| {
+        applications["packages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| tool["tool"].is_string() && p["vendor_tool"] == tool["tool"])
+            .map(|p| json!({"scope":text(&p["scope"]),"version":text(&p["version"])}))
+            .collect::<Vec<_>>()
+    });
     json!({
         "name": text(&tool["tool"]), "installed_version": text(&tool["installed_version"]),
         "phase": text(&tool["phase"]), "last_successful_check": stamp(&tool["last_successful_check"]),
         "last_activation": stamp(&tool["last_activation"]), "error": text(&tool["error"]),
+        "fallbacks": fallbacks,
         "freshness": {
             "latest_version":text(&tool["latest_version"]), "source":text(&tool["latest_release"]["source"]),
             "published_at":text(&tool["latest_release"]["published_at"]), "origin":text(&tool["origin"]),
@@ -242,7 +254,19 @@ fn normalize(report: &Value) -> Result<Value> {
                     .is_some_and(|timers| timers.len() <= 64)),
         "Invalid or unsupported worker overview"
     );
-    let tools: Vec<_> = tools.iter().map(tool_overview).collect();
+    let applications = applications_overview(&report["applications"])?;
+    let tools: Vec<_> = tools
+        .iter()
+        .map(|tool| tool_overview(tool, &report["applications"]))
+        .collect();
+    let inputs = if report["inputs"].is_null() {
+        None
+    } else {
+        let inputs: shelllist_update_status::inputs::InputVersions =
+            serde_json::from_value(report["inputs"].clone())?;
+        ensure!(inputs.valid(), "Invalid configuration input evidence");
+        Some(inputs)
+    };
     let timers: Vec<_> = report["timers"]
         .as_array()
         .into_iter()
@@ -253,9 +277,10 @@ fn normalize(report: &Value) -> Result<Value> {
         "schema_version":1,"available":true,"observed_at":stamp(&report["observed_at"]),"error":null,
         "system":system_overview(&report["system"], &report["baseline"]),
         "baseline":baseline_overview(&report["baseline"]),
+        "inputs":inputs,
         "tools":tools,"timers":timers,"timers_error":text(&report["timers"]["error"]),
         "git":git_overview(&report["git"])?,
-        "applications":applications_overview(&report["applications"])?
+        "applications":applications
     }))
 }
 pub async fn get(params: Value) -> Result<Value> {
@@ -376,6 +401,36 @@ mod tests {
         let old = normalize(&report()).unwrap();
         assert!(old["tools"][0]["freshness"]["comparison"].is_null());
         assert!(old["git"].is_null());
+    }
+    #[test]
+    fn current_vendor_tool_retains_older_generation_and_configuration_lock() {
+        let mut value = report();
+        value["tools"][0] = json!({"tool":"t3", "installed_version":"0.1.8", "latest_version":"0.1.8",
+            "origin":"vendor", "comparison":"current", "stale":false});
+        value["applications"] = json!({"available":true,"active_system":"/nix/store/active",
+            "observed_at":100,"total":2,"packages":[
+                {"name":"t3code","scope":"system","version":"0.0.33","vendor_tool":"t3"},
+                {"name":"other","scope":"system","version":"9.0","vendor_tool":"pi"}]});
+        value["inputs"] = json!({"available":true,"error":null,"queue_error":null,"inputs":[
+            {"name":"nixpkgs-unstable","reference":"nixpkgs-unstable","revision":"old-revision",
+                "revision_at":80,"policy":"at-build"}],
+            "queue":{"first_seen":90,"eligible_at":259290,"configuration_matches":false}});
+        let result = normalize(&value).unwrap();
+        assert_eq!(result["tools"][0]["installed_version"], "0.1.8");
+        assert_eq!(result["tools"][0]["freshness"]["comparison"], "current");
+        assert_eq!(
+            result["tools"][0]["fallbacks"],
+            json!([{"scope":"system","version":"0.0.33"}])
+        );
+        assert_eq!(result["inputs"], value["inputs"]);
+        value["inputs"]["inputs"][0]["policy"] = json!("latest");
+        assert!(normalize(&value).is_err());
+        value["inputs"] = Value::Null;
+        value["applications"] = json!({"available":false,"error":"unavailable"});
+        let result = normalize(&value).unwrap();
+        assert!(result["inputs"].is_null());
+        assert!(result["tools"][0]["fallbacks"].is_null());
+        assert_eq!(result["tools"][0]["installed_version"], "0.1.8");
     }
     #[test]
     fn applications_preserve_versions_scope_and_missing_evidence() {

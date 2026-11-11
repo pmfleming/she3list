@@ -4,7 +4,9 @@ update-daemon owns update orchestration, recovery, release observations, manual
 rebuild reporting, history queries, incident reconciliation, notification policy,
 and update service definitions. shelllist-update-status owns the public read DTOs.
 The session service and privileged finite workers are separate executables and
-security principals within this project. Read requests never check upstream,
+security principals within this project. A [fixed system read service](observation-reader.md)
+bridges public Turso observations without exposing update actions or private stores.
+Read requests never check upstream,
 install, approve, retry, recover, or modify privileged state.
 
 The read API retains updates.refresh, updates.getOverview, updates.queryHistory,
