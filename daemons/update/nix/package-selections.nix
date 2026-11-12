@@ -13,6 +13,6 @@ builtins.listToAttrs (map (selection:
     value = assert selection.architecture == system;
       assert package.version == selection.version;
       assert package.drvPath == selection.derivation;
-      package;
+      package // { passthru = (package.passthru or { }) // { updatePackageId = selection.package; }; };
   }
 ) selections)

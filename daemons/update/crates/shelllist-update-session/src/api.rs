@@ -4,6 +4,14 @@ use serde_json::Value;
 
 pub async fn dispatch(method: &str, params: Value) -> Value {
     let (result, code) = match method {
+        "updates.listGenerations" => (
+            crate::generations::get(params, false).await,
+            "generation-list-error",
+        ),
+        "updates.getGeneration" => (
+            crate::generations::get(params, true).await,
+            "generation-detail-error",
+        ),
         "updates.getOverview" => (overview::get(params).await, "update-overview-error"),
         "updates.readLog" => (history::read_log(params).await, "update-log-error"),
         "updates.queryHistory" => (history::query(params).await, "update-history-error"),

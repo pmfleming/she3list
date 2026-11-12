@@ -21,6 +21,7 @@ let
   };
   entry = scope: name: version: {
     inherit scope name version;
+    package_id = if name == "linux" then "linux" else null;
     store_path = fixturePath name version;
     desktop_ids = [ ];
     vendor_tool = null;

@@ -1,6 +1,8 @@
 {
   config,
   lib,
+  pkgs ? { },
+  packageRegistry ? { packages = [ ]; },
   ...
 }:
 
@@ -103,9 +105,16 @@ let
       let
         name = package.pname or (lib.getName package);
         source = package.passthru.shelllistReleaseSource or (sources.${name} or null);
+        policies = builtins.filter (entry:
+          let candidate = lib.attrByPath entry.attribute null pkgs;
+          in lib.isDerivation candidate && toString candidate == toString package
+        ) packageRegistry.packages;
       in
       {
         inherit scope name;
+        package_id = package.passthru.updatePackageId or (
+          if builtins.length policies == 1 then (builtins.head policies).policy.package else null
+        );
         update_route = package.passthru.shelllistUpdateRoute or "nixos";
         channel = package.passthru.shelllistReleaseChannel or (if source != null then "stable" else null);
         version = package.version or null;
@@ -199,6 +208,7 @@ let
   kernelInventory = lib.optional (kernel != null && (config.boot.kernel.enable or true)) {
     scope = "system";
     name = "linux";
+    package_id = "linux";
     version = kernel.version or null;
     store_path = toString kernel;
     desktop_ids = [ ];

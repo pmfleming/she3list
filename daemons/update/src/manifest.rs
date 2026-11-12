@@ -272,6 +272,11 @@ impl Inspector<'_> {
         );
         result["sourceManifest"] =
             json!({"schema_version":1,"sources":sources,"remote_lock":manifest.remote_lock});
+        write_json(
+            &frozen.join(".update-sources.json"),
+            &result["sourceManifest"],
+            0o644,
+        )?;
         result["baseline"] =
             json!({"eligible":manifest.eligible,"reason":manifest.approval_blocker});
         write_json(path, &manifest, 0o644)?;

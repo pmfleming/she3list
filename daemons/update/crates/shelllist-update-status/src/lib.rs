@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod api;
 pub mod inputs;
+pub mod generations;
 
 mod history;
 pub use history::{

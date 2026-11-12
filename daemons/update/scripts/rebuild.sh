@@ -345,6 +345,8 @@ cache_pending=$(mktemp -d "$cache_dir/entry-$(date --utc +%Y%m%dT%H%M%S%N)-XXXXX
 run_build nix build "$snapshot_flake#rebuildDeployment" --no-update-lock-file \
   --out-link "$snapshot_dir/deployment" "${build_arguments[@]}"
 system_path=$(readlink -f "$snapshot_dir/deployment/system")
+/run/wrappers/bin/sudo "$source_state_helper" capture-generation "$system_path" || \
+  printf 'Warning: dependency inventory could not be captured.\n'
 checks_path=$(readlink -f "$snapshot_dir/deployment/checks")
 [[ $system_path == /nix/store/* && -x $system_path/bin/switch-to-configuration ]]
 [[ $checks_path == /nix/store/* ]]

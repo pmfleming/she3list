@@ -1,5 +1,6 @@
 //! Session-side update domain. No privileged command endpoint.
 pub mod api;
+mod generations;
 pub mod notification;
 pub mod state;
 pub mod updates;

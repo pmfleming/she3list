@@ -46,6 +46,7 @@ pub struct Source<'a> {
     pub runner: &'a Runner,
 }
 pub struct Stage {
+    pub local_sources: Value,
     pub temporary: TempDir,
     pub path: PathBuf,
     pub revision: String,
@@ -164,6 +165,7 @@ impl Source<'_> {
             "source export changed while copying"
         );
         Ok(Stage {
+            local_sources: Value::Null,
             temporary,
             path,
             revision,
@@ -186,6 +188,7 @@ impl Source<'_> {
         // Lexical checks alone miss chained links. Resolve before evaluation.
         tree::validate(&path)?;
         let stage = Stage {
+            local_sources: Value::Null,
             temporary,
             path,
             revision,
@@ -259,6 +262,22 @@ impl Source<'_> {
             "source helper changed committed configuration"
         );
         stage.path = prepared;
+        let mut sources = serde_json::Map::new();
+        if let Some(captured) = result["sources"].as_object() {
+            for (repo, directory) in captured {
+                let directory =
+                    fs::canonicalize(directory.as_str().context("invalid captured source path")?)?;
+                ensure!(
+                    directory.starts_with(fs::canonicalize(&destination)?),
+                    "captured source escapes snapshot"
+                );
+                sources.insert(
+                    repo.clone(),
+                    serde_json::to_value(tree::entries(&directory)?)?,
+                );
+            }
+        }
+        stage.local_sources = serde_json::json!({"schema_version":1,"sources":sources});
         stage.workspaces.push(workspace);
         Ok(())
     }

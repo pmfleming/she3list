@@ -4,6 +4,7 @@ pub mod cli;
 pub mod config;
 pub mod encoding;
 pub mod fs;
+pub mod generations;
 mod history;
 pub mod job;
 pub mod manifest;

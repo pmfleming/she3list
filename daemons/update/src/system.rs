@@ -464,6 +464,11 @@ impl System<'_> {
         if let Some(plan) = packages {
             crate::package_plan::verify(self.config, plan, now())?;
             crate::package_plan::inject(&stage.path, plan)?;
+            crate::fs::write_json(
+                &stage.path.join(".update-sources.json"),
+                &stage.local_sources,
+                0o644,
+            )?;
         }
         self.status.phase(Phase::Building)?;
         let flake = format!("path:{}", stage.path.display());
@@ -512,6 +517,11 @@ impl System<'_> {
         if let Some(plan) = &ready.packages {
             crate::package_plan::verify(self.config, plan, now())?;
             crate::package_plan::inject(&stage.path, plan)?;
+            crate::fs::write_json(
+                &stage.path.join(".update-sources.json"),
+                &stage.local_sources,
+                0o644,
+            )?;
         }
         let output = match self
             .build_system(stage, &["--no-link".as_ref(), "--print-out-paths".as_ref()])
@@ -573,6 +583,12 @@ impl System<'_> {
             return Err(error);
         }
         self.finish()?;
+        if let Ok(system) = fs::canonicalize(&self.config.system_profile) {
+            if let Err(error) = crate::generations::capture(self.config, self.runner, &system).await
+            {
+                eprintln!("Generation dependency inventory unavailable: {error:#}");
+            }
+        }
         self.status.phase(Phase::Staged)
     }
     fn finish(&self) -> Result<()> {

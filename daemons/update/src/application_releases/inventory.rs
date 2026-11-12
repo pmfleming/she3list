@@ -24,6 +24,8 @@ pub(super) struct Package {
     name: String,
     version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    package_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     store_path: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     desktop_ids: Vec<String>,
@@ -55,6 +57,7 @@ pub(super) fn read(active: &Path) -> Result<Inventory> {
     );
     ensure!(
         inventory.packages.iter().all(|p| field(&p.name, 160)
+            && p.package_id.as_deref().is_none_or(|v| field(v, 256))
             && field(&p.scope, 80)
             && p.version.as_deref().is_none_or(|v| field(v, 80))
             && p.store_path.as_deref().is_none_or(|v| field(v, 512)

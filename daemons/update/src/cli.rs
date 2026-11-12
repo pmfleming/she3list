@@ -23,6 +23,26 @@ fn privileged() -> Result<()> {
     Ok(())
 }
 pub async fn worker(args: &[String]) -> Result<i32> {
+    if let [operation, params] = args
+        && operation == "generation-read"
+    {
+        let query = serde_json::from_str(params)?;
+        println!("{}", crate::generations::read(&config()?, query).await?);
+        return Ok(0);
+    }
+    if let [operation, system] = args
+        && operation == "capture-generation"
+    {
+        privileged()?;
+        let config = config()?;
+        crate::generations::capture(
+            &config,
+            &crate::process::Runner::new(config.runtime_path.as_str()),
+            std::path::Path::new(system),
+        )
+        .await?;
+        return Ok(0);
+    }
     if args == ["resolve-packages"] {
         let config = config()?;
         privileged()?;
