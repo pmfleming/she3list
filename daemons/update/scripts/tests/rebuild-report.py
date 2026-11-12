@@ -135,3 +135,14 @@ with tempfile.TemporaryDirectory() as temporary:
         assert "Nix store:" not in text
         assert "package diff" in text
 print("rebuild report tests passed")
+
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    current = root / "snapshot.json"
+    saved = root / "last-sources.json"
+    current.write_text(json.dumps({"sourceManifest": {"sources": {"repo": {}}}}))
+    saved.write_text(json.dumps({"system": "/nix/store/system"}))
+    output = io.StringIO()
+    with redirect_stdout(output):
+        report.sources("show", current, saved, "/nix/store/system")
+    assert "unknown" in output.getvalue()

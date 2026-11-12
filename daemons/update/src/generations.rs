@@ -50,6 +50,32 @@ pub fn enumerate(profile: &Path, active: &Path, booted: &Path) -> Result<Vec<Gen
         });
     }
     result.sort_by_key(|g| std::cmp::Reverse(g.id));
+    // Rollback can create a new profile link to an older, identical closure.
+    // Keep one Current row: prefer the profile link when applicable, otherwise
+    // the newest retained link for the observed runtime closure.
+    let profile_id = std::fs::read_link(profile).ok().and_then(|p| {
+        p.file_name()?
+            .to_str()?
+            .strip_prefix(&prefix)?
+            .strip_suffix("-link")?
+            .parse::<u64>()
+            .ok()
+    });
+    let pick = |matches: fn(&Generation) -> bool| {
+        result
+            .iter()
+            .filter(|g| matches(g))
+            .max_by_key(|g| (Some(g.id) == profile_id, g.id))
+            .map(|g| g.id)
+    };
+    let active_id = pick(|g| g.active);
+    let booted_id = pick(|g| g.booted);
+    let next_id = pick(|g| g.next_boot);
+    for g in &mut result {
+        g.active = Some(g.id) == active_id;
+        g.booted = Some(g.id) == booted_id;
+        g.next_boot = Some(g.id) == next_id;
+    }
     Ok(result)
 }
 
@@ -84,9 +110,10 @@ fn repo_for(config: &Config, package: &Value) -> Option<PathBuf> {
     let repo = match name {
         "update-worker" | "rebuild" | "rollback" => "update-daemon",
         "scratchpad-hyprland" => "scratchpad",
-        "bar-location-integration" | "bar-battery-integration" | "bt-rssi-helper-system" => {
-            return None;
-        }
+        "local-build" => "daemon-framework",
+        "bar-location-integration" | "bar-battery-integration" => "bar-daemon",
+        "bt-rssi-helper-system" => "bt-daemon",
+        "storage-daemon" => "storage-daemon",
         value if config.manual_inputs.iter().any(|p| p == value) => value,
         _ => return None,
     };
@@ -132,6 +159,11 @@ async fn local_comparison(
                     .and_then(|v| v.split_once('"'))
                     .map(|(v, _)| v.to_owned())
             })
+        });
+        let version = version.or_else(|| {
+            document(&repo, "package.json")
+                .ok()
+                .and_then(|p| p["version"].as_str().map(str::to_owned))
         });
         Ok::<_, anyhow::Error>(
             json!({"available":true,"repository":repo,"version":version,"revision":revision,"dirty":dirty,"source_hash":hash,"unchanged":unchanged}),
@@ -317,7 +349,7 @@ pub async fn read(config: &Config, query: Query) -> Result<Value> {
             let user =
                 nix::unistd::User::from_name(&config.username)?.context("source user missing")?;
             let history = user.dir.join(".local/state/nixos-rebuild/history.jsonl");
-            let records: Vec<Value> =
+            let mut records: Vec<Value> =
                 fs::read_bounded(&history, 16 * 1024 * 1024, "rebuild history too large")
                     .ok()
                     .map(|bytes| {
@@ -328,6 +360,18 @@ pub async fn read(config: &Config, query: Query) -> Result<Value> {
                             .collect()
                     })
                     .unwrap_or_default();
+            let transitions = fs::read_json::<Vec<Value>>(
+                &config.state_directory.join("generations/transitions.json"),
+            )
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+            records.extend(
+                transitions
+                    .into_iter()
+                    .filter(|r| r["system_after"] == generation.system),
+            );
+            records.sort_by_key(|r| r["started_at"].as_u64().unwrap_or(0));
             result["items"] = json!(records.iter().rev().take(20).collect::<Vec<_>>());
             if generation.active {
                 result["previous_system"] = records
@@ -495,5 +539,23 @@ mod tests {
             vec![11, 8, 2]
         );
         assert!(result[0].next_boot && result[1].booted && result[2].active);
+        std::os::unix::fs::symlink(
+            root.path().join("closure-2"),
+            root.path().join("system-20-link"),
+        )
+        .unwrap();
+        let duplicates = enumerate(
+            &profile,
+            &root.path().join("closure-2"),
+            &root.path().join("closure-8"),
+        )
+        .unwrap();
+        let active: Vec<_> = duplicates
+            .iter()
+            .filter(|g| g.active)
+            .map(|g| g.id)
+            .collect();
+        assert_eq!(active, vec![20]);
+        assert!(!duplicates.iter().find(|g| g.id == 2).unwrap().active);
     }
 }

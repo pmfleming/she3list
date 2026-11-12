@@ -33,3 +33,9 @@ optional known release, and expected policy revision. The deployment and per-too
 locks serialize changes with activation. Saves never modify availability records.
 AI pins hold the independently installed provider release; its NixOS fallback is
 separate. Unpinning also clears a rollback hold. Read replies do not authorize writes.
+
+Source choices are allowlisted per package. Packages absent from stable Nixpkgs
+may keep an explicitly configured flake provider, with the same ordinary waiting
+period. Locked flake references retain their NAR hash, revision and timestamp;
+selection evaluation checks the exact resulting derivation. Recipe changes reuse
+the version's availability age but retain separate artifacts for existing pins.

@@ -1,6 +1,6 @@
-# shellcheck source=/dev/null
-source "@DEPLOYMENT_LOCK_HELPER@"
-/run/wrappers/bin/sudo -v
-acquire_deployment_lock
-trap release_deployment_lock EXIT
-/run/wrappers/bin/sudo nixos-rebuild switch --rollback
+set -euo pipefail
+if (( $# != 1 )) || [[ $1 != /nix/store/* ]]; then
+  printf 'Usage: rollback /nix/store/SELECTED-NIXOS-SYSTEM\n' >&2
+  exit 2
+fi
+exec /run/wrappers/bin/sudo @UPDATE_WORKER@ rollback-generation "$1"

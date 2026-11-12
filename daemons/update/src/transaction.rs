@@ -114,6 +114,7 @@ impl Transaction {
             hash(lock) == self.candidate.lock_hash,
             "transaction lock differs from verified candidate"
         );
+        crate::rollback::retain_previous(config, runner, &self.original_system).await?;
         install_lock(config, lock)?;
         self.phase(config, Phase::LockInstalled)?;
         set_profile(config, runner, &self.candidate.system).await?;

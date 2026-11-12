@@ -855,3 +855,54 @@ fn native_ai_cli_has_no_production_configuration_or_execution_override() {
         option_env!("UPDATE_WORKER_CONFIG_FILE").is_some()
     );
 }
+
+#[tokio::test]
+async fn app_panel_pin_holds_independent_ai_profile_and_unpin_uses_latest_release() {
+    let (mut h, current) = Harness::pending_upgrade().await;
+    let policy = update_worker::policy::Policy {
+        package: "claude-code".into(),
+        source: "unstable".into(),
+        architecture: "x86_64-linux".into(),
+        lane: update_worker::policy::Lane::Ai,
+        wait_seconds: 0,
+        pin: None,
+    };
+    h.f.config.package_registry.architecture = policy.architecture.clone();
+    h.f.config.package_registry.sources.insert(
+        "unstable".into(),
+        "github:NixOS/nixpkgs/nixos-unstable".into(),
+    );
+    h.f.config
+        .package_registry
+        .packages
+        .push(update_worker::availability::Package {
+            sources: vec!["unstable".into()],
+            policy,
+            attribute: vec!["claude-code".into()],
+        });
+    let request = update_worker::policy_service::Request {
+        package: "claude-code".into(),
+        source: "unstable".into(),
+        pin: Some("installed".into()),
+        expected_revision: 0,
+    };
+    update_worker::policy_service::update(&h.f.config, request.clone()).unwrap();
+    assert_eq!(h.run(&[Tool::Claude], false).await, 0);
+    assert_eq!(h.pointer("current"), current);
+    assert_eq!(h.state(Tool::Claude).phase, ToolPhase::Current);
+    update_worker::policy_service::update(
+        &h.f.config,
+        update_worker::policy_service::Request {
+            pin: None,
+            expected_revision: 1,
+            ..request
+        },
+    )
+    .unwrap();
+    assert_eq!(h.run(&[Tool::Claude], false).await, 0);
+    assert_eq!(
+        h.state(Tool::Claude).installed_version.as_deref(),
+        Some("1.2.4")
+    );
+    assert_ne!(h.pointer("current"), current);
+}

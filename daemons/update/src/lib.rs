@@ -29,3 +29,5 @@ mod test_config;
 mod test_metadata;
 
 pub mod storage;
+
+pub mod rollback;

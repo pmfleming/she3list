@@ -83,6 +83,8 @@ pub struct Candidate {
     /// Monotonic order in the provider's observed package list, not semver guessing.
     pub sequence: u64,
     pub source_path: String,
+    #[serde(default)]
+    pub source_flake_ref: Option<String>,
     pub attribute: Vec<String>,
     pub derivation: String,
 }
@@ -114,6 +116,15 @@ impl Candidate {
                 && store_path(&self.derivation)
                 && self.derivation.ends_with(".drv"),
             "candidate requires exact store identities"
+        );
+        ensure!(
+            self.source_flake_ref
+                .as_ref()
+                .is_none_or(|reference| reference
+                    .starts_with(&format!("path:{}?narHash=sha256-", self.source_path))
+                    && reference.len() <= 2048
+                    && !reference.chars().any(char::is_control)),
+            "invalid locked source reference"
         );
         ensure!(
             !self.attribute.is_empty()
@@ -202,6 +213,7 @@ mod tests {
             age_basis: AgeBasis::PackagePublication,
             sequence: day,
             source_path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source".into(),
+            source_flake_ref: None,
             attribute: vec!["editor".into()],
             derivation: format!("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-editor-{version}.drv"),
         }

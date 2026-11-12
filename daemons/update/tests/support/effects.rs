@@ -266,6 +266,12 @@ impl Effect {
     async fn run(&self, args: &[String]) -> Result<i32> {
         match self.role.as_str() {
             "nix" => self.nix(args).await?,
+            "nix-store" => {
+                replace_link(
+                    Path::new(option(args, "--realise")?),
+                    Path::new(option(args, "--add-root")?),
+                )?;
+            }
             "nix-env" => {
                 self.pause("set-profile").await?;
                 replace_link(
@@ -275,13 +281,23 @@ impl Effect {
             }
             "switch-original" | "switch-candidate" => {
                 ensure!(
-                    args == ["boot"],
+                    args == ["boot"] || (self.has("rollback-mode") && args == ["switch"]),
                     "must stage boot, never activate the session"
                 );
-                fs::write(self.path(&format!("{}-mode", self.role)), "boot")?;
+                fs::write(self.path(&format!("{}-mode", self.role)), &args[0])?;
                 if self.role == "switch-candidate" {
                     fs::write(self.path("switch-mode"), "boot\n")?;
                     self.pause("switch").await?;
+                }
+                if args == ["switch"] {
+                    replace_link(
+                        &self.path(if self.role == "switch-candidate" {
+                            "candidate"
+                        } else {
+                            "original"
+                        }),
+                        &self.path("active"),
+                    )?;
                 }
             }
             "local-build" => return self.helper(args),
@@ -323,6 +339,12 @@ impl Effect {
             "descendants" | "orphan" => self.descendants().await?,
             "worker" => {
                 let config = serde_json::from_slice(&fs::read(self.path("config.json"))?)?;
+                if args == ["retain-current"] {
+                    return Ok(0);
+                }
+                if args.first().is_some_and(|s| s == "capture-generation") {
+                    return Ok(0);
+                }
                 if args == ["resolve-packages"] {
                     println!(
                         "{}",

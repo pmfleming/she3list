@@ -23,6 +23,36 @@ fn privileged() -> Result<()> {
     Ok(())
 }
 pub async fn worker(args: &[String]) -> Result<i32> {
+    if let [operation, system] = args
+        && operation == "rollback-generation"
+    {
+        privileged()?;
+        let config = config()?;
+        crate::rollback::activate(
+            &config,
+            &crate::process::Runner::new(config.runtime_path.as_str()),
+            std::path::Path::new(system),
+        )
+        .await?;
+        return Ok(0);
+    }
+    if args == ["retain-current"] {
+        privileged()?;
+        let config = config()?;
+        // Checked rebuild holds the deployment lock throughout this command.
+        crate::rollback::recover(
+            &config,
+            &crate::process::Runner::new(config.runtime_path.as_str()),
+        )
+        .await?;
+        crate::rollback::retain_previous(
+            &config,
+            &crate::process::Runner::new(config.runtime_path.as_str()),
+            &config.active_system,
+        )
+        .await?;
+        return Ok(0);
+    }
     if args == ["policy-service"] {
         privileged()?;
         crate::policy_service::serve(&config()?)?;
@@ -114,7 +144,7 @@ pub async fn worker(args: &[String]) -> Result<i32> {
     }
     if args == ["--help"] || args.is_empty() {
         println!(
-            "update-worker: status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime | export-state"
+            "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime | export-state"
         );
         return Ok(0);
     }

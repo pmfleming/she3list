@@ -321,3 +321,46 @@ async fn committed_recovery_only_repeats_queue_cleanup_not_deployment() {
     assert!(!f.root().join("state/delayed/queue.json").exists());
     assert!(!Transaction::path(&f.config).exists());
 }
+
+#[tokio::test]
+async fn explicit_retained_rollback_records_exact_target_and_recovers_failed_activation() {
+    for failed in [false, true] {
+        let f = Fixture::system().await;
+        f.mark("rollback-mode");
+        std::os::unix::fs::symlink(f.root().join("original"), f.root().join("profile-4-link"))
+            .unwrap();
+        std::os::unix::fs::symlink(f.root().join("candidate"), f.root().join("profile-19-link"))
+            .unwrap();
+        let selected = f.root().join("candidate");
+        let held = update_worker::fs::lock(&f.config.deployment_lock, false)
+            .unwrap()
+            .unwrap();
+        assert!(
+            update_worker::rollback::activate(&f.config, &f.runner, &selected)
+                .await
+                .is_err()
+        );
+        drop(held);
+        if failed {
+            f.mark("fail-switch");
+        }
+        let result = update_worker::rollback::activate(&f.config, &f.runner, &selected).await;
+        assert_eq!(result.is_err(), failed);
+        let expected = f.root().join(if failed { "original" } else { "candidate" });
+        assert_eq!(f.profile("active"), expected);
+        assert_eq!(f.profile("profile"), expected);
+        assert_eq!(
+            f.profile("state/previous-system"),
+            f.root().join("original")
+        );
+        assert!(!f.root().join("state/rollback.json").exists());
+        let history = f.json("state/generations/transitions.json");
+        assert_eq!(history[0]["system_after"], selected.to_str().unwrap());
+        assert_eq!(history[0]["deployed"], !failed);
+        assert!(
+            update_worker::rollback::activate(&f.config, &f.runner, &f.root().join("unretained"))
+                .await
+                .is_err()
+        );
+    }
+}

@@ -80,9 +80,10 @@ async fn update_inner(
                         .is_some_and(|v| crate::fs::hash(v.as_bytes()) == pin),
                     "pinned AI release is not installed"
                 );
-                state.phase = ToolPhase::Held;
-                state.error = Some("Pinned in the app panel".into());
-                return Ok(false);
+                // An intentional pin satisfies policy; it is not a failed update.
+                state.phase = ToolPhase::Current;
+                state.error = None;
+                return Ok(true);
             }
         }
     }

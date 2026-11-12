@@ -59,6 +59,14 @@ PATH="$test_root/bin:$PATH" bash "$script_path" \
 # The five newest generations are retained. The malformed oldest generation is
 # also retained fail-safe, leaving only generations 2 and 3 eligible for deletion.
 [ "$(cat "$PRUNE_TEST_LOG")" = "2 3" ]
+# A recorded predecessor remains retained even outside every calendar bucket.
+mkdir -p "$test_root/scripts/state" "$test_root/old-rollback"
+ln -s "$test_root/old-rollback" "$test_root/profile-2-link"
+ln -s "$test_root/old-rollback" "$test_root/scripts/state/previous-system"
+PATH="$test_root/bin:$PATH" bash "$script_path" --profile "$test_root/profile" --no-refresh-boot
+[ "$(cat "$PRUNE_TEST_LOG")" = "3" ]
+rm "$test_root/profile-2-link" "$test_root/scripts/state/previous-system"
+
 # A staged generation can differ from /run/current-system. Boot refresh must
 # use the profile's target in both the pruning and small-profile code paths.
 mkdir -p "$test_root/staged-system/bin"

@@ -1,7 +1,6 @@
 {
   config,
   lib,
-  pkgs ? { },
   packageRegistry ? { packages = [ ]; },
   ...
 }:
@@ -105,9 +104,10 @@ let
       let
         name = package.pname or (lib.getName package);
         source = package.passthru.shelllistReleaseSource or (sources.${name} or null);
+        # Use only this declared derivation's trusted pname. Do not evaluate
+        # unrelated packages (including unfree or unavailable source variants).
         policies = builtins.filter (entry:
-          let candidate = lib.attrByPath entry.attribute null pkgs;
-          in lib.isDerivation candidate && toString candidate == toString package
+          entry.policy.package == name || lib.last entry.attribute == name
         ) packageRegistry.packages;
       in
       {

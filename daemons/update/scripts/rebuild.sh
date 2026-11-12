@@ -377,6 +377,7 @@ switch_status=0
 failed_stage=
 stage 'Switching the checked NixOS generation'
 /run/wrappers/bin/sudo "$source_state_helper" verify-package-plan "${snapshot_flake#path:}/.update-packages.json"
+/run/wrappers/bin/sudo "$source_state_helper" retain-current
 if run_logged /run/wrappers/bin/sudo nixos-rebuild switch --store-path "$system_path" --no-reexec; then
   deployed=true
   python3 "$report_helper" sources save "$snapshot_dir/snapshot.json" "$log_dir/last-sources.json" \

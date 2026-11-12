@@ -113,7 +113,7 @@ fi
 
 # Protect targets, not generation numbers: multiple links may name one system.
 declare -A protected_targets=()
-for target in "$profile" /run/current-system /run/booted-system; do
+for target in "$profile" /run/current-system /run/booted-system /var/lib/nixos-delayed-updates-v2/previous-system /var/lib/nixos-delayed-updates-v2/rollback-active /var/lib/nixos-delayed-updates-v2/rollback-profile; do
   target="$(readlink -f "$target" 2>/dev/null || true)"
   [[ -z "$target" ]] || protected_targets["$target"]=1
 done

@@ -2,7 +2,7 @@
 use crate::{
     config::Config,
     fs,
-    package_plan::{Policies, policies, validate_policy},
+    package_plan::{Policies, effective_policies, validate_policy},
     vendor::Tool,
 };
 use anyhow::{Context, Result, ensure};
@@ -54,18 +54,25 @@ pub fn view(config: &Config, package: &str, store_path: Option<&str>) -> Result<
             .context("package identity missing")?
             .into();
     }
-    let (_, all) = policies(config)?;
+    let state: Policies =
+        fs::read_json(&config.state_directory.join("packages/policy.json"))?.unwrap_or_default();
+    let all = effective_policies(config, &state)?;
     let Some(policy) = all.into_iter().find(|p| p.package == id) else {
         return Ok(json!({"available":false}));
     };
-    let state: Policies =
-        fs::read_json(&config.state_directory.join("packages/policy.json"))?.unwrap_or_default();
     let ledger = crate::availability::Ledger::load(&config.state_directory.join("packages"))?;
-    let versions: Vec<_> = ledger
+    let mut seen_versions = std::collections::BTreeSet::new();
+    let mut candidates: Vec<_> = ledger
         .candidates
         .iter()
         .filter(|c| c.package == id && c.source == policy.source)
-        .rev()
+        .collect();
+    candidates.sort_by_key(|c| std::cmp::Reverse(c.sequence));
+    let versions: Vec<_> = candidates
+        .into_iter()
+        .filter(|c| {
+            seen_versions.insert(c.version.clone()) || policy.pin.as_ref() == Some(&c.release)
+        })
         .take(100)
         .map(|c| json!({"value":c.release,"label":c.version}))
         .collect();
@@ -75,7 +82,7 @@ pub fn view(config: &Config, package: &str, store_path: Option<&str>) -> Result<
             .find(|r| r.tool == tool)
     });
     Ok(
-        json!({"available":true,"revision":state.revision,"policy":policy,"sources":config.package_registry.sources.keys().collect::<Vec<_>>(),"versions":versions,"vendor":vendor}),
+        json!({"available":true,"revision":state.revision,"policy":policy,"sources":config.package_registry.sources.keys().filter(|source| config.package_registry.packages.iter().any(|p| p.policy.package == id && p.allows(source))).collect::<Vec<_>>(),"versions":versions,"vendor":vendor}),
     )
 }
 
@@ -226,6 +233,7 @@ mod tests {
         ]
         .into();
         config.package_registry.packages.push(Package {
+            sources: vec!["stable".into(), "unstable".into()],
             policy,
             attribute: vec!["editor".into()],
         });
@@ -242,6 +250,7 @@ mod tests {
                     age_basis: AgeBasis::PackagePublication,
                     sequence: 0,
                     source_path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source".into(),
+                    source_flake_ref: None,
                     attribute: vec!["editor".into()],
                     derivation: "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-editor.drv".into(),
                 },

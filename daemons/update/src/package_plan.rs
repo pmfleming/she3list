@@ -21,6 +21,14 @@ pub struct Policies {
 pub fn policies(config: &Config) -> Result<(String, Vec<Policy>)> {
     let saved: Policies =
         fs::read_json(&config.state_directory.join("packages/policy.json"))?.unwrap_or_default();
+    let policies = effective_policies(config, &saved)?;
+    Ok((
+        fs::hash(&serde_json::to_vec(&(&saved, &policies))?),
+        policies,
+    ))
+}
+
+pub fn effective_policies(config: &Config, saved: &Policies) -> Result<Vec<Policy>> {
     let mut policies = Vec::new();
     for entry in &config.package_registry.packages {
         let p = saved
@@ -38,10 +46,7 @@ pub fn policies(config: &Config) -> Result<(String, Vec<Policy>)> {
             .all(|key| policies.iter().any(|p| &p.package == key)),
         "policy contains an unconfigured package"
     );
-    Ok((
-        fs::hash(&serde_json::to_vec(&(&saved, &policies))?),
-        policies,
-    ))
+    Ok(policies)
 }
 
 pub fn validate_policy(config: &Config, original: &Policy, p: &Policy) -> Result<()> {
@@ -53,7 +58,13 @@ pub fn validate_policy(config: &Config, original: &Policy, p: &Policy) -> Result
         "package policy identity/lane cannot change"
     );
     ensure!(
-        config.package_registry.sources.contains_key(&p.source),
+        config.package_registry.sources.contains_key(&p.source)
+            && config
+                .package_registry
+                .packages
+                .iter()
+                .find(|entry| entry.policy.package == original.package)
+                .is_some_and(|entry| entry.allows(&p.source)),
         "source is not configured"
     );
     Ok(())
@@ -190,6 +201,7 @@ mod tests {
             .package_registry
             .packages
             .push(crate::availability::Package {
+                sources: vec!["stable".into()],
                 policy,
                 attribute: vec!["editor".into()],
             });
@@ -206,6 +218,7 @@ mod tests {
                     age_basis: crate::policy::AgeBasis::PackagePublication,
                     sequence: 0,
                     source_path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source".into(),
+                    source_flake_ref: None,
                     attribute: vec!["editor".into()],
                     derivation: "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-editor.drv".into(),
                 },

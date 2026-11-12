@@ -116,7 +116,9 @@ def sources(action, snapshot_path, saved_path, system, detailed=False):
         previous = json.loads(saved_path.read_text())
         if previous.get("system") != system:
             raise ValueError("active system is not the recorded deployment")
-    except (OSError, ValueError) as error:
+        if not isinstance(previous.get("sources"), dict) or not all(isinstance(v, dict) for v in previous["sources"].values()):
+            raise ValueError("source identities were not recorded")
+    except (OSError, ValueError, AttributeError) as error:
         print(f"Changed since last deploy: unknown ({error})")
         return
     changes = []

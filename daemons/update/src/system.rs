@@ -163,6 +163,7 @@ impl System<'_> {
         {
             self.invalidate_readiness()?;
         }
+        crate::rollback::recover(self.config, self.runner).await?;
         if let Job::Approve(manifest) = job {
             self.invalidate_readiness()?;
             return self.approve(manifest).await;

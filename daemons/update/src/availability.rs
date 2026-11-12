@@ -20,7 +20,18 @@ pub struct Registry {
 #[serde(deny_unknown_fields)]
 pub struct Package {
     pub policy: Policy,
+    #[serde(default)]
+    pub sources: Vec<String>,
     pub attribute: Vec<String>,
+}
+impl Package {
+    pub fn allows(&self, source: &str) -> bool {
+        if self.sources.is_empty() {
+            source == self.policy.source
+        } else {
+            self.sources.iter().any(|s| s == source)
+        }
+    }
 }
 impl Registry {
     pub fn validate(&self) -> Result<()> {
@@ -34,6 +45,12 @@ impl Registry {
             ensure!(
                 ids.insert(&package.policy.package),
                 "duplicate package policy"
+            );
+            ensure!(
+                package.allows(&package.policy.source)
+                    && package.sources.len() <= 16
+                    && package.sources.iter().all(|s| self.sources.contains_key(s)),
+                "invalid package source allowlist"
             );
             ensure!(
                 package.policy.architecture == self.architecture,
@@ -116,6 +133,34 @@ impl Ledger {
             candidate.available_since <= observed_at,
             "publication time is in the future"
         );
+        // Version age survives recipe/dependency churn; exact artifacts remain
+        // independently selectable so an explicit pin cannot drift.
+        if let Some(first) = self
+            .candidates
+            .iter()
+            .filter(|old| {
+                old.package == candidate.package
+                    && old.source == candidate.source
+                    && old.architecture == candidate.architecture
+                    && old.version == candidate.version
+            })
+            .min_by_key(|old| old.available_since)
+        {
+            if first.available_since < candidate.available_since {
+                candidate.available_since = first.available_since;
+                candidate.age_basis = first.age_basis.clone();
+            }
+        }
+        let latest_sequence = self
+            .candidates
+            .iter()
+            .filter(|old| {
+                old.package == candidate.package
+                    && old.source == candidate.source
+                    && old.architecture == candidate.architecture
+            })
+            .map(|old| old.sequence)
+            .max();
         self.sequence = self
             .sequence
             .checked_add(1)
@@ -127,9 +172,16 @@ impl Ledger {
                 && old.architecture == candidate.architecture
                 && old.release == candidate.release
         }) {
+            ensure!(
+                old.derivation == candidate.derivation,
+                "release identity changed derivation"
+            );
             if old.derivation == candidate.derivation {
                 candidate.source_path = old.source_path.clone();
-                candidate.sequence = old.sequence;
+                candidate.source_flake_ref = old.source_flake_ref.clone();
+                if latest_sequence == Some(old.sequence) {
+                    candidate.sequence = old.sequence;
+                }
             }
             // A source/recipe update may change the exact derivation without
             // changing how long this release has been available.
@@ -161,7 +213,7 @@ async fn observe_source(
     registry: &Registry,
     source: &str,
     runner: &Runner,
-) -> Result<(String, Vec<Evaluated>)> {
+) -> Result<(String, String, Vec<Evaluated>)> {
     let reference = &registry.sources[source];
     let metadata: serde_json::Value = serde_json::from_slice(
         &runner
@@ -185,11 +237,23 @@ async fn observe_source(
         path.starts_with("/nix/store/") && Path::new(&path).is_dir(),
         "invalid resolved package source"
     );
+    let nar_hash = metadata["locked"]["narHash"]
+        .as_str()
+        .context("source metadata has no NAR hash")?
+        .to_owned();
+    let revision = metadata["locked"]["rev"]
+        .as_str()
+        .context("source metadata has no revision")?;
+    let modified = metadata["locked"]["lastModified"]
+        .as_u64()
+        .context("source metadata has no modification time")?;
+    let source_ref =
+        format!("path:{path}?narHash={nar_hash}&rev={revision}&lastModified={modified}");
     let packages: Vec<_> = registry
         .packages
         .iter()
         .filter(|p| {
-            (p.policy.source == source || p.policy.lane == Lane::Component)
+            (p.policy.source == source || (p.policy.lane == Lane::Component && p.allows(source)))
                 && p.policy.lane != Lane::Local
         })
         .collect();
@@ -197,10 +261,10 @@ async fn observe_source(
     let input = temporary.path().join("registry.json");
     fs::write_json(
         &input,
-        &serde_json::json!({"source":path,"system":registry.architecture,"packages":packages}),
+        &serde_json::json!({"source":path,"source_ref":source_ref,"system":registry.architecture,"packages":packages}),
         0o600,
     )?;
-    let expression = "{ registryFile }: let r = builtins.fromJSON (builtins.readFile registryFile); pkgs = import r.source { system = r.system; config.allowUnfree = true; }; in map (p: let value = builtins.foldl' (s: k: builtins.getAttr k s) pkgs p.attribute; in { package = p.policy.package; inherit (p) attribute; version = value.version; derivation = value.drvPath; }) r.packages";
+    let expression = "{ registryFile }: let r = builtins.fromJSON (builtins.readFile registryFile); pkgs = if builtins.pathExists (r.source + \"/pkgs/top-level/default.nix\") then import r.source { system = r.system; config.allowUnfree = true; } else builtins.getFlake r.source_ref; in map (p: let value = builtins.foldl' (s: k: builtins.getAttr k s) pkgs p.attribute; in { package = p.policy.package; inherit (p) attribute; version = value.version; derivation = value.drvPath; }) r.packages";
     let output = runner
         .run(
             "nix",
@@ -210,13 +274,15 @@ async fn observe_source(
                 "--impure",
                 "--expr",
                 expression,
-                "--argstr",
-                "registryFile",
-                input.to_str().context("non-UTF8 registry path")?,
+                "--apply",
+                &format!(
+                    "f: f {{ registryFile = {}; }}",
+                    serde_json::to_string(input.to_str().context("non-UTF8 registry path")?)?
+                ),
             ],
         )
         .await?;
-    Ok((path, serde_json::from_slice(&output)?))
+    Ok((path, source_ref, serde_json::from_slice(&output)?))
 }
 
 pub async fn discover(config: &Config, runner: &Runner) -> Result<Ledger> {
@@ -235,7 +301,7 @@ pub async fn discover(config: &Config, runner: &Runner) -> Result<Ledger> {
     let mut ledger = Ledger::load(&directory)?;
     for source in config.package_registry.sources.keys() {
         match observe_source(&registry, source, runner).await {
-            Ok((path, packages)) => {
+            Ok((path, source_ref, packages)) => {
                 let at = crate::job::now();
                 let roots = directory.join("sources");
                 fs::private_directory(&roots)?;
@@ -258,12 +324,13 @@ pub async fn discover(config: &Config, runner: &Runner) -> Result<Ledger> {
                             package: p.package,
                             source: source.clone(),
                             architecture: config.package_registry.architecture.clone(),
-                            release: fs::hash(p.version.as_bytes()),
+                            release: fs::hash(&serde_json::to_vec(&(&p.version, &p.derivation))?),
                             version: p.version,
                             available_since: at,
                             age_basis: AgeBasis::FirstObservation,
                             sequence: 0,
                             source_path: path.clone(),
+                            source_flake_ref: Some(source_ref.clone()),
                             attribute: p.attribute,
                             derivation: p.derivation,
                         },
@@ -310,6 +377,7 @@ mod tests {
             age_basis: AgeBasis::FirstObservation,
             sequence: 0,
             source_path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source".into(),
+            source_flake_ref: None,
             attribute: vec!["editor".into()],
             derivation: "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-editor.drv".into(),
         };
@@ -319,6 +387,16 @@ mod tests {
             ledger.save(dir.path()).unwrap();
             ledger = Ledger::load(dir.path()).unwrap();
         }
+        let mut rebuilt = candidate("1.0", 13);
+        rebuilt.release = "1.0-recipe-b".into();
+        rebuilt.derivation = "/nix/store/cccccccccccccccccccccccccccccccc-editor.drv".into();
+        ledger.observe(rebuilt, 13 * 86400).unwrap();
+        let mut pinned = policy.clone();
+        pinned.pin = Some("1.0".into());
+        assert!(
+            matches!(resolve(&pinned, &ledger.candidates, 14 * 86400).unwrap(), Selection::Selected { candidate, .. } if candidate.derivation.contains("bbbbbbbb"))
+        );
+        assert_eq!(ledger.candidates[1].available_since, 11 * 86400);
         ledger.observe(candidate("2.0", 13), 13 * 86400).unwrap();
         ledger.save(dir.path()).unwrap();
         ledger = Ledger::load(dir.path()).unwrap();

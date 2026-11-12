@@ -18,3 +18,11 @@ Library/dependency store paths are captured after building into a system-keyed
 worker-owned record; unavailable names and versions remain null. Existing rebuild
 logs may add exact-system operation evidence, but never authorize activation.
 Read APIs do not fetch, evaluate, build, create storage or change policy.
+
+Rollback accepts an exact retained system path, never an inferred generation
+number. It serializes with deployment and pruning, roots the previous system,
+journals active/profile preimages, and restores both on activation failure.
+Interrupted recovery remains journalled until successful. Transition evidence is
+recorded separately from immutable installed inventories. Pruning protects the
+previous target and any in-progress recovery roots. Independent AI profiles keep
+their own rollback ownership.

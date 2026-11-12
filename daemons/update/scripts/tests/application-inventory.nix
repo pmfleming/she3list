@@ -93,6 +93,20 @@ let
       };
     }
   );
+  policyFixture = builtins.fromJSON (import ../../nix/application-inventory.nix {
+    inherit lib;
+    packageRegistry.packages = [
+      { policy.package = "editor-policy"; attribute = [ "editor" ]; }
+      { policy.package = "unavailable"; attribute = [ "missing-unfree-package" ]; }
+      { policy.package = "ambiguous-a"; attribute = [ "ambiguous" ]; }
+      { policy.package = "ambiguous-b"; attribute = [ "ambiguous" ]; }
+    ];
+    config.environment.systemPackages = [
+      (package "editor" "1.0")
+      ((package "editor" "2.0") // { passthru.updatePackageId = "explicit"; })
+      (package "ambiguous" "1.0")
+    ];
+  }).config.environment.etc."shelllist/application-inventory.json".text;
   # Decode metadata for assertions only; the generated file retains its package
   # references so Nix still tracks the store paths in the deployed inventory.
   actual = builtins.fromJSON (
@@ -135,6 +149,7 @@ assert builtins.all (
 assert
   builtins.length sourceFixture.packages == builtins.length (builtins.attrNames expectedSources) + 2;
 assert actual.schema_version == 1;
+assert map (p: p.package_id) policyFixture.packages == [ "editor-policy" "explicit" null ];
 assert builtins.length kernelFixture.packages == 2;
 assert builtins.elem (
   (entry "system" "linux" "6.18.9")
