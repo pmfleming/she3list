@@ -238,6 +238,10 @@ pub const METHODS: &[&str] = &[
     "updates.refresh",
     "updates.queryHistory",
     "updates.getOverview",
+    "updates.listGenerations",
+    "updates.getGeneration",
+    "updates.getPackagePolicy",
+    "updates.setPackagePolicy",
     "updates.readLog",
 ];
 /// Complete ordered event-stream registry for protocol version 1.
@@ -369,6 +373,10 @@ pub fn registry() -> Value {
             { "name": "updates.refresh", "params": {}, "result": "updates" },
             { "name": "updates.queryHistory", "params": { "query": "", "cursor": null, "run_id": null, "limit": 50, "lane": null, "outcome": null, "anchor_ids": [] }, "result": "history" },
             { "name": "updates.getOverview", "params": {}, "result": "overview" },
+            {"name":"updates.listGenerations","params":{"offset":0,"revision":null},"result":"generations"},
+            {"name":"updates.getGeneration","params":{"generation":1,"page":"system","offset":0,"query":"","revision":null},"result":"generation"},
+            {"name":"updates.getPackagePolicy","params":{"package":"","store_path":null},"result":"package_policy"},
+            {"name":"updates.setPackagePolicy","params":{"package":"","source":"stable","pin":null,"expected_revision":0},"result":"package_policy"},
             { "name": "updates.readLog", "params": { "run_id": "boot-123-run" }, "result": "log" }
         ],
         "streams": STREAMS.iter().map(|name| stream_metadata(name)).collect::<Vec<_>>()

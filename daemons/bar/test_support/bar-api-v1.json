@@ -3756,6 +3756,43 @@
         "result": "overview"
       },
       {
+        "name": "updates.listGenerations",
+        "params": {
+          "offset": 0,
+          "revision": null
+        },
+        "result": "generations"
+      },
+      {
+        "name": "updates.getGeneration",
+        "params": {
+          "generation": 1,
+          "offset": 0,
+          "page": "system",
+          "query": "",
+          "revision": null
+        },
+        "result": "generation"
+      },
+      {
+        "name": "updates.getPackagePolicy",
+        "params": {
+          "package": "",
+          "store_path": null
+        },
+        "result": "package_policy"
+      },
+      {
+        "name": "updates.setPackagePolicy",
+        "params": {
+          "expected_revision": 0,
+          "package": "",
+          "pin": null,
+          "source": "stable"
+        },
+        "result": "package_policy"
+      },
+      {
         "name": "updates.readLog",
         "params": {
           "run_id": "boot-123-run"
