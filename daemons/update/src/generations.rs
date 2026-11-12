@@ -67,6 +67,15 @@ fn text(system: &Path, relative: &str) -> Option<String> {
         .ok()
         .map(|s| s.trim().into())
 }
+fn package_matches(p: &Value, needle: &str) -> bool {
+    ["name", "version", "package_id"].iter().any(|key| {
+        p[*key]
+            .as_str()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains(needle)
+    })
+}
 fn local_package(p: &Value) -> bool {
     p["kind"] == "local-helper" || p["local_repo"].is_string()
 }
@@ -148,8 +157,65 @@ pub async fn read(config: &Config, query: Query) -> Result<Value> {
         "generation list changed; refresh"
     );
     let Some(id) = query.generation else {
+        let needle = query.query.to_lowercase();
+        let items: Vec<Value> = generations
+            .iter()
+            .skip(query.offset)
+            .take(50)
+            .map(|g| {
+                let mut value = serde_json::to_value(g).expect("serializable generation");
+                value["matches"] = if needle.is_empty() {
+                    Value::Null
+                } else if query.page == "libraries" {
+                    fs::read_json::<Value>(
+                        &config
+                            .state_directory
+                            .join("generations")
+                            .join(format!("{}.json", fs::hash(g.system.as_bytes()))),
+                    )
+                    .ok()
+                    .flatten()
+                    .and_then(|v| {
+                        v["dependencies"].as_array().map(|ps| {
+                            ps.iter()
+                                .filter(|p| {
+                                    p["store_path"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_lowercase()
+                                        .contains(&needle)
+                                })
+                                .count()
+                        })
+                    })
+                    .map_or(Value::Null, |count| json!(count))
+                } else {
+                    document(
+                        Path::new(&g.system),
+                        "etc/shelllist/application-inventory.json",
+                    )
+                    .ok()
+                    .and_then(|v| {
+                        v["packages"].as_array().map(|ps| {
+                            ps.iter()
+                                .filter(|p| {
+                                    package_matches(p, &needle)
+                                        && match query.page.as_str() {
+                                            "local" => local_package(p),
+                                            "applications" => !local_package(p),
+                                            _ => true,
+                                        }
+                                })
+                                .count()
+                        })
+                    })
+                    .map_or(Value::Null, |count| json!(count))
+                };
+                value
+            })
+            .collect();
         return Ok(
-            json!({"revision":revision,"items":generations.iter().skip(query.offset).take(50).collect::<Vec<_>>(),"total":generations.len(),"next_offset":(query.offset+50<generations.len()).then_some(query.offset+50)}),
+            json!({"revision":revision,"items":items,"total":generations.len(),"next_offset":(query.offset+50<generations.len()).then_some(query.offset+50)}),
         );
     };
     let generation = generations
@@ -178,14 +244,16 @@ pub async fn read(config: &Config, query: Query) -> Result<Value> {
             ]);
         }
         "local" | "applications" => {
-            let packages = packages.context("Inventory not recorded")?;
+            let Some(packages) = packages else {
+                result["error"] = json!("Inventory not recorded");
+                return Ok(result);
+            };
             let q = query.query.to_lowercase();
             let filtered: Vec<_> = packages
                 .iter()
                 .filter(|p| {
                     local_package(p) == (query.page == "local")
-                        && (q.is_empty()
-                            || p["name"].as_str().unwrap_or("").to_lowercase().contains(&q))
+                        && (q.is_empty() || package_matches(p, &q))
                 })
                 .collect();
             result["total"] = json!(filtered.len());
@@ -214,8 +282,11 @@ pub async fn read(config: &Config, query: Query) -> Result<Value> {
                     .state_directory
                     .join("generations")
                     .join(format!("{}.json", fs::hash(generation.system.as_bytes()))),
-            )?
-            .context("Dependency inventory not recorded")?;
+            )?;
+            let Some(record) = record else {
+                result["error"] = json!("Dependency inventory not recorded");
+                return Ok(result);
+            };
             let dependencies = record["dependencies"]
                 .as_array()
                 .context("Dependency inventory not recorded")?;
@@ -299,6 +370,7 @@ pub async fn read(config: &Config, query: Query) -> Result<Value> {
             Err(e) => json!({"error":e.to_string()}),
         };
         result["policies"] = json!(crate::package_plan::policies(config)?.1);
+        result["vendor"] = json!(crate::vendor::reports(config));
     }
     Ok(result)
 }
@@ -339,6 +411,68 @@ pub async fn capture(config: &Config, runner: &Runner, system: &Path) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn historical_inventory_is_immutable_and_missing_evidence_is_explicit() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::test_config::config(root.path());
+        let current = root.path().join("current");
+        let old = root.path().join("old");
+        for path in [&current, &old] {
+            std::fs::create_dir_all(path.join("etc/shelllist")).unwrap();
+        }
+        std::os::unix::fs::symlink(&current, &config.active_system).unwrap();
+        std::os::unix::fs::symlink(&current, &config.system_profile).unwrap();
+        std::os::unix::fs::symlink(&current, root.path().join("profile-11-link")).unwrap();
+        std::os::unix::fs::symlink(&old, root.path().join("profile-2-link")).unwrap();
+        std::fs::write(old.join("etc/shelllist/application-inventory.json"), br#"{"packages":[{"name":"editor","version":"1.0"},{"name":"shelllist","kind":"local-helper","version":"0.1"}]}"#).unwrap();
+        let query = Query {
+            generation: Some(2),
+            page: "applications".into(),
+            query: "editor".into(),
+            ..Default::default()
+        };
+        let result = read(&config, query.clone()).await.unwrap();
+        assert_eq!(result["items"][0]["version"], "1.0");
+        assert_eq!(result["total"], 1);
+        assert!(result.get("availability").is_none());
+        assert!(result.get("policies").is_none());
+        let missing = read(
+            &config,
+            Query {
+                generation: Some(11),
+                ..query
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(missing["error"], "Inventory not recorded");
+        let local = read(
+            &config,
+            Query {
+                generation: Some(2),
+                page: "local".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(local["items"][0]["name"], "shelllist");
+        assert!(local["items"][0].get("comparison").is_none());
+        assert!(
+            read(
+                &config,
+                Query {
+                    generation: Some(2),
+                    page: "system".into(),
+                    revision: Some("stale".into()),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err()
+        );
+    }
+
     #[test]
     fn all_retained_generations_and_divergent_runtime_states() {
         let root = tempfile::tempdir().unwrap();
