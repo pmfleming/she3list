@@ -10,6 +10,7 @@
   fallbacks,
   deploymentLockFile ? "/run/lock/nixos-deployment/lock",
   notificationOwner ? "desktop",
+  packageRegistry ? { architecture = pkgs.stdenv.hostPlatform.system; sources = { }; packages = [ ]; },
 }:
 let
   inherit (pkgs) lib;
@@ -25,6 +26,7 @@ let
   configuration = pkgs.writeText "update-worker-config.json" (
     builtins.toJSON {
       flake_directory = "/etc/nixos";
+      package_registry = packageRegistry;
       state_directory = "/var/lib/nixos-delayed-updates-v2";
       ai_state_directory = "/var/lib/nixos-ai-tools";
       inherit username;

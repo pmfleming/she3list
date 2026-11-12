@@ -4,6 +4,8 @@ use std::path::PathBuf;
 /// Embedded by the Nix build; never read from caller-controlled environment/CLI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(default)]
+    pub package_registry: crate::availability::Registry,
     pub flake_directory: PathBuf,
     pub state_directory: PathBuf,
     pub ai_state_directory: PathBuf,
@@ -25,6 +27,7 @@ pub struct Config {
 }
 impl Config {
     pub fn validate(&self) -> anyhow::Result<()> {
+        self.package_registry.validate()?;
         for path in [
             &self.flake_directory,
             &self.state_directory,

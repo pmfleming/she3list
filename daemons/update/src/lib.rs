@@ -1,4 +1,5 @@
 pub mod application_releases;
+pub mod availability;
 pub mod cli;
 pub mod config;
 pub mod encoding;

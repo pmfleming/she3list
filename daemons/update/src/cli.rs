@@ -23,6 +23,26 @@ fn privileged() -> Result<()> {
     Ok(())
 }
 pub async fn worker(args: &[String]) -> Result<i32> {
+    if args == ["package-status", "--json"] {
+        let config = config()?;
+        println!(
+            "{}",
+            serde_json::to_string(&crate::availability::Ledger::load(
+                &config.state_directory.join("packages")
+            )?)?
+        );
+        return Ok(0);
+    }
+    if args == ["check-packages"] {
+        let config = config()?;
+        privileged()?;
+        let ledger = crate::availability::discover(
+            &config,
+            &crate::process::Runner::new(config.runtime_path.as_str()),
+        )
+        .await?;
+        return Ok(if ledger.errors.is_empty() { 0 } else { 1 });
+    }
     if args == ["--help"] || args.is_empty() {
         println!(
             "update-worker: status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime | export-state"

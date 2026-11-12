@@ -4,6 +4,7 @@ use std::path::Path;
 
 pub fn config(root: &Path) -> Config {
     Config {
+        package_registry: Default::default(),
         flake_directory: root.join("flake"),
         state_directory: root.join("state"),
         ai_state_directory: root.join("ai"),

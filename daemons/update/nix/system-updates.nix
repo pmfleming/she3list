@@ -34,6 +34,7 @@ in
       };
     };
     services = {
+      nixos-package-availability = mkService "Observe package versions independently of rebuild approval" "check-packages";
       "nixos-update-observations@" = {
         description = "Read public update observations for one local connection";
         serviceConfig = {
@@ -108,6 +109,11 @@ in
     };
 
     timers = {
+      nixos-package-availability = systemdLib.timer "Observe configured package sources hourly" {
+        OnBootSec = "5min";
+        OnUnitActiveSec = "1h";
+        Persistent = false;
+      };
       nixos-update-application-releases = systemdLib.timer "Refresh cached application release metadata" {
         OnBootSec = "10min";
         OnUnitActiveSec = "1h";
