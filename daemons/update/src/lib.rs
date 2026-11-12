@@ -10,6 +10,7 @@ pub mod job;
 pub mod manifest;
 pub mod package_plan;
 pub mod policy;
+pub mod policy_service;
 pub mod process;
 pub mod readiness;
 pub mod source;

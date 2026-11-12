@@ -188,7 +188,10 @@ async fn observe_source(
     let packages: Vec<_> = registry
         .packages
         .iter()
-        .filter(|p| p.policy.source == source && p.policy.lane != Lane::Local)
+        .filter(|p| {
+            (p.policy.source == source || p.policy.lane == Lane::Component)
+                && p.policy.lane != Lane::Local
+        })
         .collect();
     let temporary = tempfile::tempdir()?;
     let input = temporary.path().join("registry.json");
@@ -218,13 +221,20 @@ async fn observe_source(
 
 pub async fn discover(config: &Config, runner: &Runner) -> Result<Ledger> {
     config.package_registry.validate()?;
+    let mut registry = config.package_registry.clone();
+    let (_, policies) = crate::package_plan::policies(config)?;
+    for entry in &mut registry.packages {
+        if let Some(policy) = policies.iter().find(|p| p.package == entry.policy.package) {
+            entry.policy = policy.clone();
+        }
+    }
     let directory = config.state_directory.join("packages");
     fs::private_directory(&directory)?;
     let _lock = fs::lock(&directory.join("availability.lock"), true)?
         .context("package discovery is already running")?;
     let mut ledger = Ledger::load(&directory)?;
     for source in config.package_registry.sources.keys() {
-        match observe_source(&config.package_registry, source, runner).await {
+        match observe_source(&registry, source, runner).await {
             Ok((path, packages)) => {
                 let at = crate::job::now();
                 let roots = directory.join("sources");

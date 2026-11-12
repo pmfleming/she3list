@@ -72,6 +72,12 @@ pub fn make(config: &Config, at: u64) -> Result<Plan> {
     let (policy_hash, policies) = policies(config)?;
     let mut selections = Vec::new();
     for policy in policies {
+        let mut policy = policy;
+        // An independent AI pin applies to that profile. The immutable fallback
+        // still comes from its Nix provider and is labelled separately in reads.
+        if policy.lane == crate::policy::Lane::Ai {
+            policy.pin = None;
+        }
         match resolve(&policy, &ledger.candidates, at)? {
             Selection::Selected { candidate, .. } => selections.push(candidate),
             Selection::PinUnavailable => bail!("pinned release unavailable for {}", policy.package),
@@ -90,7 +96,12 @@ pub fn verify(config: &Config, plan: &Plan, at: u64) -> Result<()> {
         plan.schema_version == 1 && plan.selections.len() <= 4096,
         "invalid package plan"
     );
-    let (hash, policies) = policies(config)?;
+    let (hash, mut policies) = policies(config)?;
+    for policy in &mut policies {
+        if policy.lane == crate::policy::Lane::Ai {
+            policy.pin = None;
+        }
+    }
     ensure!(
         hash == plan.policy_hash,
         "package policy changed during build"

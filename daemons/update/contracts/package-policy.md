@@ -25,3 +25,11 @@ policy changes invalidate built results, not availability evidence. Neither
 public observations nor app-daemon's user database authorize privileged changes.
 Policy mutations validate identities and an expected policy revision at the
 update owner. Existing deployment locks, approvals and recovery remain binding.
+
+The app Settings panel resolves installation paths against the active immutable
+inventory, then calls a bounded root-owned Unix socket. Peer credentials must
+match the configured source user. Requests contain an allowlisted package/source,
+optional known release, and expected policy revision. The deployment and per-tool
+locks serialize changes with activation. Saves never modify availability records.
+AI pins hold the independently installed provider release; its NixOS fallback is
+separate. Unpinning also clears a rollback hold. Read replies do not authorize writes.

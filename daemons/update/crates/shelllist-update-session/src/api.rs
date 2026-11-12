@@ -4,6 +4,8 @@ use serde_json::Value;
 
 pub async fn dispatch(method: &str, params: Value) -> Value {
     let (result, code) = match method {
+        "updates.getPackagePolicy" => (crate::policy::get(params).await, "package-policy-error"),
+        "updates.setPackagePolicy" => (crate::policy::set(params).await, "package-policy-error"),
         "updates.listGenerations" => (
             crate::generations::get(params, false).await,
             "generation-list-error",

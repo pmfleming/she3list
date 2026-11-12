@@ -60,6 +60,32 @@ async fn update_inner(
     state.latest_release = Some(release);
     state.last_successful_check = Some(now());
     profiles.save(state)?;
+    if let Some(package) = profiles
+        .config
+        .package_registry
+        .packages
+        .iter()
+        .find(|p| crate::policy_service::tool(&p.policy.package) == Some(tool))
+    {
+        if let Some(policy) = crate::package_plan::policies(profiles.config)?
+            .1
+            .into_iter()
+            .find(|p| p.package == package.policy.package)
+        {
+            if let Some(pin) = policy.pin {
+                ensure!(
+                    state
+                        .installed_version
+                        .as_deref()
+                        .is_some_and(|v| crate::fs::hash(v.as_bytes()) == pin),
+                    "pinned AI release is not installed"
+                );
+                state.phase = ToolPhase::Held;
+                state.error = Some("Pinned in the app panel".into());
+                return Ok(false);
+            }
+        }
+    }
     if state.hold.is_some() {
         state.phase = ToolPhase::Held;
         state.error = Some(format!(

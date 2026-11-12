@@ -23,6 +23,27 @@ fn privileged() -> Result<()> {
     Ok(())
 }
 pub async fn worker(args: &[String]) -> Result<i32> {
+    if args == ["policy-service"] {
+        privileged()?;
+        crate::policy_service::serve(&config()?)?;
+        return Ok(0);
+    }
+    if let [operation, params] = args
+        && operation == "package-policy"
+    {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Query {
+            package: String,
+            store_path: Option<String>,
+        }
+        let query: Query = serde_json::from_str(params)?;
+        println!(
+            "{}",
+            crate::policy_service::view(&config()?, &query.package, query.store_path.as_deref())?
+        );
+        return Ok(0);
+    }
     if let [operation, params] = args
         && operation == "generation-read"
     {

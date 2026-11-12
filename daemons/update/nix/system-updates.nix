@@ -21,6 +21,10 @@ in
   environment.systemPackages = [ updateWorker ];
 
   systemd = {
+    sockets.nixos-package-policy = {
+      wantedBy = [ "sockets.target" ];
+      socketConfig = { ListenStream = "/run/nixos-package-policy.sock"; SocketMode = "0660"; SocketGroup = "wheel"; Accept = true; MaxConnections = 4; };
+    };
     sockets.nixos-update-observations = {
       description = "Public update observation reader";
       wantedBy = [ "sockets.target" ];
@@ -34,6 +38,22 @@ in
       };
     };
     services = {
+      "nixos-package-policy@" = {
+        description = "Validated package policy request";
+        serviceConfig = {
+          ExecStart = "${updateWorker}/bin/update-worker policy-service";
+          StandardInput = "socket";
+          StandardOutput = "inherit";
+          StandardError = "journal";
+          RuntimeMaxSec = "3s";
+          StateDirectory = [ "nixos-delayed-updates-v2" "nixos-ai-tools" ];
+          NoNewPrivileges = true;
+          ProtectSystem = "strict";
+          ProtectHome = "read-only";
+          PrivateTmp = true;
+          RestrictAddressFamilies = [ "AF_UNIX" ];
+        };
+      };
       nixos-package-availability = mkService "Observe package versions independently of rebuild approval" "check-packages";
       "nixos-update-observations@" = {
         description = "Read public update observations for one local connection";
