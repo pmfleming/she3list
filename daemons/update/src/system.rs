@@ -23,6 +23,8 @@ struct Queue {
 }
 #[derive(Serialize, Deserialize)]
 struct Ready {
+    #[serde(default)]
+    packages: Option<crate::package_plan::Plan>,
     revision: String,
     source_hash: String,
     lock: Vec<u8>,
@@ -251,7 +253,6 @@ impl System<'_> {
             &transaction::approval(stage.revision, system, &lock, source_hash),
         )?;
         self.clear_ready()?;
-        self.clear_queue()?;
         self.status.phase(Phase::Approved)
     }
     async fn baseline(&self) -> Result<Option<Stage>> {
@@ -346,6 +347,9 @@ impl System<'_> {
         Ok(false)
     }
     async fn check(&mut self, auto: bool) -> Result<()> {
+        if !self.config.package_registry.packages.is_empty() {
+            return self.check_packages(auto).await;
+        }
         self.invalidate_readiness()?;
         self.status.phase(Phase::Checking)?;
         let Some(mut stage) = self.baseline().await? else {
@@ -358,13 +362,15 @@ impl System<'_> {
             return self.status.phase(Phase::Ready);
         }
         let queue = self.read::<Queue>("queue.json")?;
-        let Some(queue) =
-            queue.filter(|q| q.revision == stage.revision && locks_match(&q.base, &live))
-        else {
+        let Some(mut queue) = queue.filter(|q| locks_match(&q.base, &live)) else {
             self.clear_queue()?;
             self.seed(stage).await?;
             return self.record_check();
         };
+        if queue.revision != stage.revision {
+            queue.revision = stage.revision.clone();
+            self.save_queue(&queue)?;
+        }
         if now()
             .checked_sub(queue.first_seen)
             .is_none_or(|age| age < self.config.delay_seconds)
@@ -375,6 +381,7 @@ impl System<'_> {
         let source_hash = stage.identity()?;
         let candidate = self.build(&mut stage, &queue.lock).await?;
         self.save_ready(&Ready {
+            packages: None,
             revision: stage.revision,
             source_hash,
             lock: candidate,
@@ -385,13 +392,79 @@ impl System<'_> {
         self.record_check()?;
         self.status.phase(Phase::Ready)
     }
+    async fn check_packages(&mut self, auto: bool) -> Result<()> {
+        self.invalidate_readiness()?;
+        self.status.phase(Phase::Checking)?;
+        let ledger = crate::availability::discover(self.config, self.runner).await?;
+        ensure!(
+            ledger.errors.is_empty(),
+            "package discovery failed: {:?}",
+            ledger.errors
+        );
+        let Some(mut stage) = self.baseline().await? else {
+            return self.status.phase(Phase::Blocked);
+        };
+        let live = stage.lock()?;
+        let mut queue = self.read::<Queue>("queue.json")?;
+        if queue.as_ref().is_none_or(|q| !locks_match(&q.base, &live)) {
+            self.seed(stage).await?;
+            stage = self
+                .baseline()
+                .await?
+                .context("baseline changed during discovery")?;
+            queue = self.read::<Queue>("queue.json")?;
+        }
+        let matured = queue.as_ref().filter(|q| {
+            now()
+                .checked_sub(q.first_seen)
+                .is_some_and(|age| age >= self.config.delay_seconds)
+        });
+        let plan = crate::package_plan::make(self.config, now())?;
+        if matured.is_none() && crate::package_plan::same_installed(self.config, &plan) {
+            self.clear_ready()?;
+            self.record_check()?;
+            return self.status.phase(if queue.is_some() {
+                Phase::Queued
+            } else {
+                Phase::Current
+            });
+        }
+        let source_hash = stage.identity()?;
+        let lock = matured.map_or(live.as_slice(), |q| q.lock.as_slice());
+        let candidate = self
+            .build_with_packages(&mut stage, lock, Some(&plan))
+            .await?;
+        self.save_ready(&Ready {
+            packages: Some(plan),
+            revision: stage.revision,
+            source_hash,
+            lock: candidate,
+            base_hash: hash(&live),
+            created_at: now(),
+            auto_apply: auto,
+        })?;
+        self.record_check()?;
+        self.status.phase(Phase::Ready)
+    }
     async fn build(&mut self, stage: &mut Stage, queued_lock: &[u8]) -> Result<Vec<u8>> {
+        self.build_with_packages(stage, queued_lock, None).await
+    }
+    async fn build_with_packages(
+        &mut self,
+        stage: &mut Stage,
+        queued_lock: &[u8],
+        packages: Option<&crate::package_plan::Plan>,
+    ) -> Result<Vec<u8>> {
         stage.replace_lock(queued_lock)?;
         self.source().prepare(stage).await?;
         let candidate = self.update_lock(stage, &[MANAGED]).await?;
         stage.replace_lock(&candidate)?;
         self.source().prepare(stage).await?;
         self.clear_ready()?;
+        if let Some(plan) = packages {
+            crate::package_plan::verify(self.config, plan, now())?;
+            crate::package_plan::inject(&stage.path, plan)?;
+        }
         self.status.phase(Phase::Building)?;
         let flake = format!("path:{}", stage.path.display());
         self.runner
@@ -436,6 +509,10 @@ impl System<'_> {
         );
         stage.replace_lock(&ready.lock)?;
         self.source().prepare(stage).await?;
+        if let Some(plan) = &ready.packages {
+            crate::package_plan::verify(self.config, plan, now())?;
+            crate::package_plan::inject(&stage.path, plan)?;
+        }
         let output = match self
             .build_system(stage, &["--no-link".as_ref(), "--print-out-paths".as_ref()])
             .await

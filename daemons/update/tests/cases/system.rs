@@ -224,6 +224,39 @@ async fn changed_approved_baseline_discards_the_old_quarantine_candidate() {
 }
 
 #[tokio::test]
+async fn daily_local_rebuilds_preserve_age_and_build_against_new_baseline() {
+    let f = Fixture::system().await;
+    f.system_job(Job::Check(true)).await.unwrap();
+    let original = f.json("state/delayed/queue.json");
+    for day in 12..=13 {
+        fs::write(
+            f.root().join("flake/source"),
+            format!("local work on November {day}"),
+        )
+        .unwrap();
+        f.commit(&format!("local rebuild {day}"));
+        f.approve().await;
+        assert_eq!(
+            f.json("state/delayed/queue.json")["first_seen"],
+            original["first_seen"]
+        );
+        f.system_job(Job::Check(true)).await.unwrap();
+        let current = f.json("state/delayed/queue.json");
+        assert_eq!(current["first_seen"], original["first_seen"]);
+        assert_eq!(current["lock"], original["lock"]);
+    }
+    let mut matured = f.json("state/delayed/queue.json");
+    matured["first_seen"] = (update_worker::job::now() - f.config.delay_seconds).into();
+    f.write_json("state/delayed/queue.json", &matured);
+    f.system_job(Job::Check(true)).await.unwrap();
+    assert_eq!(f.json("status.json")["phase"], "ready");
+    assert_eq!(
+        f.json("state/delayed/ready.json")["revision"],
+        f.git(&["rev-parse", "HEAD"])
+    );
+}
+
+#[tokio::test]
 async fn verification_requires_one_absolute_existing_switchable_output() {
     for mode in [
         "relative",

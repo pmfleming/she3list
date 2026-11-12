@@ -127,6 +127,10 @@ impl Ledger {
                 && old.architecture == candidate.architecture
                 && old.release == candidate.release
         }) {
+            if old.derivation == candidate.derivation {
+                candidate.source_path = old.source_path.clone();
+                candidate.sequence = old.sequence;
+            }
             // A source/recipe update may change the exact derivation without
             // changing how long this release has been available.
             if old.available_since <= candidate.available_since {

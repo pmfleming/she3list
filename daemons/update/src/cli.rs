@@ -6,7 +6,7 @@ use crate::{
     vendor::{self, Operation},
     worker,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 fn config() -> Result<Config> {
     let config: Config =
@@ -23,6 +23,34 @@ fn privileged() -> Result<()> {
     Ok(())
 }
 pub async fn worker(args: &[String]) -> Result<i32> {
+    if args == ["resolve-packages"] {
+        let config = config()?;
+        privileged()?;
+        let ledger = crate::availability::discover(
+            &config,
+            &crate::process::Runner::new(config.runtime_path.as_str()),
+        )
+        .await?;
+        ensure!(
+            ledger.errors.is_empty(),
+            "package discovery failed: {:?}",
+            ledger.errors
+        );
+        println!(
+            "{}",
+            serde_json::to_string(&crate::package_plan::make(&config, crate::job::now())?)?
+        );
+        return Ok(0);
+    }
+    if let [operation, path] = args
+        && operation == "verify-package-plan"
+    {
+        privileged()?;
+        let plan =
+            crate::fs::read_json(std::path::Path::new(path))?.context("package plan missing")?;
+        crate::package_plan::verify(&config()?, &plan, crate::job::now())?;
+        return Ok(0);
+    }
     if args == ["package-status", "--json"] {
         let config = config()?;
         println!(

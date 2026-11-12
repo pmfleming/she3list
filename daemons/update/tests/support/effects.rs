@@ -323,6 +323,23 @@ impl Effect {
             "descendants" | "orphan" => self.descendants().await?,
             "worker" => {
                 let config = serde_json::from_slice(&fs::read(self.path("config.json"))?)?;
+                if args == ["resolve-packages"] {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&update_worker::package_plan::make(
+                            &config,
+                            update_worker::job::now()
+                        )?)?
+                    );
+                    return Ok(0);
+                }
+                if let [operation, path] = args
+                    && operation == "verify-package-plan"
+                {
+                    let plan = serde_json::from_slice(&fs::read(path)?)?;
+                    update_worker::package_plan::verify(&config, &plan, update_worker::job::now())?;
+                    return Ok(0);
+                }
                 if args.first().is_some_and(|s| s == "source") {
                     println!(
                         "{}",

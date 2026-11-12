@@ -117,6 +117,7 @@ rebuild_stage=initialization
 session_result='not reached'
 baseline_result='not reached'
 snapshot_dir=
+package_plan=
 cache_pending=
 sudo_keepalive_pid=
 
@@ -190,6 +191,7 @@ finish() {
   system_after=$(readlink -f /run/current-system 2>/dev/null || true)
   release_deployment_lock
   [[ -z $snapshot_dir ]] || rm -rf -- "$snapshot_dir"
+  [[ -z $package_plan ]] || rm -f -- "$package_plan"
   [[ -z $cache_pending ]] || rm -rf -- "$cache_pending"
 
   # Close the pipe and wait for tee so every final build event is available to
@@ -296,6 +298,11 @@ sudo_keepalive_pid=$!
 
 stage 'Acquiring the shared deployment lock'
 acquire_deployment_lock
+system_before=$(readlink -f /run/current-system 2>/dev/null || true)
+
+stage 'Resolving eligible package versions'
+package_plan=$(mktemp)
+/run/wrappers/bin/sudo "$source_state_helper" resolve-packages > "$package_plan"
 
 # CO-DEVELOPMENT INVARIANT: every daemon uses ONE current local framework.
 # Include tracked uncommitted edits. Snapshot once so edits during a long check
@@ -308,6 +315,8 @@ snapshot_json=$("$source_state_helper" source prepare \
 printf '%s\n' "$snapshot_json" > "$snapshot_dir/snapshot.json"
 printf '%s\n' "$snapshot_json" | jq 'del(.sourceManifest)' >> "$log_file"
 snapshot_flake=$(jq -er .flake <<< "$snapshot_json")
+cp "$package_plan" "${snapshot_flake#path:}/.update-packages.json"
+rm -f -- "$package_plan"
 if [[ $(jq -r '.baseline.eligible' <<< "$snapshot_json") == false ]]; then
   printf 'Baseline capture: %s\n' "$(jq -r '.baseline.reason' <<< "$snapshot_json")"
   [[ $baseline_policy != require-baseline ]] || exit 1
@@ -365,6 +374,7 @@ done
 switch_status=0
 failed_stage=
 stage 'Switching the checked NixOS generation'
+/run/wrappers/bin/sudo "$source_state_helper" verify-package-plan "${snapshot_flake#path:}/.update-packages.json"
 if run_logged /run/wrappers/bin/sudo nixos-rebuild switch --store-path "$system_path" --no-reexec; then
   deployed=true
   python3 "$report_helper" sources save "$snapshot_dir/snapshot.json" "$log_dir/last-sources.json" \
