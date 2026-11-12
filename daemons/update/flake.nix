@@ -16,6 +16,7 @@
     lib.deploymentLock = import ./nix/deployment-lock.nix;
     nixosModules.generationRetention = import ./nix/generation-retention.nix;
     lib.mkRebuild = import ./nix/rebuild-package.nix;
+    lib.packageSelections = import ./nix/package-selections.nix;
     # Independent unprivileged maintenance; never dispatched by the root worker.
     nixosModules.inventory = import ./nix/application-inventory.nix;
     nixosModules.system = import ./nix/system-updates.nix;

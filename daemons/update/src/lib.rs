@@ -7,6 +7,7 @@ mod history;
 pub mod job;
 pub mod manifest;
 pub mod process;
+pub mod policy;
 pub mod readiness;
 pub mod source;
 pub mod status;
