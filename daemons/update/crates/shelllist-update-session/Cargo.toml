@@ -19,6 +19,7 @@ shelllist-update-status = { path = "../shelllist-update-status" }
 shelllist-daemon-core = { path = "../../../daemon-framework/crates/shelllist-daemon-core" }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zbus = { version = "5.18", features = ["tokio"] }
 
 [dev-dependencies]

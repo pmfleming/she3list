@@ -374,21 +374,13 @@ pub async fn read_log(params: Value) -> Result<Value> {
             .await?;
         return Ok(json!({"log":{"run_id":job.id,"text":text,"truncated":truncated}}));
     }
-    ensure!(
-        !job.boot_id.is_empty()
-            && job.boot_id.len() <= 40
-            && job
-                .boot_id
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() || b == b'-'),
-        "Invalid boot identity"
-    );
+    let boot_id = journal_boot_id(&job.boot_id)?;
     let read = async {
         let mut command = tokio::process::Command::new("journalctl");
         command
             .args(["--no-pager", "--quiet", "-n", "100", "--output=short-iso"])
             .arg(format!("_PID={}", job.pid))
-            .arg(format!("_BOOT_ID={}", job.boot_id))
+            .arg(format!("_BOOT_ID={boot_id}"))
             .arg(format!("--since=@{}", job.started_at))
             .kill_on_drop(true)
             .stdout(std::process::Stdio::piped())
@@ -424,11 +416,44 @@ pub async fn read_log(params: Value) -> Result<Value> {
         .context("Worker journal read timed out")?
 }
 
+/// Workers record `/proc/sys/kernel/random/boot_id` (dashed UUID), but journald
+/// stores `_BOOT_ID` as 32 bare hex digits. A dashed match silently returns no
+/// entries, which made every worker run log appear empty.
+fn journal_boot_id(recorded: &str) -> Result<String> {
+    let bare: String = recorded.chars().filter(|c| *c != '-').collect();
+    ensure!(
+        recorded.len() <= 40 && bare.len() == 32 && bare.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid boot identity"
+    );
+    Ok(bare.to_ascii_lowercase())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Catalog, Entry, Query, StaleCursor, load, page};
     use chrono::TimeZone;
     use serde_json::{Value, json};
+
+    #[test]
+    fn journal_boot_identity_matches_journald_encoding() {
+        let recorded = "9f818b0b-a892-455d-ae13-e2b94d51f454";
+        assert_eq!(
+            super::journal_boot_id(recorded).unwrap(),
+            "9f818b0ba892455dae13e2b94d51f454"
+        );
+        assert_eq!(
+            super::journal_boot_id("9F818B0BA892455DAE13E2B94D51F454").unwrap(),
+            "9f818b0ba892455dae13e2b94d51f454"
+        );
+        for invalid in [
+            "",
+            "abc",
+            "9f818b0b-a892-455d-ae13-e2b94d51f45z",
+            &"a".repeat(41),
+        ] {
+            assert!(super::journal_boot_id(invalid).is_err(), "{invalid}");
+        }
+    }
 
     fn request(catalog: Catalog, params: Value) -> anyhow::Result<Value> {
         page(catalog, serde_json::from_value(params)?)
