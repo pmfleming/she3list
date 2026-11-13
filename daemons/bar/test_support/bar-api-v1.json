@@ -3800,6 +3800,14 @@
           "run_id": "boot-123-run"
         },
         "result": "log"
+      },
+      {
+        "name": "updates.runAction",
+        "params": {
+          "action": "check-ai-tools",
+          "tool": null
+        },
+        "result": "action"
       }
     ],
     "protocol": "bar-api",

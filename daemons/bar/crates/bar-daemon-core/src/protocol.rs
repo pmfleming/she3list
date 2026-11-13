@@ -243,6 +243,7 @@ pub const METHODS: &[&str] = &[
     "updates.getPackagePolicy",
     "updates.setPackagePolicy",
     "updates.readLog",
+    "updates.runAction",
 ];
 /// Complete ordered event-stream registry for protocol version 1.
 pub const STREAMS: &[&str] = &read_wire::STREAM_NAMES;
@@ -377,7 +378,8 @@ pub fn registry() -> Value {
             {"name":"updates.getGeneration","params":{"generation":1,"page":"system","offset":0,"query":"","revision":null},"result":"generation"},
             {"name":"updates.getPackagePolicy","params":{"package":"","store_path":null},"result":"package_policy"},
             {"name":"updates.setPackagePolicy","params":{"package":"","source":"stable","pin":null,"expected_revision":0},"result":"package_policy"},
-            { "name": "updates.readLog", "params": { "run_id": "boot-123-run" }, "result": "log" }
+            { "name": "updates.readLog", "params": { "run_id": "boot-123-run" }, "result": "log" },
+            { "name": "updates.runAction", "params": { "action": "check-ai-tools", "tool": null }, "result": "action" }
         ],
         "streams": STREAMS.iter().map(|name| stream_metadata(name)).collect::<Vec<_>>()
     })
@@ -730,7 +732,10 @@ mod tests {
         let actual = generated_contract_fixture();
         if std::env::var_os("BAR_DAEMON_UPDATE_CONTRACT_FIXTURE").is_some() {
             std::fs::write(
-                "test_support/bar-api-v1.json",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../test_support/bar-api-v1.json"
+                ),
                 format!("{}\n", serde_json::to_string_pretty(&actual)?),
             )
             .expect("write contract fixture");

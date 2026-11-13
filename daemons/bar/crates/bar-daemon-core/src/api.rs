@@ -199,9 +199,14 @@ impl ApiService {
                 self.notifications.dispatch(method, params).await
             }
             "updates.refresh" => self.effects.updates_refresh().await,
-            "updates.getOverview" | "updates.readLog" | "updates.queryHistory" | "updates.listGenerations" | "updates.getGeneration" | "updates.getPackagePolicy" | "updates.setPackagePolicy" => {
-                updates::dispatch(method, params).await
-            }
+            "updates.getOverview"
+            | "updates.readLog"
+            | "updates.queryHistory"
+            | "updates.listGenerations"
+            | "updates.getGeneration"
+            | "updates.getPackagePolicy"
+            | "updates.setPackagePolicy"
+            | "updates.runAction" => updates::dispatch(method, params).await,
             _ => unsupported_method(method),
         };
         // Cached projections already captured health + publication atomically.
@@ -241,9 +246,14 @@ impl ApiService {
             "brightness.adjust" => self.effects.brightness_adjust(params).await,
             "brightness.set" => self.effects.brightness_set(params).await,
             "updates.refresh" => self.effects.updates_refresh().await,
-            "updates.getOverview" | "updates.readLog" | "updates.queryHistory" | "updates.listGenerations" | "updates.getGeneration" | "updates.getPackagePolicy" | "updates.setPackagePolicy" => {
-                updates::dispatch(method, params).await
-            }
+            "updates.getOverview"
+            | "updates.readLog"
+            | "updates.queryHistory"
+            | "updates.listGenerations"
+            | "updates.getGeneration"
+            | "updates.getPackagePolicy"
+            | "updates.setPackagePolicy"
+            | "updates.runAction" => updates::dispatch(method, params).await,
             _ => unsupported_method(method),
         };
         self.finish_response(method, response).await
