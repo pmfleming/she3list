@@ -19,8 +19,7 @@ async fn main() -> Result<()> {
     }
     let path = std::env::var("STORAGE_DAEMON_CONFIG")
         .unwrap_or_else(|_| "/etc/storage-daemon.json".into());
-    let config: Config = state::load(Path::new(&path))?.context("Storage configuration missing")?;
-    config.validate()?;
+    let config = state::load_config(Path::new(&path))?;
     match command.as_str() {
         "daemon" => service::serve(config).await,
         "scan" | "inventory" => {

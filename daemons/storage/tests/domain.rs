@@ -423,3 +423,15 @@ fn only_explicitly_completed_log_batches_are_eligible() {
     fs::write(logs.join("report.md"), "evidence").unwrap();
     assert!(preview(&c).candidates.is_empty());
 }
+
+#[test]
+fn configuration_follows_nixos_etc_symlink() {
+    let (_fixture, config) = fixture();
+    let real = config.home.join("static-storage-daemon.json");
+    fs::write(&real, serde_json::to_vec(&config).unwrap()).unwrap();
+    let link = config.home.join("storage-daemon.json");
+    symlink(&real, &link).unwrap();
+    assert_eq!(state::load_config(&link).unwrap().home, config.home);
+    // Private state keeps its no-follow reader.
+    assert!(state::load::<Config>(&link).is_err());
+}

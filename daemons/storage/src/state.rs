@@ -10,6 +10,24 @@ use std::{
 pub fn directory(config: &Config) -> PathBuf {
     config.home.join(".local/state/storage-daemon")
 }
+// Configuration is administrator-owned and, on NixOS, /etc/<name> is always a
+// symlink into /etc/static. Follow it, unlike private state files, which keep
+// the no-follow reader.
+pub fn load_config(path: &Path) -> Result<Config> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(|error| anyhow::anyhow!("Storage configuration {}: {error}", path.display()))?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= 1024 * 1024,
+        "Storage configuration exceeds limit"
+    );
+    let config: Config = serde_json::from_slice(&bytes)?;
+    config.validate()?;
+    Ok(config)
+}
 pub fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     read_bytes_bounded(path, 16 * 1024 * 1024)?
         .map(|bytes| Ok(serde_json::from_slice(&bytes)?))
