@@ -78,6 +78,37 @@ fn recent(root: &Path, manual: Option<&Path>, now: Instant) -> Option<Arc<Catalo
         .map(|s| Arc::clone(&s.catalog))
 }
 
+/// Catalog versions recently served to history pages, keyed by content hash,
+/// so a client can finish paging the version it started on. Bounded in count
+/// and age: a catalog is at most ~1.5 MiB in memory.
+const PIN_LIMIT: usize = 4;
+const PIN_AGE: Duration = Duration::from_secs(10 * 60);
+static PINNED: Mutex<Vec<(u64, Instant, Arc<Catalog>)>> = Mutex::new(Vec::new());
+
+fn pins() -> std::sync::MutexGuard<'static, Vec<(u64, Instant, Arc<Catalog>)>> {
+    PINNED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(super) fn pin(hash: u64, catalog: Arc<Catalog>) {
+    let now = Instant::now();
+    let mut pins = pins();
+    pins.retain(|(seen, at, _)| *seen != hash && now.saturating_duration_since(*at) < PIN_AGE);
+    if pins.len() >= PIN_LIMIT {
+        pins.remove(0);
+    }
+    pins.push((hash, now, catalog));
+}
+
+pub(super) fn pinned(hash: u64) -> Option<Arc<Catalog>> {
+    let now = Instant::now();
+    pins()
+        .iter()
+        .find(|(seen, at, _)| *seen == hash && now.saturating_duration_since(*at) < PIN_AGE)
+        .map(|(_, _, catalog)| Arc::clone(catalog))
+}
+
 /// Blocking: call from the bounded reader pool.
 pub(super) fn catalog(root: &Path, manual: Option<&Path>) -> Arc<Catalog> {
     if let Some(catalog) = recent(root, manual, Instant::now()) {

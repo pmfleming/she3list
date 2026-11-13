@@ -169,7 +169,7 @@ async fn query_with(
     let query: Query = serde_json::from_value(params)?;
     let prepared = query.prepare(chrono::Local::now())?;
     super::reader::bounded("Update history read timed out", move || {
-        prepared.page(&load())
+        prepared.page_pinned(load())
     })
     .await
 }
@@ -235,6 +235,12 @@ impl Query {
             "Invalid history anchors"
         );
         Ok(limit)
+    }
+
+    /// The catalog version a continuation cursor was issued against, if any.
+    fn cursor_catalog(&self) -> Option<u64> {
+        let cursor = self.cursor.as_deref()?;
+        u64::from_str_radix(cursor.get(..16)?, 16).ok()
     }
 
     fn offset(&self, revision: &str) -> Result<usize> {
@@ -307,22 +313,52 @@ fn page_at(catalog: Catalog, query: Query, now: chrono::DateTime<chrono::Local>)
     query.prepare(now)?.page(&catalog)
 }
 
+fn catalog_hash(catalog: &Catalog) -> Result<u64> {
+    Ok(super::json::Measure::of(&catalog.entries)?.hash.finish())
+}
+
 impl PreparedQuery {
+    /// Continuation pages are served from the catalog version their cursor was
+    /// issued against. Clients require a stable revision and total across a
+    /// window, so before this every new or progressing run (an AI check every
+    /// 15 minutes) invalidated "Load older". The cursor's leading 16 hex digits
+    /// name that version; unknown or expired versions fall back to the current
+    /// catalog, whose different revision still reports a stale cursor.
+    fn page_pinned(self, current: std::sync::Arc<Catalog>) -> Result<Value> {
+        let current_hash = catalog_hash(&current)?;
+        let (catalog, hash) = match self.query.cursor_catalog() {
+            Some(hash) if hash != current_hash => match super::snapshot::pinned(hash) {
+                Some(pinned) => (pinned, hash),
+                None => (current, current_hash),
+            },
+            _ => (current, current_hash),
+        };
+        super::snapshot::pin(hash, std::sync::Arc::clone(&catalog));
+        self.page_hashed(&catalog, hash)
+    }
+
+    #[cfg(test)]
     fn page(self, catalog: &Catalog) -> Result<Value> {
+        let hash = catalog_hash(catalog)?;
+        self.page_hashed(catalog, hash)
+    }
+
+    fn page_hashed(self, catalog: &Catalog, catalog_hash: u64) -> Result<Value> {
         let Self {
             query,
             search,
             limit,
             now,
         } = self;
-        let mut hasher = super::json::Measure::of(&catalog.entries)?.hash;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        catalog_hash.hash(&mut hasher);
         query.query.hash(&mut hasher);
         query.run_id.hash(&mut hasher);
         query.lane.hash(&mut hasher);
         query.outcome.hash(&mut hasher);
         query.anchor_ids.hash(&mut hasher);
         search.hash(&mut hasher); // Relative dates fence cursors across local midnight.
-        let revision = format!("{:016x}", hasher.finish());
+        let revision = format!("{catalog_hash:016x}{:016x}", hasher.finish());
         let offset = query.offset(&revision)?;
         let matching: Vec<&Entry> = catalog
             .entries
@@ -453,6 +489,57 @@ mod tests {
         ] {
             assert!(super::journal_boot_id(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn continuation_pages_survive_new_runs_with_the_revision_and_total_they_started() {
+        use super::super::catalog::test_entry;
+        use std::sync::Arc;
+        let catalog = |ids: &[(&str, u64)]| Catalog {
+            available: true,
+            entries: ids
+                .iter()
+                .map(|(id, at)| test_entry(id, *at, "tool", None))
+                .collect(),
+            ..Default::default()
+        };
+        let paged = |current: &Arc<Catalog>, cursor: Option<&str>| {
+            let query = Query {
+                limit: Some(2),
+                cursor: cursor.map(Into::into),
+                ..Default::default()
+            };
+            query
+                .prepare(chrono::Local::now())
+                .and_then(|q| q.page_pinned(Arc::clone(current)))
+        };
+        // Unique identities: the pin store is process-wide.
+        let first = Arc::new(catalog(&[("pin-c", 30), ("pin-b", 20), ("pin-a", 10)]));
+        let page1 = paged(&first, None).unwrap();
+        let cursor = page1["history"]["cursor"].as_str().unwrap().to_owned();
+        // A new run is recorded before the client asks for older entries.
+        let newer = Arc::new(catalog(&[
+            ("pin-d", 40),
+            ("pin-c", 30),
+            ("pin-b", 20),
+            ("pin-a", 10),
+        ]));
+        let page2 = paged(&newer, Some(&cursor)).unwrap();
+        assert_eq!(page2["history"]["revision"], page1["history"]["revision"]);
+        assert_eq!(page2["history"]["total"], 3, "total of the version paged");
+        assert_eq!(page2["history"]["entries"][0]["job"]["id"], "pin-a");
+        assert!(page2["history"]["cursor"].is_null());
+        // A fresh first page sees the new run under a new revision.
+        let fresh = paged(&newer, None).unwrap();
+        assert_ne!(fresh["history"]["revision"], page1["history"]["revision"]);
+        assert_eq!(fresh["history"]["total"], 4);
+        // Unknown/expired versions still fence as stale.
+        let unknown = format!("{}{}", "0".repeat(32), ":2");
+        assert!(
+            paged(&newer, Some(&unknown))
+                .unwrap_err()
+                .is::<StaleCursor>()
+        );
     }
 
     fn request(catalog: Catalog, params: Value) -> anyhow::Result<Value> {
