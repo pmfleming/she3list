@@ -1,4 +1,4 @@
-//! Read-only update routes and their wire error vocabulary stay together.
+//! Update routes and their wire error vocabulary stay together.
 use crate::{
     updates::{history, overview},
     worker,
@@ -25,6 +25,7 @@ pub async fn dispatch(method: &str, params: Value) -> Value {
         "updates.getOverview" => (overview::get(params).await, "update-overview-error"),
         "updates.readLog" => (history::read_log(params).await, "update-log-error"),
         "updates.queryHistory" => (history::query(params).await, "update-history-error"),
+        "updates.runAction" => (crate::actions::run(params).await, "update-action-error"),
         _ => return unsupported_method(method),
     };
     reply(result, code)

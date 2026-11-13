@@ -1,4 +1,6 @@
-//! Session-side update domain. No privileged command endpoint.
+//! Session-side update domain. Privileged work is never run here: the only
+//! effects are fixed systemd unit starts authorized by polkit (see `actions`).
+pub mod actions;
 pub mod api;
 pub mod notification;
 pub mod state;

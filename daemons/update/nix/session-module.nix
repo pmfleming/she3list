@@ -25,8 +25,40 @@ in
       type = lib.types.package;
       description = "Matched update worker/session package.";
     };
+    actions = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Let wheel members (the update session runs as a user service, outside
+        any logind session) start the fixed check/retry units behind
+        `updates.runAction`. Only the `start` verb on these names is allowed.
+      '';
+    };
   };
   config = lib.mkIf cfg.enable {
+    # Kept equal to crates/shelllist-update-session/src/actions.rs by a test.
+    security.polkit.extraConfig = lib.mkIf cfg.actions ''
+      // update-daemon: start (never stop/restart/enable) fixed update units.
+      polkit.addRule(function(action, subject) {
+        if (action.id !== "org.freedesktop.systemd1.manage-units"
+            || action.lookup("verb") !== "start"
+            || !subject.isInGroup("wheel")) {
+          return polkit.Result.NOT_HANDLED;
+        }
+        var unit = action.lookup("unit");
+        var units = [
+          "nixos-update-check-all.service",
+          "nixos-ai-tools-update.service",
+          "nixos-update-application-releases.service",
+          "nixos-package-availability.service"
+        ];
+        var tools = ["claude", "codex", "antigravity", "pi", "t3"];
+        for (var i = 0; i < tools.length; i++) {
+          units.push("nixos-ai-tools-retry@" + tools[i] + ".service");
+        }
+        return units.indexOf(unit) >= 0 ? polkit.Result.YES : polkit.Result.NOT_HANDLED;
+      });
+    '';
     environment.systemPackages = [
       cfg.package
       activation

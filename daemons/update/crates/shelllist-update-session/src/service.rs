@@ -1,4 +1,5 @@
-//! Unprivileged session endpoint. Privileged work has no entrypoint on this bus.
+//! Unprivileged session endpoint. Callers cannot run commands: the only effect
+//! route, `updates.runAction`, asks systemd to start fixed, polkit-authorized units.
 use crate::{api, notification::NotificationService, state::StateStore, updates};
 use anyhow::{Context, Result, ensure};
 use tokio::sync::Semaphore;
