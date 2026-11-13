@@ -302,6 +302,8 @@ system_before=$(readlink -f /run/current-system 2>/dev/null || true)
 
 stage 'Resolving eligible package versions'
 package_plan=$(mktemp)
+# Only resolution needs root; the invoking user owns and writes this temporary file.
+# shellcheck disable=SC2024
 /run/wrappers/bin/sudo "$source_state_helper" resolve-packages > "$package_plan"
 
 # CO-DEVELOPMENT INVARIANT: every daemon uses ONE current local framework.

@@ -7,10 +7,15 @@ let
 in
 builtins.listToAttrs (map (selection:
   let
+    # Resolve the locked reference before inspecting the source. A raw store
+    # path from JSON is not accessible in pure evaluation: pathExists would
+    # return false and incorrectly send Nixpkgs through the flake-output branch.
+    flake = builtins.getFlake selection.source_flake_ref;
+    sourcePath = flake.outPath;
     source = if importSource != null then importSource selection.source_path
-      else if builtins.pathExists (selection.source_path + "/pkgs/top-level/default.nix")
-      then import selection.source_path { inherit system config; }
-      else builtins.getFlake selection.source_flake_ref;
+      else if builtins.pathExists (sourcePath + "/pkgs/top-level/default.nix")
+      then import sourcePath { inherit system config; }
+      else flake;
     package = get selection.attribute source;
   in {
     name = selection.package;
