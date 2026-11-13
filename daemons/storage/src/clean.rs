@@ -514,6 +514,51 @@ mod cache_tests {
     }
 }
 
+// The shutdown worker. Uses the last measured plan: revalidation is mandatory;
+// shutdown never walks the whole disk, waits on a scan, or widens the measured
+// candidates. An attempt that cannot run is recorded so the panel can show it.
+pub fn shutdown(config: &Config, seconds: u64) -> Result<Option<Run>> {
+    let attempt = || -> Result<Option<Run>> {
+        let policy = state::policy(config)?;
+        if !policy.shutdown_enabled {
+            return Ok(None);
+        }
+        let Some(snapshot) =
+            state::load::<Snapshot>(&state::directory(config).join("snapshot.json"))?
+        else {
+            return Ok(None);
+        };
+        clean(
+            config,
+            &policy,
+            &snapshot,
+            "shutdown",
+            &AtomicBool::new(false),
+            seconds,
+            now(),
+        )
+        .map(Some)
+    };
+    let result = attempt();
+    // Best effort, and only while no other operation owns the history.
+    if let Err(error) = &result
+        && let Ok(Some(_exclusive)) = state::try_lock(config)
+    {
+        let at = now();
+        let _ = state::record(
+            config,
+            &Run {
+                started_at: at,
+                finished_at: at,
+                trigger: "shutdown".into(),
+                error: format!("{error:#}"),
+                ..Default::default()
+            },
+        );
+    }
+    result
+}
+
 pub fn clean(
     config: &Config,
     policy: &Policy,
@@ -614,6 +659,7 @@ impl Cleanup<'_> {
             run.cancelled |= cancel.load(Ordering::Relaxed) || Instant::now() >= deadline;
             state::save(&state::directory(config).join("running.json"), &run)?;
         }
+        run.timed_out = run.cancelled && !cancel.load(Ordering::Relaxed);
         run.finished_at = now();
         state::record(config, &run)?;
         fs::remove_file(state::directory(config).join("running.json"))?;

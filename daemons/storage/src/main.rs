@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use std::{path::Path, sync::atomic::AtomicBool};
-use storage_daemon::{clean, model::*, scan, service, state};
+use storage_daemon::{clean, scan, service, state};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -38,24 +38,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         "shutdown" => {
-            let policy = state::policy(&config)?;
-            if !policy.shutdown_enabled {
-                return Ok(());
-            }
-            // Use the last measured plan. Revalidation is mandatory; shutdown
-            // never walks the whole disk, waits on a scan, or widens this preview.
-            if let Some(snapshot) =
-                state::load::<Snapshot>(&state::directory(&config).join("snapshot.json"))?
-            {
-                let run = clean::clean(
-                    &config,
-                    &policy,
-                    &snapshot,
-                    "shutdown",
-                    &AtomicBool::new(false),
-                    45,
-                    now(),
-                )?;
+            if let Some(run) = clean::shutdown(&config, 45)? {
                 println!("{}", serde_json::to_string(&run)?);
             }
             Ok(())

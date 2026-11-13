@@ -34,7 +34,12 @@ structural/source protection remains final until a fresh scan.
 `shutdown_preview` is `{bytes, candidates}` for what the armed shutdown cleanup
 would select now from the measured candidates, or null when shutdown cleanup is
 off or nothing is measured. It can exceed the manual preview: ages are current
-and scan-time activity does not hold a candidate back.
+and scan-time activity does not hold a candidate back. History runs carry
+`timed_out` (the shutdown budget expired, as opposed to a cancellation) and
+`error` (a shutdown attempt that could not run; nothing was deleted). Such an
+attempt is recorded when the state directory is reachable and no other operation
+holds the lock; a configuration that cannot be loaded leaves no record.
+Consecutive shutdown runs that found nothing to do keep one history row.
 
 Inventory counts allocated blocks and deduplicates device/inode identities across
 roots. Usage can be partial (permissions, mounts, time or entry limits). Cleanup

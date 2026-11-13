@@ -157,6 +157,23 @@ pub struct Run {
     pub skipped: usize,
     pub cancelled: bool,
     pub details: Vec<String>,
+    // The shutdown budget expired; distinct from an explicit cancellation.
+    #[serde(default)]
+    pub timed_out: bool,
+    // A shutdown attempt that could not run. Nothing was deleted.
+    #[serde(default)]
+    pub error: String,
+}
+impl Run {
+    // A shutdown that found nothing to do: only its time is worth keeping.
+    pub(crate) fn idle_shutdown(&self) -> bool {
+        self.trigger == "shutdown"
+            && self.reclaimed == 0
+            && self.removed == 0
+            && self.skipped == 0
+            && !self.cancelled
+            && self.error.is_empty()
+    }
 }
 
 // The measured candidates re-planned for a cleanup at `at`. Shutdown rechecks

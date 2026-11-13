@@ -102,6 +102,11 @@ pub fn policy(config: &Config) -> Result<Policy> {
 pub fn record(config: &Config, run: &Run) -> Result<()> {
     let path = directory(config).join("history.json");
     let mut history: Vec<Run> = load(&path)?.unwrap_or_default();
+    // Daily shutdowns with nothing to clean keep one row, with the latest time,
+    // rather than pushing real cleanups out of the bounded history.
+    if run.idle_shutdown() && history.first().is_some_and(Run::idle_shutdown) {
+        history.remove(0);
+    }
     history.insert(0, run.clone());
     history.truncate(50);
     save(&path, &history)

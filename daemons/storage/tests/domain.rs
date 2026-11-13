@@ -364,6 +364,7 @@ fn cancellations_locks_and_shutdown_opt_out_produce_no_deletions() {
     .unwrap();
     assert!(r.cancelled);
     assert_eq!(r.removed, 0);
+    assert!(!r.timed_out, "an explicit cancellation is not a time limit");
     let lock = state::lock(&c).unwrap();
     assert!(
         clean::clean(
@@ -434,4 +435,47 @@ fn configuration_follows_nixos_etc_symlink() {
     assert_eq!(state::load_config(&link).unwrap().home, config.home);
     // Private state keeps its no-follow reader.
     assert!(state::load::<Config>(&link).is_err());
+}
+#[test]
+fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
+    let (_temp, c) = fixture();
+    let history = || {
+        state::load::<Vec<Run>>(&state::directory(&c).join("history.json"))
+            .unwrap()
+            .unwrap_or_default()
+    };
+    // No inventory: nothing runs and nothing is recorded.
+    assert!(clean::shutdown(&c, 30).unwrap().is_none());
+    assert!(history().is_empty());
+    // Nothing eligible: repeated shutdowns keep a single row.
+    let p = profile(&c.workspace_roots[0], "target");
+    let fresh = scan::scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
+    assert!(!fresh.candidates[0].eligible);
+    let path = state::directory(&c).join("snapshot.json");
+    state::save(&path, &fresh).unwrap();
+    for _ in 0..3 {
+        assert_eq!(clean::shutdown(&c, 30).unwrap().unwrap().removed, 0);
+    }
+    assert_eq!(history().len(), 1);
+    // An exhausted budget is a time limit, not a cancellation.
+    let mut aged = fresh.clone();
+    aged.candidates[0].newest = 1;
+    state::save(&path, &aged).unwrap();
+    let run = clean::shutdown(&c, 0).unwrap().unwrap();
+    assert!(run.cancelled && run.timed_out);
+    assert!(p.join("deps/artifact").exists());
+    assert_eq!(history().len(), 2);
+    // An attempt that cannot run is recorded and deletes nothing.
+    fs::write(&path, "not json").unwrap();
+    assert!(clean::shutdown(&c, 30).is_err());
+    let recorded = history();
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[0].trigger, "shutdown");
+    assert!(!recorded[0].error.is_empty());
+    assert!(p.join("deps/artifact").exists());
+    state::save(&path, &aged).unwrap();
+    let run = clean::shutdown(&c, 30).unwrap().unwrap();
+    assert_eq!(run.removed, 1);
+    assert!(!run.timed_out && run.error.is_empty());
+    assert!(!p.join("deps/artifact").exists());
 }
