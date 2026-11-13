@@ -8,7 +8,6 @@ use crate::{
     config::Config,
     fs,
     job::{now, recent},
-    process::Runner,
     vendor::discovery::{Http, Metadata},
 };
 use anyhow::{Context, Result, ensure};
@@ -71,10 +70,10 @@ fn load(directory: &Path) -> Result<Cache> {
         });
     }
     let path = directory.join(FILE);
-    if fs::optional_metadata(&path)?.is_none() {
+    let Some(bytes) = fs::optional_bounded(&path, MAX_BYTES, "Release cache exceeds size limit")?
+    else {
         return Ok(Cache::default());
-    }
-    let bytes = fs::read_bounded(&path, MAX_BYTES, "Release cache exceeds size limit")?;
+    };
     let cache: Cache = serde_json::from_slice(&bytes)?;
     validate(cache)
 }
@@ -166,7 +165,7 @@ pub(crate) fn report(config: &Config) -> Value {
 
 /// The installed CLI supplies embedded paths/CA roots, never arbitrary endpoints.
 pub async fn check(config: &Config) -> Result<i32> {
-    let runner = Runner::new(config.runtime_path.as_str());
+    let runner = config.runner();
     let client = Http::new(&config.vendor.ca_bundle, &runner)?;
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;

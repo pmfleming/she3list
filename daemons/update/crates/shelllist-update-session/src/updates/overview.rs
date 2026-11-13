@@ -2,64 +2,17 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
-use tokio::io::AsyncReadExt;
 
 const MAX_REPORT_BYTES: usize = 1024 * 1024;
 const MAX_ISSUES: usize = 50;
 
-struct ProcessGroup(Option<rustix::process::Pid>);
-impl Drop for ProcessGroup {
-    fn drop(&mut self) {
-        if let Some(pid) = self.0 {
-            // Retire descendants in the reader's group on cancellation. The
-            // worker has a shorter internal deadline to drain its own groups.
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
-    }
-}
-async fn read_worker(path: &Path) -> Result<Value> {
-    read_worker_with_timeout(path, Duration::from_secs(5)).await
-}
-async fn read_worker_with_timeout(path: &Path, deadline: Duration) -> Result<Value> {
-    ensure!(
-        path.is_absolute(),
-        "Update worker executable must be an absolute path"
-    );
-    let read = async {
-        let mut child = tokio::process::Command::new(path)
-            .args(["status", "--json"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .context("Open installed update-worker status")?;
-        let mut group = ProcessGroup(
-            child
-                .id()
-                .and_then(|id| rustix::process::Pid::from_raw(id as i32)),
-        );
-        let mut bytes = Vec::new();
-        child
-            .stdout
-            .take()
-            .context("Worker status output missing")?
-            .take(MAX_REPORT_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .await?;
-        ensure!(
-            bytes.len() <= MAX_REPORT_BYTES,
-            "Worker status exceeds 1 MiB"
-        );
-        let status = child.wait().await?;
-        group.0 = None;
-        ensure!(status.success(), "Worker status failed: {status}");
-        normalize(&serde_json::from_slice(&bytes).context("Decode worker overview")?)
-    };
-    tokio::time::timeout(deadline, read)
-        .await
-        .context("Worker overview timed out")?
+const STATUS_DEADLINE: Duration = Duration::from_secs(5);
+
+async fn read_worker(path: &Path, deadline: Duration) -> Result<Value> {
+    let args = ["status", "--json"];
+    let bytes =
+        crate::worker::read(path, &args, MAX_REPORT_BYTES, deadline, "Worker status").await?;
+    normalize(&serde_json::from_slice(&bytes).context("Decode worker overview")?)
 }
 fn text(value: &Value) -> Option<String> {
     value.as_str().map(|s| s.chars().take(512).collect())
@@ -297,10 +250,8 @@ pub async fn get(params: Value) -> Result<Value> {
         let manual = super::manual::directory();
         let catalog =
             super::reader::run(move || Ok(super::history::load_catalog(&root, manual.as_deref())));
-        let worker = std::env::var_os("BAR_DAEMON_UPDATE_WORKER")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| "/run/current-system/sw/bin/update-worker".into());
-        let (report, catalog) = tokio::join!(read_worker(&worker), catalog);
+        let worker = crate::worker::executable();
+        let (report, catalog) = tokio::join!(read_worker(&worker, STATUS_DEADLINE), catalog);
         let catalog = catalog.context("Join overview history read")?;
         let mut report = report.unwrap_or_else(|error| json!({"schema_version":1,"available":false,"observed_at":null,
             "error":format!("{error:#}"),"system":null,"baseline":null,"tools":[],"timers":[],"timers_error":null}));
@@ -318,7 +269,7 @@ pub async fn get(params: Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{get, normalize, read_worker, read_worker_with_timeout};
+    use super::{STATUS_DEADLINE, get, normalize, read_worker};
     use serde_json::{Value, json};
     use std::{path::Path, time::Duration};
     fn report() -> Value {
@@ -515,16 +466,20 @@ mod tests {
             std::fs::write(&program, format!("#!{}\n[ \"$1\" = status ] && [ \"$2\" = --json ] && [ $# = 2 ] || exit 9\n{body}\n", shell.trim())).unwrap();
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(
-                read_worker(&program).await.is_ok(),
+                read_worker(&program, STATUS_DEADLINE).await.is_ok(),
                 body.starts_with("printf '%s'")
             );
         }
         std::fs::write(&program, format!("#!{}\nsleep 30\n", shell.trim())).unwrap();
-        let error = read_worker_with_timeout(&program, Duration::from_millis(100))
+        let error = read_worker(&program, Duration::from_millis(100))
             .await
             .unwrap_err();
         assert!(error.to_string().contains("timed out"));
-        assert!(read_worker(Path::new("relative")).await.is_err());
+        assert!(
+            read_worker(Path::new("relative"), STATUS_DEADLINE)
+                .await
+                .is_err()
+        );
         assert!(get(json!({"command":"apply"})).await.is_err());
     }
 }

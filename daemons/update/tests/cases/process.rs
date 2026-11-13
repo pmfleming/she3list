@@ -1,6 +1,13 @@
 use crate::common::{Fixture, terminate, wait_for};
 use std::{sync::atomic::Ordering, time::Duration};
 
+/// A released descendant would have marked `escaped` within its delay.
+async fn assert_no_escape(f: &Fixture) {
+    f.mark("allow-effect");
+    tokio::time::sleep(Duration::from_millis(850)).await;
+    assert!(!f.root().join("escaped").exists());
+}
+
 #[tokio::test]
 async fn subprocess_output_is_complete_bounded_and_not_success_on_error() {
     let f = Fixture::new();
@@ -67,9 +74,7 @@ async fn normal_completion_kills_surviving_descendants() {
         .await
         .unwrap();
     assert!(f.root().join("child-ready").exists());
-    f.mark("allow-effect");
-    tokio::time::sleep(Duration::from_millis(850)).await;
-    assert!(!f.root().join("escaped").exists());
+    assert_no_escape(&f).await;
 }
 
 #[tokio::test]
@@ -99,9 +104,7 @@ async fn cancellation_or_abandoned_future_kills_all_descendants() {
             f.runner.cancelled.store(true, Ordering::SeqCst);
             assert!(task.await.unwrap().is_err());
         }
-        f.mark("allow-effect");
-        tokio::time::sleep(Duration::from_millis(850)).await;
-        assert!(!f.root().join("escaped").exists());
+        assert_no_escape(&f).await;
     }
 }
 
@@ -117,9 +120,7 @@ async fn source_command_cancellation_drains_nested_process_groups() {
         .unwrap();
     wait_for(&f.root().join("started")).await;
     assert!(!terminate(&mut child, 2).await.success());
-    f.mark("allow-effect");
-    tokio::time::sleep(Duration::from_millis(850)).await;
-    assert!(!f.root().join("escaped").exists());
+    assert_no_escape(&f).await;
 }
 
 #[tokio::test]

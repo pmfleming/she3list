@@ -14,6 +14,10 @@ use update_worker::{
     transaction,
 };
 
+pub fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|s| (*s).to_owned()).collect()
+}
+
 pub fn cli(binary: &str, args: &[&str]) -> std::process::Output {
     Command::new(binary).args(args).output().unwrap()
 }
@@ -26,6 +30,36 @@ pub async fn terminate(child: &mut tokio::process::Child, seconds: u64) -> ExitS
         .await
         .unwrap()
         .unwrap()
+}
+
+/// `cargo test` builds `test-effects`; `--all-targets` (coverage) only the hashed build.
+fn effects_template() -> PathBuf {
+    let executable = std::env::current_exe().unwrap();
+    let examples = executable
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("examples");
+    let plain = examples.join("test-effects");
+    if plain.is_file() {
+        return plain;
+    }
+    fs::read_dir(&examples)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("test_effects-") && !name.contains('.'))
+        })
+        .max_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok())
+        .map(|entry| entry.path())
+        .expect(
+            "missing Rust fixture: build --example test-effects before selecting a --test target",
+        )
 }
 
 pub struct Fixture {
@@ -46,7 +80,7 @@ impl Fixture {
             root.join("bin").display(),
             std::env::var("PATH").unwrap()
         );
-        let runner = Runner::new(config.runtime_path.as_str());
+        let runner = config.runner();
         let f = Self {
             temp,
             config,
@@ -129,17 +163,7 @@ impl Fixture {
     }
     pub fn effect_at(&self, path: &Path, role: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let executable = std::env::current_exe().unwrap();
-        let template = executable
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("examples/test-effects");
-        assert!(
-            template.is_file(),
-            "missing Rust fixture: run cargo test, or build --example test-effects before selecting a --test target"
-        );
+        let template = effects_template();
         // Hard links avoid copying the test executable for each fake command.
         if path.exists() {
             fs::remove_file(path).unwrap();

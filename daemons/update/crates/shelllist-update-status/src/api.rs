@@ -67,7 +67,7 @@ pub struct UpdateLane {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{EmptyQuery, HistoryQuery, LogQuery};
 
     #[test]
     fn read_requests_reject_effects_and_unknown_fields() {

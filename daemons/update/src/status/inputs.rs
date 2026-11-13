@@ -9,6 +9,35 @@ use serde::Deserialize;
 use serde_json::Value;
 use shelllist_update_status::inputs::{InputPolicy, InputQueue, InputVersions, LockedInput};
 
+/// Local worktrees are not remote package revisions; local-build captures them.
+fn local(original: &Value) -> bool {
+    original["type"] == "path"
+        || original["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("file:") || url.starts_with("git+file:"))
+}
+fn input_policy(name: &str, original: &Value, manual: &[String]) -> InputPolicy {
+    if manual.iter().any(|m| m == name) {
+        InputPolicy::Manual
+    } else if original["rev"].is_string() {
+        InputPolicy::FixedRevision
+    } else if name == MANAGED {
+        InputPolicy::AtBuild
+    } else {
+        InputPolicy::Delayed
+    }
+}
+/// Absent (null) or the expected type; anything else is malformed evidence.
+fn optional<T>(value: &Value, read: fn(&Value) -> Option<T>, error: &str) -> Result<Option<T>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    read(value).context(error.to_owned()).map(Some)
+}
+fn text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
+}
+
 fn locked_inputs(lock: &Value, manual: &[String]) -> Result<Vec<LockedInput>> {
     ensure!(
         lock["version"] == 7,
@@ -21,58 +50,29 @@ fn locked_inputs(lock: &Value, manual: &[String]) -> Result<Vec<LockedInput>> {
         .context("Missing root inputs")?;
     ensure!(inputs.len() <= 64, "Too many configuration inputs");
     let mut result = Vec::new();
-    for (name, node) in inputs {
-        // Follows references own no independent pin. Local worktrees are not
-        // remote package revisions and are captured separately by local-build.
-        if node.is_array() {
-            continue;
-        }
+    // Follows references (arrays) own no independent pin.
+    for (name, node) in inputs.iter().filter(|(_, node)| !node.is_array()) {
         let node = nodes
             .get(node.as_str().context("Invalid input reference")?)
             .context("Missing input node")?;
-        let original = &node["original"];
-        let locked = &node["locked"];
+        let (original, locked) = (&node["original"], &node["locked"]);
         ensure!(
             original.is_object() && locked.is_object(),
             "Missing input lock metadata"
         );
-        let local = original["type"] == "path"
-            || original["url"]
-                .as_str()
-                .is_some_and(|url| url.starts_with("file:") || url.starts_with("git+file:"));
-        if local {
+        if local(original) {
             continue;
         }
-        let string = |value: &Value| -> Result<Option<String>> {
-            if value.is_null() {
-                Ok(None)
-            } else {
-                Ok(Some(value.as_str().context("Invalid lock text")?.into()))
-            }
-        };
-        let policy = if manual.contains(name) {
-            InputPolicy::Manual
-        } else if original["rev"].is_string() {
-            InputPolicy::FixedRevision
-        } else if name == MANAGED {
-            InputPolicy::AtBuild
-        } else {
-            InputPolicy::Delayed
-        };
         result.push(LockedInput {
             name: name.clone(),
-            reference: string(&original["ref"])?,
-            revision: string(&locked["rev"])?,
-            revision_at: if locked["lastModified"].is_null() {
-                None
-            } else {
-                Some(
-                    locked["lastModified"]
-                        .as_u64()
-                        .context("Invalid revision timestamp")?,
-                )
-            },
-            policy,
+            reference: optional(&original["ref"], text, "Invalid lock text")?,
+            revision: optional(&locked["rev"], text, "Invalid lock text")?,
+            revision_at: optional(
+                &locked["lastModified"],
+                Value::as_u64,
+                "Invalid revision timestamp",
+            )?,
+            policy: input_policy(name, original, manual),
         });
     }
     Ok(result)
@@ -87,11 +87,10 @@ struct Queue {
 
 fn queue(config: &Config, live: &[u8], revision: Option<&str>) -> Result<Option<InputQueue>> {
     let path = config.state_directory.join("delayed/queue.json");
-    if fs::optional_metadata(&path)?.is_none() {
+    let Some(bytes) = fs::optional_bounded(&path, 1024 * 1024, "Queue too large")? else {
         return Ok(None);
-    }
-    let queue: Queue =
-        serde_json::from_slice(&fs::read_bounded(&path, 1024 * 1024, "Queue too large")?)?;
+    };
+    let queue: Queue = serde_json::from_slice(&bytes)?;
     let observation = InputQueue {
         first_seen: queue.first_seen,
         eligible_at: queue
@@ -141,7 +140,7 @@ pub(super) fn report(config: &Config, revision: Option<&str>) -> InputVersions {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{InputPolicy, Result, report};
     use serde_json::json;
     #[test]
     fn reports_lock_policy_and_queue_without_fetching_or_claiming_deployment() -> Result<()> {

@@ -7,6 +7,7 @@ use crate::{
     worker,
 };
 use anyhow::{Context, Result, ensure};
+use std::path::Path;
 
 fn config() -> Result<Config> {
     let config: Config =
@@ -22,175 +23,139 @@ fn privileged() -> Result<()> {
     nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o022));
     Ok(())
 }
+/// Root only, after the umask is fixed; configuration is never caller supplied.
+fn privileged_config() -> Result<Config> {
+    privileged()?;
+    config()
+}
+fn print(value: impl std::fmt::Display) -> Result<i32> {
+    println!("{value}");
+    Ok(0)
+}
+const HELP: &str = "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime | export-state";
+
 pub async fn worker(args: &[String]) -> Result<i32> {
-    if let [operation, system] = args
-        && operation == "rollback-generation"
-    {
-        privileged()?;
-        let config = config()?;
-        crate::rollback::activate(
-            &config,
-            &crate::process::Runner::new(config.runtime_path.as_str()),
-            std::path::Path::new(system),
-        )
-        .await?;
-        return Ok(0);
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Some(code) = inspect(&words, args).await? {
+        return Ok(code);
     }
-    if args == ["retain-current"] {
-        privileged()?;
-        let config = config()?;
-        // Checked rebuild holds the deployment lock throughout this command.
-        crate::rollback::recover(
-            &config,
-            &crate::process::Runner::new(config.runtime_path.as_str()),
-        )
-        .await?;
-        crate::rollback::retain_previous(
-            &config,
-            &crate::process::Runner::new(config.runtime_path.as_str()),
-            &config.active_system,
-        )
-        .await?;
-        return Ok(0);
-    }
-    if args == ["policy-service"] {
-        privileged()?;
-        crate::policy_service::serve(&config()?)?;
-        return Ok(0);
-    }
-    if let [operation, params] = args
-        && operation == "package-policy"
-    {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Query {
-            package: String,
-            store_path: Option<String>,
-        }
-        let query: Query = serde_json::from_str(params)?;
-        println!(
-            "{}",
-            crate::policy_service::view(&config()?, &query.package, query.store_path.as_deref())?
-        );
-        return Ok(0);
-    }
-    if let [operation, params] = args
-        && operation == "generation-read"
-    {
-        let query = serde_json::from_str(params)?;
-        println!("{}", crate::generations::read(&config()?, query).await?);
-        return Ok(0);
-    }
-    if let [operation, system] = args
-        && operation == "capture-generation"
-    {
-        privileged()?;
-        let config = config()?;
-        crate::generations::capture(
-            &config,
-            &crate::process::Runner::new(config.runtime_path.as_str()),
-            std::path::Path::new(system),
-        )
-        .await?;
-        return Ok(0);
-    }
-    if args == ["resolve-packages"] {
-        let config = config()?;
-        privileged()?;
-        let ledger = crate::availability::discover(
-            &config,
-            &crate::process::Runner::new(config.runtime_path.as_str()),
-        )
-        .await?;
-        ensure!(
-            ledger.errors.is_empty(),
-            "package discovery failed: {:?}",
-            ledger.errors
-        );
-        println!(
-            "{}",
-            serde_json::to_string(&crate::package_plan::make(&config, crate::job::now())?)?
-        );
-        return Ok(0);
-    }
-    if let [operation, path] = args
-        && operation == "verify-package-plan"
-    {
-        privileged()?;
-        let plan =
-            crate::fs::read_json(std::path::Path::new(path))?.context("package plan missing")?;
-        crate::package_plan::verify(&config()?, &plan, crate::job::now())?;
-        return Ok(0);
-    }
-    if args == ["package-status", "--json"] {
-        let config = config()?;
-        println!(
-            "{}",
-            serde_json::to_string(&crate::availability::Ledger::load(
-                &config.state_directory.join("packages")
-            )?)?
-        );
-        return Ok(0);
-    }
-    if args == ["check-packages"] {
-        let config = config()?;
-        privileged()?;
-        let ledger = crate::availability::discover(
-            &config,
-            &crate::process::Runner::new(config.runtime_path.as_str()),
-        )
-        .await?;
-        return Ok(if ledger.errors.is_empty() { 0 } else { 1 });
-    }
-    if args == ["--help"] || args.is_empty() {
-        println!(
-            "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime | export-state"
-        );
-        return Ok(0);
-    }
-    if args == ["--version"] {
-        println!("update-worker {}", env!("CARGO_PKG_VERSION"));
-        return Ok(0);
-    }
-    if args.first().is_some_and(|arg| arg == "source") {
-        println!("{}", manifest::command(&config()?, &args[1..]).await?);
-        return Ok(0);
-    }
-    if args == ["status"] || args == ["status", "--json"] {
-        crate::status::print(&config()?, args.len() == 2).await?;
-        return Ok(0);
-    }
-    if args == ["application-status", "--json"] {
-        let config = config()?;
-        // Metadata-only input for the user-owned application catalog. No system
-        // commands, release checks, evaluation, installation or privilege needed.
-        println!(
-            "{}",
-            serde_json::json!({"schema_version":1,
-            "applications":crate::application_releases::report(&config),
-            "tools":vendor::reports(&config)})
-        );
-        return Ok(0);
-    }
-    if args == ["export-state"] {
-        privileged()?;
-        crate::storage::export(&config()?)?;
-        return Ok(0);
-    }
-    if args == ["check-applications"] {
-        let config = config()?;
-        privileged()?;
-        return crate::application_releases::check(&config).await;
+    if let Some(code) = administer(&words).await? {
+        return Ok(code);
     }
     let job = Job::parse(args)?;
     let config = config()?;
     if job == Job::Runtime {
         worker::check_runtime(&config)?;
-        println!("Update worker runtime is complete.");
-        return Ok(0);
+        return print("Update worker runtime is complete.");
     }
     privileged()?;
     worker::execute(&config, job).await
+}
+
+/// Read-only commands: never privileged, never mutating.
+async fn inspect(words: &[&str], args: &[String]) -> Result<Option<i32>> {
+    let code = match words {
+        [] | ["--help"] => print(HELP)?,
+        ["--version"] => print(concat!("update-worker ", env!("CARGO_PKG_VERSION")))?,
+        ["package-policy", params] => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Query {
+                package: String,
+                store_path: Option<String>,
+            }
+            let query: Query = serde_json::from_str(params)?;
+            let config = config()?;
+            let view =
+                crate::policy_service::view(&config, &query.package, query.store_path.as_deref())?;
+            print(view)?
+        }
+        ["generation-read", params] => {
+            let query = serde_json::from_str(params)?;
+            print(crate::generations::read(&config()?, query).await?)?
+        }
+        ["package-status", "--json"] => {
+            let config = config()?;
+            let ledger = crate::availability::Ledger::load(&config.packages_directory())?;
+            print(serde_json::to_string(&ledger)?)?
+        }
+        ["source", ..] => print(manifest::command(&config()?, &args[1..]).await?)?,
+        ["status"] | ["status", "--json"] => {
+            crate::status::print(&config()?, args.len() == 2).await?;
+            0
+        }
+        ["application-status", "--json"] => {
+            let config = config()?;
+            // Metadata-only input for the user-owned application catalog. No system
+            // commands, release checks, evaluation, installation or privilege needed.
+            print(serde_json::json!({"schema_version":1,
+                "applications":crate::application_releases::report(&config),
+                "tools":vendor::reports(&config)}))?
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(code))
+}
+
+/// Root commands outside the job lanes. Each owns its own locks.
+async fn administer(words: &[&str]) -> Result<Option<i32>> {
+    let command = match words {
+        [
+            "rollback-generation" | "capture-generation" | "verify-package-plan",
+            _,
+        ]
+        | ["retain-current" | "policy-service" | "resolve-packages" | "check-packages"]
+        | ["export-state" | "check-applications"] => words,
+        _ => return Ok(None),
+    };
+    let config = privileged_config()?;
+    let runner = config.runner();
+    let code = match command {
+        ["rollback-generation", system] => {
+            crate::rollback::activate(&config, &runner, Path::new(system)).await?;
+            0
+        }
+        ["capture-generation", system] => {
+            crate::generations::capture(&config, &runner, Path::new(system)).await?;
+            0
+        }
+        ["verify-package-plan", path] => {
+            let plan = crate::fs::read_json(Path::new(path))?.context("package plan missing")?;
+            crate::package_plan::verify(&config, &plan, crate::job::now())?;
+            0
+        }
+        ["retain-current"] => {
+            // Checked rebuild holds the deployment lock throughout this command.
+            crate::rollback::recover(&config, &runner).await?;
+            crate::rollback::retain_previous(&config, &runner, &config.active_system).await?;
+            0
+        }
+        ["policy-service"] => {
+            crate::policy_service::serve(&config)?;
+            0
+        }
+        ["resolve-packages"] => {
+            let ledger = crate::availability::discover(&config, &runner).await?;
+            ensure!(
+                ledger.errors.is_empty(),
+                "package discovery failed: {:?}",
+                ledger.errors
+            );
+            let plan = crate::package_plan::make(&config, crate::job::now())?;
+            print(serde_json::to_string(&plan)?)?
+        }
+        ["check-packages"] => {
+            let ledger = crate::availability::discover(&config, &runner).await?;
+            i32::from(!ledger.errors.is_empty())
+        }
+        ["export-state"] => {
+            crate::storage::export(&config)?;
+            0
+        }
+        // The remaining admitted command: check-applications.
+        _ => crate::application_releases::check(&config).await?,
+    };
+    Ok(Some(code))
 }
 pub async fn ai(args: &[String]) -> Result<i32> {
     if args == ["--help"] || args.is_empty() {
@@ -276,7 +241,7 @@ pub fn observation_reader() -> Result<i32> {
         config
             .state_directory
             .join(shelllist_update_store::FILE_NAME)
-            == std::path::Path::new(shelllist_update_store::public::DATABASE),
+            == Path::new(shelllist_update_store::public::DATABASE),
         "Unsupported observation directory"
     );
     shelllist_update_store::public::serve(

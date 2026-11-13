@@ -100,6 +100,13 @@ pub(crate) fn read_bounded(path: &Path, limit: u64, message: &str) -> Result<Vec
     Ok(bytes)
 }
 
+/// `read_bounded`, where only a missing final entry is absence.
+pub(crate) fn optional_bounded(path: &Path, limit: u64, message: &str) -> Result<Option<Vec<u8>>> {
+    optional_metadata(path)?
+        .map(|_| read_bounded(path, limit, message))
+        .transpose()
+}
+
 pub fn file_hash(path: &Path) -> Result<String> {
     Ok(hash(&read_regular(path)?))
 }

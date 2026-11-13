@@ -1,8 +1,17 @@
 //! Explicit retained-system rollback. A journal preserves both runtime and boot targets.
-use crate::{config::Config, fs, process::Runner};
+use crate::{
+    config::Config,
+    fs,
+    nix_cli::{add_root, set_profile},
+    process::Runner,
+    transaction::is_switchable,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+/// Recovery roots held only while a journal exists.
+const RECOVERY_ROOTS: [&str; 2] = ["rollback-active", "rollback-profile"];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Transition {
@@ -17,41 +26,23 @@ struct Transition {
 fn journal(config: &Config) -> PathBuf {
     config.state_directory.join("rollback.json")
 }
-
-pub async fn retain_previous(config: &Config, runner: &Runner, system: &Path) -> Result<()> {
-    let system = std::fs::canonicalize(system)?;
-    ensure!(
-        crate::transaction::is_switchable(&system),
-        "previous system is not switchable"
-    );
-    fs::private_directory(&config.state_directory)?;
+async fn switch(runner: &Runner, system: &Path, mode: &str) -> Result<()> {
     runner
-        .run(
-            "nix-store",
-            &[
-                "--add-root".as_ref(),
-                config.state_directory.join("previous-system").as_os_str(),
-                "--indirect".as_ref(),
-                "--realise".as_ref(),
-                system.as_os_str(),
-            ],
-        )
+        .run(system.join("bin/switch-to-configuration"), &[mode])
         .await?;
     Ok(())
 }
-async fn set_profile(config: &Config, runner: &Runner, system: &Path) -> Result<()> {
-    runner
-        .run(
-            "nix-env",
-            &[
-                "--profile".as_ref(),
-                config.system_profile.as_os_str(),
-                "--set".as_ref(),
-                system.as_os_str(),
-            ],
-        )
-        .await?;
-    Ok(())
+
+pub async fn retain_previous(config: &Config, runner: &Runner, system: &Path) -> Result<()> {
+    let system = std::fs::canonicalize(system)?;
+    ensure!(is_switchable(&system), "previous system is not switchable");
+    fs::private_directory(&config.state_directory)?;
+    add_root(
+        runner,
+        &config.state_directory.join("previous-system"),
+        &system,
+    )
+    .await
 }
 fn record(config: &Config, transition: &Transition) -> Result<()> {
     let dir = config.state_directory.join("generations");
@@ -71,37 +62,22 @@ pub async fn recover(config: &Config, runner: &Runner) -> Result<()> {
     let Some(mut transition) = fs::read_json::<Transition>(&journal(config))? else {
         return Ok(());
     };
-    if transition.deployed {
-        record(config, &transition)?;
-    } else {
+    if !transition.deployed {
         let runner = runner.cleanup();
         ensure!(
-            crate::transaction::is_switchable(&transition.system_before)
-                && crate::transaction::is_switchable(&transition.profile_before),
+            is_switchable(&transition.system_before) && is_switchable(&transition.profile_before),
             "rollback recovery systems unavailable"
         );
-        set_profile(config, &runner, &transition.profile_before).await?;
-        runner
-            .run(
-                transition.system_before.join("bin/switch-to-configuration"),
-                &["switch"],
-            )
-            .await?;
+        set_profile(&runner, &config.system_profile, &transition.profile_before).await?;
+        switch(&runner, &transition.system_before, "switch").await?;
         if transition.profile_before != transition.system_before {
-            runner
-                .run(
-                    transition
-                        .profile_before
-                        .join("bin/switch-to-configuration"),
-                    &["boot"],
-                )
-                .await?;
+            switch(&runner, &transition.profile_before, "boot").await?;
         }
         transition.status = "failed; original system restored".into();
-        record(config, &transition)?;
     }
+    record(config, &transition)?;
     fs::remove(&journal(config))?;
-    for name in ["rollback-active", "rollback-profile"] {
+    for name in RECOVERY_ROOTS {
         fs::remove(&config.state_directory.join(name))?;
     }
     Ok(())
@@ -124,7 +100,7 @@ pub async fn activate(config: &Config, runner: &Runner, selected: &Path) -> Resu
     ensure!(
         selected.is_absolute()
             && retained.iter().any(|g| Path::new(&g.system) == target)
-            && crate::transaction::is_switchable(&target),
+            && is_switchable(&target),
         "rollback requires an explicitly selected retained system path"
     );
     let active = std::fs::canonicalize(&config.active_system)?;
@@ -135,19 +111,8 @@ pub async fn activate(config: &Config, runner: &Runner, selected: &Path) -> Resu
     );
     retain_previous(config, runner, &active).await?;
     // Root both recovery targets until the journal has been removed.
-    for (name, path) in [("rollback-active", &active), ("rollback-profile", &profile)] {
-        runner
-            .run(
-                "nix-store",
-                &[
-                    "--add-root".as_ref(),
-                    config.state_directory.join(name).as_os_str(),
-                    "--indirect".as_ref(),
-                    "--realise".as_ref(),
-                    path.as_os_str(),
-                ],
-            )
-            .await?;
+    for (name, path) in RECOVERY_ROOTS.into_iter().zip([&active, &profile]) {
+        add_root(runner, &config.state_directory.join(name), path).await?;
     }
     let mut transition = Transition {
         operation: "rollback".into(),
@@ -160,15 +125,13 @@ pub async fn activate(config: &Config, runner: &Runner, selected: &Path) -> Resu
     };
     fs::write_json(&journal(config), &transition, 0o600)?;
     let result = async {
-        set_profile(config, runner, &target).await?;
-        runner
-            .run(target.join("bin/switch-to-configuration"), &["switch"])
-            .await?;
+        set_profile(runner, &config.system_profile, &target).await?;
+        switch(runner, &target, "switch").await?;
         ensure!(
             std::fs::canonicalize(&config.active_system)? == target,
             "rollback activation did not select the requested system"
         );
-        Ok::<_, anyhow::Error>(())
+        Ok(())
     }
     .await;
     if let Err(error) = result {
@@ -180,9 +143,6 @@ pub async fn activate(config: &Config, runner: &Runner, selected: &Path) -> Resu
     transition.status = "succeeded".into();
     transition.deployed = true;
     fs::write_json(&journal(config), &transition, 0o600)?;
-    recover(config, runner).await?;
-    for name in ["rollback-active", "rollback-profile"] {
-        fs::remove(&config.state_directory.join(name))?;
-    }
-    Ok(())
+    // Recovery of a deployed journal records it and retires both roots.
+    recover(config, runner).await
 }

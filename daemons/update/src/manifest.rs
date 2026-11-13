@@ -294,7 +294,7 @@ pub async fn command(config: &Config, args: &[String]) -> Result<Value> {
         bail!("source requires operation and root");
     };
     let root = fs::canonicalize(root)?;
-    let mut runner = Runner::new(config.runtime_path.as_str());
+    let mut runner = config.runner();
     // Source helpers themselves spawn process groups. Drain those groups before
     // the privileged parent's two-second TERM grace expires.
     runner.grace = std::time::Duration::from_millis(500);

@@ -6,6 +6,7 @@ use crate::{
         atomic_write, file_hash, hash, optional, read_json, read_regular, remove, restore,
         sync_dir, write_json,
     },
+    nix_cli::set_profile,
     process::Runner,
 };
 use anyhow::{Context, Result, ensure};
@@ -117,7 +118,7 @@ impl Transaction {
         crate::rollback::retain_previous(config, runner, &self.original_system).await?;
         install_lock(config, lock)?;
         self.phase(config, Phase::LockInstalled)?;
-        set_profile(config, runner, &self.candidate.system).await?;
+        set_profile(runner, &config.system_profile, &self.candidate.system).await?;
         self.phase(config, Phase::ProfileInstalled)?;
         runner
             .run(
@@ -162,7 +163,7 @@ impl Transaction {
         if self.phase != Phase::Prepared
             || fs::canonicalize(&config.system_profile)? != self.original_system
         {
-            set_profile(config, &cleanup, &self.original_system).await?;
+            set_profile(&cleanup, &config.system_profile, &self.original_system).await?;
             cleanup
                 .run(
                     self.original_system.join("bin/switch-to-configuration"),
@@ -173,21 +174,6 @@ impl Transaction {
         self.restore_metadata(config)?;
         remove(&Self::path(config))
     }
-}
-
-async fn set_profile(config: &Config, runner: &Runner, system: &Path) -> Result<()> {
-    runner
-        .run(
-            "nix-env",
-            &[
-                "--profile".as_ref(),
-                config.system_profile.as_os_str(),
-                "--set".as_ref(),
-                system.as_os_str(),
-            ],
-        )
-        .await?;
-    Ok(())
 }
 
 pub fn write_approval(config: &Config, approval: &Approval) -> Result<()> {

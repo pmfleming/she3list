@@ -1,13 +1,16 @@
 //! One policy projection for manual rebuilds and the scheduled system worker.
 use crate::{
-    availability::Ledger,
+    availability::{Ledger, Package},
     config::Config,
     fs,
-    policy::{Candidate, Policy, Selection, resolve},
+    policy::{Candidate, Lane, Policy, Selection, resolve},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 pub const SNAPSHOT_FILE: &str = ".update-packages.json";
 
@@ -17,10 +20,17 @@ pub struct Policies {
     pub revision: u64,
     pub overrides: BTreeMap<String, Policy>,
 }
+impl Policies {
+    pub fn path(config: &Config) -> PathBuf {
+        config.packages_directory().join("policy.json")
+    }
+    pub fn load(config: &Config) -> Result<Self> {
+        Ok(fs::read_json(&Self::path(config))?.unwrap_or_default())
+    }
+}
 
 pub fn policies(config: &Config) -> Result<(String, Vec<Policy>)> {
-    let saved: Policies =
-        fs::read_json(&config.state_directory.join("packages/policy.json"))?.unwrap_or_default();
+    let saved = Policies::load(config)?;
     let policies = effective_policies(config, &saved)?;
     Ok((
         fs::hash(&serde_json::to_vec(&(&saved, &policies))?),
@@ -28,17 +38,30 @@ pub fn policies(config: &Config) -> Result<(String, Vec<Policy>)> {
     ))
 }
 
-pub fn effective_policies(config: &Config, saved: &Policies) -> Result<Vec<Policy>> {
-    let mut policies = Vec::new();
-    for entry in &config.package_registry.packages {
-        let p = saved
-            .overrides
-            .get(&entry.policy.package)
-            .unwrap_or(&entry.policy)
-            .clone();
-        validate_policy(config, &entry.policy, &p)?;
-        policies.push(p);
+/// What a system build resolves. An independent AI pin applies to that profile;
+/// the immutable fallback still comes from its Nix provider, labelled in reads.
+fn build_policies(config: &Config) -> Result<(String, Vec<Policy>)> {
+    let (hash, mut policies) = policies(config)?;
+    for policy in policies.iter_mut().filter(|p| p.lane == Lane::Ai) {
+        policy.pin = None;
     }
+    Ok((hash, policies))
+}
+
+pub fn effective_policies(config: &Config, saved: &Policies) -> Result<Vec<Policy>> {
+    let policies = config
+        .package_registry
+        .packages
+        .iter()
+        .map(|entry| {
+            let p = saved
+                .overrides
+                .get(&entry.policy.package)
+                .unwrap_or(&entry.policy);
+            validate_policy(config, entry, p)?;
+            Ok(p.clone())
+        })
+        .collect::<Result<Vec<_>>>()?;
     ensure!(
         saved
             .overrides
@@ -49,8 +72,9 @@ pub fn effective_policies(config: &Config, saved: &Policies) -> Result<Vec<Polic
     Ok(policies)
 }
 
-pub fn validate_policy(config: &Config, original: &Policy, p: &Policy) -> Result<()> {
+pub fn validate_policy(config: &Config, entry: &Package, p: &Policy) -> Result<()> {
     p.validate()?;
+    let original = &entry.policy;
     ensure!(
         p.package == original.package
             && p.architecture == original.architecture
@@ -58,13 +82,7 @@ pub fn validate_policy(config: &Config, original: &Policy, p: &Policy) -> Result
         "package policy identity/lane cannot change"
     );
     ensure!(
-        config.package_registry.sources.contains_key(&p.source)
-            && config
-                .package_registry
-                .packages
-                .iter()
-                .find(|entry| entry.policy.package == original.package)
-                .is_some_and(|entry| entry.allows(&p.source)),
+        config.package_registry.sources.contains_key(&p.source) && entry.allows(&p.source),
         "source is not configured"
     );
     Ok(())
@@ -79,18 +97,12 @@ pub struct Plan {
 }
 
 pub fn make(config: &Config, at: u64) -> Result<Plan> {
-    let ledger = Ledger::load(&config.state_directory.join("packages"))?;
-    let (policy_hash, policies) = policies(config)?;
+    let ledger = Ledger::load(&config.packages_directory())?;
+    let (policy_hash, policies) = build_policies(config)?;
     let mut selections = Vec::new();
-    for policy in policies {
-        let mut policy = policy;
-        // An independent AI pin applies to that profile. The immutable fallback
-        // still comes from its Nix provider and is labelled separately in reads.
-        if policy.lane == crate::policy::Lane::Ai {
-            policy.pin = None;
-        }
-        match resolve(&policy, &ledger.candidates, at)? {
-            Selection::Selected { candidate, .. } => selections.push(candidate),
+    for policy in &policies {
+        match resolve(policy, &ledger.candidates, at)? {
+            Selection::Selected { candidate, .. } => selections.push(*candidate),
             Selection::PinUnavailable => bail!("pinned release unavailable for {}", policy.package),
             Selection::Waiting { .. } | Selection::Unavailable | Selection::LocalSnapshot => {}
         }
@@ -107,17 +119,12 @@ pub fn verify(config: &Config, plan: &Plan, at: u64) -> Result<()> {
         plan.schema_version == 1 && plan.selections.len() <= 4096,
         "invalid package plan"
     );
-    let (hash, mut policies) = policies(config)?;
-    for policy in &mut policies {
-        if policy.lane == crate::policy::Lane::Ai {
-            policy.pin = None;
-        }
-    }
+    let (hash, policies) = build_policies(config)?;
     ensure!(
         hash == plan.policy_hash,
         "package policy changed during build"
     );
-    let ledger = Ledger::load(&config.state_directory.join("packages"))?;
+    let ledger = Ledger::load(&config.packages_directory())?;
     let mut identities = std::collections::BTreeSet::new();
     for candidate in &plan.selections {
         ensure!(
@@ -129,7 +136,7 @@ pub fn verify(config: &Config, plan: &Plan, at: u64) -> Result<()> {
             .find(|p| p.package == candidate.package)
             .context("unconfigured selected package")?;
         ensure!(
-            ledger.candidates.iter().any(|c| c == candidate),
+            ledger.candidates.contains(candidate),
             "selected package evidence changed during build"
         );
         ensure!(
@@ -141,16 +148,14 @@ pub fn verify(config: &Config, plan: &Plan, at: u64) -> Result<()> {
         );
     }
     // Omission must not bypass a pin or an already eligible selection.
-    for policy in &policies {
-        if !identities.contains(&policy.package) {
-            ensure!(
-                !matches!(
-                    resolve(policy, &ledger.candidates, at)?,
-                    Selection::Selected { .. } | Selection::PinUnavailable
-                ),
-                "package became eligible during build; resolve again"
-            );
-        }
+    for policy in policies.iter().filter(|p| !identities.contains(&p.package)) {
+        ensure!(
+            !matches!(
+                resolve(policy, &ledger.candidates, at)?,
+                Selection::Selected { .. } | Selection::PinUnavailable
+            ),
+            "package became eligible during build; resolve again"
+        );
     }
     Ok(())
 }
@@ -179,71 +184,43 @@ pub fn same_installed(config: &Config, plan: &Plan) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Policies, fs, make, same_installed, verify};
+    use crate::{
+        policy::Policy,
+        test_packages::{candidate, policy, record, register},
+    };
     #[test]
     fn plan_cannot_omit_an_eligible_package_or_survive_a_new_pin() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = crate::test_config::config(dir.path());
-        let policy = Policy {
-            package: "editor".into(),
-            source: "stable".into(),
-            architecture: "x86_64-linux".into(),
-            lane: crate::policy::Lane::Stable,
-            wait_seconds: 3 * 86400,
-            pin: None,
-        };
-        config.package_registry.architecture = policy.architecture.clone();
-        config
-            .package_registry
-            .sources
-            .insert("stable".into(), "github:NixOS/nixpkgs/nixos-26.05".into());
-        config
-            .package_registry
-            .packages
-            .push(crate::availability::Package {
-                sources: vec!["stable".into()],
-                policy,
-                attribute: vec!["editor".into()],
-            });
-        let mut ledger = Ledger::default();
-        ledger
-            .observe(
-                Candidate {
-                    package: "editor".into(),
-                    source: "stable".into(),
-                    architecture: "x86_64-linux".into(),
-                    version: "1.0".into(),
-                    release: "release-a".into(),
-                    available_since: 11 * 86400,
-                    age_basis: crate::policy::AgeBasis::PackagePublication,
-                    sequence: 0,
-                    source_path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source".into(),
-                    source_flake_ref: None,
-                    attribute: vec!["editor".into()],
-                    derivation: "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-editor.drv".into(),
-                },
-                11 * 86400,
-            )
-            .unwrap();
-        ledger
-            .save(&config.state_directory.join("packages"))
-            .unwrap();
-        let mut plan = make(&config, 14 * 86400).unwrap();
-        verify(&config, &plan, 14 * 86400).unwrap();
+        register(&mut config, &["stable"]);
+        record(&config, &[candidate("1.0", 11)]);
+        let at = 14 * 86400;
+        let mut plan = make(&config, at).unwrap();
+        verify(&config, &plan, at).unwrap();
+        let installed = config.active_system.join("etc/shelllist");
+        std::fs::create_dir_all(&installed).unwrap();
+        fs::write_json(&installed.join("package-selections.json"), &plan, 0o644).unwrap();
+        assert!(same_installed(&config, &plan));
         let selected = plan.selections.pop().unwrap();
-        assert!(verify(&config, &plan, 14 * 86400).is_err());
+        assert!(!same_installed(&config, &plan));
+        assert!(verify(&config, &plan, at).is_err());
         plan.selections.push(selected);
-        let mut override_policy = config.package_registry.packages[0].policy.clone();
-        override_policy.pin = Some("another-release".into());
+        let pinned = Policy {
+            pin: Some("another-release".into()),
+            ..policy()
+        };
+        let overrides = [("editor".into(), pinned)].into();
         fs::write_json(
-            &config.state_directory.join("packages/policy.json"),
+            &Policies::path(&config),
             &Policies {
                 revision: 1,
-                overrides: [("editor".into(), override_policy)].into(),
+                overrides,
             },
             0o644,
         )
         .unwrap();
-        assert!(verify(&config, &plan, 14 * 86400).is_err());
+        assert!(verify(&config, &plan, at).is_err());
+        assert!(make(&config, at).is_err());
     }
 }

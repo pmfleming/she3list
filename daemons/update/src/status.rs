@@ -13,10 +13,9 @@ use std::{
 };
 
 fn optional_json(path: &Path) -> Result<Option<Value>> {
-    if fs::optional_metadata(path)?.is_none() {
+    let Some(bytes) = fs::optional_bounded(path, 1024 * 1024, "status record too large")? else {
         return Ok(None);
-    }
-    let bytes = fs::read_bounded(path, 1024 * 1024, "status record too large")?;
+    };
     let value: Value = serde_json::from_slice(&bytes)?;
     anyhow::ensure!(value.is_object(), "status record must be an object");
     Ok(Some(value))
@@ -104,7 +103,7 @@ async fn baseline(config: &Config, runner: &Runner) -> Result<Value> {
     )
 }
 fn rebuild_directory(config: &Config) -> Result<PathBuf> {
-    let user = nix::unistd::User::from_name(&config.username)?.context("source user missing")?;
+    let user = config.user()?;
     let state = if nix::unistd::geteuid().is_root() {
         user.dir.join(".local/state")
     } else {
@@ -123,7 +122,7 @@ pub async fn report(config: &Config) -> Result<Value> {
         .context("Update status report timed out")?
 }
 async fn report_inner(config: &Config) -> Result<Value> {
-    let mut runner = Runner::new(config.runtime_path.as_str());
+    let mut runner = config.runner();
     runner.timeout = Duration::from_secs(15);
     let rebuild = rebuild_directory(config)?;
     let baseline = baseline(config, &runner)
@@ -506,14 +505,18 @@ fn render_timers(output: &mut String, value: &Value, observed: u64) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn batched_jobs_preserve_lane_validation_and_fail_closed_on_storage_errors() {
+    /// A state root with one completed system run.
+    fn completed_run() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
-        let (held, mut status) = crate::job::Status::start(root.path(), &crate::job::Job::Run)
+        let (_held, mut status) = crate::job::Status::start(root.path(), &crate::job::Job::Run)
             .unwrap()
             .unwrap();
         status.finish_report(crate::job::Outcome::code(0)).unwrap();
-        drop(held);
+        root
+    }
+    #[test]
+    fn batched_jobs_preserve_lane_validation_and_fail_closed_on_storage_errors() {
+        let root = completed_run();
         let directory = root.path().join("jobs");
         let path = root.path().join(shelllist_update_store::FILE_NAME);
         let system = std::fs::read_to_string(directory.join("system.json")).unwrap();
@@ -556,12 +559,7 @@ mod tests {
     #[test]
     #[ignore = "manual resource audit; run alone with --ignored --nocapture"]
     fn profile_update_jobs() {
-        let root = tempfile::tempdir().unwrap();
-        let (held, mut status) = crate::job::Status::start(root.path(), &crate::job::Job::Run)
-            .unwrap()
-            .unwrap();
-        status.finish_report(crate::job::Outcome::code(0)).unwrap();
-        drop(held);
+        let root = completed_run();
         let start = std::time::Instant::now();
         for _ in 0..100 {
             assert_eq!(

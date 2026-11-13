@@ -56,6 +56,22 @@ fn record(id: &str) -> RunRecord {
     })).unwrap()
 }
 
+/// Toggle write access to the directory and the database/WAL/shared-memory files.
+fn read_only(directory: &Path, database: &Path, read_only: bool) {
+    let (directory_mode, file_mode) = if read_only {
+        (0o555, 0o444)
+    } else {
+        (0o755, 0o644)
+    };
+    fs::set_permissions(directory, fs::Permissions::from_mode(directory_mode)).unwrap();
+    for suffix in ["", "-wal", "-shm"] {
+        let path = PathBuf::from(format!("{}{suffix}", database.display()));
+        if path.exists() {
+            fs::set_permissions(path, fs::Permissions::from_mode(file_mode)).unwrap();
+        }
+    }
+}
+
 #[test]
 fn same_owner_reader_sees_committed_wal_without_database_write_access() {
     let root = tempfile::tempdir().unwrap();
@@ -64,24 +80,12 @@ fn same_owner_reader_sees_committed_wal_without_database_write_access() {
     writer.publish(&record("one")).unwrap();
     // Keep the writer alive so the observation requires reading its committed WAL.
     // The owner still needs a writable -tshm. Cross-UID coverage is in public/tests.rs.
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o555)).unwrap();
-    for suffix in ["", "-wal", "-shm"] {
-        let path = PathBuf::from(format!("{}{suffix}", path.display()));
-        if path.exists() {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
-        }
-    }
+    read_only(root.path(), &path, true);
     let reader = Store::open(&path, false, true).unwrap();
     assert_eq!(reader.runs().unwrap()[0].job.id, "one");
     assert!(reader.publish(&record("forbidden")).is_err());
     drop(reader);
-    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
-    for suffix in ["", "-wal", "-shm"] {
-        let path = PathBuf::from(format!("{}{suffix}", path.display()));
-        if path.exists() {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
-        }
-    }
+    read_only(root.path(), &path, false);
 }
 
 #[test]

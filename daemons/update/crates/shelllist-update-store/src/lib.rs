@@ -45,6 +45,85 @@ fn regular(path: &Path, write: bool, create: bool, owner: u32, mode: u32) -> Res
     Ok(file)
 }
 
+/// Only a missing final entry is absence; traversal and permission errors are not.
+fn present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+/// A regular `owner` file of at most `limit` bytes; longer input is rejected by its decoder.
+fn read_limited(path: &Path, owner: u32, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    regular(path, false, false, owner, 0)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+/// One writer; others wait briefly rather than queueing behind a stuck owner.
+fn acquire(lock: &File) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_secs(2) => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(error) => anyhow::bail!("Update database writer unavailable: {error}"),
+        }
+    }
+}
+
+/// Valid legacy run records, plus up to eight per-file errors.
+fn legacy_runs(directory: &Path, owner: u32) -> Result<(Vec<RunRecord>, Vec<String>)> {
+    let mut records = Vec::new();
+    let mut errors = Vec::new();
+    if !directory.try_exists()? {
+        return Ok((records, errors));
+    }
+    let meta = fs::symlink_metadata(directory)?;
+    ensure!(
+        meta.is_dir() && meta.uid() == owner && meta.mode() & 0o022 == 0,
+        "Untrusted legacy history"
+    );
+    for (index, entry) in fs::read_dir(directory)?.enumerate() {
+        ensure!(index < HISTORY_LIMIT + 128, "Legacy history exceeds limit");
+        let path = entry?.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let record = read_limited(&path, owner, HISTORY_MAX_BYTES)
+            .and_then(|bytes| Ok(RunRecord::decode(&bytes)?))
+            .and_then(|record| {
+                ensure!(
+                    path.file_stem().and_then(|s| s.to_str()) == Some(&record.job.id),
+                    "Legacy identity mismatch"
+                );
+                Ok(record)
+            });
+        match record {
+            Ok(record) => records.push(record),
+            Err(error) if errors.len() < 8 => errors.push(format!("{}: {error:#}", path.display())),
+            Err(_) => {}
+        }
+    }
+    Ok((records, errors))
+}
+/// Present legacy lane projections, re-encoded after validation.
+fn legacy_jobs(directory: &Path, owner: u32) -> Result<Vec<(&'static str, String)>> {
+    let mut jobs = Vec::new();
+    for lane in ["system", "ai-tools", "ai-tools-stale"] {
+        let path = directory.join(format!("{lane}.json"));
+        if fs::symlink_metadata(&path).is_ok() {
+            let bytes = read_limited(&path, owner, shelllist_update_status::JOB_MAX_BYTES)?;
+            let job = shelllist_update_status::JobStatus::decode(&bytes)?;
+            jobs.push((lane, String::from_utf8(job.encode()?)?));
+        }
+    }
+    Ok(jobs)
+}
+
 impl Store {
     /// Legacy fallback is allowed only before this namespace is migrated.
     /// Missing storage is not an error; malformed, inaccessible or untrusted storage is.
@@ -53,11 +132,8 @@ impl Store {
         namespace: &str,
         public: bool,
     ) -> Result<Option<Vec<(String, String)>>> {
-        match fs::symlink_metadata(path) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            metadata => {
-                metadata?;
-            }
+        if !present(path)? {
+            return Ok(None);
         }
         let store = Self::open(path, false, public)?;
         if store.has_namespace(namespace)? {
@@ -85,43 +161,20 @@ impl Store {
         );
         let lock = if write {
             let lock = regular(&path.with_extension("db.lock"), true, true, owner, 0o600)?;
-            let start = Instant::now();
-            loop {
-                match lock.try_lock() {
-                    Ok(()) => break,
-                    Err(std::fs::TryLockError::WouldBlock)
-                        if start.elapsed() < Duration::from_secs(2) =>
-                    {
-                        std::thread::sleep(Duration::from_millis(10))
-                    }
-                    Err(error) => {
-                        return Err(anyhow::anyhow!(
-                            "Update database writer unavailable: {error}"
-                        ));
-                    }
-                }
-            }
+            acquire(&lock)?;
             Some(lock)
         } else {
             None
         };
-        let exists = match fs::symlink_metadata(path) {
-            Ok(_) => true,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error.into()),
-        };
+        let exists = present(path)?;
         for suffix in ["-wal", "-shm", "-tshm"] {
             let side = PathBuf::from(format!("{}{suffix}", path.display()));
-            match fs::symlink_metadata(&side) {
-                Ok(_) => {
-                    ensure!(
-                        exists,
-                        "Orphaned update database sidecar; restore the matched database and WAL"
-                    );
-                    regular(&side, write, false, owner, mode)?;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+            if present(&side)? {
+                ensure!(
+                    exists,
+                    "Orphaned update database sidecar; restore the matched database and WAL"
+                );
+                regular(&side, write, false, owner, mode)?;
             }
         }
         let file = regular(path, write, write, owner, mode)?;
@@ -361,57 +414,13 @@ impl Store {
         if self.integer("SELECT count(*) FROM metadata WHERE key='history-imported'")? != 0 {
             return Ok(());
         }
-        let mut records = Vec::new();
-        let mut errors = Vec::new();
-        if directory.try_exists()? {
-            let meta = fs::symlink_metadata(directory)?;
-            ensure!(
-                meta.is_dir()
-                    && meta.uid() == self._file.metadata()?.uid()
-                    && meta.mode() & 0o022 == 0,
-                "Untrusted legacy history"
-            );
-            for (index, entry) in fs::read_dir(directory)?.enumerate() {
-                ensure!(index < HISTORY_LIMIT + 128, "Legacy history exceeds limit");
-                let path = entry?.path();
-                if path.extension().is_none_or(|ext| ext != "json") {
-                    continue;
-                }
-                let record = (|| -> Result<RunRecord> {
-                    let mut bytes = Vec::new();
-                    regular(&path, false, false, meta.uid(), 0)?
-                        .take(HISTORY_MAX_BYTES as u64 + 1)
-                        .read_to_end(&mut bytes)?;
-                    let record = RunRecord::decode(&bytes)?;
-                    ensure!(
-                        path.file_stem().and_then(|s| s.to_str()) == Some(&record.job.id),
-                        "Legacy identity mismatch"
-                    );
-                    Ok(record)
-                })();
-                match record {
-                    Ok(record) => records.push(record),
-                    Err(error) if errors.len() < 8 => {
-                        errors.push(format!("{}: {error:#}", path.display()))
-                    }
-                    Err(_) => {}
-                }
-            }
-        }
-        let mut jobs = Vec::new();
-        if let Some(state) = directory.parent() {
-            for lane in ["system", "ai-tools", "ai-tools-stale"] {
-                let path = state.join("jobs").join(format!("{lane}.json"));
-                if fs::symlink_metadata(&path).is_ok() {
-                    let mut bytes = Vec::new();
-                    regular(&path, false, false, self._file.metadata()?.uid(), 0)?
-                        .take(shelllist_update_status::JOB_MAX_BYTES as u64 + 1)
-                        .read_to_end(&mut bytes)?;
-                    let job = shelllist_update_status::JobStatus::decode(&bytes)?;
-                    jobs.push((lane, String::from_utf8(job.encode()?)?));
-                }
-            }
-        }
+        let owner = self._file.metadata()?.uid();
+        let (records, errors) = legacy_runs(directory, owner)?;
+        let jobs = directory
+            .parent()
+            .map(|state| legacy_jobs(&state.join("jobs"), owner))
+            .transpose()?
+            .unwrap_or_default();
         self.transaction(|| {
             for record in records {
                 self.put_run(&record)?;

@@ -8,13 +8,16 @@ pub mod generations;
 mod history;
 pub mod job;
 pub mod manifest;
+mod nix_cli;
 pub mod package_plan;
 pub mod policy;
 pub mod policy_service;
 pub mod process;
 pub mod readiness;
+pub mod rollback;
 pub mod source;
 pub mod status;
+pub mod storage;
 pub mod system;
 pub mod transaction;
 mod tree;
@@ -27,7 +30,6 @@ mod test_config;
 #[cfg(test)]
 #[path = "../tests/support/metadata.rs"]
 mod test_metadata;
-
-pub mod storage;
-
-pub mod rollback;
+#[cfg(test)]
+#[path = "../tests/support/packages.rs"]
+mod test_packages;

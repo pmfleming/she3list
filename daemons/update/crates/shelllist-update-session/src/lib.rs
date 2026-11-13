@@ -1,10 +1,9 @@
 //! Session-side update domain. No privileged command endpoint.
 pub mod api;
-mod generations;
-mod policy;
 pub mod notification;
 pub mod state;
 pub mod updates;
+mod worker;
 pub mod model {
     pub use shelllist_update_status::api::{UpdateJob, UpdateLane, UpdateState};
 }

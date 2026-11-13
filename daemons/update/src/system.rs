@@ -21,6 +21,13 @@ struct Queue {
     base: Vec<u8>,
     first_seen: u64,
 }
+impl Queue {
+    fn matured(&self, delay: u64) -> bool {
+        now()
+            .checked_sub(self.first_seen)
+            .is_some_and(|age| age >= delay)
+    }
+}
 #[derive(Serialize, Deserialize)]
 struct Ready {
     #[serde(default)]
@@ -372,15 +379,12 @@ impl System<'_> {
             queue.revision = stage.revision.clone();
             self.save_queue(&queue)?;
         }
-        if now()
-            .checked_sub(queue.first_seen)
-            .is_none_or(|age| age < self.config.delay_seconds)
-        {
+        if !queue.matured(self.config.delay_seconds) {
             self.record_check()?;
             return self.status.phase(Phase::Queued);
         }
         let source_hash = stage.identity()?;
-        let candidate = self.build(&mut stage, &queue.lock).await?;
+        let candidate = self.build(&mut stage, &queue.lock, None).await?;
         self.save_ready(&Ready {
             packages: None,
             revision: stage.revision,
@@ -415,11 +419,9 @@ impl System<'_> {
                 .context("baseline changed during discovery")?;
             queue = self.read::<Queue>("queue.json")?;
         }
-        let matured = queue.as_ref().filter(|q| {
-            now()
-                .checked_sub(q.first_seen)
-                .is_some_and(|age| age >= self.config.delay_seconds)
-        });
+        let matured = queue
+            .as_ref()
+            .filter(|q| q.matured(self.config.delay_seconds));
         let plan = crate::package_plan::make(self.config, now())?;
         if matured.is_none() && crate::package_plan::same_installed(self.config, &plan) {
             self.clear_ready()?;
@@ -432,9 +434,7 @@ impl System<'_> {
         }
         let source_hash = stage.identity()?;
         let lock = matured.map_or(live.as_slice(), |q| q.lock.as_slice());
-        let candidate = self
-            .build_with_packages(&mut stage, lock, Some(&plan))
-            .await?;
+        let candidate = self.build(&mut stage, lock, Some(&plan)).await?;
         self.save_ready(&Ready {
             packages: Some(plan),
             revision: stage.revision,
@@ -447,10 +447,17 @@ impl System<'_> {
         self.record_check()?;
         self.status.phase(Phase::Ready)
     }
-    async fn build(&mut self, stage: &mut Stage, queued_lock: &[u8]) -> Result<Vec<u8>> {
-        self.build_with_packages(stage, queued_lock, None).await
+    /// Package selections are re-verified against durable evidence before each build.
+    fn stage_packages(&self, stage: &Stage, plan: &crate::package_plan::Plan) -> Result<()> {
+        crate::package_plan::verify(self.config, plan, now())?;
+        crate::package_plan::inject(&stage.path, plan)?;
+        write_json(
+            &stage.path.join(".update-sources.json"),
+            &stage.local_sources,
+            0o644,
+        )
     }
-    async fn build_with_packages(
+    async fn build(
         &mut self,
         stage: &mut Stage,
         queued_lock: &[u8],
@@ -463,13 +470,7 @@ impl System<'_> {
         self.source().prepare(stage).await?;
         self.clear_ready()?;
         if let Some(plan) = packages {
-            crate::package_plan::verify(self.config, plan, now())?;
-            crate::package_plan::inject(&stage.path, plan)?;
-            crate::fs::write_json(
-                &stage.path.join(".update-sources.json"),
-                &stage.local_sources,
-                0o644,
-            )?;
+            self.stage_packages(stage, plan)?;
         }
         self.status.phase(Phase::Building)?;
         let flake = format!("path:{}", stage.path.display());
@@ -516,13 +517,7 @@ impl System<'_> {
         stage.replace_lock(&ready.lock)?;
         self.source().prepare(stage).await?;
         if let Some(plan) = &ready.packages {
-            crate::package_plan::verify(self.config, plan, now())?;
-            crate::package_plan::inject(&stage.path, plan)?;
-            crate::fs::write_json(
-                &stage.path.join(".update-sources.json"),
-                &stage.local_sources,
-                0o644,
-            )?;
+            self.stage_packages(stage, plan)?;
         }
         let output = match self
             .build_system(stage, &["--no-link".as_ref(), "--print-out-paths".as_ref()])
@@ -584,11 +579,10 @@ impl System<'_> {
             return Err(error);
         }
         self.finish()?;
-        if let Ok(system) = fs::canonicalize(&self.config.system_profile) {
-            if let Err(error) = crate::generations::capture(self.config, self.runner, &system).await
-            {
-                eprintln!("Generation dependency inventory unavailable: {error:#}");
-            }
+        if let Ok(system) = fs::canonicalize(&self.config.system_profile)
+            && let Err(error) = crate::generations::capture(self.config, self.runner, &system).await
+        {
+            eprintln!("Generation dependency inventory unavailable: {error:#}");
         }
         self.status.phase(Phase::Staged)
     }

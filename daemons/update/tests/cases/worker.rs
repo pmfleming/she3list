@@ -1,4 +1,4 @@
-use crate::common::{Fixture, cli};
+use crate::common::{Fixture, cli, strings};
 use std::{fs, process::Command};
 use update_worker::{
     fs::lock,
@@ -26,7 +26,7 @@ fn cli_accepts_only_finite_operations_and_has_no_configuration_override() {
         vec!["check-delayed", "now"],
         vec!["--config", "/tmp/evil"],
     ] {
-        assert!(Job::parse(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()).is_err());
+        assert!(Job::parse(&strings(&args)).is_err());
         assert!(!cli(binary, &args).status.success());
     }
     assert_eq!(

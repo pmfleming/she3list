@@ -46,7 +46,7 @@ pub async fn execute_with_metadata<M: vendor::discovery::Metadata>(
         return Ok(job.collision_code());
     };
     status.notification_owner = config.notification_owner;
-    let mut runner = Runner::new(config.runtime_path.as_str());
+    let mut runner = config.runner();
     runner.timeout = job.timeout();
     // Register before any effect starts; cancellation is shared with subprocesses.
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

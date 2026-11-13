@@ -316,8 +316,7 @@ impl Source<'_> {
     }
     fn user_owned(&self, path: &Path) -> Result<()> {
         if nix::unistd::geteuid().is_root() {
-            let user = nix::unistd::User::from_name(&self.config.username)?
-                .context("source user missing")?;
+            let user = self.config.user()?;
             nix::unistd::chown(path, Some(user.uid), Some(user.gid))?;
         }
         Ok(())

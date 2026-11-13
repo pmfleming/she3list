@@ -271,6 +271,24 @@ fn entry(directory: &Path, report: Report) -> Result<Entry> {
     })
 }
 
+/// Pre-database JSONL ledger. Absence is empty; other failures are reported.
+fn legacy_history(path: &Path, owner: u32, catalog: &mut Catalog) -> Vec<u8> {
+    files::read(path, owner, 16 * 1024 * 1024).unwrap_or_else(|error| {
+        let missing = error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if !missing {
+            catalog.record_error("Rebuild history", error);
+        }
+        Vec::new()
+    })
+}
+fn is_marker(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("rebuild-") && n.ends_with(".running.log.run.json"))
+}
+
 pub(super) fn load(directory: &Path) -> Result<Catalog> {
     if !trusted_directory(directory)? {
         return Ok(Catalog::default());
@@ -293,23 +311,10 @@ pub(super) fn load(directory: &Path) -> Result<Catalog> {
     let owner = rustix::process::geteuid().as_raw();
     let database = directory.join("manual-turso-v1.db");
     let cached = shelllist_update_store::Store::read_namespace(&database, "manual", false)?;
-    let raw = match if cached.is_some() {
-        Ok(Vec::new())
+    let raw = if cached.is_some() {
+        Vec::new()
     } else {
-        files::read(&history, owner, 16 * 1024 * 1024)
-    } {
-        Ok(raw) => raw,
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            Vec::new()
-        }
-        Err(error) => {
-            catalog.record_error("Rebuild history", error);
-            Vec::new()
-        }
+        legacy_history(&history, owner, &mut catalog)
     };
     // Parse stored rows directly, without joining and copying the entire ledger.
     let lines = cached
@@ -327,11 +332,7 @@ pub(super) fn load(directory: &Path) -> Result<Catalog> {
     for (index, item) in std::fs::read_dir(directory)?.enumerate() {
         ensure!(index < 4096, "Rebuild directory exceeds read limit");
         let path = item?.path();
-        if !path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("rebuild-") && n.ends_with(".running.log.run.json"))
-        {
+        if !is_marker(&path) {
             continue;
         }
         markers += 1;

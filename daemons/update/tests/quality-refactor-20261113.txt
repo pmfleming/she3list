@@ -1,0 +1,109 @@
+Rust Quality Lens review - 2026-11-13
+Repository: update-daemon; baseline HEAD c498e1f (uncommitted nix/scripts edits untouched).
+Lens: /home/laufan/Projects/rust-quality-lens 824f7b7, rqlens SHA-256 f1088cfd...754a.
+Same executable, unchanged rqlens.toml, Rust 1.95.0. `rqlens measure all` before and after.
+Scope: worker, session, status and store crates, including tests.
+
+Coverage enablement (prerequisite)
+`measure all` reported coverage "unavailable": under `cargo llvm-cov --all-targets`
+Cargo builds the test-effects example only as test_effects-HASH, so every native test
+failed with "missing Rust fixture". The example is now harness-free; native tests accept
+the hashed build, and the unconfigured --all-targets copy exits 0 when Cargo runs it.
+The environment fixture drops __LLVM_PROFILE_RT_INIT_ONCE, which the instrumented
+child's own runtime sets (not inherited). The baseline coverage below was measured on
+HEAD plus only this test-support fix. Plain `cargo test`/Nix packaging still build
+examples/test-effects. TESTING.md updated; the --all-targets pre-build step is gone.
+
+Changes and preserved contracts
+1. generations::read (cognitive 49, cyclomatic 39, effort 796k) is split into list,
+   per-page handlers, changes() and availability(), with shared paginate/contains/
+   packages/dependencies helpers. Listed rows serialize through a flattened struct,
+   replacing the only production expect(). Wire fields, page bounds (50/100), early
+   "not recorded" returns and tie order of change records are preserved. An error in
+   resolve() now appears in the availability field instead of failing the whole read
+   (ledger and policies are already validated, so it was unreachable in practice).
+2. cli::worker (cyclomatic 66) is a slice match split into read-only inspect() and
+   root administer(). Root commands now check privilege before loading configuration;
+   both are fatal, so only which error is reported first can differ.
+3. Shared leverage: Config::{user, runner, packages_directory}, fs::optional_bounded,
+   nix_cli::{add_root, set_profile} (3 add-root + 2 set-profile copies),
+   Policies::{path, load}, one AI pin-clearing build_policies(), Candidate identity,
+   policy::valid_attribute, package injection in System::stage_packages. The
+   System::build forwarder is removed; Queue::matured names the delay rule once.
+4. availability::Ledger::observe loses a branch made dead by its preceding ensure!;
+   discovery returns a typed Observed value. Lane/AgeBasis are Copy. Selection's
+   large Selected variant is boxed (serde-transparent). Two collapsible ifs fixed.
+   HEAD already failed `clippy -D warnings` on these three sites.
+5. policy_service: version projection, vendor pin and recorded pin are separate
+   functions; the installed vendor release is read once instead of twice.
+6. rollback: shared helpers and RECOVERY_ROOTS; the redundant second root cleanup
+   after a successful activation is gone (recover() already removes them).
+7. Session crate: policy.rs and generations.rs merge into worker.rs, sharing the
+   overview's bounded reader. Package-policy and generation reads now also have a
+   4 s deadline and process-group cleanup (previously unbounded/kill_on_drop only).
+   Error text uses one "<label> exceeds/failed/timed out" vocabulary.
+8. Store::open/import_history: present(), acquire() and read_limited() helpers;
+   legacy_runs()/legacy_jobs() split the import. Trust and bound checks unchanged.
+9. manual::load, status::inputs::locked_inputs: named helpers for legacy ledger
+   reads, markers, local inputs, input policy and optional lock fields.
+10. Tests: all 12 escape-hatch records (test `use super::*`) are explicit imports.
+   A shared tests/support/packages.rs replaces four copies of editor policy/
+   candidate/registry/ledger fixtures. Three policy tests merge into one table with
+   an added invalid-attribute case. Repeated setup in status, store, process, vendor
+   and desktop tests is shared. Added assertions cover generation list search,
+   libraries, changes, unknown pages, plan same_installed, ledger derivation/
+   future rejection, registry validation and session validation routes.
+   No assertion was removed except where a merged test asserts the same thing.
+
+Comparable measurements (heuristics, not measured developer effort)
+                                        Before             After
+Production function records             511                556
+Cognitive sum / maximum                 1002 / 49          898 / 14
+Cyclomatic sum / maximum                2697 / 66          2718 / 31
+Halstead effort sum / maximum           8787228 / 796535   7693274 / 190756
+Mean locality, all / production         95.80 / 95.36      95.49 / 95.01
+Mean observed leverage, all / prod      30.85 / 38.99      32.32 / 40.73
+Clone records / duplicated lines        39 / 339           19 / 145
+Escape-hatch records                    12                 0
+Production expect/unwrap findings       1                  0
+Production .clone()/.cloned() sites     75                 65
+Coverage lines / regions / functions    85.41/81.97/87.00  88.05/84.11/89.51 %
+Production line coverage                83.79 %            85.71 %
+Uncovered production lines              1193               1054
+Static test functions                   200                198
+Executed tests passed / ignored         195 / 5            193 / 5
+Physical Rust LOC, production           11837              11829
+Physical Rust LOC, tests                8436               8480
+Physical Rust LOC, total                20273              20309
+
+Not every requested metric improved.
+- Cyclomatic sum rises by 21 (0.8%): splitting functions adds entry paths although
+  maxima halve; cognitive and effort sums fall 10% and 12%.
+- Locality falls 0.35 points: removing copies adds outbound edges (availability 6->9,
+  policy_service 9->11, rollback 5->7 outbound). This is the leverage tradeoff;
+  leverage rises 1.7 points.
+- Test LOC rises 44 and total LOC 36: coverage-fixture discovery (+36 in support
+  files) and the broadened generations scenario outweigh the removed fixtures.
+  rustfmt expands most consolidated tables. Production LOC falls only 8 because the
+  new helpers carry documentation and their own signatures.
+- cli.rs coverage stays ~30%: its root-only commands are not executed by tests.
+
+Per-file line coverage (whole file): generations 46.4->70.7%, package_plan 84.1->94.7%,
+availability 48.3->54.8%, rollback 93.6->97.3%, store lib 93.6->96.2%, session
+policy/generations 0% -> worker.rs 59.5%.
+Remaining effort leaders, unchanged and reviewed: vendor::update_inner (157k),
+catalog::annotate (133k), status::report_inner (111k), vendor::batch (103k).
+No dead code was found by making modules crate-private and compiling (apart from
+the test-only STABLE_WAIT constant, which moved into the fixture). Session client.rs
+looks unused here but bar-daemon consumes it.
+
+Validation (all passed)
+cargo fmt --all -- --check; cargo clippy --workspace --all-targets --locked -- -D warnings;
+cargo test --workspace --all-targets --locked (193 passed, 0 failed, 5 ignored);
+cargo test --workspace --locked --doc; git diff --check; rqlens measure all.
+Not run: opt-in real-Nix graph test, Nix packaging/VM checks, Python script tests
+(no Python files changed), any live update, rollback, activation or policy socket.
+
+Evidence: target/rqlens/quality-review-20261113/ (git-ignored): before/after reports,
+summarize.py, compare.py, summaries (head-summary.json holds the HEAD LOC baseline),
+comparison.txt and validation logs.

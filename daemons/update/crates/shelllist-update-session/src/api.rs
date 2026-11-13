@@ -1,17 +1,25 @@
 //! Read-only update routes and their wire error vocabulary stay together.
-use crate::updates::{history, overview};
+use crate::{
+    updates::{history, overview},
+    worker,
+};
 use serde_json::Value;
 
 pub async fn dispatch(method: &str, params: Value) -> Value {
     let (result, code) = match method {
-        "updates.getPackagePolicy" => (crate::policy::get(params).await, "package-policy-error"),
-        "updates.setPackagePolicy" => (crate::policy::set(params).await, "package-policy-error"),
+        "updates.getPackagePolicy" => {
+            (worker::package_policy(params).await, "package-policy-error")
+        }
+        "updates.setPackagePolicy" => (
+            worker::set_package_policy(params).await,
+            "package-policy-error",
+        ),
         "updates.listGenerations" => (
-            crate::generations::get(params, false).await,
+            worker::generations(params, false).await,
             "generation-list-error",
         ),
         "updates.getGeneration" => (
-            crate::generations::get(params, true).await,
+            worker::generations(params, true).await,
             "generation-detail-error",
         ),
         "updates.getOverview" => (overview::get(params).await, "update-overview-error"),
@@ -61,12 +69,41 @@ mod tests {
 
     #[tokio::test]
     async fn read_routes_preserve_error_codes_and_reject_invalid_requests_before_effects() {
-        for (method, code) in [
-            ("updates.getOverview", "update-overview-error"),
-            ("updates.readLog", "update-log-error"),
+        let large = "x".repeat(16385);
+        for (method, params, code) in [
+            (
+                "updates.getOverview",
+                json!({"unexpected":true}),
+                "update-overview-error",
+            ),
+            (
+                "updates.readLog",
+                json!({"unexpected":true}),
+                "update-log-error",
+            ),
+            (
+                "updates.getPackagePolicy",
+                json!({"package":large}),
+                "package-policy-error",
+            ),
+            (
+                "updates.setPackagePolicy",
+                json!({"package":large}),
+                "package-policy-error",
+            ),
+            (
+                "updates.listGenerations",
+                json!({"generation":1}),
+                "generation-list-error",
+            ),
+            (
+                "updates.getGeneration",
+                json!({}),
+                "generation-detail-error",
+            ),
         ] {
-            let response = dispatch(method, json!({"unexpected":true})).await;
-            assert_eq!(response["error"]["code"], code);
+            let response = dispatch(method, params).await;
+            assert_eq!(response["error"]["code"], code, "{method}");
         }
         assert_eq!(
             dispatch("updates.unknown", json!({})).await,

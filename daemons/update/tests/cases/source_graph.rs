@@ -2,7 +2,6 @@
 //! Outputs are already-realised source paths: no package compilation or activation.
 use crate::common::Fixture;
 use std::{fs, path::Path, process::Command};
-use update_worker::process::Runner;
 
 fn commit(path: &Path) {
     for args in [
@@ -41,7 +40,7 @@ async fn source_preparation_resolves_changed_local_graphs_with_real_nix() {
         .into();
     // Deliberately bypass every subprocess double in Fixture.
     f.config.runtime_path = std::env::var("PATH").unwrap();
-    f.runner = Runner::new(f.config.runtime_path.as_str());
+    f.runner = f.config.runner();
     for name in ["consumer", "retired", "sibling", "upstream"] {
         let path = f.root().join(name);
         fs::create_dir(&path).unwrap();

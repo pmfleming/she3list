@@ -345,17 +345,14 @@ mod tests {
         };
         let store = crate::state::StateStore::default();
         let mut events = store.subscribe();
+        let refresh = async |monitor: &mut HistoryMonitor| {
+            let worker = root.path().join("absent-worker");
+            monitor
+                .refresh(&store, worker, Some(root.path().into()))
+                .await
+        };
         for changed in [true, false] {
-            assert!(
-                monitor
-                    .refresh(
-                        &store,
-                        root.path().join("absent-worker"),
-                        Some(root.path().into())
-                    )
-                    .await
-                    .is_err()
-            );
+            assert!(refresh(&mut monitor).await.is_err());
             assert_eq!(events.try_recv().is_ok(), changed);
         }
         // A migrated empty namespace must not revive even malformed legacy state.
@@ -367,14 +364,7 @@ mod tests {
         .unwrap()
         .replace("delivery", &[])
         .unwrap();
-        monitor
-            .refresh(
-                &store,
-                root.path().join("absent-worker"),
-                Some(root.path().into()),
-            )
-            .await
-            .unwrap();
+        refresh(&mut monitor).await.unwrap();
         assert!(
             path.exists(),
             "unchanged catalog still retries cursor persistence"
@@ -382,28 +372,12 @@ mod tests {
         assert!(events.try_recv().is_err());
         // A successful revision does not reopen delivery storage on every poll.
         std::fs::write(path.with_file_name("update-session-turso-v1.db"), b"broken").unwrap();
-        monitor
-            .refresh(
-                &store,
-                root.path().join("absent-worker"),
-                Some(root.path().into()),
-            )
-            .await
-            .unwrap();
+        refresh(&mut monitor).await.unwrap();
         super::super::manual_tests::publish(
             root.path(),
             &[super::super::manual_tests::report(root.path(), 1, 0, true)],
         );
-        assert!(
-            monitor
-                .refresh(
-                    &store,
-                    root.path().join("absent-worker"),
-                    Some(root.path().into())
-                )
-                .await
-                .is_err()
-        );
+        assert!(refresh(&mut monitor).await.is_err());
         assert!(
             events.try_recv().is_ok(),
             "changed history still invalidates before a delivery error"

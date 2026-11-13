@@ -2,7 +2,7 @@
 use crate::{
     config::Config,
     fs,
-    policy::{AgeBasis, Candidate, Lane, Policy},
+    policy::{AgeBasis, Candidate, Lane, Policy, valid_attribute},
     process::Runner,
 };
 use anyhow::{Context, Result, ensure};
@@ -61,12 +61,7 @@ impl Registry {
                 "unconfigured package source"
             );
             ensure!(
-                !package.attribute.is_empty()
-                    && package.attribute.len() <= 8
-                    && package
-                        .attribute
-                        .iter()
-                        .all(|x| crate::policy::identifier(x) && !x.contains('/')),
+                valid_attribute(&package.attribute),
                 "invalid registry attribute"
             );
         }
@@ -104,15 +99,13 @@ impl Default for Ledger {
 }
 impl Ledger {
     pub fn load(directory: &Path) -> Result<Self> {
-        let path = directory.join("availability.json");
-        let ledger: Self = if fs::optional_metadata(&path)?.is_some() {
-            serde_json::from_slice(&fs::read_bounded(
-                &path,
-                32 * 1024 * 1024,
-                "availability ledger too large",
-            )?)?
-        } else {
-            Self::default()
+        let ledger: Self = match fs::optional_bounded(
+            &directory.join("availability.json"),
+            32 * 1024 * 1024,
+            "availability ledger too large",
+        )? {
+            Some(bytes) => serde_json::from_slice(&bytes)?,
+            None => Self::default(),
         };
         ensure!(
             ledger.schema_version == 1 && ledger.candidates.len() <= 50000,
@@ -138,27 +131,17 @@ impl Ledger {
         if let Some(first) = self
             .candidates
             .iter()
-            .filter(|old| {
-                old.package == candidate.package
-                    && old.source == candidate.source
-                    && old.architecture == candidate.architecture
-                    && old.version == candidate.version
-            })
+            .filter(|old| old.same_package(&candidate) && old.version == candidate.version)
             .min_by_key(|old| old.available_since)
+            .filter(|first| first.available_since < candidate.available_since)
         {
-            if first.available_since < candidate.available_since {
-                candidate.available_since = first.available_since;
-                candidate.age_basis = first.age_basis.clone();
-            }
+            candidate.available_since = first.available_since;
+            candidate.age_basis = first.age_basis;
         }
         let latest_sequence = self
             .candidates
             .iter()
-            .filter(|old| {
-                old.package == candidate.package
-                    && old.source == candidate.source
-                    && old.architecture == candidate.architecture
-            })
+            .filter(|old| old.same_package(&candidate))
             .map(|old| old.sequence)
             .max();
         self.sequence = self
@@ -166,37 +149,33 @@ impl Ledger {
             .checked_add(1)
             .context("availability sequence exhausted")?;
         candidate.sequence = self.sequence;
-        if let Some(old) = self.candidates.iter_mut().find(|old| {
-            old.package == candidate.package
-                && old.source == candidate.source
-                && old.architecture == candidate.architecture
-                && old.release == candidate.release
-        }) {
-            ensure!(
-                old.derivation == candidate.derivation,
-                "release identity changed derivation"
-            );
-            if old.derivation == candidate.derivation {
-                candidate.source_path = old.source_path.clone();
-                candidate.source_flake_ref = old.source_flake_ref.clone();
-                if latest_sequence == Some(old.sequence) {
-                    candidate.sequence = old.sequence;
-                }
-            }
-            // A source/recipe update may change the exact derivation without
-            // changing how long this release has been available.
-            if old.available_since <= candidate.available_since {
-                candidate.available_since = old.available_since;
-                candidate.age_basis = old.age_basis.clone();
-            }
-            *old = candidate;
-        } else {
+        let Some(old) = self
+            .candidates
+            .iter_mut()
+            .find(|old| old.same_package(&candidate) && old.release == candidate.release)
+        else {
             ensure!(
                 self.candidates.len() < 50000,
                 "availability retention limit reached"
             );
             self.candidates.push(candidate);
+            return Ok(());
+        };
+        ensure!(
+            old.derivation == candidate.derivation,
+            "release identity changed derivation"
+        );
+        // The exact artifact keeps its first locked source and list position.
+        candidate.source_path = std::mem::take(&mut old.source_path);
+        candidate.source_flake_ref = old.source_flake_ref.take();
+        if latest_sequence == Some(old.sequence) {
+            candidate.sequence = old.sequence;
         }
+        if old.available_since <= candidate.available_since {
+            candidate.available_since = old.available_since;
+            candidate.age_basis = old.age_basis;
+        }
+        *old = candidate;
         Ok(())
     }
 }
@@ -208,12 +187,46 @@ struct Evaluated {
     derivation: String,
     attribute: Vec<String>,
 }
+/// One locked provider snapshot and its evaluated package versions.
+struct Observed {
+    path: String,
+    source_ref: String,
+    packages: Vec<Evaluated>,
+}
+impl Ledger {
+    fn record(
+        &mut self,
+        source: &str,
+        architecture: &str,
+        observed: Observed,
+        at: u64,
+    ) -> Result<()> {
+        for p in observed.packages {
+            self.observe(
+                Candidate {
+                    package: p.package,
+                    source: source.into(),
+                    architecture: architecture.into(),
+                    release: fs::hash(&serde_json::to_vec(&(&p.version, &p.derivation))?),
+                    version: p.version,
+                    available_since: at,
+                    age_basis: AgeBasis::FirstObservation,
+                    sequence: 0,
+                    source_path: observed.path.clone(),
+                    source_flake_ref: Some(observed.source_ref.clone()),
+                    attribute: p.attribute,
+                    derivation: p.derivation,
+                },
+                at,
+            )?;
+        }
+        self.checked_at.insert(source.into(), at);
+        self.errors.remove(source);
+        Ok(())
+    }
+}
 
-async fn observe_source(
-    registry: &Registry,
-    source: &str,
-    runner: &Runner,
-) -> Result<(String, String, Vec<Evaluated>)> {
+async fn observe_source(registry: &Registry, source: &str, runner: &Runner) -> Result<Observed> {
     let reference = &registry.sources[source];
     let metadata: serde_json::Value = serde_json::from_slice(
         &runner
@@ -282,69 +295,38 @@ async fn observe_source(
             ],
         )
         .await?;
-    Ok((path, source_ref, serde_json::from_slice(&output)?))
+    Ok(Observed {
+        path,
+        source_ref,
+        packages: serde_json::from_slice(&output)?,
+    })
 }
 
 pub async fn discover(config: &Config, runner: &Runner) -> Result<Ledger> {
     config.package_registry.validate()?;
     let mut registry = config.package_registry.clone();
     let (_, policies) = crate::package_plan::policies(config)?;
-    for entry in &mut registry.packages {
-        if let Some(policy) = policies.iter().find(|p| p.package == entry.policy.package) {
-            entry.policy = policy.clone();
-        }
+    for (entry, policy) in registry.packages.iter_mut().zip(policies) {
+        entry.policy = policy;
     }
-    let directory = config.state_directory.join("packages");
+    let directory = config.packages_directory();
     fs::private_directory(&directory)?;
     let _lock = fs::lock(&directory.join("availability.lock"), true)?
         .context("package discovery is already running")?;
+    let roots = directory.join("sources");
     let mut ledger = Ledger::load(&directory)?;
     for source in config.package_registry.sources.keys() {
         match observe_source(&registry, source, runner).await {
-            Ok((path, source_ref, packages)) => {
+            Ok(observed) => {
                 let at = crate::job::now();
-                let roots = directory.join("sources");
                 fs::private_directory(&roots)?;
-                let root = roots.join(fs::hash(path.as_bytes()));
-                runner
-                    .run(
-                        "nix-store",
-                        &[
-                            "--add-root".as_ref(),
-                            root.as_os_str(),
-                            "--indirect".as_ref(),
-                            "--realise".as_ref(),
-                            Path::new(&path).as_os_str(),
-                        ],
-                    )
-                    .await?;
-                for p in packages {
-                    ledger.observe(
-                        Candidate {
-                            package: p.package,
-                            source: source.clone(),
-                            architecture: config.package_registry.architecture.clone(),
-                            release: fs::hash(&serde_json::to_vec(&(&p.version, &p.derivation))?),
-                            version: p.version,
-                            available_since: at,
-                            age_basis: AgeBasis::FirstObservation,
-                            sequence: 0,
-                            source_path: path.clone(),
-                            source_flake_ref: Some(source_ref.clone()),
-                            attribute: p.attribute,
-                            derivation: p.derivation,
-                        },
-                        at,
-                    )?;
-                }
-                ledger.checked_at.insert(source.clone(), at);
-                ledger.errors.remove(source);
+                let root = roots.join(fs::hash(observed.path.as_bytes()));
+                crate::nix_cli::add_root(runner, &root, Path::new(&observed.path)).await?;
+                ledger.record(source, &registry.architecture, observed, at)?;
             }
             Err(error) => {
-                ledger.errors.insert(
-                    source.clone(),
-                    format!("{error:#}").chars().take(2000).collect(),
-                );
+                let error = format!("{error:#}").chars().take(2000).collect();
+                ledger.errors.insert(source.clone(), error);
             }
         }
         ledger.save(&directory)?;
@@ -354,45 +336,30 @@ pub async fn discover(config: &Config, runner: &Runner) -> Result<Ledger> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::policy::{Selection, resolve};
+    use super::Ledger;
+    use crate::{
+        policy::{Candidate, Policy, Selection, resolve},
+        test_packages::{candidate, policy, register},
+    };
     #[test]
     fn age_survives_disk_reload_source_churn_and_new_releases() {
         let dir = tempfile::tempdir().unwrap();
-        let policy = Policy {
-            package: "editor".into(),
-            source: "stable".into(),
-            architecture: "x86_64-linux".into(),
-            lane: Lane::Stable,
-            wait_seconds: 3 * 86400,
-            pin: None,
-        };
-        let candidate = |version: &str, day| Candidate {
-            package: policy.package.clone(),
-            source: policy.source.clone(),
-            architecture: policy.architecture.clone(),
-            version: version.into(),
-            release: version.into(),
-            available_since: day * 86400,
-            age_basis: AgeBasis::FirstObservation,
-            sequence: 0,
-            source_path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source".into(),
-            source_flake_ref: None,
-            attribute: vec!["editor".into()],
-            derivation: "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-editor.drv".into(),
-        };
         let mut ledger = Ledger::default();
         for day in 11..=13 {
             ledger.observe(candidate("1.0", day), day * 86400).unwrap();
             ledger.save(dir.path()).unwrap();
             ledger = Ledger::load(dir.path()).unwrap();
         }
-        let mut rebuilt = candidate("1.0", 13);
-        rebuilt.release = "1.0-recipe-b".into();
-        rebuilt.derivation = "/nix/store/cccccccccccccccccccccccccccccccc-editor.drv".into();
+        let rebuilt = Candidate {
+            release: "1.0-recipe-b".into(),
+            derivation: "/nix/store/cccccccccccccccccccccccccccccccc-editor.drv".into(),
+            ..candidate("1.0", 13)
+        };
         ledger.observe(rebuilt, 13 * 86400).unwrap();
-        let mut pinned = policy.clone();
-        pinned.pin = Some("1.0".into());
+        let pinned = Policy {
+            pin: Some("1.0".into()),
+            ..policy()
+        };
         assert!(
             matches!(resolve(&pinned, &ledger.candidates, 14 * 86400).unwrap(), Selection::Selected { candidate, .. } if candidate.derivation.contains("bbbbbbbb"))
         );
@@ -402,7 +369,22 @@ mod tests {
         ledger = Ledger::load(dir.path()).unwrap();
         assert_eq!(ledger.candidates[0].available_since, 11 * 86400);
         assert!(
-            matches!(resolve(&policy, &ledger.candidates, 14 * 86400).unwrap(), Selection::Selected { candidate: Candidate { version, .. }, .. } if version == "1.0")
+            matches!(resolve(&policy(), &ledger.candidates, 14 * 86400).unwrap(), Selection::Selected { candidate, .. } if candidate.version == "1.0")
         );
+        // A release cannot change its artifact, nor be published in the future.
+        let changed = Candidate {
+            derivation: "/nix/store/dddddddddddddddddddddddddddddddd-editor.drv".into(),
+            ..candidate("1.0", 14)
+        };
+        assert!(ledger.observe(changed, 14 * 86400).is_err());
+        assert!(ledger.observe(candidate("3.0", 20), 19 * 86400).is_err());
+        let mut config = crate::test_config::config(dir.path());
+        register(&mut config, &["stable"]);
+        config.package_registry.validate().unwrap();
+        config
+            .package_registry
+            .sources
+            .insert("local".into(), "path:/srv".into());
+        assert!(config.package_registry.validate().is_err());
     }
 }

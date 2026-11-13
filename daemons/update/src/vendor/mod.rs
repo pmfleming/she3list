@@ -66,26 +66,23 @@ async fn update_inner(
         .packages
         .iter()
         .find(|p| crate::policy_service::tool(&p.policy.package) == Some(tool))
-    {
-        if let Some(policy) = crate::package_plan::policies(profiles.config)?
+        && let Some(pin) = crate::package_plan::policies(profiles.config)?
             .1
             .into_iter()
             .find(|p| p.package == package.policy.package)
-        {
-            if let Some(pin) = policy.pin {
-                ensure!(
-                    state
-                        .installed_version
-                        .as_deref()
-                        .is_some_and(|v| crate::fs::hash(v.as_bytes()) == pin),
-                    "pinned AI release is not installed"
-                );
-                // An intentional pin satisfies policy; it is not a failed update.
-                state.phase = ToolPhase::Current;
-                state.error = None;
-                return Ok(true);
-            }
-        }
+            .and_then(|policy| policy.pin)
+    {
+        ensure!(
+            state
+                .installed_version
+                .as_deref()
+                .is_some_and(|v| crate::fs::hash(v.as_bytes()) == pin),
+            "pinned AI release is not installed"
+        );
+        // An intentional pin satisfies policy; it is not a failed update.
+        state.phase = ToolPhase::Current;
+        state.error = None;
+        return Ok(true);
     }
     if state.hold.is_some() {
         state.phase = ToolPhase::Held;
@@ -193,8 +190,7 @@ async fn notify(profiles: &Profiles<'_>, message: Option<&str>) -> Result<()> {
         return Ok(());
     }
     let message = message.unwrap_or_default();
-    let user = nix::unistd::User::from_name(&profiles.config.username)?
-        .context("notification user missing")?;
+    let user = profiles.config.user()?;
     let bus = std::path::PathBuf::from(format!("/run/user/{}/bus", user.uid));
     if !std::fs::metadata(&bus).is_ok_and(|m| m.file_type().is_socket()) {
         return Ok(());
@@ -326,7 +322,7 @@ fn summarize(states: &[ToolState], succeeded: bool, stale: bool) -> (Phase, Outc
     )
 }
 pub fn control(config: &Config, operation: &Operation) -> Result<()> {
-    let runner = Runner::new(config.runtime_path.as_str());
+    let runner = config.runner();
     let profiles = Profiles {
         config,
         runner: &runner,
@@ -354,7 +350,7 @@ pub fn control(config: &Config, operation: &Operation) -> Result<()> {
     }
 }
 pub fn reports(config: &Config) -> Vec<ToolState> {
-    let runner = Runner::new(config.runtime_path.as_str());
+    let runner = config.runner();
     let profiles = Profiles {
         config,
         runner: &runner,

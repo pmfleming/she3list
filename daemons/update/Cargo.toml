@@ -34,6 +34,8 @@ path = "src/bin/ai-tools.rs"
 [[example]]
 name = "test-effects"
 path = "tests/support/effects.rs"
+# `--all-targets` (coverage) builds and runs this as `examples/test_effects-HASH`.
+harness = false
 
 [lints.rust]
 unsafe_code = "forbid"

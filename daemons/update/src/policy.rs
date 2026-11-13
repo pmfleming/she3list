@@ -2,9 +2,7 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-pub const STABLE_WAIT: u64 = 3 * 24 * 60 * 60;
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Lane {
     Stable,
@@ -54,6 +52,13 @@ impl Policy {
     }
 }
 
+/// A bounded Nix attribute path with no path-like components.
+pub fn valid_attribute(attribute: &[String]) -> bool {
+    !attribute.is_empty()
+        && attribute.len() <= 8
+        && attribute.iter().all(|s| identifier(s) && !s.contains('/'))
+}
+
 pub fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
@@ -62,7 +67,7 @@ pub fn identifier(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._+-:/".contains(&c))
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AgeBasis {
     PackagePublication,
@@ -90,10 +95,15 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// Package, source and architecture: a release never borrows another's age.
+    fn identity(&self) -> [&str; 3] {
+        [&self.package, &self.source, &self.architecture]
+    }
     pub fn matches(&self, policy: &Policy) -> bool {
-        self.package == policy.package
-            && self.source == policy.source
-            && self.architecture == policy.architecture
+        self.identity() == [&*policy.package, &policy.source, &policy.architecture]
+    }
+    pub fn same_package(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -127,12 +137,7 @@ impl Candidate {
             "invalid locked source reference"
         );
         ensure!(
-            !self.attribute.is_empty()
-                && self.attribute.len() <= 8
-                && self
-                    .attribute
-                    .iter()
-                    .all(|s| identifier(s) && !s.contains('/')),
+            valid_attribute(&self.attribute),
             "invalid package attribute"
         );
         Ok(())
@@ -152,8 +157,13 @@ fn store_path(path: &str) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Selection {
-    Selected { candidate: Candidate, pinned: bool },
-    Waiting { eligible_at: u64 },
+    Selected {
+        candidate: Box<Candidate>,
+        pinned: bool,
+    },
+    Waiting {
+        eligible_at: u64,
+    },
     Unavailable,
     PinUnavailable,
     LocalSnapshot,
@@ -165,71 +175,48 @@ pub fn resolve(policy: &Policy, candidates: &[Candidate], now: u64) -> Result<Se
         return Ok(Selection::LocalSnapshot);
     }
     let mut selected: Option<&Candidate> = None;
-    let mut deadline = None;
+    let mut deadline: Option<u64> = None;
     for candidate in candidates.iter().filter(|c| c.matches(policy)) {
         candidate.validate()?;
-        if let Some(pin) = &policy.pin {
-            if candidate.release == *pin
-                && selected.is_none_or(|old| candidate.sequence > old.sequence)
-            {
-                selected = Some(candidate);
+        // A pin selects its exact release; otherwise age must reach the wait.
+        let eligible = match (
+            &policy.pin,
+            candidate.available_since.checked_add(policy.wait_seconds),
+        ) {
+            (Some(pin), _) => candidate.release == *pin,
+            (None, Some(at)) if at > now => {
+                deadline = Some(deadline.map_or(at, |old| old.min(at)));
+                false
             }
-            continue;
-        }
-        let eligible_at = candidate.available_since.checked_add(policy.wait_seconds);
-        if eligible_at.is_some_and(|at| at <= now) {
-            if selected.is_none_or(|old| candidate.sequence > old.sequence) {
-                selected = Some(candidate);
-            }
-        } else if let Some(at) = eligible_at {
-            deadline = Some(deadline.map_or(at, |old: u64| old.min(at)));
+            (None, at) => at.is_some(),
+        };
+        if eligible && selected.is_none_or(|old| candidate.sequence > old.sequence) {
+            selected = Some(candidate);
         }
     }
-    Ok(if let Some(candidate) = selected {
-        Selection::Selected {
-            candidate: candidate.clone(),
-            pinned: policy.pin.is_some(),
-        }
-    } else if policy.pin.is_some() {
-        Selection::PinUnavailable
-    } else if let Some(eligible_at) = deadline {
-        Selection::Waiting { eligible_at }
-    } else {
-        Selection::Unavailable
+    Ok(match (selected, &policy.pin, deadline) {
+        (Some(candidate), pin, _) => Selection::Selected {
+            candidate: Box::new(candidate.clone()),
+            pinned: pin.is_some(),
+        },
+        (None, Some(_), _) => Selection::PinUnavailable,
+        (None, None, Some(eligible_at)) => Selection::Waiting { eligible_at },
+        (None, None, None) => Selection::Unavailable,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    pub fn candidate(version: &str, day: u64) -> Candidate {
-        Candidate {
-            package: "editor".into(),
-            source: "stable".into(),
-            architecture: "x86_64-linux".into(),
-            version: version.into(),
-            release: version.into(),
-            available_since: day * 86400,
-            age_basis: AgeBasis::PackagePublication,
-            sequence: day,
-            source_path: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source".into(),
-            source_flake_ref: None,
-            attribute: vec!["editor".into()],
-            derivation: format!("/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-editor-{version}.drv"),
-        }
-    }
-    pub fn policy() -> Policy {
-        Policy {
-            package: "editor".into(),
-            source: "stable".into(),
-            architecture: "x86_64-linux".into(),
-            lane: Lane::Stable,
-            wait_seconds: STABLE_WAIT,
-            pin: None,
+    use super::{Candidate, Lane, Selection, resolve};
+    use crate::test_packages::{candidate, policy};
+    fn version(selection: Selection) -> (String, bool) {
+        match selection {
+            Selection::Selected { candidate, pinned } => (candidate.version, pinned),
+            other => panic!("not selected: {other:?}"),
         }
     }
     #[test]
-    fn november_11_to_14_with_daily_rebuilds_and_newer_arrivals() {
+    fn waiting_pins_lanes_and_identity_have_distinct_semantics() {
         let versions = vec![candidate("1.0", 11), candidate("2.0", 13)];
         for day in [11, 12, 13] {
             assert_eq!(
@@ -239,21 +226,12 @@ mod tests {
                 }
             );
         }
-        assert!(
-            matches!(resolve(&policy(), &versions, 14 * 86400).unwrap(), Selection::Selected { candidate: Candidate { version, .. }, pinned: false } if version == "1.0")
-        );
-        assert!(
-            matches!(resolve(&policy(), &versions, 16 * 86400).unwrap(), Selection::Selected { candidate: Candidate { version, .. }, .. } if version == "2.0")
-        );
-    }
-    #[test]
-    fn explicit_pin_ai_and_local_have_distinct_semantics() {
-        let versions = vec![candidate("1.0", 11), candidate("2.0", 13)];
+        let at = |p: &_, day: u64| version(resolve(p, &versions, day * 86400).unwrap());
+        assert_eq!(at(&policy(), 14), ("1.0".into(), false));
+        assert_eq!(at(&policy(), 16), ("2.0".into(), false));
         let mut p = policy();
         p.pin = Some("1.0".into());
-        assert!(
-            matches!(resolve(&p, &versions, 16 * 86400).unwrap(), Selection::Selected { candidate: Candidate { version, .. }, pinned: true } if version == "1.0")
-        );
+        assert_eq!(at(&p, 16), ("1.0".into(), true));
         p.pin = Some("missing".into());
         assert_eq!(
             resolve(&p, &versions, 16 * 86400).unwrap(),
@@ -262,22 +240,23 @@ mod tests {
         p.pin = None;
         p.lane = Lane::Ai;
         p.wait_seconds = 0;
-        assert!(
-            matches!(resolve(&p, &versions, 13 * 86400).unwrap(), Selection::Selected { candidate: Candidate { version, .. }, .. } if version == "2.0")
-        );
+        assert_eq!(at(&p, 13), ("2.0".into(), false));
         p.lane = Lane::Local;
         assert_eq!(
             resolve(&p, &versions, 13 * 86400).unwrap(),
             Selection::LocalSnapshot
         );
-    }
-    #[test]
-    fn source_and_architecture_cannot_borrow_age() {
-        let mut p = policy();
-        p.source = "unstable".into();
+        // Source and architecture cannot borrow another provider's age.
+        let mut other = policy();
+        other.source = "unstable".into();
         assert_eq!(
-            resolve(&p, &[candidate("1.0", 11)], 99 * 86400).unwrap(),
+            resolve(&other, &versions, 99 * 86400).unwrap(),
             Selection::Unavailable
         );
+        let invalid = Candidate {
+            attribute: vec!["a/b".into()],
+            ..candidate("1.0", 11)
+        };
+        assert!(resolve(&policy(), &[invalid], 99 * 86400).is_err());
     }
 }

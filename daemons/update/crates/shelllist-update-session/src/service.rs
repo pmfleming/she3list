@@ -128,7 +128,9 @@ pub async fn serve() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        BUS, INTERFACE, PATH, Semaphore, Service, SignalEmitter, StateStore, connection, updates,
+    };
     #[test]
     fn private_bus_api_boundary() {
         let root = tempfile::tempdir().unwrap();

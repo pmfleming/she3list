@@ -311,7 +311,10 @@ impl Effect {
             "environment" => println!(
                 "{}",
                 serde_json::to_string(
-                    &std::env::vars().collect::<std::collections::BTreeMap<_, _>>()
+                    &std::env::vars()
+                        // Set by this process's own coverage runtime, not inherited.
+                        .filter(|(key, _)| key != "__LLVM_PROFILE_RT_INIT_ONCE")
+                        .collect::<std::collections::BTreeMap<_, _>>()
                 )?
             ),
             "touch" => self.mark("effect")?,
@@ -446,9 +449,18 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 async fn run() -> Result<i32> {
-    let mut effect: Effect = serde_json::from_slice(&fs::read(
-        std::env::current_exe()?.with_extension("effect.json"),
-    )?)?;
+    let executable = std::env::current_exe()?;
+    let role = executable.with_extension("effect.json");
+    // Cargo runs the unconfigured `--all-targets` build itself; it is not an effect.
+    if !role.exists()
+        && executable
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("test_effects-"))
+    {
+        return Ok(0);
+    }
+    let mut effect: Effect = serde_json::from_slice(&fs::read(role)?)?;
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "descendant") {
         effect.role = "descendant".into();

@@ -69,7 +69,7 @@ impl InputVersions {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{InputPolicy, InputQueue, InputVersions, LockedInput};
     #[test]
     fn rejects_invalid_or_unbounded_pin_and_queue_evidence() {
         let mut value = InputVersions {

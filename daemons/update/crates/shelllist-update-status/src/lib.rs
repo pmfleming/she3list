@@ -7,8 +7,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub mod api;
-pub mod inputs;
 pub mod generations;
+pub mod inputs;
 
 mod history;
 pub use history::{

@@ -1,5 +1,5 @@
 use crate::{
-    common::{Fixture, cli, terminate, wait_for},
+    common::{Fixture, cli, strings, terminate, wait_for},
     metadata::Metadata,
 };
 use serde_json::{Value, json};
@@ -165,6 +165,9 @@ impl Harness {
     }
     fn state(&self, tool: Tool) -> vendor::ToolState {
         self.profiles().report(tool)
+    }
+    fn installed(&self, tool: Tool) -> Option<String> {
+        self.state(tool).installed_version
     }
     fn mutate_release(&mut self, tool: Tool, f: impl FnOnce(&mut Value)) {
         let url = latest(tool);
@@ -531,7 +534,7 @@ async fn activation_failure_isolation_and_no_host_worktree_dependency() {
     h.f.mark("fail-vendor-pi");
     assert_eq!(h.run(&Tool::ALL, false).await, 1);
     for tool in [Tool::Claude, Tool::Codex, Tool::Antigravity, Tool::T3] {
-        assert_eq!(h.state(tool).installed_version.as_deref(), Some("1.2.3"));
+        assert_eq!(h.installed(tool).as_deref(), Some("1.2.3"));
     }
     assert_eq!(h.state(Tool::Pi).origin, "bootstrap");
     assert_eq!(h.calls(), Tool::ALL.len());
@@ -586,10 +589,7 @@ async fn rollback_holds_before_publication_and_resume_is_explicit() {
     assert!(state.finished_at.is_some());
     vendor::control(&h.f.config, &Operation::Resume(Tool::Claude)).unwrap();
     assert_eq!(h.run(&[Tool::Claude], false).await, 0);
-    assert_eq!(
-        h.state(Tool::Claude).installed_version.as_deref(),
-        Some("1.2.4")
-    );
+    assert_eq!(h.installed(Tool::Claude).as_deref(), Some("1.2.4"));
 }
 #[tokio::test]
 async fn failed_build_or_receipt_preserves_current_and_removes_candidate_root() {
@@ -733,10 +733,7 @@ async fn corrupt_state_and_busy_tools_do_not_abort_other_updates_or_overwrite_ow
         fs::read(profiles.directory(Tool::Claude).join("status.json")).unwrap(),
         b"active owner"
     );
-    assert_eq!(
-        h.state(Tool::Codex).installed_version.as_deref(),
-        Some("1.2.3")
-    );
+    assert_eq!(h.installed(Tool::Codex).as_deref(), Some("1.2.3"));
     assert!(vendor::control(&h.f.config, &Operation::Rollback(Tool::Claude)).is_err());
     assert!(vendor::control(&h.f.config, &Operation::Resume(Tool::Claude)).is_err());
     let pointer = profiles.directory(Tool::Pi).join("current");
@@ -836,9 +833,7 @@ fn native_ai_cli_has_no_production_configuration_or_execution_override() {
         vec!["status", "--evil"],
         vec!["exec", "bash"],
     ] {
-        assert!(
-            Operation::parse(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()).is_err()
-        );
+        assert!(Operation::parse(&strings(&args)).is_err());
         assert_eq!(
             cli(env!("CARGO_BIN_EXE_ai-tools"), &args).status.code(),
             Some(2)
@@ -900,9 +895,6 @@ async fn app_panel_pin_holds_independent_ai_profile_and_unpin_uses_latest_releas
     )
     .unwrap();
     assert_eq!(h.run(&[Tool::Claude], false).await, 0);
-    assert_eq!(
-        h.state(Tool::Claude).installed_version.as_deref(),
-        Some("1.2.4")
-    );
+    assert_eq!(h.installed(Tool::Claude).as_deref(), Some("1.2.4"));
     assert_ne!(h.pointer("current"), current);
 }

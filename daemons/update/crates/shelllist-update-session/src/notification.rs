@@ -85,7 +85,7 @@ pub fn legacy_database_path() -> PathBuf {
 }
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
+    use super::{Arc, IncomingNotification, PathBuf, Result};
     use std::collections::BTreeMap;
     pub struct NotificationEngine {
         path: PathBuf,

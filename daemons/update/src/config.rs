@@ -1,3 +1,4 @@
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -26,6 +27,17 @@ pub struct Config {
     pub notification_owner: shelllist_update_status::NotificationOwner,
 }
 impl Config {
+    /// The configured source user; never a caller-selected account.
+    pub fn user(&self) -> anyhow::Result<nix::unistd::User> {
+        nix::unistd::User::from_name(&self.username)?.context("source user missing")
+    }
+    pub fn runner(&self) -> crate::process::Runner {
+        crate::process::Runner::new(self.runtime_path.as_str())
+    }
+    /// Package policy, availability ledger and their locks.
+    pub fn packages_directory(&self) -> PathBuf {
+        self.state_directory.join("packages")
+    }
     pub fn validate(&self) -> anyhow::Result<()> {
         self.package_registry.validate()?;
         for path in [
