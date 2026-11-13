@@ -572,24 +572,7 @@ impl Cleanup<'_> {
         let deadline = Instant::now() + Duration::from_secs(seconds.min(300));
         // The persisted plan is never permission to expand the displayed selection.
         // Recompute age/budgets, then intersect with the selected eligible paths.
-        let mut checked = snapshot.clone();
-        for c in &mut checked.candidates {
-            if trigger == "shutdown" {
-                c.activity_blocked = false;
-                // Migrate snapshots written before temporary activity was separate
-                // from structural/source protection. remove() rechecks every lock.
-                if matches!(
-                    c.reason.as_str(),
-                    "Active build or unavailable Cargo lock" | "Active ecosystem tools"
-                ) {
-                    c.protected = false;
-                }
-            }
-            if c.eligible {
-                c.reason.clear();
-            }
-        }
-        plan(&mut checked, policy, at);
+        let checked = replan(snapshot, policy, at, trigger == "shutdown");
         state::save(&state::directory(config).join("running.json"), &run)?;
         for candidate in &checked.candidates {
             if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {

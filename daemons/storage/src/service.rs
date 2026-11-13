@@ -81,9 +81,22 @@ impl Service {
                         busy = "external inventory or cleanup".into();
                     }
                 }
+                // What the armed shutdown cleanup would select right now. It
+                // differs from the manual preview: ages are current and
+                // scan-time activity is rechecked at shutdown instead.
+                let shutdown_preview = view
+                    .snapshot
+                    .as_ref()
+                    .filter(|_| view.policy.shutdown_enabled)
+                    .map(|snapshot| {
+                        let planned = replan(snapshot, &view.policy, now(), true);
+                        let eligible = planned.candidates.iter().filter(|c| c.eligible);
+                        json!({"bytes": eligible.clone().map(|c| c.bytes).sum::<u64>(),
+                            "candidates": eligible.count()})
+                    });
                 Ok(
                     json!({"snapshot": view.snapshot, "policy": view.policy, "history": view.history,
-                    "busy": busy, "error": view.error}),
+                    "busy": busy, "error": view.error, "shutdown_preview": shutdown_preview}),
                 )
             }
             "storage.cancel" => {

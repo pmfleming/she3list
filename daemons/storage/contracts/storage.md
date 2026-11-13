@@ -13,7 +13,7 @@ concurrent callers to 16. Methods reject unknown parameters.
 
 | Method | Parameters | Effect |
 | --- | --- | --- |
-| storage.getState | `{}` | Cached inventory, policy, history, busy/error |
+| storage.getState | `{}` | Cached inventory, policy, history, busy/error, shutdown preview |
 | storage.scan | `{}` | Accept a bounded background inventory |
 | storage.clean | `{revision}` | Clean the matching preview; revalidate every candidate |
 | storage.cancel | `{}` | Cooperative stop, retaining partial results |
@@ -30,6 +30,11 @@ one lock through deletion and its refresh scan. Unchanged policy saves are no-op
 changed policies retain measurement identities for shutdown and reject old manual
 preview revisions. Temporary scan-time activity is rechecked at shutdown;
 structural/source protection remains final until a fresh scan.
+
+`shutdown_preview` is `{bytes, candidates}` for what the armed shutdown cleanup
+would select now from the measured candidates, or null when shutdown cleanup is
+off or nothing is measured. It can exceed the manual preview: ages are current
+and scan-time activity does not hold a candidate back.
 
 Inventory counts allocated blocks and deduplicates device/inode identities across
 roots. Usage can be partial (permissions, mounts, time or entry limits). Cleanup

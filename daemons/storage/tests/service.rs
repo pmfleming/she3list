@@ -93,3 +93,47 @@ fn service_starts_during_external_work_and_defers_checkpoint_recovery() {
     assert_eq!(idle["history"][0]["cancelled"], true);
     assert!(!checkpoint.exists());
 }
+
+#[test]
+fn state_previews_what_shutdown_would_select_beyond_the_manual_plan() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let config = Config {
+        home: home.clone(),
+        workspace_roots: vec![home.join("Projects")],
+        observation_roots: vec![],
+        policy: Policy::default(),
+    };
+    // In use when measured: kept by the manual plan, retried at shutdown.
+    let snapshot = Snapshot {
+        revision: "measured".into(),
+        scanned_at: 123,
+        complete: true,
+        candidates: vec![Candidate {
+            path: home.join("Projects/p/target/debug"),
+            project: home.join("Projects/p"),
+            kind: "cargo".into(),
+            bytes: 4096,
+            newest: 1,
+            fingerprint: 0,
+            eligible: false,
+            protected: false,
+            activity_blocked: true,
+            reason: "Active build or unavailable Cargo lock".into(),
+        }],
+        ..Default::default()
+    };
+    state::save(&state::directory(&config).join("snapshot.json"), &snapshot).unwrap();
+    let service = Service::new(config.clone()).unwrap();
+    let state = service.dispatch("storage.getState", json!({})).unwrap();
+    assert_eq!(state["snapshot"]["candidates"][0]["eligible"], false);
+    assert_eq!(state["shutdown_preview"]["bytes"], 4096);
+    assert_eq!(state["shutdown_preview"]["candidates"], 1);
+    let mut policy = config.policy.clone();
+    policy.shutdown_enabled = false;
+    service
+        .dispatch("storage.setPolicy", serde_json::to_value(&policy).unwrap())
+        .unwrap();
+    let state = service.dispatch("storage.getState", json!({})).unwrap();
+    assert!(state["shutdown_preview"].is_null());
+}

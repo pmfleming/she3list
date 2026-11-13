@@ -159,6 +159,34 @@ pub struct Run {
     pub details: Vec<String>,
 }
 
+// The measured candidates re-planned for a cleanup at `at`. Shutdown rechecks
+// every lock and tool while removing, so scan-time activity does not hold a
+// candidate back there; structural protection stays until a fresh scan.
+pub fn replan(snapshot: &Snapshot, policy: &Policy, at: u64, shutdown: bool) -> Snapshot {
+    let mut checked = Snapshot {
+        candidates: snapshot.candidates.clone(),
+        ..Default::default()
+    };
+    for c in &mut checked.candidates {
+        if shutdown {
+            c.activity_blocked = false;
+            // Migrate snapshots written before temporary activity was separate
+            // from structural/source protection. remove() rechecks every lock.
+            if matches!(
+                c.reason.as_str(),
+                "Active build or unavailable Cargo lock" | "Active ecosystem tools"
+            ) {
+                c.protected = false;
+            }
+        }
+        if c.eligible {
+            c.reason.clear();
+        }
+    }
+    plan(&mut checked, policy, at);
+    checked
+}
+
 pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) {
     let mut project: u64 = snapshot
         .candidates
