@@ -6,6 +6,52 @@ pub const HISTORY_VERSION: u32 = 1;
 pub const HISTORY_MAX_BYTES: usize = 64 * 1024;
 pub const HISTORY_LIMIT: usize = 1000;
 pub const HISTORY_DAYS: u64 = 90;
+/// Routine no-change checks (timer runs that found nothing to do) arrive every
+/// 15 minutes and used to fill the 1,000-run window within days. They keep a
+/// short tail of their own instead, plus the newest one per lane as evidence of
+/// the last check, and can no longer evict meaningful runs.
+pub const ROUTINE_DAYS: u64 = 7;
+pub const ROUTINE_LIMIT: usize = 96;
+const LANES: usize = 3;
+/// Meaningful runs fill the remainder: the total stays within `HISTORY_LIMIT`,
+/// so every existing reader bound remains valid.
+pub const MEANINGFUL_LIMIT: usize = HISTORY_LIMIT - ROUTINE_LIMIT - LANES;
+
+/// One retention decision per non-live record, visited newest first. Shared by
+/// the worker's store and file pruning and the session catalog so producer and
+/// reader agree on exactly which runs exist.
+pub struct Retention {
+    now: u64,
+    meaningful: usize,
+    routine: usize,
+    lanes: Vec<String>,
+}
+impl Retention {
+    pub fn new(now: u64) -> Self {
+        Self {
+            now,
+            meaningful: 0,
+            routine: 0,
+            lanes: Vec::new(),
+        }
+    }
+    pub fn keep(&mut self, record: &RunRecord) -> bool {
+        let at = record.job.finished_at.unwrap_or(record.job.started_at);
+        if at < self.now.saturating_sub(HISTORY_DAYS * 86400) {
+            return false;
+        }
+        if !record.routine() {
+            self.meaningful += 1;
+            return self.meaningful <= MEANINGFUL_LIMIT;
+        }
+        if !self.lanes.contains(&record.lane) {
+            self.lanes.push(record.lane.clone());
+            return true;
+        }
+        self.routine += 1;
+        self.routine <= ROUTINE_LIMIT && at >= self.now.saturating_sub(ROUTINE_DAYS * 86400)
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,6 +156,18 @@ impl RunRecord {
             },
         }
     }
+    /// A clean, worker-scheduled check that changed nothing. Manual rebuilds,
+    /// warnings, errors, incidents and any change are never routine.
+    pub fn routine(&self) -> bool {
+        self.job.status == JobState::Completed
+            && matches!(self.outcome(), "current" | "skipped")
+            && self.job.operation != "manual-rebuild"
+            && self.job.error.is_none()
+            && self
+                .components
+                .iter()
+                .all(|c| !c.changed && c.error.is_none() && c.incident.is_none())
+    }
     pub fn title(&self) -> &'static str {
         match self.outcome() {
             "running" => "Update in progress",
@@ -141,6 +199,69 @@ mod tests {
             "started_at":1,"updated_at":2,"finished_at":2,"pid":1,"boot_id":"boot","process_start":"1","exit_code":0,"error":null}
         })).unwrap()
     }
+    #[test]
+    fn routine_checks_keep_a_short_tail_without_evicting_meaningful_runs() {
+        use super::{HISTORY_DAYS, MEANINGFUL_LIMIT, ROUTINE_DAYS, ROUTINE_LIMIT, Retention};
+        let day = 86400;
+        let now = 200 * day;
+        let at = |record: &mut RunRecord, finished: u64| {
+            record.job.started_at = finished;
+            record.job.finished_at = Some(finished);
+        };
+        let mut check = record(); // completed, no components: "current"
+        assert!(check.routine());
+        for (field, routine) in [("error", false), ("manual", false), ("skipped", true)] {
+            let mut candidate = record();
+            match field {
+                "error" => candidate.job.error = Some("warning".into()),
+                "manual" => candidate.job.operation = "manual-rebuild".into(),
+                _ => candidate.job.phase = Phase::Skipped,
+            }
+            assert_eq!(candidate.routine(), routine, "{field}");
+        }
+        let mut changed = record();
+        changed.components = serde_json::from_value(serde_json::json!([
+            {"name":"tool","before":"1","after":"2","changed":true,"phase":"activated","error":null}
+        ]))
+        .unwrap();
+        assert!(!changed.routine());
+
+        // Newest first: a flood of recent routine checks, then meaningful runs.
+        let mut retention = Retention::new(now);
+        let mut kept_routine = 0;
+        for index in 0..1000 {
+            at(&mut check, now - index * 60);
+            kept_routine += usize::from(retention.keep(&check));
+        }
+        assert_eq!(
+            kept_routine,
+            ROUTINE_LIMIT + 1,
+            "budget plus newest per lane"
+        );
+        let mut kept = 0;
+        for index in 0..MEANINGFUL_LIMIT as u64 + 5 {
+            at(&mut changed, now - day - index);
+            kept += usize::from(retention.keep(&changed));
+        }
+        assert_eq!(
+            kept, MEANINGFUL_LIMIT,
+            "routine runs never consumed this budget"
+        );
+
+        // Age limits: routine after ROUTINE_DAYS (except newest per lane), all after HISTORY_DAYS.
+        let mut retention = Retention::new(now);
+        at(&mut check, now - (ROUTINE_DAYS + 1) * day);
+        assert!(
+            retention.keep(&check),
+            "newest routine check per lane is evidence"
+        );
+        assert!(!retention.keep(&check));
+        check.lane = "ai-tools-stale".into();
+        assert!(retention.keep(&check));
+        at(&mut changed, now - (HISTORY_DAYS + 1) * day);
+        assert!(!retention.keep(&changed));
+    }
+
     #[test]
     fn outcomes_require_actual_changes_and_never_promote_readiness_to_activation() {
         let mut record = record();

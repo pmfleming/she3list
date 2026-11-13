@@ -13,7 +13,8 @@ pub mod inputs;
 mod history;
 pub use history::{
     ComponentResult, HISTORY_DAYS, HISTORY_LIMIT, HISTORY_MAX_BYTES, HISTORY_VERSION,
-    NotificationOwner, RunRecord, valid_run_id,
+    MEANINGFUL_LIMIT, NotificationOwner, ROUTINE_DAYS, ROUTINE_LIMIT, Retention, RunRecord,
+    valid_run_id,
 };
 mod job;
 pub use job::{JOB_MAX_BYTES, JOB_SCHEMA_VERSION, JobState, JobStatus, Phase, stale_superseded_at};

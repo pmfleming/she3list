@@ -1,9 +1,7 @@
 //! Producer-owned observations. This database never authorizes deployment.
 use anyhow::{Context, Result, ensure};
 use futures::executor::block_on;
-use shelllist_update_status::{
-    HISTORY_DAYS, HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, RunRecord,
-};
+use shelllist_update_status::{HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, RunRecord};
 use std::{
     fs::{self, File, OpenOptions},
     io::Read,
@@ -393,12 +391,10 @@ impl Store {
             (b.job.finished_at.unwrap_or(b.job.started_at), &b.job.id)
                 .cmp(&(a.job.finished_at.unwrap_or(a.job.started_at), &a.job.id))
         });
-        let cutoff = now.saturating_sub(HISTORY_DAYS * 86400);
+        let mut retention = shelllist_update_status::Retention::new(now);
         self.transaction(|| {
-            for (index, run) in records.iter().enumerate() {
-                if index >= HISTORY_LIMIT
-                    || run.job.finished_at.unwrap_or(run.job.started_at) < cutoff
-                {
+            for run in &records {
+                if !retention.keep(run) {
                     block_on(
                         self.connection
                             .execute("DELETE FROM runs WHERE id=?1", [run.job.id.as_str()]),

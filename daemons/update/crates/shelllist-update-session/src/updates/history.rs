@@ -144,14 +144,11 @@ pub(super) fn load_catalog(root: &Path, manual: Option<&Path>) -> Catalog {
         (b.record.job.started_at, &b.record.job.id)
             .cmp(&(a.record.job.started_at, &a.record.job.id))
     });
-    let mut completed = 0;
-    catalog.entries.retain(|entry| {
-        if entry.outcome == "running" {
-            return true;
-        }
-        completed += 1;
-        completed <= HISTORY_LIMIT
-    });
+    // The producer's retention policy, so both sides agree on which runs exist.
+    let mut retention = shelllist_update_status::Retention::new(crate::time::unix_ms() / 1000);
+    catalog
+        .entries
+        .retain(|entry| entry.outcome == "running" || retention.keep(&entry.record));
     catalog.open_issues = super::catalog::annotate(&mut catalog.entries);
     catalog
 }
@@ -344,7 +341,7 @@ impl PreparedQuery {
             "available": catalog.available, "revision": revision, "total": matching.len(), "retain_through": retain_through,
             "entries": &matching[offset..end], "cursor": (end < matching.len()).then(|| format!("{revision}:{end}")),
             "error": (!catalog.errors.is_empty()).then(|| catalog.errors.join("\n")),
-            "coverage": "Manual rebuilds and worker-managed system/AI-tool runs; 90 days / 1,000 completed runs. Manual logs remain private to this user."
+            "coverage": "Manual rebuilds and worker-managed system/AI-tool runs; 90 days / 1,000 runs. No-change checks are kept for 7 days. Manual logs remain private to this user."
         }}))
     }
 }

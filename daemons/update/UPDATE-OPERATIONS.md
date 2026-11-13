@@ -39,7 +39,10 @@ record as well as the latest per-lane status. Rapid runs have distinct IDs.
 Terminal records capture bounded tool diagnostics and before/after versions;
 `changed` describes this run, not a tool's retained activation phase. History
 retention is 90 days / 1,000 completed or abandoned runs, pruned on terminal
-publication; live jobs are never pruned. History publication errors are logged
+publication; live jobs are never pruned. Routine checks (clean, scheduled,
+no-change `current`/`skipped` runs) keep only the newest 96 within 7 days plus
+the newest per lane, so they cannot evict meaningful runs; the session catalog
+applies the same `Retention` policy as the store and history files. History publication errors are logged
 separately and do not replay or relabel an already verified deployment.
 
 The package argument `notificationOwner` defaults to `"desktop"` for coordinated

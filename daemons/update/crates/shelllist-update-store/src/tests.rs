@@ -1,7 +1,5 @@
-use super::{
-    FILE_NAME, HISTORY_DAYS, JobState, Path, PathBuf, PermissionsExt, RunRecord, Store, block_on,
-    fs,
-};
+use super::{FILE_NAME, JobState, Path, PathBuf, PermissionsExt, RunRecord, Store, block_on, fs};
+use shelllist_update_status::HISTORY_DAYS;
 
 #[test]
 fn subprocess_writer() {
@@ -173,6 +171,14 @@ fn retention_caps_terminal_runs_but_preserves_live_processes() {
         .transaction(|| {
             for i in 0..1002 {
                 let mut run = record(&format!("run-{i}"));
+                run.job.started_at = now - 1000 - i;
+                run.job.finished_at = Some(now - 1000 - i);
+                store.put_run(&run)?;
+            }
+            // A newer flood of clean no-change checks must not evict them.
+            for i in 0..120 {
+                let mut run = record(&format!("check-{i}"));
+                run.job.phase = shelllist_update_status::Phase::Current;
                 run.job.started_at = now - i;
                 run.job.finished_at = Some(now - i);
                 store.put_run(&run)?;
@@ -188,12 +194,22 @@ fn retention_caps_terminal_runs_but_preserves_live_processes() {
         .unwrap();
     store.prune(now, |job| job.id == "alive").unwrap();
     let runs = store.runs().unwrap();
-    assert_eq!(runs.len(), 1001);
+    use shelllist_update_status::{MEANINGFUL_LIMIT, ROUTINE_LIMIT};
+    let count = |prefix: &str| runs.iter().filter(|r| r.job.id.starts_with(prefix)).count();
+    assert_eq!(count("run-"), MEANINGFUL_LIMIT);
+    assert_eq!(
+        count("check-"),
+        ROUTINE_LIMIT + 1,
+        "budget plus newest per lane"
+    );
+    assert!(runs.len() <= shelllist_update_status::HISTORY_LIMIT + 1);
     assert!(runs.iter().any(|r| r.job.id == "alive"));
+    assert!(runs.iter().any(|r| r.job.id == "check-0"));
+    let last = format!("run-{}", MEANINGFUL_LIMIT);
     assert!(
         !runs
             .iter()
-            .any(|r| r.job.id == "abandoned" || r.job.id == "run-1001")
+            .any(|r| r.job.id == "abandoned" || r.job.id == last)
     );
 }
 

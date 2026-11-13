@@ -1,9 +1,7 @@
 //! Producer-owned run ledger. Publication failure is not deployment failure.
 use crate::{fs, job::now};
 use anyhow::Result;
-use shelllist_update_status::{
-    HISTORY_DAYS, HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, RunRecord,
-};
+use shelllist_update_status::{HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, Retention, RunRecord};
 use std::path::Path;
 
 pub fn publish(directory: &Path, record: &RunRecord) -> Result<()> {
@@ -34,7 +32,6 @@ pub fn publish(directory: &Path, record: &RunRecord) -> Result<()> {
     let Some(_lock) = fs::lock(&directory.join("retention.lock"), true)? else {
         return Ok(());
     };
-    let cutoff = now().saturating_sub(HISTORY_DAYS * 86400);
     let mut terminal = Vec::new();
     for entry in std::fs::read_dir(directory)?.take(HISTORY_LIMIT + 128) {
         let path = entry?.path();
@@ -55,13 +52,15 @@ pub fn publish(directory: &Path, record: &RunRecord) -> Result<()> {
         }
         terminal.push((
             run.job.finished_at.unwrap_or(run.job.started_at),
-            run.job.id,
+            run.job.id.clone(),
             path,
+            run,
         ));
     }
-    terminal.sort_by(|a, b| b.cmp(a));
-    for (index, (at, _, path)) in terminal.into_iter().enumerate() {
-        if index >= HISTORY_LIMIT || at < cutoff {
+    terminal.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
+    let mut retention = Retention::new(now());
+    for (_, _, path, run) in terminal {
+        if !retention.keep(&run) {
             fs::remove(&path)?;
         }
     }
