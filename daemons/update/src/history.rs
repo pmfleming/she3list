@@ -1,7 +1,7 @@
 //! Producer-owned run ledger. Publication failure is not deployment failure.
 use crate::{fs, job::now};
 use anyhow::Result;
-use shelllist_update_status::{HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, Retention, RunRecord};
+use shelllist_update_status::{HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, RunRecord, retain};
 use std::path::Path;
 
 pub fn publish(directory: &Path, record: &RunRecord) -> Result<()> {
@@ -58,10 +58,10 @@ pub fn publish(directory: &Path, record: &RunRecord) -> Result<()> {
         ));
     }
     terminal.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
-    let mut retention = Retention::new(now());
-    for (_, _, path, run) in terminal {
-        if !retention.keep(&run) {
-            fs::remove(&path)?;
+    let plan = retain(&terminal.iter().map(|t| &t.3).collect::<Vec<_>>(), now());
+    for ((_, _, path, _), keep) in terminal.iter().zip(plan) {
+        if !keep {
+            fs::remove(path)?;
         }
     }
     Ok(())

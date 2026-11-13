@@ -145,10 +145,18 @@ pub(super) fn load_catalog(root: &Path, manual: Option<&Path>) -> Catalog {
             .cmp(&(a.record.job.started_at, &a.record.job.id))
     });
     // The producer's retention policy, so both sides agree on which runs exist.
-    let mut retention = shelllist_update_status::Retention::new(crate::time::unix_ms() / 1000);
+    let terminal: Vec<_> = catalog
+        .entries
+        .iter()
+        .filter(|entry| entry.outcome != "running")
+        .map(|entry| &entry.record)
+        .collect();
+    let mut plan =
+        shelllist_update_status::retain(&terminal, crate::time::unix_ms() / 1000).into_iter();
+    // Vec::retain visits in order, matching the plan built from the same order.
     catalog
         .entries
-        .retain(|entry| entry.outcome == "running" || retention.keep(&entry.record));
+        .retain(|entry| entry.outcome == "running" || plan.next().unwrap_or(false));
     catalog.open_issues = super::catalog::annotate(&mut catalog.entries);
     catalog
 }
@@ -377,7 +385,7 @@ impl PreparedQuery {
             "available": catalog.available, "revision": revision, "total": matching.len(), "retain_through": retain_through,
             "entries": &matching[offset..end], "cursor": (end < matching.len()).then(|| format!("{revision}:{end}")),
             "error": (!catalog.errors.is_empty()).then(|| catalog.errors.join("\n")),
-            "coverage": "Manual rebuilds and worker-managed system/AI-tool runs; 90 days / 1,000 runs. No-change checks are kept for 7 days. Manual logs remain private to this user."
+            "coverage": "Manual rebuilds and worker-managed system/AI-tool runs; 90 days / 1,000 runs. No-change checks and repeats of an ongoing problem are kept for 7 days. Manual logs remain private to this user."
         }}))
     }
 }

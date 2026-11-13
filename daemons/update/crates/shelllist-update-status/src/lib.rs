@@ -13,7 +13,7 @@ pub mod inputs;
 mod history;
 pub use history::{
     ComponentResult, HISTORY_DAYS, HISTORY_LIMIT, HISTORY_MAX_BYTES, HISTORY_VERSION,
-    MEANINGFUL_LIMIT, NotificationOwner, ROUTINE_DAYS, ROUTINE_LIMIT, Retention, RunRecord,
+    MEANINGFUL_LIMIT, NotificationOwner, ROUTINE_DAYS, ROUTINE_LIMIT, RunRecord, retain,
     valid_run_id,
 };
 mod job;

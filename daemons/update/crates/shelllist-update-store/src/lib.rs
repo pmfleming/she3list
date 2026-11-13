@@ -391,10 +391,10 @@ impl Store {
             (b.job.finished_at.unwrap_or(b.job.started_at), &b.job.id)
                 .cmp(&(a.job.finished_at.unwrap_or(a.job.started_at), &a.job.id))
         });
-        let mut retention = shelllist_update_status::Retention::new(now);
+        let plan = shelllist_update_status::retain(&records.iter().collect::<Vec<_>>(), now);
         self.transaction(|| {
-            for run in &records {
-                if !retention.keep(run) {
+            for (run, keep) in records.iter().zip(&plan) {
+                if !keep {
                     block_on(
                         self.connection
                             .execute("DELETE FROM runs WHERE id=?1", [run.job.id.as_str()]),
