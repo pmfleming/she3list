@@ -171,13 +171,17 @@ async fn refresh_path(store: &StateStore, directory: PathBuf) {
     let result = tokio::task::spawn_blocking(move || read_state(&directory))
         .await
         .unwrap_or_else(|error| Err(error.into()));
-    store
-        .update_updates(result.unwrap_or_else(|error| UpdateState {
+    let state = match result {
+        Ok(state) => state,
+        // Keep the last published lanes and jobs rather than reporting the
+        // service as unavailable because one read failed.
+        Err(error) => UpdateState {
             state_directory,
-            error: Some(error.to_string()),
-            ..UpdateState::default()
-        }))
-        .await;
+            error: Some(format!("{error:#}")),
+            ..store.snapshot().await
+        },
+    };
+    store.update_updates(state).await;
 }
 
 fn read_state(directory: &Path) -> Result<UpdateState> {
@@ -199,11 +203,16 @@ fn read_state(directory: &Path) -> Result<UpdateState> {
             Some(format!("Update readiness is unavailable: {error:#}")),
         ),
     };
+    let (jobs, jobs_error) = jobs::read(directory);
+    let error = match (error, jobs_error) {
+        (Some(lane), Some(jobs)) => Some(format!("{lane}\n{jobs}")),
+        (lane, jobs) => lane.or(jobs),
+    };
     Ok(UpdateState {
         available: true,
         ready: lane.ready,
         lanes: vec![lane],
-        jobs: jobs::read(directory),
+        jobs,
         state_directory: directory_display(directory),
         error,
     })

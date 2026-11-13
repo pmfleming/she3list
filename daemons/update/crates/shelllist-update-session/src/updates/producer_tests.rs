@@ -177,7 +177,7 @@ fn crash_before_publication_preserves_old_record_and_after_publication_marks_int
         assert_eq!(result.code(), Some(23));
         match stage {
             "before" => assert_eq!(fs::read(&path).unwrap(), old),
-            "running" => assert_eq!(jobs::read(root.path())[0].status, "interrupted"),
+            "running" => assert_eq!(jobs::read(root.path()).0[0].status, "interrupted"),
             "invalidated" => {
                 assert!(value.system.exists());
                 assert!(!read_state(root.path()).unwrap().ready);

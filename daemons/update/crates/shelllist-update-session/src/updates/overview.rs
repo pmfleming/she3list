@@ -5,8 +5,11 @@ use std::{path::Path, time::Duration};
 
 const MAX_REPORT_BYTES: usize = 1024 * 1024;
 const MAX_ISSUES: usize = 50;
-
-const STATUS_DEADLINE: Duration = Duration::from_secs(5);
+/// Nested inside the service's 5.5 s request deadline: a slow worker yields a
+/// partial overview (history, issues and the worker error) instead of the
+/// whole request timing out, which previously always won the race.
+const STATUS_DEADLINE: Duration = Duration::from_millis(3500);
+const OVERVIEW_DEADLINE: Duration = Duration::from_millis(4500);
 
 async fn read_worker(path: &Path, deadline: Duration) -> Result<Value> {
     let args = ["status", "--json"];
@@ -236,13 +239,17 @@ fn normalize(report: &Value) -> Result<Value> {
         "applications":applications
     }))
 }
-/// A successful worker report is reused for this long within one observation
-/// generation. Panels refresh the overview after every published change, so a
-/// burst of refreshes shares one `update-worker status` process (and its root
-/// observation reads) instead of spawning one per request.
+/// A worker report is reused for this long within one observation generation.
+/// Panels refresh the overview after every published change, so a burst of
+/// refreshes shares one `update-worker status` process (and its root
+/// observation reads) instead of spawning one per request. Failures are reused
+/// for a shorter window so callers queued behind a slow failing read get the
+/// partial overview at once rather than each retrying past their deadline.
 const REPORT_REUSE: Duration = Duration::from_secs(5);
+const FAILURE_REUSE: Duration = Duration::from_secs(2);
 async fn shared_report(worker: &Path) -> Result<Value> {
-    type Cached = (std::path::PathBuf, std::time::Instant, u64, Value);
+    type Report = std::result::Result<Value, String>;
+    type Cached = (std::path::PathBuf, std::time::Instant, u64, Report);
     static REPORT: tokio::sync::Mutex<Option<Cached>> = tokio::sync::Mutex::const_new(None);
     // Single flight: concurrent callers wait for, then reuse, the same read.
     let mut cached = REPORT.lock().await;
@@ -250,18 +257,25 @@ async fn shared_report(worker: &Path) -> Result<Value> {
     if let Some((path, at, seen, report)) = cached.as_ref()
         && path == worker
         && *seen == generation
-        && at.elapsed() < REPORT_REUSE
+        && at.elapsed()
+            < if report.is_ok() {
+                REPORT_REUSE
+            } else {
+                FAILURE_REUSE
+            }
     {
-        return Ok(report.clone());
+        return report.clone().map_err(anyhow::Error::msg);
     }
-    let report = read_worker(worker, STATUS_DEADLINE).await?;
+    let report = read_worker(worker, STATUS_DEADLINE)
+        .await
+        .map_err(|error| format!("{error:#}"));
     *cached = Some((
         worker.to_owned(),
         std::time::Instant::now(),
         generation,
         report.clone(),
     ));
-    Ok(report)
+    report.map_err(anyhow::Error::msg)
 }
 pub async fn get(params: Value) -> Result<Value> {
     ensure!(
@@ -289,7 +303,7 @@ pub async fn get(params: Value) -> Result<Value> {
         report["issues"] = json!(&catalog.open_issues[..catalog.open_issues.len().min(MAX_ISSUES)]);
         Ok(json!({"overview": report}))
     };
-    tokio::time::timeout(Duration::from_secs(6), read)
+    tokio::time::timeout(OVERVIEW_DEADLINE, read)
         .await
         .context("Update overview read timed out")?
 }

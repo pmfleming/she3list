@@ -8,9 +8,28 @@ pub const BUS: &str = "org.laufan.UpdateDaemon";
 pub const PATH: &str = "/org/laufan/UpdateDaemon";
 pub const INTERFACE: &str = "org.laufan.UpdateDaemon1";
 
+/// Requests run concurrently up to `slots`; up to `QUEUE` more wait for a slot
+/// inside the same deadline instead of failing immediately. A burst of panel
+/// refreshes (one per published change) used to see "busy" errors past 8.
+const QUEUE: usize = 32;
+/// Must stay below the 6 s client timeout in `client.rs`, so callers get a
+/// structured reply rather than a transport timeout.
+const DEADLINE: std::time::Duration = std::time::Duration::from_millis(5500);
+
 pub struct Service {
     state: StateStore,
     slots: Semaphore,
+    queue: Semaphore,
+}
+
+impl Service {
+    pub fn new(state: StateStore, slots: usize) -> Self {
+        Self {
+            state,
+            slots: Semaphore::new(slots),
+            queue: Semaphore::new(slots + QUEUE),
+        }
+    }
 }
 
 #[zbus::interface(name = "org.laufan.UpdateDaemon1")]
@@ -20,14 +39,17 @@ impl Service {
         if params.len() > 64 * 1024 || method.len() > 128 {
             return error("Update request exceeds size limit");
         }
-        let Ok(_permit) = self.slots.try_acquire() else {
+        let Ok(_admitted) = self.queue.try_acquire() else {
             return error("Update service is busy");
         };
         let value = match serde_json::from_str(params) {
             Ok(value) => value,
             Err(_) => return error("Invalid update request JSON"),
         };
-        match tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        match tokio::time::timeout(DEADLINE, async {
+            let Ok(_permit) = self.slots.acquire().await else {
+                return api::error("update-service-error", "Update service is stopping");
+            };
             if method == "updates.refresh" {
                 if serde_json::from_value::<shelllist_update_status::api::EmptyQuery>(value)
                     .is_err()
@@ -50,13 +72,17 @@ impl Service {
     }
 
     async fn open(&self, run_id: &str, activation_token: &str) -> zbus::fdo::Result<()> {
-        let _permit = self
-            .slots
+        let _admitted = self
+            .queue
             .try_acquire()
             .map_err(|_| zbus::fdo::Error::LimitsExceeded("Update service is busy".into()))?;
-        updates::open(run_id, Some(activation_token))
-            .await
-            .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
+        tokio::time::timeout(DEADLINE, async {
+            let _permit = self.slots.acquire().await?;
+            updates::open(run_id, Some(activation_token)).await
+        })
+        .await
+        .map_err(|_| zbus::fdo::Error::Failed("Updates launcher timed out".into()))?
+        .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))
     }
 
     #[zbus(signal)]
@@ -72,13 +98,7 @@ pub async fn serve() -> Result<()> {
     let mut events = state.subscribe();
     let connection = connection::Builder::session()?
         .name(BUS)?
-        .serve_at(
-            PATH,
-            Service {
-                state: state.clone(),
-                slots: Semaphore::new(8),
-            },
-        )?
+        .serve_at(PATH, Service::new(state.clone(), 8))?
         .build()
         .await?;
     let emitter = SignalEmitter::new(&connection, PATH)?;
@@ -129,7 +149,7 @@ pub async fn serve() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BUS, INTERFACE, PATH, Semaphore, Service, SignalEmitter, StateStore, connection, updates,
+        BUS, INTERFACE, PATH, QUEUE, Service, SignalEmitter, StateStore, connection, updates,
     };
     #[test]
     fn private_bus_api_boundary() {
@@ -173,13 +193,7 @@ mod tests {
             .unwrap()
             .name(BUS)
             .unwrap()
-            .serve_at(
-                PATH,
-                Service {
-                    state: StateStore::default(),
-                    slots: Semaphore::new(1),
-                },
-            )
+            .serve_at(PATH, Service::new(StateStore::default(), 1))
             .unwrap()
             .build()
             .await
@@ -258,13 +272,7 @@ mod tests {
             .unwrap()
             .name(BUS)
             .unwrap()
-            .serve_at(
-                PATH,
-                Service {
-                    state: StateStore::default(),
-                    slots: Semaphore::new(1),
-                },
-            )
+            .serve_at(PATH, Service::new(StateStore::default(), 1))
             .unwrap()
             .build()
             .await
@@ -285,18 +293,23 @@ mod tests {
 
     #[tokio::test]
     async fn session_api_has_no_effect_route_and_bounds_admission() {
-        let service = Service {
-            state: StateStore::default(),
-            slots: Semaphore::new(1),
-        };
+        let service = Service::new(StateStore::default(), 1);
         for method in ["apply-delayed", "approve-current", "ai-tools.rollback"] {
             let response: serde_json::Value =
                 serde_json::from_str(&service.call(method, "{}").await).unwrap();
             assert_eq!(response["error"]["code"], "unsupported-method");
         }
+        // A request arriving while every slot is held waits instead of failing.
         let permit = service.slots.acquire().await.unwrap();
-        assert!(service.call("updates.refresh", "{}").await.contains("busy"));
+        let queued = service.call("updates.refresh", "{\"install\":true}");
+        tokio::pin!(queued);
+        assert!(futures::poll!(&mut queued).is_pending(), "queued, not busy");
         drop(permit);
+        assert!(queued.await.contains("validation-error"));
+        // Only a full queue is rejected outright.
+        let full = service.queue.acquire_many(1 + QUEUE as u32).await.unwrap();
+        assert!(service.call("updates.refresh", "{}").await.contains("busy"));
+        drop(full);
         assert!(
             service
                 .call("updates.refresh", &" ".repeat(65537))

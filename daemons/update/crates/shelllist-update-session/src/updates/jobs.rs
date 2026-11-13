@@ -7,7 +7,32 @@ use shelllist_update_status::{JOB_MAX_BYTES, JobState, JobStatus};
 
 use crate::model::UpdateJob;
 
-pub(super) fn read(directory: &Path) -> Vec<UpdateJob> {
+/// Last successfully decoded store rows per state directory. Raw records, so
+/// liveness is re-projected on every read rather than frozen as "running".
+type Rows = Vec<(String, JobStatus)>;
+static LAST_KNOWN: std::sync::Mutex<Vec<(std::path::PathBuf, Rows)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn last_known(directory: &Path, rows: Option<&Rows>) -> Option<Rows> {
+    let mut known = LAST_KNOWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(rows) = rows {
+        known.retain(|(path, _)| path != directory);
+        known.truncate(3);
+        known.push((directory.to_owned(), rows.clone()));
+        return None;
+    }
+    known
+        .iter()
+        .find(|(path, _)| path == directory)
+        .map(|(_, rows)| rows.clone())
+}
+
+/// Jobs plus a read error. A transient store/socket failure keeps the last
+/// successfully observed jobs and reports the error separately; it used to
+/// replace them all with an invented failed "system" job.
+pub(super) fn read(directory: &Path) -> (Vec<UpdateJob>, Option<String>) {
     let legacy = || -> Vec<UpdateJob> {
         ["system", "ai-tools", "ai-tools-stale"]
             .into_iter()
@@ -33,20 +58,35 @@ pub(super) fn read(directory: &Path) -> Vec<UpdateJob> {
     .and_then(|rows| {
         rows.map(|rows| {
             rows.into_iter()
-                .map(|(lane, payload)| Ok(project(JobStatus::decode(payload.as_bytes())?, &lane)))
-                .collect::<Result<Vec<_>>>()
+                .map(|(lane, payload)| Ok((lane, JobStatus::decode(payload.as_bytes())?)))
+                .collect::<Result<Rows>>()
         })
         .transpose()
     });
+    let project_all = |rows: Rows| -> Vec<UpdateJob> {
+        rows.into_iter()
+            .map(|(lane, record)| project(record, &lane))
+            .collect()
+    };
+    let mut error = None;
     let mut jobs = match cached {
-        Ok(Some(jobs)) => jobs,
+        Ok(Some(rows)) => {
+            last_known(directory, Some(&rows));
+            project_all(rows)
+        }
         Ok(None) => legacy(),
-        Err(error) => vec![UpdateJob {
-            name: "system".into(),
-            status: "failed".into(),
-            error: Some(format!("Update status unavailable: {error:#}")),
-            ..Default::default()
-        }],
+        Err(failure) => match last_known(directory, None) {
+            Some(rows) => {
+                error = Some(format!(
+                    "Update status unavailable; showing last known jobs: {failure:#}"
+                ));
+                project_all(rows)
+            }
+            None => {
+                error = Some(format!("Update status unavailable: {failure:#}"));
+                Vec::new()
+            }
+        },
     };
     // Reconcile immediately, without waiting for the next stale-check timer.
     let superseded = jobs
@@ -70,7 +110,7 @@ pub(super) fn read(directory: &Path) -> Vec<UpdateJob> {
             }
         }
     }
-    jobs
+    (jobs, error)
 }
 
 fn read_one(path: &Path, name: &str) -> Result<UpdateJob> {
@@ -136,6 +176,43 @@ mod tests {
     use serde_json::json;
     use std::fs;
 
+    #[test]
+    fn transient_store_failures_keep_last_known_jobs_instead_of_inventing_a_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let database = root.path().join(shelllist_update_store::FILE_NAME);
+        let mut completed = record();
+        completed["status"] = json!("completed");
+        completed["phase"] = json!("current");
+        completed["finished_at"] = json!(20);
+        shelllist_update_store::Store::open(&database, true, true)
+            .unwrap()
+            .replace("jobs", &[("ai-tools".into(), completed.to_string())])
+            .unwrap();
+        let (jobs, error) = read(root.path());
+        assert_eq!((jobs.len(), jobs[0].status.as_str()), (1, "completed"));
+        assert!(error.is_none());
+        // The store becomes unreadable (e.g. the observation reader fails).
+        for side in ["-wal", "-shm", "-tshm"] {
+            let _ = fs::remove_file(format!("{}{side}", database.display()));
+        }
+        fs::write(&database, b"not a database").unwrap();
+        let (jobs, error) = read(root.path());
+        assert_eq!(jobs.len(), 1, "last known jobs retained");
+        assert_eq!(jobs[0].name, "ai-tools");
+        assert_eq!(jobs[0].status, "completed", "not an invented failure");
+        assert!(error.unwrap().contains("last known"));
+        // Without any prior observation there is nothing to show, only the error.
+        let fresh = tempfile::tempdir().unwrap();
+        fs::write(
+            fresh.path().join(shelllist_update_store::FILE_NAME),
+            b"junk",
+        )
+        .unwrap();
+        let (jobs, error) = read(fresh.path());
+        assert!(jobs.is_empty());
+        assert!(error.unwrap().starts_with("Update status unavailable"));
+    }
+
     fn record() -> serde_json::Value {
         json!({ "schema_version": 1, "id": "test-job", "updated_at": 1, "operation": "run-delayed", "status": "running", "phase": "building",
             "started_at": 1, "finished_at": null, "exit_code": null, "pid": std::process::id(),
@@ -157,7 +234,7 @@ mod tests {
         fs::write(root.path().join("jobs/ai-tools.json"), update.to_string()).unwrap();
         let path = root.path().join("jobs/ai-tools-stale.json");
         fs::write(&path, stale.to_string()).unwrap();
-        let jobs = read(root.path());
+        let (jobs, _) = read(root.path());
         let projected = jobs.iter().find(|j| j.name == "ai-tools-stale").unwrap();
         assert_eq!(projected.phase, "current");
         assert!(projected.error.is_none());
@@ -171,17 +248,17 @@ mod tests {
         let path = root.path().join("jobs/system.json");
         let mut value = record();
         fs::write(&path, value.to_string()).unwrap();
-        assert_eq!(read(root.path())[0].status, "running");
+        assert_eq!(read(root.path()).0[0].status, "running");
         value["process_start"] = json!("not-this-process");
         fs::write(&path, value.to_string()).unwrap();
-        assert_eq!(read(root.path())[0].status, "interrupted");
+        assert_eq!(read(root.path()).0[0].status, "interrupted");
         value = record();
         value["boot_id"] = json!("old-boot");
         fs::write(&path, value.to_string()).unwrap();
-        assert_eq!(read(root.path())[0].status, "interrupted");
+        assert_eq!(read(root.path()).0[0].status, "interrupted");
         value["status"] = json!("completed");
         fs::write(&path, value.to_string()).unwrap();
-        assert_eq!(read(root.path())[0].status, "completed");
+        assert_eq!(read(root.path()).0[0].status, "completed");
     }
     #[test]
     fn rejects_malformed_oversized_and_symlinked_status_without_losing_other_jobs() {
@@ -190,10 +267,10 @@ mod tests {
         let path = root.path().join("jobs/system.json");
         for data in ["broken".to_string(), " ".repeat(16_385)] {
             fs::write(&path, data).unwrap();
-            assert_eq!(read(root.path())[0].status, "failed");
+            assert_eq!(read(root.path()).0[0].status, "failed");
         }
         fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink("/missing", &path).unwrap();
-        assert_eq!(read(root.path())[0].status, "failed");
+        assert_eq!(read(root.path()).0[0].status, "failed");
     }
 }
