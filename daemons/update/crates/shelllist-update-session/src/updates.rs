@@ -21,6 +21,7 @@ pub mod manual;
 mod manual_tests;
 pub mod overview;
 mod reader;
+mod snapshot;
 mod tray;
 mod watch;
 
@@ -92,6 +93,10 @@ async fn monitor_path(
         if let Some(path) = &manual_directory {
             manual_watch.refresh(path);
         }
+        if history.is_some() {
+            // Readers between this wake and the reload below load directly.
+            snapshot::invalidate(&directory, manual_directory.as_deref());
+        }
         refresh_path(&store, directory.clone()).await;
         if let Some(history) = &mut history
             && let Err(error) = history
@@ -116,9 +121,23 @@ impl HistoryMonitor {
         directory: PathBuf,
         manual: Option<PathBuf>,
     ) -> Result<()> {
-        let catalog =
-            reader::run(move || Ok(history::load_catalog(&directory, manual.as_deref()))).await?;
+        let catalog = {
+            let (directory, manual) = (directory.clone(), manual.clone());
+            reader::run(move || {
+                Ok(std::sync::Arc::new(history::load_catalog(
+                    &directory,
+                    manual.as_deref(),
+                )))
+            })
+            .await?
+        };
         let revision = catalog.revision().context("Fingerprint update catalog")?;
+        // Publish before invalidating clients so their re-read hits this copy.
+        snapshot::publish(
+            &directory,
+            manual.as_deref(),
+            std::sync::Arc::clone(&catalog),
+        );
         if self.last_revision != Some(revision) {
             store.invalidate_update_history().await;
             self.last_revision = Some(revision);

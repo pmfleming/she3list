@@ -236,6 +236,33 @@ fn normalize(report: &Value) -> Result<Value> {
         "applications":applications
     }))
 }
+/// A successful worker report is reused for this long within one observation
+/// generation. Panels refresh the overview after every published change, so a
+/// burst of refreshes shares one `update-worker status` process (and its root
+/// observation reads) instead of spawning one per request.
+const REPORT_REUSE: Duration = Duration::from_secs(5);
+async fn shared_report(worker: &Path) -> Result<Value> {
+    type Cached = (std::path::PathBuf, std::time::Instant, u64, Value);
+    static REPORT: tokio::sync::Mutex<Option<Cached>> = tokio::sync::Mutex::const_new(None);
+    // Single flight: concurrent callers wait for, then reuse, the same read.
+    let mut cached = REPORT.lock().await;
+    let generation = super::snapshot::generation();
+    if let Some((path, at, seen, report)) = cached.as_ref()
+        && path == worker
+        && *seen == generation
+        && at.elapsed() < REPORT_REUSE
+    {
+        return Ok(report.clone());
+    }
+    let report = read_worker(worker, STATUS_DEADLINE).await?;
+    *cached = Some((
+        worker.to_owned(),
+        std::time::Instant::now(),
+        generation,
+        report.clone(),
+    ));
+    Ok(report)
+}
 pub async fn get(params: Value) -> Result<Value> {
     ensure!(
         params.as_object().is_some_and(|params| params.is_empty()),
@@ -249,9 +276,9 @@ pub async fn get(params: Value) -> Result<Value> {
         let root = super::state_dir();
         let manual = super::manual::directory();
         let catalog =
-            super::reader::run(move || Ok(super::history::load_catalog(&root, manual.as_deref())));
+            super::reader::run(move || Ok(super::snapshot::catalog(&root, manual.as_deref())));
         let worker = crate::worker::executable();
-        let (report, catalog) = tokio::join!(read_worker(&worker, STATUS_DEADLINE), catalog);
+        let (report, catalog) = tokio::join!(shared_report(&worker), catalog);
         let catalog = catalog.context("Join overview history read")?;
         let mut report = report.unwrap_or_else(|error| json!({"schema_version":1,"available":false,"observed_at":null,
             "error":format!("{error:#}"),"system":null,"baseline":null,"tools":[],"timers":[],"timers_error":null}));

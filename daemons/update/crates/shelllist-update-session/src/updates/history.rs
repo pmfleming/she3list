@@ -159,17 +159,20 @@ pub(super) fn load_catalog(root: &Path, manual: Option<&Path>) -> Catalog {
 pub async fn query(params: Value) -> Result<Value> {
     let directory = super::state_dir();
     let manual = super::manual::directory();
-    query_with(params, move || load_catalog(&directory, manual.as_deref())).await
+    query_with(params, move || {
+        super::snapshot::catalog(&directory, manual.as_deref())
+    })
+    .await
 }
 
 async fn query_with(
     params: Value,
-    load: impl FnOnce() -> Catalog + Send + 'static,
+    load: impl FnOnce() -> std::sync::Arc<Catalog> + Send + 'static,
 ) -> Result<Value> {
     let query: Query = serde_json::from_value(params)?;
     let prepared = query.prepare(chrono::Local::now())?;
     super::reader::bounded("Update history read timed out", move || {
-        prepared.page(load())
+        prepared.page(&load())
     })
     .await
 }
@@ -282,7 +285,7 @@ impl Query {
 }
 
 // Always admit the first row, even if it exceeds the byte budget: cursors must advance.
-fn page_end(entries: &[Entry], offset: usize, limit: usize) -> Result<usize> {
+fn page_end(entries: &[&Entry], offset: usize, limit: usize) -> Result<usize> {
     ensure!(offset <= entries.len(), "Invalid history offset");
     let mut end = offset;
     let mut bytes = 0;
@@ -304,11 +307,11 @@ pub(crate) fn page(catalog: Catalog, query: Query) -> Result<Value> {
 
 #[cfg(test)]
 fn page_at(catalog: Catalog, query: Query, now: chrono::DateTime<chrono::Local>) -> Result<Value> {
-    query.prepare(now)?.page(catalog)
+    query.prepare(now)?.page(&catalog)
 }
 
 impl PreparedQuery {
-    fn page(self, catalog: Catalog) -> Result<Value> {
+    fn page(self, catalog: &Catalog) -> Result<Value> {
         let Self {
             query,
             search,
@@ -324,9 +327,9 @@ impl PreparedQuery {
         search.hash(&mut hasher); // Relative dates fence cursors across local midnight.
         let revision = format!("{:016x}", hasher.finish());
         let offset = query.offset(&revision)?;
-        let matching: Vec<_> = catalog
+        let matching: Vec<&Entry> = catalog
             .entries
-            .into_iter()
+            .iter()
             .filter(|entry| query.matches(entry, &search, &now))
             .collect();
         let retain_through = matching
@@ -357,16 +360,16 @@ pub async fn read_log(params: Value) -> Result<Value> {
     ensure!(valid_run_id(&request.run_id), "Invalid run identity");
     let root = super::state_dir();
     let manual = super::manual::directory();
-    let entry = super::reader::bounded("Update log lookup timed out", move || {
-        load_catalog(&root, manual.as_deref())
+    let (job, manual_log) = super::reader::bounded("Update log lookup timed out", move || {
+        super::snapshot::catalog(&root, manual.as_deref())
             .entries
-            .into_iter()
+            .iter()
             .find(|e| e.record.job.id == request.run_id)
+            .map(|e| (e.record.job.clone(), e.manual_log.clone()))
             .context("Run is no longer retained")
     })
     .await?;
-    let job = entry.record.job;
-    if let Some(path) = entry.manual_log {
+    if let Some(path) = manual_log {
         let (text, truncated) =
             super::reader::bounded("Manual rebuild log read timed out", move || {
                 super::manual::read_log(&path)
@@ -627,9 +630,11 @@ mod tests {
         ] {
             assert!(request(Catalog::default(), params.clone()).is_err());
             assert!(
-                super::query_with(params, || panic!("invalid query performed I/O"))
-                    .await
-                    .is_err()
+                super::query_with(params, || -> std::sync::Arc<Catalog> {
+                    panic!("invalid query performed I/O")
+                })
+                .await
+                .is_err()
             );
         }
         assert!(
@@ -637,7 +642,7 @@ mod tests {
                 .unwrap_err()
                 .is::<StaleCursor>()
         );
-        let empty = super::query_with(json!({}), Catalog::default)
+        let empty = super::query_with(json!({}), Default::default)
             .await
             .unwrap();
         assert_eq!(empty["history"]["available"], false);
