@@ -74,6 +74,9 @@ let
         ./src
         ./tests
         ./scripts
+        # Embedded by the session action/polkit contract test.
+        ./nix/session-module.nix
+        ./nix/tool-updates.nix
       ];
     };
     postUnpack = ''
