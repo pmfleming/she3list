@@ -81,6 +81,8 @@ pub(crate) struct Location {
     pub has_weather: bool,
     pub weather: Option<WeatherState>,
     pub lunar: Option<super::astronomy::LunarPhase>,
+    #[serde(default)]
+    pub subsolar: Option<super::astronomy::SubsolarPoint>,
 }
 
 pub(crate) fn project(activity: &ActivityState, local: &TimezoneState) -> Vec<Location> {

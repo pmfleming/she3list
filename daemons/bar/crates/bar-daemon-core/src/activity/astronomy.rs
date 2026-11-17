@@ -1,5 +1,5 @@
 //! Approximate, timestamped metadata; no ephemeris accuracy is implied.
-use chrono::{DateTime, Datelike, Offset, Utc};
+use chrono::{DateTime, Datelike, Offset, Timelike, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +43,16 @@ pub(crate) struct SolarNoon {
     pub method: String,
 }
 
+/// The point on Earth where the sun is overhead; the map shades night from it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SubsolarPoint {
+    pub latitude: f64,
+    pub longitude: f64,
+    pub evaluated_unix_ms: i64,
+    pub approximate: bool,
+    pub method: String,
+}
+
 fn timestamp(value: i64) -> Option<DateTime<Utc>> {
     let time = DateTime::from_timestamp_millis(value)?;
     (1..=9999).contains(&time.year()).then_some(time)
@@ -76,6 +86,64 @@ pub(crate) fn lunar(now: i64) -> Option<LunarPhase> {
     })
 }
 
+// NOAA fractional-year series: declination and equation of time to within a
+// few arc-minutes, which is far below what a panel-sized map or label shows.
+fn declination_and_equation_of_time(time: DateTime<Utc>) -> (f64, f64) {
+    use std::f64::consts::TAU;
+    let hours = f64::from(time.num_seconds_from_midnight()) / 3600.0;
+    let year_days = if time.date_naive().leap_year() {
+        366.0
+    } else {
+        365.0
+    };
+    let gamma = TAU / year_days * (f64::from(time.ordinal0()) + (hours - 12.0) / 24.0);
+    let (s1, c1) = gamma.sin_cos();
+    let (s2, c2) = (2.0 * gamma).sin_cos();
+    let (s3, c3) = (3.0 * gamma).sin_cos();
+    let declination = 0.006_918 - 0.399_912 * c1 + 0.070_257 * s1 - 0.006_758 * c2 + 0.000_907 * s2
+        - 0.002_697 * c3
+        + 0.001_48 * s3;
+    let minutes =
+        229.18 * (0.000_075 + 0.001_868 * c1 - 0.032_077 * s1 - 0.014_615 * c2 - 0.040_849 * s2);
+    (declination.to_degrees(), minutes)
+}
+
+/// Short decimals survive a JSON round trip exactly; long ones may not.
+pub(crate) fn rounded(value: f64, places: i32) -> f64 {
+    let scale = 10_f64.powi(places);
+    (value * scale).round() / scale
+}
+
+pub(crate) fn subsolar(now: i64) -> Option<SubsolarPoint> {
+    let time = timestamp(now)?;
+    let (declination, equation_of_time) = declination_and_equation_of_time(time);
+    let hours = f64::from(time.num_seconds_from_midnight()) / 3600.0;
+    let longitude =
+        (-15.0 * (hours - 12.0 + equation_of_time / 60.0) + 180.0).rem_euclid(360.0) - 180.0;
+    Some(SubsolarPoint {
+        latitude: rounded(declination, 2),
+        longitude: rounded(longitude, 2),
+        evaluated_unix_ms: now,
+        approximate: true,
+        method: "noaa-fractional-year".into(),
+    })
+}
+
+/// Sun altitude in degrees above the horizon, and today's highest altitude.
+pub(crate) fn sun_altitude(latitude: f64, longitude: f64, now: i64) -> Option<(f64, f64)> {
+    if !latitude.is_finite() || !longitude.is_finite() || latitude.abs() > 90.0 {
+        return None;
+    }
+    let sun = subsolar(now)?;
+    let (lat, decl) = (latitude.to_radians(), sun.latitude.to_radians());
+    let hour_angle = (longitude - sun.longitude).to_radians();
+    let altitude = (lat.sin() * decl.sin() + lat.cos() * decl.cos() * hour_angle.cos())
+        .clamp(-1.0, 1.0)
+        .asin()
+        .to_degrees();
+    Some((altitude, 90.0 - (latitude - sun.latitude).abs()))
+}
+
 pub(crate) fn solar_noon(sunrise: i64, sunset: i64, now: i64, timezone: &str) -> Option<SolarNoon> {
     let zone: Tz = timezone.parse().ok()?;
     let date = timestamp(now)?.with_timezone(&zone).date_naive();
@@ -99,4 +167,61 @@ pub(crate) fn solar_noon(sunrise: i64, sunset: i64, now: i64, timezone: &str) ->
         approximate: true,
         method: "sunrise-sunset-midpoint".into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{subsolar, sun_altitude};
+    use chrono::{TimeZone, Utc};
+
+    fn at(month: u32, day: u32, hour: u32) -> i64 {
+        Utc.with_ymd_and_hms(2026, month, day, hour, 0, 0)
+            .unwrap()
+            .timestamp_millis()
+    }
+
+    #[test]
+    fn subsolar_point_tracks_season_and_time_of_day() {
+        // Almanac: June solstice +23.4°, November -18.7° with the sun ~15 min fast.
+        let june = subsolar(at(6, 21, 12)).unwrap();
+        assert!((june.latitude - 23.44).abs() < 0.2, "{}", june.latitude);
+        assert!(june.longitude.abs() < 1.0, "{}", june.longitude);
+        let november = subsolar(at(11, 16, 12)).unwrap();
+        assert!(
+            (november.latitude + 18.7).abs() < 0.3,
+            "{}",
+            november.latitude
+        );
+        assert!(
+            (november.longitude + 3.8).abs() < 0.3,
+            "{}",
+            november.longitude
+        );
+        let evening = subsolar(at(11, 16, 21)).unwrap();
+        assert!(
+            (evening.longitude + 138.8).abs() < 0.3,
+            "{}",
+            evening.longitude
+        );
+        let late = subsolar(at(11, 16, 0)).unwrap();
+        assert!(
+            (-180.0..180.0).contains(&late.longitude),
+            "{}",
+            late.longitude
+        );
+        assert!(subsolar(i64::MAX).is_none());
+    }
+
+    #[test]
+    fn altitude_peaks_at_noon_and_rejects_invalid_coordinates() {
+        let (noon, peak) = sun_altitude(0.0, 0.0, at(3, 20, 12)).unwrap();
+        // The equation of time puts the sun ~1.9° off the meridian at 12:00 UTC.
+        assert!(noon > 87.5 && peak > 89.0, "{noon} {peak}");
+        let (midnight, _) = sun_altitude(0.0, 0.0, at(3, 20, 0)).unwrap();
+        assert!(midnight < -87.5, "{midnight}");
+        let (_, amsterdam) = sun_altitude(52.37, 4.9, at(11, 16, 12)).unwrap();
+        assert!((amsterdam - 18.9).abs() < 0.3, "{amsterdam}");
+        assert!(sun_altitude(f64::NAN, 0.0, at(3, 20, 12)).is_none());
+        assert!(sun_altitude(91.0, 0.0, at(3, 20, 12)).is_none());
+    }
 }

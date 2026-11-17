@@ -6,6 +6,11 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
+- Describe the current daylight or night span in weather `display` (phase, progress,
+  local start/middle/end, remaining and length, 24-hour dial fractions) and the
+  approximate sun altitude. Publish the subsolar point every minute for night shading.
+  Replace the clamped `sun_progress` and `daylight_fraction` fields.
+
 - Rename the extracted session executables, services and sockets to
   `notification-daemon`, `power-daemon`, `compositor-daemon` and `activity-daemon`.
   Keep existing D-Bus identities and persistent data paths compatible.

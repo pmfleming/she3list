@@ -138,7 +138,18 @@ additive stream; clients must not fall back to their own compositor-option parse
 
 `activity.changed` includes `lunar`: an optional, UTC-instant-based mean-synodic-month estimate with a semantic phase ID, fraction, age, rounded illumination percent, evaluation timestamp, method and `approximate: true`. It is refreshed on activity publication (normally once per minute), independently of weather availability. Null means unavailable; clients must not substitute a local estimate.
 
-Each weather record includes optional `solar_noon`: the approximate sunrise/sunset midpoint for the current **IANA-zone local date**, with Unix milliseconds, evaluation timestamp, local date, timezone, offset at the midpoint, method and approximation flag. Missing/polar, invalid, reversed, cross-date and stale-day provider times yield null. Cached weather is revalidated at publication; neither estimate is an ephemeris. Clients retain localized labels, disc masks, sun-arc progress and time formatting (using the supplied solar-noon offset).
+Each weather record includes optional `solar_noon`: the approximate sunrise/sunset midpoint for the current **IANA-zone local date**, with Unix milliseconds, evaluation timestamp, local date, timezone, offset at the midpoint, method and approximation flag. Missing/polar, invalid, reversed, cross-date and stale-day provider times yield null. Cached weather is revalidated at publication; neither estimate is an ephemeris. Clients retain localized labels, disc masks, arc geometry and time formatting (using the supplied solar-noon offset).
+
+Each available weather record's `display` also describes the daylight or night span that contains the publication instant. It is resolved from the provider's daily sunrise/sunset list, so it stays correct after sunset and across a cached day. `sky_available` is false for polar days, gaps and data that ends before the next sunrise or sunset. When true, the record also carries:
+
+- `sky_phase` (`day` or `night`) and `sky_progress` (0–1 through the span, 4 decimals).
+- Local `sky_start`, `sky_mid` and `sky_end` labels, plus `sky_remaining` and `sky_length` duration labels.
+- `sky_start_clock_fraction`, `sky_end_clock_fraction` and `now_clock_fraction`: local time of day as a fraction of 24 hours, for a dial.
+- `sky_approximate`. Before the first fetched sunrise, the previous sunset is not fetched and is estimated as that day's sunset minus 24 hours; then this is true.
+
+Whenever coordinates are valid, `sun_altitude`, `sun_altitude_degrees` and `sun_peak_altitude` give the approximate solar altitude now and at today's solar noon. The labels never go below `0°`; the degrees value does. `daylight` remains today's sunrise-to-sunset length. The former `daylight_fraction` and the clamped `sun_progress` are replaced by these fields.
+
+`activity.changed` and each location also carry `subsolar`: the approximate latitude/longitude where the sun is overhead (NOAA fractional-year series, 0.01°), with evaluation timestamp, method and `approximate: true`. It is refreshed with the minute clock so clients can shade the night side of a map. Null means unavailable.
 
 `activity.changed` is a compact summary containing source health, counts, next event, and world-clock metadata. Clients query event/todo collections with `activity.queryRange`; large collections are intentionally excluded from `BarSnapshot`.
 
