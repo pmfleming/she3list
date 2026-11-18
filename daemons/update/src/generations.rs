@@ -11,6 +11,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use shelllist_update_status::generations::{Generation, Query};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
@@ -190,34 +191,36 @@ fn declared_version(repo: &Path) -> Option<String> {
             .map(str::to_owned)
     })
 }
+/// One checkout's comparison; several packages can share a checkout.
 async fn local_comparison(
     config: &Config,
     runner: &Runner,
-    package: &Value,
+    repo: &Path,
     recorded: &Value,
 ) -> Value {
-    let Some(repo) = repo_for(config, package) else {
-        return json!({"available":false,"reason":"Repository mapping not recorded"});
-    };
     let source = Source { config, runner };
     let read = async {
-        let revision = source.revision(&repo).await?;
-        let names = source
-            .git_at(&repo, &["ls-files", "--cached", "-z"])
-            .await?;
-        let hash = fs::hash(&serde_json::to_vec(&crate::manifest::identities(
-            &repo, &names,
-        )?)?);
+        let revision = source.revision(repo).await?;
+        let names = source.git_at(repo, &["ls-files", "--cached", "-z"]).await?;
+        // Content hashing dominates; off the reader's task, checkouts are
+        // fingerprinted side by side.
+        let tracked = repo.to_owned();
+        let hash = tokio::task::spawn_blocking(move || {
+            Ok::<_, anyhow::Error>(fs::hash(&serde_json::to_vec(
+                &crate::manifest::identities(&tracked, &names)?,
+            )?))
+        })
+        .await??;
         let installed = &recorded["sources"][repo.to_string_lossy().as_ref()];
         let unchanged = installed
             .is_object()
             .then(|| fs::hash(installed.to_string().as_bytes()) == hash);
         let dirty = !source
-            .git_at(&repo, &["status", "--porcelain=v1", "--untracked-files=no"])
+            .git_at(repo, &["status", "--porcelain=v1", "--untracked-files=no"])
             .await?
             .is_empty();
         Ok::<_, anyhow::Error>(json!({"available":true,"repository":repo,
-            "version":declared_version(&repo),"revision":revision,"dirty":dirty,
+            "version":declared_version(repo),"revision":revision,"dirty":dirty,
             "source_hash":hash,"unchanged":unchanged}))
     };
     read.await
@@ -328,8 +331,27 @@ pub async fn read(config: &Config, query: Query) -> Result<Value> {
                     document(system, "etc/shelllist/local-sources.json").unwrap_or(Value::Null);
                 let mut runner = config.runner();
                 runner.timeout = std::time::Duration::from_secs(2);
+                let repos: BTreeSet<PathBuf> =
+                    items.iter().filter_map(|p| repo_for(config, p)).collect();
+                let compared: BTreeMap<PathBuf, Value> =
+                    futures_util::future::join_all(repos.into_iter().map(|repo| {
+                        let (runner, recorded) = (&runner, &recorded);
+                        async move {
+                            let comparison =
+                                local_comparison(config, runner, &repo, recorded).await;
+                            (repo, comparison)
+                        }
+                    }))
+                    .await
+                    .into_iter()
+                    .collect();
                 for item in &mut items {
-                    item["comparison"] = local_comparison(config, &runner, item, &recorded).await;
+                    item["comparison"] = match repo_for(config, item) {
+                        Some(repo) => compared[&repo].clone(),
+                        None => {
+                            json!({"available":false,"reason":"Repository mapping not recorded"})
+                        }
+                    };
                 }
             }
             result["items"] = json!(items);
