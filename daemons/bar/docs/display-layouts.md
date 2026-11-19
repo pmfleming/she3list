@@ -94,7 +94,10 @@ fallback rather than disabling it on a layout error.
 
 Enable independent replacements before attaching mirrors or disabling outputs,
 and recheck that another independent output is usable immediately before each
-disable. A mirror is not an independent fallback for its own source. Saved layouts are tried once
+disable. When an output that stays independent is already usable, disable first
+instead, so moving it into the retired output's area never overlaps. A mirror
+is not an independent fallback for its own source, and Hyprland's headless
+`FALLBACK` placeholder is never an output at all. Saved layouts are tried once
 per stable topology/resume, after five seconds, rather than repeatedly resetting
 working external modes. Unsupported saved modes surface an error and can be
 replaced by a new preview. Automatic fallback restoration uses the saved internal

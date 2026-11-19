@@ -3,7 +3,7 @@ use std::{
     collections::VecDeque,
 };
 
-use super::{Backend, DisplayPolicy, Output, Planner, reconcile};
+use super::{Backend, DisplayPolicy, Output, Planner, observed_outputs, reconcile};
 use crate::state::StateStore;
 use anyhow::{Result, bail};
 use std::time::{Duration, Instant};
@@ -393,4 +393,37 @@ async fn failed_docking_pauses_policy_but_unplug_still_restores_a_fallback() {
         2,
         "failure must not suppress emergency enablement"
     );
+}
+
+#[tokio::test]
+async fn unplugging_the_last_external_restores_a_manually_disabled_laptop() {
+    // Hyprland's JSON topology after unplugging HDMI while the laptop panel was
+    // saved Off: only the disabled panel and the headless placeholder remain.
+    let outputs = observed_outputs(
+        r#"[
+            {"id": 0, "name": "eDP-1", "width": 1920, "height": 1200,
+             "disabled": true, "scale": 1.25, "refreshRate": 60.0},
+            {"id": -1, "name": "FALLBACK", "width": 1920, "height": 1080,
+             "disabled": false, "scale": 1.0, "refreshRate": 60.0}
+        ]"#,
+    )
+    .unwrap();
+    assert_eq!(outputs, vec![internal(true)]);
+    let backend = FakeBackend {
+        snapshots: RefCell::new(VecDeque::from([outputs])),
+        ..Default::default()
+    };
+    // Manual enablement is preserved only while a visible output remains.
+    let reconciled = reconcile(
+        &backend,
+        &mut Planner::default(),
+        &DisplayPolicy::default(),
+        true,
+        &StateStore::default(),
+        Instant::now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(*backend.calls.borrow(), [("eDP-1".to_string(), false)]);
+    assert_eq!(reconciled.status, "internal");
 }

@@ -344,11 +344,8 @@ impl Fixture {
     }
     async fn preview(&mut self, proposed: Layout) -> Result<Document> {
         let policy = self.store.read(|s| s.display_policy.policy.clone()).await;
-        let baseline = super::baseline(
-            &self.backend.outputs.borrow(),
-            &policy,
-            &self.document().await,
-        );
+        let document = self.document().await;
+        let baseline = super::baseline(&self.backend.outputs.borrow(), &policy, &document);
         preview_at(
             &self.backend,
             super::Preview {
@@ -784,4 +781,28 @@ async fn failed_apply_keeps_rollback_intent_and_sleep_defers_recovery() {
             .trial
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn usable_survivor_is_moved_only_after_the_retiring_display_is_disabled() {
+    // Login with laptop at 0x0 and the external auto-placed beside it; the
+    // saved layout turns the laptop off and moves the external to 0x0.
+    let f = Fixture::new();
+    let mut external = f.backend.outputs.borrow()[0].clone();
+    external.name = "HDMI-A-1".into();
+    external.id = 1;
+    external.x = 1536;
+    f.backend.outputs.borrow_mut().push(external);
+    let mut saved = Layout::observed(&f.backend.outputs.borrow());
+    saved.outputs[0].enabled = false;
+    saved.outputs[1].x = 0;
+    super::apply(&f.backend, &saved, &f.store).await.unwrap();
+    let calls = f.backend.calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].contains("output = \"eDP-1\""), "{}", calls[0]);
+    assert!(calls[0].contains("disabled = true"), "{}", calls[0]);
+    assert!(calls[1].contains("output = \"HDMI-A-1\""), "{}", calls[1]);
+    let outputs = f.backend.outputs.borrow();
+    assert!(outputs[0].disabled);
+    assert_eq!((outputs[1].x, outputs[1].disabled), (0, false));
 }

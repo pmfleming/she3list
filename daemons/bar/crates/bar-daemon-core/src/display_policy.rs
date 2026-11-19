@@ -245,8 +245,7 @@ impl Backend for HyprlandClient {
         Ok(())
     }
     async fn outputs(&self) -> Result<Vec<Output>> {
-        serde_json::from_str(&self.request("j/monitors all").await?)
-            .context("read Hyprland display topology")
+        observed_outputs(&self.request("j/monitors all").await?)
     }
     async fn configure(&self, setting: &layout::Setting) -> Result<()> {
         self.execute(&setting.command()?).await
@@ -260,6 +259,16 @@ impl Backend for HyprlandClient {
         }
         self.execute(&output.command(disable)?).await
     }
+}
+
+// When no real output is enabled, Hyprland's JSON `monitors all` includes its
+// headless `FALLBACK` placeholder (id -1; the plain-text listing omits it). No
+// one can see it, so it must never count as a usable replacement for a panel.
+fn observed_outputs(json: &str) -> Result<Vec<Output>> {
+    let mut outputs: Vec<Output> =
+        serde_json::from_str(json).context("read Hyprland display topology")?;
+    outputs.retain(|output| output.id >= 0 && output.name != "FALLBACK");
+    Ok(outputs)
 }
 
 async fn ensure_no_legacy_owner() -> Result<()> {

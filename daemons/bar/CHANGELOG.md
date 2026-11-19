@@ -36,6 +36,13 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Fixed
 
+- Restore the laptop panel when the last external display is unplugged while
+  the panel was saved Off. Hyprland's headless `FALLBACK` placeholder no longer
+  counts as a usable display that preserves manual enablement.
+
+- Disable retiring displays before moving an already-usable survivor, so
+  applying a saved layout no longer triggers Hyprland's transient overlap error.
+
 - Generate standalone activation and units from the same service specifications
   used by NixOS and Home Manager; remove the residual bar notification setting.
 

@@ -403,14 +403,26 @@ async fn apply<B: Backend>(backend: &B, layout: &Layout, store: &StateStore) -> 
             }
         }
     }
-    // Enable independent sources first, attach mirrors second, disable last.
+    // Enable independent sources first, attach mirrors second, disable last,
+    // so a replacement is visible before anything turns off. When a display
+    // that stays independent is already usable, disable first instead: moving
+    // it into the retiring display's area would otherwise overlap transiently.
+    // apply_setting still rechecks the replacement before each disable.
+    let current = backend.outputs().await?;
+    let keeps_usable = current.iter().any(|output| {
+        output.usable()
+            && layout
+                .outputs
+                .iter()
+                .find(|s| s.name == output.name)
+                .is_none_or(|s| s.enabled && s.mirror_of.is_empty())
+    });
     let mut ordered = layout.outputs.iter().collect::<Vec<_>>();
-    ordered.sort_by_key(|s| {
-        if !s.enabled {
-            2
-        } else {
-            u8::from(!s.mirror_of.is_empty())
-        }
+    ordered.sort_by_key(|s| match (s.enabled, s.mirror_of.is_empty()) {
+        (false, _) if keeps_usable => 0,
+        (true, true) => 1,
+        (true, false) => 2,
+        (false, _) => 3,
     });
     for setting in ordered {
         apply_setting(backend, setting, store, generation).await?;
