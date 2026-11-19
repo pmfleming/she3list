@@ -76,9 +76,10 @@ recency. This ordering applies before pagination to both browsing and matching
 search results. Quotes, wildcards and punctuation are literal input.
 There is no accent stripping or canonical Unicode normalization.
 
-`clipboard.history.query` accepts `cursor_mode: true` for authenticated,
-owner/query/generation/revision-bound cursors (120-second expiry), or offsets for
-simple queries. Pages contain at most 200 entries and queries at most 4096 bytes.
+`clipboard.history.query` accepts `cursor_mode: true` for owner/query/generation/
+revision-bound cursors (120-second expiry), or offsets for simple queries. Cursors
+are not signed: offset mode already reads any page, so they only detect staleness
+and replay against another query, owner or daemon process. Pages contain at most 200 entries and queries at most 4096 bytes.
 Mutations invalidate outstanding cursors. The old `fuzzy` flag and 5,000-row
 application-ranking cap are removed; rebuild Shelllist with this daemon.
 

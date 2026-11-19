@@ -1,11 +1,14 @@
-//! Bounded native catalog search with authenticated, revision-bound cursors.
-//! Cursors retain no server-side rows or leases: a changed store invalidates them.
+//! Bounded native catalog search with revision-bound cursors. Cursors retain no
+//! server-side rows or leases: a changed store invalidates them.
+//!
+//! Cursors are not signed. Offset mode already lets any client read any page,
+//! so a MAC protected nothing; the scope digest and instance id only catch a
+//! cursor replayed against another query, owner or daemon process.
 use std::{sync::Arc, time::Instant};
 
-use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -17,14 +20,14 @@ use crate::{
 const CURSOR_SECONDS: u64 = 120;
 
 pub(crate) struct HistorySearch {
-    key: [u8; 16],
+    instance: String,
     started: Instant,
     admission: Arc<Semaphore>,
 }
 impl Default for HistorySearch {
     fn default() -> Self {
         Self {
-            key: *Uuid::new_v4().as_bytes(),
+            instance: Uuid::new_v4().simple().to_string(),
             started: Instant::now(),
             admission: Arc::new(Semaphore::new(2)),
         }
@@ -38,7 +41,16 @@ struct Cursor {
     expires: u64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EncodedCursor {
+    #[serde(flatten)]
+    cursor: Cursor,
+    instance: String,
+    scope: String,
+}
+
+#[derive(Clone, Copy, Serialize)]
 struct CursorScope<'a> {
     query: &'a str,
     generation: u64,
@@ -59,6 +71,11 @@ impl<'a> CursorScope<'a> {
             collapse,
         }
     }
+
+    fn digest(&self) -> Result<String, ApiError> {
+        let bytes = serde_json::to_vec(self).map_err(search_failed)?;
+        Ok(hex::encode(&Sha256::digest(bytes)[..16]))
+    }
 }
 
 impl Cursor {
@@ -68,39 +85,29 @@ impl Cursor {
 }
 
 impl HistorySearch {
-    fn mac(&self, cursor: &str, scope: CursorScope<'_>) -> Result<Hmac<Sha256>, ApiError> {
-        let mut mac = Hmac::<Sha256>::new_from_slice(&self.key).map_err(search_failed)?;
-        mac.update(
-            &serde_json::to_vec(&(
-                cursor,
-                scope.query,
-                scope.generation,
-                scope.owner,
-                scope.collapse,
-            ))
-            .map_err(search_failed)?,
-        );
-        Ok(mac)
-    }
     fn decode(&self, value: &str, scope: CursorScope<'_>) -> Result<Cursor, ApiError> {
         if value.len() > 512 {
             return Err(stale());
         }
-        let (body, tag) = value.rsplit_once('|').ok_or_else(stale)?;
-        self.mac(body, scope)?
-            .verify_slice(&hex::decode(tag).map_err(|_| stale())?)
-            .map_err(|_| stale())?;
-        let cursor: Cursor = serde_json::from_str(body).map_err(|_| stale())?;
-        if cursor.expires <= self.started.elapsed().as_secs() {
+        let encoded: EncodedCursor = serde_json::from_str(value).map_err(|_| stale())?;
+        if encoded.instance != self.instance
+            || encoded.scope != scope.digest()?
+            || encoded.cursor.expires <= self.started.elapsed().as_secs()
+        {
             return Err(stale());
         }
-        Ok(cursor)
+        Ok(encoded.cursor)
     }
     fn encode(&self, cursor: Cursor, scope: CursorScope<'_>) -> Result<String, ApiError> {
-        let body = serde_json::to_string(&cursor).map_err(search_failed)?;
-        let tag = self.mac(&body, scope)?.finalize().into_bytes();
-        Ok(format!("{body}|{}", hex::encode(tag)))
+        serde_json::to_string(&EncodedCursor {
+            cursor,
+            instance: self.instance.clone(),
+            scope: scope.digest()?,
+        })
+        .map_err(search_failed)
     }
+    /// One storage round trip per page: the page carries the catalog revision
+    /// it was read at, so no separate before/after revision reads are needed.
     pub(crate) async fn query(
         &self,
         backend: &Backend,
@@ -118,8 +125,6 @@ impl HistorySearch {
             .as_deref()
             .map(|value| self.decode(value, CursorScope::new(&params, owner, collapse)))
             .transpose()?;
-        // One storage round trip per page: the page carries the catalog revision
-        // it was read at, so no separate before/after revision reads are needed.
         let page = backend
             .query(HistoryQuery {
                 query: params.query.clone(),
@@ -240,6 +245,12 @@ mod tests {
         }
         assert!(HistorySearch::default().decode(&cursor, scope).is_err());
         assert!(search.decode(&encode(0), scope).is_err());
-        assert!(search.decode(&cursor.replace("200", "201"), scope).is_err());
+        // Unsigned by design: an edited offset is just another offset query.
+        let mut edited: serde_json::Value = serde_json::from_str(&cursor).unwrap();
+        edited["offset"] = 201.into();
+        assert_eq!(
+            search.decode(&edited.to_string(), scope).unwrap().offset,
+            201
+        );
     }
 }
