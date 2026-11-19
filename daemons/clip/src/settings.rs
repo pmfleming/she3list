@@ -121,6 +121,8 @@ pub struct SettingsManager {
 
 struct SettingsState {
     value: ClipboardSettings,
+    /// Why the saved file was not used. The manager then runs on a privacy-safe
+    /// fallback (paused capture, store-adopted retention) until a save repairs it.
     load_error: Option<String>,
     capture_verified: bool,
     capture_error: Option<String>,
@@ -224,11 +226,12 @@ impl SettingsManager {
         if self.stopping.load(Ordering::Acquire) {
             return Err("Clipboard service is shutting down".into());
         }
-        let state = self.lock_state("Clipboard settings are unavailable")?;
-        if let Some(error) = &state.load_error {
-            return Err(error.clone());
-        }
-        Ok(state)
+        self.lock_state("Clipboard settings are unavailable")
+    }
+
+    /// Why the saved settings file was not used, if it was not.
+    pub(crate) fn load_error(&self) -> Option<String> {
+        self.state.lock().ok()?.load_error.clone()
     }
 
     pub async fn update(&self, update: SettingsUpdate) -> Result<ClipboardSettings, String> {
@@ -254,6 +257,25 @@ impl SettingsManager {
 
     pub(crate) async fn initialize_retention(&self) -> Result<(), String> {
         let _transaction = self.transaction.lock().await;
+        if let Some(error) = self.load_error() {
+            // Never apply fallback retention from an unreadable file: default
+            // limits could prune history the user kept under larger ones. Adopt
+            // the limits the store last enforced instead; capture stays paused.
+            let limits = self.policy.policy().await?;
+            let mut state = self.lock_state("Clipboard settings are unavailable")?;
+            let adopted = ClipboardSettings {
+                max_entries: limits.max_entries,
+                max_favorites: limits.max_favorites,
+                max_entry_bytes: limits.max_entry_bytes,
+                ..state.value
+            };
+            if validate_loaded_settings(adopted).is_ok() {
+                state.value = adopted;
+            }
+            return Err(format!(
+                "{error}; capture stays paused until settings are saved again"
+            ));
+        }
         // Store admission starts closed. Do not pause the untouched controller:
         // a valid active preference must retain its first-start bootstrap.
         self.policy.apply(store_policy(&self.preferences()?)).await
@@ -484,7 +506,7 @@ fn load_settings(path: Option<&Path>) -> Result<ClipboardSettings, String> {
         Err(_) => return Err("Clipboard settings could not be read".into()),
     };
     let value = serde_json::from_slice(&bytes)
-        .map_err(|_| "Clipboard settings file is invalid; refusing to use defaults".to_owned())?;
+        .map_err(|_| "Clipboard settings file is invalid".to_owned())?;
     validate_loaded_settings(value)
 }
 
@@ -777,6 +799,41 @@ mod tests {
         let path = directory.path().join("settings.json");
         fs::write(&path, b"{broken").unwrap();
         let error = load_settings(Some(&path)).unwrap_err();
-        assert!(error.contains("refusing to use defaults"));
+        assert!(error.contains("invalid"));
+    }
+
+    #[tokio::test]
+    async fn corrupt_settings_degrade_to_paused_store_limits_and_save_repairs_them() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        fs::write(&path, b"{broken").unwrap();
+        let (mut manager, services) = manager(Some(path.clone()));
+        let error = load_settings(Some(&path)).unwrap_err();
+        *manager.state.get_mut().unwrap() = SettingsState {
+            value: ClipboardSettings::default(),
+            load_error: Some(error),
+            capture_verified: false,
+            capture_error: None,
+        };
+        *services.policy.lock().unwrap() = super::StorePolicy {
+            max_entries: 5000,
+            ..super::store_policy(&ClipboardSettings::default())
+        };
+        // Startup reports the problem but never prunes to default limits.
+        assert!(manager.initialize_retention().await.is_err());
+        assert_eq!(services.policy.lock().unwrap().max_entries, 5000);
+        manager.reconcile_capture().await.unwrap();
+        assert!(services.paused.load(SeqCst));
+        // Reads keep working on the fallback, which carries the store's limits.
+        assert_eq!(manager.get().unwrap().max_entries, 5000);
+        assert!(manager.load_error().is_some());
+        manager.retention_state().await.unwrap();
+        // An explicit save rewrites the file and clears the degraded state.
+        manager.set_paused(false, false).await.unwrap();
+        assert!(!services.paused.load(SeqCst));
+        assert!(manager.load_error().is_none());
+        let saved = load_settings(Some(&path)).unwrap();
+        assert_eq!(saved.max_entries, 5000);
+        assert!(!saved.capture_paused);
     }
 }

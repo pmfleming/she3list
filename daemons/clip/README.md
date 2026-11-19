@@ -49,7 +49,10 @@ physical-device power-loss or real-login test.
 - Default retention: 1,000 regular entries, 100 favorites, 16 MiB per entry,
   256 MiB total payload. Hard per-entry ceiling: 64 MiB, including capture and
   settings. Byte pressure can evict favorites after regular entries.
-- Fresh/missing preferences default to **paused**. Invalid preferences fail closed.
+- Fresh/missing preferences default to **paused**. An unreadable or invalid file
+  fails closed without disabling the API: capture stays paused, retention adopts
+  the limits the store last enforced (nothing is pruned), `settings.get` reports
+  `load_error`, and the next pause/resume or settings update rewrites the file.
   Explicitly resume capture through Shelllist. Existing valid pause/private intent
   is respected; no native Ringboard settings are adopted.
 - Pause/private acknowledgement fences in-flight submissions. Resume skips the

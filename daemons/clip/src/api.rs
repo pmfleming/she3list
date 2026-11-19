@@ -549,7 +549,9 @@ impl ApiService {
             .retention_state()
             .await
             .map_err(settings_error)?;
-        Ok(json!({ "settings": settings, "capture": capture, "retention": retention }))
+        Ok(
+            json!({ "settings": settings, "capture": capture, "retention": retention , "load_error": self.settings.load_error() }),
+        )
     }
 
     async fn update_settings(&self, update: SettingsUpdate) -> Result<Value, ApiError> {
