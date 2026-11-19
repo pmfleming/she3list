@@ -32,7 +32,11 @@ fn preview_character_is_visible(character: char) -> bool {
                 | '\u{034f}'
                 | '\u{061c}'
                 | '\u{180e}'
-                | '\u{200b}'..='\u{200f}'
+                // U+200C/U+200D (ZWNJ/ZWJ) are kept: they join emoji sequences
+                // and shape Persian and Indic text, and cannot reorder it.
+                | '\u{200b}'
+                | '\u{200e}'
+                | '\u{200f}'
                 | '\u{202a}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}'
                 | '\u{feff}'
@@ -103,6 +107,12 @@ mod tests {
                 "safe\u{202e}gpj.exe zero\u{200b}width عربي",
                 "safegpj.exe zerowidth عربي",
             ),
+            // Family emoji (ZWJ sequence) and Persian "می‌خواهم" (ZWNJ) survive.
+            (
+                "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} می\u{200c}خواهم",
+                "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} می\u{200c}خواهم",
+            ),
+            ("left\u{200e}right\u{200f}", "leftright"),
         ] {
             assert_eq!(bounded_preview(input.as_bytes(), 1024), expected);
         }
