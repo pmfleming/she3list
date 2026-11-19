@@ -702,12 +702,48 @@ fn existing_local_path(file: &FilePreview) -> Result<PathBuf, ApiError> {
         .ok_or_else(|| BackendError::not_found("Clipboard file no longer exists").into())
 }
 
+/// Launch a desktop handler. Under systemd it runs in its own transient scope
+/// in app.slice: as a plain child it would join the daemon's service cgroup
+/// and be killed with it on every daemon restart or stop. Without systemd, or
+/// without systemd-run, it falls back to a direct child.
 fn spawn(program: &str, arguments: &[impl AsRef<std::ffi::OsStr>]) -> Result<(), ApiError> {
-    Command::new(program)
-        .args(arguments)
+    let under_systemd = std::env::var_os("INVOCATION_ID").is_some();
+    if under_systemd {
+        match launch_command(program, arguments, true).spawn() {
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(launch_error("Application launch failed")),
+        }
+    }
+    launch_command(program, arguments, false)
         .spawn()
         .map(|_| ())
         .map_err(|_| launch_error("Application launch failed"))
+}
+
+fn launch_command(
+    program: &str,
+    arguments: &[impl AsRef<std::ffi::OsStr>],
+    scoped: bool,
+) -> Command {
+    let mut command = if scoped {
+        let mut command = Command::new("systemd-run");
+        command
+            .args([
+                "--user",
+                "--scope",
+                "--collect",
+                "--quiet",
+                "--slice=app.slice",
+                "--",
+            ])
+            .arg(program);
+        command
+    } else {
+        Command::new(program)
+    };
+    command.args(arguments);
+    command
 }
 
 fn launch_error(message: &'static str) -> ApiError {
@@ -1013,5 +1049,34 @@ mod tests {
                 assert_eq!(retry.unwrap_err().code, "edit-error");
             }
         }
+    }
+
+    #[test]
+    fn launched_handlers_leave_the_service_cgroup_under_systemd() {
+        let args = |command: tokio::process::Command| {
+            let command = command.as_std();
+            std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|arg| arg.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            args(super::launch_command("xdg-open", &["https://x.test"], true)),
+            [
+                "systemd-run",
+                "--user",
+                "--scope",
+                "--collect",
+                "--quiet",
+                "--slice=app.slice",
+                "--",
+                "xdg-open",
+                "https://x.test"
+            ]
+        );
+        assert_eq!(
+            args(super::launch_command("xdg-open", &["/tmp/a b"], false)),
+            ["xdg-open", "/tmp/a b"]
+        );
     }
 }
