@@ -107,8 +107,13 @@ async fn history_reads_are_token_sealed_and_share_invalidation_watermarks() {
         .await
         .unwrap();
     gate.release.add_permits(1);
-    assert_eq!(query.await.unwrap()["error"]["code"], "stale-history");
+    // One storage round trip yields one consistent snapshot: the gated query
+    // reports the post-mutation catalog instead of failing as stale.
+    let queried = query.await.unwrap();
+    assert_eq!(queried["ok"], true);
+    assert_eq!(queried["data"]["history"]["snapshot_revision"], "0");
     let current = api.history_observation().await.unwrap();
+    assert_eq!(queried["data"]["_history"], current["_history"]);
     assert_eq!(current["history_revision"], "0"); // content tokens are not counters
     assert!(
         current["_history"]["revision"].as_u64().unwrap()

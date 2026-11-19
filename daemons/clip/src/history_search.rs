@@ -113,28 +113,35 @@ impl HistorySearch {
             .clone()
             .try_acquire_owned()
             .map_err(|_| ApiError::new("busy", "Clipboard search is busy"))?;
-        let token = backend.change_token().await?;
-        let cursor = match params.cursor.as_deref() {
-            Some(value) => self.decode(value, CursorScope::new(&params, owner, collapse))?,
-            None => Cursor {
-                token,
-                offset: 0,
-                expires: self.started.elapsed().as_secs() + CURSOR_SECONDS,
-            },
-        };
-        cursor.check(token)?;
+        let cursor = params
+            .cursor
+            .as_deref()
+            .map(|value| self.decode(value, CursorScope::new(&params, owner, collapse)))
+            .transpose()?;
+        // One storage round trip per page: the page carries the catalog revision
+        // it was read at, so no separate before/after revision reads are needed.
         let page = backend
             .query(HistoryQuery {
                 query: params.query.clone(),
                 generation: params.generation,
-                offset: cursor.offset,
+                offset: cursor.as_ref().map_or(0, |cursor| cursor.offset),
                 limit: params.limit,
                 collapse_self_echoes: collapse,
             })
             .await?;
         // The query engine selects only this page; no full-catalog reconstruction
         // or frontend-specific Rust ranking can bypass database search/limits.
-        cursor.check(backend.change_token().await?)?;
+        let cursor = match cursor {
+            Some(cursor) => {
+                cursor.check(page.revision)?;
+                cursor
+            }
+            None => Cursor {
+                token: page.revision,
+                offset: 0,
+                expires: self.started.elapsed().as_secs() + CURSOR_SECONDS,
+            },
+        };
         self.page(page, cursor, params, owner, collapse)
     }
 

@@ -13,6 +13,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(super) const GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub(super) struct ArtifactRegistry {
     store: HistoryStore,
     root: Option<PathBuf>,
@@ -109,8 +111,9 @@ impl ArtifactRegistry {
         Ok(())
     }
     /// Each pass is bounded; SQL excludes ALL live references, independent of UI paging.
+    /// Files younger than `GRACE` are kept, so a just-generated file can be published.
     pub fn reconcile(&self) -> BackendResult<usize> {
-        self.prune(unix_time().saturating_sub(60))
+        self.prune(unix_time().saturating_sub(GRACE.as_secs()))
     }
     pub fn clear_all(&self) -> BackendResult<usize> {
         self.clear_active_selection()?;

@@ -20,6 +20,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 use tokio::{sync::broadcast, task::spawn_blocking};
 use url::Url;
@@ -32,6 +33,18 @@ mod screenshot;
 use artifacts::ArtifactRegistry;
 use operation::Operations;
 const MAX_DETAILS_BYTES: usize = 256 * 1024;
+
+/// Single-call reads need no backend transaction: the storage worker already
+/// serializes them against writes, each returning one consistent snapshot.
+macro_rules! run_read {
+    ($source:expr, $method:ident($($argument:expr),* $(,)?)) => {{
+        let backend = $source.clone();
+        run_blocking(move || {
+            backend.ensure_running()?;
+            backend.$method($($argument),*)
+        }).await
+    }};
+}
 
 macro_rules! run_backend {
     ($source:expr, $method:ident($($argument:expr),* $(,)?)) => {{
@@ -112,12 +125,37 @@ impl HistoryBackend {
     }
 
     fn query_sync(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
-        let page = self.store()?.query(query)?;
         // SQL filters and pages before returning metadata; there is no full-history cache.
-        if let Err(error) = self.artifact_registry()?.reconcile() {
-            tracing::warn!(%error, "Generated-file reconciliation failed");
+        self.store()?.query(query)
+    }
+
+    fn reconcile_artifacts(&self) -> BackendResult<usize> {
+        self.artifact_registry()?.reconcile()
+    }
+
+    /// Remove generated files that history no longer references. Runs after
+    /// history changes, and once more after the grace period that protects
+    /// newly generated files, instead of on every query.
+    pub async fn maintain_artifacts(self) {
+        let Ok(store) = self.store() else { return };
+        let mut changes = store.subscribe_changes();
+        let mut retry = Some(tokio::time::Instant::now());
+        loop {
+            let deadline =
+                retry.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86_400));
+            tokio::select! {
+                changed = changes.changed() => {
+                    if changed.is_err() { return; }
+                    retry = Some(tokio::time::Instant::now() + artifacts::GRACE + Duration::from_secs(1));
+                }
+                () = tokio::time::sleep_until(deadline), if retry.is_some() => retry = None,
+            }
+            match run_backend!(self, reconcile_artifacts()) {
+                Ok(_) => {}
+                Err(error) if error.kind == BackendErrorKind::Unavailable => return,
+                Err(error) => tracing::warn!(%error, "Generated-file reconciliation failed"),
+            }
         }
-        Ok(page)
     }
 
     fn details_sync(&self, id: &str, max_text_bytes: usize) -> BackendResult<EntryDetails> {
@@ -266,18 +304,18 @@ impl ClipboardBackend for HistoryBackend {
         self.store().ok().map(|store| store.subscribe_changes())
     }
     async fn change_token(&self) -> BackendResult<u64> {
-        run_backend!(self, change_token_sync())
+        run_read!(self, change_token_sync())
     }
     async fn query(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
-        run_backend!(self, query_sync(query))
+        run_read!(self, query_sync(query))
     }
     async fn details(&self, opaque_id: &str, max_text_bytes: usize) -> BackendResult<EntryDetails> {
         let id = opaque_id.to_owned();
-        run_backend!(self, details_sync(&id, max_text_bytes))
+        run_read!(self, details_sync(&id, max_text_bytes))
     }
     async fn revision(&self, opaque_id: &str) -> BackendResult<u64> {
         let id = opaque_id.to_owned();
-        run_backend!(self, revision_sync(&id))
+        run_read!(self, revision_sync(&id))
     }
     async fn thumbnail(
         &self,

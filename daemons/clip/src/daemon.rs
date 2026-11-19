@@ -268,7 +268,9 @@ pub async fn run(backend: crate::history::HistoryBackend) -> Result<()> {
     let capture = Arc::new(crate::capture::Controller::new(backend.clone()));
     let settings = crate::settings::SettingsManager::with_store(capture.clone(), store);
     let api = Arc::new(ApiService::with_settings(backend.clone(), settings));
+    let janitor = tokio::spawn(backend.as_ref().clone().maintain_artifacts());
     let result = serve(api).await;
+    janitor.abort();
     let stopped = crate::capture::CaptureControl::shutdown(capture.as_ref())
         .await
         .map_err(anyhow::Error::msg);

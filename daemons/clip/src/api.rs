@@ -451,18 +451,14 @@ impl ApiService {
             .get()
             .map_err(settings_error)?
             .collapse_self_echoes;
+        // The lock orders clock observations with the snapshots they label. It is
+        // held for one storage round trip: the page carries its own revision.
         let mut clock = self.history.lock().await;
-        let before = self.actions.change_token().await?;
-        clock.observe(before)?;
         let mut data = self.actions.query(decode(params)?, collapse, owner).await?;
-        let after = self.actions.change_token().await?;
+        let after = data["history"]["revision"]
+            .as_u64()
+            .ok_or_else(|| ApiError::new("history-unavailable", "History page has no revision"))?;
         let revision = clock.observe(after)?;
-        if before != after {
-            return Err(ApiError::new(
-                "stale-history",
-                "History changed during the query; refresh without replaying effects",
-            ));
-        }
         data["_history"] = json!({"epoch":self.epoch, "revision":revision});
         data["history"]["snapshot_revision"] = json!(after.to_string());
         Ok(data)

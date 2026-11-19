@@ -234,7 +234,8 @@ impl ClipboardBackend for FakeBackend {
         let has_more = matched > consumed;
         Ok(HistoryPage {
             total: matched,
-            revision: 1,
+            // Same snapshot token as change_token, as the SQL store reports it.
+            revision: entries.iter().map(|item| item.entry.revision).sum(),
             generation: query.generation,
             current,
             entries: page.into_iter().cloned().collect(),
