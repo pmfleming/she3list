@@ -15,10 +15,15 @@ use std::{
 };
 use turso::{Connection, IntoParams, Row, params};
 const APP_ID: i64 = 0x434c4950;
-/// Version 2 stores payload text only in `search_content`; version 1 prefixed
-/// the MIME type, which made short queries such as `t` match every entry.
+/// Version 2 stores payload text only in `search_content` (version 1 prefixed
+/// the MIME type, so short queries such as `t` matched every entry), and orders
+/// `entries_favorite_order` favorites-first so browsing can use it.
 const SCHEMA_VERSION: i64 = 2;
-const LEGACY_MIME_PREFIXED_SEARCH_VERSION: i64 = 1;
+const LEGACY_SCHEMA_VERSION: i64 = 1;
+const LEGACY_FAVORITE_ORDER: &str =
+    "CREATE INDEX entries_favorite_order ON entries(favorite,recency DESC,id)";
+const FAVORITE_ORDER: &str =
+    "CREATE INDEX entries_favorite_order ON entries(favorite DESC,recency DESC,id)";
 const COLUMNS: &str = "e.id,e.revision,e.kind,e.resolved_mime,e.byte_size,e.favorite,e.preview";
 
 struct Owner(File);
@@ -142,10 +147,7 @@ impl Database {
         if !fresh {
             version = db.scalar("PRAGMA user_version", ())?;
             if db.scalar("PRAGMA application_id", ())? != APP_ID
-                || !matches!(
-                    version,
-                    SCHEMA_VERSION | LEGACY_MIME_PREFIXED_SEARCH_VERSION
-                )
+                || !matches!(version, SCHEMA_VERSION | LEGACY_SCHEMA_VERSION)
             {
                 return Err(invalid_data(
                     "Unrecognized history database identity or schema",
@@ -171,9 +173,9 @@ impl Database {
                 Ok(())
             })?;
         }
-        db.validate_schema()?;
-        if version == LEGACY_MIME_PREFIXED_SEARCH_VERSION {
-            db.migrate_mime_prefixed_search()?;
+        db.validate_schema(version)?;
+        if version == LEGACY_SCHEMA_VERSION {
+            db.migrate_from_version_1()?;
         }
         // Admission is a live readiness/privacy decision, never restored on restart.
         db.transaction(|db| {
@@ -193,10 +195,13 @@ impl Database {
         protect_sidecars(path)?;
         Ok(db)
     }
-    /// Version 1 searchable text was `lowercase("{mime}\n{text}")`. The tables
-    /// are unchanged, so strip that prefix in place and re-derive the index.
-    fn migrate_mime_prefixed_search(&mut self) -> BackendResult<()> {
+    /// Version 1 searchable text was `lowercase("{mime}\n{text}")`: strip that
+    /// prefix in place and re-derive the FTS rows. Its favorite-order index was
+    /// ascending on `favorite`, which the favorites-first browse cannot use.
+    fn migrate_from_version_1(&mut self) -> BackendResult<()> {
         self.transaction(|db| {
+            db.exec("DROP INDEX entries_favorite_order", ())?;
+            db.exec(FAVORITE_ORDER, ())?;
             let rows = db.rows(
                 "SELECT s.entry_id,e.mime FROM search_content s JOIN entries e ON e.id=s.entry_id",
                 (),
@@ -223,17 +228,22 @@ impl Database {
             Ok(())
         })
     }
-    fn validate_schema(&self) -> BackendResult<()> {
+    fn validate_schema(&self, version: i64) -> BackendResult<()> {
         // Version tags alone are not permission to trust a partially created or
         // foreign schema. Compare application objects, including constraints and
         // indexes, to this one supported schema. Versions differ only in data
-        // layout (see `migrate_mime_prefixed_search`), never in table shape.
-        let expected = super::schema::SCHEMA
+        // layout and one index (see `migrate_from_version_1`), validated per version.
+        let mut expected = super::schema::SCHEMA
             .split(';')
             .map(str::trim)
             .filter(|sql| sql.starts_with("CREATE "))
             .map(normalize_schema)
             .collect::<HashSet<_>>();
+        debug_assert!(expected.contains(&normalize_schema(FAVORITE_ORDER)));
+        if version == LEGACY_SCHEMA_VERSION {
+            expected.remove(&normalize_schema(FAVORITE_ORDER));
+            expected.insert(normalize_schema(LEGACY_FAVORITE_ORDER));
+        }
         // Engine-internal backing objects (Turso's FTS directory tables) are the
         // engine's business: matching their exact DDL would make any engine
         // upgrade reject every existing store. Only our own objects must match.
@@ -1043,6 +1053,23 @@ mod failure_tests {
         assert_eq!(page.total, 1);
         db.shutdown().unwrap();
     }
+    /// The favorites-first browse order is served by the index, with no sort.
+    fn browse_uses_favorite_order(db: &Database) -> bool {
+        let plan = db
+            .rows(
+                "EXPLAIN QUERY PLAN SELECT id FROM entries ORDER BY favorite DESC,recency DESC,id LIMIT 10",
+                (),
+            )
+            .unwrap()
+            .iter()
+            .map(|row| text(row, 3).unwrap())
+            .collect::<Vec<_>>();
+        plan.iter()
+            .any(|step| step.contains("entries_favorite_order"))
+            && !plan
+                .iter()
+                .any(|step| step.contains("SORTER") || step.contains("TEMP B-TREE"))
+    }
     fn total(db: &Database, query: &str) -> usize {
         db.query(HistoryQuery {
             query: query.into(),
@@ -1102,10 +1129,16 @@ mod failure_tests {
                     params![text(&row, 0)?, legacy.as_str(), indexed, i64::from(complete)],
                 )?;
             }
+            db.exec("DROP INDEX entries_favorite_order", ())?;
+            db.exec(LEGACY_FAVORITE_ORDER, ())?;
             db.exec("PRAGMA user_version=1", ())?;
             Ok(())
         })
         .unwrap();
+        assert!(
+            !browse_uses_favorite_order(&db),
+            "legacy index needs a sorter"
+        );
         assert_eq!(total(&db, "plain"), 2);
         db.shutdown().unwrap();
         drop(db);
@@ -1115,6 +1148,7 @@ mod failure_tests {
             db.scalar("PRAGMA user_version", ()).unwrap(),
             SCHEMA_VERSION
         );
+        assert!(browse_uses_favorite_order(&db));
         for needle in ["plain", "text", "/", "octet"] {
             assert_eq!(total(&db, needle), 0, "{needle}");
         }
@@ -1164,6 +1198,7 @@ mod failure_tests {
             plan.iter()
                 .any(|r| text(r, 3).unwrap().contains("entries_order"))
         );
+        assert!(browse_uses_favorite_order(&db));
         let plan=db.rows("EXPLAIN QUERY PLAN SELECT entry_id FROM search_content WHERE fts_match(indexed_content,'uni')",()).unwrap();
         let details = plan.iter().map(|r| text(r, 3).unwrap()).collect::<Vec<_>>();
         assert!(

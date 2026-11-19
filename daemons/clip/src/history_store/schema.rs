@@ -5,7 +5,7 @@ CREATE TABLE effective_policy(id INTEGER PRIMARY KEY CHECK(id=1), admission INTE
 INSERT INTO effective_policy VALUES(1,0,1000,100,16777216,268435456);
 CREATE TABLE entries(id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision>0), favorite INTEGER NOT NULL CHECK(favorite IN (0,1)), recency INTEGER NOT NULL CHECK(recency>0), mime TEXT NOT NULL CHECK(length(mime)<=255), resolved_mime TEXT NOT NULL CHECK(length(resolved_mime)<=255), echo_source_id TEXT REFERENCES entries(id) ON DELETE SET NULL, byte_size INTEGER NOT NULL CHECK(byte_size BETWEEN 0 AND 67108864), digest BLOB NOT NULL CHECK(length(digest)=32), preview TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('Text','Link','Image','Files','Html','Json','Color','Binary'))) STRICT;
 CREATE INDEX entries_order ON entries(recency DESC,id);
-CREATE INDEX entries_favorite_order ON entries(favorite,recency DESC,id);
+CREATE INDEX entries_favorite_order ON entries(favorite DESC,recency DESC,id);
 CREATE INDEX entries_dedup ON entries(digest,mime,byte_size);
 CREATE INDEX entries_echo_source ON entries(echo_source_id);
 CREATE TABLE payloads(entry_id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE, bytes BLOB NOT NULL CHECK(length(bytes)<=67108864)) STRICT;

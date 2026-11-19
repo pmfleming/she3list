@@ -13,7 +13,7 @@ directory. The nofollow, single-link owner lock remains held until the connectio
 closes. An empty main file with no schema objects (a crashed first start) is
 initialized; unknown identities, modified schemas, and corrupt databases fail closed.
 Schema versions migrate forward in place on open (version 1 to 2 strips MIME
-prefixes from search text). Engine-internal objects such as Turso's FTS backing
+prefixes from search text and rebuilds the favorites-first browse index). Engine-internal objects such as Turso's FTS backing
 tables are not compared, so an engine upgrade does not by itself reject a store.
 For anything else, `export-history` writes an engine-independent JSON Lines
 archive (0600, never overwriting), `reset-store` moves the store aside without
