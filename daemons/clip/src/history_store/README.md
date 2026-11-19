@@ -11,8 +11,15 @@ The worker uses Turso 0.8.3, syscall I/O, FULL synchronous durability, foreign k
 and native index methods. The database and sidecars live inside a private owned
 directory. The nofollow, single-link owner lock remains held until the connection
 closes. An empty main file with no schema objects (a crashed first start) is
-initialized; unknown identities, modified schemas, and corrupt databases fail closed. No repair, reset, migration, or legacy
-reader is provided. Valid newly committed WAL is recovered on restart; capture
+initialized; unknown identities, modified schemas, and corrupt databases fail closed.
+Schema versions migrate forward in place on open (version 1 to 2 strips MIME
+prefixes from search text). Engine-internal objects such as Turso's FTS backing
+tables are not compared, so an engine upgrade does not by itself reject a store.
+For anything else, `export-history` writes an engine-independent JSON Lines
+archive (0600, never overwriting), `reset-store` moves the store aside without
+deleting it, and `import-history` re-adds an archive under the current retention
+policy. All three take the owner lock, so they refuse while the daemon runs.
+Valid newly committed WAL is recovered on restart; capture
 admission always starts closed.
 
 ## Transactions and retention

@@ -1,5 +1,7 @@
 //! Serialized, bounded relational history storage. No history projection is cached.
+mod archive;
 mod database;
+pub use archive::ImportReport;
 mod schema;
 #[cfg(test)]
 mod tests;
@@ -178,6 +180,9 @@ impl HistoryStore {
         }
     }
     pub fn open_default() -> BackendResult<Self> {
+        Self::open(&Self::default_path()?)
+    }
+    pub fn default_path() -> BackendResult<PathBuf> {
         let root = std::env::var_os("XDG_DATA_HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
@@ -189,7 +194,12 @@ impl HistoryStore {
                     .map(|p| p.join(".local/share"))
             })
             .ok_or_else(|| BackendError::unavailable("Clipboard data directory is unavailable"))?;
-        Self::open(&root.join("clip-daemon/history/history.db"))
+        Ok(root.join("clip-daemon/history/history.db"))
+    }
+    /// Move an unowned store aside (it is kept, not deleted) so the next open
+    /// starts fresh. Returns where the old store went, if there was one.
+    pub fn reset(path: &Path) -> BackendResult<Option<PathBuf>> {
+        database::reset(path)
     }
     // Reserve before copying caller payloads. Both queued and executing input bytes count.
     fn reserve(&self, bytes: usize) -> BackendResult<Reservation> {

@@ -228,21 +228,18 @@ impl Database {
         // foreign schema. Compare application objects, including constraints and
         // indexes, to this one supported schema. Versions differ only in data
         // layout (see `migrate_mime_prefixed_search`), never in table shape.
-        let mut expected = super::schema::SCHEMA
+        let expected = super::schema::SCHEMA
             .split(';')
             .map(str::trim)
             .filter(|sql| sql.starts_with("CREATE "))
             .map(normalize_schema)
             .collect::<HashSet<_>>();
-        // Turso 0.8.3's native FTS implementation creates these two relational
-        // backing objects. Validate them too, rather than accepting any prefix.
-        expected.extend([
-            "CREATE TABLE __turso_internal_fts_dir_search_grams(path TEXT NOT NULL,chunk_no INTEGER NOT NULL,bytes BLOB NOT NULL)",
-            "CREATE INDEX IF NOT EXISTS __turso_internal_fts_dir_search_grams_key ON __turso_internal_fts_dir_search_grams USING backing_btree(path,chunk_no,bytes)",
-        ].into_iter().map(normalize_schema));
+        // Engine-internal backing objects (Turso's FTS directory tables) are the
+        // engine's business: matching their exact DDL would make any engine
+        // upgrade reject every existing store. Only our own objects must match.
         let actual = self
             .rows(
-                "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'",
+                "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_\\_turso\\_internal\\_%' ESCAPE '\\'",
                 (),
             )?
             .iter()
@@ -838,6 +835,39 @@ fn normalize_schema(sql: &str) -> String {
             quoted || !c.is_whitespace()
         })
         .collect()
+}
+/// Move the store and its sidecars aside so the next open starts fresh. Takes
+/// the owner lock first, so it refuses while a daemon owns the store. Nothing
+/// is deleted: the moved files keep the old history for export or recovery.
+pub(super) fn reset(path: &Path) -> BackendResult<Option<PathBuf>> {
+    if !path.parent().is_some_and(|parent| parent.is_dir()) {
+        return Ok(None);
+    }
+    let (lock, _) = open_private(&sidecar(path, ".lock"))?;
+    lock.try_lock()
+        .map_err(|_| BackendError::unavailable("History database already has an owner"))?;
+    let _owner = Owner(lock);
+    if !fs::exists(path).map_err(operation_error)? {
+        return Ok(None);
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let backup = sidecar(path, &format!(".reset-{stamp}"));
+    if fs::exists(&backup).map_err(operation_error)? {
+        return Err(BackendError::unavailable(
+            "A reset backup already exists; retry",
+        ));
+    }
+    // Sidecars first: a crash midway leaves the main file, which still opens.
+    for suffix in ["-wal", "-shm"] {
+        let side = sidecar(path, suffix);
+        if fs::exists(&side).map_err(operation_error)? {
+            fs::rename(&side, sidecar(&backup, suffix)).map_err(operation_error)?;
+        }
+    }
+    fs::rename(path, &backup).map_err(operation_error)?;
+    Ok(Some(backup))
 }
 fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();

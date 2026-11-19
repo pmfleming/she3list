@@ -9,6 +9,7 @@ use clip_daemon::{
     backend::{ClipboardBackend, MAX_WAYLAND_SELECTION_BYTES},
     client, daemon,
     history::HistoryBackend,
+    history_store::HistoryStore,
     protocol,
 };
 
@@ -40,6 +41,17 @@ enum Command {
     },
     /// Open and verify the history store without enabling clipboard capture.
     StoreStatus,
+    /// Write all history to a new private JSON Lines archive. Stop the daemon first.
+    ExportHistory {
+        /// Archive to create; an existing file is never overwritten.
+        output: std::path::PathBuf,
+    },
+    /// Add the entries of an archive to history under its retention policy.
+    /// Stop the daemon first.
+    ImportHistory { archive: std::path::PathBuf },
+    /// Move the history store aside (kept, not deleted) so the next start is
+    /// fresh. Use after exporting when a store can no longer be opened.
+    ResetStore,
     /// Print stable protocol metadata and fixtures.
     Debug {
         #[command(subcommand)]
@@ -76,6 +88,35 @@ async fn run(command: Command) -> Result<()> {
         Command::Publish { mime } => publish_stdin(&mime).await,
         Command::Screenshot { screen, annotate } => client::screenshot(screen, annotate).await,
         Command::StoreStatus => store_status().await,
+        Command::ExportHistory { output } => {
+            offline_store(move |store| {
+                let count = store.export(&output)?;
+                eprintln!("Exported {count} entries to {}", output.display());
+                Ok(())
+            })
+            .await
+        }
+        Command::ImportHistory { archive } => {
+            offline_store(move |store| {
+                let report = store.import(&archive)?;
+                eprintln!(
+                    "Imported {} entries; {} refused by the retention policy",
+                    report.imported, report.skipped
+                );
+                Ok(())
+            })
+            .await
+        }
+        Command::ResetStore => {
+            tokio::task::spawn_blocking(|| {
+                match HistoryStore::reset(&HistoryStore::default_path()?)? {
+                    Some(backup) => eprintln!("History store moved to {}", backup.display()),
+                    None => eprintln!("No history store to reset"),
+                }
+                Ok(())
+            })
+            .await?
+        }
         Command::Debug { command } => print_debug(command),
     }
 }
@@ -100,6 +141,19 @@ async fn publish_stdin(mime: &str) -> Result<()> {
         "stdin exceeds the hard clipboard limit of {MAX_WAYLAND_SELECTION_BYTES} bytes"
     );
     client::publish(mime, bytes).await
+}
+
+/// Run `work` on the history store without a daemon. The store's owner lock
+/// makes this fail cleanly while the daemon is running.
+async fn offline_store(
+    work: impl FnOnce(&HistoryStore) -> Result<()> + Send + 'static,
+) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        let store = HistoryStore::open_default()?;
+        let result = work(&store);
+        result.and(store.shutdown().map_err(Into::into))
+    })
+    .await?
 }
 
 async fn store_status() -> Result<()> {

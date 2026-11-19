@@ -682,3 +682,33 @@ fn current_tracks_the_clipboard_not_the_newest_row() {
     assert!(!s.get(&other.id, None).unwrap().summary.current);
     assert!(s.promote("entry-missing").is_err());
 }
+
+#[test]
+fn reset_moves_an_unowned_store_aside_and_refuses_an_owned_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history/history.db");
+    assert_eq!(HistoryStore::reset(&path).unwrap(), None);
+    let s = HistoryStore::open(&path).unwrap();
+    s.apply_policy(StorePolicy {
+        admission: true,
+        ..StorePolicy::default()
+    })
+    .unwrap();
+    s.insert("text/plain", b"kept in the backup").unwrap();
+    assert_eq!(
+        HistoryStore::reset(&path).unwrap_err().kind,
+        BackendErrorKind::Unavailable
+    );
+    s.shutdown().unwrap();
+    drop(s);
+    let backup = HistoryStore::reset(&path).unwrap().unwrap();
+    assert!(!path.exists());
+    let fresh = HistoryStore::open(&path).unwrap();
+    assert_eq!(fresh.query(query("", 0, 10)).unwrap().total, 0);
+    fresh.shutdown().unwrap();
+    drop(fresh);
+    // The moved store is intact and opens as a store in its own right.
+    let old = HistoryStore::open(&backup).unwrap();
+    assert_eq!(old.query(query("kept", 0, 10)).unwrap().total, 1);
+    old.shutdown().unwrap();
+}

@@ -88,6 +88,9 @@ Useful commands:
 ```
 clip-daemon daemon
 clip-daemon store-status
+clip-daemon export-history ARCHIVE   # daemon stopped; before an engine upgrade
+clip-daemon reset-store              # moves the store aside, never deletes it
+clip-daemon import-history ARCHIVE   # daemon stopped
 clip-daemon debug protocol-registry
 clip-daemon client
 ```
