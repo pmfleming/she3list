@@ -388,6 +388,25 @@ impl Database {
             bytes,
         })
     }
+    /// Like `get`, but reads at most `max_bytes` of the payload in SQL, so
+    /// previews and action checks never materialize a large BLOB.
+    pub(super) fn get_prefix(&self, id: &str, max_bytes: usize) -> BackendResult<StoredEntry> {
+        let summary = self.summary(id, None)?;
+        let limit = i64::try_from(max_bytes).unwrap_or(i64::MAX);
+        let rows = self.rows("SELECT substr(p.bytes,1,?2),e.mime FROM payloads p JOIN entries e ON e.id=p.entry_id WHERE p.entry_id=?1", params![id, limit])?;
+        let row = rows
+            .first()
+            .ok_or_else(|| invalid_data("Clipboard payload is missing"))?;
+        let bytes = row.get::<Vec<u8>>(0).map_err(operation_error)?;
+        if bytes.len() as u64 != summary.byte_size.min(max_bytes as u64) {
+            return Err(invalid_data("Clipboard payload length mismatch"));
+        }
+        Ok(StoredEntry {
+            summary,
+            mime: text(row, 1)?,
+            bytes,
+        })
+    }
     pub(super) fn query(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
         let needle = query.query.trim().to_lowercase();
         let limit = query.limit.min(crate::backend::MAX_QUERY_LIMIT);

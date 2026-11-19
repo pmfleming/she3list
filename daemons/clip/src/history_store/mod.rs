@@ -288,6 +288,12 @@ impl HistoryStore {
         let id = id.to_owned();
         self.call(move |db| db.get(&id, expected))
     }
+    /// The entry with only the first `max_bytes` of its payload.
+    pub fn get_prefix(&self, id: &str, max_bytes: usize) -> BackendResult<StoredEntry> {
+        validate_id(id)?;
+        let id = id.to_owned();
+        self.call(move |db| db.get_prefix(&id, max_bytes))
+    }
     /// Revision-only action validation never materializes a potentially large BLOB.
     pub fn entry_revision(&self, id: &str) -> BackendResult<u64> {
         let id = id.to_owned();

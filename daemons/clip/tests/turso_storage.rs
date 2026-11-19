@@ -712,3 +712,20 @@ fn reset_moves_an_unowned_store_aside_and_refuses_an_owned_one() {
     assert_eq!(old.query(query("kept", 0, 10)).unwrap().total, 1);
     old.shutdown().unwrap();
 }
+
+#[test]
+fn payload_prefixes_are_read_in_sql_and_length_checked() {
+    let (_dir, s) = store();
+    let bytes: Vec<u8> = (0..=255).cycle().take(100_000).collect();
+    let entry = s.insert("application/octet-stream", &bytes).unwrap();
+    for limit in [0, 1, 4096, 99_999, 100_000, 1 << 20] {
+        let prefix = s.get_prefix(&entry.id, limit).unwrap();
+        assert_eq!(prefix.bytes, bytes[..limit.min(bytes.len())]);
+        assert_eq!(prefix.summary.byte_size, 100_000);
+        assert_eq!(prefix.mime, "application/octet-stream");
+    }
+    assert_eq!(
+        s.get_prefix("entry-missing", 10).unwrap_err().kind,
+        BackendErrorKind::NotFound
+    );
+}
