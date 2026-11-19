@@ -15,7 +15,10 @@ use std::{
 };
 use turso::{Connection, IntoParams, Row, params};
 const APP_ID: i64 = 0x434c4950;
-const SCHEMA_VERSION: i64 = 1;
+/// Version 2 stores payload text only in `search_content`; version 1 prefixed
+/// the MIME type, which made short queries such as `t` match every entry.
+const SCHEMA_VERSION: i64 = 2;
+const LEGACY_MIME_PREFIXED_SEARCH_VERSION: i64 = 1;
 const COLUMNS: &str = "e.id,e.revision,e.kind,e.resolved_mime,e.byte_size,e.favorite,e.preview,e.recency=(SELECT max(recency) FROM entries)";
 
 struct Owner(File);
@@ -131,9 +134,14 @@ impl Database {
             blocked: false,
         };
         // Check identity before executing any schema or policy mutations.
+        let mut version = SCHEMA_VERSION;
         if !fresh {
+            version = db.scalar("PRAGMA user_version", ())?;
             if db.scalar("PRAGMA application_id", ())? != APP_ID
-                || db.scalar("PRAGMA user_version", ())? != SCHEMA_VERSION
+                || !matches!(
+                    version,
+                    SCHEMA_VERSION | LEGACY_MIME_PREFIXED_SEARCH_VERSION
+                )
             {
                 return Err(invalid_data(
                     "Unrecognized history database identity or schema",
@@ -160,6 +168,9 @@ impl Database {
             })?;
         }
         db.validate_schema()?;
+        if version == LEGACY_MIME_PREFIXED_SEARCH_VERSION {
+            db.migrate_mime_prefixed_search()?;
+        }
         // Admission is a live readiness/privacy decision, never restored on restart.
         db.transaction(|db| {
             db.exec("UPDATE effective_policy SET admission=0 WHERE id=1", ())?;
@@ -170,10 +181,41 @@ impl Database {
         protect_sidecars(path)?;
         Ok(db)
     }
+    /// Version 1 searchable text was `lowercase("{mime}\n{text}")`. The tables
+    /// are unchanged, so strip that prefix in place and re-derive the index.
+    fn migrate_mime_prefixed_search(&mut self) -> BackendResult<()> {
+        self.transaction(|db| {
+            let rows = db.rows(
+                "SELECT s.entry_id,e.mime FROM search_content s JOIN entries e ON e.id=s.entry_id",
+                (),
+            )?;
+            for row in rows {
+                let (id, mime) = (text(&row, 0)?, text(&row, 1)?);
+                // Load documents one at a time; each may be as large as an entry.
+                let content = db.rows(
+                    "SELECT content FROM search_content WHERE entry_id=?1",
+                    [id.as_str()],
+                )?;
+                let content = text(&content[0], 0)?;
+                let Some(content) = content.strip_prefix(&format!("{}\n", mime.to_lowercase()))
+                else {
+                    continue;
+                };
+                let (indexed_content, indexed_complete) = indexed_search_content(content);
+                db.exec(
+                    "UPDATE search_content SET content=?2,indexed_content=?3,indexed_complete=?4 WHERE entry_id=?1",
+                    params![id, content, indexed_content, i64::from(indexed_complete)],
+                )?;
+            }
+            db.exec(&format!("PRAGMA user_version={SCHEMA_VERSION}"), ())?;
+            Ok(())
+        })
+    }
     fn validate_schema(&self) -> BackendResult<()> {
         // Version tags alone are not permission to trust a partially created or
         // foreign schema. Compare application objects, including constraints and
-        // indexes, to this one supported schema; there is no upgrade path.
+        // indexes, to this one supported schema. Versions differ only in data
+        // layout (see `migrate_mime_prefixed_search`), never in table shape.
         let mut expected = super::schema::SCHEMA
             .split(';')
             .map(str::trim)
@@ -448,7 +490,7 @@ impl Database {
                 let id=format!("entry-{}",uuid::Uuid::new_v4());
                 let content=ResolvedContent::resolve(mime,bytes,MAX_ENTRY_BYTES);
                 db.exec("INSERT INTO entries(id,revision,favorite,recency,mime,byte_size,digest,preview,kind,resolved_mime) VALUES(?1,?2,0,?3,?4,?5,?6,?7,?8,?9)",params![id.clone(),revision as i64,recency,mime,bytes.len() as i64,digest,bounded_preview(bytes,INSPECTION_LIMIT),content.kind().label(),content.mime()])?;
-                db.write_content(&id,mime,bytes,&content)?;
+                db.write_content(&id,bytes,&content)?;
                 id
             };
             db.retain(&policy,Some(&id))?;
@@ -458,7 +500,6 @@ impl Database {
     fn write_content(
         &self,
         id: &str,
-        mime: &str,
         bytes: &[u8],
         resolved: &ResolvedContent<'_>,
     ) -> BackendResult<()> {
@@ -466,17 +507,11 @@ impl Database {
             "INSERT INTO payloads(entry_id,bytes) VALUES(?1,?2)",
             params![id, bytes],
         )?;
-        // Invalid UTF-8 is not lossily searchable. MIME remains searchable for binary data.
-        let content =
-            format!("{}\n{}", mime, std::str::from_utf8(bytes).unwrap_or("")).to_lowercase();
-        // Bound native index amplification for huge payloads. They remain fully
-        // searchable by SQL verification and are always included as candidates.
-        let indexed_complete = content.len() <= 64 * 1024;
-        let indexed_content = if indexed_complete {
-            content.as_str()
-        } else {
-            ""
-        };
+        // Only payload text is searchable; invalid UTF-8 is not lossily decoded.
+        // The MIME stays out so that queries such as `t` or `/` don't match
+        // every entry.
+        let content = std::str::from_utf8(bytes).unwrap_or("").to_lowercase();
+        let (indexed_content, indexed_complete) = indexed_search_content(&content);
         self.exec("INSERT INTO search_content(entry_id,content,indexed_content,indexed_complete) VALUES(?1,?2,?3,?4)",params![id,content.as_str(),indexed_content,i64::from(indexed_complete)])?;
         if let Ok(text) = std::str::from_utf8(bytes) {
             let mut paths = HashSet::new();
@@ -538,7 +573,7 @@ impl Database {
             db.exec("DELETE FROM payloads WHERE entry_id=?1",[id])?;
             db.exec("DELETE FROM search_content WHERE entry_id=?1",[id])?;
             db.exec("DELETE FROM entry_artifacts WHERE entry_id=?1",[id])?;
-            db.write_content(id,mime,bytes,&content)?;
+            db.write_content(id,bytes,&content)?;
             db.retain(&policy,Some(id))?;
             db.summary(id,None)
         })
@@ -701,6 +736,15 @@ impl Database {
             ));
         }
         protect_sidecars(&self.path)
+    }
+}
+/// Bound native index amplification for huge payloads. They remain fully
+/// searchable by SQL verification and are always included as candidates.
+fn indexed_search_content(content: &str) -> (&str, bool) {
+    if content.len() <= 64 * 1024 {
+        (content, true)
+    } else {
+        ("", false)
     }
 }
 fn search_gram(needle: &str) -> Option<String> {
@@ -895,6 +939,104 @@ mod failure_tests {
             })
             .unwrap();
         assert_eq!(page.total, 1);
+        db.shutdown().unwrap();
+    }
+    fn total(db: &Database, query: &str) -> usize {
+        db.query(HistoryQuery {
+            query: query.into(),
+            generation: 0,
+            offset: 0,
+            limit: 10,
+            collapse_self_echoes: false,
+        })
+        .unwrap()
+        .total
+    }
+    fn admitting(path: &Path) -> Database {
+        let mut db = Database::open(path).unwrap();
+        db.apply_policy(StorePolicy {
+            admission: true,
+            ..StorePolicy::default()
+        })
+        .unwrap();
+        db
+    }
+    #[test]
+    fn search_matches_payload_text_not_mime() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = admitting(&dir.path().join("history.db"));
+        for text in ["alpha", "bravo", "charlie"] {
+            db.insert("text/plain", text.as_bytes()).unwrap();
+        }
+        db.insert("application/octet-stream", &[0xff, 0xfe])
+            .unwrap();
+        for needle in ["plain", "text", "t", "in", "/", "octet"] {
+            assert_eq!(total(&db, needle), 0, "{needle}");
+        }
+        assert_eq!(total(&db, "a"), 3);
+        assert_eq!(total(&db, "rav"), 1);
+        db.shutdown().unwrap();
+    }
+    #[test]
+    fn version_one_mime_prefixed_search_text_is_migrated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let mut db = admitting(&path);
+        let small = db.insert("text/plain", b"Alpha").unwrap();
+        let large = "needle ".repeat(10_000);
+        db.insert("text/plain;charset=utf-8", large.as_bytes())
+            .unwrap();
+        db.insert("application/octet-stream", &[0xff]).unwrap();
+        // Rewrite the store into its version 1 layout.
+        db.transaction(|db| {
+            for row in db.rows(
+                "SELECT e.id,e.mime,s.content FROM entries e JOIN search_content s ON s.entry_id=e.id",
+                (),
+            )? {
+                let legacy = format!("{}\n{}", text(&row, 1)?, text(&row, 2)?).to_lowercase();
+                let (indexed, complete) = indexed_search_content(&legacy);
+                db.exec(
+                    "UPDATE search_content SET content=?2,indexed_content=?3,indexed_complete=?4 WHERE entry_id=?1",
+                    params![text(&row, 0)?, legacy.as_str(), indexed, i64::from(complete)],
+                )?;
+            }
+            db.exec("PRAGMA user_version=1", ())?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(total(&db, "plain"), 2);
+        db.shutdown().unwrap();
+        drop(db);
+
+        let mut db = admitting(&path);
+        assert_eq!(
+            db.scalar("PRAGMA user_version", ()).unwrap(),
+            SCHEMA_VERSION
+        );
+        for needle in ["plain", "text", "/", "octet"] {
+            assert_eq!(total(&db, needle), 0, "{needle}");
+        }
+        assert_eq!(total(&db, "alpha"), 1);
+        assert_eq!(total(&db, "needle"), 1);
+        let rows = db
+            .rows(
+                "SELECT content,indexed_content,indexed_complete FROM search_content WHERE entry_id=?1",
+                [small.id.as_str()],
+            )
+            .unwrap();
+        assert_eq!(text(&rows[0], 0).unwrap(), "alpha");
+        assert_eq!(text(&rows[0], 1).unwrap(), "alpha");
+        assert_eq!(integer(&rows[0], 2).unwrap(), 1);
+        // The FTS index must reflect the rewritten documents too.
+        assert_eq!(
+            db.rows(
+                "SELECT entry_id FROM search_content WHERE fts_match(indexed_content,'pla')",
+                ()
+            )
+            .unwrap()
+            .len(),
+            0
+        );
         db.shutdown().unwrap();
     }
     #[test]

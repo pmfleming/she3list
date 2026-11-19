@@ -39,9 +39,11 @@ index/WAL overhead. A failed COMMIT or ROLLBACK fences subsequent work until res
 
 Search is **Unicode lowercase literal substring**, not fuzzy matching, stemming,
 regex, query syntax, or Unicode full case folding. For example, `Straße` matches
-`straße` but not `STRASSE`. Searchable content comprises raw MIME, a newline, and the
-complete payload when valid UTF-8. Invalid UTF-8 payloads remain restorable but only
-their MIME is searchable. Results put favorites first, then ordinary history,
+`straße` but not `STRASSE`. Searchable content is the complete payload when it is
+valid UTF-8; the MIME type is not searched, so short queries such as `t` or `/` do
+not match every entry. Invalid UTF-8 payloads remain restorable but are not
+searchable. Schema version 1 stores, which prefixed the MIME, are rewritten in
+place on open. Results put favorites first, then ordinary history,
 retaining recency order within each group before applying offsets and limits.
 
 A native FTS trigram index narrows candidates by intersecting up to 32 generated,
