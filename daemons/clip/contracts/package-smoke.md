@@ -3,8 +3,7 @@
 The production package installs exactly one user unit (`clip-daemon.service`)
 and one D-Bus service (`org.laufan.ClipDaemon.service`). Both select the same
 absolute packaged executable. The unit uses Type=dbus, private umask and a
-30-second stop timeout; retired Ringboard services are conflicts, not runtime
-dependencies. There is no SDK/bootstrap requirement or second storage process.
+30-second stop timeout; it names no retired Ringboard services. There is no SDK/bootstrap requirement or second storage process.
 
 The Rust `examples/turso_acceptance.rs --package OUT --nested` harness checks the
 installed paths and activates the actual installed daemon on a **private** bus.

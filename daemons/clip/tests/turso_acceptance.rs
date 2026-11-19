@@ -78,14 +78,14 @@ fn runtime_has_no_legacy_engine_or_bootstrap_dependency() {
         "flake.nix",
         "src/lib.rs",
         "src/main.rs",
+        "packaging/systemd/clip-daemon.service",
     ] {
         let text = fs::read_to_string(root.join(name)).unwrap().to_lowercase();
         for forbidden in [
             "clipboard-history-client-sdk",
             "clipboard-history-core",
             "rustc_bootstrap",
-            "ringboard-server",
-            "pub mod ringboard",
+            "ringboard",
         ] {
             assert!(!text.contains(forbidden), "{name} retains {forbidden}");
         }

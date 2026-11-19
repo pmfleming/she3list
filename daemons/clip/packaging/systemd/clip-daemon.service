@@ -1,10 +1,8 @@
 [Unit]
 Description=Shelllist clipboard capture, Turso history and policy service
 Documentation=https://github.com/pmfleming/clip-daemon
-After=graphical-session-pre.target ringboard-server.service ringboard-wayland.service
+After=graphical-session-pre.target
 PartOf=graphical-session.target
-# Stop retired services before the single storage/capture owner starts.
-Conflicts=ringboard-server.service ringboard-wayland.service
 
 [Service]
 Type=dbus

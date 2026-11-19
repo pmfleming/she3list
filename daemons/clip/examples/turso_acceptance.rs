@@ -62,32 +62,12 @@ pub fn inspect_package(root: &Path) -> Result<PathBuf> {
     );
     let activation = fs::read_to_string(services.join("org.laufan.ClipDaemon.service"))?;
     for text in [&unit, &activation] {
-        // Stop-only Conflicts/After may name retired units during fresh cutover;
-        // they must never be installed, started or required by this package.
-        for line in text.lines().map(str::trim) {
-            if let Some((key, value)) = line.split_once('=')
-                && matches!(
-                    key,
-                    "Wants"
-                        | "Requires"
-                        | "Requisite"
-                        | "BindsTo"
-                        | "Exec"
-                        | "ExecStart"
-                        | "ExecStartPre"
-                        | "ExecStartPost"
-                )
-            {
-                ensure!(
-                    !value.to_lowercase().contains("ringboard"),
-                    "obsolete service dependency"
-                );
-            }
-        }
+        // The Ringboard cutover is complete: no unit line may name it any more.
         ensure!(
-            !text.contains("@out@") && !text.contains("@ringboard@"),
-            "unrendered package"
+            !text.to_lowercase().contains("ringboard"),
+            "obsolete Ringboard reference"
         );
+        ensure!(!text.contains("@out@"), "unrendered package");
         ensure!(
             !text.contains("[DEFAULT]"),
             "unit commands cannot inherit defaults"
