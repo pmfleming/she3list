@@ -123,13 +123,30 @@ impl ClipDaemon {
         .await
         .ok()
         .and_then(|result| result.ok())
-        .unwrap_or_else(|| {
-            api::error(
-                "outcome-unknown",
-                "Clipboard outcome is unknown; do not replay".into(),
-            )
-            .to_string()
+        .unwrap_or_else(|| outcome_unknown().to_string())
+    }
+
+    /// Socket ingress. The JSONL socket has already parsed and size-bounded the
+    /// request, and bounds the response line it writes, so values pass straight
+    /// through instead of round-tripping JSON text through the D-Bus entry point.
+    async fn call_value(&self, method: &str, params: Value, caller: Caller) -> Value {
+        let admitted = match self.boundary.raw(Some(caller.id()), method, 0) {
+            Ok(admitted) => admitted,
+            Err(response) => {
+                return serde_json::from_str(&response).unwrap_or_else(|_| outcome_unknown());
+            }
+        };
+        let owners = self.owners.clone();
+        let api = self.api.clone();
+        let method = method.to_owned();
+        // As in call_owned: admission and late-work cleanup outlive a lost waiter.
+        tokio::spawn(async move {
+            let response = caller.dispatch(owners, api, method, params).await;
+            drop(admitted);
+            response
         })
+        .await
+        .unwrap_or_else(|_| outcome_unknown())
     }
 
     async fn subscribe_owned(
@@ -234,6 +251,13 @@ impl ClipDaemon {
     #[zbus(signal)]
     async fn event(emitter: &SignalEmitter<'_>, stream: &str, event_json: &str)
     -> zbus::Result<()>;
+}
+
+fn outcome_unknown() -> Value {
+    api::error(
+        "outcome-unknown",
+        "Clipboard outcome is unknown; do not replay".into(),
+    )
 }
 
 async fn emit_event(

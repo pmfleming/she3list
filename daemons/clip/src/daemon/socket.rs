@@ -17,11 +17,9 @@ impl LocalJsonlService for Service {
             .interface::<_, ClipDaemon>(OBJECT_PATH)
             .await?;
         let daemon = interface.get().await;
-        Ok(serde_json::from_str(
-            &daemon
-                .call_owned(method, &params.to_string(), Caller::Socket(session.clone()))
-                .await,
-        )?)
+        Ok(daemon
+            .call_value(method, params, Caller::Socket(session.clone()))
+            .await)
     }
     async fn subscribe(&self, session: &SocketSession, streams: Vec<String>) -> Result<Value> {
         let interface = self
