@@ -171,7 +171,16 @@ mod tests {
                 assert!(!result.unwrap());
                 assert!(!transfer.receive(now).unwrap()); // WouldBlock is not EOF.
                 drop(writer);
-                assert!(transfer.receive(now).unwrap());
+                // A concurrently forked test child can hold the write end until
+                // it execs, so EOF may arrive slightly after our drop.
+                let waited = std::time::Instant::now();
+                while !transfer.receive(now).unwrap() {
+                    assert!(
+                        waited.elapsed() < Duration::from_secs(5),
+                        "EOF never arrived"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 match transfer.finish().unwrap() {
                     Received::Blank => assert!(!nonblank),
                     Received::Complete(mut file, _reservation) => {
