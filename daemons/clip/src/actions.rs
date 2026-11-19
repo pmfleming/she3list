@@ -297,6 +297,10 @@ impl ClipboardService {
         self.backend.operation_events()
     }
 
+    pub(crate) fn history_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.backend.history_changes()
+    }
+
     pub(crate) async fn change_token(&self) -> Result<u64, ApiError> {
         Ok(self.backend.change_token().await?)
     }

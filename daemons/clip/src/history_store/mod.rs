@@ -69,6 +69,9 @@ struct Submission {
 }
 struct Inner {
     submission: Arc<Mutex<Submission>>,
+    /// Signalled after every write attempt and on shutdown, so observers can
+    /// re-read the revision instead of polling it.
+    changes: tokio::sync::watch::Sender<()>,
     worker: Mutex<Option<thread::JoinHandle<BackendResult<()>>>>,
     shutdown_error: Mutex<Option<(crate::backend::BackendErrorKind, String)>>,
 }
@@ -99,6 +102,7 @@ impl Inner {
             .map_err(|_| BackendError::unavailable("History submission lock failed"))?
             .sender
             .take();
+        self.changes.send_replace(());
         if let Some((kind, message)) = self
             .shutdown_error
             .lock()
@@ -162,6 +166,7 @@ impl HistoryStore {
                         sender: Some(sender),
                         bytes: 0,
                     })),
+                    changes: tokio::sync::watch::Sender::new(()),
                     worker: Mutex::new(Some(worker)),
                     shutdown_error: Mutex::new(None),
                 }),
@@ -210,8 +215,10 @@ impl HistoryStore {
     fn submit<T: Send + 'static>(
         &self,
         reservation: Reservation,
+        writes: bool,
         f: impl FnOnce(&mut database::Database) -> BackendResult<T> + Send + 'static,
     ) -> BackendResult<T> {
+        let changes = writes.then(|| self.inner.changes.clone());
         let (sender, receiver) = mpsc::sync_channel(1);
         let job: Job = Box::new(move |db| {
             let result = if db.blocked {
@@ -221,6 +228,9 @@ impl HistoryStore {
             } else {
                 f(db)
             };
+            if let Some(changes) = changes {
+                changes.send_replace(());
+            }
             drop(reservation);
             let _ = sender.send(result);
         });
@@ -245,7 +255,17 @@ impl HistoryStore {
         &self,
         f: impl FnOnce(&mut database::Database) -> BackendResult<T> + Send + 'static,
     ) -> BackendResult<T> {
-        self.submit(self.reserve(0)?, f)
+        self.submit(self.reserve(0)?, false, f)
+    }
+    fn call_mut<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut database::Database) -> BackendResult<T> + Send + 'static,
+    ) -> BackendResult<T> {
+        self.submit(self.reserve(0)?, true, f)
+    }
+    /// Wakes after each write attempt and on shutdown; read the revision to learn more.
+    pub fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.inner.changes.subscribe()
     }
     pub fn query(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
         if query.query.len() > crate::backend::MAX_QUERY_BYTES {
@@ -270,7 +290,7 @@ impl HistoryStore {
         validate_input(mime, bytes)?;
         let reservation = self.reserve(bytes.len())?;
         let (mime, bytes) = (mime.to_owned(), bytes.to_vec());
-        self.submit(reservation, move |db| db.insert(&mime, &bytes))
+        self.submit(reservation, true, move |db| db.insert(&mime, &bytes))
     }
     pub fn replace(
         &self,
@@ -283,14 +303,14 @@ impl HistoryStore {
         validate_input(mime, bytes)?;
         let reservation = self.reserve(bytes.len())?;
         let (id, mime, bytes) = (id.to_owned(), mime.to_owned(), bytes.to_vec());
-        self.submit(reservation, move |db| {
+        self.submit(reservation, true, move |db| {
             db.replace(&id, expected, &mime, &bytes)
         })
     }
     pub fn favorite(&self, id: &str, expected: u64, value: bool) -> BackendResult<()> {
         validate_id(id)?;
         let id = id.to_owned();
-        self.call(move |db| db.favorite(&id, expected, value))
+        self.call_mut(move |db| db.favorite(&id, expected, value))
     }
     pub fn remove_many(&self, targets: &[EntryTarget]) -> BackendResult<()> {
         if targets.len() > 10_000 {
@@ -306,16 +326,16 @@ impl HistoryStore {
                 .sum(),
         )?;
         let targets = targets.to_vec();
-        self.submit(reservation, move |db| db.remove_many(&targets))
+        self.submit(reservation, true, move |db| db.remove_many(&targets))
     }
     pub fn wipe(&self) -> BackendResult<()> {
-        self.call(|db| db.wipe())
+        self.call_mut(|db| db.wipe())
     }
     pub fn shutdown(&self) -> BackendResult<()> {
         self.inner.shutdown()
     }
     pub fn apply_policy(&self, policy: StorePolicy) -> BackendResult<()> {
-        self.call(move |db| db.apply_policy(policy))
+        self.call_mut(move |db| db.apply_policy(policy))
     }
     pub fn policy(&self) -> BackendResult<StorePolicy> {
         self.call(|db| db.policy())
@@ -358,12 +378,12 @@ impl HistoryStore {
                 + record.source_entry_id.len()
                 + record.image_identity.len(),
         )?;
-        self.submit(reservation, move |db| db.register_artifact(record))
+        self.submit(reservation, true, move |db| db.register_artifact(record))
     }
     pub fn forget_artifact(&self, path: &Path) -> BackendResult<()> {
         validate_path(path)?;
         let path = path.to_owned();
-        self.call(move |db| db.forget_artifact(&path))
+        self.call_mut(move |db| db.forget_artifact(&path))
     }
     pub fn artifact_references(&self) -> BackendResult<HashSet<PathBuf>> {
         self.call(|db| db.artifact_references())
@@ -378,10 +398,10 @@ impl HistoryStore {
                 "Artifact identity is too long",
             ));
         }
-        self.call(move |db| db.register_inline_echo(record))
+        self.call_mut(move |db| db.register_inline_echo(record))
     }
     pub fn clear_inline_echoes(&self) -> BackendResult<()> {
-        self.call(|db| db.clear_inline_echoes())
+        self.call_mut(|db| db.clear_inline_echoes())
     }
 }
 fn validate_id(id: &str) -> BackendResult<()> {

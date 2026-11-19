@@ -265,6 +265,8 @@ impl State {
     }
 }
 
+const INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub(super) fn run(session: Arc<Session>, skip_initial: bool) -> Result<(), String> {
     let connection =
         Connection::connect_to_env().map_err(|_| "Wayland connection is unavailable")?;
@@ -288,7 +290,9 @@ fn run_on(connection: Connection, session: Arc<Session>, skip_initial: bool) -> 
         error: None,
     };
     connection.display().sync(&qh, Barrier::Registry);
-    let started = Instant::now();
+    let initialization = Instant::now() + INITIALIZATION_TIMEOUT;
+    let session = state.session.clone();
+    let wake = &session.control.gate.wake;
     while !state.session.stopped() {
         queue
             .dispatch_pending(&mut state)
@@ -296,18 +300,31 @@ fn run_on(connection: Connection, session: Arc<Session>, skip_initial: bool) -> 
         if let Some(error) = state.error {
             return Err(error.into());
         }
-        if !state.ready && started.elapsed() > Duration::from_secs(5) {
+        if !state.ready && Instant::now() >= initialization {
             return Err("Wayland capture initialization timed out".into());
         }
         state.receive();
-        crate::wayland_io::read_events::<_, { MAX_TRANSFERS + 1 }>(
+        // Sleep until protocol traffic, transfer data, a close signal, or the
+        // nearest transfer/initialization deadline; an idle clipboard costs nothing.
+        let deadline = state
+            .transfers
+            .iter()
+            .map(|receiving| receiving.transfer.deadline())
+            .chain((!state.ready).then_some(initialization))
+            .min();
+        crate::wayland_io::read_events::<_, { MAX_TRANSFERS + 2 }>(
             &connection,
             &mut queue,
             state
                 .transfers
                 .iter()
-                .map(|receiving| receiving.transfer.as_fd()),
+                .map(|receiving| receiving.transfer.as_fd())
+                .chain(wake.fd()),
+            wake.timeout(
+                deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())),
+            ),
         )?;
+        wake.drain();
     }
     Ok(())
 }

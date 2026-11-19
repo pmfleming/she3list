@@ -81,6 +81,11 @@ impl Transfer {
         })
     }
 
+    /// The instant at which `receive` would report a timeout.
+    pub fn deadline(&self) -> Instant {
+        (self.progress + IDLE).min(self.started + TOTAL)
+    }
+
     /// Read one bounded chunk per tick; true means EOF, ready for `finish`.
     pub fn receive(&mut self, now: Instant) -> io::Result<bool> {
         if now.duration_since(self.progress) >= IDLE || now.duration_since(self.started) >= TOTAL {

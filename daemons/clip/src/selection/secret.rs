@@ -201,7 +201,14 @@ fn run_on(
                 .map_err(|_| "Sensitive clipboard caller disappeared")?;
             acknowledged = true;
         }
-        crate::wayland_io::read_events::<_, 1>(&connection, &mut queue, [])?;
+        // Until acknowledged, tick so caller cancellation and the startup timeout
+        // are observed. Afterwards only Wayland traffic or expiry can end ownership.
+        let timeout = if acknowledged {
+            deadline.map(|until| until.saturating_duration_since(Instant::now()))
+        } else {
+            Some(Duration::from_millis(25))
+        };
+        crate::wayland_io::read_events::<_, 1>(&connection, &mut queue, [], timeout)?;
     }
 }
 impl Dispatch<wl_registry::WlRegistry, ()> for State {

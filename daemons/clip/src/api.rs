@@ -101,6 +101,10 @@ impl ApiService {
         self.settings.stop_capture().await
     }
 
+    pub(crate) fn history_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.actions.history_changes()
+    }
+
     pub(crate) async fn history_observation(&self) -> Result<Value, EnvelopeError> {
         self.observe_history()
             .await

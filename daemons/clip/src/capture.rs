@@ -52,12 +52,15 @@ pub struct Admission {
     generation: AtomicU64,
     submission: Mutex<()>,
     uncertain: AtomicBool,
+    /// Signalled on every close so a sleeping capture loop observes it.
+    pub(crate) wake: crate::wayland_io::Wake,
 }
 
 impl Admission {
     pub fn close(&self) {
         self.open.store(false, Ordering::SeqCst);
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.wake.signal();
     }
 
     /// Call off the async executor: this waits for any submitted IPC request.

@@ -259,6 +259,9 @@ impl ClipboardBackend for HistoryBackend {
             detail: result.map_or_else(|error| error.to_string(), |_| "database-readable".into()),
         }
     }
+    fn history_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.store().ok().map(|store| store.subscribe_changes())
+    }
     async fn change_token(&self) -> BackendResult<u64> {
         run_backend!(self, change_token_sync())
     }

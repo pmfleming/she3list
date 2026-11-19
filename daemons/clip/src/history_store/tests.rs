@@ -78,3 +78,34 @@ fn fenced_worker_shutdown_failure_is_latched_for_every_clone() {
     assert_eq!(first.kind, next.kind);
     assert_eq!(first.to_string(), next.to_string());
 }
+
+#[test]
+fn writes_and_shutdown_signal_changes_but_reads_do_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = HistoryStore::open(&dir.path().join("history.db")).unwrap();
+    let mut changes = s.subscribe_changes();
+    s.query(HistoryQuery {
+        query: "x".into(),
+        generation: 0,
+        offset: 0,
+        limit: 1,
+        collapse_self_echoes: false,
+    })
+    .unwrap();
+    s.revision().unwrap();
+    assert!(!changes.has_changed().unwrap());
+    let mut policy = s.policy().unwrap();
+    policy.admission = true;
+    s.apply_policy(policy).unwrap();
+    assert!(changes.has_changed().unwrap());
+    changes.mark_unchanged();
+    s.insert("text/plain", b"hello").unwrap();
+    assert!(changes.has_changed().unwrap());
+    changes.mark_unchanged();
+    // A rejected write is still an attempt: observers re-read and see no change.
+    assert!(s.favorite("missing", 1, true).is_err());
+    assert!(changes.has_changed().unwrap());
+    changes.mark_unchanged();
+    s.shutdown().unwrap();
+    assert!(changes.has_changed().unwrap());
+}

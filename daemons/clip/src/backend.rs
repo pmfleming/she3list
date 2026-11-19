@@ -207,6 +207,11 @@ pub trait ClipboardBackend: Send + Sync {
         Ok(None)
     }
     async fn status(&self) -> BackendStatus;
+    /// Wakes after storage writes so observers need not poll `change_token`.
+    /// `None` means the backend cannot signal changes and must be polled.
+    fn history_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        None
+    }
     async fn change_token(&self) -> BackendResult<u64>;
     async fn query(&self, query: HistoryQuery) -> BackendResult<HistoryPage>;
     async fn revision(&self, opaque_id: &str) -> BackendResult<u64>;

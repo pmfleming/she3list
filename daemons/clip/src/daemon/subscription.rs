@@ -6,13 +6,16 @@ use shelllist_daemon_core::{
     wire::{EventBody, Gap},
 };
 use shelllist_daemon_tokio::{BroadcastEvent, EventEmitter, forward_broadcast};
-use tokio::{sync::broadcast::error::RecvError, time::MissedTickBehavior};
+use tokio::sync::broadcast::error::RecvError;
 
 use crate::{api, api::ApiService, protocol};
 
 use super::{ClipDaemon, emit_event};
 
+/// Used only for backends that cannot signal changes (test fakes).
 const HISTORY_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// Safety net for a storage worker that dies without completing a write.
+const HISTORY_HEARTBEAT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy)]
 struct RequestedStreams {
@@ -171,10 +174,19 @@ pub(super) async fn observe_history(
     events: tokio::sync::broadcast::Sender<HistoryUpdate>,
 ) {
     let mut state = HistoryState::default();
-    let mut timer = tokio::time::interval(HISTORY_POLL_INTERVAL);
-    timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // The daemon is the only writer, so storage tells us when the revision may
+    // have changed; an idle history costs no queries.
+    let mut changes = api_service.history_changes();
+    let mut open = true;
     loop {
-        timer.tick().await;
+        match changes.as_mut() {
+            Some(changes) if open => {
+                let changed = tokio::time::timeout(HISTORY_HEARTBEAT, changes.changed()).await;
+                open = !matches!(changed, Ok(Err(_)));
+            }
+            Some(_) => tokio::time::sleep(HISTORY_HEARTBEAT).await,
+            None => tokio::time::sleep(HISTORY_POLL_INTERVAL).await,
+        }
         observe_history_tick(&api_service, &events, &mut state).await;
     }
 }
