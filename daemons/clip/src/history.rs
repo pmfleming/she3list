@@ -209,6 +209,10 @@ impl HistoryBackend {
         // Never insert, stage to disk, or fall back to an ordinary publisher.
         self.selection
             .publish_sensitive(text.into_bytes(), seconds)?;
+        // The clipboard no longer holds any history entry.
+        if let Err(error) = self.store().and_then(|store| store.clear_current()) {
+            tracing::warn!(%error, "Current entry could not be cleared");
+        }
         Ok(OperationResult::completed(
             "publish-sensitive",
             "Sensitive content copied without history",

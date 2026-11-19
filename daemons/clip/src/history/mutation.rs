@@ -61,6 +61,10 @@ impl HistoryBackend {
     ) -> BackendResult<OperationResult> {
         let (summary, bytes) = selected_bytes(self, id, expected, max_bytes)?;
         publish_entry(self, &summary, bytes, max_bytes)?;
+        // Publication succeeded; failing to record it must not report a failed copy.
+        if let Err(error) = self.store()?.promote(&summary.id) {
+            tracing::warn!(%error, "Published entry could not be marked current");
+        }
         self.selection_changed()?;
         Ok(OperationResult::completed(
             "copy",

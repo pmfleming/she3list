@@ -19,7 +19,7 @@ const APP_ID: i64 = 0x434c4950;
 /// the MIME type, which made short queries such as `t` match every entry.
 const SCHEMA_VERSION: i64 = 2;
 const LEGACY_MIME_PREFIXED_SEARCH_VERSION: i64 = 1;
-const COLUMNS: &str = "e.id,e.revision,e.kind,e.resolved_mime,e.byte_size,e.favorite,e.preview,e.recency=(SELECT max(recency) FROM entries)";
+const COLUMNS: &str = "e.id,e.revision,e.kind,e.resolved_mime,e.byte_size,e.favorite,e.preview";
 
 struct Owner(File);
 impl Drop for Owner {
@@ -34,6 +34,10 @@ pub(super) struct Database {
     _owner: Owner,
     path: PathBuf,
     pub(super) blocked: bool,
+    /// The entry last put on the clipboard (captured, or restored by us); not
+    /// merely the newest row. A deleted current entry leaves nothing current.
+    /// Seeded from the newest row at open, since the clipboard outlives restarts.
+    current: Option<String>,
 }
 fn private_file(path: &Path, create_new: bool) -> BackendResult<File> {
     let file = OpenOptions::new()
@@ -124,6 +128,7 @@ impl Database {
             _owner: owner,
             path: path.to_owned(),
             blocked: false,
+            current: None,
         };
         // A crash during first start can leave an empty main file, possibly with a
         // WAL holding only uncommitted frames. With no schema objects it holds no
@@ -175,6 +180,14 @@ impl Database {
             db.exec("UPDATE effective_policy SET admission=0 WHERE id=1", ())?;
             Ok(())
         })?;
+        db.current = db
+            .rows(
+                "SELECT id FROM entries ORDER BY recency DESC,id LIMIT 1",
+                (),
+            )?
+            .first()
+            .map(|row| text(row, 0))
+            .transpose()?;
         db.policy()?;
         db.revision()?;
         protect_sidecars(path)?;
@@ -350,10 +363,11 @@ impl Database {
             &format!("SELECT {COLUMNS} FROM entries e WHERE e.id=?1"),
             [id],
         )?;
-        let summary = decode_summary(
+        let mut summary = decode_summary(
             rows.first()
                 .ok_or_else(|| BackendError::not_found("Clipboard entry does not exist"))?,
         )?;
+        summary.current = self.current.as_deref() == Some(summary.id.as_str());
         if expected.is_some_and(|r| r != summary.revision) {
             return Err(BackendError::stale("Clipboard entry revision changed"));
         }
@@ -381,14 +395,17 @@ impl Database {
         let needle = query.query.trim().to_lowercase();
         let limit = query.limit.min(crate::backend::MAX_QUERY_LIMIT);
         let offset = i64::try_from(query.offset).unwrap_or(i64::MAX);
-        let mut current = self
-            .rows(
-                &format!("SELECT {COLUMNS} FROM entries e WHERE e.id=(SELECT CASE WHEN ?1=1 THEN coalesce(echo_source_id,id) ELSE id END FROM entries ORDER BY recency DESC,id LIMIT 1)"),
-                [i64::from(query.collapse_self_echoes)],
-            )?
-            .first()
-            .map(decode_summary)
-            .transpose()?;
+        let mut current = match self.current.as_deref() {
+            Some(id) => self
+                .rows(
+                    &format!("SELECT {COLUMNS} FROM entries e WHERE e.id=(SELECT CASE WHEN ?2=1 THEN coalesce(echo_source_id,id) ELSE id END FROM entries WHERE id=?1)"),
+                    params![id, i64::from(query.collapse_self_echoes)],
+                )?
+                .first()
+                .map(decode_summary)
+                .transpose()?,
+            None => None,
+        };
         if let Some(current) = &mut current {
             current.current = true;
         }
@@ -464,7 +481,7 @@ impl Database {
         Ok(())
     }
     pub(super) fn insert(&mut self, mime: &str, bytes: &[u8]) -> BackendResult<EntrySummary> {
-        self.transaction(|db| {
+        let mut summary = self.transaction(|db| {
             let policy=db.policy()?;
             if !policy.admission { return Err(BackendError::unavailable("Clipboard history admission is closed")); }
             Self::allowed_payload(&policy,bytes)?;
@@ -476,7 +493,7 @@ impl Database {
                 // Re-observing the already-current exact bytes changes nothing.
                 // In particular an explicit copy must not invalidate its own
                 // revision merely because our capture worker sees publication.
-                if existing.current { return Ok(existing); }
+                if existing.current && db.is_newest(&existing.id)? { return Ok(existing); }
             }
             let revision=db.bump()?;
             let recency=db.sequence()?;
@@ -494,7 +511,44 @@ impl Database {
             };
             db.retain(&policy,Some(&id))?;
             db.summary(&id,None)
-        })
+        })?;
+        // Only capture and our own publication insert, so this is now on the clipboard.
+        self.current = Some(summary.id.clone());
+        summary.current = true;
+        Ok(summary)
+    }
+    fn is_newest(&self, id: &str) -> BackendResult<bool> {
+        Ok(self.scalar(
+            "SELECT count(*) FROM entries WHERE id=?1 AND recency=(SELECT max(recency) FROM entries)",
+            [id],
+        )? == 1)
+    }
+    /// Record that an existing entry was put back on the clipboard: it becomes
+    /// current and newest. Its own revision is unchanged, so a client still
+    /// holding it (e.g. after an edit) is not made stale by the copy.
+    pub(super) fn promote(&mut self, id: &str) -> BackendResult<()> {
+        if self.current.as_deref() == Some(id) && self.is_newest(id)? {
+            return Ok(());
+        }
+        self.transaction(|db| {
+            db.summary(id, None)?;
+            db.bump()?;
+            let recency = db.sequence()?;
+            db.exec(
+                "UPDATE entries SET recency=?1 WHERE id=?2",
+                params![recency, id],
+            )?;
+            Ok(())
+        })?;
+        self.current = Some(id.to_owned());
+        Ok(())
+    }
+    /// The clipboard now holds content that is not in history.
+    pub(super) fn clear_current(&mut self) -> BackendResult<()> {
+        if self.current.take().is_some() {
+            self.transaction(|db| db.bump().map(drop))?;
+        }
+        Ok(())
     }
     fn write_content(
         &self,
@@ -827,7 +881,7 @@ fn decode_summary(row: &Row) -> BackendResult<EntrySummary> {
         byte_size: integer(row, 4)? as u64,
         favorite: integer(row, 5)? != 0,
         preview: text(row, 6)?,
-        current: integer(row, 7)? != 0,
+        current: false,
     })
 }
 

@@ -23,6 +23,10 @@ resolved MIME and content classification. An indexed digest/MIME/size candidate
 lookup additionally compares BLOB bytes before promoting a duplicate. Promotion
 changes revision and recency; replacement preserves ID and position. Observing
 already-current exact content is a no-op, including our own publication echo.
+The current entry is what was last captured or restored, tracked by the owner rather
+than inferred from recency: deleting it leaves nothing current, restoring an older
+entry makes it current and newest without changing its revision, and a sensitive
+copy clears it. It is seeded from the newest entry at startup.
 Favorite changes invalidate the previous revision. No-op favorite writes do not.
 
 Mutations and policy changes commit retention and the catalog revision together.

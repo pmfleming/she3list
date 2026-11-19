@@ -328,6 +328,16 @@ impl HistoryStore {
         let targets = targets.to_vec();
         self.submit(reservation, true, move |db| db.remove_many(&targets))
     }
+    /// An existing entry was published to the clipboard: mark it current and newest.
+    pub fn promote(&self, id: &str) -> BackendResult<()> {
+        validate_id(id)?;
+        let id = id.to_owned();
+        self.call_mut(move |db| db.promote(&id))
+    }
+    /// The clipboard now holds content that history does not record.
+    pub fn clear_current(&self) -> BackendResult<()> {
+        self.call_mut(|db| db.clear_current())
+    }
     pub fn wipe(&self) -> BackendResult<()> {
         self.call_mut(|db| db.wipe())
     }

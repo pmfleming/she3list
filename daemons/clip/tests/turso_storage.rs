@@ -647,3 +647,38 @@ fn an_empty_store_left_by_a_crashed_first_start_is_initialized() {
     assert_eq!(s.query(query("after", 0, 10)).unwrap().total, 1);
     s.shutdown().unwrap();
 }
+
+#[test]
+fn current_tracks_the_clipboard_not_the_newest_row() {
+    let (_dir, s) = store();
+    let older = s.insert("text/plain", b"older").unwrap();
+    let newest = s.insert("text/plain", b"newest").unwrap();
+    assert!(newest.current);
+    // Deleting what is on the clipboard leaves nothing current; the next row
+    // is not promoted just because it is now the newest.
+    s.remove_many(&[target(&newest.id, newest.revision)])
+        .unwrap();
+    let page = s.query(query("", 0, 10)).unwrap();
+    assert!(page.current.is_none());
+    assert!(page.entries.iter().all(|entry| !entry.current));
+    // Restoring an entry makes it current and newest without staling its revision.
+    let other = s.insert("text/plain", b"other").unwrap();
+    let revision = s.revision().unwrap();
+    s.promote(&older.id).unwrap();
+    assert!(s.revision().unwrap() > revision);
+    let page = s.query(query("", 0, 10)).unwrap();
+    assert_eq!(page.current.as_ref().unwrap().id, older.id);
+    assert_eq!(page.entries[0].id, older.id);
+    assert!(page.entries[0].current);
+    assert!(!page.entries[1].current);
+    s.get(&older.id, Some(older.revision)).unwrap();
+    // Capture re-observing the promoted bytes changes nothing.
+    let revision = s.revision().unwrap();
+    s.insert("text/plain", b"older").unwrap();
+    assert_eq!(s.revision().unwrap(), revision);
+    // Content outside history (a sensitive copy) clears it.
+    s.clear_current().unwrap();
+    assert!(s.query(query("", 0, 10)).unwrap().current.is_none());
+    assert!(!s.get(&other.id, None).unwrap().summary.current);
+    assert!(s.promote("entry-missing").is_err());
+}
