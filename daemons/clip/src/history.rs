@@ -49,7 +49,9 @@ pub struct HistoryBackend {
     transaction: Arc<Mutex<()>>,
     operation_gate: Arc<tokio::sync::Mutex<()>>,
     closed: Arc<AtomicBool>,
-    storage: Arc<Mutex<Option<HistoryStore>>>,
+    /// `None` only for a detached backend (tests of operations/selection); it
+    /// never falls back to opening the user's real history.
+    storage: Option<HistoryStore>,
     operations: Arc<Operations>,
     active_artifact: Arc<Mutex<Option<PathBuf>>>,
     selection: SelectionService,
@@ -83,18 +85,15 @@ impl HistoryBackend {
 
     pub fn from_store(store: HistoryStore) -> Self {
         Self {
-            storage: Arc::new(Mutex::new(Some(store))),
+            storage: Some(store),
             ..Self::default()
         }
     }
 
-    /// Lazy initialization keeps Default fallible rather than panicking at startup.
     pub fn store(&self) -> BackendResult<HistoryStore> {
-        let mut storage = self.storage.lock().map_err(|_| lock_error())?;
-        if storage.is_none() {
-            *storage = Some(HistoryStore::open_default()?);
-        }
-        storage.clone().ok_or_else(lock_error)
+        self.storage
+            .clone()
+            .ok_or_else(|| BackendError::unavailable("No history store is attached"))
     }
 
     fn artifact_registry(&self) -> BackendResult<ArtifactRegistry> {
@@ -398,9 +397,10 @@ mod tests {
         (directory, HistoryBackend::from_store(store))
     }
     #[test]
-    fn default_does_not_open_or_panic() {
+    fn a_detached_backend_never_opens_the_user_store() {
         let backend = HistoryBackend::default();
-        assert!(backend.storage.lock().unwrap().is_none());
+        assert!(backend.storage.is_none());
+        assert!(backend.store().is_err());
     }
     #[tokio::test]
     async fn edits_report_committed_content_when_publication_fails() {
