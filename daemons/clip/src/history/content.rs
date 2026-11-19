@@ -241,13 +241,19 @@ fn parse_files(mime: &str, bytes: &[u8]) -> Vec<FilePreview> {
     };
     // Inspect enough valid URIs to distinguish a single-image selection from
     // a longer file list, even when invalid lines precede later references.
+    // Plain text is prose unless a line is explicitly a file URI: any `word:`
+    // prefix would otherwise parse as a URL with an arbitrary scheme.
+    let file_scheme_only = mime == "text/plain";
     lines
-        .filter_map(|uri| file_preview(uri, operation))
+        .filter_map(|uri| file_preview(uri, operation, file_scheme_only))
         .take(MAX_FILES + 1)
         .collect()
 }
-fn file_preview(uri: &str, operation: &str) -> Option<FilePreview> {
+fn file_preview(uri: &str, operation: &str, file_scheme_only: bool) -> Option<FilePreview> {
     let url = Url::parse(uri).ok()?;
+    if file_scheme_only && url.scheme() != "file" {
+        return None;
+    }
     let local_path = url.to_file_path().ok();
     let display_name = local_path
         .as_deref()
@@ -472,5 +478,25 @@ mod tests {
                 .local_image()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn plain_text_only_yields_file_uris() {
+        for text in [
+            "TODO: buy milk",
+            "https://example.test/a.png",
+            "mailto:a@b.test",
+        ] {
+            let content = ResolvedContent::resolve("text/plain", text.as_bytes(), 1024);
+            assert!(content.into_files().is_empty(), "{text}");
+        }
+        let files =
+            ResolvedContent::resolve("text/plain", b"note\nfile:///tmp/a.txt\n", 1024).into_files();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].uri, "file:///tmp/a.txt");
+        // URI lists may legitimately name remote resources.
+        let files =
+            ResolvedContent::resolve("text/uri-list", b"https://example.test/a", 1024).into_files();
+        assert_eq!(files.len(), 1);
     }
 }
