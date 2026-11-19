@@ -77,8 +77,17 @@ pub(super) fn entry_details(
 ) -> BackendResult<EntryDetails> {
     let limit = max_text_bytes.min(MAX_DETAILS_BYTES);
     let truncated = stored.bytes.len() > limit;
-    let bytes = &stored.bytes[..stored.bytes.len().min(limit)];
-    let text = std::str::from_utf8(bytes).ok().map(str::to_owned);
+    let mut bytes = &stored.bytes[..stored.bytes.len().min(limit)];
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => Some(text.to_owned()),
+        // A cut inside a multi-byte character leaves only an incomplete final
+        // sequence; keep the valid prefix instead of reporting non-UTF-8 text.
+        Err(error) if truncated && error.error_len().is_none() => {
+            bytes = &bytes[..error.valid_up_to()];
+            std::str::from_utf8(bytes).ok().map(str::to_owned)
+        }
+        Err(_) => None,
+    };
     let content = ResolvedContent::resolve(&stored.mime, bytes, MAX_THUMBNAIL_BYTES);
     Ok(EntryDetails {
         text,
@@ -498,5 +507,33 @@ mod tests {
         let files =
             ResolvedContent::resolve("text/uri-list", b"https://example.test/a", 1024).into_files();
         assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn truncated_details_keep_the_valid_utf8_prefix() {
+        let stored = |bytes: &[u8]| StoredEntry {
+            summary: crate::model::EntrySummary {
+                id: "entry".into(),
+                revision: 1,
+                kind: EntryKind::Text,
+                mime: "text/plain".into(),
+                byte_size: bytes.len() as u64,
+                favorite: false,
+                current: false,
+                preview: String::new(),
+            },
+            mime: "text/plain".into(),
+            bytes: bytes.to_vec(),
+        };
+        // "日本語" is three 3-byte characters; a 7-byte cut splits the third.
+        let details = entry_details(stored("日本語".as_bytes()), 7).unwrap();
+        assert!(details.preview_truncated);
+        assert_eq!(details.text.as_deref(), Some("日本"));
+        let details = entry_details(stored("日本語".as_bytes()), 9).unwrap();
+        assert!(!details.preview_truncated);
+        assert_eq!(details.text.as_deref(), Some("日本語"));
+        // Genuinely invalid bytes inside the window still have no text.
+        let details = entry_details(stored(&[b'a', 0xff, b'b', b'c']), 3).unwrap();
+        assert_eq!(details.text, None);
     }
 }
