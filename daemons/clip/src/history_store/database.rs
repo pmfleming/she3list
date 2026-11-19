@@ -103,16 +103,8 @@ impl Database {
         lock.try_lock()
             .map_err(|_| BackendError::unavailable("History database already has an owner"))?;
         let owner = Owner(lock);
-        let (file, fresh) = open_private(path)?;
-        if !fresh
-            && file.metadata().map_err(operation_error)?.len() == 0
-            && !fs::symlink_metadata(sidecar(path, "-wal"))
-                .is_ok_and(|m| m.is_file() && m.len() > 0)
-        {
-            return Err(invalid_data(
-                "Existing empty history database without recovery WAL is not a fresh store",
-            ));
-        }
+        let (file, mut fresh) = open_private(path)?;
+        let empty = !fresh && file.metadata().map_err(operation_error)?.len() == 0;
         protect_sidecars(path)?;
         let database = block_on(
             turso::Builder::new_local(
@@ -133,6 +125,13 @@ impl Database {
             path: path.to_owned(),
             blocked: false,
         };
+        // A crash during first start can leave an empty main file, possibly with a
+        // WAL holding only uncommitted frames. With no schema objects it holds no
+        // data, so finish initializing it rather than refusing to start forever.
+        // A non-empty file is never reinitialized, whatever it contains.
+        if empty && db.scalar("SELECT count(*) FROM sqlite_schema", ())? == 0 {
+            fresh = true;
+        }
         // Check identity before executing any schema or policy mutations.
         let mut version = SCHEMA_VERSION;
         if !fresh {

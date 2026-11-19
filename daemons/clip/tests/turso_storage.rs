@@ -309,14 +309,12 @@ fn owner_lock_private_modes_and_symlinks_fail_closed() {
 }
 
 #[test]
-fn corrupt_empty_and_wrong_identity_files_are_never_reinitialized() {
-    for bytes in [b"not a database".as_slice(), b"".as_slice()] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("history.db");
-        std::fs::write(&path, bytes).unwrap();
-        assert!(HistoryStore::open(&path).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    }
+fn corrupt_and_wrong_identity_files_are_never_reinitialized() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    std::fs::write(&path, b"not a database").unwrap();
+    assert!(HistoryStore::open(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"not a database");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("foreign.db");
     futures_lite::future::block_on(async {
@@ -631,4 +629,21 @@ fn uri_echo_collapse_requires_owned_matching_file_and_unhides_on_source_edit() {
     s.replace(&source.id, source.revision, "text/plain", b"different")
         .unwrap();
     assert_eq!(s.query(collapsed).unwrap().total, 2);
+}
+
+#[test]
+fn an_empty_store_left_by_a_crashed_first_start_is_initialized() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    std::fs::write(&path, b"").unwrap();
+    let s = HistoryStore::open(&path).unwrap();
+    let mut policy = s.policy().unwrap();
+    policy.admission = true;
+    s.apply_policy(policy).unwrap();
+    s.insert("text/plain", b"after recovery").unwrap();
+    s.shutdown().unwrap();
+    drop(s);
+    let s = HistoryStore::open(&path).unwrap();
+    assert_eq!(s.query(query("after", 0, 10)).unwrap().total, 1);
+    s.shutdown().unwrap();
 }

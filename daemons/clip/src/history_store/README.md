@@ -10,8 +10,8 @@ checkpoint, and releases ownership. Terminal shutdown failures remain latched.
 The worker uses Turso 0.8.3, syscall I/O, FULL synchronous durability, foreign keys,
 and native index methods. The database and sidecars live inside a private owned
 directory. The nofollow, single-link owner lock remains held until the connection
-closes. Existing empty files without recovery WAL, unknown identities, modified
-schemas, and corrupt databases fail closed. No repair, reset, migration, or legacy
+closes. An empty main file with no schema objects (a crashed first start) is
+initialized; unknown identities, modified schemas, and corrupt databases fail closed. No repair, reset, migration, or legacy
 reader is provided. Valid newly committed WAL is recovered on restart; capture
 admission always starts closed.
 
