@@ -1,5 +1,6 @@
 /target
 /result
+# Working notes stay local, including ones that were tracked before.
 /docs/
 /.direnv
 *.log

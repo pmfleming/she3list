@@ -8,7 +8,8 @@ policy IPC, fallback backend or Rust bootstrap exception remains.**
 This release deliberately starts a new history at
 `${XDG_DATA_HOME:-$HOME/.local/share}/clip-daemon/history/history.db`.
 Old history and favorites are not imported. Production activation is separate:
-read [installation and cutover](docs/installation.md).
+see the installation and cutover notes in `docs/installation.md`. `docs/` holds
+local working notes and is not tracked in git.
 
 ## Build and test
 
@@ -112,7 +113,7 @@ Generated artifact ownership/references live in SQL. Cleanup checks the private
 root, inode, device and owner before unlinking; arbitrary clipboard URI targets
 are never cleanup candidates. Old JSON artifact records are not imported.
 
-See [engine evidence](docs/turso-capabilities.md),
-[architecture](docs/adr-0004-turso-history.md), and
-[qualification](docs/turso-qualification.md). Earlier Ringboard-era documents are
-historical records, not current installation or release instructions.
+Engine evidence, architecture and qualification notes live in the untracked
+`docs/` directory (`turso-capabilities.md`, `adr-0004-turso-history.md`,
+`turso-qualification.md`). Earlier Ringboard-era documents there are historical
+records, not current installation or release instructions.
