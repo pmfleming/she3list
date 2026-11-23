@@ -141,12 +141,14 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
                 "package discovery failed: {:?}",
                 ledger.errors
             );
+            observe_inputs(&config, &runner).await;
             let plan = crate::package_plan::make(&config, crate::job::now())?;
             print(serde_json::to_string(&plan)?)?
         }
         ["check-packages"] => {
             let ledger = crate::availability::discover(&config, &runner).await?;
-            i32::from(!ledger.errors.is_empty())
+            let inputs = observe_inputs(&config, &runner).await;
+            i32::from(!ledger.errors.is_empty() || !inputs)
         }
         ["export-state"] => {
             crate::storage::export(&config)?;
@@ -156,6 +158,17 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
         _ => crate::application_releases::check(&config).await?,
     };
     Ok(Some(code))
+}
+/// Base-input day counts are display evidence: a failed observation is recorded
+/// per input and never fails package resolution. True when every input was read.
+async fn observe_inputs(config: &Config, runner: &crate::process::Runner) -> bool {
+    match crate::upstream::observe(config, runner).await {
+        Ok(ledger) => ledger.inputs.values().all(|record| record.error.is_none()),
+        Err(error) => {
+            eprintln!("Base input observation unavailable: {error:#}");
+            false
+        }
+    }
 }
 pub async fn ai(args: &[String]) -> Result<i32> {
     if args == ["--help"] || args.is_empty() {

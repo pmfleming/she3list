@@ -21,6 +21,7 @@ pub mod storage;
 pub mod system;
 pub mod transaction;
 mod tree;
+pub mod upstream;
 pub mod vendor;
 pub mod worker;
 

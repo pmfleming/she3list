@@ -17,6 +17,7 @@ use std::{
 };
 
 const INVENTORY: &str = "etc/shelllist/application-inventory.json";
+const BOOTED: &str = "/run/booted-system";
 const LIST_PAGE: usize = 50;
 const DETAIL_PAGE: usize = 100;
 
@@ -272,15 +273,15 @@ fn list(config: &Config, query: &Query, generations: &[Generation], revision: &s
 }
 
 pub async fn read(config: &Config, query: Query) -> Result<Value> {
+    read_with(config, query, Path::new(BOOTED)).await
+}
+
+async fn read_with(config: &Config, query: Query, booted: &Path) -> Result<Value> {
     ensure!(
         query.offset <= 10000 && query.query.len() <= 200,
         "generation query exceeds bounds"
     );
-    let generations = enumerate(
-        &config.system_profile,
-        &config.active_system,
-        Path::new("/run/booted-system"),
-    )?;
+    let generations = enumerate(&config.system_profile, &config.active_system, booted)?;
     let revision = fs::hash(&serde_json::to_vec(&generations)?);
     ensure!(
         query.revision.as_ref().is_none_or(|r| r == &revision),
@@ -299,11 +300,7 @@ pub async fn read(config: &Config, query: Query) -> Result<Value> {
     let needle = query.query.to_lowercase();
     match query.page.as_str() {
         "system" => {
-            let kernel = std::fs::read_dir(system.join("kernel-modules/lib/modules"))
-                .ok()
-                .and_then(|mut d| d.next())
-                .and_then(|r| r.ok())
-                .map(|e| e.file_name().to_string_lossy().into_owned());
+            let kernel = kernel(system);
             let hyprland = packages
                 .iter()
                 .flatten()
@@ -315,6 +312,9 @@ pub async fn read(config: &Config, query: Query) -> Result<Value> {
                 {"name":"Hyprland","version":hyprland,"package":"hyprland"},
                 {"name":"System path","version":generation.system}
             ]);
+            if generation.active {
+                current_system(config, booted, &mut result);
+            }
         }
         "local" | "applications" => {
             let Some(packages) = packages else {
@@ -374,10 +374,99 @@ pub async fn read(config: &Config, query: Query) -> Result<Value> {
         let policies = crate::package_plan::policies(config)?.1;
         result["availability"] =
             availability(config, &policies).unwrap_or_else(|e| json!({"error":e.to_string()}));
+        if let Ok(ledger) = crate::availability::Ledger::load(&config.packages_directory())
+            && let Some(items) = result["items"].as_array_mut()
+        {
+            let now = crate::job::now();
+            for item in items {
+                let id = ["package_id", "package", "name"]
+                    .iter()
+                    .find_map(|key| item[*key].as_str())
+                    .unwrap_or_default();
+                if let Some(policy) = policies.iter().find(|p| p.package == id) {
+                    item["behind"] =
+                        behind(policy, &ledger.candidates, item["version"].as_str(), now);
+                }
+            }
+        }
         result["policies"] = json!(policies);
         result["vendor"] = json!(crate::vendor::reports(config));
     }
     Ok(result)
+}
+
+fn kernel(system: &Path) -> Option<String> {
+    std::fs::read_dir(system.join("kernel-modules/lib/modules"))
+        .ok()
+        .and_then(|mut d| d.next())
+        .and_then(|r| r.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+}
+
+/// The running system needs a reboot when any boot-time component differs
+/// from the one the current system installed (as NixOS's own switch reports).
+pub fn restart(active: &Path, booted: &Path) -> Value {
+    let changed: Vec<&str> = ["kernel", "initrd", "kernel-modules", "systemd"]
+        .into_iter()
+        .filter(|name| {
+            std::fs::canonicalize(active.join(name)).ok()
+                != std::fs::canonicalize(booted.join(name)).ok()
+        })
+        .collect();
+    let running = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .ok()
+        .map(|s| s.trim().to_owned());
+    json!({"needed":!changed.is_empty(),"changed":changed,
+        "running_kernel":running,"installed_kernel":kernel(active),"booted_kernel":kernel(booted)})
+}
+
+/// Base inputs and restart state belong to the running configuration only.
+fn current_system(config: &Config, booted: &Path, result: &mut Value) {
+    let restart = restart(&config.active_system, booted);
+    let mut extra = Vec::new();
+    match crate::upstream::report(config, crate::job::now()) {
+        Ok(inputs) => {
+            for input in inputs {
+                let value = json!(input);
+                if input.name == "nixpkgs" {
+                    result["items"][0]["input"] = value;
+                } else {
+                    extra.push(json!({"name":input.title,"version":input.installed.as_ref().map(|p| &p.revision[..12.min(p.revision.len())]),"input":value}));
+                }
+            }
+        }
+        Err(error) => result["inputs_error"] = json!(format!("{error:#}")),
+    }
+    if let Some(items) = result["items"].as_array_mut() {
+        items[1]["running"] = restart["booted_kernel"].clone();
+        let at = items.len() - 1;
+        items.splice(at..at, extra);
+    }
+    result["restart"] = restart;
+}
+
+/// Days since the provider first offered a version newer than `installed`;
+/// zero when the installed version is the newest one observed.
+fn behind(policy: &Policy, candidates: &[Candidate], installed: Option<&str>, now: u64) -> Value {
+    let observed: Vec<&Candidate> = candidates.iter().filter(|c| c.matches(policy)).collect();
+    let Some(latest) = observed.iter().max_by_key(|c| c.sequence) else {
+        return Value::Null;
+    };
+    if Some(latest.version.as_str()) == installed {
+        return json!({"days":0,"latest":latest.version,"since":null});
+    }
+    let floor = observed
+        .iter()
+        .filter(|c| Some(c.version.as_str()) == installed)
+        .map(|c| c.sequence)
+        .max()
+        .unwrap_or(0);
+    let since = observed
+        .iter()
+        .filter(|c| c.sequence > floor && Some(c.version.as_str()) != installed)
+        .map(|c| c.available_since)
+        .min();
+    json!({"days":since.map(|s| now.saturating_sub(s) / 86400),"latest":latest.version,"since":since})
 }
 
 /// Manual rebuilds and rollbacks that produced this system, newest first.
@@ -572,6 +661,84 @@ mod tests {
         ] {
             assert!(read(&config, invalid).await.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn current_system_page_counts_days_behind_and_compares_the_booted_kernel() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::test_config::config(root.path());
+        let (current, booted) = (root.path().join("current"), root.path().join("booted"));
+        for (system, version) in [(&current, "6.18.63"), (&booted, "6.18.60")] {
+            std::fs::create_dir_all(system.join("kernel-modules/lib/modules").join(version))
+                .unwrap();
+            std::fs::write(system.join("kernel"), version).unwrap();
+        }
+        symlink(&current, &config.active_system).unwrap();
+        symlink(&current, &config.system_profile).unwrap();
+        symlink(&current, root.path().join("profile-3-link")).unwrap();
+        std::fs::create_dir_all(&config.flake_directory).unwrap();
+        let rev = |c: &str| c.repeat(40);
+        let lock = json!({"version":7,"root":"root","nodes":{
+            "root":{"inputs":{"nixpkgs":"nixpkgs","home-manager":"hm"}},
+            "nixpkgs":{"original":{"type":"github","owner":"NixOS","repo":"nixpkgs","ref":"nixos-26.05"},
+                "locked":{"type":"github","owner":"NixOS","repo":"nixpkgs","rev":rev("a"),"lastModified":10*86400}},
+            "hm":{"original":{"type":"github","owner":"nix-community","repo":"home-manager","ref":"release-26.05"},
+                "locked":{"type":"github","owner":"nix-community","repo":"home-manager","rev":rev("b"),"lastModified":20*86400}}}});
+        fs::write_json(&config.flake_directory.join("flake.lock"), &lock, 0o644).unwrap();
+        let mut ledger = crate::upstream::Ledger::default();
+        let observed = json!({"type":"github","owner":"NixOS","repo":"nixpkgs","rev":rev("c"),"lastModified":122*86400,"narHash":"sha256-x"});
+        ledger
+            .record("nixpkgs", "github:NixOS/nixpkgs/nixos-26.05", &observed, 1)
+            .unwrap();
+        ledger.save(&config.packages_directory()).unwrap();
+        let page = super::read_with(&config, query(Some(3), "system", ""), &booted)
+            .await
+            .unwrap();
+        let items = page["items"].as_array().unwrap();
+        let names: Vec<_> = items.iter().map(|i| i["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            ["NixOS", "Linux", "Hyprland", "Home Manager", "System path"]
+        );
+        assert_eq!(items[0]["input"]["behind_days"], 112);
+        assert_eq!(items[0]["input"]["channel"], "stable");
+        assert_eq!(items[0]["input"]["latest"]["at"], 122 * 86400);
+        assert_eq!(items[3]["input"]["behind_days"], Value::Null);
+        assert_eq!(items[3]["input"]["follows"], "release-26.05");
+        assert_eq!(
+            (items[1]["version"].clone(), items[1]["running"].clone()),
+            (json!("6.18.63"), json!("6.18.60"))
+        );
+        assert_eq!(page["restart"]["needed"], true);
+        assert_eq!(
+            page["restart"]["changed"],
+            json!(["kernel", "kernel-modules"])
+        );
+        // The same closure booted: no restart; a missing lock never hides the page.
+        let same = super::read_with(&config, query(Some(3), "system", ""), &current)
+            .await
+            .unwrap();
+        assert_eq!(same["restart"]["needed"], false);
+        std::fs::remove_file(config.flake_directory.join("flake.lock")).unwrap();
+        let unlocked = read(&config, query(Some(3), "system", "")).await.unwrap();
+        assert!(unlocked["inputs_error"].is_string());
+        assert_eq!(unlocked["items"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn package_days_count_from_the_first_newer_version() {
+        use crate::test_packages::{candidate, policy};
+        let versions = [
+            candidate("1.0", 10),
+            candidate("1.1", 12),
+            candidate("1.2", 14),
+        ];
+        let behind = |installed| super::behind(&policy(), &versions, installed, 20 * 86400);
+        assert_eq!(behind(Some("1.2"))["days"], 0);
+        assert_eq!(behind(Some("1.0"))["days"], 8);
+        assert_eq!(behind(Some("1.1"))["days"], 6);
+        assert_eq!(behind(None)["latest"], "1.2");
+        assert_eq!(super::behind(&policy(), &[], Some("1.0"), 0), Value::Null);
     }
 
     #[test]
