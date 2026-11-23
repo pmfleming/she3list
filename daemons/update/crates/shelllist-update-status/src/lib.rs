@@ -6,6 +6,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+pub mod actions;
 pub mod api;
 pub mod generations;
 pub mod inputs;

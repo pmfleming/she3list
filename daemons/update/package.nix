@@ -74,7 +74,7 @@ let
         ./src
         ./tests
         ./scripts
-        # Embedded by the session action/polkit contract test.
+        # Embedded by the session action and timer contract tests.
         ./nix/session-module.nix
         ./nix/system-updates.nix
         ./nix/tool-updates.nix

@@ -17,6 +17,9 @@ pub struct PendingItem {
     pub name: String,
     pub from: Option<String>,
     pub to: Option<String>,
+    /// Exact target when the display version alone does not identify it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     /// Commit dates, for base inputs.
     #[serde(default)]
     pub from_at: Option<u64>,
@@ -84,6 +87,7 @@ impl PendingSet {
                 && field(&i.channel, 80)
                 && optional(&i.from)
                 && optional(&i.to)
+                && i.target.as_deref().is_none_or(|target| field(target, 512))
         }) || !self.waiting.iter().all(|i| {
             field(&i.key, 200) && field(&i.name, 160) && optional(&i.from) && optional(&i.to)
         }) {
@@ -119,7 +123,13 @@ pub fn identity(items: &[PendingItem]) -> String {
     }
     let mut keys: Vec<_> = items
         .iter()
-        .map(|i| format!("{}={}", i.key, i.to.as_deref().unwrap_or("")))
+        .map(|i| {
+            format!(
+                "{}={}",
+                i.key,
+                i.target.as_deref().or(i.to.as_deref()).unwrap_or("")
+            )
+        })
         .collect();
     keys.sort();
     // FNV-1a over the canonical form: display identity, not authorization.
@@ -142,6 +152,7 @@ mod tests {
             name: key.into(),
             from: Some("a".into()),
             to: Some("b".into()),
+            target: None,
             channel: "stable".into(),
             behind_days: Some(days),
             from_at: None,

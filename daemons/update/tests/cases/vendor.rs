@@ -706,6 +706,8 @@ async fn retention_removes_abandoned_candidates_but_keeps_current_and_previous()
     fs::create_dir(&abandoned).unwrap();
     fs::write(abandoned.join("marker"), "candidate").unwrap();
     h.run(&[Tool::Claude], true).await;
+    assert!(abandoned.exists(), "a check touched a candidate generation");
+    h.run(&[Tool::Claude], false).await;
     assert!(!abandoned.exists());
     for name in ["current", "previous"] {
         let target = profiles.link(Tool::Claude, name).unwrap().unwrap();

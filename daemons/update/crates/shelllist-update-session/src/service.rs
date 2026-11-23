@@ -1,5 +1,5 @@
 //! Unprivileged session endpoint. Callers cannot run commands: the only effect
-//! route, `updates.runAction`, asks systemd to start fixed, polkit-authorized units.
+//! route, `updates.runAction`, forwards validated requests to a wheel-only socket.
 use crate::{api, notification::NotificationService, state::StateStore, updates};
 use anyhow::{Context, Result, ensure};
 use tokio::sync::Semaphore;

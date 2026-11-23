@@ -228,6 +228,8 @@ impl ToolState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
     Update(Vec<Tool>, bool),
+    /// Apply exact releases already observed by a check.
+    Apply(BTreeMap<Tool, String>),
     Stale,
     Rollback(Tool),
     Resume(Tool),

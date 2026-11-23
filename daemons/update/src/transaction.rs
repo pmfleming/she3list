@@ -80,13 +80,23 @@ pub struct Transaction {
 }
 impl Transaction {
     pub fn begin(config: &Config, candidate: Approval) -> Result<Self> {
-        Self::begin_with(config, candidate, Activation::Boot)
+        let transaction = Self::prepare(config, candidate, Activation::Boot)?;
+        transaction.save(config)?;
+        Ok(transaction)
     }
-    pub fn begin_with(
-        config: &Config,
-        candidate: Approval,
-        activation: Activation,
-    ) -> Result<Self> {
+    pub fn begin_switch(config: &Config, candidate: Approval, approved: &Approval) -> Result<Self> {
+        let transaction = Self::prepare(config, candidate, Activation::Switch)?;
+        ensure!(
+            hash(&transaction.original_lock) == approved.lock_hash
+                && transaction.original_system == approved.system
+                && fs::canonicalize(&config.active_system)? == approved.system,
+            "The approved live lock or system profile changed during the build; refresh and try again"
+        );
+        transaction.save(config)?;
+        Ok(transaction)
+    }
+
+    fn prepare(config: &Config, candidate: Approval, activation: Activation) -> Result<Self> {
         ensure!(
             !Self::path(config).exists(),
             "unrecovered transaction exists"
@@ -111,7 +121,6 @@ impl Transaction {
             is_switchable(&transaction.original_system),
             "original profile is not switchable"
         );
-        transaction.save(config)?;
         Ok(transaction)
     }
     pub fn path(config: &Config) -> PathBuf {
@@ -148,7 +157,13 @@ impl Transaction {
             "transaction lock differs from verified candidate"
         );
         crate::rollback::retain_previous(config, runner, &self.original_system).await?;
-        install_lock(config, lock)?;
+        ensure!(
+            file_hash(&config.flake_directory.join("flake.lock"))? == hash(&self.original_lock),
+            "Live flake.lock changed before activation"
+        );
+        if self.original_lock != lock {
+            install_lock(config, lock)?;
+        }
         self.phase(config, Phase::LockInstalled)?;
         set_profile(runner, &config.system_profile, &self.candidate.system).await?;
         self.phase(config, Phase::ProfileInstalled)?;

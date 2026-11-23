@@ -16,7 +16,7 @@ use crate::{
     job::{Job, Phase, Status, now},
     package_plan, pending,
     system::System,
-    transaction::{self, Activation, Approval, Transaction},
+    transaction::{self, Approval, Transaction},
     upstream,
     vendor::{self, Operation, Tool},
 };
@@ -24,7 +24,10 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use shelllist_update_status::pending::{PendingItem, PendingSet, identity};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 pub const ATTEMPT: &str = "update/attempt.json";
 
@@ -212,19 +215,32 @@ pub fn blocker(config: &Config, error: &str, items: &[PendingItem]) -> Blocker {
 /// The eligible observation of every selected base input.
 fn input_observations(
     config: &Config,
+    approved_lock: &Value,
     items: &[&PendingItem],
+    at: u64,
 ) -> Result<Vec<(String, upstream::Observation)>> {
     let ledger = upstream::Ledger::load(&config.packages_directory())?;
-    let report = upstream::report(config, now())?;
+    let inputs = upstream::root_inputs(approved_lock, &config.manual_inputs)?;
     let mut result = Vec::new();
     for item in items {
         let name = item.key.strip_prefix("input:").context("not an input")?;
-        let eligible = report
+        let input = inputs
             .iter()
             .find(|i| i.name == name)
-            .and_then(|i| i.eligible.clone())
-            .with_context(|| format!("{name} has no eligible revision any more"))?;
-        let observation = ledger.inputs[name]
+            .with_context(|| format!("{name} is not an approved remote input"))?;
+        let record = ledger
+            .inputs
+            .get(name)
+            .with_context(|| format!("{name} has no observation"))?;
+        let eligible = upstream::describe(input, Some(record), config.delay_seconds, at)
+            .eligible
+            .filter(|point| Some(&point.revision) == item.target.as_ref())
+            .with_context(|| {
+                format!(
+                    "{name}: the eligible revision or its source changed; refresh and try again"
+                )
+            })?;
+        let observation = record
             .observations
             .iter()
             .find(|o| o.revision == eligible.revision)
@@ -237,39 +253,53 @@ fn input_observations(
 
 /// The package plan for this update. Excluded packages keep exactly the
 /// selection the running system installed.
-fn package_selection(config: &Config, excluded: &[String]) -> Result<package_plan::Plan> {
-    let mut plan = package_plan::make(config, now())?;
-    let installed = pending::installed_plan(&config.active_system);
-    plan.selections.retain(|c| !excluded.contains(&c.package));
-    for package in excluded {
-        if let Some(kept) = installed
+fn package_selection(
+    config: &Config,
+    approved: &Path,
+    items: &[&PendingItem],
+    at: u64,
+) -> Result<(package_plan::Plan, Option<package_plan::Plan>, Vec<String>)> {
+    let mut plan = package_plan::make(config, at)?;
+    let installed = pending::installed_plan(approved);
+    let (_, policies) = package_plan::policies(config)?;
+    let selections = items.iter().filter(|i| i.kind == "package");
+    let mut allowed = std::collections::BTreeSet::new();
+    for item in selections {
+        let name = item.key.strip_prefix("package:").context("not a package")?;
+        ensure!(
+            plan.selections
+                .iter()
+                .any(|candidate| candidate.package == name
+                    && Some(&candidate.derivation) == item.target.as_ref()),
+            "{name}: the eligible package changed; refresh and try again"
+        );
+        allowed.insert(name);
+    }
+    let excluded = policies
+        .into_iter()
+        .map(|p| p.package)
+        .filter(|name| !allowed.contains(name.as_str()))
+        .collect::<Vec<_>>();
+    plan.selections
+        .retain(|c| allowed.contains(c.package.as_str()));
+    plan.selections.extend(
+        installed
             .iter()
             .flat_map(|p| &p.selections)
-            .find(|c| &c.package == package)
-        {
-            plan.selections.push(kept.clone());
-        }
-    }
+            .filter(|c| excluded.contains(&c.package))
+            .cloned(),
+    );
     plan.selections.sort_by(|a, b| a.package.cmp(&b.package));
-    package_plan::verify_excluding(config, &plan, now(), installed.as_ref(), excluded)?;
-    Ok(plan)
-}
-
-fn path_nodes(lock: &Value) -> Vec<String> {
-    lock["nodes"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(_, n)| n["locked"]["type"] == "path")
-        .filter_map(|(_, n)| n["locked"]["path"].as_str().map(str::to_owned))
-        .collect()
+    package_plan::verify_excluding(config, &plan, at, installed.as_ref(), &excluded)?;
+    Ok((plan, installed, excluded))
 }
 
 pub(crate) async fn run(system: &mut System<'_>, plan_id: &str) -> Result<()> {
     let config = system.config;
     system.status.phase(Phase::Checking)?;
+    let at = now();
     let previous = last_attempt(config);
-    let set = pending::compute(config, now(), pending::load(config).ok().flatten().as_ref());
+    let set = pending::compute(config, at, pending::load(config).ok().flatten().as_ref());
     let plan = plans(&set, previous.as_ref())
         .into_iter()
         .find(|p| p.id == plan_id);
@@ -277,7 +307,7 @@ pub(crate) async fn run(system: &mut System<'_>, plan_id: &str) -> Result<()> {
         schema_version: 1,
         plan: plan_id.to_owned(),
         items: plan.as_ref().map(|p| p.items.clone()).unwrap_or_default(),
-        started_at: now(),
+        started_at: at,
         finished_at: None,
         outcome: "running".into(),
         step: "versions".into(),
@@ -297,13 +327,6 @@ pub(crate) async fn run(system: &mut System<'_>, plan_id: &str) -> Result<()> {
         save(config, attempt)?;
         Err(anyhow!(reason))
     };
-    let Some(plan) = plan else {
-        system.status.phase(Phase::Blocked)?;
-        return refuse(
-            &mut attempt,
-            "The pending updates changed since they were shown; refresh and try again".into(),
-        );
-    };
     let approval = match refusal(config) {
         Ok(approval) => approval,
         Err(reason) => {
@@ -311,31 +334,37 @@ pub(crate) async fn run(system: &mut System<'_>, plan_id: &str) -> Result<()> {
             return refuse(&mut attempt, reason);
         }
     };
+    let Some(plan) = plan else {
+        system.status.phase(Phase::Blocked)?;
+        return refuse(
+            &mut attempt,
+            "The pending updates changed since they were shown; refresh and try again".into(),
+        );
+    };
     save(config, &attempt)?;
-    let excluded: Vec<String> = set
-        .items
-        .iter()
-        .filter(|i| !plan.items.iter().any(|p| p.key == i.key))
-        .filter_map(|i| i.key.strip_prefix("package:").map(str::to_owned))
-        .collect();
     let base: Vec<&PendingItem> = plan
         .items
         .iter()
         .filter(|i| i.kind == "input" || i.kind == "package")
         .collect();
-    let tools: Vec<Tool> = plan
+    let tools: BTreeMap<Tool, String> = plan
         .items
         .iter()
-        .filter_map(|i| i.key.strip_prefix("tool:")?.parse().ok())
+        .filter_map(|i| {
+            Some((
+                i.key.strip_prefix("tool:")?.parse().ok()?,
+                i.target.clone()?,
+            ))
+        })
         .collect();
     let result = async {
         if !base.is_empty() {
-            system_update(system, &approval, &base, &excluded, &mut attempt).await?;
+            system_update(system, &approval, &base, &mut attempt).await?;
         }
         if !tools.is_empty() {
             attempt.step = "tools".into();
             save(config, &attempt)?;
-            tool_update(config, system.runner, tools).await?;
+            tool_update(config, system.runner, tools, &mut attempt).await?;
         }
         Ok::<_, anyhow::Error>(())
     }
@@ -372,7 +401,6 @@ async fn system_update(
     system: &mut System<'_>,
     approval: &Approval,
     items: &[&PendingItem],
-    excluded: &[String],
     attempt: &mut Attempt,
 ) -> Result<()> {
     let config = system.config;
@@ -381,9 +409,6 @@ async fn system_update(
         .copied()
         .filter(|i| i.kind == "input")
         .collect();
-    let observations = input_observations(config, &inputs)?;
-    let plan = package_selection(config, excluded)?;
-
     // The approved commit, whatever the working tree holds now.
     let stage = system.source().stage_revision(&approval.revision).await?;
     ensure!(
@@ -401,11 +426,19 @@ async fn system_update(
         "flake.lock changed during the update"
     );
     let mut live: Value = serde_json::from_slice(&live_bytes)?;
-    let local = path_nodes(&build);
+    let at = attempt.started_at;
+    let observations = input_observations(config, &live, &inputs, at)?;
+    let (plan, installed, excluded) = package_selection(config, &approval.system, items, at)?;
+    deployed::validate(&build, &live)?;
     deployed::advance(&mut build, &mut live, &observations)?;
     deployed::validate(&build, &live)?;
-    let mut live_lock = serde_json::to_vec_pretty(&live)?;
-    live_lock.push(b'\n');
+    let live_lock = if observations.is_empty() {
+        live_bytes
+    } else {
+        let mut bytes = serde_json::to_vec_pretty(&live)?;
+        bytes.push(b'\n');
+        bytes
+    };
     let build_lock = serde_json::to_vec_pretty(&build)?;
     stage.replace_lock(&build_lock)?;
     package_plan::inject(&stage.path, &plan)?;
@@ -423,16 +456,6 @@ async fn system_update(
     attempt.step = "evaluate and build".into();
     save(config, attempt)?;
     system.status.phase(Phase::Building)?;
-    let flake = format!("path:{}", stage.path.display());
-    // Complete transitive nodes a moved input may need. Local nodes stay pinned
-    // to their store copies; verified again below.
-    system.runner.run("nix", &["flake", "lock", &flake]).await?;
-    let locked: Value = serde_json::from_slice(&stage.lock()?)?;
-    deployed::validate(&locked, &live)?;
-    ensure!(
-        path_nodes(&locked).iter().all(|p| local.contains(p)),
-        "locking introduced a local source that was not deployed"
-    );
     let update = config.state_directory.join("update");
     fs::private_directory(&update)?;
     let link = update.join("system");
@@ -457,7 +480,8 @@ async fn system_update(
     );
     candidate.deployed_lock =
         Some(deployed::record(config, system.runner, &stage.lock()?, &live_lock).await?);
-    let mut tx = Transaction::begin_with(config, candidate, Activation::Switch)?;
+    package_plan::verify_excluding(config, &plan, now(), installed.as_ref(), &excluded)?;
+    let mut tx = Transaction::begin_switch(config, candidate, approval)?;
     if let Err(error) = tx.stage(config, system.runner, &live_lock).await {
         let durable = Transaction::load(config)?.context("transaction disappeared")?;
         if durable.phase != transaction::Phase::Committed {
@@ -481,9 +505,10 @@ async fn system_update(
 async fn tool_update(
     config: &Config,
     runner: &crate::process::Runner,
-    tools: Vec<Tool>,
+    tools: BTreeMap<Tool, String>,
+    attempt: &mut Attempt,
 ) -> Result<()> {
-    let operation = Operation::Update(tools, false);
+    let operation = Operation::Apply(tools);
     let job = Job::Vendor(operation.clone());
     let Some((_lock, mut status)) = Status::start(&config.state_directory, &job)? else {
         bail!("An AI-tool update is already running");
@@ -509,16 +534,35 @@ async fn tool_update(
             Err(error),
         ),
     };
+    attempt.changed |= status.components.iter().any(|component| component.changed);
     status.finish_report(outcome)?;
     result
 }
 
-/// Root-only: reboot unless an update or rebuild holds the deployment lock.
+/// Only reboot into the active, fully deployed system when it needs a reboot.
 pub async fn reboot(config: &Config, runner: &crate::process::Runner) -> Result<()> {
     let Some(_held) = fs::lock(&config.deployment_lock, false)? else {
         bail!("A rebuild or update is running; reboot when it finishes");
     };
-    runner.run("systemctl", &["reboot"]).await?;
+    ensure!(
+        !Transaction::path(config).exists()
+            && !config.state_directory.join("rollback.json").exists(),
+        "An interrupted deployment needs recovery before reboot"
+    );
+    let active =
+        std::fs::canonicalize(&config.active_system).context("Active system unreadable")?;
+    let profile =
+        std::fs::canonicalize(&config.system_profile).context("System profile unreadable")?;
+    ensure!(
+        active == profile,
+        "The active system is not the next boot target"
+    );
+    let booted = std::fs::canonicalize("/run/booted-system").context("Booted system unreadable")?;
+    ensure!(
+        crate::generations::restart(&active, &booted)["needed"] == true,
+        "The active system does not need a reboot"
+    );
+    runner.run("systemctl", &["--no-block", "reboot"]).await?;
     Ok(())
 }
 
@@ -538,6 +582,7 @@ mod tests {
             name: key.into(),
             from: None,
             to: Some("b".into()),
+            target: None,
             from_at: None,
             to_at: None,
             channel: "stable".into(),

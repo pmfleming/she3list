@@ -23,18 +23,21 @@ async fn update(
     client: &impl Metadata,
     tool: Tool,
     check_only: bool,
+    target: Option<&str>,
 ) -> Result<bool> {
     profiles.initialize(tool)?;
     let Some(_held) = lock(&profiles.directory(tool).join("update.lock"), true)? else {
         return Ok(false);
     };
-    profiles.prune(tool)?;
+    if !check_only {
+        profiles.prune(tool)?;
+    }
     let mut state = profiles.status(tool)?;
     state.phase = ToolPhase::Checking;
     state.last_attempt = Some(now());
     state.error = None;
     profiles.save(&state)?;
-    let result = update_inner(profiles, client, &mut state, check_only).await;
+    let result = update_inner(profiles, client, &mut state, check_only, target).await;
     let success = match result {
         Ok(success) => success,
         Err(error) => {
@@ -53,13 +56,16 @@ async fn update_inner(
     client: &impl Metadata,
     state: &mut ToolState,
     check_only: bool,
+    target: Option<&str>,
 ) -> Result<bool> {
     let tool = state.tool;
-    let release = discovery::discover(client, tool).await?;
-    state.latest_version = Some(release.version.clone());
-    state.latest_release = Some(release);
-    state.last_successful_check = Some(now());
-    profiles.save(state)?;
+    if target.is_none() {
+        let release = discovery::discover(client, tool).await?;
+        state.latest_version = Some(release.version.clone());
+        state.latest_release = Some(release);
+        state.last_successful_check = Some(now());
+        profiles.save(state)?;
+    }
     if let Some(package) = profiles
         .config
         .package_registry
@@ -103,8 +109,13 @@ async fn update_inner(
     }
     let current = profiles.installed(tool)?.as_ref() == Some(release);
     let fingerprint = release.fingerprint(&profiles.config.vendor)?;
+    ensure!(
+        target.is_none_or(|expected| expected == fingerprint),
+        "{tool}: the observed release changed; refresh and try again"
+    );
     let current = current && profiles.current_fingerprint(tool)?.as_deref() == Some(&fingerprint);
-    if let Some(failure) = &state.build_failure
+    if target.is_none()
+        && let Some(failure) = &state.build_failure
         && failure.fingerprint == fingerprint
         && (check_only || failure.blocked(&fingerprint, now()))
     {
@@ -227,17 +238,39 @@ pub async fn batch(
     client: Option<&impl Metadata>,
 ) -> Result<Outcome> {
     ensure!(
-        matches!(operation, Operation::Update(..) | Operation::Stale),
+        matches!(
+            operation,
+            Operation::Update(..) | Operation::Apply(_) | Operation::Stale
+        ),
         "not a vendor batch operation"
     );
     let profiles = Profiles { config, runner };
     let before = reports(config);
     status.phase(Phase::Checking)?;
-    let results = if let Operation::Update(tools, check_only) = operation {
+    let (targets, check_only) = match operation {
+        Operation::Update(tools, check_only) => (
+            tools.iter().map(|&tool| (tool, None)).collect::<Vec<_>>(),
+            *check_only,
+        ),
+        Operation::Apply(tools) => (
+            tools
+                .iter()
+                .map(|(&tool, target)| (tool, Some(target.as_str())))
+                .collect(),
+            false,
+        ),
+        _ => (Vec::new(), false),
+    };
+    let results = if !targets.is_empty() {
         let client = client.context("missing metadata client")?;
-        futures_util::future::join_all(tools.iter().map(|&tool| {
+        futures_util::future::join_all(targets.iter().map(|&(tool, target)| {
             let profiles = &profiles;
-            async move { (tool, update(profiles, client, tool, *check_only).await) }
+            async move {
+                (
+                    tool,
+                    update(profiles, client, tool, check_only, target).await,
+                )
+            }
         }))
         .await
         .into_iter()
@@ -252,13 +285,23 @@ pub async fn batch(
         }
     }
     let succeeded = results.values().all(|result| matches!(result, Ok(true)));
-    let (phase, outcome) = summarize(&states, succeeded, matches!(operation, Operation::Stale));
+    let (phase, outcome) = if matches!(operation, Operation::Apply(_)) {
+        let selected = states
+            .iter()
+            .filter(|state| results.contains_key(&state.tool))
+            .cloned()
+            .collect::<Vec<_>>();
+        summarize(&selected, succeeded, false)
+    } else {
+        summarize(&states, succeeded, matches!(operation, Operation::Stale))
+    };
     // Both reports enumerate Tool::ALL in order, including unreadable tool state.
     status.components = states
         .into_iter()
         .zip(before)
         .map(|(state, old)| {
-            let changed = matches!(operation, Operation::Update(_, false))
+            let changed = matches!(operation, Operation::Update(_, false) | Operation::Apply(_))
+                && results.contains_key(&state.tool)
                 && state.phase == ToolPhase::Activated
                 && (old.installed_version != state.installed_version
                     || old.profile != state.profile

@@ -105,6 +105,7 @@ async fn update_switches_now_from_the_approved_commit_and_deployed_local_copies(
         (Some("activated"), Some(true))
     );
     assert!(f.calls().iter().all(|args| args[..2] != ["flake", "check"]));
+    assert!(f.calls().iter().all(|args| args[..2] != ["flake", "lock"]));
     // Nothing is pending afterwards, and the published set says so.
     assert!(
         f.json("state/pending.json")["items"]
@@ -112,6 +113,22 @@ async fn update_switches_now_from_the_approved_commit_and_deployed_local_copies(
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn observations_for_another_branch_do_not_authorize_an_update() {
+    let f = approved().await;
+    let id = plan(&f);
+    let directory = f.config.packages_directory();
+    let mut ledger = upstream::Ledger::load(&directory).unwrap();
+    ledger.inputs.get_mut("nixpkgs").unwrap().reference =
+        "github:NixOS/nixpkgs/another-branch".into();
+    ledger.save(&directory).unwrap();
+    let calls = f.calls().len();
+    let error = f.system_job(Job::Update(id)).await.unwrap_err().to_string();
+    assert!(error.contains("pending updates changed"), "{error}");
+    assert_eq!(f.calls().len(), calls);
+    assert!(!f.root().join("switch-mode").exists());
 }
 
 #[tokio::test]

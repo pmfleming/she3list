@@ -28,43 +28,40 @@ in
     actions = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = ''
-        Let wheel members (the update session runs as a user service, outside
-        any logind session) start the fixed check, retry, update and reboot
-        units behind `updates.runAction`. Only the `start` verb on these names
-        is allowed; an update instance is a plan identity the worker verifies.
-      '';
+      description = "Allow wheel members to request validated check, update and reboot actions.";
     };
   };
   config = lib.mkIf cfg.enable {
-    # Kept equal to crates/shelllist-update-session/src/actions.rs by a test.
-    security.polkit.extraConfig = lib.mkIf cfg.actions ''
-      // update-daemon: start (never stop/restart/enable) fixed update units.
-      polkit.addRule(function(action, subject) {
-        if (action.id !== "org.freedesktop.systemd1.manage-units"
-            || action.lookup("verb") !== "start"
-            || !subject.isInGroup("wheel")) {
-          return polkit.Result.NOT_HANDLED;
-        }
-        var unit = action.lookup("unit");
-        var units = [
-          "nixos-update-check-all.service",
-          "nixos-ai-tools-check.service",
-          "nixos-update-application-releases.service",
-          "nixos-package-availability.service",
-          "nixos-update-reboot.service"
-        ];
-        // Update a plan the worker published: its 16-hex identity names the instance.
-        if (/^nixos-update-apply@[0-9a-f]{16}\.service$/.test(unit)) {
-          return polkit.Result.YES;
-        }
-        var tools = ["claude", "codex", "antigravity", "pi", "t3"];
-        for (var i = 0; i < tools.length; i++) {
-          units.push("nixos-ai-tools-retry@" + tools[i] + ".service");
-        }
-        return units.indexOf(unit) >= 0 ? polkit.Result.YES : polkit.Result.NOT_HANDLED;
-      });
-    '';
+    # Authorize access to the broker socket, not generic systemd unit management.
+    systemd.sockets.nixos-update-actions = lib.mkIf cfg.actions {
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenStream = "/run/nixos-update-actions.sock";
+        SocketMode = "0660";
+        SocketGroup = "wheel";
+        Accept = true;
+        MaxConnections = 4;
+        Backlog = 4;
+        RemoveOnStop = true;
+      };
+    };
+    systemd.services."nixos-update-actions@" = lib.mkIf cfg.actions {
+      description = "Validate one local update action";
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "${cfg.package}/bin/update-worker action-service";
+        StandardInput = "socket";
+        StandardOutput = "inherit";
+        StandardError = "journal";
+        RuntimeMaxSec = "4s";
+        TimeoutStopSec = "1s";
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+      };
+    };
     environment.systemPackages = [
       cfg.package
       activation

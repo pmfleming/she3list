@@ -116,7 +116,7 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
             _,
         ]
         | ["retain-current" | "policy-service" | "resolve-packages" | "check-packages"]
-        | ["export-state" | "check-applications" | "reboot"] => words,
+        | ["export-state" | "check-applications" | "reboot" | "action-service"] => words,
         _ => return Ok(None),
     };
     let config = privileged_config()?;
@@ -167,6 +167,10 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
         }
         ["reboot"] => {
             crate::update::reboot(&config, &runner).await?;
+            0
+        }
+        ["action-service"] => {
+            crate::actions::serve(&config, &runner).await?;
             0
         }
         // The remaining admitted command: check-applications.

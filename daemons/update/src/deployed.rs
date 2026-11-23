@@ -23,6 +23,7 @@ fn store_path(path: &str) -> bool {
         !name.is_empty()
             && !name.contains('/')
             && name.len() > 33
+            && name.as_bytes()[32] == b'-'
             && name
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"+-._?=".contains(&c))
@@ -47,20 +48,34 @@ pub fn validate(deployed: &Value, approved: &Value) -> Result<Vec<String>> {
     for (name, node) in nodes {
         // Nix evaluates `locked`; `original` only repeats what flake.nix declares.
         let locked = &node["locked"];
-        if locked["url"].as_str().is_some_and(|u| {
-            u.starts_with("file:") || u.starts_with("git+file:") || u.starts_with("/")
-        }) {
-            bail!("deployed lock node {name} refers to a local checkout");
+        if name == deployed["root"].as_str().unwrap_or_default() && locked.is_null() {
+            continue;
         }
-        if locked["type"] == "path" {
-            let path = locked["path"].as_str().unwrap_or_default();
-            ensure!(
-                store_path(path),
-                "deployed lock node {name} is not an immutable store copy"
-            );
-            if !paths.iter().any(|p| p == path) {
-                paths.push(path.to_owned());
+        ensure!(
+            locked["narHash"]
+                .as_str()
+                .is_some_and(|hash| hash.starts_with("sha256-")),
+            "deployed lock node {name} has no content hash"
+        );
+        match locked["type"].as_str() {
+            Some("path") => {
+                let path = locked["path"].as_str().unwrap_or_default();
+                ensure!(
+                    store_path(path),
+                    "deployed lock node {name} is not an immutable store copy"
+                );
+                if !paths.iter().any(|p| p == path) {
+                    paths.push(path.to_owned());
+                }
             }
+            Some("github" | "gitlab" | "sourcehut") => {}
+            Some("git" | "tarball" | "file")
+                if locked["url"]
+                    .as_str()
+                    .is_some_and(|url| url.starts_with("https://")) => {}
+            _ => bail!(
+                "deployed lock node {name} is not a supported remote or immutable local source"
+            ),
         }
     }
     let root = deployed["root"]
@@ -191,7 +206,7 @@ mod tests {
     fn approved() -> serde_json::Value {
         json!({"version":7,"root":"root","nodes":{"root":{"inputs":{"nixpkgs":"nixpkgs"}},
             "nixpkgs":{"original":{"type":"github","owner":"NixOS","repo":"nixpkgs","ref":"nixos-26.05"},
-                "locked":{"type":"github","owner":"NixOS","repo":"nixpkgs","rev":"a"}}}})
+                "locked":{"type":"github","owner":"NixOS","repo":"nixpkgs","rev":"a","narHash":"sha256-a"}}}})
     }
     fn deployed() -> serde_json::Value {
         let mut lock = approved();

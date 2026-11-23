@@ -1,5 +1,5 @@
 //! Session-side update domain. Privileged work is never run here: the only
-//! effects are fixed systemd unit starts authorized by polkit (see `actions`).
+//! effects are validated by the wheel-only system action socket (see `actions`).
 pub mod actions;
 pub mod api;
 pub mod notification;

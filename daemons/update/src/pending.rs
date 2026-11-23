@@ -127,6 +127,7 @@ fn inputs(config: &Config, now: u64, set: &mut PendingSet) {
                 name: input.title.clone(),
                 from,
                 to: Some(short(&eligible.revision)),
+                target: Some(eligible.revision.clone()),
                 from_at,
                 to_at: Some(eligible.at),
                 channel: input.channel.into(),
@@ -176,6 +177,7 @@ fn packages(config: &Config, now: u64, set: &mut PendingSet) {
                         name: policy.package.clone(),
                         from,
                         to: Some(new.version.clone()),
+                        target: Some(new.derivation.clone()),
                         from_at: None,
                         to_at: None,
                         channel: policy.source.clone(),
@@ -221,6 +223,13 @@ fn tools(config: &Config, now: u64, previous: Option<&PendingSet>, set: &mut Pen
         if tool.hold.is_some() || tool.comparison.as_deref() != Some("newer") {
             continue;
         }
+        let Some(target) = tool
+            .latest_release
+            .as_ref()
+            .and_then(|release| release.fingerprint(&config.vendor).ok())
+        else {
+            continue;
+        };
         let key = format!("tool:{}", tool.tool);
         // Provider versions carry no comparable date: count from first sight.
         let since = previous
@@ -235,6 +244,7 @@ fn tools(config: &Config, now: u64, previous: Option<&PendingSet>, set: &mut Pen
             name: tool.tool.to_string(),
             from: tool.installed_version.clone(),
             to: tool.latest_version.clone(),
+            target: Some(target),
             from_at: None,
             to_at: None,
             channel: "provider".into(),

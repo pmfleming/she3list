@@ -162,18 +162,6 @@ in
         };
       };
 
-      # Session action "reboot"; refused while an update or rebuild runs.
-      nixos-update-reboot = {
-        description = "Reboot into the updated system";
-        restartIfChanged = false;
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${updateWorker}/bin/update-worker reboot";
-          StateDirectory = "nixos-delayed-updates-v2";
-          UMask = "0022";
-        };
-      };
-
       # Metadata only: no builds/deployment, and no network work in status/Refresh.
       nixos-update-application-releases = {
         description = "Cache known upstream application release versions";

@@ -370,6 +370,10 @@ pub fn title(name: &str) -> String {
 }
 
 pub fn describe(input: &RootInput, record: Option<&Record>, delay: u64, now: u64) -> BaseInput {
+    // Visibility checks can run on an edited lock. Evidence for another
+    // branch (even in the same repository) must not migrate with that edit.
+    let reference = input.reference();
+    let record = record.filter(|r| reference.as_deref() == Some(r.reference.as_str()));
     let installed = match (
         input.locked["rev"].as_str(),
         input.locked["lastModified"].as_u64(),
@@ -380,14 +384,14 @@ pub fn describe(input: &RootInput, record: Option<&Record>, delay: u64, now: u64
         }),
         _ => None,
     };
-    let installed_at = installed.as_ref().map_or(0, |p| p.at);
     let newer = || {
         record
             .into_iter()
             .flat_map(|r| &r.observations)
             .filter(|o| {
-                o.last_modified > installed_at
-                    && installed.as_ref().is_none_or(|p| p.revision != o.revision)
+                installed
+                    .as_ref()
+                    .is_some_and(|p| o.last_modified > p.at && p.revision != o.revision)
             })
     };
     let matured = |o: &&Observation| o.first_seen.saturating_add(delay) <= now;
@@ -406,7 +410,9 @@ pub fn describe(input: &RootInput, record: Option<&Record>, delay: u64, now: u64
             .filter(|o| !matured(o))
             .map(|o| o.first_seen.saturating_add(delay))
             .min(),
-        behind_days: latest.map(|l| l.last_modified.saturating_sub(installed_at) / DAY),
+        behind_days: latest
+            .zip(installed.as_ref())
+            .map(|(latest, installed)| latest.last_modified.saturating_sub(installed.at) / DAY),
         latest: latest.map(Point::of),
         installed,
         checked_at: record.and_then(|r| r.checked_at),
@@ -445,16 +451,45 @@ pub fn advance(lock: &mut Value, name: &str, observation: &Observation) -> Resul
     let entry = &mut lock["nodes"][&node];
     let current = &entry["locked"];
     let wanted = &observation.locked;
-    for key in ["type", "owner", "repo", "url"] {
-        ensure!(
-            current[key] == wanted[key],
-            "observed {name} source differs from the lock"
-        );
-    }
+    // An observation may change the revision, date and content hash. The
+    // fetcher, host, location and all other fetch options stay as approved.
+    let source = |locked: &Value| {
+        let mut locked = locked.clone();
+        if let Some(attrs) = locked.as_object_mut() {
+            for key in ["rev", "lastModified", "narHash", "revCount", "ref"] {
+                attrs.remove(key);
+            }
+        }
+        locked
+    };
+    ensure!(
+        source(current) == source(wanted),
+        "observed {name} source differs from the lock"
+    );
     if entry["original"]["rev"].is_string() {
         bail!("{name} is fixed to a commit");
     }
-    entry["locked"] = wanted.clone();
+    ensure!(
+        wanted["rev"].as_str() == Some(&observation.revision)
+            && revision(&observation.revision)
+            && wanted["lastModified"].as_u64() == Some(observation.last_modified)
+            && current["lastModified"]
+                .as_u64()
+                .is_some_and(|at| at < observation.last_modified)
+            && wanted["narHash"]
+                .as_str()
+                .is_some_and(|h| h.starts_with("sha256-")),
+        "observed {name} is not a newer content-pinned revision"
+    );
+    for key in ["rev", "lastModified", "narHash", "revCount"] {
+        let current = entry["locked"]
+            .as_object_mut()
+            .context("missing locked attributes")?;
+        match wanted.get(key) {
+            Some(value) => current.insert(key.to_owned(), value.clone()),
+            None => current.remove(key),
+        };
+    }
     Ok(())
 }
 

@@ -209,6 +209,10 @@ impl System<'_> {
         let mut args = vec![
             "build".as_ref(),
             "--no-update-lock-file".as_ref(),
+            "--no-accept-flake-config".as_ref(),
+            "--option".as_ref(),
+            "pure-eval".as_ref(),
+            "true".as_ref(),
             target.as_ref(),
         ];
         args.extend_from_slice(options);

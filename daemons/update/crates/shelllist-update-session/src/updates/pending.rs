@@ -81,6 +81,7 @@ pub(super) mod tests {
                 name: (*name).into(),
                 from: None,
                 to: Some("b".into()),
+                target: None,
                 from_at: None,
                 to_at: None,
                 channel: "stable".into(),
