@@ -23,8 +23,12 @@ jq --arg root "$test_root" --arg lock "$scripts_dir/deployment.lock" '
 
 # Exercise the actual native lock ordering, with no old shell updater oracle.
 acquire_deployment_lock
-"$test_root/worker" run-delayed
-[ "$(jq -r .phase "$test_root/state/jobs/system.json")" = skipped ]
+# The owner's Update names deployment-lock contention instead of skipping.
+if "$test_root/worker" update 0123456789abcdef; then
+  printf 'Update ignored deployment lock contention.\n' >&2
+  exit 1
+fi
+jq -e '.status == "failed" and (.error | test("deployment lock"))' "$test_root/state/jobs/system.json" > /dev/null
 [ ! -e "$test_root/state/approval.json" ]
 [ ! -e "$test_root/profile" ]
 if bash "$scripts_dir/prune-nixos-generations.sh" --profile "$test_root/missing-profile"; then

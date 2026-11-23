@@ -10,122 +10,34 @@ fn read(f: &Fixture) -> Readiness {
     Readiness::decode(&f.read(&format!("state/delayed/{FILE_NAME}"))).unwrap()
 }
 
-#[tokio::test]
-async fn real_worker_publishes_complete_public_projection_through_the_candidate_lifecycle() {
-    let mut f = Fixture::system().await;
-    f.system_job(Job::Check(false)).await.unwrap();
-    let queued = read(&f);
-    assert!(!queued.ready && queued.candidate.is_none());
-    f.ready().await;
-    let ready = read(&f);
-    assert!(ready.ready && ready.generation > queued.generation);
-    let candidate = ready.candidate.unwrap();
-    let private = f.json("state/delayed/ready.json");
-    assert_eq!(candidate.revision, private["revision"]);
-    assert_eq!(candidate.source_hash, private["source_hash"]);
-    assert_eq!(candidate.base_hash, private["base_hash"]);
-    assert_eq!(
-        candidate.created_at,
-        private["created_at"].as_u64().unwrap()
-    );
-    assert_eq!(
-        candidate.auto_apply,
-        private["auto_apply"].as_bool().unwrap()
-    );
-    assert_eq!(
-        candidate.lock_hash,
-        update_worker::fs::hash(&f.read("state/delayed/ready-flake.lock"))
-    );
-    assert!(!candidate.auto_apply);
-    assert!(!f.root().join("switch-mode").exists());
-    assert_eq!(candidate.system, f.root().join("candidate"));
-    assert_eq!(
-        candidate.system,
-        fs::canonicalize(f.root().join("state/delayed/system")).unwrap()
-    );
-    assert_eq!(
-        fs::metadata(f.root().join("state/delayed").join(FILE_NAME))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o644
-    );
-    assert!(
-        f.json("state/delayed/readiness.json").get("lock").is_none(),
-        "No private lock bytes in the public protocol"
-    );
-
-    // Manual checks retain the candidate without rebuilding or staging it.
-    let calls = f.calls();
-    f.system_job(Job::Check(false)).await.unwrap();
-    assert!(!read(&f).candidate.unwrap().auto_apply);
-    // A check can reuse an existing candidate while changing auto-apply policy.
-    f.system_job(Job::Check(true)).await.unwrap();
-    assert_eq!(f.calls(), calls);
-    assert!(!f.root().join("switch-mode").exists());
-    let reused = read(&f);
-    assert!(reused.generation > ready.generation);
-    assert!(reused.candidate.unwrap().auto_apply);
-    assert!(f.root().join("state/delayed/auto-apply").exists());
-
-    f.system_job(Job::Apply).await.unwrap();
-    let cleared = read(&f);
-    assert!(!cleared.ready && cleared.candidate.is_none());
-    assert!(cleared.generation > reused.generation);
-    assert!(!f.root().join("state/delayed/system").exists());
-    assert!(!f.root().join("state/delayed/ready.json").exists());
-}
-
-#[tokio::test]
-async fn public_display_state_cannot_authorize_apply() {
-    let mut f = Fixture::system().await;
-    let candidate = Candidate {
-        revision: "fabricated".into(),
-        source_hash: "a".repeat(64),
-        lock_hash: "b".repeat(64),
-        base_hash: "c".repeat(64),
-        created_at: 1,
-        auto_apply: true,
-        system: f.root().join("candidate"),
-    };
-    publish(&f.root().join("state/delayed"), Some(candidate)).unwrap();
-    f.system_job(Job::Apply).await.unwrap();
-    assert!(!read(&f).ready);
-    assert!(!f.root().join("switch-mode").exists());
-    assert_eq!(f.profile("profile"), f.root().join("original"));
-    // A real ready candidate also loses public readiness when its baseline becomes dirty.
-    f.ready().await;
-    fs::write(f.config.flake_directory.join("source"), "unapproved").unwrap();
-    f.system_job(Job::Check(false)).await.unwrap();
-    assert!(!read(&f).ready);
-    f.system_job(Job::Apply).await.unwrap();
-    assert!(!f.root().join("switch-mode").exists());
-    assert_eq!(f.profile("profile"), f.root().join("original"));
-}
-
-#[tokio::test]
-async fn failed_invalidation_cannot_retire_artifacts_or_start_deployment() {
-    let mut f = Fixture::system().await;
-    f.ready().await;
-    let private = f.read("state/delayed/ready.json");
-    let mut incompatible = f.json("state/delayed/readiness.json");
-    incompatible["schema_version"] = 2.into();
-    f.write_json("state/delayed/readiness.json", &incompatible);
-    assert!(f.system_job(Job::Apply).await.is_err());
-    assert_eq!(f.read("state/delayed/ready.json"), private);
-    assert!(f.root().join("state/delayed/system").exists());
-    assert_eq!(f.profile("profile"), f.root().join("original"));
-    assert!(!f.root().join("switch-mode").exists());
+/// What the retired scheduled lane left behind: a published ready candidate.
+fn legacy_candidate(f: &Fixture) {
+    let delayed = f.root().join("state/delayed");
+    fs::create_dir_all(&delayed).unwrap();
+    std::os::unix::fs::symlink(f.root().join("candidate"), delayed.join("system")).unwrap();
+    fs::write(delayed.join("ready.json"), "{}").unwrap();
+    publish(
+        &delayed,
+        Some(Candidate {
+            revision: "legacy".into(),
+            source_hash: "a".repeat(64),
+            lock_hash: "b".repeat(64),
+            base_hash: "c".repeat(64),
+            created_at: 1,
+            auto_apply: false,
+            system: f.root().join("candidate"),
+        }),
+    )
+    .unwrap();
 }
 
 #[tokio::test]
 async fn interrupted_cleanup_leaves_public_not_ready_even_with_old_artifacts() {
-    let mut f = Fixture::system().await;
-    f.ready().await;
+    let f = Fixture::system().await;
+    legacy_candidate(&f);
     let generation = read(&f).generation;
+    assert!(read(&f).ready);
     let blocked = f.root().join("state/delayed/ready-created-at");
-    fs::remove_file(&blocked).unwrap();
     fs::create_dir(&blocked).unwrap();
     fs::write(blocked.join("interrupt-removal"), "keep").unwrap();
     let manifest = f.manifest().await;

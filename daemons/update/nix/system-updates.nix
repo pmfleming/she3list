@@ -130,8 +130,6 @@ in
       # "Check now" from the panel: the same check without the daily condition.
       nixos-update-check-all = checkService "Check now for NixOS, package and AI-tool updates (no builds)";
 
-      nixos-update-apply-delayed = mkService "Stage a checked NixOS update for next boot" "apply-delayed";
-
       # The owner's Update (session action "update"). %i is the identity of a
       # plan the worker published; the worker recomputes the pending set and
       # refuses anything else. It builds the approved configuration against

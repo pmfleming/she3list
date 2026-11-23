@@ -257,12 +257,6 @@ impl Fixture {
         .await
         .map(|_| ())
     }
-    pub async fn ready(&mut self) {
-        self.system_job(Job::Check(false)).await.unwrap();
-        self.config.delay_seconds = 0;
-        self.system_job(Job::Check(false)).await.unwrap();
-        assert!(self.root().join("state/delayed/ready.json").exists());
-    }
     pub fn worker(&self, job: &str) -> Command {
         self.write_json("config.json", &serde_json::to_value(&self.config).unwrap());
         let mut command = Command::new(self.effect("worker", "worker"));

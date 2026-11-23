@@ -1,13 +1,8 @@
 //! Bounded local reads only; status never resolves/fetches a remote flake.
-use crate::{
-    config::Config,
-    fs,
-    source::{MANAGED, locks_match},
-};
+use crate::{config::Config, fs};
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
 use serde_json::Value;
-use shelllist_update_status::inputs::{InputPolicy, InputQueue, InputVersions, LockedInput};
+use shelllist_update_status::inputs::{InputPolicy, InputVersions, LockedInput};
 
 /// Local worktrees are not remote package revisions; local-build captures them.
 fn local(original: &Value) -> bool {
@@ -21,8 +16,6 @@ fn input_policy(name: &str, original: &Value, manual: &[String]) -> InputPolicy 
         InputPolicy::Manual
     } else if original["rev"].is_string() {
         InputPolicy::FixedRevision
-    } else if name == MANAGED {
-        InputPolicy::AtBuild
     } else {
         InputPolicy::Delayed
     }
@@ -78,54 +71,23 @@ fn locked_inputs(lock: &Value, manual: &[String]) -> Result<Vec<LockedInput>> {
     Ok(result)
 }
 
-#[derive(Deserialize)]
-struct Queue {
-    revision: String,
-    first_seen: u64,
-    base: Vec<u8>,
-}
-
-fn queue(config: &Config, live: &[u8], revision: Option<&str>) -> Result<Option<InputQueue>> {
-    let path = config.state_directory.join("delayed/queue.json");
-    let Some(bytes) = fs::optional_bounded(&path, 1024 * 1024, "Queue too large")? else {
-        return Ok(None);
-    };
-    let queue: Queue = serde_json::from_slice(&bytes)?;
-    let observation = InputQueue {
-        first_seen: queue.first_seen,
-        eligible_at: queue
-            .first_seen
-            .checked_add(config.delay_seconds)
-            .context("Invalid queue deadline")?,
-        configuration_matches: revision
-            .map(|revision| revision == queue.revision && locks_match(&queue.base, live)),
-    };
-    ensure!(observation.valid(), "Invalid queue timestamps");
-    Ok(Some(observation))
-}
-
-pub(super) fn report(config: &Config, revision: Option<&str>) -> InputVersions {
+/// The retired input queue is never reported: base-input ages live in the
+/// availability ledger (`upstream`) and `queue` stays empty for old readers.
+pub(super) fn report(config: &Config) -> InputVersions {
     let mut result = InputVersions::default();
-    let read = || -> Result<(Vec<LockedInput>, Vec<u8>)> {
+    let read = || -> Result<Vec<LockedInput>> {
         let bytes = fs::read_bounded(
             &config.flake_directory.join("flake.lock"),
             1024 * 1024,
             "Configuration lock too large",
         )?;
-        Ok((
-            locked_inputs(&serde_json::from_slice(&bytes)?, &config.manual_inputs)?,
-            bytes,
-        ))
+        locked_inputs(&serde_json::from_slice(&bytes)?, &config.manual_inputs)
     };
     let error_text = |error: anyhow::Error| format!("{error:#}").chars().take(120).collect();
     match read() {
-        Ok((inputs, bytes)) => {
+        Ok(inputs) => {
             result.available = true;
             result.inputs = inputs;
-            match queue(config, &bytes, revision) {
-                Ok(queue) => result.queue = queue,
-                Err(error) => result.queue_error = Some(error_text(error)),
-            }
         }
         Err(error) => result.error = Some(error_text(error)),
     }
@@ -143,11 +105,11 @@ mod tests {
     use super::{InputPolicy, Result, report};
     use serde_json::json;
     #[test]
-    fn reports_lock_policy_and_queue_without_fetching_or_claiming_deployment() -> Result<()> {
+    fn reports_lock_policy_without_fetching_claiming_deployment_or_a_queue() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let mut config = crate::test_config::config(temp.path());
         config.manual_inputs.push("manual".into());
-        let mut lock = json!({"version":7,"root":"root","nodes":{"root":{"inputs":{
+        let lock = json!({"version":7,"root":"root","nodes":{"root":{"inputs":{
             "nixpkgs-unstable":"unstable", "nixpkgs":"stable", "manual":"manual", "fixed":"fixed",
             "local":"local", "alias":["nixpkgs"]}},
             "unstable":{"original":{"ref":"nixpkgs-unstable"},"locked":{"rev":"old","lastModified":100}},
@@ -159,13 +121,14 @@ mod tests {
         std::fs::create_dir_all(config.state_directory.join("delayed"))?;
         let bytes = serde_json::to_vec(&lock)?;
         std::fs::write(config.flake_directory.join("flake.lock"), &bytes)?;
+        // A queue left by the retired scheduled lane is not reported.
         std::fs::write(
             config.state_directory.join("delayed/queue.json"),
-            serde_json::to_vec(&json!({
-            "revision":"config-rev", "first_seen":200, "base":bytes}))?,
+            serde_json::to_vec(&json!({"revision":"r", "first_seen":200, "base":bytes}))?,
         )?;
-        let report = report(&config, Some("config-rev"));
+        let report = report(&config);
         assert!(report.valid() && report.available);
+        assert!(report.queue.is_none() && report.queue_error.is_none());
         assert_eq!(report.inputs.len(), 4);
         let policy = |name| {
             report
@@ -177,42 +140,11 @@ mod tests {
         };
         assert_eq!(policy("fixed"), InputPolicy::FixedRevision);
         assert_eq!(policy("manual"), InputPolicy::Manual);
-        assert_eq!(policy("nixpkgs-unstable"), InputPolicy::AtBuild);
+        // Every remote input now waits; none is refreshed at build time.
+        assert_eq!(policy("nixpkgs-unstable"), InputPolicy::Delayed);
         assert_eq!(policy("nixpkgs"), InputPolicy::Delayed);
-        let q = report.queue.unwrap();
-        assert_eq!(q.eligible_at, 200 + config.delay_seconds);
-        assert_eq!(q.configuration_matches, Some(true));
-        assert_eq!(
-            super::report(&config, Some("changed"))
-                .queue
-                .unwrap()
-                .configuration_matches,
-            Some(false)
-        );
-        assert_eq!(
-            super::report(&config, None)
-                .queue
-                .unwrap()
-                .configuration_matches,
-            None
-        );
-        lock["nodes"]["stable"]["locked"]["rev"] = json!("changed");
-        std::fs::write(
-            config.flake_directory.join("flake.lock"),
-            serde_json::to_vec(&lock)?,
-        )?;
-        assert_eq!(
-            super::report(&config, Some("config-rev"))
-                .queue
-                .unwrap()
-                .configuration_matches,
-            Some(false)
-        );
-        std::fs::write(config.state_directory.join("delayed/queue.json"), "broken")?;
-        let report = super::report(&config, None);
-        assert!(report.available && report.queue.is_none() && report.queue_error.is_some());
         std::fs::write(config.flake_directory.join("flake.lock"), "broken")?;
-        let report = super::report(&config, None);
+        let report = super::report(&config);
         assert!(!report.available && report.error.is_some() && report.inputs.is_empty());
         Ok(())
     }

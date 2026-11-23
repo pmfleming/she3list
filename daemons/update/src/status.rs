@@ -187,15 +187,14 @@ async fn report_inner(config: &Config) -> Result<Value> {
         })
         .collect();
     let git = git::report(config, &runner).await;
-    let inputs = inputs::report(config, git["revision"].as_str());
+    let inputs = inputs::report(config);
     Ok(
         json!({"schema_version":1,"observed_at":now(),"baseline":baseline,
         "inputs":inputs,
         "rebuild":{"latest":latest_rebuild(&rebuild),"last_deployment":display_file(&rebuild.join("last-deployment.json")),"running_or_abandoned":running},
         "system":{"active":active,"booted":boot,"profile":profile,"staged_for_next_boot":staged,"staged_since":staged_since,
             "last_successful_check":last_successful_check,"pending_transaction":pending_transaction,
-            "readiness":display_file(&config.state_directory.join("delayed/readiness.json")),
-            "queued":fs::optional_metadata(&config.state_directory.join("delayed/queue.json"))?.is_some()},
+            "readiness":display_file(&config.state_directory.join("delayed/readiness.json"))},
         "jobs":jobs,"tools":vendor::reports(config),"timers":timers,
         "git":git,"applications":crate::application_releases::report(config)}),
     )
@@ -447,9 +446,8 @@ fn render(value: &Value) -> String {
         detail(&mut output, reason);
     }
     output.push_str(&format!(
-        "System: staged for next boot={} queued={} ready={}\n",
+        "System: staged for next boot={} ready={}\n",
         text(&value["system"]["staged_for_next_boot"]),
-        text(&value["system"]["queued"]),
         text(&value["system"]["readiness"]["ready"])
     ));
     let tools = value["tools"]
@@ -508,9 +506,10 @@ mod tests {
     /// A state root with one completed system run.
     fn completed_run() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
-        let (_held, mut status) = crate::job::Status::start(root.path(), &crate::job::Job::Run)
-            .unwrap()
-            .unwrap();
+        let (_held, mut status) =
+            crate::job::Status::start(root.path(), &crate::job::Job::CheckOnly)
+                .unwrap()
+                .unwrap();
         status.finish_report(crate::job::Outcome::code(0)).unwrap();
         root
     }

@@ -20,7 +20,9 @@ use update_worker::{
 fn history_reads_real_producer_runs_and_rejects_a_cursor_after_new_publication() {
     let root = tempfile::tempdir().unwrap();
     for phase in [Phase::Staged, Phase::Current] {
-        let (_lock, mut status) = Status::start(root.path(), &Job::Run).unwrap().unwrap();
+        let (_lock, mut status) = Status::start(root.path(), &Job::CheckOnly)
+            .unwrap()
+            .unwrap();
         status.phase(phase).unwrap();
         status.finish_report(Outcome::code(0)).unwrap();
     }
@@ -39,7 +41,9 @@ fn history_reads_real_producer_runs_and_rejects_a_cursor_after_new_publication()
     .unwrap();
     let cursor = page["history"]["cursor"].as_str().unwrap().to_owned();
     {
-        let (_lock, mut status) = Status::start(root.path(), &Job::Run).unwrap().unwrap();
+        let (_lock, mut status) = Status::start(root.path(), &Job::CheckOnly)
+            .unwrap()
+            .unwrap();
         status.finish_report(Outcome::code(1)).unwrap();
     }
     assert!(
@@ -137,10 +141,10 @@ fn worker_crash_child() {
     let root = PathBuf::from(root);
     match std::env::var("BAR_WORKER_CRASH_STAGE").unwrap().as_str() {
         "before" => {
-            let _unpublished = Status::new(root.join("jobs/system.json"), &Job::Run).unwrap();
+            let _unpublished = Status::new(root.join("jobs/system.json"), &Job::CheckOnly).unwrap();
         }
         "running" => {
-            let (_lock, mut status) = Status::start(&root, &Job::Run).unwrap().unwrap();
+            let (_lock, mut status) = Status::start(&root, &Job::CheckOnly).unwrap().unwrap();
             status.phase(Phase::Building).unwrap();
             // exit skips destructors: the real process identity becomes stale.
             std::process::exit(23);
@@ -156,7 +160,9 @@ fn worker_crash_child() {
 #[test]
 fn crash_before_publication_preserves_old_record_and_after_publication_marks_interrupted() {
     let root = tempfile::tempdir().unwrap();
-    let (held, mut status) = Status::start(root.path(), &Job::Run).unwrap().unwrap();
+    let (held, mut status) = Status::start(root.path(), &Job::CheckOnly)
+        .unwrap()
+        .unwrap();
     status.finish_report(Outcome::code(0)).unwrap();
     drop(held);
     let path = root.path().join("jobs/system.json");

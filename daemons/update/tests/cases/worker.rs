@@ -19,11 +19,16 @@ fn cli_accepts_only_finite_operations_and_has_no_configuration_override() {
     }
     for args in [
         vec!["exec"],
-        vec!["run-delayed; reboot"],
-        vec!["run-delayed", "evil"],
+        vec!["update; reboot"],
+        vec!["update", "0123456789ABCDEF"],
+        vec!["update", "0123456789abcde"],
+        vec!["update", "../../etc/passwd"],
+        vec!["check", "evil"],
+        vec!["run-delayed"],
+        vec!["check-delayed"],
         vec!["approve-current"],
         vec!["approve-current", "relative"],
-        vec!["check-delayed", "now"],
+        vec!["approve-current", "/manifest", "relative.lock"],
         vec!["--config", "/tmp/evil"],
     ] {
         assert!(Job::parse(&strings(&args)).is_err());
@@ -34,13 +39,19 @@ fn cli_accepts_only_finite_operations_and_has_no_configuration_override() {
         Job::Vendor(Operation::Update(Tool::ALL.to_vec(), false))
     );
     assert_eq!(job("ai-stale"), Job::Vendor(Operation::Stale));
+    assert_eq!(job("check"), Job::CheckOnly);
     assert_eq!(
-        Job::parse(&["check-delayed".into()]).unwrap(),
-        Job::Check(false)
+        Job::parse(&["update".into(), "0123456789abcdef".into()]).unwrap(),
+        Job::Update("0123456789abcdef".into())
     );
     assert_eq!(
-        Job::parse(&["check-delayed".into(), "auto".into()]).unwrap(),
-        Job::Check(true)
+        Job::parse(&strings(&[
+            "approve-current",
+            "/manifest",
+            "/deployed.lock"
+        ]))
+        .unwrap(),
+        Job::Approve("/manifest".into(), Some("/deployed.lock".into()))
     );
     assert_eq!(
         Job::parse(&["approve-current".into(), "/manifest".into()]).unwrap(),
@@ -107,13 +118,13 @@ async fn family_contention_preserves_active_status_and_approval_returns_75() {
     let held = lock(&f.root().join("state/jobs/system.lock"), true)
         .unwrap()
         .unwrap();
-    assert_eq!(worker::execute(&f.config, Job::Run).await.unwrap(), 0);
-    assert_eq!(
-        worker::execute(&f.config, Job::Approve("/manifest".into(), None))
-            .await
-            .unwrap(),
-        75
-    );
+    assert_eq!(worker::execute(&f.config, Job::CheckOnly).await.unwrap(), 0);
+    for job in [
+        Job::Approve("/manifest".into(), None),
+        Job::Update("0123456789abcdef".into()),
+    ] {
+        assert_eq!(worker::execute(&f.config, job).await.unwrap(), 75);
+    }
     assert_eq!(f.read("state/jobs/system.json"), b"active");
     assert!(f.calls().is_empty());
     drop(held);
@@ -124,12 +135,23 @@ async fn family_contention_preserves_active_status_and_approval_returns_75() {
     );
 }
 
+fn update() -> Job {
+    Job::Update("0123456789abcdef".into())
+}
+
 #[tokio::test]
 async fn deployment_and_state_locks_block_effects_without_deadlocking_approval() {
     let f = Fixture::new();
     let held = lock(&f.config.deployment_lock, false).unwrap().unwrap();
-    assert_eq!(worker::execute(&f.config, Job::Run).await.unwrap(), 0);
-    assert_eq!(f.json("state/jobs/system.json")["phase"], "skipped");
+    // The owner asked for this update: contention is a named failure, not a skip.
+    assert_eq!(worker::execute(&f.config, update()).await.unwrap(), 1);
+    let status = f.json("state/jobs/system.json");
+    assert!(
+        status["error"]
+            .as_str()
+            .unwrap()
+            .contains("deployment lock")
+    );
     let state = lock(&f.root().join("state/update.lock"), true)
         .unwrap()
         .unwrap();
@@ -142,7 +164,7 @@ async fn deployment_and_state_locks_block_effects_without_deadlocking_approval()
         75
     );
     drop(held);
-    assert_eq!(worker::execute(&f.config, Job::Run).await.unwrap(), 0);
+    assert_eq!(worker::execute(&f.config, update()).await.unwrap(), 75);
     assert_eq!(f.json("state/jobs/system.json")["phase"], "skipped");
     assert!(f.calls().is_empty());
     drop(state);

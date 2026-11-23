@@ -219,6 +219,7 @@ mod tests {
             "run-delayed",
             "catch-up-delayed",
             "check-delayed",
+            "apply-delayed",
             "OnUnitActiveSec",
         ] {
             assert!(!system.contains(removed), "{removed}");

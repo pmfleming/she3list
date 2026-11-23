@@ -42,14 +42,10 @@ pub fn recent(stamp: u64, now: u64, interval: u64) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Job {
-    Check(bool),
     /// Observation only: publish the pending set and record the check.
     CheckOnly,
     /// The owner's Update of one published plan (its 16-hex identity).
     Update(String),
-    Run,
-    CatchUp,
-    Apply,
     /// A rebuild's manifest and, optionally, the complete lock it deployed.
     Approve(PathBuf, Option<PathBuf>),
     Vendor(Operation),
@@ -59,13 +55,6 @@ impl Job {
     pub fn parse(args: &[String]) -> Result<Self> {
         let (op, rest) = args.split_first().context("missing operation")?;
         Ok(match (op.as_str(), rest) {
-            ("check-delayed", _) => {
-                ensure!(
-                    rest.is_empty() || rest == ["manual"] || rest == ["auto"],
-                    "check mode must be manual or auto"
-                );
-                Self::Check(rest == ["auto"])
-            }
             ("approve-current", _) => {
                 ensure!(
                     matches!(rest.len(), 1 | 2) && rest.iter().all(|p| Path::new(p).is_absolute()),
@@ -82,9 +71,6 @@ impl Job {
                 );
                 Self::Update(plan.clone())
             }
-            ("run-delayed", []) => Self::Run,
-            ("catch-up-delayed", []) => Self::CatchUp,
-            ("apply-delayed", []) => Self::Apply,
             ("ai-update", []) => Self::Vendor(Operation::Update(Tool::ALL.to_vec(), false)),
             ("ai-stale", []) => Self::Vendor(Operation::Stale),
             ("check-runtime", []) => Self::Runtime,
@@ -106,12 +92,8 @@ impl Job {
     }
     pub fn operation(&self) -> &'static str {
         match self {
-            Self::Check(_) => "check-delayed",
             Self::CheckOnly => "check",
             Self::Update(_) => "update",
-            Self::Run => "run-delayed",
-            Self::CatchUp => "catch-up-delayed",
-            Self::Apply => "apply-delayed",
             Self::Approve(..) => "approve-current",
             Self::Vendor(Operation::Stale) => "ai-stale",
             Self::Vendor(_) => "ai-update",

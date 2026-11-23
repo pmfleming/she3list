@@ -261,9 +261,7 @@ mod tests {
         // Real worker publication survives service replacement without JSON projections.
         let directory = updates::state_dir();
         use update_worker::job::{Job, Outcome, Phase, Status};
-        let (held, mut job) = Status::start(&directory, &Job::Check(false))
-            .unwrap()
-            .unwrap();
+        let (held, mut job) = Status::start(&directory, &Job::CheckOnly).unwrap().unwrap();
         job.phase(Phase::Ready).unwrap();
         job.finish_report(Outcome::code(0)).unwrap();
         drop(held);

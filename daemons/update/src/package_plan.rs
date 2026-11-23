@@ -186,27 +186,9 @@ pub fn inject(root: &Path, plan: &Plan) -> Result<()> {
     fs::write_json(&root.join(SNAPSHOT_FILE), plan, 0o644)
 }
 
-pub fn same_installed(config: &Config, plan: &Plan) -> bool {
-    let path = config
-        .active_system
-        .join("etc/shelllist/package-selections.json");
-    std::fs::canonicalize(path)
-        .ok()
-        .and_then(|p| fs::read_json::<Plan>(&p).ok().flatten())
-        .is_some_and(|old| {
-            old.policy_hash == plan.policy_hash
-                && old.selections.len() == plan.selections.len()
-                && old
-                    .selections
-                    .iter()
-                    .zip(&plan.selections)
-                    .all(|(a, b)| a.package == b.package && a.derivation == b.derivation)
-        })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Policies, fs, make, same_installed, verify};
+    use super::{Policies, fs, make, verify, verify_excluding};
     use crate::{
         policy::Policy,
         test_packages::{candidate, policy, record, register},
@@ -223,11 +205,15 @@ mod tests {
         let installed = config.active_system.join("etc/shelllist");
         std::fs::create_dir_all(&installed).unwrap();
         fs::write_json(&installed.join("package-selections.json"), &plan, 0o644).unwrap();
-        assert!(same_installed(&config, &plan));
+        let installed_plan = plan.clone();
         let selected = plan.selections.pop().unwrap();
-        assert!(!same_installed(&config, &plan));
         assert!(verify(&config, &plan, at).is_err());
+        // An Update without a package keeps its installed selection, or none.
+        let excluded = ["editor".to_owned()];
+        verify_excluding(&config, &plan, at, Some(&installed_plan), &excluded).unwrap();
         plan.selections.push(selected);
+        verify_excluding(&config, &plan, at, Some(&installed_plan), &excluded).unwrap();
+        assert!(verify_excluding(&config, &plan, at, None, &excluded).is_err());
         let pinned = Policy {
             pin: Some("another-release".into()),
             ..policy()

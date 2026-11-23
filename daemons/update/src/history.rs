@@ -84,7 +84,7 @@ mod tests {
     fn new_runs_do_not_overwrite_history_and_staging_is_not_activation() {
         let dir = tempfile::tempdir().unwrap();
         for phase in [Phase::Staged, Phase::Current] {
-            let (_held, mut status) = Status::start(dir.path(), &Job::Run).unwrap().unwrap();
+            let (_held, mut status) = Status::start(dir.path(), &Job::CheckOnly).unwrap().unwrap();
             status.notification_owner = shelllist_update_status::NotificationOwner::Desktop;
             status.phase(phase).unwrap();
             status.finish_report(Outcome::code(0)).unwrap();
@@ -112,7 +112,7 @@ mod tests {
     fn history_failure_does_not_turn_verified_execution_into_failure() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("history"), "not a directory").unwrap();
-        let (_held, mut status) = Status::start(dir.path(), &Job::Run).unwrap().unwrap();
+        let (_held, mut status) = Status::start(dir.path(), &Job::CheckOnly).unwrap().unwrap();
         status.phase(Phase::Staged).unwrap();
         status.finish_report(Outcome::code(0)).unwrap();
         let status = shelllist_update_status::JobStatus::decode(

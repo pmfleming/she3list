@@ -44,9 +44,7 @@ fn malformed_unsupported_oversized_and_missing_candidate_records_fail_closed() {
     let path = directory.join("delayed").join(FILE_NAME);
     let value = serde_json::to_value(&good).unwrap();
     use update_worker::job::{Job, Outcome, Phase, Status};
-    let (_held, mut job) = Status::start(&directory, &Job::Check(false))
-        .unwrap()
-        .unwrap();
+    let (_held, mut job) = Status::start(&directory, &Job::CheckOnly).unwrap().unwrap();
     job.phase(Phase::Ready).unwrap();
     job.finish_report(Outcome::code(0)).unwrap();
     for (pointer, replacement) in [

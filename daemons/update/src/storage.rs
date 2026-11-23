@@ -73,7 +73,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let config = crate::test_config::config(root.path());
             let state = &config.state_directory;
-            let (held, mut status) = Status::start(state, &Job::Run).unwrap().unwrap();
+            let (held, mut status) = Status::start(state, &Job::CheckOnly).unwrap().unwrap();
             status.finish_report(Outcome::code(0)).unwrap();
             drop(held);
             let source = json!({"provider":"kernel-stable"});
@@ -120,7 +120,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let config = crate::test_config::config(root.path());
         let (held, mut status) =
-            crate::job::Status::start(&config.state_directory, &crate::job::Job::Run)
+            crate::job::Status::start(&config.state_directory, &crate::job::Job::CheckOnly)
                 .unwrap()
                 .unwrap();
         assert!(
