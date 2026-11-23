@@ -48,7 +48,7 @@ in
         var unit = action.lookup("unit");
         var units = [
           "nixos-update-check-all.service",
-          "nixos-ai-tools-update.service",
+          "nixos-ai-tools-check.service",
           "nixos-update-application-releases.service",
           "nixos-package-availability.service"
         ];

@@ -6,6 +6,7 @@ use crate::notification::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use shelllist_update_status::NotificationOwner;
+use shelllist_update_status::pending::PendingSet;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -19,6 +20,9 @@ struct Delivery {
     manual_initialized: bool,
     seen: BTreeSet<String>,
     incidents: BTreeMap<String, String>,
+    /// The pending set last announced; a changed set is announced once.
+    #[serde(default)]
+    pending: Option<String>,
 }
 
 pub(super) struct Publisher {
@@ -39,8 +43,20 @@ impl Publisher {
         if !catalog.available || !catalog.errors.is_empty() {
             return Ok(());
         }
+        let mut state = self.load().await?;
+        let old = serde_json::to_vec(&state)?;
+        let events = state.events(catalog);
+        if let Some(last) = events.last() {
+            self.send(last, events.len(), state.incidents.len()).await?;
+        }
+        self.save(&state, old).await?;
+        self.first_scan = false;
+        Ok(())
+    }
+
+    async fn load(&self) -> Result<Delivery> {
         let path = self.path.clone();
-        let mut state: Delivery = tokio::task::spawn_blocking(move || -> Result<Delivery> {
+        tokio::task::spawn_blocking(move || -> Result<Delivery> {
             let database = path.with_file_name("update-session-turso-v1.db");
             if let Some(rows) =
                 shelllist_update_store::Store::read_namespace(&database, "delivery", false)?
@@ -59,33 +75,69 @@ impl Publisher {
                     .unwrap_or_default(),
             )
         })
-        .await??;
+        .await?
+    }
+
+    async fn save(&self, state: &Delivery, old: Vec<u8>) -> Result<()> {
+        let bytes = serde_json::to_vec(state)?;
+        if bytes == old {
+            return Ok(());
+        }
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let database = path.with_file_name("update-session-turso-v1.db");
+            shelllist_update_store::Store::open(&database, true, false)?.replace(
+                "delivery",
+                &[("session".into(), String::from_utf8(bytes.clone())?)],
+            )?;
+            shelllist_daemon_core::write_bytes_atomic(
+                &path,
+                &bytes,
+                shelllist_daemon_core::AtomicFilePolicy::PRIVATE,
+            )?;
+            Ok(())
+        })
+        .await
+        .context("Join update delivery persistence")?
+    }
+
+    /// One notification when the pending set changes; none while it is
+    /// unchanged, after a restart, or while nothing is pending.
+    pub(super) async fn announce(&mut self, set: &PendingSet) -> Result<()> {
+        let mut state = self.load().await?;
         let old = serde_json::to_vec(&state)?;
-        let events = state.events(catalog);
-        if let Some(last) = events.last() {
-            self.send(last, events.len(), state.incidents.len()).await?;
+        let id = (!set.items.is_empty()).then(|| set.id.clone());
+        if id.is_some() && id != state.pending {
+            let (summary, body) = super::pending::announcement(set);
+            let notification = IncomingNotification {
+                app_name: "Shelllist Updates".into(),
+                app_icon: "shelllist-updates".into(),
+                summary,
+                body,
+                actions: if self.service.durable_updates() {
+                    vec![NotificationAction {
+                        key: "default".into(),
+                        label: "Open Updates".into(),
+                    }]
+                } else {
+                    vec![]
+                },
+                hints: NotificationHints {
+                    desktop_entry: "shelllist-updates".into(),
+                    urgency: 1,
+                    category: "system.update".into(),
+                    suppress_sound: true,
+                    ..Default::default()
+                },
+                expire_timeout: -1,
+            };
+            let key = format!("updates:pending:{}", set.id);
+            self.service
+                .notify_update_once(key, String::new(), notification)
+                .await?;
         }
-        let bytes = serde_json::to_vec(&state)?;
-        if bytes != old {
-            let path = self.path.clone();
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                let database = path.with_file_name("update-session-turso-v1.db");
-                shelllist_update_store::Store::open(&database, true, false)?.replace(
-                    "delivery",
-                    &[("session".into(), String::from_utf8(bytes.clone())?)],
-                )?;
-                shelllist_daemon_core::write_bytes_atomic(
-                    &path,
-                    &bytes,
-                    shelllist_daemon_core::AtomicFilePolicy::PRIVATE,
-                )?;
-                Ok(())
-            })
-            .await
-            .context("Join update delivery persistence")??;
-        }
-        self.first_scan = false;
-        Ok(())
+        state.pending = id;
+        self.save(&state, old).await
     }
 
     async fn send(&self, last: &Entry, count: usize, unresolved: usize) -> Result<()> {
@@ -430,6 +482,40 @@ mod tests {
             reconcile_manual(&mut publisher, root).await;
             assert_eq!(engine.active().await.len(), active.len());
         }
+    }
+
+    #[tokio::test]
+    async fn a_pending_set_is_announced_once_including_across_restarts() {
+        use super::super::pending::tests::set;
+        use crate::notification::tests::NotificationEngine;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let engine = NotificationEngine::persistent(root.join("notifications.db"))
+            .await
+            .unwrap();
+        let service = NotificationService::native(engine.clone());
+        let publisher = || Publisher {
+            service: service.clone(),
+            path: root.join("delivery.json"),
+            first_scan: true,
+        };
+        let six = set(&[("sops-nix", 128), ("NixOS", 112)]);
+        let mut first = publisher();
+        for _ in 0..2 {
+            first.announce(&six).await.unwrap();
+        }
+        let active = engine.active().await;
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].summary, "2 updates pending");
+        assert!(active[0].body.contains("sops-nix, 128 days"));
+        // A restarted session remembers the set it already announced.
+        publisher().announce(&six).await.unwrap();
+        assert_eq!(engine.active().await.len(), 1);
+        // Nothing pending is silent; a set that returns or changes is new.
+        publisher().announce(&set(&[])).await.unwrap();
+        assert_eq!(engine.active().await.len(), 1);
+        publisher().announce(&set(&[("NixOS", 113)])).await.unwrap();
+        assert_eq!(engine.active().await.len(), 2);
     }
 
     fn entry(name: &str, incident: Option<&str>) -> Entry {

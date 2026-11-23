@@ -43,6 +43,8 @@ pub fn recent(stamp: u64, now: u64, interval: u64) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Job {
     Check(bool),
+    /// Observation only: publish the pending set and record the check.
+    CheckOnly,
     Run,
     CatchUp,
     Apply,
@@ -68,6 +70,7 @@ impl Job {
                 );
                 Self::Approve(PathBuf::from(&rest[0]))
             }
+            ("check", []) => Self::CheckOnly,
             ("run-delayed", []) => Self::Run,
             ("catch-up-delayed", []) => Self::CatchUp,
             ("apply-delayed", []) => Self::Apply,
@@ -93,6 +96,7 @@ impl Job {
     pub fn operation(&self) -> &'static str {
         match self {
             Self::Check(_) => "check-delayed",
+            Self::CheckOnly => "check",
             Self::Run => "run-delayed",
             Self::CatchUp => "catch-up-delayed",
             Self::Apply => "apply-delayed",

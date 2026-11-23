@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 /// Actions without arguments and the unit each one starts.
 pub const UNITS: [(&str, &str); 4] = [
     ("check-system", "nixos-update-check-all.service"),
-    ("check-ai-tools", "nixos-ai-tools-update.service"),
+    ("check-ai-tools", "nixos-ai-tools-check.service"),
     (
         "check-applications",
         "nixos-update-application-releases.service",
@@ -102,7 +102,7 @@ mod tests {
     fn actions_map_only_to_fixed_units_and_known_tools() {
         assert_eq!(
             unit(json!({"action":"check-ai-tools"})).unwrap().1,
-            "nixos-ai-tools-update.service"
+            "nixos-ai-tools-check.service"
         );
         assert_eq!(
             unit(json!({"action":"retry-tool","tool":"codex"}))
@@ -146,5 +146,37 @@ mod tests {
         }
         let tools = include_str!("../../../nix/tool-updates.nix");
         assert!(tools.contains("\"nixos-ai-tools-retry@\""));
+        assert!(tools.contains("nixos-ai-tools-check ="));
+        // A check never builds: the AI-tool unit that activates is not a check.
+        assert!(!module.contains("nixos-ai-tools-update.service"));
+    }
+
+    #[test]
+    fn the_only_update_timer_is_the_check_only_daily_check() {
+        let system = include_str!("../../../nix/system-updates.nix");
+        let tools = include_str!("../../../nix/tool-updates.nix");
+        assert!(
+            !tools.contains("systemd.timers") && !tools.contains("systemdLib.timer"),
+            "AI tools have no timer"
+        );
+        let timers: Vec<_> = system
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("timers."))
+            .collect();
+        assert_eq!(timers.len(), 1, "{timers:?}");
+        assert!(timers[0].starts_with("nixos-update-check ="));
+        assert_eq!(system.matches("systemdLib.timer").count(), 1);
+        for removed in [
+            "run-delayed",
+            "catch-up-delayed",
+            "check-delayed",
+            "OnUnitActiveSec",
+        ] {
+            assert!(!system.contains(removed), "{removed}");
+        }
+        // The timer's unit checks first, then only observes.
+        assert!(system.contains("update-worker check-due"));
+        assert!(system.contains("bin/ai-tools check\""));
+        assert!(system.contains("bin/update-worker check\""));
     }
 }

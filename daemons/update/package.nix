@@ -76,6 +76,7 @@ let
         ./scripts
         # Embedded by the session action/polkit contract test.
         ./nix/session-module.nix
+        ./nix/system-updates.nix
         ./nix/tool-updates.nix
       ];
     };

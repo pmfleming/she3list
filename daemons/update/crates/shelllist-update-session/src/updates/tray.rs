@@ -8,13 +8,42 @@ impl Drop for Guard {
         self.0.shutdown();
     }
 }
+impl Guard {
+    /// Always current, independent of whether a notification was dismissed.
+    pub(super) async fn summarize(&self, summary: String) {
+        self.0
+            .update(|tray| {
+                if tray.summary != summary {
+                    tray.summary = summary;
+                }
+            })
+            .await;
+    }
+}
 
 pub(super) async fn start() -> anyhow::Result<Guard> {
     use ksni::TrayMethods;
-    Ok(Guard(Tray.assume_sni_available(true).spawn().await?))
+    Ok(Guard(
+        Tray {
+            summary: String::new(),
+        }
+        .assume_sni_available(true)
+        .spawn()
+        .await?,
+    ))
 }
 
-struct Tray;
+pub(super) struct Tray {
+    summary: String,
+}
+/// "6 pending · most behind 128 d · reboot needed", or the plain description.
+pub(super) fn description(summary: &str) -> String {
+    if summary.is_empty() {
+        "Review recent system and AI-tool updates".into()
+    } else {
+        summary.into()
+    }
+}
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
         "shelllist-updates".into()
@@ -34,7 +63,7 @@ impl ksni::Tray for Tray {
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             title: "Shelllist Updates".into(),
-            description: "Review recent system and AI-tool updates".into(),
+            description: description(&self.summary),
             ..Default::default()
         }
     }

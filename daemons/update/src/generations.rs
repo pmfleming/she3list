@@ -468,7 +468,12 @@ fn current_system(config: &Config, booted: &Path, result: &mut Value) {
 
 /// Days since the provider first offered a version newer than `installed`;
 /// zero when the installed version is the newest one observed.
-fn behind(policy: &Policy, candidates: &[Candidate], installed: Option<&str>, now: u64) -> Value {
+pub(crate) fn behind(
+    policy: &Policy,
+    candidates: &[Candidate],
+    installed: Option<&str>,
+    now: u64,
+) -> Value {
     let observed: Vec<&Candidate> = candidates.iter().filter(|c| c.matches(policy)).collect();
     let Some(latest) = observed.iter().max_by_key(|c| c.sequence) else {
         return Value::Null;

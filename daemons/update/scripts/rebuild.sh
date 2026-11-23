@@ -461,6 +461,12 @@ else
   printf 'Warning: deployment succeeded, but no new unattended-update baseline was approved.\n' >&2
   [[ $baseline_policy != require-baseline ]] || exit 1
 fi
+# Package and base-input versions were observed while resolving packages, so
+# this rebuild counts as the day's update check: record it and publish the
+# pending set for the new system. Display only; never fails a deployment.
+stage 'Recording the update check'
+/run/wrappers/bin/sudo "$source_state_helper" check || \
+  printf 'Warning: the update check could not be recorded.\n' >&2
 close_stage
 stages_closed=true
 rebuild_stage=complete

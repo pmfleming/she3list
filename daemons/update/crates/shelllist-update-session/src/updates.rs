@@ -20,6 +20,7 @@ pub mod manual;
 #[cfg(test)]
 mod manual_tests;
 pub mod overview;
+mod pending;
 mod reader;
 mod snapshot;
 mod tray;
@@ -78,7 +79,7 @@ async fn monitor_path(
         last_revision: None,
         delivered_revision: None,
     });
-    let _tray = if enabled {
+    let tray = if enabled {
         tray::start()
             .await
             .map_err(|error| tracing::warn!(%error, "Update tray unavailable"))
@@ -88,6 +89,7 @@ async fn monitor_path(
     };
     let mut watch = watch::Watch::new();
     let mut manual_watch = watch::Watch::new_rebuilds();
+    let mut pending = PendingMonitor::default();
     loop {
         watch.refresh(&directory);
         if let Some(path) = &manual_directory {
@@ -105,7 +107,58 @@ async fn monitor_path(
         {
             tracing::warn!(error = %format_args!("{error:#}"), "Update history refresh unavailable");
         }
+        if let Some(history) = &mut history {
+            pending
+                .refresh(&directory, history.publisher.as_mut(), tray.as_ref())
+                .await;
+        }
         tokio::select! { _ = watch.wait() => {}, _ = manual_watch.wait(), if manual_directory.is_some() => {} }
+    }
+}
+
+/// The tray summary and the one notification per new pending set.
+#[derive(Default)]
+struct PendingMonitor {
+    shown: Option<String>,
+    announced: Option<String>,
+}
+impl PendingMonitor {
+    async fn refresh(
+        &mut self,
+        directory: &Path,
+        publisher: Option<&mut desktop::Publisher>,
+        tray: Option<&tray::Guard>,
+    ) {
+        let set = match pending::read(directory) {
+            Ok(set) => set,
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "Pending update set unavailable");
+                None
+            }
+        };
+        let reboot = pending::reboot_needed(
+            Path::new("/run/current-system"),
+            Path::new("/run/booted-system"),
+        );
+        let summary = pending::summary(set.as_ref(), reboot);
+        if self.shown.as_ref() != Some(&summary) {
+            if let Some(tray) = tray {
+                tray.summarize(summary.clone()).await;
+            }
+            self.shown = Some(summary);
+        }
+        let (Some(set), Some(publisher)) = (set, publisher) else {
+            return;
+        };
+        if self.announced.as_ref() == Some(&set.id) {
+            return;
+        }
+        match publisher.announce(&set).await {
+            Ok(()) => self.announced = Some(set.id),
+            Err(error) => {
+                tracing::warn!(error = %format_args!("{error:#}"), "Pending update notification unavailable")
+            }
+        }
     }
 }
 

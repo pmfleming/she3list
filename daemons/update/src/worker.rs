@@ -96,6 +96,11 @@ async fn dispatch<M: vendor::discovery::Metadata>(
     status: &mut Status,
     metadata: Option<&M>,
 ) -> Result<Outcome> {
+    if *job == Job::CheckOnly {
+        // Observation never takes the deployment lock: a rebuild records its
+        // own check while it still holds that lock.
+        return Ok(Outcome::code(crate::pending::run(config, status)?));
+    }
     let Job::Vendor(operation) = job else {
         return Ok(Outcome::code(
             System {

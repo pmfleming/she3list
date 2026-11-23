@@ -12,7 +12,27 @@ let
     // {
       inherit description;
     };
-  onACPower = service: service // { unitConfig.ConditionACPower = true; };
+  # Observation steps are best effort ("-"): a failed source is recorded in
+  # its own ledger and the final step still records the check and publishes
+  # the pending set, naming what could not be read.
+  checkService =
+    description:
+    systemdLib.nixBuildService {
+      ExecStart = [
+        "-${updateWorker}/bin/update-worker check-packages"
+        "-${updateWorker}/bin/update-worker check-applications"
+        "-${updateWorker}/bin/ai-tools check"
+        "${updateWorker}/bin/update-worker check"
+      ];
+      StateDirectory = [
+        "nixos-delayed-updates-v2"
+        "nixos-ai-tools"
+      ];
+      TimeoutStartSec = "30min";
+    }
+    // {
+      inherit description;
+    };
 in
 {
   # Rebuild invokes approval directly to pass its private source manifest. The
@@ -54,7 +74,8 @@ in
           RestrictAddressFamilies = [ "AF_UNIX" ];
         };
       };
-      nixos-package-availability = mkService "Observe package versions independently of rebuild approval" "check-packages";
+      # Also started on request ("check-packages"); the daily check runs the same step.
+      nixos-package-availability = mkService "Observe package versions and base inputs independently of rebuild approval" "check-packages";
       "nixos-update-observations@" = {
         description = "Read public update observations for one local connection";
         serviceConfig = {
@@ -90,17 +111,24 @@ in
         };
       };
 
-      # One process discovers, matures, builds, and stages the delayed lane.
-      # There is no OnSuccess apply chain: a skipped check is not an update.
-      nixos-update-delayed = onACPower (
-        mkService "Quarantine, build, and stage remote NixOS input updates for next boot" "run-delayed"
-      );
+      # The background check only observes: package versions, base inputs,
+      # application releases and AI-tool releases, then the pending set. It
+      # never builds, stages or activates. Nothing is retried; the next check
+      # is after the next boot or a day later. `check-due` skips (exit 1) when
+      # this boot already checked within the last day, including a rebuild.
+      nixos-update-check =
+        let
+          service = checkService "Check for NixOS, package and AI-tool updates (no builds)";
+        in
+        service
+        // {
+          serviceConfig = service.serviceConfig // {
+            ExecCondition = "${updateWorker}/bin/update-worker check-due";
+          };
+        };
 
-      nixos-update-delayed-catchup = onACPower (
-        mkService "Retry an overdue delayed NixOS update check on AC power" "catch-up-delayed"
-      );
-
-      nixos-update-check-all = mkService "Check quarantined remote NixOS flake updates" "check-delayed manual";
+      # "Check now" from the panel: the same check without the daily condition.
+      nixos-update-check-all = checkService "Check now for NixOS, package and AI-tool updates (no builds)";
 
       nixos-update-apply-delayed = mkService "Stage a checked NixOS update for next boot" "apply-delayed";
 
@@ -128,35 +156,16 @@ in
       };
     };
 
-    timers = {
-      nixos-package-availability = systemdLib.timer "Observe configured package sources hourly" {
-        OnBootSec = "5min";
-        OnUnitActiveSec = "1h";
-        Persistent = false;
-      };
-      nixos-update-application-releases = systemdLib.timer "Refresh cached application release metadata" {
-        OnBootSec = "10min";
-        OnUnitActiveSec = "1h";
-        RandomizedDelaySec = "5min";
-        Persistent = false;
-      };
-
-      nixos-update-delayed = systemdLib.timer "Check quarantined NixOS flake inputs daily" {
-        OnCalendar = "*-*-* 03:00:00";
-        AccuracySec = "30m";
-        RandomizedDelaySec = "30m";
-        Unit = "nixos-update-delayed.service";
-      };
-
-      nixos-update-delayed-catchup =
-        systemdLib.timer "Retry overdue delayed NixOS update checks when AC power is available"
-          {
-            OnCalendar = "*:0/30";
-            AccuracySec = "1m";
-            Persistent = false;
-            RandomizedDelaySec = "5m";
-            Unit = "nixos-update-delayed-catchup.service";
-          };
+    # The only update timer. It wakes shortly after boot and hourly by the wall
+    # clock (so suspend never postpones a due check by more than an hour);
+    # `check-due` lets one check per boot, then one per day, run.
+    timers.nixos-update-check = systemdLib.timer "Check for updates after boot, then daily" {
+      OnBootSec = "3min";
+      OnCalendar = "hourly";
+      RandomizedDelaySec = "5min";
+      AccuracySec = "1min";
+      Persistent = false;
+      Unit = "nixos-update-check.service";
     };
   };
 }

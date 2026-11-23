@@ -11,6 +11,7 @@ pub mod locks;
 pub mod manifest;
 mod nix_cli;
 pub mod package_plan;
+pub mod pending;
 pub mod policy;
 pub mod policy_service;
 pub mod process;

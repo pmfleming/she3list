@@ -32,7 +32,7 @@ fn print(value: impl std::fmt::Display) -> Result<i32> {
     println!("{value}");
     Ok(0)
 }
-const HELP: &str = "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime | export-state";
+const HELP: &str = "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check | check-due | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime | export-state";
 
 pub async fn worker(args: &[String]) -> Result<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -80,6 +80,15 @@ async fn inspect(words: &[&str], args: &[String]) -> Result<Option<i32>> {
             print(serde_json::to_string(&ledger)?)?
         }
         ["source", ..] => print(manifest::command(&config()?, &args[1..]).await?)?,
+        // systemd ExecCondition: 0 runs the background check, 1 skips it.
+        ["check-due"] => {
+            let due =
+                crate::pending::due(&config()?, crate::job::now(), &crate::pending::boot_id()?)?;
+            if !due {
+                println!("Checked during this boot within the last day; skipping.");
+            }
+            i32::from(!due)
+        }
         ["status"] | ["status", "--json"] => {
             crate::status::print(&config()?, args.len() == 2).await?;
             0
