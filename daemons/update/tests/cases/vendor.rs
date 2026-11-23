@@ -715,6 +715,42 @@ async fn retention_removes_abandoned_candidates_but_keeps_current_and_previous()
         assert!(target.exists());
     }
 }
+
+#[tokio::test]
+async fn update_uses_the_shown_tool_release_and_refuses_a_changed_observation() {
+    let (mut h, _) = Harness::pending_upgrade().await;
+    assert_eq!(h.run(&[Tool::Claude], true).await, 0);
+    let release = h.state(Tool::Claude).latest_release.unwrap();
+    let target = release.fingerprint(&h.f.config.vendor).unwrap();
+    let apply = Job::Vendor(Operation::Apply([(Tool::Claude, target.clone())].into()));
+    h.publish(Tool::Claude, "1.2.5");
+    assert_eq!(
+        worker::execute_with_metadata(&h.f.config, apply, Some(&h.metadata))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        h.state(Tool::Claude).installed_version.as_deref(),
+        Some("1.2.4")
+    );
+    assert_eq!(h.run(&[Tool::Claude], true).await, 0);
+    let builds = h.calls();
+    let stale = Job::Vendor(Operation::Apply([(Tool::Claude, target)].into()));
+    assert_eq!(
+        worker::execute_with_metadata(&h.f.config, stale, Some(&h.metadata))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(h.calls(), builds);
+    assert!(
+        h.state(Tool::Claude)
+            .error
+            .unwrap()
+            .contains("observed release changed")
+    );
+}
 #[tokio::test]
 async fn corrupt_state_and_busy_tools_do_not_abort_other_updates_or_overwrite_owners() {
     let h = Harness::new();

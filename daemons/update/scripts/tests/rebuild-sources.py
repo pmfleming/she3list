@@ -21,7 +21,8 @@ with tempfile.TemporaryDirectory() as temporary:
     flake = root / "flake"
     flake.mkdir()
     (flake / "flake.nix").write_text("before\n")
-    (flake / "flake.lock").write_text("{}\n")
+    original_lock = '{"nodes":{"root":{"inputs":{}}},"root":"root","version":7}\n'
+    (flake / "flake.lock").write_text(original_lock)
     subprocess.run(["git", "init", "-q", str(flake)], check=True)
     subprocess.run(["git", "-C", str(flake), "add", "."], check=True)
     subprocess.run(["git", "-C", str(flake), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
@@ -65,6 +66,12 @@ esac
 ''')
     executable("nix", '''
 if [ "$1" = path-info ]; then exit 1; fi
+if [ "$1" = store ] && [ "$2" = add-path ]; then
+  snapshot="$(dirname "$3")/immutable"
+  cp -a -- "$3" "$snapshot"
+  printf '%s\n' "$snapshot"
+  exit
+fi
 [ "$1" = build ]
 source=${2#path:}
 source=${source%#*}
@@ -188,6 +195,7 @@ else:
     for old, new in {
         "@CONFIG_DIRECTORY@": str(flake),
         "$system_path == /nix/store/*": f"$system_path == {root}/*",
+        "$snapshot_store == /nix/store/*": '$snapshot_store == "${TMPDIR:-/tmp}/"*',
         "@SOURCE_STATE_HELPER@": str(approval),
         "@APPROVAL_HELPER@": str(approval),
         "@REPORT_HELPER@": str(scripts / "rebuild-report.py"),
@@ -213,7 +221,10 @@ else:
     environment.pop("NIXOS_LOCAL_BUILD_HELPER", None)
     environment.pop("NIXOS_DEPLOYMENT_LOCK_HELPER", None)
     result = subprocess.run(["bash", str(script)], env=environment, text=True, capture_output=True)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 0, (
+        result.stdout + result.stderr
+        + "".join(path.read_text() for path in (root / "state/nixos-rebuild").glob("*.failed.log"))
+    )
     checked, switched, post = events.read_text().splitlines()
     assert switched == "switch " + str(active_system)
     frozen = checked.removeprefix("check ")
@@ -223,7 +234,7 @@ else:
     cache = root / "state/nixos-rebuild/check-cache"
     assert len(list(cache.glob("entry-*/checks"))) == 1
     assert (flake / "flake.nix").read_text() == "later edit\n"
-    assert (flake / "flake.lock").read_text() == "{}\n"
+    assert (flake / "flake.lock").read_text() == original_lock
     assert "baseline not approved: sources changed during build" in result.stdout
     assert "REBUILD SUCCESS WITH WARNINGS" in result.stdout
     logs = root / "state/nixos-rebuild"

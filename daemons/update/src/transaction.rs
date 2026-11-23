@@ -46,6 +46,7 @@ pub enum Phase {
     Prepared,
     LockInstalled,
     ProfileInstalled,
+    Activating,
     BootStaged,
     Committed,
 }
@@ -167,6 +168,9 @@ impl Transaction {
         self.phase(config, Phase::LockInstalled)?;
         set_profile(runner, &config.system_profile, &self.candidate.system).await?;
         self.phase(config, Phase::ProfileInstalled)?;
+        if self.activation == Activation::Switch {
+            self.phase(config, Phase::Activating)?;
+        }
         runner
             .run(
                 self.candidate.system.join("bin/switch-to-configuration"),
@@ -181,6 +185,13 @@ impl Transaction {
             file_hash(&config.flake_directory.join("flake.lock"))? == self.candidate.lock_hash,
             "installed lock differs from verified candidate"
         );
+        if self.activation == Activation::Switch {
+            ensure!(
+                fs::canonicalize(&config.active_system)? == self.candidate.system
+                    && fs::canonicalize(&config.system_profile)? == self.candidate.system,
+                "activation did not select the built system"
+            );
+        }
         write_approval(config, &self.candidate)?;
         self.phase(config, Phase::Committed)
     }
@@ -201,6 +212,40 @@ impl Transaction {
             "committed transaction must be finalized, not rolled back"
         );
         let cleanup = runner.cleanup();
+        if self.activation == Activation::Switch {
+            if fs::canonicalize(&config.system_profile).ok().as_ref() != Some(&self.original_system)
+            {
+                set_profile(&cleanup, &config.system_profile, &self.original_system).await?;
+            }
+            if matches!(
+                self.phase,
+                Phase::ProfileInstalled | Phase::Activating | Phase::BootStaged
+            ) || fs::canonicalize(&config.active_system).ok().as_ref()
+                != Some(&self.original_system)
+            {
+                cleanup
+                    .run(
+                        self.original_system.join("bin/switch-to-configuration"),
+                        &["switch"],
+                    )
+                    .await?;
+            }
+            ensure!(
+                fs::canonicalize(&config.active_system)? == self.original_system
+                    && fs::canonicalize(&config.system_profile)? == self.original_system,
+                "the original system could not be verified after recovery"
+            );
+            // Runtime recovery must proceed even if the owner edited or removed
+            // their working-tree lock while the switch ran.
+            if self.candidate.lock_hash != hash(&self.original_lock)
+                && file_hash(&config.flake_directory.join("flake.lock"))
+                    .is_ok_and(|hash| hash == self.candidate.lock_hash)
+            {
+                install_lock(config, &self.original_lock)?;
+            }
+            self.restore_metadata(config)?;
+            return remove(&Self::path(config));
+        }
         let live_hash = file_hash(&config.flake_directory.join("flake.lock"))?;
         ensure!(
             live_hash == self.candidate.lock_hash || live_hash == hash(&self.original_lock),
@@ -220,6 +265,29 @@ impl Transaction {
         }
         self.restore_metadata(config)?;
         remove(&Self::path(config))
+    }
+}
+
+/// Finish a previously committed update or restore an incomplete activation.
+/// The caller owns the deployment lock throughout.
+pub async fn recover(config: &Config, runner: &Runner) -> Result<()> {
+    let Some(mut tx) = Transaction::load(config)? else {
+        return Ok(());
+    };
+    if tx.phase == Phase::BootStaged
+        && fs::canonicalize(&config.active_system).is_ok_and(|system| system == tx.candidate.system)
+        && file_hash(&config.flake_directory.join("flake.lock"))
+            .is_ok_and(|hash| hash == tx.candidate.lock_hash)
+        && (tx.activation != Activation::Switch
+            || fs::canonicalize(&config.system_profile)
+                .is_ok_and(|system| system == tx.candidate.system))
+    {
+        tx.publish(config)?;
+    }
+    if tx.phase == Phase::Committed {
+        remove(&Transaction::path(config))
+    } else {
+        tx.rollback(config, runner).await
     }
 }
 

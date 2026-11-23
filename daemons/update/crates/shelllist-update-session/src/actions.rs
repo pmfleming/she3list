@@ -123,8 +123,10 @@ mod tests {
             assert!(!system.contains(removed), "{removed}");
         }
         // The timer's unit checks first, then only observes.
-        assert!(system.contains("update-worker check-due"));
-        assert!(system.contains("bin/ai-tools check\""));
-        assert!(system.contains("bin/update-worker check\""));
+        assert!(system.contains("update-worker check-all"));
+        assert!(
+            system.contains("nixos-update-check = checkService") && system.contains("\" daily\"")
+        );
+        assert!(!system.contains("bin/ai-tools update"));
     }
 }

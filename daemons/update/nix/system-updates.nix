@@ -12,23 +12,15 @@ let
     // {
       inherit description;
     };
-  # Observation steps are best effort ("-"): a failed source is recorded in
-  # its own ledger and the final step still records the check and publishes
-  # the pending set, naming what could not be read.
   checkService =
-    description:
+    description: arguments:
     systemdLib.nixBuildService {
-      ExecStart = [
-        "-${updateWorker}/bin/update-worker check-packages"
-        "-${updateWorker}/bin/update-worker check-applications"
-        "-${updateWorker}/bin/ai-tools check"
-        "${updateWorker}/bin/update-worker check"
-      ];
+      ExecStart = "${updateWorker}/bin/update-worker check-all${arguments}";
       StateDirectory = [
         "nixos-delayed-updates-v2"
         "nixos-ai-tools"
       ];
-      TimeoutStartSec = "30min";
+      TimeoutStartSec = "31min";
     }
     // {
       inherit description;
@@ -114,21 +106,12 @@ in
       # The background check only observes: package versions, base inputs,
       # application releases and AI-tool releases, then the pending set. It
       # never builds, stages or activates. Nothing is retried; the next check
-      # is after the next boot or a day later. `check-due` skips (exit 1) when
-      # this boot already checked within the last day, including a rebuild.
-      nixos-update-check =
-        let
-          service = checkService "Check for NixOS, package and AI-tool updates (no builds)";
-        in
-        service
-        // {
-          serviceConfig = service.serviceConfig // {
-            ExecCondition = "${updateWorker}/bin/update-worker check-due";
-          };
-        };
+      # is after the next boot or a day later. The worker reserves the attempt
+      # before reading any sources.
+      nixos-update-check = checkService "Check for NixOS, package and AI-tool updates (no builds)" " daily";
 
       # "Check now" from the panel: the same check without the daily condition.
-      nixos-update-check-all = checkService "Check now for NixOS, package and AI-tool updates (no builds)";
+      nixos-update-check-all = checkService "Check now for NixOS, package and AI-tool updates (no builds)" "";
 
       # The owner's Update (session action "update"). %i is the identity of a
       # plan the worker published; the worker recomputes the pending set and
@@ -188,11 +171,10 @@ in
 
     # The only update timer. It wakes shortly after boot and hourly by the wall
     # clock (so suspend never postpones a due check by more than an hour);
-    # `check-due` lets one check per boot, then one per day, run.
+    # The worker uses elapsed boot time to admit one attempt per day.
     timers.nixos-update-check = systemdLib.timer "Check for updates after boot, then daily" {
       OnBootSec = "3min";
       OnCalendar = "hourly";
-      RandomizedDelaySec = "5min";
       AccuracySec = "1min";
       Persistent = false;
       Unit = "nixos-update-check.service";

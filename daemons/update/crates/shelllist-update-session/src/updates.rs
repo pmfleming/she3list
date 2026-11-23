@@ -35,7 +35,7 @@ pub async fn open(run_id: &str, token: Option<&str>) -> Result<()> {
         std::env::var_os("BAR_DAEMON_SHELLLIST").unwrap_or_else(|| "shelllist".into()),
     );
     if run_id.is_empty() {
-        command.args(["updates", "open"]);
+        command.args(["updates", "next"]);
     } else {
         command.args(["updates", "run", run_id]);
     }

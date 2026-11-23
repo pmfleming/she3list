@@ -52,7 +52,7 @@ let
       system_profile = "/nix/var/nix/profiles/system";
       delay_seconds = 3 * 24 * 60 * 60;
       check_seconds = 24 * 60 * 60;
-      stale_seconds = 4 * 60 * 60;
+      stale_seconds = 26 * 60 * 60;
       notify_interval = 6 * 60 * 60;
       notification_owner = notificationOwner;
     }

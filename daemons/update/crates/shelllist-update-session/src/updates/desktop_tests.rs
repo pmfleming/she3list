@@ -79,7 +79,7 @@ fn real_sni_registration_activation_and_watcher_restart() {
     );
     assert_eq!(
         std::fs::read_to_string(root.path().join("result")).unwrap(),
-        "updates\nopen\n"
+        "updates\nnext\n"
     );
 }
 

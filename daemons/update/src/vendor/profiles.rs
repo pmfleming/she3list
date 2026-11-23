@@ -125,8 +125,11 @@ impl Profiles<'_> {
             if target.tool != tool || state.latest_version.as_ref() != Some(&target.version) {
                 return None;
             }
-            let installed_version = state.installed_version.as_ref()?.parse::<Version>().ok()?;
             let target_version = target.version.parse::<Version>().ok()?;
+            let Some(version) = state.installed_version.as_ref() else {
+                return Some("available".into());
+            };
+            let installed_version = version.parse::<Version>().ok()?;
             let relation = match installed_version.cmp(&target_version) {
                 std::cmp::Ordering::Less => "newer",
                 std::cmp::Ordering::Greater => "ahead",

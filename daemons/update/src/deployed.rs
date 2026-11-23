@@ -130,12 +130,14 @@ pub async fn record(
         crate::nix_cli::add_root(runner, &root, Path::new(path)).await?;
     }
     fs::atomic_write(&directory.join(format!("{hash}.lock")), bytes, 0o644)?;
-    retire(&directory, &hash)?;
+    let approved =
+        crate::transaction::read_approval(config)?.and_then(|approval| approval.deployed_lock);
+    retire(&directory, &hash, approved.as_deref())?;
     Ok(hash)
 }
 
 /// Retire all but the newest locks (always keeping `current`) and their roots.
-fn retire(directory: &Path, current: &str) -> Result<()> {
+fn retire(directory: &Path, current: &str, approved: Option<&str>) -> Result<()> {
     let mut locks: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(directory)?
         .filter_map(|entry| entry.ok())
         .filter_map(|entry| {
@@ -151,9 +153,16 @@ fn retire(directory: &Path, current: &str) -> Result<()> {
     let kept: Vec<String> = locks
         .iter()
         .map(|(_, name)| name.clone())
-        .filter(|name| name != current)
-        .take(KEEP - 1)
+        .filter(|name| name != current && Some(name.as_str()) != approved)
+        .take(KEEP - 1 - usize::from(approved.is_some_and(|hash| hash != current)))
         .chain([current.to_owned()])
+        .chain(
+            approved
+                .filter(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+                .map(str::to_owned),
+        )
         .collect();
     for (_, name) in &locks {
         if !kept.contains(name) {

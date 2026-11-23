@@ -282,13 +282,29 @@ fn list(config: &Config, query: &Query, generations: &[Generation], revision: &s
 pub(crate) fn next_update(config: &Config, booted: &Path) -> Value {
     let now = crate::job::now();
     let previous = crate::pending::load(config).ok().flatten();
-    let set = crate::pending::compute(config, now, previous.as_ref());
-    let attempt = crate::update::last_attempt(config);
-    let plans = crate::update::plans(&set, attempt.as_ref());
+    let mut set = crate::pending::compute(config, now, previous.as_ref());
+    if let Some(previous) = previous.filter(|previous| previous.checked_at == set.checked_at) {
+        for issue in previous.errors {
+            if !set.errors.contains(&issue) {
+                set.errors.push(issue);
+            }
+        }
+        set.errors.truncate(64);
+    }
     let job = crate::status::jobs(&config.state_directory.join("jobs"))
         .remove("system")
-        .filter(|job| job["status"] == "running")
         .unwrap_or(Value::Null);
+    let mut attempt = crate::update::last_attempt(config);
+    if let Some(attempt) = &mut attempt
+        && attempt.outcome == "running"
+        && (job["status"] != "running" || job["operation"] != "update")
+    {
+        attempt.outcome = "interrupted".into();
+        attempt.error = Some(
+            "The update was interrupted. Check the current generation before trying again.".into(),
+        );
+    }
+    let plans = crate::update::plans(&set, attempt.as_ref());
     json!({"pending":set,"plans":plans,"attempt":attempt,"job":job,
         "blocked":crate::update::refusal(config).err(),
         "checked_at":crate::pending::last_check(config).ok().flatten().map(|c| c.at),
@@ -518,6 +534,21 @@ pub(crate) fn behind(
     };
     if Some(latest.version.as_str()) == installed {
         return json!({"days":0,"latest":latest.version,"since":null});
+    }
+    if installed.is_none() {
+        return json!({"days":null,"latest":latest.version,"since":null});
+    }
+    if latest.age_basis == crate::policy::AgeBasis::PackagePublication
+        && let Some(installed) = observed.iter().find(|candidate| {
+            Some(candidate.version.as_str()) == installed
+                && candidate.age_basis == crate::policy::AgeBasis::PackagePublication
+        })
+    {
+        let days = latest
+            .available_since
+            .saturating_sub(installed.available_since)
+            / 86400;
+        return json!({"days":days,"latest":latest.version,"since":null});
     }
     let floor = observed
         .iter()
@@ -863,16 +894,24 @@ mod tests {
     #[test]
     fn package_days_count_from_the_first_newer_version() {
         use crate::test_packages::{candidate, policy};
-        let versions = [
+        let mut versions = [
             candidate("1.0", 10),
             candidate("1.1", 12),
             candidate("1.2", 14),
         ];
-        let behind = |installed| super::behind(&policy(), &versions, installed, 20 * 86400);
-        assert_eq!(behind(Some("1.2"))["days"], 0);
-        assert_eq!(behind(Some("1.0"))["days"], 8);
-        assert_eq!(behind(Some("1.1"))["days"], 6);
-        assert_eq!(behind(None)["latest"], "1.2");
+        assert_eq!(
+            super::behind(&policy(), &versions, Some("1.0"), 20 * 86400)["days"],
+            4
+        );
+        for version in &mut versions {
+            version.age_basis = crate::policy::AgeBasis::FirstObservation;
+        }
+        let observed = |installed| super::behind(&policy(), &versions, installed, 20 * 86400);
+        assert_eq!(observed(Some("1.2"))["days"], 0);
+        assert_eq!(observed(Some("1.0"))["days"], 8);
+        assert_eq!(observed(Some("1.1"))["days"], 6);
+        assert_eq!(observed(None)["latest"], "1.2");
+        assert!(observed(None)["days"].is_null());
         assert_eq!(super::behind(&policy(), &[], Some("1.0"), 0), Value::Null);
     }
 

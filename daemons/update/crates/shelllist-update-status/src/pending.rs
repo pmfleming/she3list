@@ -41,6 +41,10 @@ pub struct WaitingItem {
     pub from: Option<String>,
     pub to: Option<String>,
     pub eligible_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind_days: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,7 +93,13 @@ impl PendingSet {
                 && optional(&i.to)
                 && i.target.as_deref().is_none_or(|target| field(target, 512))
         }) || !self.waiting.iter().all(|i| {
-            field(&i.key, 200) && field(&i.name, 160) && optional(&i.from) && optional(&i.to)
+            field(&i.key, 200)
+                && field(&i.name, 160)
+                && optional(&i.from)
+                && optional(&i.to)
+                && i.channel
+                    .as_deref()
+                    .is_none_or(|channel| field(channel, 80))
         }) {
             return reject("Invalid pending update item");
         }
@@ -102,7 +112,7 @@ impl PendingSet {
         Self::WIRE.encode(self)
     }
     pub fn most_behind(&self) -> Option<&PendingItem> {
-        self.items.iter().max_by_key(|i| i.behind_days.unwrap_or(0))
+        self.items.iter().max_by_key(|i| i.behind_days)
     }
     /// The one-line summary shared by the tray, notification and panel.
     pub fn summary(&self) -> String {

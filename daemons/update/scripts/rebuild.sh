@@ -299,6 +299,7 @@ sudo_keepalive_pid=$!
 
 stage 'Acquiring the shared deployment lock'
 acquire_deployment_lock
+/run/wrappers/bin/sudo "$source_state_helper" recover-deployment
 system_before=$(readlink -f /run/current-system 2>/dev/null || true)
 
 stage 'Resolving eligible package versions'
@@ -320,6 +321,10 @@ printf '%s\n' "$snapshot_json" | jq 'del(.sourceManifest)' >> "$log_file"
 snapshot_flake=$(jq -er .flake <<< "$snapshot_json")
 cp "$package_plan" "${snapshot_flake#path:}/.update-packages.json"
 rm -f -- "$package_plan"
+snapshot_store=$(nix store add-path "${snapshot_flake#path:}")
+[[ $snapshot_store == /nix/store/* ]]
+nix-store --add-root "$snapshot_dir/deployed-source" --indirect --realise "$snapshot_store" >/dev/null
+snapshot_flake=path:$snapshot_store
 if [[ $(jq -r '.baseline.eligible' <<< "$snapshot_json") == false ]]; then
   printf 'Baseline capture: %s\n' "$(jq -r '.baseline.reason' <<< "$snapshot_json")"
   [[ $baseline_policy != require-baseline ]] || exit 1

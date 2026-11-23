@@ -4,7 +4,7 @@
 //! retired: background work only checks (`pending`).
 use crate::{
     config::Config,
-    fs::{file_hash, hash, lock, remove},
+    fs::{hash, lock, remove},
     job::{Job, Phase, Status},
     process::Runner,
     source::{Source, Stage, as_user},
@@ -111,7 +111,10 @@ impl System<'_> {
             self.invalidate_readiness()?;
             return self.approve(manifest, deployed.as_deref()).await;
         }
-        self.recover().await?;
+        if Transaction::path(self.config).exists() {
+            self.status.phase(Phase::Recovering)?;
+            transaction::recover(self.config, self.runner).await?;
+        }
         self.retire_legacy()?;
         match job {
             Job::Update(plan) => crate::update::run(self, plan).await,
@@ -177,19 +180,27 @@ impl System<'_> {
         let source_hash = stage.identity()?;
         let mut approval = transaction::approval(stage.revision, system, &lock, source_hash);
         if let Some(path) = deployed {
-            // Recorded only inside the sudo-authorized rebuild that deployed it.
-            // Without it the approval stands; only the Update button is unavailable.
-            let recorded = async {
-                let bytes =
-                    crate::fs::read_bounded(path, 4 * 1024 * 1024, "deployed lock too large")?;
-                crate::deployed::record(self.config, self.runner, &bytes, &lock).await
-            };
-            match recorded.await {
-                Ok(hash) => approval.deployed_lock = Some(hash),
-                Err(error) => {
-                    eprintln!("Deployed sources not recorded; Update needs a rebuild: {error:#}")
-                }
+            let root = path
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("Deployed lock has no source directory"))?;
+            if nix::unistd::geteuid().is_root() {
+                ensure!(
+                    root.parent() == Some(Path::new("/nix/store"))
+                        && path.file_name().is_some_and(|name| name == "flake.lock")
+                        && fs::canonicalize(path)? == path,
+                    "The deployed lock must be in the immutable rebuild snapshot"
+                );
             }
+            let mut entries = crate::tree::entries(root)?;
+            entries.remove(crate::package_plan::SNAPSHOT_FILE);
+            entries.remove(".update-sources.json");
+            ensure!(
+                hash(&serde_json::to_vec(&entries)?) == approval.source_hash,
+                "The deployed source snapshot differs from the approved configuration"
+            );
+            let bytes = crate::fs::read_bounded(path, 4 * 1024 * 1024, "deployed lock too large")?;
+            approval.deployed_lock =
+                Some(crate::deployed::record(self.config, self.runner, &bytes, &lock).await?);
         }
         transaction::write_approval(self.config, &approval)?;
         self.retire_legacy()?;
@@ -206,6 +217,7 @@ impl System<'_> {
             stage.path.display(),
             self.config.host_name
         );
+        let preflight = format!("path:{}#rebuildPreflight", stage.path.display());
         let mut args = vec![
             "build".as_ref(),
             "--no-update-lock-file".as_ref(),
@@ -213,32 +225,10 @@ impl System<'_> {
             "--option".as_ref(),
             "pure-eval".as_ref(),
             "true".as_ref(),
+            preflight.as_ref(),
             target.as_ref(),
         ];
         args.extend_from_slice(options);
         self.runner.run("nix", &args).await
-    }
-    fn finish(&self) -> Result<()> {
-        self.retire_legacy()?;
-        remove(&Transaction::path(self.config))
-    }
-    async fn recover(&mut self) -> Result<()> {
-        let Some(mut tx) = Transaction::load(self.config)? else {
-            return Ok(());
-        };
-        self.invalidate_readiness()?;
-        self.status.phase(Phase::Recovering)?;
-        if tx.phase == transaction::Phase::Committed {
-            return self.finish();
-        }
-        if tx.phase == transaction::Phase::BootStaged
-            && fs::canonicalize(&self.config.active_system)? == tx.candidate.system
-            && file_hash(&self.config.flake_directory.join("flake.lock"))? == tx.candidate.lock_hash
-        {
-            tx.publish(self.config)?;
-            self.finish()
-        } else {
-            tx.rollback(self.config, self.runner).await
-        }
     }
 }

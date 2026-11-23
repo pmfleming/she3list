@@ -44,6 +44,10 @@ pub fn recent(stamp: u64, now: u64, interval: u64) -> bool {
 pub enum Job {
     /// Observation only: publish the pending set and record the check.
     CheckOnly,
+    /// Observe all sources. The timer variant is gated by time since boot.
+    CheckAll {
+        daily: bool,
+    },
     /// The owner's Update of one published plan (its 16-hex identity).
     Update(String),
     /// A rebuild's manifest and, optionally, the complete lock it deployed.
@@ -63,6 +67,8 @@ impl Job {
                 Self::Approve(PathBuf::from(&rest[0]), rest.get(1).map(PathBuf::from))
             }
             ("check", []) => Self::CheckOnly,
+            ("check-all", []) => Self::CheckAll { daily: false },
+            ("check-all", [schedule]) if schedule == "daily" => Self::CheckAll { daily: true },
             ("update", [plan]) => {
                 ensure!(
                     plan.len() == 16
@@ -81,21 +87,29 @@ impl Job {
         })
     }
     pub fn collision_code(&self) -> i32 {
-        if matches!(self, Self::Approve(..) | Self::Vendor(_) | Self::Update(_)) {
+        if matches!(
+            self,
+            Self::Approve(..) | Self::Vendor(_) | Self::Update(_) | Self::CheckAll { .. }
+        ) {
             75
         } else {
             0
         }
     }
     pub fn timeout(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(if self.is_ai() { 2700 } else { 21600 })
+        std::time::Duration::from_secs(match self {
+            Self::CheckAll { .. } => 1800,
+            _ if self.is_ai() => 2700,
+            _ => 21600,
+        })
     }
     pub fn operation(&self) -> &'static str {
         match self {
-            Self::CheckOnly => "check",
+            Self::CheckOnly | Self::CheckAll { .. } => "check",
             Self::Update(_) => "update",
             Self::Approve(..) => "approve-current",
             Self::Vendor(Operation::Stale) => "ai-stale",
+            Self::Vendor(Operation::Update(_, true)) => "ai-check",
             Self::Vendor(_) => "ai-update",
             Self::Runtime => "check-runtime",
         }

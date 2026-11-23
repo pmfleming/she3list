@@ -10,8 +10,7 @@ in
 {
   environment.systemPackages = [ vendorAiTools.updater ];
 
-  # No timers: the daily update check (system-updates.nix) runs `ai-tools check`,
-  # which observes provider releases and never builds or activates a tool.
+  # The daily update check (system-updates.nix) also observes provider releases.
   # The panel changes tools through Update. Root can also start this unit.
   systemd.services = {
     nixos-ai-tools-update =

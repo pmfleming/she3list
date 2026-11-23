@@ -180,10 +180,13 @@ impl Effect {
                     fs::copy(stage.join("flake.lock"), self.path("built-lock"))?;
                 }
             }
-            replace_link(
-                &self.path("candidate"),
-                Path::new(option(args, "--out-link")?),
-            )?;
+            let link = option(args, "--out-link")?;
+            if args.iter().any(|arg| arg.ends_with("#rebuildPreflight")) {
+                replace_link(&self.path("preflight"), Path::new(link))?;
+                replace_link(&self.path("candidate"), Path::new(&format!("{link}-1")))?;
+            } else {
+                replace_link(&self.path("candidate"), Path::new(link))?;
+            }
         }
         Ok(())
     }
@@ -298,6 +301,8 @@ impl Effect {
                 if self.role == "switch-candidate" {
                     fs::write(self.path("switch-mode"), format!("{}\n", args[0]))?;
                     self.pause("switch").await?;
+                } else {
+                    self.pause("restore").await?;
                 }
                 if args == ["switch"] {
                     replace_link(
@@ -308,6 +313,12 @@ impl Effect {
                         }),
                         &self.path("active"),
                     )?;
+                }
+                if self.role == "switch-candidate" && self.has("fail-after-switch") {
+                    if self.has("edit-lock-after-switch") {
+                        fs::write(self.path("flake/flake.lock"), "owner edit")?;
+                    }
+                    bail!("injected failure after switching the active system");
                 }
             }
             "local-build" => return self.helper(args),
@@ -353,7 +364,7 @@ impl Effect {
             "worker" => {
                 let config: update_worker::config::Config =
                     serde_json::from_slice(&fs::read(self.path("config.json"))?)?;
-                if args == ["retain-current"] {
+                if args == ["retain-current"] || args == ["recover-deployment"] {
                     return Ok(0);
                 }
                 if args == ["host-name"] {

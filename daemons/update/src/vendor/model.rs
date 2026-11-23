@@ -144,6 +144,8 @@ pub struct ToolState {
     pub phase: ToolPhase,
     pub installed_version: Option<String>,
     pub latest_version: Option<String>,
+    #[serde(default)]
+    pub latest_first_seen: Option<u64>,
     // Recomputed from receipts on each read; never trust a saved comparison.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub comparison: Option<String>,
@@ -169,6 +171,7 @@ impl ToolState {
             phase: ToolPhase::NeverChecked,
             installed_version: None,
             latest_version: None,
+            latest_first_seen: None,
             comparison: None,
             latest_release: None,
             origin: "bootstrap".into(),
@@ -220,7 +223,7 @@ impl ToolState {
                 self.tool,
                 self.error
                     .as_deref()
-                    .unwrap_or("no successful release check in four hours")
+                    .unwrap_or("no successful release check recently")
             )
         })
     }

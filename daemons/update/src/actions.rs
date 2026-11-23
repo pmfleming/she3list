@@ -18,9 +18,9 @@ pub async fn serve(config: &Config, runner: &Runner) -> Result<()> {
             .err()
             .map(|error| format!("{error:#}").chars().take(1000).collect()),
     };
-    std::io::stdout()
-        .lock()
-        .write_all(&serde_json::to_vec(&reply)?)?;
+    let mut output = std::io::stdout().lock();
+    output.write_all(&serde_json::to_vec(&reply)?)?;
+    output.flush()?;
     Ok(())
 }
 
@@ -29,11 +29,27 @@ async fn request(config: &Config, runner: &Runner, bytes: &[u8]) -> Result<()> {
         bytes.len() as u64 <= REQUEST_LIMIT,
         "Update action is too large"
     );
-    let (_, unit) = unit(serde_json::from_slice(bytes).context("Invalid update action")?)
-        .map_err(anyhow::Error::msg)?;
+    let params: serde_json::Value =
+        serde_json::from_slice(bytes).context("Invalid update action")?;
+    let (action, unit) = unit(params.clone()).map_err(anyhow::Error::msg)?;
     let Some(unit) = unit else {
         return crate::update::reboot(config, runner).await;
     };
+    if action == "update" {
+        let Some(_held) = crate::fs::lock(&config.deployment_lock, false)? else {
+            anyhow::bail!("A rebuild or update is already running");
+        };
+        crate::update::refusal(config).map_err(anyhow::Error::msg)?;
+        let previous = crate::pending::load(config).ok().flatten();
+        let set = crate::pending::compute(config, crate::job::now(), previous.as_ref());
+        let attempt = crate::update::last_attempt(config);
+        ensure!(
+            crate::update::plans(&set, attempt.as_ref())
+                .iter()
+                .any(|plan| params["plan"] == plan.id),
+            "The pending updates changed since they were shown; refresh and try again"
+        );
+    }
     runner
         .run(
             "systemctl",

@@ -177,7 +177,13 @@ impl RootInput {
                         .all(|(i, b)| i == 2 || b.is_ascii_digit())
             })
         });
-        if release { "stable" } else { "unstable" }
+        if self.reference().is_none() {
+            "custom"
+        } else if release {
+            "stable"
+        } else {
+            "unstable"
+        }
     }
     /// The flake reference whose newest revision this input would move to.
     /// Fixed commits and unsupported fetchers are never checked.
@@ -267,27 +273,75 @@ pub fn live_lock(config: &Config) -> Result<Value> {
     )?)?)
 }
 
-async fn metadata(runner: &Runner, reference: &str) -> Result<Value> {
+async fn metadata(runner: &Runner, input: &RootInput) -> Result<Value> {
+    // Fetch source metadata without resolving its flake graph. The checker's
+    // fetch attributes come from the validated reference, never a Nix expression
+    // or arbitrary fetcher options from the writable lock.
+    let mut fetch = serde_json::Map::new();
+    let keys: &[_] = if input.original["type"] == "git" {
+        &["type", "url", "ref"]
+    } else {
+        &["type", "owner", "repo", "ref"]
+    };
+    for &key in keys {
+        if let Some(value) = input.original.get(key) {
+            fetch.insert(key.into(), value.clone());
+        }
+    }
+    let attributes = serde_json::to_string(&serde_json::to_string(&fetch)?)?;
     let output = runner
         .run(
             "nix",
             &[
-                "flake",
-                "metadata",
+                "eval",
                 "--json",
-                "--no-write-lock-file",
-                reference,
+                "--impure",
+                "--expr",
+                &format!("builtins.fetchTree (builtins.fromJSON {attributes})"),
             ],
         )
         .await?;
-    let value: Value = serde_json::from_slice(&output)?;
-    Ok(value["locked"].clone())
+    let evidence: Value = serde_json::from_slice(&output)?;
+    let mut locked = input.locked.clone();
+    let attrs = locked
+        .as_object_mut()
+        .context("missing locked attributes")?;
+    for key in ["rev", "lastModified", "narHash", "revCount"] {
+        if let Some(value) = evidence.get(key) {
+            attrs.insert(key.to_owned(), value.clone());
+        } else {
+            attrs.remove(key);
+        }
+    }
+    Ok(locked)
+}
+
+/// Read the deployed input evidence for the active system whenever available.
+fn active_lock(config: &Config) -> Result<Option<Value>> {
+    let Some(approval) = crate::transaction::read_approval(config)? else {
+        return Ok(None);
+    };
+    let Some(hash) = approval.deployed_lock else {
+        return Ok(None);
+    };
+    if std::fs::canonicalize(&config.active_system).ok().as_ref() != Some(&approval.system) {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_slice(&crate::deployed::load(
+        config, &hash,
+    )?)?))
 }
 
 /// Network check of every remote root input. Each failure is recorded on its
 /// input and never hides the others. Requires the package directory's owner.
 pub async fn observe(config: &Config, runner: &Runner) -> Result<Ledger> {
-    let inputs = root_inputs(&live_lock(config)?, &config.manual_inputs)?;
+    let active = active_lock(config).ok().flatten();
+    let live_approved = active.is_some();
+    let lock = match active {
+        Some(lock) => lock,
+        None => live_lock(config)?,
+    };
+    let inputs = root_inputs(&lock, &config.manual_inputs)?;
     let directory = config.packages_directory();
     fs::private_directory(&directory)?;
     let _lock = fs::lock(&directory.join("inputs.lock"), true)?
@@ -302,13 +356,11 @@ pub async fn observe(config: &Config, runner: &Runner) -> Result<Ledger> {
             continue;
         };
         let result = async {
-            let locked = metadata(runner, &reference).await?;
             ensure!(
-                locked["type"] == input.locked["type"]
-                    && locked["owner"] == input.locked["owner"]
-                    && locked["repo"] == input.locked["repo"],
-                "upstream resolved to a different source"
+                input.original["type"] != "git" || live_approved,
+                "custom Git URL needs an approved lock before it can be checked"
             );
+            let locked = metadata(runner, input).await?;
             ledger.record(&input.name, &reference, &locked, crate::job::now())
         }
         .await;
@@ -354,7 +406,7 @@ pub struct BaseInput {
     pub latest: Option<Point>,
     /// The newest revision past its waiting period that is newer than installed.
     pub eligible: Option<Point>,
-    /// When the next newer revision leaves its waiting period.
+    /// When the displayed latest revision leaves its waiting period.
     pub eligible_at: Option<u64>,
     pub behind_days: Option<u64>,
     pub checked_at: Option<u64>,
@@ -407,9 +459,8 @@ pub fn describe(input: &RootInput, record: Option<&Record>, delay: u64, now: u64
             .max_by_key(|o| o.last_modified)
             .map(Point::of),
         eligible_at: newer()
-            .filter(|o| !matured(o))
-            .map(|o| o.first_seen.saturating_add(delay))
-            .min(),
+            .find(|o| latest == Some(*o) && !matured(o))
+            .map(|o| o.first_seen.saturating_add(delay)),
         behind_days: latest
             .zip(installed.as_ref())
             .map(|(latest, installed)| latest.last_modified.saturating_sub(installed.at) / DAY),
@@ -422,7 +473,11 @@ pub fn describe(input: &RootInput, record: Option<&Record>, delay: u64, now: u64
 
 /// Every remote root input of the live configuration lock, joined with the ledger.
 pub fn report(config: &Config, now: u64) -> Result<Vec<BaseInput>> {
-    let inputs = root_inputs(&live_lock(config)?, &config.manual_inputs)?;
+    let lock = match active_lock(config).ok().flatten() {
+        Some(lock) => lock,
+        None => live_lock(config)?,
+    };
+    let inputs = root_inputs(&lock, &config.manual_inputs)?;
     let ledger = Ledger::load(&config.packages_directory())?;
     Ok(inputs
         .iter()

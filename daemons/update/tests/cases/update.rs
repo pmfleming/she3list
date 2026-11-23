@@ -193,3 +193,34 @@ async fn failed_switch_restores_the_original_system() {
     assert!(!transaction::Transaction::path(&f.config).exists());
     assert_eq!(attempt(&f)["outcome"], "failed");
 }
+
+#[tokio::test]
+async fn switch_recovery_restores_runtime_and_preserves_a_concurrent_lock_edit() {
+    let f = approved().await;
+    let id = plan(&f);
+    f.mark("fail-after-switch");
+    f.mark("edit-lock-after-switch");
+    let error = f.system_job(Job::Update(id)).await.unwrap_err().to_string();
+    assert!(error.contains("previous system was restored"), "{error}");
+    assert_eq!(f.profile("active"), f.root().join("original"));
+    assert_eq!(f.profile("profile"), f.root().join("original"));
+    assert_eq!(f.read("flake/flake.lock"), b"owner edit");
+    assert!(!transaction::Transaction::path(&f.config).exists());
+}
+
+#[tokio::test]
+async fn failed_runtime_restoration_keeps_the_journal_until_explicit_recovery() {
+    let f = approved().await;
+    let id = plan(&f);
+    f.mark("fail-after-switch");
+    f.mark("fail-restore");
+    assert!(f.system_job(Job::Update(id)).await.is_err());
+    assert_eq!(attempt(&f)["outcome"], "partial");
+    assert!(transaction::Transaction::path(&f.config).exists());
+    assert_eq!(f.profile("active"), f.root().join("candidate"));
+    assert!(update::refusal(&f.config).unwrap_err().contains("recovery"));
+    fs::remove_file(f.root().join("fail-restore")).unwrap();
+    transaction::recover(&f.config, &f.runner).await.unwrap();
+    assert_eq!(f.profile("active"), f.root().join("original"));
+    assert!(!transaction::Transaction::path(&f.config).exists());
+}

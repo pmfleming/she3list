@@ -53,11 +53,11 @@ pub struct Attempt {
     pub items: Vec<PendingItem>,
     pub started_at: u64,
     pub finished_at: Option<u64>,
-    /// `running`, `activated`, `partial`, `failed` or `refused`.
+    /// `running`, `activated`, `partial`, `failed`, `refused` or `interrupted`.
     pub outcome: String,
-    /// `versions`, `evaluate and build`, `switch`, `tools` or `done`.
+    /// `versions`, `evaluate and build`, `switch`, `tools`, `desktop` or `done`.
     pub step: String,
-    /// Whether the system changed; always false for `failed` and `refused`.
+    /// Whether a system generation or independent tool profile changed.
     pub changed: bool,
     pub error: Option<String>,
     pub blocker: Option<Blocker>,
@@ -98,7 +98,7 @@ pub fn plans(set: &PendingSet, attempt: Option<&Attempt>) -> Vec<Plan> {
         items: set.items.clone(),
     }];
     if let Some(key) = attempt
-        .filter(|a| a.outcome == "failed")
+        .filter(|a| a.outcome == "failed" && a.plan == set.id && a.step == "evaluate and build")
         .and_then(|a| a.blocker.as_ref()?.item.clone())
         && set.items.len() > 1
         && set.items.iter().any(|i| i.key == key)
@@ -115,14 +115,18 @@ pub fn plans(set: &PendingSet, attempt: Option<&Attempt>) -> Vec<Plan> {
 
 /// The approval an Update builds from, or why it cannot run now, named for the panel.
 pub fn refusal(config: &Config) -> Result<Approval, String> {
+    if Transaction::path(config).exists() || config.state_directory.join("rollback.json").exists() {
+        return Err("An earlier deployment needs recovery; run rebuild".into());
+    }
     let approval = transaction::read_approval(config)
         .map_err(|e| format!("The approved baseline is unreadable: {e:#}"))?
         .ok_or("No approved rebuild yet; run rebuild once")?;
-    if approval.deployed_lock.is_none() {
-        return Err(
-            "The last rebuild did not record its deployed sources; run rebuild once".into(),
-        );
-    }
+    let deployed = approval
+        .deployed_lock
+        .as_deref()
+        .ok_or("The last rebuild did not record its deployed sources; run rebuild once")?;
+    deployed::load(config, deployed)
+        .map_err(|error| format!("The approved deployed sources are unavailable: {error:#}"))?;
     let active = std::fs::canonicalize(&config.active_system)
         .map_err(|e| format!("The running system is unreadable: {e}"))?;
     if active != approval.system {
@@ -131,30 +135,38 @@ pub fn refusal(config: &Config) -> Result<Approval, String> {
                 .into(),
         );
     }
+    let profile = std::fs::canonicalize(&config.system_profile)
+        .map_err(|e| format!("The next boot target is unreadable: {e}"))?;
+    if profile != active {
+        return Err("The next boot target differs from the running system; run rebuild".into());
+    }
     let live = fs::file_hash(&config.flake_directory.join("flake.lock"))
         .map_err(|e| format!("flake.lock is unreadable: {e:#}"))?;
     if live != approval.lock_hash {
         return Err("flake.lock changed since the last rebuild; run rebuild or revert it".into());
-    }
-    if Transaction::path(config).exists() {
-        return Err("A previous update is still being recovered".into());
     }
     Ok(approval)
 }
 
 /// `NAME-VERSION` of the first derivation a build error reports as failed.
 pub fn failed_derivation(error: &str) -> Option<String> {
+    let path = failed_derivation_path(error)?;
+    path.strip_prefix("/nix/store/")?
+        .get(33..)?
+        .strip_suffix(".drv")
+        .map(str::to_owned)
+}
+
+fn failed_derivation_path(error: &str) -> Option<&str> {
     error
         .lines()
         .filter(|line| line.contains("failed") || line.contains("Cannot build"))
         .find_map(|line| {
-            let start = line.find("/nix/store/")? + "/nix/store/".len();
+            let start = line.find("/nix/store/")?;
             let rest = &line[start..];
-            let name = &rest[..rest.find(".drv")?];
-            let name = name
-                .get(33..)
-                .filter(|_| name.as_bytes().get(32) == Some(&b'-'))?;
-            Some(name.to_owned())
+            let path = &rest[..rest.find(".drv")? + ".drv".len()];
+            let name = path.strip_prefix("/nix/store/")?;
+            (name.as_bytes().get(32) == Some(&b'-')).then_some(path)
         })
 }
 
@@ -165,8 +177,8 @@ fn named(derivation: &str, name: &str) -> bool {
         })
 }
 
-/// Attribute a build failure to one pending item: a failed package names
-/// itself; anything else blocks the base package set the plan advances.
+/// Name the failing derivation or lock. Offer an exclusion only when the
+/// failure names a selected package, or the attempt contained one item.
 pub fn blocker(config: &Config, error: &str, items: &[PendingItem]) -> Blocker {
     let derivation = failed_derivation(error);
     let lock = derivation.as_deref().and_then(|d| {
@@ -178,15 +190,12 @@ pub fn blocker(config: &Config, error: &str, items: &[PendingItem]) -> Blocker {
             .into_iter()
             .find(|lock| named(d, &lock.name))
     });
-    let item = derivation
-        .as_deref()
-        .and_then(|d| {
+    let item = failed_derivation_path(error)
+        .and_then(|failed| {
             items
                 .iter()
-                .find(|i| i.kind == "package" && named(d, &i.name))
+                .find(|i| i.kind == "package" && i.target.as_deref() == Some(failed))
         })
-        .or_else(|| items.iter().find(|i| i.key == "input:nixpkgs"))
-        .or_else(|| items.iter().find(|i| i.kind == "input"))
         .or_else(|| (items.len() == 1).then(|| &items[0]));
     let first = error
         .lines()
@@ -357,7 +366,7 @@ pub(crate) async fn run(system: &mut System<'_>, plan_id: &str) -> Result<()> {
             ))
         })
         .collect();
-    let result = async {
+    let mut result = async {
         if !base.is_empty() {
             system_update(system, &approval, &base, &mut attempt).await?;
         }
@@ -369,6 +378,18 @@ pub(crate) async fn run(system: &mut System<'_>, plan_id: &str) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     }
     .await;
+    if attempt.system_after.is_some() {
+        attempt.step = "desktop".into();
+        save(config, &attempt)?;
+        let desktop = refresh_desktop(config, system.runner)
+            .await
+            .context("The system switched, but the Shelllist session could not be refreshed");
+        result = match (result, desktop) {
+            (Ok(()), desktop) => desktop,
+            (failed, Ok(())) => failed,
+            (Err(update), Err(desktop)) => Err(anyhow!("{update:#}; {desktop:#}")),
+        };
+    }
     attempt.finished_at = Some(now());
     attempt.restart_needed = crate::generations::restart(
         &config.active_system,
@@ -382,9 +403,16 @@ pub(crate) async fn run(system: &mut System<'_>, plan_id: &str) -> Result<()> {
         }
         Err(error) => {
             let text = format!("{error:#}");
-            attempt.outcome = if attempt.changed { "partial" } else { "failed" }.into();
+            attempt.outcome = if attempt.changed || Transaction::path(config).exists() {
+                "partial"
+            } else {
+                "failed"
+            }
+            .into();
             attempt.error = Some(text.chars().take(4000).collect());
-            attempt.blocker = Some(blocker(config, &text, &plan.items));
+            if attempt.step == "evaluate and build" {
+                attempt.blocker = Some(blocker(config, &text, &plan.items));
+            }
         }
     }
     save(config, &attempt)?;
@@ -395,6 +423,68 @@ pub(crate) async fn run(system: &mut System<'_>, plan_id: &str) -> Result<()> {
     }
     result?;
     system.status.phase(Phase::Activated)
+}
+
+async fn refresh_desktop(config: &Config, runner: &crate::process::Runner) -> Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    if !nix::unistd::geteuid().is_root() {
+        return Ok(());
+    }
+    let runtime = format!("/run/user/{}", config.user()?.uid);
+    let bus = format!("{runtime}/bus");
+    if !std::fs::symlink_metadata(&bus).is_ok_and(|m| m.file_type().is_socket()) {
+        return Ok(());
+    }
+    let runtime_env = format!("XDG_RUNTIME_DIR={runtime}");
+    let bus_env = format!("DBUS_SESSION_BUS_ADDRESS=unix:path={bus}");
+    let mut runner = runner.clone();
+    runner.timeout = std::time::Duration::from_secs(30);
+    let systemctl = |args: Vec<&str>| {
+        let mut command = vec![
+            runtime_env.clone(),
+            bus_env.clone(),
+            "systemctl".into(),
+            "--user".into(),
+        ];
+        command.extend(args.into_iter().map(str::to_owned));
+        let runner = &runner;
+        async move { crate::source::as_user(runner, config, "env", &command).await }
+    };
+    if let Err(error) = systemctl(vec!["--quiet", "is-active", "graphical-session.target"]).await {
+        if error
+            .downcast_ref::<crate::process::CommandFailure>()
+            .is_some_and(|e| e.code == Some(3))
+        {
+            return Ok(());
+        }
+        return Err(error);
+    }
+    systemctl(vec!["daemon-reload"]).await?;
+    // The same user services the interactive rebuild refreshes.
+    let units = [
+        "app-daemon.service",
+        "bar-daemon.service",
+        "update-daemon.service",
+        "notification-daemon.service",
+        "power-daemon.service",
+        "compositor-daemon.service",
+        "activity-daemon.service",
+        "bt-daemon.service",
+        "clip-daemon.service",
+        "nm-daemon.service",
+    ];
+    let mut restart = vec!["restart"];
+    restart.extend(units);
+    let daemons = systemctl(restart).await;
+    let shelllist = systemctl(vec!["restart", "shelllist.service"]).await;
+    daemons?;
+    shelllist?;
+    for unit in units.into_iter().chain(["shelllist.service"]) {
+        systemctl(vec!["--quiet", "is-active", unit])
+            .await
+            .with_context(|| format!("{unit} is inactive after the switch"))?;
+    }
+    Ok(())
 }
 
 async fn system_update(
@@ -410,7 +500,11 @@ async fn system_update(
         .filter(|i| i.kind == "input")
         .collect();
     // The approved commit, whatever the working tree holds now.
-    let stage = system.source().stage_revision(&approval.revision).await?;
+    let stage = system
+        .source()
+        .stage_revision(&approval.revision)
+        .await
+        .context("The approved configuration revision cannot be read; run rebuild")?;
     ensure!(
         stage.identity()? == approval.source_hash,
         "The approved configuration commit no longer has the approved content; run rebuild"
@@ -458,11 +552,11 @@ async fn system_update(
     system.status.phase(Phase::Building)?;
     let update = config.state_directory.join("update");
     fs::private_directory(&update)?;
-    let link = update.join("system");
+    let link = update.join("build");
     system
         .build_system(&stage, &["--out-link".as_ref(), link.as_os_str()])
         .await?;
-    let built = std::fs::canonicalize(&link)?;
+    let built = std::fs::canonicalize(update.join("build-1"))?;
     ensure!(
         transaction::is_switchable(&built),
         "the built system is not switchable"
@@ -493,9 +587,9 @@ async fn system_update(
             return Err(error.context("switch failed; the previous system was restored"));
         }
     }
-    fs::remove(&Transaction::path(config))?;
     attempt.changed = true;
     attempt.system_after = Some(built.to_string_lossy().into_owned());
+    fs::remove(&Transaction::path(config))?;
     if let Err(error) = crate::generations::capture(config, system.runner, &built).await {
         eprintln!("Generation dependency inventory unavailable: {error:#}");
     }
@@ -562,7 +656,12 @@ pub async fn reboot(config: &Config, runner: &crate::process::Runner) -> Result<
         crate::generations::restart(&active, &booted)["needed"] == true,
         "The active system does not need a reboot"
     );
-    runner.run("systemctl", &["--no-block", "reboot"]).await?;
+    runner
+        .run(
+            "systemctl",
+            &["--no-block", "--check-inhibitors=yes", "reboot"],
+        )
+        .await?;
     Ok(())
 }
 

@@ -32,7 +32,7 @@ fn print(value: impl std::fmt::Display) -> Result<i32> {
     println!("{value}");
     Ok(0)
 }
-const HELP: &str = "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | source archive ROOT DEST [REVISION] | host-name | check | check-due | update PLAN | reboot | approve-current /absolute/manifest [/absolute/deployed.lock] | ai-update | ai-stale | check-applications | check-runtime | export-state";
+const HELP: &str = "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | source archive ROOT DEST [REVISION] | host-name | check | check-all [daily] | update PLAN | reboot | approve-current /absolute/manifest [/absolute/deployed.lock] | ai-update | ai-stale | check-applications | check-runtime | export-state";
 
 pub async fn worker(args: &[String]) -> Result<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -82,15 +82,6 @@ async fn inspect(words: &[&str], args: &[String]) -> Result<Option<i32>> {
         ["source", ..] => print(manifest::command(&config()?, &args[1..]).await?)?,
         // The flake attribute a rebuild builds: configuration, never caller input.
         ["host-name"] => print(config()?.host_name)?,
-        // systemd ExecCondition: 0 runs the background check, 1 skips it.
-        ["check-due"] => {
-            let due =
-                crate::pending::due(&config()?, crate::job::now(), &crate::pending::boot_id()?)?;
-            if !due {
-                println!("Checked during this boot within the last day; skipping.");
-            }
-            i32::from(!due)
-        }
         ["status"] | ["status", "--json"] => {
             crate::status::print(&config()?, args.len() == 2).await?;
             0
@@ -116,7 +107,10 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
             _,
         ]
         | ["retain-current" | "policy-service" | "resolve-packages" | "check-packages"]
-        | ["export-state" | "check-applications" | "reboot" | "action-service"] => words,
+        | [
+            "export-state" | "check-applications" | "reboot" | "action-service"
+            | "recover-deployment",
+        ] => words,
         _ => return Ok(None),
     };
     let config = privileged_config()?;
@@ -141,11 +135,19 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
             crate::rollback::retain_previous(&config, &runner, &config.active_system).await?;
             0
         }
+        ["recover-deployment"] => {
+            // The interactive rebuild holds the deployment lock, before it
+            // captures sources or resolves a new plan.
+            crate::rollback::recover(&config, &runner).await?;
+            crate::transaction::recover(&config, &runner).await?;
+            0
+        }
         ["policy-service"] => {
             crate::policy_service::serve(&config)?;
             0
         }
         ["resolve-packages"] => {
+            let _check = crate::pending::begin_check(&config, false)?;
             let ledger = crate::availability::discover(&config, &runner).await?;
             ensure!(
                 ledger.errors.is_empty(),
@@ -153,6 +155,9 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
                 ledger.errors
             );
             observe_inputs(&config, &runner).await;
+            if let Err(error) = check_rebuild_releases(&config, &runner).await {
+                eprintln!("Rebuild release check failed: {error:#}");
+            }
             let plan = crate::package_plan::make(&config, crate::job::now())?;
             print(serde_json::to_string(&plan)?)?
         }
@@ -177,6 +182,18 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
         _ => crate::application_releases::check(&config).await?,
     };
     Ok(Some(code))
+}
+
+async fn check_rebuild_releases(config: &Config, runner: &crate::process::Runner) -> Result<()> {
+    let application = crate::application_releases::check(config).await;
+    let client = vendor::discovery::Http::new(&config.vendor.ca_bundle, runner)?;
+    let tools = worker::check_tools(config, runner, &client).await;
+    let code = application.context("application releases")?;
+    ensure!(
+        code == 0,
+        "application release check finished with status {code}"
+    );
+    tools.context("AI tool releases")
 }
 /// Base-input day counts are display evidence: a failed observation is recorded
 /// per input and never fails package resolution. True when every input was read.

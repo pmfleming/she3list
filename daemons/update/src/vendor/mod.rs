@@ -61,6 +61,11 @@ async fn update_inner(
     let tool = state.tool;
     if target.is_none() {
         let release = discovery::discover(client, tool).await?;
+        if state.latest_version.as_deref() != Some(&release.version) {
+            state.latest_first_seen = Some(now());
+        } else if state.latest_first_seen.is_none() {
+            state.latest_first_seen = state.last_successful_check.or_else(|| Some(now()));
+        }
         state.latest_version = Some(release.version.clone());
         state.latest_release = Some(release);
         state.last_successful_check = Some(now());
@@ -95,7 +100,7 @@ async fn update_inner(
         state.error = Some(format!(
             "Updates paused after rollback; use ai-tools resume {tool}"
         ));
-        return Ok(false);
+        return Ok(check_only);
     }
     let release = state
         .latest_release
@@ -121,7 +126,7 @@ async fn update_inner(
     {
         state.phase = ToolPhase::Failed;
         state.error = Some(format!(
-            "{}\nBuild suppressed: {}; use ai-tools retry {tool}",
+            "{}\nBuild suppressed: {}. Use Update to try again.",
             failure.error,
             failure
                 .retry_at

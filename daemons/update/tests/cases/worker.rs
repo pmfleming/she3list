@@ -11,6 +11,36 @@ fn job(name: &str) -> Job {
     Job::parse(&[name.into()]).unwrap()
 }
 
+#[tokio::test]
+async fn a_failed_daily_check_is_published_and_does_not_run_again() {
+    let f = Fixture::new();
+    assert_eq!(
+        worker::execute(&f.config, Job::CheckAll { daily: false })
+            .await
+            .unwrap(),
+        1
+    );
+    let record = f.read("state/check.json");
+    let job = f.read("state/jobs/system.json");
+    let pending = f.json("state/pending.json");
+    assert!(
+        pending["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|error| { error.as_str().unwrap().contains("Application releases") })
+    );
+    assert_eq!(
+        worker::execute(&f.config, Job::CheckAll { daily: true })
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(f.read("state/check.json"), record);
+    assert_eq!(f.read("state/jobs/system.json"), job);
+    assert!(f.calls().iter().all(|args| !args.contains(&"build".into())));
+}
+
 #[test]
 fn cli_accepts_only_finite_operations_and_has_no_configuration_override() {
     let binary = env!("CARGO_BIN_EXE_update-worker");
