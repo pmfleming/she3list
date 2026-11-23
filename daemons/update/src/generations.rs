@@ -268,8 +268,31 @@ fn list(config: &Config, query: &Query, generations: &[Generation], revision: &s
         })
         .collect();
     let next = query.offset + LIST_PAGE;
-    json!({"revision":revision,"items":items,"total":generations.len(),
-        "next_offset":(next < generations.len()).then_some(next)})
+    let mut result = json!({"revision":revision,"items":items,"total":generations.len(),
+        "next_offset":(next < generations.len()).then_some(next)});
+    if query.offset == 0 {
+        result["next_update"] = next_update(config, Path::new(BOOTED));
+    }
+    result
+}
+
+/// The pinned "Next update" row: what an Update would advance now, which plans
+/// the worker accepts, why it cannot run, and the last or running attempt.
+/// Display only; the worker recomputes all of it before it acts.
+pub(crate) fn next_update(config: &Config, booted: &Path) -> Value {
+    let now = crate::job::now();
+    let previous = crate::pending::load(config).ok().flatten();
+    let set = crate::pending::compute(config, now, previous.as_ref());
+    let attempt = crate::update::last_attempt(config);
+    let plans = crate::update::plans(&set, attempt.as_ref());
+    let job = crate::status::jobs(&config.state_directory.join("jobs"))
+        .remove("system")
+        .filter(|job| job["status"] == "running")
+        .unwrap_or(Value::Null);
+    json!({"pending":set,"plans":plans,"attempt":attempt,"job":job,
+        "blocked":crate::update::refusal(config).err(),
+        "checked_at":crate::pending::last_check(config).ok().flatten().map(|c| c.at),
+        "restart":restart(&config.active_system, booted)})
 }
 
 pub async fn read(config: &Config, query: Query) -> Result<Value> {
@@ -377,7 +400,22 @@ async fn read_with(config: &Config, query: Query, booted: &Path) -> Result<Value
             let policies = crate::package_plan::policies(config)?.1;
             let tools = crate::vendor::reports(config);
             match crate::locks::report(config, &policies, &tools) {
-                Ok(locks) => {
+                Ok(mut locks) => {
+                    if let Some(blocker) = crate::update::last_attempt(config)
+                        .filter(|a| a.outcome == "failed")
+                        .and_then(|a| a.blocker)
+                        && let Some(name) = &blocker.lock
+                    {
+                        for lock in locks.iter_mut().filter(|l| &l.name == name) {
+                            lock.effect = Some(crate::locks::Effect {
+                                summary: format!(
+                                    "Blocks the {} update",
+                                    blocker.name.as_deref().unwrap_or("system")
+                                ),
+                                detail: blocker.reason.clone(),
+                            });
+                        }
+                    }
                     let filtered: Vec<_> = locks
                         .into_iter()
                         .filter(|l| needle.is_empty() || l.name.to_lowercase().contains(&needle))
@@ -650,6 +688,16 @@ mod tests {
         assert!(local["items"][0].get("comparison").is_none());
         // Search counts per retained system; unrecorded evidence is unknown, not zero.
         let listed = page(None, "applications", "edit").await;
+        // The first page carries the pinned "Next update" facts, including why it cannot run.
+        let next = &listed["next_update"];
+        assert_eq!(next["blocked"], "No approved rebuild yet; run rebuild once");
+        assert_eq!(next["plans"], json!([]));
+        assert!(
+            next["pending"]["errors"][0]
+                .as_str()
+                .unwrap()
+                .starts_with("Base inputs:")
+        );
         let counts: Vec<_> = listed["items"]
             .as_array()
             .unwrap()

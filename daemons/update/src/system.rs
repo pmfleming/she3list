@@ -45,10 +45,10 @@ pub struct System<'a> {
     pub status: &'a mut Status,
 }
 impl System<'_> {
-    fn delayed(&self) -> PathBuf {
+    pub(crate) fn delayed(&self) -> PathBuf {
         self.config.state_directory.join("delayed")
     }
-    fn source(&self) -> Source<'_> {
+    pub(crate) fn source(&self) -> Source<'_> {
         Source {
             config: self.config,
             runner: self.runner,
@@ -135,10 +135,15 @@ impl System<'_> {
     /// System effects own their deployment/state locks. Approval's caller already
     /// holds the deployment lock, so it must never attempt to acquire it again.
     pub async fn execute(&mut self, job: &Job) -> Result<i32> {
-        let _deployment = if matches!(job, Job::Approve(_)) {
+        let _deployment = if matches!(job, Job::Approve(..)) {
             None
         } else {
             let Some(held) = lock(&self.config.deployment_lock, false)? else {
+                // The owner asked for this update: say why nothing happened.
+                ensure!(
+                    !matches!(job, Job::Update(_)),
+                    "A rebuild or another update holds the deployment lock; try again when it finishes"
+                );
                 self.status.phase(Phase::Skipped)?;
                 return Ok(0);
             };
@@ -171,9 +176,9 @@ impl System<'_> {
             self.invalidate_readiness()?;
         }
         crate::rollback::recover(self.config, self.runner).await?;
-        if let Job::Approve(manifest) = job {
+        if let Job::Approve(manifest, deployed) = job {
             self.invalidate_readiness()?;
-            return self.approve(manifest).await;
+            return self.approve(manifest, deployed.as_deref()).await;
         }
         self.recover().await?;
         match job {
@@ -188,6 +193,7 @@ impl System<'_> {
                     self.status.phase(Phase::Skipped)
                 }
             }
+            Job::Update(plan) => crate::update::run(self, plan).await,
             _ => bail!("not a system operation"),
         }
     }
@@ -199,7 +205,7 @@ impl System<'_> {
         }
         Ok(())
     }
-    async fn approve(&mut self, manifest: &Path) -> Result<()> {
+    async fn approve(&mut self, manifest: &Path, deployed: Option<&Path>) -> Result<()> {
         ensure!(
             !Transaction::path(self.config).exists(),
             "recover pending transaction before approving another baseline"
@@ -256,10 +262,23 @@ impl System<'_> {
         );
         self.runner.check_cancelled()?;
         let source_hash = stage.identity()?;
-        transaction::write_approval(
-            self.config,
-            &transaction::approval(stage.revision, system, &lock, source_hash),
-        )?;
+        let mut approval = transaction::approval(stage.revision, system, &lock, source_hash);
+        if let Some(path) = deployed {
+            // Recorded only inside the sudo-authorized rebuild that deployed it.
+            // Without it the approval stands; only the Update button is unavailable.
+            let recorded = async {
+                let bytes =
+                    crate::fs::read_bounded(path, 4 * 1024 * 1024, "deployed lock too large")?;
+                crate::deployed::record(self.config, self.runner, &bytes, &lock).await
+            };
+            match recorded.await {
+                Ok(hash) => approval.deployed_lock = Some(hash),
+                Err(error) => {
+                    eprintln!("Deployed sources not recorded; Update needs a rebuild: {error:#}")
+                }
+            }
+        }
+        transaction::write_approval(self.config, &approval)?;
         self.clear_ready()?;
         self.status.phase(Phase::Approved)
     }
@@ -489,7 +508,11 @@ impl System<'_> {
     }
     // Discovery builds and independent verification must use the same target
     // and frozen-lock policy; only output/root handling differs.
-    async fn build_system(&self, stage: &Stage, options: &[&std::ffi::OsStr]) -> Result<Vec<u8>> {
+    pub(crate) async fn build_system(
+        &self,
+        stage: &Stage,
+        options: &[&std::ffi::OsStr],
+    ) -> Result<Vec<u8>> {
         let target = format!(
             "path:{}#nixosConfigurations.{}.config.system.build.toplevel",
             stage.path.display(),

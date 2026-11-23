@@ -119,27 +119,42 @@ impl Source<'_> {
     }
     pub async fn stage(&self) -> Result<Stage> {
         if nix::unistd::geteuid().is_root() {
-            return self.stage_as_owner().await;
+            return self.stage_as_owner(None).await;
         }
-        self.stage_local().await
+        self.stage_local(None).await
     }
-    async fn stage_as_owner(&self) -> Result<Stage> {
+    /// The committed tree of `revision`, whatever the working tree holds now.
+    /// Callers verify its identity; the lock is the committed one.
+    pub async fn stage_revision(&self, revision: &str) -> Result<Stage> {
+        ensure!(
+            (revision.len() == 40 || revision.len() == 64)
+                && revision.bytes().all(|c| c.is_ascii_hexdigit()),
+            "invalid Git revision"
+        );
+        if nix::unistd::geteuid().is_root() {
+            return self.stage_as_owner(Some(revision)).await;
+        }
+        self.stage_local(Some(revision)).await
+    }
+    async fn stage_as_owner(&self, requested: Option<&str>) -> Result<Stage> {
         let workspace = tempfile::Builder::new()
             .prefix("update-inspect-")
             .tempdir()?;
         self.user_owned(workspace.path())?;
         let exported = workspace.path().join("source");
+        let mut arguments = vec![
+            OsStr::new("source"),
+            OsStr::new("archive"),
+            self.config.flake_directory.as_os_str(),
+            exported.as_os_str(),
+        ];
+        arguments.extend(requested.map(OsStr::new));
         let report: Value = serde_json::from_slice(
             &as_user(
                 self.runner,
                 self.config,
                 std::env::current_exe()?,
-                &[
-                    OsStr::new("source"),
-                    OsStr::new("archive"),
-                    self.config.flake_directory.as_os_str(),
-                    exported.as_os_str(),
-                ],
+                &arguments,
             )
             .await?,
         )?;
@@ -151,6 +166,10 @@ impl Source<'_> {
             (revision.len() == 40 || revision.len() == 64)
                 && revision.bytes().all(|b| b.is_ascii_hexdigit()),
             "invalid archived revision"
+        );
+        ensure!(
+            requested.is_none_or(|wanted| wanted == revision),
+            "archived a different revision"
         );
         let temporary = tempfile::Builder::new()
             .prefix("update-worker-")
@@ -172,8 +191,14 @@ impl Source<'_> {
             workspaces: vec![workspace],
         })
     }
-    async fn stage_local(&self) -> Result<Stage> {
-        let revision = self.revision(&self.config.flake_directory).await?;
+    async fn stage_local(&self, requested: Option<&str>) -> Result<Stage> {
+        let revision = match requested {
+            Some(revision) => text(
+                self.git(&["rev-parse", "--verify", &format!("{revision}^{{commit}}")])
+                    .await?,
+            )?,
+            None => self.revision(&self.config.flake_directory).await?,
+        };
         let temporary = tempfile::Builder::new()
             .prefix("update-worker-")
             .tempdir()?;
@@ -195,9 +220,11 @@ impl Source<'_> {
             workspaces: Vec::new(),
         };
         // Replacement never follows an archived link; the live lock must be regular.
-        stage.replace_lock(&read_regular(
-            &self.config.flake_directory.join("flake.lock"),
-        )?)?;
+        if requested.is_none() {
+            stage.replace_lock(&read_regular(
+                &self.config.flake_directory.join("flake.lock"),
+            )?)?;
+        }
         Ok(stage)
     }
     async fn copy_blob(&self, root: &Path, record: &[u8]) -> Result<()> {

@@ -7,5 +7,6 @@ mod source_graph;
 mod state;
 mod system;
 mod transaction;
+mod update;
 mod vendor;
 mod worker;

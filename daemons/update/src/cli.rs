@@ -32,7 +32,7 @@ fn print(value: impl std::fmt::Display) -> Result<i32> {
     println!("{value}");
     Ok(0)
 }
-const HELP: &str = "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | check | check-due | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime | export-state";
+const HELP: &str = "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | source archive ROOT DEST [REVISION] | check | check-due | update PLAN | reboot | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime | export-state";
 
 pub async fn worker(args: &[String]) -> Result<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -114,7 +114,7 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
             _,
         ]
         | ["retain-current" | "policy-service" | "resolve-packages" | "check-packages"]
-        | ["export-state" | "check-applications"] => words,
+        | ["export-state" | "check-applications" | "reboot"] => words,
         _ => return Ok(None),
     };
     let config = privileged_config()?;
@@ -161,6 +161,10 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
         }
         ["export-state"] => {
             crate::storage::export(&config)?;
+            0
+        }
+        ["reboot"] => {
+            crate::update::reboot(&config, &runner).await?;
             0
         }
         // The remaining admitted command: check-applications.

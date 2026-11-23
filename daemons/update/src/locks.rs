@@ -81,6 +81,14 @@ pub struct Lock {
     /// Since the pinned commit, hold or similar fixed point, when known.
     pub since: Option<u64>,
     pub declaration: Option<Declaration>,
+    /// What the lock did to the last Update, when it blocked it.
+    pub effect: Option<Effect>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Effect {
+    pub summary: String,
+    pub detail: String,
 }
 impl Lock {
     fn new(name: &str, kind: &str, detail: String) -> Self {
@@ -92,6 +100,7 @@ impl Lock {
             line: None,
             since: None,
             declaration: None,
+            effect: None,
         }
     }
 }

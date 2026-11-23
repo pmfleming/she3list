@@ -104,7 +104,7 @@ async fn approval_requires_verified_manifest_revision_lock_and_source_identity()
     let f = Fixture::system().await;
     let identity = f.manifest().await;
     f.write_json("manifest.json", &identity);
-    f.system_job(Job::Approve(f.root().join("manifest.json")))
+    f.system_job(Job::Approve(f.root().join("manifest.json"), None))
         .await
         .unwrap();
     let approved = transaction::read_approval(&f.config).unwrap().unwrap();
@@ -123,7 +123,7 @@ async fn approval_requires_verified_manifest_revision_lock_and_source_identity()
         }
         f.write_json("manifest.json", &wrong);
         assert!(
-            f.system_job(Job::Approve(f.root().join("manifest.json")))
+            f.system_job(Job::Approve(f.root().join("manifest.json"), None))
                 .await
                 .is_err()
         );
@@ -136,7 +136,7 @@ async fn approval_requires_verified_manifest_revision_lock_and_source_identity()
     rejected["eligible"] = false.into();
     f.write_json("manifest.json", &rejected);
     assert!(
-        f.system_job(Job::Approve(f.root().join("manifest.json")))
+        f.system_job(Job::Approve(f.root().join("manifest.json"), None))
             .await
             .is_err()
     );

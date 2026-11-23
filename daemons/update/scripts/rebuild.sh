@@ -452,7 +452,8 @@ fi
 stage 'Recording the update baseline'
 if [[ $baseline_policy == skip-baseline ]]; then
   baseline_result='skipped by request (previous approval unchanged)'
-elif approval_output=$(/run/wrappers/bin/sudo "$approval_helper" approve-current "$snapshot_dir/baseline.json" 2>&1); then
+elif approval_output=$(/run/wrappers/bin/sudo "$approval_helper" approve-current "$snapshot_dir/baseline.json" \
+    "${snapshot_flake#path:}/flake.lock" 2>&1); then
   printf '%s\n' "$approval_output"
   baseline_result=recorded
 else

@@ -36,6 +36,10 @@ pub struct Approval {
     pub source_hash: String,
     #[serde(default)]
     pub approved_at: Option<u64>,
+    /// The complete lock this system was built from (`deployed::load`), when
+    /// the approving rebuild recorded one. Update builds only from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployed_lock: Option<String>,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Phase {
@@ -45,10 +49,30 @@ pub enum Phase {
     BootStaged,
     Committed,
 }
+/// How a transaction activates its candidate; recovery restores the original the same way.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Activation {
+    /// Staged for the next boot (the retired scheduled lane).
+    #[default]
+    Boot,
+    /// Switched now (the owner's Update).
+    Switch,
+}
+impl Activation {
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Boot => "boot",
+            Self::Switch => "switch",
+        }
+    }
+}
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Transaction {
     pub schema_version: u32,
     pub phase: Phase,
+    #[serde(default)]
+    pub activation: Activation,
     pub candidate: Approval,
     pub original_lock: Vec<u8>,
     pub original_system: PathBuf,
@@ -56,6 +80,13 @@ pub struct Transaction {
 }
 impl Transaction {
     pub fn begin(config: &Config, candidate: Approval) -> Result<Self> {
+        Self::begin_with(config, candidate, Activation::Boot)
+    }
+    pub fn begin_with(
+        config: &Config,
+        candidate: Approval,
+        activation: Activation,
+    ) -> Result<Self> {
         ensure!(
             !Self::path(config).exists(),
             "unrecovered transaction exists"
@@ -70,6 +101,7 @@ impl Transaction {
         let transaction = Self {
             schema_version: 1,
             phase: Phase::Prepared,
+            activation,
             candidate,
             original_lock: read_regular(&config.flake_directory.join("flake.lock"))?,
             original_system: fs::canonicalize(&config.system_profile)?,
@@ -123,7 +155,7 @@ impl Transaction {
         runner
             .run(
                 self.candidate.system.join("bin/switch-to-configuration"),
-                &["boot"],
+                &[self.activation.verb()],
             )
             .await?;
         self.phase(config, Phase::BootStaged)?;
@@ -167,7 +199,7 @@ impl Transaction {
             cleanup
                 .run(
                     self.original_system.join("bin/switch-to-configuration"),
-                    &["boot"],
+                    &[self.activation.verb()],
                 )
                 .await?;
         }
@@ -231,6 +263,7 @@ pub fn approval(revision: String, system: PathBuf, lock: &[u8], source_hash: Str
         system,
         lock_hash: hash(lock),
         source_hash,
+        deployed_lock: None,
     }
 }
 pub fn is_switchable(path: &Path) -> bool {

@@ -200,7 +200,7 @@ async fn report_inner(config: &Config) -> Result<Value> {
         "git":git,"applications":crate::application_releases::report(config)}),
     )
 }
-fn jobs(directory: &Path) -> serde_json::Map<String, Value> {
+pub(crate) fn jobs(directory: &Path) -> serde_json::Map<String, Value> {
     // Read the namespace once, so lanes share one snapshot and one database open.
     let cached = shelllist_update_store::public::namespace(
         &directory.with_file_name(shelllist_update_store::FILE_NAME),

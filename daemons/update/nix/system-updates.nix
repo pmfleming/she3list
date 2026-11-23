@@ -132,6 +132,50 @@ in
 
       nixos-update-apply-delayed = mkService "Stage a checked NixOS update for next boot" "apply-delayed";
 
+      # The owner's Update (session action "update"). %i is the identity of a
+      # plan the worker published; the worker recomputes the pending set and
+      # refuses anything else. It builds the approved configuration against
+      # the lock the last rebuild deployed and switches now. Owner-requested,
+      # so it builds like a rebuild, not at background priority.
+      "nixos-update-apply@" = {
+        description = "Update pending plan %i: build and switch now";
+        wants = [ "network-online.target" ];
+        after = [ "network-online.target" ];
+        # The switch this unit performs must not stop or restart it.
+        restartIfChanged = false;
+        stopIfChanged = false;
+        unitConfig.X-StopOnRemoval = false;
+        environment.NIX_CONFIG = ''
+          max-jobs = 2
+          cores = 8
+        '';
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${updateWorker}/bin/update-worker update %i";
+          StateDirectory = [
+            "nixos-delayed-updates-v2"
+            "nixos-ai-tools"
+          ];
+          StateDirectoryMode = "0755";
+          UMask = "0022";
+          TimeoutStartSec = "6h";
+          TimeoutStopSec = "3min";
+          KillMode = "mixed";
+        };
+      };
+
+      # Session action "reboot"; refused while an update or rebuild runs.
+      nixos-update-reboot = {
+        description = "Reboot into the updated system";
+        restartIfChanged = false;
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${updateWorker}/bin/update-worker reboot";
+          StateDirectory = "nixos-delayed-updates-v2";
+          UMask = "0022";
+        };
+      };
+
       # Metadata only: no builds/deployment, and no network work in status/Refresh.
       nixos-update-application-releases = {
         description = "Cache known upstream application release versions";

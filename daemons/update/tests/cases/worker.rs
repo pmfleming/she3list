@@ -44,7 +44,7 @@ fn cli_accepts_only_finite_operations_and_has_no_configuration_override() {
     );
     assert_eq!(
         Job::parse(&["approve-current".into(), "/manifest".into()]).unwrap(),
-        Job::Approve("/manifest".into())
+        Job::Approve("/manifest".into(), None)
     );
 }
 
@@ -109,7 +109,7 @@ async fn family_contention_preserves_active_status_and_approval_returns_75() {
         .unwrap();
     assert_eq!(worker::execute(&f.config, Job::Run).await.unwrap(), 0);
     assert_eq!(
-        worker::execute(&f.config, Job::Approve("/manifest".into()))
+        worker::execute(&f.config, Job::Approve("/manifest".into(), None))
             .await
             .unwrap(),
         75
@@ -136,7 +136,7 @@ async fn deployment_and_state_locks_block_effects_without_deadlocking_approval()
     // An interactive rebuild already holds the deployment lock. Approval must
     // reach the state lock and report contention, rather than taking it again.
     assert_eq!(
-        worker::execute(&f.config, Job::Approve("/manifest".into()))
+        worker::execute(&f.config, Job::Approve("/manifest".into(), None))
             .await
             .unwrap(),
         75

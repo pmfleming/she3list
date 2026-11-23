@@ -115,6 +115,18 @@ pub fn make(config: &Config, at: u64) -> Result<Plan> {
 }
 
 pub fn verify(config: &Config, plan: &Plan, at: u64) -> Result<()> {
+    verify_excluding(config, plan, at, None, &[])
+}
+
+/// `verify`, where each `excluded` package keeps exactly the selection the
+/// running system `installed` (or none) instead of its eligible one.
+pub fn verify_excluding(
+    config: &Config,
+    plan: &Plan,
+    at: u64,
+    installed: Option<&Plan>,
+    excluded: &[String],
+) -> Result<()> {
     ensure!(
         plan.schema_version == 1 && plan.selections.len() <= 4096,
         "invalid package plan"
@@ -131,6 +143,13 @@ pub fn verify(config: &Config, plan: &Plan, at: u64) -> Result<()> {
             identities.insert(&candidate.package),
             "duplicate package selection"
         );
+        if excluded.contains(&candidate.package) {
+            ensure!(
+                installed.is_some_and(|p| p.selections.contains(candidate)),
+                "an excluded package must keep its installed selection"
+            );
+            continue;
+        }
         let policy = policies
             .iter()
             .find(|p| p.package == candidate.package)
@@ -148,7 +167,10 @@ pub fn verify(config: &Config, plan: &Plan, at: u64) -> Result<()> {
         );
     }
     // Omission must not bypass a pin or an already eligible selection.
-    for policy in policies.iter().filter(|p| !identities.contains(&p.package)) {
+    for policy in policies
+        .iter()
+        .filter(|p| !identities.contains(&p.package) && !excluded.contains(&p.package))
+    {
         ensure!(
             !matches!(
                 resolve(policy, &ledger.candidates, at)?,

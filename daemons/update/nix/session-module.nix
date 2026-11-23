@@ -30,8 +30,9 @@ in
       default = true;
       description = ''
         Let wheel members (the update session runs as a user service, outside
-        any logind session) start the fixed check/retry units behind
-        `updates.runAction`. Only the `start` verb on these names is allowed.
+        any logind session) start the fixed check, retry, update and reboot
+        units behind `updates.runAction`. Only the `start` verb on these names
+        is allowed; an update instance is a plan identity the worker verifies.
       '';
     };
   };
@@ -50,8 +51,13 @@ in
           "nixos-update-check-all.service",
           "nixos-ai-tools-check.service",
           "nixos-update-application-releases.service",
-          "nixos-package-availability.service"
+          "nixos-package-availability.service",
+          "nixos-update-reboot.service"
         ];
+        // Update a plan the worker published: its 16-hex identity names the instance.
+        if (/^nixos-update-apply@[0-9a-f]{16}\.service$/.test(unit)) {
+          return polkit.Result.YES;
+        }
         var tools = ["claude", "codex", "antigravity", "pi", "t3"];
         for (var i = 0; i < tools.length; i++) {
           units.push("nixos-ai-tools-retry@" + tools[i] + ".service");

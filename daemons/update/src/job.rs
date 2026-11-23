@@ -45,10 +45,13 @@ pub enum Job {
     Check(bool),
     /// Observation only: publish the pending set and record the check.
     CheckOnly,
+    /// The owner's Update of one published plan (its 16-hex identity).
+    Update(String),
     Run,
     CatchUp,
     Apply,
-    Approve(PathBuf),
+    /// A rebuild's manifest and, optionally, the complete lock it deployed.
+    Approve(PathBuf, Option<PathBuf>),
     Vendor(Operation),
     Runtime,
 }
@@ -65,12 +68,20 @@ impl Job {
             }
             ("approve-current", _) => {
                 ensure!(
-                    rest.len() == 1 && Path::new(&rest[0]).is_absolute(),
-                    "approval requires an absolute manifest path"
+                    matches!(rest.len(), 1 | 2) && rest.iter().all(|p| Path::new(p).is_absolute()),
+                    "approval requires an absolute manifest path and optional deployed lock"
                 );
-                Self::Approve(PathBuf::from(&rest[0]))
+                Self::Approve(PathBuf::from(&rest[0]), rest.get(1).map(PathBuf::from))
             }
             ("check", []) => Self::CheckOnly,
+            ("update", [plan]) => {
+                ensure!(
+                    plan.len() == 16
+                        && plan.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')),
+                    "update requires a pending plan identity"
+                );
+                Self::Update(plan.clone())
+            }
             ("run-delayed", []) => Self::Run,
             ("catch-up-delayed", []) => Self::CatchUp,
             ("apply-delayed", []) => Self::Apply,
@@ -84,7 +95,7 @@ impl Job {
         })
     }
     pub fn collision_code(&self) -> i32 {
-        if matches!(self, Self::Approve(_) | Self::Vendor(_)) {
+        if matches!(self, Self::Approve(..) | Self::Vendor(_) | Self::Update(_)) {
             75
         } else {
             0
@@ -97,10 +108,11 @@ impl Job {
         match self {
             Self::Check(_) => "check-delayed",
             Self::CheckOnly => "check",
+            Self::Update(_) => "update",
             Self::Run => "run-delayed",
             Self::CatchUp => "catch-up-delayed",
             Self::Apply => "apply-delayed",
-            Self::Approve(_) => "approve-current",
+            Self::Approve(..) => "approve-current",
             Self::Vendor(Operation::Stale) => "ai-stale",
             Self::Vendor(_) => "ai-update",
             Self::Runtime => "check-runtime",

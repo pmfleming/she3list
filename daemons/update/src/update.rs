@@ -1,0 +1,600 @@
+//! The owner's Update. It advances only the items of one published plan, builds
+//! the approved configuration against the lock its approving rebuild deployed,
+//! and switches immediately. Nothing changes on the system before the switch,
+//! a failure names its blocker and offers the plan without it, and nothing is
+//! ever retried automatically.
+//!
+//! Authorization boundary: the configuration and every local project are
+//! exactly what the last sudo-authorized rebuild approved and deployed. The
+//! configuration is the approved commit, verified against the approval's
+//! source identity; local projects are the immutable store copies recorded in
+//! the deployed lock. Only remote inputs (to observed eligible revisions),
+//! eligible package selections and AI tools move.
+use crate::{
+    config::Config,
+    deployed, fs,
+    job::{Job, Phase, Status, now},
+    package_plan, pending,
+    system::System,
+    transaction::{self, Activation, Approval, Transaction},
+    upstream,
+    vendor::{self, Operation, Tool},
+};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use shelllist_update_status::pending::{PendingItem, PendingSet, identity};
+use std::path::{Path, PathBuf};
+
+pub const ATTEMPT: &str = "update/attempt.json";
+
+/// The item an update could not move, and why.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Blocker {
+    /// Pending item key the failure is attributed to; the plan without it is offered.
+    pub item: Option<String>,
+    pub name: Option<String>,
+    /// The derivation that failed to build, without its store hash.
+    pub derivation: Option<String>,
+    /// A configured lock the failed derivation belongs to.
+    pub lock: Option<String>,
+    pub reason: String,
+}
+
+/// The last Update request, public so the panel can follow it across a
+/// Shelllist restart caused by the switch.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Attempt {
+    pub schema_version: u32,
+    pub plan: String,
+    pub items: Vec<PendingItem>,
+    pub started_at: u64,
+    pub finished_at: Option<u64>,
+    /// `running`, `activated`, `partial`, `failed` or `refused`.
+    pub outcome: String,
+    /// `versions`, `evaluate and build`, `switch`, `tools` or `done`.
+    pub step: String,
+    /// Whether the system changed; always false for `failed` and `refused`.
+    pub changed: bool,
+    pub error: Option<String>,
+    pub blocker: Option<Blocker>,
+    pub system_before: Option<String>,
+    pub system_after: Option<String>,
+    pub restart_needed: Option<bool>,
+}
+
+pub fn last_attempt(config: &Config) -> Option<Attempt> {
+    fs::read_json(&config.state_directory.join(ATTEMPT))
+        .ok()
+        .flatten()
+}
+
+fn save(config: &Config, attempt: &Attempt) -> Result<()> {
+    let path = config.state_directory.join(ATTEMPT);
+    fs::private_directory(path.parent().context("attempt has no parent")?)?;
+    fs::write_json(&path, attempt, 0o644)
+}
+
+/// A selectable set of pending items. `without` names the excluded blocker.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Plan {
+    pub id: String,
+    pub without: Option<String>,
+    pub items: Vec<PendingItem>,
+}
+
+/// Every plan the worker would accept now: the whole set and, after a failure
+/// attributed to one item, the set without that item.
+pub fn plans(set: &PendingSet, attempt: Option<&Attempt>) -> Vec<Plan> {
+    if set.items.is_empty() {
+        return Vec::new();
+    }
+    let mut plans = vec![Plan {
+        id: set.id.clone(),
+        without: None,
+        items: set.items.clone(),
+    }];
+    if let Some(key) = attempt
+        .filter(|a| a.outcome == "failed")
+        .and_then(|a| a.blocker.as_ref()?.item.clone())
+        && set.items.len() > 1
+        && set.items.iter().any(|i| i.key == key)
+    {
+        let items: Vec<_> = set.items.iter().filter(|i| i.key != key).cloned().collect();
+        plans.push(Plan {
+            id: identity(&items),
+            without: Some(key),
+            items,
+        });
+    }
+    plans
+}
+
+/// The approval an Update builds from, or why it cannot run now, named for the panel.
+pub fn refusal(config: &Config) -> Result<Approval, String> {
+    let approval = transaction::read_approval(config)
+        .map_err(|e| format!("The approved baseline is unreadable: {e:#}"))?
+        .ok_or("No approved rebuild yet; run rebuild once")?;
+    if approval.deployed_lock.is_none() {
+        return Err(
+            "The last rebuild did not record its deployed sources; run rebuild once".into(),
+        );
+    }
+    let active = std::fs::canonicalize(&config.active_system)
+        .map_err(|e| format!("The running system is unreadable: {e}"))?;
+    if active != approval.system {
+        return Err(
+            "The running system is not the last approved rebuild (rolled back or switched by hand); run rebuild"
+                .into(),
+        );
+    }
+    let live = fs::file_hash(&config.flake_directory.join("flake.lock"))
+        .map_err(|e| format!("flake.lock is unreadable: {e:#}"))?;
+    if live != approval.lock_hash {
+        return Err("flake.lock changed since the last rebuild; run rebuild or revert it".into());
+    }
+    if Transaction::path(config).exists() {
+        return Err("A previous update is still being recovered".into());
+    }
+    Ok(approval)
+}
+
+/// `NAME-VERSION` of the first derivation a build error reports as failed.
+pub fn failed_derivation(error: &str) -> Option<String> {
+    error
+        .lines()
+        .filter(|line| line.contains("failed") || line.contains("Cannot build"))
+        .find_map(|line| {
+            let start = line.find("/nix/store/")? + "/nix/store/".len();
+            let rest = &line[start..];
+            let name = &rest[..rest.find(".drv")?];
+            let name = name
+                .get(33..)
+                .filter(|_| name.as_bytes().get(32) == Some(&b'-'))?;
+            Some(name.to_owned())
+        })
+}
+
+fn named(derivation: &str, name: &str) -> bool {
+    derivation == name
+        || derivation.strip_prefix(name).is_some_and(|rest| {
+            rest.starts_with('-') && rest[1..].starts_with(|c: char| c.is_ascii_digit())
+        })
+}
+
+/// Attribute a build failure to one pending item: a failed package names
+/// itself; anything else blocks the base package set the plan advances.
+pub fn blocker(config: &Config, error: &str, items: &[PendingItem]) -> Blocker {
+    let derivation = failed_derivation(error);
+    let lock = derivation.as_deref().and_then(|d| {
+        let policies = package_plan::policies(config)
+            .map(|p| p.1)
+            .unwrap_or_default();
+        crate::locks::report(config, &policies, &[])
+            .ok()?
+            .into_iter()
+            .find(|lock| named(d, &lock.name))
+    });
+    let item = derivation
+        .as_deref()
+        .and_then(|d| {
+            items
+                .iter()
+                .find(|i| i.kind == "package" && named(d, &i.name))
+        })
+        .or_else(|| items.iter().find(|i| i.key == "input:nixpkgs"))
+        .or_else(|| items.iter().find(|i| i.kind == "input"))
+        .or_else(|| (items.len() == 1).then(|| &items[0]));
+    let first = error
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("error:"))
+        .or_else(|| error.lines().next())
+        .unwrap_or("unknown error");
+    let reason = match (&derivation, &lock) {
+        (Some(d), Some(lock)) => format!(
+            "{d} failed to build; it is a configured {} ({})",
+            lock.kind.replace('-', " "),
+            lock.file.as_deref().unwrap_or("configuration")
+        ),
+        (Some(d), None) => format!("{d} failed to build"),
+        _ => first.chars().take(300).collect(),
+    };
+    Blocker {
+        item: item.map(|i| i.key.clone()),
+        name: item.map(|i| i.name.clone()),
+        derivation,
+        lock: lock.map(|l| l.name),
+        reason,
+    }
+}
+
+/// The eligible observation of every selected base input.
+fn input_observations(
+    config: &Config,
+    items: &[&PendingItem],
+) -> Result<Vec<(String, upstream::Observation)>> {
+    let ledger = upstream::Ledger::load(&config.packages_directory())?;
+    let report = upstream::report(config, now())?;
+    let mut result = Vec::new();
+    for item in items {
+        let name = item.key.strip_prefix("input:").context("not an input")?;
+        let eligible = report
+            .iter()
+            .find(|i| i.name == name)
+            .and_then(|i| i.eligible.clone())
+            .with_context(|| format!("{name} has no eligible revision any more"))?;
+        let observation = ledger.inputs[name]
+            .observations
+            .iter()
+            .find(|o| o.revision == eligible.revision)
+            .context("eligible revision missing from the ledger")?
+            .clone();
+        result.push((name.to_owned(), observation));
+    }
+    Ok(result)
+}
+
+/// The package plan for this update. Excluded packages keep exactly the
+/// selection the running system installed.
+fn package_selection(config: &Config, excluded: &[String]) -> Result<package_plan::Plan> {
+    let mut plan = package_plan::make(config, now())?;
+    let installed = pending::installed_plan(&config.active_system);
+    plan.selections.retain(|c| !excluded.contains(&c.package));
+    for package in excluded {
+        if let Some(kept) = installed
+            .iter()
+            .flat_map(|p| &p.selections)
+            .find(|c| &c.package == package)
+        {
+            plan.selections.push(kept.clone());
+        }
+    }
+    plan.selections.sort_by(|a, b| a.package.cmp(&b.package));
+    package_plan::verify_excluding(config, &plan, now(), installed.as_ref(), excluded)?;
+    Ok(plan)
+}
+
+fn path_nodes(lock: &Value) -> Vec<String> {
+    lock["nodes"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, n)| n["locked"]["type"] == "path")
+        .filter_map(|(_, n)| n["locked"]["path"].as_str().map(str::to_owned))
+        .collect()
+}
+
+pub(crate) async fn run(system: &mut System<'_>, plan_id: &str) -> Result<()> {
+    let config = system.config;
+    system.status.phase(Phase::Checking)?;
+    let previous = last_attempt(config);
+    let set = pending::compute(config, now(), pending::load(config).ok().flatten().as_ref());
+    let plan = plans(&set, previous.as_ref())
+        .into_iter()
+        .find(|p| p.id == plan_id);
+    let mut attempt = Attempt {
+        schema_version: 1,
+        plan: plan_id.to_owned(),
+        items: plan.as_ref().map(|p| p.items.clone()).unwrap_or_default(),
+        started_at: now(),
+        finished_at: None,
+        outcome: "running".into(),
+        step: "versions".into(),
+        changed: false,
+        error: None,
+        blocker: None,
+        system_before: std::fs::canonicalize(&config.active_system)
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned()),
+        system_after: None,
+        restart_needed: None,
+    };
+    let refuse = |attempt: &mut Attempt, reason: String| -> Result<()> {
+        attempt.outcome = "refused".into();
+        attempt.finished_at = Some(now());
+        attempt.error = Some(reason.clone());
+        save(config, attempt)?;
+        Err(anyhow!(reason))
+    };
+    let Some(plan) = plan else {
+        system.status.phase(Phase::Blocked)?;
+        return refuse(
+            &mut attempt,
+            "The pending updates changed since they were shown; refresh and try again".into(),
+        );
+    };
+    let approval = match refusal(config) {
+        Ok(approval) => approval,
+        Err(reason) => {
+            system.status.phase(Phase::Blocked)?;
+            return refuse(&mut attempt, reason);
+        }
+    };
+    save(config, &attempt)?;
+    let excluded: Vec<String> = set
+        .items
+        .iter()
+        .filter(|i| !plan.items.iter().any(|p| p.key == i.key))
+        .filter_map(|i| i.key.strip_prefix("package:").map(str::to_owned))
+        .collect();
+    let base: Vec<&PendingItem> = plan
+        .items
+        .iter()
+        .filter(|i| i.kind == "input" || i.kind == "package")
+        .collect();
+    let tools: Vec<Tool> = plan
+        .items
+        .iter()
+        .filter_map(|i| i.key.strip_prefix("tool:")?.parse().ok())
+        .collect();
+    let result = async {
+        if !base.is_empty() {
+            system_update(system, &approval, &base, &excluded, &mut attempt).await?;
+        }
+        if !tools.is_empty() {
+            attempt.step = "tools".into();
+            save(config, &attempt)?;
+            tool_update(config, system.runner, tools).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    attempt.finished_at = Some(now());
+    attempt.restart_needed = crate::generations::restart(
+        &config.active_system,
+        Path::new("/run/booted-system"),
+    )["needed"]
+        .as_bool();
+    match &result {
+        Ok(()) => {
+            attempt.outcome = "activated".into();
+            attempt.step = "done".into();
+        }
+        Err(error) => {
+            let text = format!("{error:#}");
+            attempt.outcome = if attempt.changed { "partial" } else { "failed" }.into();
+            attempt.error = Some(text.chars().take(4000).collect());
+            attempt.blocker = Some(blocker(config, &text, &plan.items));
+        }
+    }
+    save(config, &attempt)?;
+    // The pending set the panel and tray read reflects the new system.
+    let after = pending::compute(config, now(), Some(&set));
+    if let Err(error) = pending::publish(config, &after) {
+        eprintln!("Pending set not published: {error:#}");
+    }
+    result?;
+    system.status.phase(Phase::Activated)
+}
+
+async fn system_update(
+    system: &mut System<'_>,
+    approval: &Approval,
+    items: &[&PendingItem],
+    excluded: &[String],
+    attempt: &mut Attempt,
+) -> Result<()> {
+    let config = system.config;
+    let inputs: Vec<&PendingItem> = items
+        .iter()
+        .copied()
+        .filter(|i| i.kind == "input")
+        .collect();
+    let observations = input_observations(config, &inputs)?;
+    let plan = package_selection(config, excluded)?;
+
+    // The approved commit, whatever the working tree holds now.
+    let stage = system.source().stage_revision(&approval.revision).await?;
+    ensure!(
+        stage.identity()? == approval.source_hash,
+        "The approved configuration commit no longer has the approved content; run rebuild"
+    );
+    let deployed_hash = approval
+        .deployed_lock
+        .as_deref()
+        .context("no deployed lock")?;
+    let mut build: Value = serde_json::from_slice(&deployed::load(config, deployed_hash)?)?;
+    let live_bytes = fs::read_regular(&config.flake_directory.join("flake.lock"))?;
+    ensure!(
+        fs::hash(&live_bytes) == approval.lock_hash,
+        "flake.lock changed during the update"
+    );
+    let mut live: Value = serde_json::from_slice(&live_bytes)?;
+    let local = path_nodes(&build);
+    deployed::advance(&mut build, &mut live, &observations)?;
+    deployed::validate(&build, &live)?;
+    let mut live_lock = serde_json::to_vec_pretty(&live)?;
+    live_lock.push(b'\n');
+    let build_lock = serde_json::to_vec_pretty(&build)?;
+    stage.replace_lock(&build_lock)?;
+    package_plan::inject(&stage.path, &plan)?;
+    // The new system records the same deployed local sources as the running one.
+    if let Ok(sources) = std::fs::canonicalize(
+        config
+            .active_system
+            .join("etc/shelllist/local-sources.json"),
+    )
+    .and_then(std::fs::read)
+    {
+        fs::atomic_write(&stage.path.join(".update-sources.json"), &sources, 0o644)?;
+    }
+
+    attempt.step = "evaluate and build".into();
+    save(config, attempt)?;
+    system.status.phase(Phase::Building)?;
+    let flake = format!("path:{}", stage.path.display());
+    // Complete transitive nodes a moved input may need. Local nodes stay pinned
+    // to their store copies; verified again below.
+    system.runner.run("nix", &["flake", "lock", &flake]).await?;
+    let locked: Value = serde_json::from_slice(&stage.lock()?)?;
+    deployed::validate(&locked, &live)?;
+    ensure!(
+        path_nodes(&locked).iter().all(|p| local.contains(p)),
+        "locking introduced a local source that was not deployed"
+    );
+    let update = config.state_directory.join("update");
+    fs::private_directory(&update)?;
+    let link = update.join("system");
+    system
+        .build_system(&stage, &["--out-link".as_ref(), link.as_os_str()])
+        .await?;
+    let built = std::fs::canonicalize(&link)?;
+    ensure!(
+        transaction::is_switchable(&built),
+        "the built system is not switchable"
+    );
+    system.runner.check_cancelled()?;
+
+    attempt.step = "switch".into();
+    save(config, attempt)?;
+    system.status.phase(Phase::Staging)?;
+    let mut candidate = transaction::approval(
+        approval.revision.clone(),
+        built.clone(),
+        &live_lock,
+        approval.source_hash.clone(),
+    );
+    candidate.deployed_lock =
+        Some(deployed::record(config, system.runner, &stage.lock()?, &live_lock).await?);
+    let mut tx = Transaction::begin_with(config, candidate, Activation::Switch)?;
+    if let Err(error) = tx.stage(config, system.runner, &live_lock).await {
+        let durable = Transaction::load(config)?.context("transaction disappeared")?;
+        if durable.phase != transaction::Phase::Committed {
+            system.status.phase(Phase::Recovering).ok();
+            durable
+                .rollback(config, system.runner)
+                .await
+                .context("rollback failed; persistent transaction retained")?;
+            return Err(error.context("switch failed; the previous system was restored"));
+        }
+    }
+    fs::remove(&Transaction::path(config))?;
+    attempt.changed = true;
+    attempt.system_after = Some(built.to_string_lossy().into_owned());
+    if let Err(error) = crate::generations::capture(config, system.runner, &built).await {
+        eprintln!("Generation dependency inventory unavailable: {error:#}");
+    }
+    Ok(())
+}
+
+async fn tool_update(
+    config: &Config,
+    runner: &crate::process::Runner,
+    tools: Vec<Tool>,
+) -> Result<()> {
+    let operation = Operation::Update(tools, false);
+    let job = Job::Vendor(operation.clone());
+    let Some((_lock, mut status)) = Status::start(&config.state_directory, &job)? else {
+        bail!("An AI-tool update is already running");
+    };
+    status.notification_owner = config.notification_owner;
+    let client = vendor::discovery::Http::new(&config.vendor.ca_bundle, runner)?;
+    let outcome = vendor::batch(config, runner, &mut status, &operation, Some(&client)).await;
+    let (outcome, result) = match outcome {
+        Ok(outcome) if outcome.exit_code == 0 => (outcome, Ok(())),
+        Ok(outcome) => {
+            let error = outcome
+                .error
+                .clone()
+                .unwrap_or_else(|| "AI-tool update failed".into());
+            (outcome, Err(anyhow!(error)))
+        }
+        Err(error) => (
+            crate::job::Outcome {
+                exit_code: 1,
+                status_code: 1,
+                error: Some(format!("{error:#}")),
+            },
+            Err(error),
+        ),
+    };
+    status.finish_report(outcome)?;
+    result
+}
+
+/// Root-only: reboot unless an update or rebuild holds the deployment lock.
+pub async fn reboot(config: &Config, runner: &crate::process::Runner) -> Result<()> {
+    let Some(_held) = fs::lock(&config.deployment_lock, false)? else {
+        bail!("A rebuild or update is running; reboot when it finishes");
+    };
+    runner.run("systemctl", &["reboot"]).await?;
+    Ok(())
+}
+
+pub fn attempt_path(config: &Config) -> PathBuf {
+    config.state_directory.join(ATTEMPT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Attempt, Blocker, failed_derivation, named, plans};
+    use shelllist_update_status::pending::{PendingItem, PendingSet, identity};
+
+    fn item(key: &str) -> PendingItem {
+        PendingItem {
+            key: key.into(),
+            kind: key.split(':').next().unwrap().into(),
+            name: key.into(),
+            from: None,
+            to: Some("b".into()),
+            from_at: None,
+            to_at: None,
+            channel: "stable".into(),
+            behind_days: Some(1),
+            since: None,
+        }
+    }
+
+    #[test]
+    fn a_failure_offers_the_plan_without_its_blocker_and_nothing_else() {
+        let items = vec![item("input:nixpkgs"), item("tool:codex")];
+        let set = PendingSet {
+            schema_version: 1,
+            id: identity(&items),
+            checked_at: None,
+            items,
+            waiting: vec![],
+            errors: vec![],
+        };
+        assert_eq!(plans(&set, None).len(), 1);
+        let failed = Attempt {
+            schema_version: 1,
+            plan: set.id.clone(),
+            items: set.items.clone(),
+            started_at: 1,
+            finished_at: Some(2),
+            outcome: "failed".into(),
+            step: "evaluate and build".into(),
+            changed: false,
+            error: None,
+            blocker: Some(Blocker {
+                item: Some("input:nixpkgs".into()),
+                ..Blocker::default()
+            }),
+            system_before: None,
+            system_after: None,
+            restart_needed: None,
+        };
+        let offered = plans(&set, Some(&failed));
+        assert_eq!(offered.len(), 2);
+        assert_eq!(offered[1].without.as_deref(), Some("input:nixpkgs"));
+        assert_eq!(offered[1].id, identity(&[item("tool:codex")]));
+        let refused = Attempt {
+            outcome: "refused".into(),
+            ..failed
+        };
+        assert_eq!(plans(&set, Some(&refused)).len(), 1);
+    }
+
+    #[test]
+    fn build_errors_name_the_failed_derivation() {
+        let error = "error: builder for '/nix/store/0123456789abcdfghijklmnpqrsvwxyz-tuigreet-0.9.1.drv' failed with exit code 1;\n       last 10 log lines:";
+        assert_eq!(failed_derivation(error).as_deref(), Some("tuigreet-0.9.1"));
+        assert_eq!(failed_derivation("error: attribute 'x' missing"), None);
+        assert!(named("tuigreet-0.9.1", "tuigreet"));
+        assert!(named("linux-6.18.64", "linux"));
+        assert!(!named("linux-firmware-2026", "linux"));
+        assert!(!named("google-chrome-142.0", "google"));
+    }
+}

@@ -314,15 +314,17 @@ pub async fn command(config: &Config, args: &[String]) -> Result<Value> {
                 result["baseline"] = inspector.eligibility().await?;
                 Ok(result)
             }
-            ("archive", [destination]) => {
+            ("archive", [destination, revision @ ..]) if revision.len() <= 1 => {
                 let mut source_config = config.clone();
                 source_config.flake_directory = root.clone();
-                let stage = Source {
+                let source = Source {
                     config: &source_config,
                     runner: &runner,
-                }
-                .stage()
-                .await?;
+                };
+                let stage = match revision {
+                    [revision] => source.stage_revision(revision).await?,
+                    _ => source.stage().await?,
+                };
                 tree::copy(&stage.path, Path::new(destination))?;
                 Ok(
                     json!({"revision":stage.revision,"source_hash":stage.identity()?,"lock_hash":crate::fs::hash(&stage.lock()?)}),

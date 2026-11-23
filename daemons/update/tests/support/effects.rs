@@ -172,6 +172,14 @@ impl Effect {
             );
         }
         if has(args, "--out-link") {
+            // Record what an update built: the staged configuration and its lock.
+            if let Some(stage) = args.iter().find_map(|a| a.strip_prefix("path:")) {
+                let stage = Path::new(stage.split('#').next().unwrap_or_default());
+                if stage.join("source").exists() {
+                    fs::copy(stage.join("source"), self.path("built-source"))?;
+                    fs::copy(stage.join("flake.lock"), self.path("built-lock"))?;
+                }
+            }
             replace_link(
                 &self.path("candidate"),
                 Path::new(option(args, "--out-link")?),
@@ -281,12 +289,14 @@ impl Effect {
             }
             "switch-original" | "switch-candidate" => {
                 ensure!(
-                    args == ["boot"] || (self.has("rollback-mode") && args == ["switch"]),
+                    args == ["boot"]
+                        || ((self.has("rollback-mode") || self.has("switch-now"))
+                            && args == ["switch"]),
                     "must stage boot, never activate the session"
                 );
                 fs::write(self.path(&format!("{}-mode", self.role)), &args[0])?;
                 if self.role == "switch-candidate" {
-                    fs::write(self.path("switch-mode"), "boot\n")?;
+                    fs::write(self.path("switch-mode"), format!("{}\n", args[0]))?;
                     self.pause("switch").await?;
                 }
                 if args == ["switch"] {

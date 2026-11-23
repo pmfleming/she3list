@@ -131,7 +131,7 @@ async fn interrupted_cleanup_leaves_public_not_ready_even_with_old_artifacts() {
     let manifest = f.manifest().await;
     f.write_json("manifest.json", &manifest);
     assert!(
-        f.system_job(Job::Approve(f.root().join("manifest.json")))
+        f.system_job(Job::Approve(f.root().join("manifest.json"), None))
             .await
             .is_err()
     );

@@ -1,7 +1,9 @@
 //! Fixed "run now" actions. The session asks systemd to start existing system
 //! units; polkit (`nix/session-module.nix`) authorizes exactly these unit names
 //! and only the `start` verb. No caller-supplied unit, command or argument is
-//! passed through: requests name an action and, for retry, a known tool.
+//! passed through: requests name an action and, for retry, a known tool, or for
+//! update, the 16-hex identity of a plan the worker itself published. The worker
+//! accepts only a plan it recomputes from its own evidence; anything else is refused.
 //!
 //! The units keep their own sandboxing, locks, deadlines and journal, and the
 //! worker publishes progress through the ordinary job/history observations.
@@ -10,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// Actions without arguments and the unit each one starts.
-pub const UNITS: [(&str, &str); 4] = [
+pub const UNITS: [(&str, &str); 5] = [
     ("check-system", "nixos-update-check-all.service"),
     ("check-ai-tools", "nixos-ai-tools-check.service"),
     (
@@ -18,7 +20,10 @@ pub const UNITS: [(&str, &str); 4] = [
         "nixos-update-application-releases.service",
     ),
     ("check-packages", "nixos-package-availability.service"),
+    ("reboot", "nixos-update-reboot.service"),
 ];
+/// `update` starts `nixos-update-apply.service` for a 16-hex plan identity.
+pub const UPDATE_TEMPLATE: &str = "nixos-update-apply@";
 /// `retry-tool` starts `nixos-ai-tools-retry@TOOL.service` for these tools only.
 /// Kept equal to the worker's `vendor::Tool::ALL` by a test.
 pub const TOOLS: [&str; 5] = ["claude", "codex", "antigravity", "pi", "t3"];
@@ -29,11 +34,26 @@ struct Request {
     action: String,
     #[serde(default)]
     tool: Option<String>,
+    #[serde(default)]
+    plan: Option<String>,
+}
+
+fn plan_identity(plan: &str) -> bool {
+    plan.len() == 16 && plan.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Validate a request into `(action, unit)` without any effect.
 pub fn unit(params: Value) -> Result<(String, String)> {
     let request: Request = serde_json::from_value(params).context("Invalid update action")?;
+    if request.action == "update" {
+        ensure!(request.tool.is_none(), "Only retry-tool takes a tool");
+        let plan = request
+            .plan
+            .context("Update needs the pending plan it was shown")?;
+        ensure!(plan_identity(&plan), "Invalid pending plan identity");
+        return Ok((request.action, format!("{UPDATE_TEMPLATE}{plan}.service")));
+    }
+    ensure!(request.plan.is_none(), "Only update takes a plan");
     if request.action == "retry-tool" {
         let tool = request.tool.context("Retry needs a tool")?;
         ensure!(TOOLS.contains(&tool.as_str()), "Unknown AI tool");
@@ -110,7 +130,25 @@ mod tests {
                 .1,
             "nixos-ai-tools-retry@codex.service"
         );
+        assert_eq!(
+            unit(json!({"action":"update","tool":null,"plan":"0123456789abcdef"}))
+                .unwrap()
+                .1,
+            "nixos-update-apply@0123456789abcdef.service"
+        );
+        assert_eq!(
+            unit(json!({"action":"reboot"})).unwrap().1,
+            "nixos-update-reboot.service"
+        );
         for invalid in [
+            json!({"action":"update"}),
+            json!({"action":"update","plan":"0123456789ABCDEF"}),
+            json!({"action":"update","plan":"0123456789abcdef0"}),
+            json!({"action":"update","plan":"../../etc/passwd"}),
+            json!({"action":"update","plan":"0123456789abcde\n"}),
+            json!({"action":"update","plan":"0123456789abcdef","tool":"codex"}),
+            json!({"action":"reboot","plan":"0123456789abcdef"}),
+            json!({"action":"retry-tool","tool":"codex","plan":"0123456789abcdef"}),
             json!({"action":"apply-delayed"}),
             json!({"action":"retry-tool"}),
             json!({"action":"retry-tool","tool":"../x"}),
@@ -149,6 +187,17 @@ mod tests {
         assert!(tools.contains("nixos-ai-tools-check ="));
         // A check never builds: the AI-tool unit that activates is not a check.
         assert!(!module.contains("nixos-ai-tools-update.service"));
+        // Update instances are exactly 16 lowercase hex characters, as above.
+        assert!(module.contains(&format!(
+            "/^{}[0-9a-f]{{16}}\\.service$/.test(unit)",
+            super::UPDATE_TEMPLATE
+        )));
+        let system = include_str!("../../../nix/system-updates.nix");
+        assert!(system.contains(&format!("\"{}\" =", super::UPDATE_TEMPLATE)));
+        assert!(system.contains("update-worker update %i"));
+        assert!(system.contains("nixos-update-reboot ="));
+        // The switch must never stop or restart the unit performing it.
+        assert!(system.contains("restartIfChanged = false"));
     }
 
     #[test]
