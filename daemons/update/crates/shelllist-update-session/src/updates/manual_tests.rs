@@ -305,7 +305,7 @@ fn malformed_ledger_records_and_markers_do_not_hide_valid_reports() {
     assert!(catalog.errors[0].contains("Running record in completed"));
     fs::write(
         root.join("history.jsonl"),
-        " ".repeat(shelllist_update_status::HISTORY_MAX_BYTES + 1),
+        " ".repeat(manual::REPORT_MAX_BYTES + 1),
     )
     .unwrap();
     assert!(manual::load(root).unwrap().errors[0].contains("exceeds read limit"));
@@ -352,9 +352,38 @@ async fn rebuild_watch_ignores_log_chatter_but_observes_terminal_publication() {
 #[test]
 fn completed_reports_survive_turso_import_without_the_legacy_ledger() {
     let root = tempfile::tempdir().unwrap();
-    publish(root.path(), &[report(root.path(), 1, 0, true)]);
+    let mut large = report(root.path(), 1, 0, true);
+    large["store_paths_copied"] = json!(vec!["/nix/store/diagnostic-path"; 6000]);
+    assert!(large.to_string().len() > shelllist_update_status::HISTORY_MAX_BYTES);
+    publish(root.path(), &[large]);
+    let original = fs::read(root.path().join("history.jsonl")).unwrap();
     let before = super::manual::load(root.path()).unwrap();
+    assert!(before.errors.is_empty(), "{:?}", before.errors);
+    assert_eq!(before.entries.len(), 1);
     super::manual::import_history(root.path()).unwrap();
+    super::manual::import_history(root.path()).unwrap();
+    assert_eq!(
+        fs::read(root.path().join("history.jsonl")).unwrap(),
+        original
+    );
+    let rows = shelllist_update_store::Store::read_namespace(
+        &root.path().join("manual-turso-v1.db"),
+        "manual",
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].1.len() < shelllist_update_status::HISTORY_MAX_BYTES);
+    assert!(!rows[0].1.contains("store_paths_copied"));
+
+    // Reject an oversized report without replacing an already-published ledger.
+    fs::write(
+        root.path().join("history.jsonl"),
+        " ".repeat(manual::REPORT_MAX_BYTES + 1),
+    )
+    .unwrap();
+    assert!(super::manual::import_history(root.path()).is_err());
     std::fs::remove_file(root.path().join("history.jsonl")).unwrap();
     let after = super::manual::load(root.path()).unwrap();
     assert_eq!(after.entries.len(), 1);

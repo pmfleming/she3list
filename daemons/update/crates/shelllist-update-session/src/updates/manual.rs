@@ -5,7 +5,7 @@ use super::{
     files,
 };
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use shelllist_update_status::{
     ComponentResult, HISTORY_DAYS, HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, JobStatus,
     NotificationOwner, Phase, RunRecord, valid_run_id,
@@ -42,7 +42,12 @@ fn trusted_directory(directory: &Path) -> Result<bool> {
     );
     Ok(true)
 }
-#[derive(Deserialize)]
+// Python reports include diagnostic arrays of every attempted derivation and
+// copied store path. They are larger than the compact public RunRecord DTO.
+// Match the store's payload bound, then persist only the fields consumed here.
+pub(super) const REPORT_MAX_BYTES: usize = 512 * 1024;
+
+#[derive(Deserialize, Serialize)]
 struct Report {
     schema_version: u32,
     status: String,
@@ -63,7 +68,7 @@ struct Report {
 impl Report {
     fn decode(raw: &[u8]) -> Result<Self> {
         ensure!(
-            raw.len() <= HISTORY_MAX_BYTES,
+            raw.len() <= REPORT_MAX_BYTES,
             "Rebuild record exceeds read limit"
         );
         Ok(serde_json::from_slice(raw)?)
@@ -361,8 +366,10 @@ pub fn import_history(directory: &Path) -> Result<()> {
     let mut rows = Vec::new();
     for line in raw.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
         ensure!(rows.len() < HISTORY_LIMIT, "Too many rebuild records");
-        let record = entry(directory, Report::completed(line)?)?;
-        rows.push((record.record.job.id, String::from_utf8(line.to_vec())?));
+        let report = Report::completed(line)?;
+        let payload = serde_json::to_string(&report)?;
+        let record = entry(directory, report)?;
+        rows.push((record.record.job.id, payload));
     }
     shelllist_update_store::Store::open(&directory.join("manual-turso-v1.db"), true, false)?
         .replace("manual", &rows)

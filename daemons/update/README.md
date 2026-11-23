@@ -45,7 +45,11 @@ updater. `ai-tools check` discovers releases without building or activating them
 
 See [update operations](UPDATE-OPERATIONS.md) for failed-input suppression,
 manual retries, baseline diagnostics, status history and incident notifications.
-Read-only rebuild telemetry follows the user's `XDG_STATE_HOME`.
+Read-only rebuild telemetry follows the user's `XDG_STATE_HOME`. Manual history
+imports accept diagnostic reports up to 512 KiB each (within the 16 MiB ledger
+limit), rather than applying the compact public status record's 64 KiB limit.
+The database stores only consumed report fields; full build/copy diagnostics
+remain unchanged in the private JSONL ledger.
 
 The installed mutation commands have no configuration-file, executable, endpoint or state
 path override. Subprocesses receive a clean environment, a fixed PATH and HOME
