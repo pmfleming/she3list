@@ -32,7 +32,7 @@ fn print(value: impl std::fmt::Display) -> Result<i32> {
     println!("{value}");
     Ok(0)
 }
-const HELP: &str = "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | source archive ROOT DEST [REVISION] | check | check-due | update PLAN | reboot | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime | export-state";
+const HELP: &str = "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | source archive ROOT DEST [REVISION] | host-name | check | check-due | update PLAN | reboot | check-delayed [manual|auto] | run-delayed | catch-up-delayed | apply-delayed | approve-current /absolute/manifest | ai-update | ai-stale | check-applications | check-runtime | export-state";
 
 pub async fn worker(args: &[String]) -> Result<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -80,6 +80,8 @@ async fn inspect(words: &[&str], args: &[String]) -> Result<Option<i32>> {
             print(serde_json::to_string(&ledger)?)?
         }
         ["source", ..] => print(manifest::command(&config()?, &args[1..]).await?)?,
+        // The flake attribute a rebuild builds: configuration, never caller input.
+        ["host-name"] => print(config()?.host_name)?,
         // systemd ExecCondition: 0 runs the background check, 1 skips it.
         ["check-due"] => {
             let due =

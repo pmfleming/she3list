@@ -215,7 +215,8 @@ def print_summary(record, store_before):
     fields = [
         ("Nix work", work), ("Closure", closure), ("Nix store", store_summary(store_before)),
         ("System", system_summary(record["system_before"], record["system_after"])),
-        ("Session", record["session"]), ("Baseline", record["baseline"]), ("Log", record["log"]),
+        ("Session", record["session"]), ("Baseline", record["baseline"]),
+        ("Checks", record.get("checks")), ("Log", record["log"]),
     ]
     for label, value in fields:
         if value is not None and value != "not reached":
@@ -227,17 +228,19 @@ def print_summary(record, store_before):
         print("Error: " + record["error"])
 
 
-def deployment_outcome(status, baseline):
+def deployment_outcome(status, baseline, checks="not reached"):
     if status:
         return "FAILED"
-    return "SUCCESS WITH WARNINGS" if baseline.startswith("not approved ") else "SUCCESS"
+    # Project checks build after the switch; their failure is a warning only.
+    warned = baseline.startswith("not approved ") or checks.startswith("failed")
+    return "SUCCESS WITH WARNINGS" if warned else "SUCCESS"
 
 
 def finish(record, stage_file):
     text = Path(record["log"]).read_text(errors="replace")
     record.update(
         schema_version=1, status="failed" if record["exit_code"] else "completed",
-        outcome=deployment_outcome(record["exit_code"], record["baseline"]),
+        outcome=deployment_outcome(record["exit_code"], record["baseline"], record.get("checks") or "not reached"),
         stages=[json.loads(line) for line in Path(stage_file).read_text().splitlines()],
         error=error_excerpt(text) if record["exit_code"] else None,
         derivations_attempted=sorted(set(re.findall(r"^building '([^']+\.drv)'", text, re.M))),

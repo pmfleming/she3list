@@ -34,6 +34,12 @@ in
 {
   # This bounded policy handles system-profile garbage collection.
   nix.gc.automatic = false;
+  # Keep what retained systems were built from: with both settings a rooted
+  # generation keeps its derivations and their build outputs, so the weekly
+  # store GC below cannot force the next Update or rebuild to start from
+  # scratch. Pruned generations release theirs.
+  nix.settings.keep-outputs = lib.mkDefault true;
+  nix.settings.keep-derivations = lib.mkDefault true;
 
   systemd = {
     services = {

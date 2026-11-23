@@ -116,6 +116,7 @@ system_before=$(readlink -f /run/current-system 2>/dev/null || true)
 rebuild_stage=initialization
 session_result='not reached'
 baseline_result='not reached'
+checks_result='not reached'
 snapshot_dir=
 package_plan=
 cache_pending=
@@ -213,11 +214,11 @@ finish() {
     jq -n --argjson started "$started_at" --argjson finished "$(date +%s)" \
       --argjson status "$status" --arg stage "$rebuild_stage" \
       --arg before "$system_before" --arg after "$system_after" --arg log "$log_file" \
-      --arg baseline "$baseline_result" --arg session "$session_result" \
+      --arg baseline "$baseline_result" --arg session "$session_result" --arg checks "$checks_result" \
       --arg cb "$closure_before" --arg used "$store_used_before" --argjson deployed "$deployed" \
       '{started_at:$started,finished_at:$finished,exit_code:$status,
         failed_stage:(if $status == 0 then null else $stage end),system_before:$before,
-        system_after:$after,log:$log,baseline:$baseline,session:$session,deployed:$deployed,
+        system_after:$after,log:$log,baseline:$baseline,session:$session,checks:$checks,deployed:$deployed,
         closure_before:($cb|tonumber? // null),store_used_before:($used|tonumber? // null)}' | \
       python3 "$report_helper" "$stage_file" || \
         printf 'Warning: rebuild report unavailable; inspect %s (exit %d).\n' "$log_file" "$status"
@@ -327,50 +328,18 @@ python3 "$report_helper" sources show "$snapshot_dir/snapshot.json" "$log_dir/la
 
 # Fail evaluation before scheduling release builds. --keep-going is opt-in,
 # rather than spending minutes compiling after an already-fatal error.
-stage 'Evaluating the frozen deployment graph'
-run_logged nix flake check "$snapshot_flake" --no-update-lock-file --no-build "${build_arguments[@]}"
-
-stage 'Running inexpensive deployment checks'
-run_build nix build "$snapshot_flake#rebuildPreflight" --no-update-lock-file --no-link "${build_arguments[@]}"
-
-stage 'Building the system and all deployment checks'
-cache_dir="$state_home/nixos-rebuild/check-cache"
-mkdir -p "$cache_dir"
-# Recover abandoned attempts (e.g. SIGKILL). The interactive lock guarantees
-# that none of these directories belongs to another running rebuild.
-while IFS= read -r abandoned_cache; do
-  [[ -f $abandoned_cache/complete ]] || rm -rf -- "$abandoned_cache"
-done < <(find "$cache_dir" -mindepth 1 -maxdepth 1 -type d -name 'entry-*')
-cache_pending=$(mktemp -d "$cache_dir/entry-$(date --utc +%Y%m%dT%H%M%S%N)-XXXXXXXX")
-# This aggregate contains EVERY checks.${system} derivation and the reusable
-# Rust dependency artifacts. Nix registers the out-link as an indirect GC root.
-run_build nix build "$snapshot_flake#rebuildDeployment" --no-update-lock-file \
-  --out-link "$snapshot_dir/deployment" "${build_arguments[@]}"
-system_path=$(readlink -f "$snapshot_dir/deployment/system")
+# One evaluation builds what must hold before a switch: the system itself and
+# the system-level checks. Project test suites and lints build after the switch
+# and report into this run's record; a failure there never blocks deployment.
+stage 'Evaluating and building the system and its system-level checks'
+nixos_host=$("$source_state_helper" host-name)
+run_build nix build "$snapshot_flake#rebuildPreflight" \
+  "$snapshot_flake#nixosConfigurations.$nixos_host.config.system.build.toplevel" \
+  --no-update-lock-file --out-link "$snapshot_dir/blocking" "${build_arguments[@]}"
+system_path=$(readlink -f "$snapshot_dir/blocking-1")
 /run/wrappers/bin/sudo "$source_state_helper" capture-generation "$system_path" || \
   printf 'Warning: dependency inventory could not be captured.\n'
-checks_path=$(readlink -f "$snapshot_dir/deployment/checks")
 [[ $system_path == /nix/store/* && -x $system_path/bin/switch-to-configuration ]]
-[[ $checks_path == /nix/store/* ]]
-# Preserve checks independently of the temporary deployment aggregate. This
-# realizes an already-built store path, not another flake evaluation.
-run_logged nix-store --add-root "$cache_pending/checks" --indirect --realise "$checks_path"
-# Never move the link: Nix's indirect GC root records its absolute location.
-# Failed attempts leave the previous two successful check sets intact.
-touch "$cache_pending/complete"
-cache_pending=
-mapfile -t cache_entries < <(find "$cache_dir" -mindepth 2 -maxdepth 2 -type f -name complete -printf '%h\n' | sort -r)
-declare -A retained_targets=()
-retained_count=0
-for cache_entry in "${cache_entries[@]}"; do
-  cache_target=$(readlink -- "$cache_entry/checks")
-  if [[ ${retained_targets[$cache_target]+present} ]] || ((retained_count >= 2)); then
-    rm -rf -- "$cache_entry"
-  else
-    retained_targets["$cache_target"]=1
-    retained_count=$((retained_count + 1))
-  fi
-done
 
 # Activation can fail after Home Manager has stopped graphical services. Save
 # the switch status, then make a best effort to put the complete stack back in
@@ -468,6 +437,44 @@ fi
 stage 'Recording the update check'
 /run/wrappers/bin/sudo "$source_state_helper" check || \
   printf 'Warning: the update check could not be recorded.\n' >&2
+
+# The system is deployed and approved; nothing below changes it. Release the
+# deployment lock so Update and Reboot are available while the checks build.
+release_deployment_lock
+stage 'Building project test suites and lints'
+cache_dir="$state_home/nixos-rebuild/check-cache"
+mkdir -p "$cache_dir"
+# Recover abandoned attempts (e.g. SIGKILL). The interactive lock guarantees
+# that none of these directories belongs to another running rebuild.
+while IFS= read -r abandoned_cache; do
+  [[ -f $abandoned_cache/complete ]] || rm -rf -- "$abandoned_cache"
+done < <(find "$cache_dir" -mindepth 1 -maxdepth 1 -type d -name 'entry-*')
+cache_pending=$(mktemp -d "$cache_dir/entry-$(date --utc +%Y%m%dT%H%M%S%N)-XXXXXXXX")
+# This aggregate contains EVERY checks.${system} derivation and the reusable
+# Rust dependency artifacts. Nix registers the out-link as an indirect GC root.
+# Never move the link: Nix's indirect GC root records its absolute location.
+if run_build nix build "$snapshot_flake#rebuildChecks" --no-update-lock-file \
+  --out-link "$cache_pending/checks" "${build_arguments[@]}"; then
+  checks_result=passed
+  # Failed attempts leave the previous two successful check sets intact.
+  touch "$cache_pending/complete"
+  cache_pending=
+  mapfile -t cache_entries < <(find "$cache_dir" -mindepth 2 -maxdepth 2 -type f -name complete -printf '%h\n' | sort -r)
+  declare -A retained_targets=()
+  retained_count=0
+  for cache_entry in "${cache_entries[@]}"; do
+    cache_target=$(readlink -- "$cache_entry/checks")
+    if [[ ${retained_targets[$cache_target]+present} ]] || ((retained_count >= 2)); then
+      rm -rf -- "$cache_entry"
+    else
+      retained_targets["$cache_target"]=1
+      retained_count=$((retained_count + 1))
+    fi
+  done
+else
+  checks_result="failed (exit $?; deployment unaffected)"
+  printf 'Warning: project test suites or lints failed after deployment; see the log.\n' >&2
+fi
 close_stage
 stages_closed=true
 rebuild_stage=complete

@@ -351,8 +351,13 @@ impl Effect {
             }
             "descendants" | "orphan" => self.descendants().await?,
             "worker" => {
-                let config = serde_json::from_slice(&fs::read(self.path("config.json"))?)?;
+                let config: update_worker::config::Config =
+                    serde_json::from_slice(&fs::read(self.path("config.json"))?)?;
                 if args == ["retain-current"] {
+                    return Ok(0);
+                }
+                if args == ["host-name"] {
+                    println!("{}", config.host_name);
                     return Ok(0);
                 }
                 if args.first().is_some_and(|s| s == "capture-generation") {

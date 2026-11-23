@@ -65,35 +65,30 @@ esac
 ''')
     executable("nix", '''
 if [ "$1" = path-info ]; then exit 1; fi
-if [ "$1 $2" = 'flake check' ]; then
-  printf 'checking derivation noisy-test...\\n'
-  [ "$4" = --no-update-lock-file ]
-  [ "$5" = --no-build ]
-  printf 'evaluate %s\\n' "$3" >> "$GATE_EVENTS"
-  # Edits during evaluation must not affect checks/switch or gain approval.
-  case "${MUTATION:-edit}" in
-    edit|commit) printf 'later edit\\n' > "$FLAKE_DIR/flake.nix" ;;
-    lock) printf '{"changed": true}\\n' > "$FLAKE_DIR/flake.lock" ;;
-  esac
-  if [ "${MUTATION:-edit}" = commit ]; then
-    git -C "$FLAKE_DIR" -c user.name=Test -c user.email=test@example.invalid commit -qam 'changed during build'
-  fi
-  exit "${EVAL_STATUS:-0}"
-fi
 [ "$1" = build ]
-[ "$3" = --no-update-lock-file ]
 source=${2#path:}
 source=${source%#*}
 [ "$(< "$source/flake.nix")" = before ]
 case "$2" in
   *#rebuildPreflight)
-    [ "$4" = --no-link ]
-    printf 'preflight path:%s\\n' "$source" >> "$GATE_EVENTS"
-    exit "${PREFLIGHT_STATUS:-0}" ;;
-  *#rebuildDeployment)
-    [ "$4" = --out-link ]
+    # One evaluation: system-level checks and the system itself.
+    case "$3" in "path:$source#nixosConfigurations."*".config.system.build.toplevel") ;; *) exit 98 ;; esac
+    [ "$4" = --no-update-lock-file ]
+    [ "$5" = --out-link ]
+    printf 'checking derivation noisy-test...\\n'
+    printf 'evaluate path:%s\\n' "$source" >> "$GATE_EVENTS"
+    # Edits during evaluation must not affect checks/switch or gain approval.
+    case "${MUTATION:-edit}" in
+      edit|commit) printf 'later edit\\n' > "$FLAKE_DIR/flake.nix" ;;
+      lock) printf '{"changed": true}\\n' > "$FLAKE_DIR/flake.lock" ;;
+    esac
+    if [ "${MUTATION:-edit}" = commit ]; then
+      git -C "$FLAKE_DIR" -c user.name=Test -c user.email=test@example.invalid commit -qam 'changed during build'
+    fi
+    if [ "${EVAL_STATUS:-0}" != 0 ]; then exit "$EVAL_STATUS"; fi
+    if [ "${PREFLIGHT_STATUS:-0}" != 0 ]; then exit "$PREFLIGHT_STATUS"; fi
     printf 'check path:%s\\n' "$source" >> "$EVENTS"
-    printf '%s\\n' "${@:6}" > "$CHECK_ARGUMENTS"
+    printf '%s\\n' "${@:7}" > "$CHECK_ARGUMENTS"
     if [ "${WAIT_FOR_REFRESH:-0}" = 1 ]; then
       for _ in {1..200}; do
         [ ! -f "$KEEPALIVE_PID" ] || break
@@ -102,14 +97,19 @@ case "$2" in
       [ -f "$KEEPALIVE_PID" ]
     fi
     if [ "${SIGNAL_DURING_BUILD:-0}" = 1 ]; then kill -TERM "$PPID"; fi
+    if [ "${SYSTEM_STATUS:-0}" != 0 ]; then exit "$SYSTEM_STATUS"; fi
+    ln -s "/nix/store/fake-preflight-$$" "$6"
+    ln -s "$BUILT_SYSTEM" "$6-1" ;;
+  *#rebuildChecks)
+    # Project test suites and lints build only after the switch.
+    [ "$3" = --no-update-lock-file ]
+    [ "$4" = --out-link ]
+    printf 'checks path:%s\\n' "$source" >> "$EVENTS"
     if [ "${CHECK_STATUS:-0}" != 0 ]; then
       printf "error: Cannot build '/nix/store/failing-check.drv'.\\n       Reason: builder failed with exit code 1.\\n" >&2
       exit "$CHECK_STATUS"
     fi
-    if [ "${SYSTEM_STATUS:-0}" != 0 ]; then exit "$SYSTEM_STATUS"; fi
-    mkdir "$5"
-    ln -s "/nix/store/${CACHE_TARGET:-fake-check-cache-$$}" "$5/checks"
-    ln -s "$BUILT_SYSTEM" "$5/system" ;;
+    ln -s "/nix/store/${CACHE_TARGET:-fake-check-cache-$$}" "$5" ;;
   *) exit 99 ;;
 esac
 ''')
@@ -214,12 +214,11 @@ else:
     environment.pop("NIXOS_DEPLOYMENT_LOCK_HELPER", None)
     result = subprocess.run(["bash", str(script)], env=environment, text=True, capture_output=True)
     assert result.returncode == 0, result.stdout + result.stderr
-    checked, switched = events.read_text().splitlines()
+    checked, switched, post = events.read_text().splitlines()
     assert switched == "switch " + str(active_system)
     frozen = checked.removeprefix("check ")
-    assert (root / "gate-events").read_text().splitlines() == [
-        "evaluate " + frozen, "preflight " + frozen,
-    ]
+    assert post == "checks " + frozen, "project checks must build after the switch"
+    assert (root / "gate-events").read_text().splitlines() == ["evaluate " + frozen]
     assert (root / "check-arguments").read_text().splitlines() == ["--max-jobs", "2", "--cores", "8"]
     cache = root / "state/nixos-rebuild/check-cache"
     assert len(list(cache.glob("entry-*/checks"))) == 1
@@ -253,7 +252,7 @@ else:
         result = subprocess.run(["bash", str(script), *arguments],
                                 env=environment, text=True, capture_output=True)
         assert result.returncode == 2, (arguments, result.stdout, result.stderr)
-        assert len(events.read_text().splitlines()) == 2, "override reached build commands"
+        assert len(events.read_text().splitlines()) == 3, "override reached build commands"
         failed_log = (logs / "latest.log").resolve()
         assert failed_log.name.endswith(".failed.log")
         assert failed_log == (logs / "latest-failed.log").resolve()
@@ -396,12 +395,22 @@ else:
     assert result.returncode == 0 and "SUCCESS WITH WARNINGS" in result.stdout
     assert "Another NixOS update operation" in result.stdout
 
+    # A failing project test suite or lint is reported after deployment and
+    # never blocks it; the previous successful check sets stay cached.
+    retained = sorted(str(path) for path in cache.glob("entry-*/checks"))
+    result = scenario(CHECK_STATUS="11")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "switch " in events.read_text()
+    assert "SUCCESS WITH WARNINGS" in result.stdout
+    assert "Checks:     failed (exit 11; deployment unaffected)" in result.stdout
+    assert json.loads((logs / "latest-run.json").read_text())["checks"].startswith("failed")
+    assert sorted(str(path) for path in cache.glob("entry-*/checks")) == retained
+    assert len(list(cache.glob("entry-*"))) == 2, "failed cache attempt leaked"
     for overrides, expected, stage in [
         ({"AUTH_STATUS": "9"}, 9, "Authorizing the generation switch"),
-        ({"EVAL_STATUS": "12"}, 12, "Evaluating the frozen deployment graph"),
-        ({"PREFLIGHT_STATUS": "13"}, 13, "Running inexpensive deployment checks"),
-        ({"CHECK_STATUS": "11"}, 11, "Building the system and all deployment checks"),
-        ({"SYSTEM_STATUS": "14"}, 14, "Building the system and all deployment checks"),
+        ({"EVAL_STATUS": "12"}, 12, "Evaluating and building the system and its system-level checks"),
+        ({"PREFLIGHT_STATUS": "13"}, 13, "Evaluating and building the system and its system-level checks"),
+        ({"SYSTEM_STATUS": "14"}, 14, "Evaluating and building the system and its system-level checks"),
         ({"LATE_UNTRACKED": "1"}, 1, "Snapshotting current local worktrees"),
     ]:
         retained = sorted(str(path) for path in cache.glob("entry-*/checks"))
@@ -412,9 +421,6 @@ else:
         if "EVAL_STATUS" in overrides or "PREFLIGHT_STATUS" in overrides:
             assert not events.read_text(), "early failure reached expensive checks"
         assert f"Failed at:  {stage} (exit {expected})" in result.stdout
-        if "CHECK_STATUS" in overrides:
-            assert "Inspect: nix log /nix/store/failing-check.drv" in result.stdout
-            assert "failing-check.drv" in json.loads((logs / "latest-run.json").read_text())["error"]
         assert "switch " not in events.read_text(), "failure reached deployment"
         assert "Recording the update baseline" not in result.stdout
         (flake / "late.txt").unlink(missing_ok=True)
@@ -428,7 +434,7 @@ else:
     # Accelerate only this rendered fixture, never the deployed script's policy.
     original_script = script.read_text()
     script.write_text(original_script.replace("sleep 60 &", "sleep 0.05 &"))
-    for overrides, expected in [({}, 0), ({"CHECK_STATUS": "11"}, 11),
+    for overrides, expected in [({}, 0), ({"SYSTEM_STATUS": "14"}, 14),
                                 ({"SIGNAL_DURING_BUILD": "1"}, 143)]:
         (root / "keepalive-pid").unlink(missing_ok=True)
         result = scenario(WAIT_FOR_REFRESH="1", MUTATION="edit", **overrides)
