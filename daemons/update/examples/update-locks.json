@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "locks": [
+    {
+      "what": "crane",
+      "kind": "pinned-commit",
+      "why": "Fixed to a known-good commit for the local Rust projects",
+      "added": "2026-10-02",
+      "review_by": "2027-01-01"
+    },
+    {
+      "what": "tuigreet",
+      "kind": "local-patch",
+      "why": "Filter PAM's instructional fingerprint text from the greeter",
+      "added": "2026-08-01"
+    },
+    {
+      "what": "mesa",
+      "kind": "custom-build",
+      "why": "Drivers must match the base system's glibc: display-pin recipe built with the base package set"
+    },
+    {
+      "what": "mesa-libclc",
+      "kind": "custom-build",
+      "why": "Shared SPIR-V data for the custom Mesa build"
+    },
+    {
+      "what": "obex_data_server",
+      "kind": "override",
+      "why": "D-Bus discovery fix"
+    }
+  ]
+}

@@ -368,6 +368,27 @@ async fn read_with(config: &Config, query: Query, booted: &Path) -> Result<Value
             result["items"] = json!(paginate(&mut result, filtered, query.offset));
         }
         "changes" => changes(config, generation, &mut result)?,
+        "locks" => {
+            // Locks describe the configuration this system runs, not old closures.
+            if !generation.active {
+                result["error"] = json!("Locks describe the current configuration");
+                return Ok(result);
+            }
+            let policies = crate::package_plan::policies(config)?.1;
+            let tools = crate::vendor::reports(config);
+            match crate::locks::report(config, &policies, &tools) {
+                Ok(locks) => {
+                    let filtered: Vec<_> = locks
+                        .into_iter()
+                        .filter(|l| needle.is_empty() || l.name.to_lowercase().contains(&needle))
+                        .collect();
+                    result["total"] = json!(filtered.len());
+                    result["items"] = json!(filtered);
+                }
+                Err(error) => result["error"] = json!(format!("{error:#}")),
+            }
+            return Ok(result);
+        }
         _ => bail!("unknown generation page"),
     }
     if generation.active && query.page != "local" && query.page != "libraries" {
@@ -723,6 +744,67 @@ mod tests {
         let unlocked = read(&config, query(Some(3), "system", "")).await.unwrap();
         assert!(unlocked["inputs_error"].is_string());
         assert_eq!(unlocked["items"].as_array().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn locks_page_lists_pins_and_patches_of_the_current_configuration_only() {
+        let root = tempfile::tempdir().unwrap();
+        let config = crate::test_config::config(root.path());
+        for name in ["current", "old"] {
+            std::fs::create_dir_all(root.path().join(name)).unwrap();
+        }
+        symlink(root.path().join("current"), &config.active_system).unwrap();
+        symlink(root.path().join("current"), &config.system_profile).unwrap();
+        symlink(
+            root.path().join("current"),
+            root.path().join("profile-3-link"),
+        )
+        .unwrap();
+        symlink(root.path().join("old"), root.path().join("profile-2-link")).unwrap();
+        let flake = &config.flake_directory;
+        std::fs::create_dir_all(flake.join("lib")).unwrap();
+        std::fs::create_dir_all(flake.join(".git")).unwrap();
+        let rev = "4".repeat(40);
+        let lock = json!({"version":7,"root":"root","nodes":{"root":{"inputs":{"crane":"crane"}},
+            "crane":{"original":{"type":"github","owner":"o","repo":"crane","rev":rev},
+                "locked":{"type":"github","owner":"o","repo":"crane","rev":rev,"lastModified":7}}}});
+        fs::write_json(&flake.join("flake.lock"), &lock, 0o644).unwrap();
+        std::fs::write(
+            flake.join("lib/greeter.nix"),
+            "pkgs.tuigreet.overrideAttrs (o: { patches = [ ./a.patch ]; })",
+        )
+        .unwrap();
+        std::fs::write(
+            flake.join(".git/hidden.nix"),
+            "pkgs.x.overrideAttrs (o: {})",
+        )
+        .unwrap();
+        std::fs::write(
+            flake.join("update-locks.json"),
+            r#"{"schema_version":1,"locks":[{"what":"tuigreet","why":"Hide fingerprint prompt"}]}"#,
+        )
+        .unwrap();
+        let page = read(&config, query(Some(3), "locks", "")).await.unwrap();
+        let items = page["items"].as_array().unwrap();
+        let found: Vec<_> = items
+            .iter()
+            .map(|l| (l["name"].as_str().unwrap(), l["kind"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            found,
+            [("crane", "pinned-commit"), ("tuigreet", "local-patch")]
+        );
+        assert_eq!(items[0]["since"], 7);
+        assert_eq!(items[0]["declaration"], Value::Null);
+        assert_eq!(items[1]["file"], "lib/greeter.nix");
+        assert_eq!(items[1]["declaration"]["why"], "Hide fingerprint prompt");
+        assert_eq!(page["total"], 2);
+        assert_eq!(
+            read(&config, query(Some(3), "locks", "TUI")).await.unwrap()["total"],
+            1
+        );
+        let old = read(&config, query(Some(2), "locks", "")).await.unwrap();
+        assert_eq!(old["error"], "Locks describe the current configuration");
     }
 
     #[test]

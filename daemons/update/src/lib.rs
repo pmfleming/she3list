@@ -7,6 +7,7 @@ pub mod fs;
 pub mod generations;
 mod history;
 pub mod job;
+pub mod locks;
 pub mod manifest;
 mod nix_cli;
 pub mod package_plan;
