@@ -272,8 +272,8 @@ impl Bus {
 }
 pub async fn serve(config: Config) -> Result<()> {
     let service = Service::new(config)?;
-    let _connection = zbus::connection::Builder::session()?
-        .name("org.laufan.StorageDaemon")?
+    let _connection = zbus::connection::Builder::session()
+        .name("org.laufan.StorageDaemon")
         .serve_at(
             "/org/laufan/StorageDaemon",
             Bus {
@@ -286,7 +286,7 @@ pub async fn serve(config: Config) -> Result<()> {
                 ),
                 service: service.clone(),
             },
-        )?
+        )
         .build()
         .await?;
     shelllist_daemon_tokio::wait_for_shutdown().await?;
