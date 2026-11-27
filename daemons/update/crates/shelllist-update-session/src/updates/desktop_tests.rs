@@ -93,11 +93,8 @@ async fn private_bus_child() {
     // depend on a watcher being present when the Updates item is constructed.
     let guard = super::tray::start().await.unwrap();
     let watcher = zbus::connection::Builder::session()
-        .unwrap()
         .name("org.kde.StatusNotifierWatcher")
-        .unwrap()
         .serve_at("/StatusNotifierWatcher", Watcher(calls.clone()))
-        .unwrap()
         .build()
         .await
         .unwrap();
@@ -126,7 +123,7 @@ async fn private_bus_child() {
         proxy.get_property::<String>("Status").await.unwrap(),
         "Active"
     );
-    let menu: zvariant::OwnedObjectPath = proxy.get_property("Menu").await.unwrap();
+    let menu: zbus::OwnedObjectPath = proxy.get_property("Menu").await.unwrap();
     let menu_proxy = zbus::Proxy::new(
         &watcher,
         service.as_str(),
@@ -135,7 +132,7 @@ async fn private_bus_child() {
     )
     .await
     .unwrap();
-    let label: zvariant::OwnedValue = menu_proxy
+    let label: zbus::OwnedVariant = menu_proxy
         .call("GetProperty", &(1i32, "label"))
         .await
         .unwrap();
@@ -154,11 +151,8 @@ async fn private_bus_child() {
     drop(watcher);
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let watcher = zbus::connection::Builder::session()
-        .unwrap()
         .name("org.kde.StatusNotifierWatcher")
-        .unwrap()
         .serve_at("/StatusNotifierWatcher", Watcher(calls.clone()))
-        .unwrap()
         .build()
         .await
         .unwrap();

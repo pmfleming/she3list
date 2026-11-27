@@ -9,7 +9,6 @@ license = "MIT"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures = "0.3"
-ksni = "0.3"
 notify = "8"
 rustix = { version = "1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }
@@ -20,11 +19,10 @@ shelllist-daemon-core = { path = "../../../daemon-framework/crates/shelllist-dae
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-zbus = { version = "5.18", features = ["tokio"] }
+zbus = { version = "6.5", default-features = false, features = ["tokio", "proxy", "service", "tracing"] }
 
 [dev-dependencies]
 chrono-tz = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 update-worker = { path = "../.." }
-zvariant = "5.13.1"

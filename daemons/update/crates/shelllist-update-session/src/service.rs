@@ -97,9 +97,9 @@ pub async fn serve() -> Result<()> {
     );
     let state = StateStore::default();
     let mut events = state.subscribe();
-    let connection = connection::Builder::session()?
-        .name(BUS)?
-        .serve_at(PATH, Service::new(state.clone(), 8))?
+    let connection = connection::Builder::session()
+        .name(BUS)
+        .serve_at(PATH, Service::new(state.clone(), 8))
         .build()
         .await?;
     let emitter = SignalEmitter::new(&connection, PATH)?;
@@ -191,11 +191,8 @@ mod tests {
         }
         use futures::StreamExt;
         let connection = connection::Builder::session()
-            .unwrap()
             .name(BUS)
-            .unwrap()
             .serve_at(PATH, Service::new(StateStore::default(), 1))
-            .unwrap()
             .build()
             .await
             .unwrap();
@@ -268,11 +265,8 @@ mod tests {
         std::fs::remove_dir_all(directory.join("history")).unwrap();
         std::fs::remove_dir_all(directory.join("jobs")).unwrap();
         let replacement = connection::Builder::session()
-            .unwrap()
             .name(BUS)
-            .unwrap()
             .serve_at(PATH, Service::new(StateStore::default(), 1))
-            .unwrap()
             .build()
             .await
             .unwrap();
