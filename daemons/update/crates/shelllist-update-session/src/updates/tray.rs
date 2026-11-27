@@ -27,6 +27,22 @@ const TOKEN_MAX_AGE: Duration = Duration::from_millis(100);
 const TOKEN_GRACE: Duration = Duration::from_millis(20);
 const MAX_QUEUED_TOKENS: usize = 8;
 
+/// Registration must never wait on a watcher that does not answer, and a
+/// failed attempt is retried until the item is registered.
+#[derive(Clone, Copy)]
+struct Timing {
+    /// Bounds every call this connection makes, including registration.
+    call_timeout: Duration,
+    /// First retry delay, doubled per failure up to `max_backoff`.
+    backoff: Duration,
+    max_backoff: Duration,
+}
+const TIMING: Timing = Timing {
+    call_timeout: Duration::from_secs(5),
+    backoff: Duration::from_secs(1),
+    max_backoff: Duration::from_secs(60),
+};
+
 static INSTANCE: AtomicUsize = AtomicUsize::new(1);
 
 type Launch = Arc<dyn Fn(Option<String>) -> BoxFuture<'static, ()> + Send + Sync>;
@@ -87,6 +103,12 @@ pub(super) async fn start() -> anyhow::Result<Guard> {
 }
 
 async fn start_with(launch: Launch) -> anyhow::Result<Guard> {
+    start_timed(launch, TIMING).await
+}
+
+/// Registration runs in the background, so a missing, slow or failing
+/// watcher never delays the caller or removes the item for the session.
+async fn start_timed(launch: Launch, timing: Timing) -> anyhow::Result<Guard> {
     let summary = Arc::new(Mutex::new(String::new()));
     let tokens = Arc::new(Tokens::default());
     let name = format!(
@@ -105,41 +127,21 @@ async fn start_with(launch: Launch) -> anyhow::Result<Guard> {
         )
         .serve_at(MENU_PATH, Menu { tokens, launch })
         .name(name.as_str())
+        .method_timeout(timing.call_timeout)
         .build()
         .await?;
     // Subscribe before the first registration so a watcher appearing in
     // between is not missed.
-    let mut owners = fdo::DBusProxy::new(&connection)
+    let owners = fdo::DBusProxy::new(&connection)
         .await?
         .receive_name_owner_changed_with_args(&[(0, WATCHER)])
         .await?;
-    match register(&connection, &name).await {
-        Ok(()) => {}
-        // No watcher yet: the shell may start after us; the owner change
-        // below registers the item once one appears.
-        Err(zbus::Error::FDO(error))
-            if matches!(
-                *error,
-                fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_)
-            ) => {}
-        Err(error) => return Err(error.into()),
-    }
-    let watcher = tokio::spawn({
-        let connection = connection.clone();
-        let name = name.clone();
-        async move {
-            // Ends with the connection (closed streams end in zbus 6).
-            while let Some(change) = owners.next().await {
-                let Ok(args) = change.args() else { continue };
-                if args.new_owner().is_none() {
-                    continue;
-                }
-                if let Err(error) = register(&connection, &name).await {
-                    tracing::warn!(%error, "Could not register the Updates tray item");
-                }
-            }
-        }
-    });
+    let watcher = tokio::spawn(keep_registered(
+        connection.clone(),
+        name.clone(),
+        owners,
+        timing,
+    ));
     Ok(Guard {
         connection: Some(connection),
         watcher,
@@ -147,6 +149,66 @@ async fn start_with(launch: Launch) -> anyhow::Result<Guard> {
         #[cfg(test)]
         name,
     })
+}
+
+/// Register now and with every new watcher. A failure other than "no
+/// watcher" is retried with backoff; a new watcher retries at once.
+/// Ends with the connection (closed streams end in zbus 6).
+async fn keep_registered(
+    connection: Connection,
+    name: String,
+    mut owners: fdo::NameOwnerChangedStream,
+    timing: Timing,
+) {
+    let mut backoff = timing.backoff;
+    loop {
+        let error = match register(&connection, &name).await {
+            Ok(()) => None,
+            // No watcher yet: the shell may start after us; its owner
+            // change registers the item.
+            Err(zbus::Error::FDO(error))
+                if matches!(
+                    *error,
+                    fdo::Error::ServiceUnknown(_) | fdo::Error::NameHasNoOwner(_)
+                ) =>
+            {
+                None
+            }
+            Err(error) => Some(error),
+        };
+        let retry = match error {
+            None => {
+                backoff = timing.backoff;
+                None
+            }
+            Some(error) => {
+                tracing::warn!(%error, retry_in = ?backoff, "Could not register the Updates tray item");
+                let retry = tokio::time::sleep(backoff);
+                backoff = (backoff * 2).min(timing.max_backoff);
+                Some(retry)
+            }
+        };
+        // Wait for the retry delay, if any, or a new watcher, whichever is
+        // first. A departing watcher cancels the retry: nothing to register
+        // with until another one appears.
+        let mut retry = retry.map(Box::pin);
+        loop {
+            let change = match &mut retry {
+                Some(delay) => tokio::select! {
+                    () = delay => break,
+                    change = owners.next() => change,
+                },
+                None => owners.next().await,
+            };
+            let Some(change) = change else { return };
+            let Ok(args) = change.args() else { continue };
+            if args.new_owner().is_some() {
+                backoff = timing.backoff;
+                break;
+            }
+            retry = None;
+        }
+    }
 }
 
 async fn register(connection: &Connection, name: &str) -> zbus::Result<()> {

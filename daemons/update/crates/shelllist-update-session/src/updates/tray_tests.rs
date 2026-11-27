@@ -45,6 +45,15 @@ async fn activation_tokens_are_fresh_single_use_and_may_arrive_late() {
 
 #[test]
 fn private_bus_item_menu_and_launch() {
+    run_on_private_bus("updates::tray::tests::private_bus_child");
+}
+
+#[test]
+fn private_bus_registration_survives_a_hung_and_failing_watcher() {
+    run_on_private_bus("updates::tray::tests::private_bus_registration_child");
+}
+
+fn run_on_private_bus(child: &str) {
     let result = std::process::Command::new("dbus-run-session")
         .arg(concat!(
             "--config-file=",
@@ -53,11 +62,7 @@ fn private_bus_item_menu_and_launch() {
         ))
         .arg("--")
         .arg(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "updates::tray::tests::private_bus_child",
-            "--nocapture",
-        ])
+        .args(["--exact", child, "--nocapture"])
         .env("UPDATES_TRAY_ITEM_CHILD", "1")
         .output()
         .unwrap();
@@ -302,4 +307,87 @@ async fn private_bus_child() {
     })
     .await
     .unwrap();
+}
+
+/// Fails its first `fail` registrations: the first by not answering in time,
+/// the rest with an error a starting watcher may give before it is ready.
+struct Watcher {
+    calls: std::sync::atomic::AtomicUsize,
+    fail: usize,
+    registered: tokio::sync::mpsc::UnboundedSender<String>,
+}
+#[zbus::interface(name = "org.kde.StatusNotifierWatcher")]
+impl Watcher {
+    async fn register_status_notifier_item(&self, service: String) -> zbus::fdo::Result<()> {
+        match self
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        {
+            call if call >= self.fail => {
+                let _ = self.registered.send(service);
+                Ok(())
+            }
+            0 => {
+                tokio::time::sleep(TEST_TIMING.call_timeout * 3).await;
+                Err(zbus::fdo::Error::Failed("answered too late".into()))
+            }
+            _ => Err(zbus::fdo::Error::UnknownObject("not exported yet".into())),
+        }
+    }
+}
+
+const TEST_TIMING: super::Timing = super::Timing {
+    call_timeout: Duration::from_millis(200),
+    backoff: Duration::from_millis(50),
+    max_backoff: Duration::from_millis(100),
+};
+
+async fn watcher(
+    fail: usize,
+    registered: &tokio::sync::mpsc::UnboundedSender<String>,
+) -> zbus::Connection {
+    zbus::connection::Builder::session()
+        .name(super::WATCHER)
+        .serve_at(
+            "/StatusNotifierWatcher",
+            Watcher {
+                calls: 0.into(),
+                fail,
+                registered: registered.clone(),
+            },
+        )
+        .build()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn private_bus_registration_child() {
+    if std::env::var("UPDATES_TRAY_ITEM_CHILD").as_deref() != Ok("1") {
+        return;
+    }
+    let (sent, mut registered) = tokio::sync::mpsc::unbounded_channel();
+    let mut next_registration = async || {
+        tokio::time::timeout(Duration::from_secs(5), registered.recv())
+            .await
+            .expect("the item is registered")
+            .unwrap()
+    };
+    // Hangs once, then fails twice before accepting.
+    let first = watcher(3, &sent).await;
+    let started = Instant::now();
+    let guard = super::start_timed(Arc::new(|_| Box::pin(async {})), TEST_TIMING)
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < TEST_TIMING.call_timeout,
+        "start must not wait for the watcher"
+    );
+    assert_eq!(next_registration().await, guard.name);
+
+    // A replacement watcher gets the item too, even after failing once.
+    drop(first);
+    let _second = watcher(1, &sent).await;
+    // The first call of a new watcher hangs; skip past it via its counter.
+    assert_eq!(next_registration().await, guard.name);
 }
