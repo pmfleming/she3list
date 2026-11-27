@@ -1,6 +1,6 @@
 //! Udev power-supply events, isolated from policy and other session binaries.
 use anyhow::{Context, Result};
-use std::{io, os::fd::AsRawFd};
+use std::io;
 use tokio::{io::unix::AsyncFd, sync::mpsc};
 pub fn events() -> mpsc::Receiver<()> {
     let (sender, receiver) = mpsc::channel(8);
@@ -30,27 +30,22 @@ fn run_udev_monitor(sender: mpsc::Sender<()>) -> Result<()> {
         .enable_io()
         .build()
         .context("create power-supply event reactor")?
-        .block_on(forward_ready_events(socket, sender, |socket| {
-            socket.iter().count() > 0
-        }))
+        .block_on(forward_ready_events(socket, sender))
 }
 
-async fn forward_ready_events<S: AsRawFd>(
-    socket: S,
-    sender: mpsc::Sender<()>,
-    mut drain: impl FnMut(&S) -> bool,
-) -> Result<()> {
-    // tokio 1.53.3 deprecates the safe constructors for an `unsafe` `register`;
-    // keep the safe call until unsafe code is an accepted policy here.
-    #[allow(deprecated)]
-    let socket = AsyncFd::new(socket).context("register power-supply event socket")?;
+async fn forward_ready_events(socket: udev::MonitorSocket, sender: mpsc::Sender<()>) -> Result<()> {
+    // SAFETY: MonitorSocket owns its udev monitor, whose descriptor stays open
+    // and unchanged until the socket drops, and the AsyncFd owns the socket.
+    let socket = unsafe { AsyncFd::register(socket) }
+        .map_err(io::Error::from)
+        .context("register power-supply event socket")?;
     loop {
         let mut ready = tokio::select! {
             _ = sender.closed() => return Ok(()),
             ready = socket.readable() => ready.context("wait for power-supply events")?,
         };
         let Ok(result) = ready.try_io(|socket| {
-            if drain(socket.get_ref()) {
+            if socket.get_ref().iter().count() > 0 {
                 Ok(())
             } else {
                 Err(io::ErrorKind::WouldBlock.into())

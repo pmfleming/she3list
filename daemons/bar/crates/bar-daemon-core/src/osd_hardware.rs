@@ -57,13 +57,14 @@ pub(crate) async fn monitor(state: StateStore) {
     }
 }
 
-// tokio 1.53.3 deprecates the safe constructors for an `unsafe` `register`;
-// keep the safe call until unsafe code is an accepted policy here.
-#[allow(deprecated)]
 fn hardware_watchers(files: Vec<File>, changes: &mpsc::Sender<()>) -> JoinSet<()> {
     files
         .into_iter()
-        .filter_map(|file| AsyncFd::with_interest(file, Interest::PRIORITY).ok())
+        // SAFETY: each AsyncFd takes ownership of its File, whose descriptor stays
+        // open and unchanged until the AsyncFd drops.
+        .filter_map(|file| {
+            unsafe { AsyncFd::register_with_interest(file, Interest::PRIORITY) }.ok()
+        })
         .map(|file| watch_hardware_changes(file, changes.clone()))
         .collect()
 }

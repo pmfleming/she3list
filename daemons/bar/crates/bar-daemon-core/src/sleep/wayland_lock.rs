@@ -2,12 +2,12 @@
 //! The protocol sends Locked only after the compositor's transition barrier.
 use std::{
     io,
-    os::fd::{AsFd, OwnedFd},
+    os::{fd::AsFd, unix::net},
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
-use tokio::io::unix::AsyncFd;
+use tokio::{io::Interest, net::UnixStream};
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle,
     backend::WaylandError,
@@ -107,7 +107,7 @@ impl Dispatch<HyprlandLockNotificationV1, ()> for State {
 
 pub(super) struct LockObserver {
     connection: Connection,
-    socket: AsyncFd<OwnedFd>,
+    socket: UnixStream,
     queue: EventQueue<State>,
     state: State,
 }
@@ -122,10 +122,12 @@ impl LockObserver {
     async fn from_connection(connection: Connection) -> Result<Self> {
         let queue = connection.new_event_queue();
         connection.display().get_registry(&queue.handle(), ());
-        // tokio 1.53.3 deprecates the safe constructors for an `unsafe` `register`;
-        // keep the safe call until unsafe code is an accepted policy here.
-        #[allow(deprecated)]
-        let socket = AsyncFd::new(connection.as_fd().try_clone_to_owned()?)?;
+        // A duplicate of the Wayland stream socket, only for readiness. Tokio needs
+        // O_NONBLOCK, which the duplicate shares with the connection; wayland-backend
+        // already sends and receives with MSG_DONTWAIT, so its calls are unchanged.
+        let socket = net::UnixStream::from(connection.as_fd().try_clone_to_owned()?);
+        socket.set_nonblocking(true)?;
+        let socket = UnixStream::from_std(socket)?;
         let mut observer = Self {
             connection,
             socket,
@@ -156,10 +158,14 @@ impl LockObserver {
 
     async fn flush(&self) -> Result<()> {
         loop {
-            match self.connection.flush() {
+            // try_io clears Tokio's writable readiness when the flush would
+            // block, so the next writable() waits for the socket to drain.
+            match self.socket.try_io(Interest::WRITABLE, || {
+                self.connection.flush().map_err(wayland_io)
+            }) {
                 Ok(()) => return Ok(()),
-                Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.socket.writable().await?.clear_ready();
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    self.socket.writable().await?;
                 }
                 Err(error) => return Err(error.into()),
             }
@@ -181,18 +187,27 @@ impl LockObserver {
                 let Some(read) = self.queue.prepare_read() else {
                     continue;
                 };
-                let mut ready = self.socket.readable().await?;
-                if let Ok(result) = ready.try_io(|_| {
-                    read.read().map_err(|error| match error {
-                        WaylandError::Io(error) => error,
-                        error => io::Error::other(error),
-                    })
-                }) {
-                    result?;
+                self.socket.readable().await?;
+                // WouldBlock clears the readable readiness; dropping an unread
+                // guard cancels the read, and the loop prepares a new one.
+                match self
+                    .socket
+                    .try_io(Interest::READABLE, || read.read().map_err(wayland_io))
+                {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(error) => return Err(error.into()),
                 }
             }
         })
         .await
         .context("compositor lock confirmation timed out; refusing to sleep")?
+    }
+}
+
+fn wayland_io(error: WaylandError) -> io::Error {
+    match error {
+        WaylandError::Io(error) => error,
+        error => io::Error::other(error),
     }
 }
