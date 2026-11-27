@@ -30,9 +30,7 @@ impl Rig {
         let connection = bus
             .builder()
             .name(api_daemon::BUS_NAME)
-            .unwrap()
             .serve_at(api_daemon::OBJECT_PATH, daemon)
-            .unwrap()
             .build()
             .await
             .unwrap();
@@ -102,7 +100,7 @@ async fn bus_call(proxy: &zbus::Proxy<'_>, method: &str, params: &Value) -> anyh
 async fn bus_rpc(
     proxy: &zbus::Proxy<'_>,
     method: &str,
-    body: &(impl serde::Serialize + zvariant::DynamicType),
+    body: &(impl serde::Serialize + zbus::DynamicType),
 ) -> anyhow::Result<Value> {
     let response: String = proxy.call(method, body).await?;
     Ok(serde_json::from_str(&response)?)

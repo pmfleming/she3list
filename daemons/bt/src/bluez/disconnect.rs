@@ -1,5 +1,5 @@
 //! Optional BlueZ Device1 diagnostics. No reconnection decisions or durable state.
-use std::collections::HashMap;
+use std::{collections::HashMap, num::NonZeroUsize};
 
 use anyhow::{Context, Result};
 use bluer::Address;
@@ -51,12 +51,12 @@ pub(super) async fn listen(connection: &Connection) -> Result<BoxStream<'static,
     // from another process must not be allowed to influence our diagnostics.
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
-        .sender(owner)?
-        .interface("org.bluez.Device1")?
-        .member("Disconnected")?
-        .path_namespace("/org/bluez")?
-        .build();
-    let stream = MessageStream::for_match_rule(rule, connection, Some(64)).await?;
+        .sender(owner)
+        .interface("org.bluez.Device1")
+        .member("Disconnected")
+        .path_namespace("/org/bluez")
+        .build()?;
+    let stream = MessageStream::for_match_rule(rule, connection, NonZeroUsize::new(64)).await?;
     Ok(stream
         .filter_map(|message| async move {
             match message {

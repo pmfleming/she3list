@@ -10,10 +10,7 @@ use std::{
     },
     time::Duration,
 };
-use zbus::{
-    fdo,
-    zvariant::{ObjectPath, OwnedObjectPath, OwnedValue},
-};
+use zbus::{ObjectPath, OwnedObjectPath, OwnedVariant, fdo};
 
 const FAST_PAIR: &str = "df21fe2c-2515-4fdb-8886-f12c4d67927c";
 const SONY: &str = "956c7b26-d49a-4ba8-b03f-b17d393cb6e2";
@@ -30,7 +27,7 @@ impl Profiles {
         &self,
         _profile: ObjectPath<'_>,
         _uuid: &str,
-        _options: HashMap<String, OwnedValue>,
+        _options: HashMap<String, OwnedVariant>,
     ) {
     }
     fn unregister_profile(&self, _profile: ObjectPath<'_>) {}
@@ -112,7 +109,7 @@ impl Psm {
     fn service(&self) -> OwnedObjectPath {
         GATT_SERVICE.try_into().unwrap()
     }
-    fn read_value(&self, _options: HashMap<String, OwnedValue>) -> Vec<u8> {
+    fn read_value(&self, _options: HashMap<String, OwnedVariant>) -> Vec<u8> {
         self.0.fetch_add(1, Ordering::SeqCst);
         vec![2, 0, 0]
     }
@@ -130,9 +127,7 @@ async fn cached_rfcomm_profiles_connect_without_service_resolution_but_ble_waits
     let mut builder = bus
         .builder()
         .name("org.bluez")
-        .unwrap()
         .serve_at("/", fdo::ObjectManager)
-        .unwrap()
         .serve_at(
             "/org/bluez",
             AgentManager {
@@ -140,33 +135,26 @@ async fn cached_rfcomm_profiles_connect_without_service_resolution_but_ble_waits
                 attempts: Arc::new(AtomicUsize::new(0)),
             },
         )
-        .unwrap()
         .serve_at("/org/bluez", Profiles)
-        .unwrap()
         .serve_at(ADAPTER, Adapter)
-        .unwrap()
         .serve_at(GATT_SERVICE, Service)
-        .unwrap()
-        .serve_at(format!("{GATT_SERVICE}/char0002"), Psm(psm_reads.clone()))
-        .unwrap();
+        .serve_at(format!("{GATT_SERVICE}/char0002"), Psm(psm_reads.clone()));
     for (id, connected, uuids) in [
         (1, true, vec![FAST_PAIR, SONY]),
         (2, false, vec![FAST_PAIR, SONY]),
         (3, true, vec![]),
         (4, true, vec![BLE]),
     ] {
-        builder = builder
-            .serve_at(
-                format!("{ADAPTER}/dev_AA_BB_CC_DD_EE_{id:02X}"),
-                Device {
-                    id,
-                    connected,
-                    resolved: resolved.clone(),
-                    uuids: uuids.into_iter().map(String::from).collect(),
-                    calls: calls.clone(),
-                },
-            )
-            .unwrap();
+        builder = builder.serve_at(
+            format!("{ADAPTER}/dev_AA_BB_CC_DD_EE_{id:02X}"),
+            Device {
+                id,
+                connected,
+                resolved: resolved.clone(),
+                uuids: uuids.into_iter().map(String::from).collect(),
+                calls: calls.clone(),
+            },
+        );
     }
     let bluez = builder.build().await.unwrap();
     let mut daemon = Process(

@@ -298,9 +298,7 @@ pub async fn run(backend: Arc<dyn BluetoothBackend>, pairing: Arc<PairingBroker>
     let subscriptions = Arc::new(OwnedTaskRegistry::default());
     let tasks = Arc::new(shelllist_daemon_tokio::TaskGroup::default());
     let connection = connection::Builder::session()
-        .context("connect to session D-Bus")?
         .name(BUS_NAME)
-        .context("claim bt-daemon bus name")?
         .serve_at(
             OBJECT_PATH,
             BluetoothDaemon {
@@ -322,9 +320,7 @@ pub async fn run(backend: Arc<dyn BluetoothBackend>, pairing: Arc<PairingBroker>
                 obex: Arc::clone(&obex),
             },
         )
-        .context("export bt-daemon D-Bus interface")?
         .serve_at(obex::AGENT_PATH, obex.agent())
-        .context("export incoming OBEX agent")?
         .build()
         .await
         .context("start bt-daemon D-Bus service")?;

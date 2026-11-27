@@ -19,13 +19,7 @@ async fn emit(connection: &zbus::Connection, path: &str, reason: &str, message: 
 #[tokio::test]
 async fn private_bus_accepts_only_bluez_device_signals_and_recovers_with_a_new_listener() {
     let bus = Bus::new();
-    let bluez = bus
-        .builder()
-        .name("org.bluez")
-        .unwrap()
-        .build()
-        .await
-        .unwrap();
+    let bluez = bus.builder().name("org.bluez").build().await.unwrap();
     let rogue = bus.connection().await;
     let client = bus.connection().await;
     let mut events = listen(&client).await.unwrap();
@@ -67,13 +61,7 @@ async fn private_bus_accepts_only_bluez_device_signals_and_recovers_with_a_new_l
     }
     drop(events);
     bluez.release_name("org.bluez").await.unwrap();
-    let replacement = bus
-        .builder()
-        .name("org.bluez")
-        .unwrap()
-        .build()
-        .await
-        .unwrap();
+    let replacement = bus.builder().name("org.bluez").build().await.unwrap();
     let mut events = listen(&client).await.unwrap();
     emit(&bluez, path, "org.bluez.Reason.Local", "old owner").await;
     emit(&replacement, path, "org.bluez.Reason.Suspend", "suspend").await;

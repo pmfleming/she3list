@@ -13,8 +13,7 @@ use futures::StreamExt;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 use tokio::sync::{Mutex, broadcast, oneshot};
-use zbus::{DBusError, fdo::PropertiesProxy};
-use zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::{DBusError, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, fdo::PropertiesProxy};
 
 use crate::backend::{BluetoothBackend, ObexRemote};
 
@@ -113,7 +112,7 @@ pub struct TransferUpdate {
 }
 
 impl TransferUpdate {
-    fn apply(&mut self, properties: &HashMap<String, OwnedValue>) {
+    fn apply(&mut self, properties: &HashMap<String, OwnedVariant>) {
         self.apply_values(
             property::<&str>(properties, "Status"),
             property(properties, "Transferred"),
@@ -121,7 +120,7 @@ impl TransferUpdate {
         );
     }
 
-    fn apply_changed(&mut self, properties: &HashMap<&str, Value<'_>>) {
+    fn apply_changed(&mut self, properties: &HashMap<&str, Variant<'_>>) {
         self.apply_values(
             properties.get("Status").and_then(borrowed_string),
             properties.get("Transferred").and_then(borrowed_u64),
@@ -594,9 +593,9 @@ pub async fn start_file(
     let client = zbus::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, CLIENT_INTERFACE)
         .await
         .context("create obexd client proxy")?;
-    let mut args = HashMap::<&str, Value<'_>>::new();
-    args.insert("Target", Value::from("opp"));
-    args.insert("Source", Value::from(source));
+    let mut args = HashMap::<&str, Variant<'_>>::new();
+    args.insert("Target", Variant::from("opp"));
+    args.insert("Source", Variant::from(source));
     let session_path: OwnedObjectPath = client
         .call("CreateSession", &(destination, args))
         .await
@@ -605,7 +604,7 @@ pub async fn start_file(
         let push = zbus::Proxy::new(&connection, BUS_NAME, session_path.as_str(), PUSH_INTERFACE)
             .await
             .context("create OBEX object-push proxy")?;
-        push.call::<_, _, (OwnedObjectPath, HashMap<String, OwnedValue>)>("SendFile", &(path,))
+        push.call::<_, _, (OwnedObjectPath, HashMap<String, OwnedVariant>)>("SendFile", &(path,))
             .await
             .context("start OBEX file transfer")
     }
@@ -687,10 +686,10 @@ async fn read_properties(
     path: &ObjectPath<'_>,
     interface: &'static str,
     description: &'static str,
-) -> Result<HashMap<String, OwnedValue>> {
+) -> Result<HashMap<String, OwnedVariant>> {
     PropertiesProxy::builder(connection)
-        .destination(BUS_NAME)?
-        .path(path.as_str())?
+        .destination(BUS_NAME)
+        .path(path.as_str())
         .build()
         .await?
         .get_all(interface.try_into()?)
@@ -698,7 +697,7 @@ async fn read_properties(
         .with_context(|| format!("read {description}"))
 }
 
-fn incoming_name(values: &HashMap<String, OwnedValue>) -> String {
+fn incoming_name(values: &HashMap<String, OwnedVariant>) -> String {
     property::<&str>(values, "Name")
         .or_else(|| {
             Path::new(property::<&str>(values, "Filename")?)
@@ -757,8 +756,8 @@ async fn monitor_transfer(
             .await
             .context("create OBEX transfer proxy")?;
         let properties = PropertiesProxy::builder(connection)
-            .destination(BUS_NAME)?
-            .path(path.as_str())?
+            .destination(BUS_NAME)
+            .path(path.as_str())
             .build()
             .await?;
         let mut changes = properties.receive_properties_changed().await?;
@@ -887,16 +886,16 @@ fn validate_outgoing_path(value: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn property<'a, T: TryFrom<&'a OwnedValue>>(
-    values: &'a HashMap<String, OwnedValue>,
+fn property<'a, T: TryFrom<&'a OwnedVariant>>(
+    values: &'a HashMap<String, OwnedVariant>,
     key: &str,
 ) -> Option<T> {
     values.get(key)?.try_into().ok()
 }
-fn borrowed_string<'a>(value: &'a Value<'_>) -> Option<&'a str> {
+fn borrowed_string<'a>(value: &'a Variant<'_>) -> Option<&'a str> {
     value.downcast_ref::<&str>().ok()
 }
-fn borrowed_u64(value: &Value<'_>) -> Option<u64> {
+fn borrowed_u64(value: &Variant<'_>) -> Option<u64> {
     value.downcast_ref::<u64>().ok()
 }
 
@@ -908,15 +907,15 @@ mod tests {
 
     #[test]
     fn refreshed_and_incremental_transfer_states_publish_consistent_events() {
-        use super::{HashMap, ObexEvent, OwnedValue, TransferUpdate, Value, broadcast};
+        use super::{HashMap, ObexEvent, OwnedVariant, TransferUpdate, Variant, broadcast};
         let mut current = TransferUpdate {
             status: "queued".into(),
             transferred: 0,
             size: 1,
         };
         current.apply(&HashMap::from([
-            ("Status".into(), Value::from("active").try_into().unwrap()),
-            ("Size".into(), OwnedValue::from(100_u64)),
+            ("Status".into(), Variant::from("active").try_into().unwrap()),
+            ("Size".into(), OwnedVariant::from(100_u64)),
         ]));
         let event = ObexEvent::outgoing("request", "peer", "file", 1);
         let (events, mut received) = broadcast::channel(1);
@@ -927,8 +926,8 @@ mod tests {
             ("error", "failed", true),
         ] {
             current.apply_changed(&HashMap::from([
-                ("Status", Value::from(status)),
-                ("Transferred", Value::from(42_u64)),
+                ("Status", Variant::from(status)),
+                ("Transferred", Variant::from(42_u64)),
             ]));
             assert_eq!(current.terminal(), terminal);
             event.publish(&current, &events);
@@ -944,9 +943,9 @@ mod tests {
             assert_eq!(event.status, "queued");
         }
         current.apply_changed(&HashMap::from([
-            ("Status", Value::from(false)),
-            ("Transferred", Value::from(-1_i64)),
-            ("Size", Value::from(999_u64)),
+            ("Status", Variant::from(false)),
+            ("Transferred", Variant::from(-1_i64)),
+            ("Size", Variant::from(999_u64)),
         ]));
         assert_eq!(current.status, "error");
         assert_eq!((current.transferred, current.size), (42, 100));
@@ -954,15 +953,15 @@ mod tests {
 
     #[test]
     fn transfer_paths_are_confined_non_overwriting_and_regular_files() {
-        use super::{HashMap, OwnedValue, Value, incoming_name};
-        let mut names = HashMap::<String, OwnedValue>::from([(
+        use super::{HashMap, OwnedVariant, Variant, incoming_name};
+        let mut names = HashMap::<String, OwnedVariant>::from([(
             "Filename".into(),
-            Value::from("/tmp/fallback.txt").try_into().unwrap(),
+            Variant::from("/tmp/fallback.txt").try_into().unwrap(),
         )]);
         assert_eq!(incoming_name(&names), "fallback.txt");
         names.insert(
             "Name".into(),
-            Value::from("Selected.txt").try_into().unwrap(),
+            Variant::from("Selected.txt").try_into().unwrap(),
         );
         assert_eq!(incoming_name(&names), "Selected.txt");
         names.clear();

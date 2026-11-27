@@ -57,9 +57,7 @@ impl Backend for Fake {
 async fn serve(bus: &Bus, backend: Arc<dyn Backend>) -> Connection {
     bus.builder()
         .name(BUS)
-        .unwrap()
         .serve_at(PATH, Helper::new(backend))
-        .unwrap()
         .build()
         .await
         .unwrap()
@@ -223,7 +221,7 @@ struct Authority {
 impl Authority {
     async fn check_authorization(
         &self,
-        subject: (String, HashMap<String, zvariant::OwnedValue>),
+        subject: (String, HashMap<String, zbus::OwnedVariant>),
         action: &str,
         details: HashMap<String, String>,
         flags: u32,
@@ -264,7 +262,6 @@ async fn system_backend_uses_polkit_bus_identity_and_bluez_connection_not_client
     let _authority = bus
         .builder()
         .name("org.freedesktop.PolicyKit1")
-        .unwrap()
         .serve_at(
             "/org/freedesktop/PolicyKit1/Authority",
             Authority {
@@ -272,21 +269,18 @@ async fn system_backend_uses_polkit_bus_identity_and_bluez_connection_not_client
                 expected: sender.into(),
             },
         )
-        .unwrap()
         .build()
         .await
         .unwrap();
     let _bluez = bus
         .builder()
         .name("org.bluez")
-        .unwrap()
         .serve_at(
             "/org/bluez/hci2/dev_01_23_45_67_89_AB",
             Device {
                 connected: connected.clone(),
             },
         )
-        .unwrap()
         .build()
         .await
         .unwrap();

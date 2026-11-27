@@ -266,9 +266,7 @@ async fn native_qt_cases(root: &Path, rig: &mut Rig) -> Value {
             .bus
             .builder()
             .name(api_daemon::BUS_NAME)
-            .unwrap()
             .serve_at(api_daemon::OBJECT_PATH, fresh)
-            .unwrap()
             .build()
             .await
             .unwrap();

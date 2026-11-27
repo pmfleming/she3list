@@ -11,7 +11,7 @@ use std::{
 
 use futures::StreamExt;
 use serde_json::{Value, json};
-use zbus::{Connection, Proxy, fdo, zvariant::ObjectPath};
+use zbus::{Connection, ObjectPath, Proxy, fdo};
 
 #[path = "../src/test_bus.rs"]
 mod test_bus;
@@ -50,11 +50,8 @@ impl ObexAgentManager {
 async fn bluez(bus: &Bus, allowed: Arc<AtomicBool>, attempts: Arc<AtomicUsize>) -> Connection {
     bus.builder()
         .serve_at("/", fdo::ObjectManager)
-        .unwrap()
         .serve_at("/org/bluez", AgentManager { allowed, attempts })
-        .unwrap()
         .name("org.bluez")
-        .unwrap()
         .build()
         .await
         .unwrap()
@@ -92,12 +89,10 @@ async fn startup_recovery_and_policy_changes_reach_existing_clients() {
         let _obex = bus
             .builder()
             .name("org.bluez.obex")
-            .unwrap()
             .serve_at(
                 "/org/bluez/obex",
                 ObexAgentManager(Arc::clone(&incoming_registrations)),
             )
-            .unwrap()
             .build()
             .await
             .unwrap();

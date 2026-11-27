@@ -47,7 +47,7 @@ impl Bus {
     }
 
     pub fn builder(&self) -> zbus::connection::Builder<'_> {
-        zbus::connection::Builder::address(self.address.as_str()).unwrap()
+        zbus::connection::Builder::address(self.address.as_str())
     }
 
     pub async fn connection(&self) -> zbus::Connection {

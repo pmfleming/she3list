@@ -14,8 +14,7 @@ use tokio::{
     sync::{Mutex, Semaphore},
     time::Instant,
 };
-use zbus::{Connection, fdo, message::Header};
-use zvariant::Type;
+use zbus::{Connection, Type, fdo, message::Header};
 
 pub(crate) mod client;
 mod mgmt;
@@ -244,9 +243,9 @@ impl Helper {
 
 /// Run the system service. Deployment supplies its capabilities and bus policy.
 pub async fn run() -> anyhow::Result<()> {
-    let connection = zbus::connection::Builder::system()?
-        .name(BUS)?
-        .serve_at(PATH, Helper::new(Arc::new(SystemBackend)))?
+    let connection = zbus::connection::Builder::system()
+        .name(BUS)
+        .serve_at(PATH, Helper::new(Arc::new(SystemBackend)))
         .build()
         .await?;
     tracing::info!("read-only Bluetooth RSSI helper ready");
