@@ -76,7 +76,7 @@ Build or run through Nix:
 ../daemon-framework/tools/local-build run . -- probe-bluez
 ```
 
-The Nix package set includes BlueZ 5.87+ and PipeWire 1.6.9+. Building this project
+The Nix package set includes BlueZ 5.87+ and PipeWire 1.6.11+. Building this project
 alone does not upgrade running host services. See [audio stack deployment and
 acceptance](docs/audio-stack-upgrade.md) for the opt-in NixOS module.
 

@@ -117,7 +117,7 @@
             disabled = host false;
           in
             assert pkgs.lib.versionAtLeast pkgs.bluez.version "5.87";
-            assert pkgs.lib.versionAtLeast pkgs.pipewire.version "1.6.9";
+            assert pkgs.lib.versionAtLeast pkgs.pipewire.version "1.6.11";
             assert enabled.hardware.bluetooth.package == pkgs.bluez;
             assert enabled.services.pipewire.package == pkgs.pipewire;
             assert enabled.services.pipewire.wireplumber.package == pkgs.wireplumber;

@@ -19,8 +19,10 @@ in
         message = "bt-daemon audioStack requires BlueZ >= 5.87.";
       }
       {
-        assertion = lib.versionAtLeast config.services.pipewire.package.version "1.6.9";
-        message = "bt-daemon audioStack requires PipeWire >= 1.6.9.";
+        # 1.6.9 and 1.6.10 lose the HFP microphone after the first headset
+        # session with WirePlumber >= 0.5.17 (pipewire issue 5467).
+        assertion = lib.versionAtLeast config.services.pipewire.package.version "1.6.11";
+        message = "bt-daemon audioStack requires PipeWire >= 1.6.11.";
       }
     ];
   };

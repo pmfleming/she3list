@@ -3,13 +3,13 @@ name = "bt-daemon"
 default-run = "bt-daemon"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 license = "MIT"
 description = "Bluetooth policy and API daemon for Shelllist"
 repository = "https://github.com/pmfleming/bt-daemon"
 
 [dependencies]
-aes = "0.8"
+aes = "0.9"
 anyhow = "1"
 async-trait = "0.1"
 bluer = { version = "0.17", features = ["bluetoothd", "l2cap", "rfcomm", "serde"] }
@@ -17,21 +17,21 @@ clap = { version = "4", features = ["derive"] }
 futures = "0.3"
 hex = "0.4"
 libc = "0.2"
-p256 = { version = "0.13", features = ["ecdh"] }
+p256 = { version = "0.14", features = ["ecdh"] }
 pipewire = { version = "0.10.1", features = ["v1_2_0"] }
-rand = "0.8"
+rand = "0.10"
 rustix = { version = "1", features = ["net"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 shelllist-daemon-core = { path = "../daemon-framework/crates/shelllist-daemon-core" }
 shelllist-daemon-tokio = { path = "../daemon-framework/crates/shelllist-daemon-tokio" }
-sha2 = "0.10"
+sha2 = "0.11"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
-zbus = { version = "5.18", features = ["tokio"] }
-zvariant = "5.13.1"
+zbus = { version = "5.19", features = ["tokio"] }
+zvariant = "5.15.1"
 
 [[test]]
 name = "session_recovery"

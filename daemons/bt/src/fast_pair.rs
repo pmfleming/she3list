@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use aes::{
     Aes128,
-    cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray},
+    cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit},
 };
 use anyhow::{Context, Result, bail, ensure};
 use bluer::{
@@ -15,8 +15,12 @@ use bluer::{
     rfcomm::{Profile, ProfileHandle, ReqError, Role},
 };
 use futures::StreamExt;
-use p256::{PublicKey, ecdh::EphemeralSecret, elliptic_curve::sec1::ToEncodedPoint};
-use rand::{RngCore, rngs::OsRng};
+use p256::{
+    PublicKey,
+    ecdh::EphemeralSecret,
+    elliptic_curve::{Generate, sec1::ToSec1Point},
+};
+use rand::{Rng, rand_core::UnwrapErr, rngs::SysRng};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 use tokio::{
@@ -300,8 +304,8 @@ fn derive_aes_key(shared_secret: &[u8]) -> [u8; 16] {
 }
 
 fn crypt_block(key: &[u8; 16], block: &mut [u8; 16], encrypt: bool) {
-    let cipher = Aes128::new(GenericArray::from_slice(key));
-    let block = GenericArray::from_mut_slice(block);
+    let cipher = Aes128::new(key.into());
+    let block = block.into();
     if encrypt {
         cipher.encrypt_block(block);
     } else {
@@ -825,8 +829,8 @@ fn provisioning_request(
     local_address: Address,
 ) -> Result<([u8; 16], Vec<u8>)> {
     let provider_key = parse_anti_spoofing_public_key(anti_spoofing_key)?;
-    let ephemeral = EphemeralSecret::random(&mut OsRng);
-    let seeker_public = PublicKey::from(&ephemeral).to_encoded_point(false);
+    let ephemeral = EphemeralSecret::generate_from_rng(&mut UnwrapErr(SysRng));
+    let seeker_public = PublicKey::from(&ephemeral).to_sec1_point(false);
     let shared = ephemeral.diffie_hellman(&provider_key);
     let shared_key = derive_aes_key(shared.raw_secret_bytes());
     let mut request = [0_u8; 16];
@@ -834,7 +838,7 @@ fn provisioning_request(
     request[1] = 0x10;
     request[2..8].copy_from_slice(&remote_address.0);
     request[8..14].copy_from_slice(&local_address.0);
-    OsRng.fill_bytes(&mut request[14..]);
+    UnwrapErr(SysRng).fill_bytes(&mut request[14..]);
     crypt_block(&shared_key, &mut request, true);
     let mut write = request.to_vec();
     write.extend_from_slice(&seeker_public.as_bytes()[1..]);
@@ -1285,7 +1289,7 @@ impl FastPairBatteryProvider {
             "Fast Pair account key is unavailable; pair or provision this device through bt-daemon",
         )?;
         let mut message_nonce = [0_u8; 8];
-        OsRng.fill_bytes(&mut message_nonce);
+        UnwrapErr(SysRng).fill_bytes(&mut message_nonce);
         let frame = commands::authenticated_frame(
             group,
             code,

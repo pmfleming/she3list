@@ -45,7 +45,7 @@ fn hash(path: &Path) -> String {
         }
         hash.update(&bytes[..n]);
     }
-    format!("{hash:x}", hash = hash.finalize())
+    hex::encode(hash.finalize())
 }
 fn memory(pid: u32) -> BTreeMap<String, u64> {
     std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup"))

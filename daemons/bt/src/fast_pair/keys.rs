@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::PathBuf, sync::Mutex};
 
 use anyhow::{Context, Result, bail};
-use rand::{RngCore, rngs::OsRng};
+use rand::{Rng, rand_core::UnwrapErr, rngs::SysRng};
 use serde::{Deserialize, Serialize};
 
 const STORE_VERSION: u8 = 1;
@@ -63,7 +63,7 @@ impl AccountKeyStore {
 
     pub(super) fn generate() -> [u8; 16] {
         let mut key = [0_u8; 16];
-        OsRng.fill_bytes(&mut key);
+        UnwrapErr(SysRng).fill_bytes(&mut key);
         key[0] = 0x04;
         key
     }

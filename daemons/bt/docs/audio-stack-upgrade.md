@@ -1,7 +1,9 @@
 # Bluetooth/audio runtime upgrade
 
 The repository selects a separate locked `runtimeNixpkgs` (`nixos-unstable`)
-package set for BlueZ 5.87+, PipeWire 1.6.9+, and matching WirePlumber 0.5.18.
+package set for BlueZ 5.87+, PipeWire 1.6.11+, and matching WirePlumber 0.5.19.
+PipeWire 1.6.9 and 1.6.10 lose the HFP microphone after the first headset session
+with WirePlumber 0.5.17 or later (pipewire issue 5467, fixed in 1.6.11).
 The stable channel still provided BlueZ 5.86 and PipeWire 1.6.6 at review time.
 Only these three packages are overlaid into the build/development package set;
 the framework's required Rust/Cargo 1.95.0 toolchain stays on the existing pin.
@@ -46,5 +48,5 @@ and WirePlumber through the distribution's package manager instead.
   logind seat monitoring merely to hide an unavailable Bluetooth audio card.
 
 Upstream release evidence:
-- https://github.com/PipeWire/pipewire/blob/1.6.9/NEWS
+- https://github.com/PipeWire/pipewire/blob/1.6.11/NEWS
 - https://github.com/bluez/bluez/blob/5.87/ChangeLog

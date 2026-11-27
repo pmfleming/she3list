@@ -50,7 +50,13 @@ fn socket() -> io::Result<AsyncFd<OwnedFd>> {
     if result < 0 {
         return Err(io::Error::last_os_error());
     }
-    AsyncFd::new(fd)
+    register(fd)
+}
+
+fn register(fd: OwnedFd) -> io::Result<AsyncFd<OwnedFd>> {
+    // SAFETY: OwnedFd owns an open descriptor and returns that same descriptor
+    // until the AsyncFd drops it or releases it through into_inner.
+    Ok(unsafe { AsyncFd::register(fd) }?)
 }
 
 fn peer(address: Address, kind: u8) -> [u8; 7] {
@@ -184,7 +190,7 @@ mod tests {
         client.set_nonblocking(true).unwrap();
         server.set_nonblocking(true).unwrap();
         (
-            AsyncFd::new(client.into()).unwrap(),
+            super::register(client.into()).unwrap(),
             tokio::net::UnixDatagram::from_std(server).unwrap(),
         )
     }
