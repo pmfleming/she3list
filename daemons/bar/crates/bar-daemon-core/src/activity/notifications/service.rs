@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use anyhow::{Context, Result};
-use zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use super::{
     engine::NotificationEngine,
@@ -146,15 +146,15 @@ pub(crate) async fn send_freedesktop_on(
         .iter()
         .flat_map(|action| [action.key.as_str(), action.label.as_str()])
         .collect::<Vec<_>>();
-    let mut hints = HashMap::<String, OwnedValue>::new();
+    let mut hints = HashMap::<String, OwnedVariant>::new();
     hints.insert(
         "urgency".into(),
-        OwnedValue::from(notification.hints.urgency),
+        OwnedVariant::from(notification.hints.urgency),
     );
     if !notification.hints.desktop_entry.is_empty() {
         hints.insert(
             "desktop-entry".into(),
-            OwnedValue::try_from(zvariant::Value::new(
+            OwnedVariant::try_from(zbus::Variant::new(
                 notification.hints.desktop_entry.as_str(),
             ))
             .context("encode notification desktop identity")?,
@@ -162,12 +162,12 @@ pub(crate) async fn send_freedesktop_on(
     }
     hints.insert(
         "suppress-sound".into(),
-        OwnedValue::from(notification.hints.suppress_sound),
+        OwnedVariant::from(notification.hints.suppress_sound),
     );
     if !notification.hints.category.is_empty() {
         hints.insert(
             "category".into(),
-            OwnedValue::try_from(zvariant::Value::new(notification.hints.category.as_str()))
+            OwnedVariant::try_from(zbus::Variant::new(notification.hints.category.as_str()))
                 .context("encode notification category")?,
         );
     }

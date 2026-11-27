@@ -128,7 +128,7 @@ async fn connected(store: &StateStore) -> Result<()> {
 struct LidController {
     // Begin worker cancellation before returning native ownership to logind.
     actions: tokio::task::JoinSet<ActionResult>,
-    inhibitor: Option<zvariant::OwnedFd>,
+    inhibitor: Option<zbus::OwnedFd>,
     edge: LidEdge,
     retry: LidRetry,
     status: LidState,

@@ -26,7 +26,6 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = "0.10"
 futures = "0.3"
 iana-time-zone = "0.1"
-ksni = "0.3"
 # 2021 Tonal Spot role semantics; upgrades require the theme parity fixtures.
 material-colors = "=0.4.2"
 notify = "8"
@@ -49,8 +48,7 @@ turso = { version = "=0.8.3", default-features = false }
 sha2 = "0.10"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-zbus = { version = "5.18", features = ["tokio"] }
-zvariant = "5.13.1"
+zbus = { version = "6.5", default-features = false, features = ["tokio", "proxy", "service", "tracing"] }
 wayland-client = "0.31"
 wayland-scanner = "0.31"
 
@@ -62,4 +60,4 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 update-worker = { path = "../../../update-daemon" }
 tokio = { version = "1", features = ["test-util"] }
 wayland-server = "0.31"
-zbus = { version = "5.18", features = ["p2p"] }
+zbus = { version = "6.5", default-features = false, features = ["p2p"] }

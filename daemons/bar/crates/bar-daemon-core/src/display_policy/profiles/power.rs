@@ -46,7 +46,7 @@ pub(crate) async fn monitor(store: StateStore) {
 }
 async fn connected(store: &StateStore) -> Result<()> {
     // Connection lifetime owns the subscription; dropping it retires the lease.
-    let connection = zbus::connection::Builder::session()?
+    let connection = zbus::connection::Builder::session()
         .method_timeout(crate::bus::TIMEOUT)
         .build()
         .await?;

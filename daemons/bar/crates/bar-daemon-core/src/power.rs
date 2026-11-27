@@ -6,7 +6,7 @@ use tokio::{
     sync::Mutex,
     time::{interval, sleep},
 };
-use zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use crate::{
     model::{BatteryState, PowerProfile, PowerProfileAction, PowerProfileHold, PowerProfileState},
@@ -133,7 +133,7 @@ async fn read_raw_state(connection: &zbus::Connection) -> Result<PowerProfileSta
         .get_property("ActiveProfile")
         .await
         .context("read active power profile")?;
-    let raw_profiles: Vec<HashMap<String, OwnedValue>> =
+    let raw_profiles: Vec<HashMap<String, OwnedVariant>> =
         proxy.get_property("Profiles").await.unwrap_or_default();
     let profiles = raw_profiles
         .iter()
@@ -144,7 +144,7 @@ async fn read_raw_state(connection: &zbus::Connection) -> Result<PowerProfileSta
         .find(|item| item.name == profile)
         .map(|item| item.driver.clone())
         .unwrap_or_default();
-    let raw_action_info: Vec<HashMap<String, OwnedValue>> =
+    let raw_action_info: Vec<HashMap<String, OwnedVariant>> =
         proxy.get_property("ActionsInfo").await.unwrap_or_default();
     let mut actions = raw_action_info
         .iter()
@@ -164,7 +164,7 @@ async fn read_raw_state(connection: &zbus::Connection) -> Result<PowerProfileSta
             .collect();
     }
     let active_holds = proxy
-        .get_property::<Vec<HashMap<String, OwnedValue>>>("ActiveProfileHolds")
+        .get_property::<Vec<HashMap<String, OwnedVariant>>>("ActiveProfileHolds")
         .await
         .unwrap_or_default()
         .iter()
@@ -205,7 +205,7 @@ pub(crate) fn next_manual_profile(state: &PowerProfileState) -> Option<String> {
     Some(eligible[(current + 1) % eligible.len()].into())
 }
 
-fn parse_profile(values: &HashMap<String, OwnedValue>) -> Option<PowerProfile> {
+fn parse_profile(values: &HashMap<String, OwnedVariant>) -> Option<PowerProfile> {
     let name = property_string(values, "Profile")?;
     Some(PowerProfile {
         name,
@@ -216,7 +216,7 @@ fn parse_profile(values: &HashMap<String, OwnedValue>) -> Option<PowerProfile> {
     })
 }
 
-fn parse_action(values: &HashMap<String, OwnedValue>) -> Option<PowerProfileAction> {
+fn parse_action(values: &HashMap<String, OwnedVariant>) -> Option<PowerProfileAction> {
     Some(PowerProfileAction {
         name: property_string(values, "Name").or_else(|| property_string(values, "Action"))?,
         description: property_string(values, "Description").unwrap_or_default(),
@@ -224,7 +224,7 @@ fn parse_action(values: &HashMap<String, OwnedValue>) -> Option<PowerProfileActi
     })
 }
 
-fn parse_hold(values: &HashMap<String, OwnedValue>) -> Option<PowerProfileHold> {
+fn parse_hold(values: &HashMap<String, OwnedVariant>) -> Option<PowerProfileHold> {
     Some(PowerProfileHold {
         application_id: property_string(values, "ApplicationId")?,
         profile: property_string(values, "Profile")?,
@@ -232,14 +232,14 @@ fn parse_hold(values: &HashMap<String, OwnedValue>) -> Option<PowerProfileHold> 
     })
 }
 
-fn property_string(values: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
+fn property_string(values: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
     values
         .get(key)
         .and_then(|value| <&str>::try_from(value).ok())
         .map(str::to_string)
 }
 
-fn property_bool(values: &HashMap<String, OwnedValue>, key: &str) -> Option<bool> {
+fn property_bool(values: &HashMap<String, OwnedVariant>, key: &str) -> Option<bool> {
     values.get(key).and_then(|value| bool::try_from(value).ok())
 }
 

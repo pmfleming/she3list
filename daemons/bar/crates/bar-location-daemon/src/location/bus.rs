@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use futures::StreamExt;
 use std::{collections::HashMap, time::Duration};
 use zbus::{Connection, Proxy};
-use zvariant::{OwnedObjectPath, OwnedValue};
+use zbus::{OwnedObjectPath, OwnedVariant};
 
 pub(super) const NM: &str = "org.freedesktop.NetworkManager";
 const TIME: &str = "org.freedesktop.timedate1";
@@ -24,9 +24,9 @@ pub(super) async fn proxy<'a>(
     interface: &'a str,
 ) -> Result<Proxy<'a>> {
     Ok(zbus::proxy::Builder::new(connection)
-        .destination(name)?
-        .path(path)?
-        .interface(interface)?
+        .destination(name)
+        .path(path)
+        .interface(interface)
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
         .await?)
@@ -36,7 +36,7 @@ pub(super) async fn properties(
     name: &str,
     path: &str,
     interface: &str,
-) -> Result<HashMap<String, OwnedValue>> {
+) -> Result<HashMap<String, OwnedVariant>> {
     Ok(
         proxy(connection, name, path, "org.freedesktop.DBus.Properties")
             .await?
@@ -45,9 +45,9 @@ pub(super) async fn properties(
     )
 }
 pub(super) fn field<'a>(
-    values: &'a HashMap<String, OwnedValue>,
+    values: &'a HashMap<String, OwnedVariant>,
     name: &str,
-) -> Result<&'a OwnedValue> {
+) -> Result<&'a OwnedVariant> {
     values
         .get(name)
         .with_context(|| format!("missing D-Bus property {name}"))

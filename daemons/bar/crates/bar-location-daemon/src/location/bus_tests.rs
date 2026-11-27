@@ -5,8 +5,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
 };
 use tokio::sync::Notify;
+use zbus::OwnedObjectPath;
 use zbus::{Connection, object_server::SignalEmitter};
-use zvariant::OwnedObjectPath;
 
 #[derive(Default)]
 struct Services {
@@ -35,10 +35,7 @@ struct ControlPolicy(Arc<AtomicBool>);
 impl ControlPolicy {
     fn check_authorization(
         &self,
-        subject: (
-            &str,
-            std::collections::HashMap<String, zvariant::OwnedValue>,
-        ),
+        subject: (&str, std::collections::HashMap<String, zbus::OwnedVariant>),
         action: &str,
         _details: std::collections::HashMap<String, String>,
         flags: u32,
@@ -384,38 +381,22 @@ async fn peer(legacy: bool) -> (tokio::process::Child, Connection, Peer, Arc<Ser
         .unwrap();
     *state.address.lock().unwrap() = address.clone();
     let server = zbus::connection::Builder::address(address.as_str())
-        .unwrap()
         .name("org.freedesktop.NetworkManager")
-        .unwrap()
         .name("org.freedesktop.GeoClue2")
-        .unwrap()
         .name("org.freedesktop.login1")
-        .unwrap()
         .name("org.freedesktop.timedate1")
-        .unwrap()
         .serve_at("/org/freedesktop/NetworkManager", NetworkManager)
-        .unwrap()
         .serve_at("/connection/a", ActiveConnection(state.clone()))
-        .unwrap()
         .serve_at("/org/freedesktop/login1", Login)
-        .unwrap()
         .serve_at("/org/freedesktop/timedate1", Timedated(state.clone()))
-        .unwrap()
         .serve_at("/org/freedesktop/GeoClue2/Manager", Manager(state.clone()))
-        .unwrap()
-        .serve_at("/fixture/client", Client(state.clone()))
-        .unwrap();
+        .serve_at("/fixture/client", Client(state.clone()));
     let server = if legacy {
-        server
-            .serve_at("/fixture/location", LegacyLocation)
-            .unwrap()
+        server.serve_at("/fixture/location", LegacyLocation)
     } else {
-        server
-            .serve_at("/fixture/location", Location(state.clone()))
-            .unwrap()
+        server.serve_at("/fixture/location", Location(state.clone()))
     };
     let client = zbus::connection::Builder::address(address.as_str())
-        .unwrap()
         .method_timeout(Duration::from_secs(1))
         .build();
     let (server, connection) = tokio::try_join!(server.build(), client).unwrap();
@@ -592,9 +573,7 @@ async fn replacement_owner_cannot_authorize_an_old_fix_or_receive_its_cleanup() 
             .unwrap();
         let address = state.address.lock().unwrap().clone();
         let replacement = zbus::connection::Builder::address(address.as_str())
-            .unwrap()
             .name("org.freedesktop.GeoClue2")
-            .unwrap()
             .build()
             .await
             .unwrap();

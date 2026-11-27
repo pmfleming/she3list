@@ -109,7 +109,7 @@ impl Drop for Task {
 struct Login;
 #[zbus::interface(name = "org.freedesktop.login1.Manager")]
 impl Login {
-    fn get_session(&self, session: &str) -> zvariant::OwnedObjectPath {
+    fn get_session(&self, session: &str) -> zbus::OwnedObjectPath {
         assert_eq!(session, "auto");
         "/org/freedesktop/login1/session/test".try_into().unwrap()
     }
@@ -159,16 +159,12 @@ async fn native_control_preserves_cookies_and_base_listeners_and_cancels_activit
         .unwrap();
     let address = address.trim();
     let _login = zbus::connection::Builder::address(address)
-        .unwrap()
         .name("org.freedesktop.login1")
-        .unwrap()
         .serve_at("/org/freedesktop/login1", Login)
-        .unwrap()
         .build()
         .await
         .unwrap();
     let client = zbus::connection::Builder::address(address)
-        .unwrap()
         .method_timeout(Duration::from_secs(3))
         .build()
         .await

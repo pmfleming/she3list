@@ -147,9 +147,9 @@ struct FakeManager(Arc<SessionState>);
 
 #[zbus::interface(name = "org.freedesktop.login1.Manager")]
 impl FakeManager {
-    fn get_session(&self, id: &str) -> zvariant::OwnedObjectPath {
+    fn get_session(&self, id: &str) -> zbus::OwnedObjectPath {
         assert_eq!(id, "test");
-        zvariant::OwnedObjectPath::try_from("/org/freedesktop/login1/session/test").unwrap()
+        zbus::OwnedObjectPath::try_from("/org/freedesktop/login1/session/test").unwrap()
     }
 
     async fn can_suspend(&self) -> &str {
@@ -176,7 +176,7 @@ impl FakeManager {
         who: &str,
         why: &str,
         mode: &str,
-    ) -> zbus::fdo::Result<zvariant::OwnedFd> {
+    ) -> zbus::fdo::Result<zbus::OwnedFd> {
         assert_eq!(what, "sleep:handle-lid-switch");
         assert_eq!(who, "Shelllist Keep awake");
         assert!(!why.is_empty());
@@ -230,11 +230,11 @@ impl FakeManager {
 pub(super) async fn fake_logind(state: Arc<SessionState>) -> (Connection, Connection) {
     crate::test_support::dbus_peer(|builder| {
         builder
-            .serve_at(SESSION_PATH, FakeAutoSession)?
+            .serve_at(SESSION_PATH, FakeAutoSession)
             .serve_at(
                 "/org/freedesktop/login1/session/test",
                 FakeSession(Arc::clone(&state)),
-            )?
+            )
             .serve_at(MANAGER_PATH, FakeManager(state))
     })
     .await
@@ -389,4 +389,33 @@ async fn keep_awake_blocks_every_sleep_path_before_lock_or_setup_but_allows_lock
             .await
             .is_ok()
     );
+}
+
+#[test]
+fn only_lost_replies_make_a_failed_sleep_request_ambiguous() {
+    let call = zbus::Message::method_call(MANAGER_PATH, "Suspend")
+        .build(&(false,))
+        .unwrap();
+    let reply = |name: &str| {
+        zbus::Error::from(
+            zbus::Message::error(&call.header(), name)
+                .build(&("detail",))
+                .unwrap(),
+        )
+    };
+    for name in ["NoReply", "Timeout", "Disconnected"] {
+        let error = reply(&format!("org.freedesktop.DBus.Error.{name}"));
+        assert!(matches!(error, zbus::Error::FDO(_)), "{name}: {error:?}");
+        assert!(reply_may_be_lost(&error), "{name}");
+    }
+    for name in [
+        "org.freedesktop.DBus.Error.AccessDenied",
+        "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired",
+        "org.freedesktop.login1.OperationInProgress",
+    ] {
+        assert!(!reply_may_be_lost(&reply(name)), "{name}");
+    }
+    assert!(reply_may_be_lost(&zbus::Error::InputOutput(
+        std::io::Error::from(std::io::ErrorKind::BrokenPipe).into()
+    )));
 }

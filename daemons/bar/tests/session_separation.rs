@@ -52,7 +52,7 @@ impl Session {
         )
         .await??
         .context("bus address")?;
-        let connection = zbus::connection::Builder::address(address.as_str())?
+        let connection = zbus::connection::Builder::address(address.as_str())
             .method_timeout(Duration::from_secs(5))
             .build()
             .await?;

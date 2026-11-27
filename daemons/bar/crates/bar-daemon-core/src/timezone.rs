@@ -172,9 +172,9 @@ async fn monitor_connection(
 ) -> Result<()> {
     // Subscribe before reading. Neither listener needs periodic service activation.
     let properties: zbus::Proxy<'_> = zbus::proxy::Builder::new(connection)
-        .destination(BUS)?
-        .path(PATH)?
-        .interface("org.freedesktop.DBus.Properties")?
+        .destination(BUS)
+        .path(PATH)
+        .interface("org.freedesktop.DBus.Properties")
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
         .await?;
@@ -235,7 +235,7 @@ async fn monitor_connection(
 fn timezone_changed(signal: &zbus::Message) -> Result<bool> {
     let (interface, changed, invalidated): (
         String,
-        std::collections::HashMap<String, zvariant::OwnedValue>,
+        std::collections::HashMap<String, zbus::OwnedVariant>,
         Vec<String>,
     ) = signal.body().deserialize()?;
     Ok(interface == BUS
@@ -359,9 +359,9 @@ fn parse_accepted_location(json: &str) -> Result<Option<AcceptedLocation>> {
 async fn read_timezone(connection: &zbus::Connection) -> Result<String> {
     tokio::time::timeout(Duration::from_secs(5), async {
         let proxy: zbus::Proxy<'_> = zbus::proxy::Builder::new(connection)
-            .destination(BUS)?
-            .path(PATH)?
-            .interface(BUS)?
+            .destination(BUS)
+            .path(PATH)
+            .interface(BUS)
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
             .await?;

@@ -11,7 +11,7 @@ const WHY: &str = "Keep awake enabled in Battery & Power";
 // High-level sleep alone is insufficient: logind normally ignores it for lid
 // close (LidSwitchIgnoreInhibited=yes). Own the low-level lid switch as well.
 const WHAT: &str = "sleep:handle-lid-switch";
-static INHIBITOR: Mutex<Option<zvariant::OwnedFd>> = Mutex::const_new(None);
+static INHIBITOR: Mutex<Option<zbus::OwnedFd>> = Mutex::const_new(None);
 
 pub(super) fn is_ours(item: &RawInhibitor) -> bool {
     item.1 == WHO
@@ -46,7 +46,7 @@ pub(crate) async fn set_keep_awake(enabled: bool) -> Result<PowerSleepState> {
 
 async fn set_connected(
     connection: &zbus::Connection,
-    inhibitor: &mut Option<zvariant::OwnedFd>,
+    inhibitor: &mut Option<zbus::OwnedFd>,
     enabled: bool,
 ) -> Result<PowerSleepState> {
     let mut current = PowerSleepState {

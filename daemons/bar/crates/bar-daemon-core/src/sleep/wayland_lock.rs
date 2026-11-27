@@ -122,6 +122,9 @@ impl LockObserver {
     async fn from_connection(connection: Connection) -> Result<Self> {
         let queue = connection.new_event_queue();
         connection.display().get_registry(&queue.handle(), ());
+        // tokio 1.53.3 deprecates the safe constructors for an `unsafe` `register`;
+        // keep the safe call until unsafe code is an accepted policy here.
+        #[allow(deprecated)]
         let socket = AsyncFd::new(connection.as_fd().try_clone_to_owned()?)?;
         let mut observer = Self {
             connection,

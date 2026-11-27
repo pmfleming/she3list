@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use crate::model::BatteryState;
 

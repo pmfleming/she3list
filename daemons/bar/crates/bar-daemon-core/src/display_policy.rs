@@ -280,7 +280,7 @@ async fn ensure_no_legacy_owner() -> Result<()> {
         "org.freedesktop.systemd1.Manager",
     )
     .await?;
-    let path: zvariant::OwnedObjectPath = match manager
+    let path: zbus::OwnedObjectPath = match manager
         .call("GetUnit", &("hypr-monitor-auto.service",))
         .await
     {

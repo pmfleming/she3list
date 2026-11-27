@@ -35,7 +35,7 @@ async fn claim_names(
         .chain(native_notifications.then_some(notifications::server::BUS_NAME))
     {
         let reply = connection
-            .request_name_with_flags(name, RequestNameFlags::DoNotQueue.into())
+            .request_name_with_flags(name, RequestNameFlags::DO_NOT_QUEUE)
             .await
             .with_context(|| {
                 format!("claim exclusive {name} before initializing persistent stores")
@@ -57,7 +57,7 @@ async fn reserve_startup(
     use zbus::fdo::{RequestNameFlags, RequestNameReply};
     let reservation = format!("{}.Starting", component.bus_name());
     let reply = connection
-        .request_name_with_flags(reservation.as_str(), RequestNameFlags::DoNotQueue.into())
+        .request_name_with_flags(reservation.as_str(), RequestNameFlags::DO_NOT_QUEUE)
         .await?;
     anyhow::ensure!(
         reply == RequestNameReply::PrimaryOwner,
@@ -85,8 +85,7 @@ async fn reserve_legacy_agenda_name(connection: &zbus::Connection) -> Result<()>
     use zbus::fdo::{RequestNameFlags, RequestNameReply};
     let reply = tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        connection
-            .request_name_with_flags("org.laufan.BarDaemon", RequestNameFlags::DoNotQueue.into()),
+        connection.request_name_with_flags("org.laufan.BarDaemon", RequestNameFlags::DO_NOT_QUEUE),
     )
     .await
     .context("D-Bus unavailable while reserving the legacy agenda writer name")?;
@@ -259,7 +258,6 @@ async fn run(assembly: Assembly, native: bar_native_api::NativeProviders) -> Res
     // Claim component ownership before opening persistent stores. Activity also
     // checks for a legacy monolith that may not know the agenda ownership lock.
     let connection = connection::Builder::session()
-        .context("connect to session D-Bus")?
         .build()
         .await
         .context("start bar-daemon D-Bus connection")?;

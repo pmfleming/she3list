@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
+use zbus::OwnedVariant;
 use zbus::{Connection, fdo, object_server::SignalEmitter};
-use zvariant::OwnedValue;
 
 use super::{
     engine::NotificationEngine,
@@ -48,7 +48,7 @@ impl NotificationServer {
         summary: &str,
         body: &str,
         actions: Vec<String>,
-        hints: HashMap<String, OwnedValue>,
+        hints: HashMap<String, OwnedVariant>,
         expire_timeout: i32,
     ) -> fdo::Result<u32> {
         if !actions.len().is_multiple_of(2) {
@@ -158,7 +158,7 @@ async fn emit_signal(connection: &Connection, signal: NotificationSignal) -> zbu
     }
 }
 
-fn normalize_hints(hints: &HashMap<String, OwnedValue>) -> NotificationHints {
+fn normalize_hints(hints: &HashMap<String, OwnedVariant>) -> NotificationHints {
     NotificationHints {
         urgency: hint_u8(hints, "urgency").unwrap_or(1).min(2),
         category: hint_string(hints, "category"),
@@ -185,7 +185,7 @@ impl EmptyStringFallback for String {
     }
 }
 
-fn hint_string(hints: &HashMap<String, OwnedValue>, key: &str) -> String {
+fn hint_string(hints: &HashMap<String, OwnedVariant>, key: &str) -> String {
     hints
         .get(key)
         .and_then(|value| <&str>::try_from(value).ok())
@@ -193,14 +193,14 @@ fn hint_string(hints: &HashMap<String, OwnedValue>, key: &str) -> String {
         .into()
 }
 
-fn hint_bool(hints: &HashMap<String, OwnedValue>, key: &str) -> bool {
+fn hint_bool(hints: &HashMap<String, OwnedVariant>, key: &str) -> bool {
     hints
         .get(key)
         .and_then(|value| bool::try_from(value).ok())
         .unwrap_or(false)
 }
 
-fn hint_u8(hints: &HashMap<String, OwnedValue>, key: &str) -> Option<u8> {
+fn hint_u8(hints: &HashMap<String, OwnedVariant>, key: &str) -> Option<u8> {
     hints.get(key).and_then(|value| u8::try_from(value).ok())
 }
 
@@ -238,7 +238,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!engine.reply(no_reply, "Not supported").await);
-        let hints = HashMap::from([("resident", OwnedValue::from(true))]);
+        let hints = HashMap::from([("resident", OwnedVariant::from(true))]);
         let id: u32 = proxy
             .call(
                 "Notify",

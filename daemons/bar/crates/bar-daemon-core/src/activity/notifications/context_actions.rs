@@ -187,8 +187,8 @@ pub(super) async fn execute(target: Target, seconds: u16) -> Result<bool> {
                 "org.freedesktop.portal.OpenURI",
             )
             .await?;
-            let options = std::collections::HashMap::<String, zvariant::OwnedValue>::new();
-            let _: zvariant::OwnedObjectPath = tokio::time::timeout(
+            let options = std::collections::HashMap::<String, zbus::OwnedVariant>::new();
+            let _: zbus::OwnedObjectPath = tokio::time::timeout(
                 Duration::from_secs(3),
                 proxy.call("OpenURI", &("", url, options)),
             )

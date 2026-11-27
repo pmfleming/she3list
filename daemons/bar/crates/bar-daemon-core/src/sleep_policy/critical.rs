@@ -192,7 +192,7 @@ async fn sample() -> Result<Sample> {
                 "org.freedesktop.UPower",
             )
             .await?;
-            let path: zvariant::OwnedObjectPath = root.call("GetDisplayDevice", &()).await?;
+            let path: zbus::OwnedObjectPath = root.call("GetDisplayDevice", &()).await?;
             let device = zbus::Proxy::new(
                 &connection,
                 "org.freedesktop.UPower",

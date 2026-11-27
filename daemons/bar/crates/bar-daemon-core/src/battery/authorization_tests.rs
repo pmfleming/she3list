@@ -40,7 +40,6 @@ impl Bus {
     }
     pub(crate) async fn connection(&self) -> Connection {
         connection::Builder::address(self.address.as_str())
-            .unwrap()
             .method_timeout(super::super::authorization::HELPER_BUDGET)
             .build()
             .await
@@ -66,7 +65,7 @@ struct Policy(Arc<PolicyState>);
 impl Policy {
     async fn check_authorization(
         &self,
-        _subject: (String, HashMap<String, zvariant::OwnedValue>),
+        _subject: (String, HashMap<String, zbus::OwnedVariant>),
         _action: &str,
         _details: HashMap<String, String>,
         flags: u32,
@@ -99,6 +98,62 @@ impl ApplyThenLoseReply {
     }
 }
 
+struct Refuse(&'static str);
+#[zbus::interface(name = "org.laufan.BarBatteryHelper1")]
+impl Refuse {
+    async fn set_thresholds(
+        &self,
+        _battery: &str,
+        _start: u8,
+        _end: u8,
+    ) -> zbus::fdo::Result<(u8, u8, bool)> {
+        Err(zbus::fdo::Error::AccessDenied(self.0.into()))
+    }
+    async fn set_charge_behaviour(
+        &self,
+        _battery: &str,
+        _behaviour: &str,
+    ) -> zbus::fdo::Result<String> {
+        Err(zbus::fdo::Error::Failed("partially applied".into()))
+    }
+}
+
+#[tokio::test]
+async fn helper_denial_is_definite_and_other_failures_stay_unknown() -> Result<()> {
+    for (message, shown) in [
+        ("not authorized", "not authorized"),
+        ("", "authorization denied"),
+    ] {
+        let bus = Bus::new();
+        let service = bus.connection().await;
+        service
+            .object_server()
+            .at(OBJECT_PATH, Refuse(message))
+            .await?;
+        service.request_name(BUS_NAME).await?;
+        let error = dispatch_write::<_, (u8, u8, bool)>(
+            bus.connection().await,
+            "SetThresholds",
+            &("BAT0", 60u8, 80u8),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(!super::super::authorization::is_unknown(&error));
+        assert_eq!(error.to_string(), shown);
+        let error = dispatch_write::<_, String>(
+            bus.connection().await,
+            "SetChargeBehaviour",
+            &("BAT0", "auto"),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(super::super::authorization::is_unknown(&error));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn helper_applied_then_lost_reply_is_unknown_and_readback_does_not_retry() -> Result<()> {
     let bus = Bus::new();
@@ -117,7 +172,7 @@ async fn helper_applied_then_lost_reply_is_unknown_and_readback_does_not_retry()
         .await?;
     service.request_name(BUS_NAME).await?;
     for disconnect in [false, true] {
-        let caller = connection::Builder::address(bus.address.as_str())?
+        let caller = connection::Builder::address(bus.address.as_str())
             .method_timeout(Duration::from_millis(100))
             .build()
             .await?;

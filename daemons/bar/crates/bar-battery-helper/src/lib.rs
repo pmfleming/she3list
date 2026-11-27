@@ -77,7 +77,7 @@ impl BatteryHelper {
         minutes: u32,
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &Connection,
-    ) -> zbus::fdo::Result<zvariant::OwnedFd> {
+    ) -> zbus::fdo::Result<zbus::OwnedFd> {
         // An idle callback must never launch an authentication prompt.
         authorize(
             connection,
@@ -346,12 +346,9 @@ fn write_percent(path: &Path, value: u8) -> Result<()> {
 
 pub async fn run() -> Result<()> {
     let _connection = connection::Builder::system()
-        .context("connect battery helper to system D-Bus")?
         .method_timeout(HELPER_BUDGET)
         .name(BUS_NAME)
-        .context("claim battery helper bus name")?
         .serve_at(OBJECT_PATH, BatteryHelper::default())
-        .context("export battery helper interface")?
         .build()
         .await
         .context("start battery helper D-Bus service")?;

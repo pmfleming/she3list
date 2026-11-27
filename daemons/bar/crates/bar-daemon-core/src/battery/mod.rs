@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use futures::StreamExt;
 use tokio::sync::{Mutex, MutexGuard};
 use tokio::time::{interval, sleep};
-use zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 use crate::{
     activity::notifications::service::NotificationSink,

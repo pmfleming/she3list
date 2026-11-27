@@ -40,6 +40,9 @@ async fn forward_ready_events<S: AsRawFd>(
     sender: mpsc::Sender<()>,
     mut drain: impl FnMut(&S) -> bool,
 ) -> Result<()> {
+    // tokio 1.53.3 deprecates the safe constructors for an `unsafe` `register`;
+    // keep the safe call until unsafe code is an accepted policy here.
+    #[allow(deprecated)]
     let socket = AsyncFd::new(socket).context("register power-supply event socket")?;
     loop {
         let mut ready = tokio::select! {

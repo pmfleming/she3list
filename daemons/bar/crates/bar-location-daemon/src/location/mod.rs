@@ -500,7 +500,7 @@ pub async fn run(
     let (commands, command_receiver) = tokio::sync::mpsc::channel(1);
     let connection = tokio::time::timeout(
         Duration::from_secs(10),
-        zbus::connection::Builder::system()?
+        zbus::connection::Builder::system()
             .method_timeout(Duration::from_secs(5))
             .serve_at(
                 "/org/laufan/LocationTimezone",
@@ -509,8 +509,8 @@ pub async fn run(
                     commands,
                     changes: sender.clone(),
                 },
-            )?
-            .name("org.laufan.LocationTimezone")?
+            )
+            .name("org.laufan.LocationTimezone")
             .build(),
     )
     .await??;

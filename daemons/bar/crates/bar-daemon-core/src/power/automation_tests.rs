@@ -104,7 +104,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use zbus::Connection;
-use zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use super::automation::PowerEnvelope;
 use super::*;
@@ -139,8 +139,8 @@ impl FakeState {
 
 struct FakeProfiles(Arc<Mutex<FakeState>>);
 
-fn string(value: &str) -> OwnedValue {
-    OwnedValue::from(zvariant::Str::from(value.to_string()))
+fn string(value: &str) -> OwnedVariant {
+    OwnedVariant::from(zbus::Str::from(value.to_string()))
 }
 
 #[zbus::interface(name = "org.freedesktop.UPower.PowerProfiles")]
@@ -163,7 +163,7 @@ impl FakeProfiles {
     }
 
     #[zbus(property)]
-    fn profiles(&self) -> Vec<HashMap<String, OwnedValue>> {
+    fn profiles(&self) -> Vec<HashMap<String, OwnedVariant>> {
         self.0
             .lock()
             .unwrap()
@@ -174,7 +174,7 @@ impl FakeProfiles {
     }
 
     #[zbus(property)]
-    fn active_profile_holds(&self) -> Vec<HashMap<String, OwnedValue>> {
+    fn active_profile_holds(&self) -> Vec<HashMap<String, OwnedVariant>> {
         self.0
             .lock()
             .unwrap()
@@ -190,10 +190,10 @@ impl FakeProfiles {
     }
 
     #[zbus(property)]
-    fn actions_info(&self) -> Vec<HashMap<String, OwnedValue>> {
+    fn actions_info(&self) -> Vec<HashMap<String, OwnedVariant>> {
         vec![HashMap::from([
             ("Name".into(), string("trickle_charge")),
-            ("Enabled".into(), OwnedValue::from(false)),
+            ("Enabled".into(), OwnedVariant::from(false)),
             ("Description".into(), string("Charging behaviour")),
         ])]
     }

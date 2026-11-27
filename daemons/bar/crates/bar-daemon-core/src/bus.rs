@@ -3,34 +3,14 @@
 use std::{future::Future, time::Duration};
 
 use anyhow::{Context, Result};
-use futures::StreamExt;
-use tokio::{sync::Mutex, task::JoinHandle};
-use zbus::{Connection, MessageStream, connection::Builder};
+use tokio::sync::Mutex;
+use zbus::{Connection, connection::Builder};
 
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(3);
 static SYSTEM: ClientBus = ClientBus::new();
 static SESSION: ClientBus = ClientBus::new();
 
-struct Cached {
-    connection: Connection,
-    // zbus 5.13 has no is_closed(). Drain its transport stream continuously to
-    // observe disconnects, without polling the bus or adding a round trip.
-    closed: JoinHandle<()>,
-}
-impl Cached {
-    fn new(connection: Connection) -> Self {
-        let mut messages = MessageStream::from(&connection);
-        let closed = tokio::spawn(async move { while let Some(Ok(_)) = messages.next().await {} });
-        Self { connection, closed }
-    }
-}
-impl Drop for Cached {
-    fn drop(&mut self) {
-        self.closed.abort();
-    }
-}
-
-struct ClientBus(Mutex<Option<Cached>>);
+struct ClientBus(Mutex<Option<Connection>>);
 impl ClientBus {
     const fn new() -> Self {
         Self(Mutex::const_new(None))
@@ -44,15 +24,15 @@ impl ClientBus {
         tokio::time::timeout(TIMEOUT, async {
             let mut cached = self.0.lock().await;
             if let Some(current) = &*cached
-                && !current.closed.is_finished()
+                && !current.is_closed()
             {
-                return Ok(current.connection.clone());
+                return Ok(current.clone());
             }
             // Single-flight reconnect. Cancellation/failure leaves no poisoned
             // initialization state, and callers never hold this mutex for RPCs.
             *cached = None;
             let connection = connect().await?;
-            *cached = Some(Cached::new(connection.clone()));
+            *cached = Some(connection.clone());
             Ok(connection)
         })
         .await
@@ -69,7 +49,7 @@ pub(crate) async fn system() -> Result<Connection> {
 
 pub(crate) async fn session() -> Result<Connection> {
     SESSION
-        .get(|| async { Ok(Builder::session()?.method_timeout(TIMEOUT).build().await?) })
+        .get(|| async { Ok(Builder::session().method_timeout(TIMEOUT).build().await?) })
         .await
         .context("connect to session D-Bus")
 }
@@ -78,7 +58,7 @@ pub(crate) async fn session() -> Result<Connection> {
 /// must still disconnect. Do not put these lifetime-bearing owners in the cache.
 pub(crate) async fn system_owned() -> Result<Connection> {
     tokio::time::timeout(TIMEOUT, async {
-        Ok(Builder::system()?.method_timeout(TIMEOUT).build().await?)
+        Ok(Builder::system().method_timeout(TIMEOUT).build().await?)
     })
     .await
     .context("connect to system D-Bus timed out")?
@@ -99,14 +79,12 @@ mod tests {
         }
     }
     async fn peer() -> (Connection, Connection) {
-        let (server, client) = tokio::net::UnixStream::pair().unwrap();
+        let (server, client) = std::os::unix::net::UnixStream::pair().unwrap();
         tokio::try_join!(
             Builder::unix_stream(server)
                 .server(zbus::Guid::generate())
-                .unwrap()
                 .p2p()
                 .serve_at("/org/example/Test", Service)
-                .unwrap()
                 .build(),
             Builder::unix_stream(client)
                 .p2p()
@@ -139,5 +117,24 @@ mod tests {
             .get(|| async { panic!("an RPC timeout must not recreate the connection") })
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_connection_is_replaced_on_the_next_acquisition() {
+        let cache = ClientBus::new();
+        let (server, client) = peer().await;
+        let first = cache.get(|| async { Ok(client) }).await.unwrap();
+        server.close().await.unwrap();
+        tokio::time::timeout(TIMEOUT, first.closed()).await.unwrap();
+        let (_server, replacement) = peer().await;
+        let reconnected = std::sync::atomic::AtomicBool::new(false);
+        let second = cache
+            .get(|| async {
+                reconnected.store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok(replacement)
+            })
+            .await
+            .unwrap();
+        assert!(reconnected.into_inner() && !second.is_closed());
     }
 }

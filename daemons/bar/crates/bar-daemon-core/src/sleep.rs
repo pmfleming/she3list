@@ -149,9 +149,9 @@ async fn read_state(
 
 pub(crate) async fn manager(connection: &zbus::Connection) -> Result<zbus::Proxy<'_>> {
     zbus::proxy::Builder::new(connection)
-        .destination(BUS)?
-        .path(MANAGER_PATH)?
-        .interface(MANAGER_INTERFACE)?
+        .destination(BUS)
+        .path(MANAGER_PATH)
+        .interface(MANAGER_INTERFACE)
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
         .await
@@ -416,12 +416,12 @@ async fn ensure_active(session: &zbus::Proxy<'_>) -> Result<()> {
 
 async fn session_proxy<'a>(
     connection: &'a zbus::Connection,
-    path: zvariant::OwnedObjectPath,
+    path: zbus::OwnedObjectPath,
 ) -> Result<zbus::Proxy<'a>> {
     zbus::proxy::Builder::new(connection)
-        .destination(BUS)?
-        .path(path)?
-        .interface(SESSION_INTERFACE)?
+        .destination(BUS)
+        .path(path)
+        .interface(SESSION_INTERFACE)
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
         .await
@@ -429,16 +429,12 @@ async fn session_proxy<'a>(
 }
 
 pub(crate) async fn current_session(connection: &zbus::Connection) -> Result<zbus::Proxy<'_>> {
-    let auto = session_proxy(
-        connection,
-        zvariant::OwnedObjectPath::try_from(SESSION_PATH)?,
-    )
-    .await?;
+    let auto = session_proxy(connection, zbus::OwnedObjectPath::try_from(SESSION_PATH)?).await?;
     let id: String = auto
         .get_property("Id")
         .await
         .context("resolve current session identity")?;
-    let path: zvariant::OwnedObjectPath = manager(connection)
+    let path: zbus::OwnedObjectPath = manager(connection)
         .await?
         .call("GetSession", &(id,))
         .await
@@ -526,20 +522,28 @@ impl Action {
         let proxy = manager(connection).await?;
         tracker.dispatching();
         if let Err(error) = proxy.call_method(self.method(), &(false,)).await {
-            let ambiguous = match &error {
-                zbus::Error::MethodError(name, _, _) => matches!(
-                    name.as_str(),
-                    "org.freedesktop.DBus.Error.NoReply"
-                        | "org.freedesktop.DBus.Error.Timeout"
-                        | "org.freedesktop.DBus.Error.Disconnected"
-                ),
-                _ => true,
-            };
+            let ambiguous = reply_may_be_lost(&error);
             tracker.failed(format!("{}: {error}", self.method()), ambiguous);
             return Err(error).with_context(|| format!("could not confirm {}; a lost reply may mean acceptance. Inspect the session before another request", self.method()));
         }
         tracker.accepted();
         Ok(())
+    }
+}
+
+/// Whether a failed sleep request may still have been accepted. A D-Bus error
+/// reply is a definite rejection unless it reports a lost reply; fdo error
+/// names arrive as `Error::FDO`, all others as `MethodError`.
+fn reply_may_be_lost(error: &zbus::Error) -> bool {
+    match error {
+        zbus::Error::FDO(error) => matches!(
+            **error,
+            zbus::fdo::Error::NoReply(_)
+                | zbus::fdo::Error::Timeout(_)
+                | zbus::fdo::Error::Disconnected(_)
+        ),
+        zbus::Error::MethodError(..) => false,
+        _ => true,
     }
 }
 

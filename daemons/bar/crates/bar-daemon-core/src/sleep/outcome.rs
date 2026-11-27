@@ -12,7 +12,7 @@ use tokio::sync::watch;
 struct Tracked {
     operation: SleepOperation,
     started: Instant,
-    lease: Option<zvariant::OwnedFd>,
+    lease: Option<zbus::OwnedFd>,
 }
 
 pub(super) struct Tracker {
@@ -57,7 +57,7 @@ pub(super) fn current() -> SleepOperation {
     TRACKER.state.borrow().operation.clone()
 }
 
-pub(crate) fn retain_lease(fd: zvariant::OwnedFd) -> Result<()> {
+pub(crate) fn retain_lease(fd: zbus::OwnedFd) -> Result<()> {
     TRACKER.retain_lease(fd)
 }
 
@@ -90,7 +90,7 @@ impl Tracker {
             changed
         });
     }
-    fn retain_lease(&self, fd: zvariant::OwnedFd) -> Result<()> {
+    fn retain_lease(&self, fd: zbus::OwnedFd) -> Result<()> {
         anyhow::ensure!(
             self.state.send_if_modified(|state| {
                 if state.operation.phase != "requested" || state.lease.is_some() {
@@ -308,11 +308,11 @@ async fn connected() -> Result<()> {
                 let signal = signal.context("job stream ended")?;
                 match signal.header().member().map(|m| m.as_str()) {
                     Some("JobNew") => {
-                        let (_, path, unit): (u32, zvariant::OwnedObjectPath, String) = signal.body().deserialize()?;
+                        let (_, path, unit): (u32, zbus::OwnedObjectPath, String) = signal.body().deserialize()?;
                         TRACKER.job_new(path.as_str(), &unit);
                     }
                     Some("JobRemoved") => {
-                        let (_, path, unit, result): (u32, zvariant::OwnedObjectPath, String, String) = signal.body().deserialize()?;
+                        let (_, path, unit, result): (u32, zbus::OwnedObjectPath, String, String) = signal.body().deserialize()?;
                         TRACKER.job_removed(path.as_str(), &unit, &result);
                     }
                     _ => {}

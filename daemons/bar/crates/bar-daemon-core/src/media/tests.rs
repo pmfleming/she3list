@@ -41,7 +41,7 @@ async fn raise_uses_root_capability_without_playback_and_propagates_failure() {
     activation.supported.store(true, Ordering::SeqCst);
     let (_server, connection) = crate::test_support::dbus_peer(|builder| {
         builder
-            .serve_at(PATH, Root(activation.clone()))?
+            .serve_at(PATH, Root(activation.clone()))
             .serve_at(PATH, Player)
     })
     .await

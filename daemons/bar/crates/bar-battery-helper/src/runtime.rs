@@ -140,7 +140,7 @@ async fn safe_to_restore() -> Result<bool> {
             "systemd-suspend-then-hibernate.service",
             "systemd-hybrid-sleep.service",
         ] {
-            let path: zvariant::OwnedObjectPath = match manager.call("GetUnit", &(unit,)).await {
+            let path: zbus::OwnedObjectPath = match manager.call("GetUnit", &(unit,)).await {
                 Ok(path) => path,
                 Err(zbus::Error::MethodError(name, _, _))
                     if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit" =>
@@ -157,7 +157,7 @@ async fn safe_to_restore() -> Result<bool> {
             )
             .await?;
             let active: String = unit.get_property("ActiveState").await?;
-            let (job, _): (u32, zvariant::OwnedObjectPath) = unit.get_property("Job").await?;
+            let (job, _): (u32, zbus::OwnedObjectPath) = unit.get_property("Job").await?;
             if job != 0 || !matches!(active.as_str(), "inactive" | "failed") {
                 return Ok(false);
             }
@@ -182,7 +182,7 @@ impl Drop for PendingOverride {
     }
 }
 
-pub(crate) async fn acquire(minutes: u32) -> Result<zvariant::OwnedFd> {
+pub(crate) async fn acquire(minutes: u32) -> Result<zbus::OwnedFd> {
     let guard = SERIAL
         .clone()
         .try_lock_owned()
@@ -266,7 +266,7 @@ async fn bounded<T>(
         .with_context(|| format!("{subject} timed out"))?
 }
 async fn system_bus() -> Result<zbus::Connection> {
-    Ok(zbus::connection::Builder::system()?
+    Ok(zbus::connection::Builder::system()
         .method_timeout(Duration::from_secs(3))
         .build()
         .await?)

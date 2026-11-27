@@ -57,6 +57,9 @@ pub(crate) async fn monitor(state: StateStore) {
     }
 }
 
+// tokio 1.53.3 deprecates the safe constructors for an `unsafe` `register`;
+// keep the safe call until unsafe code is an accepted policy here.
+#[allow(deprecated)]
 fn hardware_watchers(files: Vec<File>, changes: &mpsc::Sender<()>) -> JoinSet<()> {
     files
         .into_iter()

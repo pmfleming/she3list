@@ -46,8 +46,8 @@ async fn write_call<B, R>(
     body: &B,
 ) -> Result<R>
 where
-    B: serde::Serialize + zvariant::DynamicType,
-    R: for<'d> zvariant::DynamicDeserialize<'d>,
+    B: serde::Serialize + zbus::DynamicType,
+    R: for<'d> zbus::wire::DynamicDeserialize<'d>,
 {
     let cancellation = super::authorization::cancellation();
     if cancellation.as_ref().is_some_and(|value| *value.borrow()) {
@@ -60,7 +60,7 @@ where
     } else {
         std::time::Duration::from_secs(5)
     };
-    let connection = connection::Builder::system()?
+    let connection = connection::Builder::system()
         .method_timeout(budget)
         .build()
         .await?;
@@ -103,8 +103,8 @@ async fn dispatch_write<B, R>(
     mut cancellation: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<R>
 where
-    B: serde::Serialize + zvariant::DynamicType,
-    R: for<'d> zvariant::DynamicDeserialize<'d>,
+    B: serde::Serialize + zbus::DynamicType,
+    R: for<'d> zbus::wire::DynamicDeserialize<'d>,
 {
     let proxy = zbus::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE).await?;
     let call = proxy.call(method, body);
@@ -122,12 +122,15 @@ where
     let _ = connection.close().await;
     match result {
         Some(Ok(value)) => Ok(value),
-        Some(Err(zbus::Error::MethodError(name, message, _)))
-            if name.as_str() == "org.freedesktop.DBus.Error.AccessDenied" =>
+        // An fdo error name, such as AccessDenied, arrives as `Error::FDO`.
+        Some(Err(zbus::Error::FDO(error)))
+            if matches!(*error, zbus::fdo::Error::AccessDenied(_)) =>
         {
             bail!(
                 "{}",
-                message.unwrap_or_else(|| "authorization denied".into())
+                zbus::DBusError::description(&*error)
+                    .filter(|message| !message.is_empty())
+                    .unwrap_or("authorization denied")
             )
         }
         // Failed replies can include partial writes; never imply rollback.

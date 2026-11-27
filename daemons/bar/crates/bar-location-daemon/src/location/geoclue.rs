@@ -8,8 +8,8 @@ use super::{
 use anyhow::{Context, Result, bail};
 use futures::StreamExt;
 use std::time::Duration;
+use zbus::OwnedObjectPath;
 use zbus::{Connection, Proxy};
-use zvariant::OwnedObjectPath;
 
 const GEO: &str = "org.freedesktop.GeoClue2";
 const MANAGER: &str = "/org/freedesktop/GeoClue2/Manager";
@@ -25,7 +25,7 @@ pub(super) async fn locate(started: f64) -> Result<Fix> {
     // Dropping the dedicated connection scopes even a GetClient with a lost reply.
     let connection = tokio::time::timeout(
         IO,
-        zbus::connection::Builder::system()?
+        zbus::connection::Builder::system()
             .method_timeout(IO)
             .build(),
     )

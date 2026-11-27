@@ -489,7 +489,7 @@ where
                 if profile.hibernate_minutes > 0 {
                     let connection = crate::sleep::system_bus().await?;
                     let proxy = helper_proxy(&connection).await?;
-                    let fd: zvariant::OwnedFd = proxy
+                    let fd: zbus::OwnedFd = proxy
                         .call("AcquireHibernateDelay", &(profile.hibernate_minutes,))
                         .await
                         .context("lease and verify systemd's time asleep before hibernation")?;

@@ -254,7 +254,7 @@ async fn qt_login_replacement_retains_workspace_and_respects_cancellation() -> R
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let bus = zbus::connection::Builder::address(address.as_str())?
+    let bus = zbus::connection::Builder::address(address.as_str())
         .build()
         .await?;
     let qml = PathBuf::from(std::env::var("WORKSPACE_TEST_QML")?);

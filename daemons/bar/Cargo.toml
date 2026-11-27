@@ -35,11 +35,10 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-zvariant = "5.13.1"
 futures = "0.3"
 tempfile = "3"
 shelllist-hyprland = { path = "../daemon-framework/crates/shelllist-hyprland" }
 tokio = { version = "1", features = ["fs", "io-util", "net", "process", "time", "test-util"] }
-zbus = { version = "5.18", features = ["tokio", "p2p"] }
+zbus = { version = "6.5", default-features = false, features = ["tokio", "proxy", "service", "tracing", "p2p"] }
 wayland-server = "0.31"
 wayland-scanner = "0.31"

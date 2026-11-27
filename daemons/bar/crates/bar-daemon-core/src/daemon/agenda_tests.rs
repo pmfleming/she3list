@@ -29,12 +29,10 @@ async fn existing_legacy_owner_blocks_startup_without_queueing_or_replacement() 
     .unwrap()
     .unwrap();
     let first = connection::Builder::address(address.as_str())
-        .unwrap()
         .build()
         .await
         .unwrap();
     let second = connection::Builder::address(address.as_str())
-        .unwrap()
         .build()
         .await
         .unwrap();
@@ -75,7 +73,7 @@ async fn existing_legacy_owner_blocks_startup_without_queueing_or_replacement() 
         .unwrap();
     // A legacy writer started later is excluded for the full activity lifetime.
     let reply = first
-        .request_name_with_flags(BUS_NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into())
+        .request_name_with_flags(BUS_NAME, zbus::fdo::RequestNameFlags::DO_NOT_QUEUE)
         .await;
     assert!(matches!(reply, Err(zbus::Error::NameTaken)));
     bus.kill().await.unwrap();

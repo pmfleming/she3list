@@ -239,7 +239,7 @@ async fn changed(server: &zbus::Connection) {
             "PropertiesChanged",
             &(
                 BUS,
-                std::collections::HashMap::from([("Timezone", zvariant::Value::from("changed"))]),
+                std::collections::HashMap::from([("Timezone", zbus::Variant::from("changed"))]),
                 Vec::<String>::new(),
             ),
         )
@@ -285,23 +285,17 @@ async fn private_bus_monitor_is_idle_locally_and_recovers_updates_failures_and_o
     *fixture.zone.lock().unwrap() = "Europe/Dublin".into();
     *fixture.accepted.lock().unwrap() = accepted_json("ip", 53.3);
     let server = zbus::connection::Builder::address(address.as_str())
-        .unwrap()
         .name(BUS)
-        .unwrap()
         .name(LOCATION)
-        .unwrap()
         .serve_at(PATH, TimeService(fixture.clone()))
-        .unwrap()
         .serve_at(
             "/org/laufan/LocationTimezone",
             LocationService(fixture.clone()),
         )
-        .unwrap()
         .build()
         .await
         .unwrap();
     let connection = zbus::connection::Builder::address(address.as_str())
-        .unwrap()
         .build()
         .await
         .unwrap();

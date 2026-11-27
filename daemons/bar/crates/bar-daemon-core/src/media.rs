@@ -7,7 +7,7 @@ use tokio::{
     task::JoinSet,
     time::sleep,
 };
-use zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 use crate::{
     model::{MediaControlMode, MediaPlayer, MediaState},
@@ -408,7 +408,7 @@ async fn read_player(connection: &zbus::Connection, name: &str) -> Result<MediaP
         .unwrap_or_else(|_| "Stopped".into())
         .to_lowercase();
     let metadata = player
-        .get_property::<HashMap<String, OwnedValue>>("Metadata")
+        .get_property::<HashMap<String, OwnedVariant>>("Metadata")
         .await
         .unwrap_or_default();
     let length_us = property_i64(&metadata, "mpris:length")
@@ -459,13 +459,13 @@ async fn read_player(connection: &zbus::Connection, name: &str) -> Result<MediaP
     })
 }
 
-fn property_string<'a>(values: &'a HashMap<String, OwnedValue>, key: &str) -> Option<&'a str> {
+fn property_string<'a>(values: &'a HashMap<String, OwnedVariant>, key: &str) -> Option<&'a str> {
     values
         .get(key)
         .and_then(|value| <&str>::try_from(value).ok())
 }
 
-fn property_i64(values: &HashMap<String, OwnedValue>, key: &str) -> Option<i64> {
+fn property_i64(values: &HashMap<String, OwnedVariant>, key: &str) -> Option<i64> {
     let value = values.get(key)?;
     i64::try_from(value).ok().or_else(|| {
         u64::try_from(value)
@@ -474,10 +474,10 @@ fn property_i64(values: &HashMap<String, OwnedValue>, key: &str) -> Option<i64> 
     })
 }
 
-fn property_strings<'a>(values: &'a HashMap<String, OwnedValue>, key: &str) -> Vec<&'a str> {
+fn property_strings<'a>(values: &'a HashMap<String, OwnedVariant>, key: &str) -> Vec<&'a str> {
     values
         .get(key)
-        .and_then(|value| <&zvariant::Array>::try_from(value).ok())
+        .and_then(|value| <&zbus::Array>::try_from(value).ok())
         .and_then(|array| {
             array
                 .iter()
@@ -595,7 +595,7 @@ async fn call_player<B>(
     body: &B,
 ) -> Result<()>
 where
-    B: serde::ser::Serialize + zvariant::DynamicType,
+    B: serde::ser::Serialize + zbus::DynamicType,
 {
     tokio::time::timeout(MPRIS_OPERATION_TIMEOUT, async {
         let proxy = zbus::Proxy::new(connection, player_id, PATH, PLAYER_INTERFACE).await?;
