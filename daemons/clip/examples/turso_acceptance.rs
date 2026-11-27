@@ -269,7 +269,7 @@ struct Api {
 impl Api {
     async fn connect(sandbox: &Sandbox, expected: Option<u32>) -> Result<Self> {
         let connection =
-            zbus::connection::Builder::address(sandbox.env["DBUS_SESSION_BUS_ADDRESS"].as_str())?
+            zbus::connection::Builder::address(sandbox.env["DBUS_SESSION_BUS_ADDRESS"].as_str())
                 .build()
                 .await?;
         let bus = zbus::fdo::DBusProxy::new(&connection).await?;
@@ -876,7 +876,7 @@ async fn rehearse(args: &Args, sandbox: &mut Sandbox) -> Result<()> {
         Some(sandbox.spawn("daemon", &binary, &["daemon"], None)?)
     } else {
         let connection =
-            zbus::connection::Builder::address(sandbox.env["DBUS_SESSION_BUS_ADDRESS"].as_str())?
+            zbus::connection::Builder::address(sandbox.env["DBUS_SESSION_BUS_ADDRESS"].as_str())
                 .build()
                 .await?;
         let proxy = zbus::fdo::DBusProxy::new(&connection).await?;

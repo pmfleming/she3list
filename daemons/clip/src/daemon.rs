@@ -314,7 +314,6 @@ pub async fn run_with_capture(
 async fn serve(api: Arc<ApiService>) -> Result<()> {
     let tasks = shelllist_daemon_tokio::TaskGroup::default();
     let connection = connection::Builder::session()
-        .context("connect to session D-Bus")?
         .build()
         .await
         .context("start clip-daemon D-Bus service")?;

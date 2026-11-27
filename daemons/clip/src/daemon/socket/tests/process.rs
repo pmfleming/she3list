@@ -267,7 +267,6 @@ async fn private_daemon_child() {
         let directory = PathBuf::from(std::env::var_os("CLIP_CRASH_DIRECTORY").unwrap());
         let server =
             zbus::connection::Builder::address(std::env::var("CLIP_CRASH_BUS").unwrap().as_str())
-                .unwrap()
                 .build()
                 .await
                 .unwrap();
