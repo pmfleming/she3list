@@ -280,6 +280,11 @@ async fn forward_events(
             tracing::error!(%error, "bar domain forwarder stopped");
         }
     }
+    // A subscription ends only by cancellation or owner loss. Returning here
+    // would unregister an ID the client still owns (e.g. an empty stream list,
+    // whose forwarder has no workers), so its later cancel or release would
+    // fail with request-not-found.
+    std::future::pending::<()>().await;
 }
 
 async fn emit_event(emitter: &EventEmitter<'_>, event: Event) {
