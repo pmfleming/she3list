@@ -71,56 +71,146 @@ async fn fixture_daemon(directory: &std::path::Path, state: StateStore) -> BarDa
     BarDaemon::new(api, state)
 }
 
-#[tokio::test]
-async fn direct_dispatch_mixed_streams_and_connection_lifetimes_share_the_service() {
-    let directory = tempfile::tempdir().unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let state = StateStore::default();
-    let daemon = fixture_daemon(directory.path(), state.clone()).await;
-    let subscriptions = daemon.subscriptions.clone();
-    let bus = crate::battery::helper::authorization_tests::Bus::new();
-    let server = bus.connection().await;
-    server.request_name(crate::api::BUS_NAME).await.unwrap();
-    server
-        .object_server()
-        .at(OBJECT_PATH, daemon)
+/// The real BarDaemon served on a private bus and a private socket directory.
+struct Fixture {
+    directory: tempfile::TempDir,
+    state: StateStore,
+    subscriptions: Arc<shelllist_daemon_tokio::OwnedTaskRegistry>,
+    _bus: crate::battery::helper::authorization_tests::Bus,
+    proxy: zbus::Proxy<'static>,
+    stop: tokio::sync::oneshot::Sender<()>,
+    serving: tokio::task::JoinHandle<Result<()>>,
+}
+impl Fixture {
+    async fn start() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let state = StateStore::default();
+        let daemon = fixture_daemon(directory.path(), state.clone()).await;
+        let subscriptions = daemon.subscriptions.clone();
+        let bus = crate::battery::helper::authorization_tests::Bus::new();
+        let server = bus.connection().await;
+        server.request_name(crate::api::BUS_NAME).await.unwrap();
+        server
+            .object_server()
+            .at(OBJECT_PATH, daemon)
+            .await
+            .unwrap();
+        let client = bus.connection().await;
+        let proxy = zbus::Proxy::new(
+            &client,
+            crate::api::BUS_NAME,
+            OBJECT_PATH,
+            crate::api::INTERFACE,
+        )
         .await
         .unwrap();
-    let client = bus.connection().await;
-    let proxy = zbus::Proxy::new(
-        &client,
-        crate::api::BUS_NAME,
-        OBJECT_PATH,
-        crate::api::INTERFACE,
-    )
-    .await
-    .unwrap();
-    let listener = JsonlListener::bind(
-        &std::fs::canonicalize(directory.path()).unwrap(),
-        "bar-daemon",
-    )
-    .await
-    .unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let serving = tokio::spawn(listener.serve(
-        Arc::new(Service(server)),
-        BasicCorrelation,
-        JsonlSocketConfig::default(),
-        async {
-            let _ = stopped.await;
-        },
-    ));
-    let mut a = BufReader::new(
-        UnixStream::connect(directory.path().join("bar-daemon.sock"))
+        let listener = JsonlListener::bind(
+            &std::fs::canonicalize(directory.path()).unwrap(),
+            "bar-daemon",
+        )
+        .await
+        .unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let serving = tokio::spawn(listener.serve(
+            Arc::new(Service(server)),
+            BasicCorrelation,
+            JsonlSocketConfig::default(),
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        Self {
+            directory,
+            state,
+            subscriptions,
+            _bus: bus,
+            proxy,
+            stop,
+            serving,
+        }
+    }
+    async fn connect(&self) -> BufReader<UnixStream> {
+        BufReader::new(
+            UnixStream::connect(self.directory.path().join("bar-daemon.sock"))
+                .await
+                .unwrap(),
+        )
+    }
+    async fn finish(self) {
+        let _ = self.stop.send(());
+        timeout(DEADLINE, self.serving)
             .await
-            .unwrap(),
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        self.subscriptions.shutdown().await;
+    }
+}
+
+// Regression: Shelllist's package-policy rows subscribe with no streams and
+// release later. The forwarder ended at once and unregistered the ID, so the
+// release failed and the shared Updates-panel connection was closed.
+#[tokio::test]
+async fn empty_subscriptions_stay_owned_until_cancelled_or_released() {
+    let fixture = Fixture::start().await;
+    let mut peer = fixture.connect().await;
+    let mut events = Vec::new();
+    let mut subscribe = async |id: &str| {
+        let route =
+            json!({"consumerId":"policy","localId":id,"generation":1,"kind":"base-subscription"});
+        let ack = request(
+            &mut peer,
+            json!({"id":id, "op":"subscribe", "streams":[], "route":route}),
+            &mut events,
+        )
+        .await;
+        ack["data"]["subscription"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let cancelled = subscribe("cancelled").await;
+    subscribe("released").await;
+    // A forwarder with no workers gets every chance to (wrongly) finish.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let response = request(
+        &mut peer,
+        json!({"id":"cancel", "op":"cancel", "request_id":cancelled}),
+        &mut events,
+    )
+    .await;
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["data"]["cancelled"], cancelled.as_str());
+    let response = request(
+        &mut peer,
+        json!({"id":"release", "op":"release", "route":{"consumerId":"policy","localId":"release","generation":1,"kind":"control"}}),
+        &mut events,
+    )
+    .await;
+    assert_eq!(response["released"], 1, "{response}");
+    let response = request(
+        &mut peer,
+        json!({"id":"alive", "op":"call", "method":"bar.snapshot", "params":{"streams":["battery.changed"]}}),
+        &mut events,
+    )
+    .await;
+    assert_eq!(response["ok"], true, "{response}");
+    assert!(
+        events.is_empty(),
+        "empty subscriptions emit nothing: {events:?}"
     );
-    let mut b = BufReader::new(
-        UnixStream::connect(directory.path().join("bar-daemon.sock"))
-            .await
-            .unwrap(),
-    );
+    drop(peer);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn direct_dispatch_mixed_streams_and_connection_lifetimes_share_the_service() {
+    let fixture = Fixture::start().await;
+    let (state, proxy) = (fixture.state.clone(), fixture.proxy.clone());
+    let mut a = fixture.connect().await;
+    let mut b = fixture.connect().await;
     let mut events = Vec::new();
     for (method, params) in [
         (
@@ -207,7 +297,5 @@ async fn direct_dispatch_mixed_streams_and_connection_lifetimes_share_the_servic
     assert_eq!(response["ok"], true);
     demand(&state, 0).await;
     drop(b);
-    let _ = stop.send(());
-    timeout(DEADLINE, serving).await.unwrap().unwrap().unwrap();
-    subscriptions.shutdown().await;
+    fixture.finish().await;
 }
