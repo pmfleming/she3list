@@ -26,7 +26,10 @@ const LED_ROOT: &str = "/sys/class/leds";
 // safety net, and immediately whenever the driver offers `brightness_hw_changed`.
 // A firmware change (the user cycling the backlight) briefly speeds that tier up.
 const INPUT_INTERVAL: Duration = Duration::from_millis(100);
-const FIRMWARE_INTERVAL: Duration = Duration::from_secs(2);
+// 500 ms bounds the keyboard-backlight OSD delay after Fn+Space on drivers
+// without `brightness_hw_changed` (thinkpad_acpi): two ACPI reads a second,
+// and only while the OSD stream is subscribed.
+const FIRMWARE_INTERVAL: Duration = Duration::from_millis(500);
 const FIRMWARE_ACTIVE_INTERVAL: Duration = Duration::from_millis(250);
 const FIRMWARE_ACTIVE_WINDOW: Duration = Duration::from_secs(5);
 // udev `leds` add/remove events drive discovery. The fallback only catches a
@@ -685,15 +688,17 @@ mod tests {
         );
         let brightness = root.path().join("tpacpi::kbd_backlight/brightness");
         fs::write(&brightness, "1\n").unwrap();
+        // The first idle tick lands at most FIRMWARE_INTERVAL after the change,
+        // never on the 250 ms burst cadence.
         assert!(
-            !observed_within(&state, Duration::from_millis(1500), |s| {
+            !observed_within(&state, Duration::from_millis(200), |s| {
                 s.keyboard_backlight_percent == Some(50)
             })
             .await,
             "firmware reads are not repeated every 250 ms when idle"
         );
         assert!(
-            observed_within(&state, Duration::from_millis(600), |s| {
+            observed_within(&state, FIRMWARE_INTERVAL, |s| {
                 s.keyboard_backlight_percent == Some(50)
             })
             .await
