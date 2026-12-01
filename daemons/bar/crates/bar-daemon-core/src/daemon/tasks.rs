@@ -20,6 +20,16 @@ use crate::{
     timezone, updates,
 };
 
+/// What an owner's monitors may consume; each owner takes only its share.
+pub(super) struct Inputs {
+    pub(super) state: StateStore,
+    pub(super) activity: Option<Arc<ActivityService>>,
+    pub(super) notifications: Arc<NotificationService>,
+    pub(super) media: MediaService,
+    pub(super) brightness: BrightnessService,
+    pub(super) connection: zbus::Connection,
+}
+
 pub(super) struct MonitorTasks {
     group: TaskGroup,
     component: crate::component::Component,
@@ -94,12 +104,12 @@ impl MonitorTasks {
         }
     }
     pub(super) fn bar(
-        state: StateStore,
-        _activity: Option<Arc<ActivityService>>,
-        _notifications: Arc<NotificationService>,
-        media: MediaService,
-        brightness: BrightnessService,
-        _connection: zbus::Connection,
+        Inputs {
+            state,
+            media,
+            brightness,
+            ..
+        }: Inputs,
     ) -> Self {
         let tasks = Self::empty(state.clone());
         tasks.add("media", &[MEDIA], media::monitor(state.clone(), media));
@@ -114,12 +124,11 @@ impl MonitorTasks {
         tasks
     }
     pub(super) fn power(
-        state: StateStore,
-        _activity: Option<Arc<ActivityService>>,
-        notifications: Arc<NotificationService>,
-        _media: MediaService,
-        _brightness: BrightnessService,
-        _connection: zbus::Connection,
+        Inputs {
+            state,
+            notifications,
+            ..
+        }: Inputs,
     ) -> Self {
         let tasks = Self::empty(state.clone());
         tasks.add(
@@ -146,14 +155,7 @@ impl MonitorTasks {
         );
         tasks
     }
-    pub(super) fn compositor(
-        state: StateStore,
-        _activity: Option<Arc<ActivityService>>,
-        _notifications: Arc<NotificationService>,
-        _media: MediaService,
-        _brightness: BrightnessService,
-        _connection: zbus::Connection,
-    ) -> Self {
+    pub(super) fn compositor(Inputs { state, .. }: Inputs) -> Self {
         let tasks = Self::empty(state.clone());
         tasks.add("hyprland", &[WORKSPACES], hyprland::monitor(state.clone()));
         tasks.add(
@@ -187,12 +189,9 @@ impl MonitorTasks {
         tasks
     }
     pub(super) fn activity(
-        state: StateStore,
-        activity: Option<Arc<ActivityService>>,
-        _notifications: Arc<NotificationService>,
-        _media: MediaService,
-        _brightness: BrightnessService,
-        _connection: zbus::Connection,
+        Inputs {
+            state, activity, ..
+        }: Inputs,
     ) -> Self {
         let tasks = Self::empty(state.clone());
         tasks.add(
@@ -211,12 +210,12 @@ impl MonitorTasks {
         tasks
     }
     pub(super) fn notifications(
-        state: StateStore,
-        _activity: Option<Arc<ActivityService>>,
-        notifications: Arc<NotificationService>,
-        _media: MediaService,
-        _brightness: BrightnessService,
-        connection: zbus::Connection,
+        Inputs {
+            state,
+            notifications,
+            connection,
+            ..
+        }: Inputs,
     ) -> Self {
         let tasks = Self::empty(state.clone());
         if notifications.native_engine().is_some() {

@@ -3,6 +3,7 @@ use std::sync::Arc;
 pub(crate) use crate::protocol::{decode_request, error, success, unsupported_method};
 use crate::{
     activity::{ActivityService, notifications::service::NotificationService},
+    component::Component,
     media::MediaService,
     protocol,
     state::StateStore,
@@ -144,70 +145,31 @@ impl ApiService {
         response
     }
 
-    #[cfg(test)]
-    pub(crate) async fn dispatch(&self, method: &str, params: Value) -> Value {
-        let response = match method {
-            "bar.snapshot" => self.snapshot(params).await,
-            "theme.configure" | "theme.resolve" => self.theme(method, params).await,
-            method
-                if ["agenda.", "activity.", "locations.", "location.", "todos."]
-                    .iter()
-                    .any(|prefix| method.starts_with(prefix)) =>
-            {
-                match self.activity.as_ref() {
-                    Some(activity) => activity.dispatch(method, params).await,
-                    None => unsupported_method(method),
+    /// Serves a method as `owner`; methods owned elsewhere are unsupported.
+    pub(crate) async fn dispatch_for(
+        &self,
+        owner: Component,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let response = match (method, owner) {
+            ("bar.snapshot", _) => self.snapshot(params).await,
+            (_, Component::Bar) => self.route_bar(method, params).await,
+            (_, Component::Power) => self.route_power(method, params).await,
+            (_, Component::Compositor) => self.route_compositor(method, params).await,
+            (_, Component::Activity) => match self.activity.as_ref() {
+                Some(activity) if Component::method_owner(method) == Component::Activity => {
+                    activity.dispatch(method, params).await
+                }
+                _ => unsupported_method(method),
+            },
+            (_, Component::Notifications) => {
+                if Component::method_owner(method) == Component::Notifications {
+                    self.notifications.dispatch(method, params).await
+                } else {
+                    unsupported_method(method)
                 }
             }
-            "workspace.focus" => self.effects.focus_workspace(params).await,
-            method if method.starts_with("workspace.") => {
-                self.state
-                    .workspace_lifecycle
-                    .dispatch(method, params)
-                    .await
-            }
-            "media.operation" => self.effects.media_operation(params).await,
-            method if protocol::audio_wire::Method::parse(method).is_some() => {
-                audio::dispatch(self, method, params).await
-            }
-            "brightness.adjust" => self.effects.brightness_adjust(params).await,
-            "brightness.set" => self.effects.brightness_set(params).await,
-            method if method.starts_with("battery.") => self.battery.dispatch(method, params).await,
-            "powerProfile.set" => self.effects.power_profile_set(params).await,
-            "powerProfile.resumeAutomatic" => self.effects.power_profile_resume_automatic().await,
-            "powerProfile.setBatteryAware" => {
-                self.effects.power_profile_set_battery_aware(params).await
-            }
-            "powerProfile.setActionEnabled" => {
-                self.effects.power_profile_set_action_enabled(params).await
-            }
-            method if method.starts_with("powerSleep.") => {
-                sleep::dispatch(&self.state, method, params).await
-            }
-            "displayProfiles.set" => crate::protocol::display_wire::reply(
-                crate::display_policy::profile_action(params, &self.state).await,
-                crate::protocol::display_wire::Failure::Layout,
-            ),
-            "displayPolicy.set" => self.effects.display_policy_set(params).await,
-            "displayFocus.set" | "displayFocus.reset" => {
-                self.effects.display_focus(method, params).await
-            }
-            "displayLayout.preview" | "displayLayout.confirm" | "displayLayout.revert" => {
-                self.effects.display_layout(method, params).await
-            }
-            method if method.starts_with("notifications.") => {
-                self.notifications.dispatch(method, params).await
-            }
-            "updates.refresh" => self.effects.updates_refresh().await,
-            "updates.getOverview"
-            | "updates.readLog"
-            | "updates.queryHistory"
-            | "updates.listGenerations"
-            | "updates.getGeneration"
-            | "updates.getPackagePolicy"
-            | "updates.setPackagePolicy"
-            | "updates.runAction" => updates::dispatch(method, params).await,
-            _ => unsupported_method(method),
         };
         // Cached projections already captured health + publication atomically.
         // Never overlay a later failure onto an older stamped read.
@@ -219,25 +181,16 @@ impl ApiService {
                 .await
         }
     }
-    async fn finish_response(&self, method: &str, response: Value) -> Value {
-        if matches!(method, "bar.snapshot" | "theme.resolve") {
-            response
-        } else {
-            self.state
-                .reconcile_reply(self.state.fence_reply(response))
-                .await
-        }
+
+    /// Serves every owner's methods in one process (in-process tests).
+    #[cfg(test)]
+    pub(crate) async fn dispatch(&self, method: &str, params: Value) -> Value {
+        self.dispatch_for(Component::method_owner(method), method, params)
+            .await
     }
-    pub(crate) fn bar(
-        api: Arc<Self>,
-        method: String,
-        params: Value,
-    ) -> futures::future::BoxFuture<'static, Value> {
-        Box::pin(async move { api.dispatch_bar(&method, params).await })
-    }
-    pub(crate) async fn dispatch_bar(&self, method: &str, params: Value) -> Value {
-        let response = match method {
-            "bar.snapshot" => self.snapshot(params).await,
+
+    async fn route_bar(&self, method: &str, params: Value) -> Value {
+        match method {
             "theme.configure" | "theme.resolve" => self.theme(method, params).await,
             "media.operation" => self.effects.media_operation(params).await,
             method if protocol::audio_wire::Method::parse(method).is_some() => {
@@ -255,19 +208,11 @@ impl ApiService {
             | "updates.setPackagePolicy"
             | "updates.runAction" => updates::dispatch(method, params).await,
             _ => unsupported_method(method),
-        };
-        self.finish_response(method, response).await
+        }
     }
-    pub(crate) fn power(
-        api: Arc<Self>,
-        method: String,
-        params: Value,
-    ) -> futures::future::BoxFuture<'static, Value> {
-        Box::pin(async move { api.dispatch_power(&method, params).await })
-    }
-    pub(crate) async fn dispatch_power(&self, method: &str, params: Value) -> Value {
-        let response = match method {
-            "bar.snapshot" => self.snapshot(params).await,
+
+    async fn route_power(&self, method: &str, params: Value) -> Value {
+        match method {
             method if method.starts_with("battery.") => self.battery.dispatch(method, params).await,
             "powerProfile.set" => self.effects.power_profile_set(params).await,
             "powerProfile.resumeAutomatic" => self.effects.power_profile_resume_automatic().await,
@@ -281,19 +226,11 @@ impl ApiService {
                 sleep::dispatch(&self.state, method, params).await
             }
             _ => unsupported_method(method),
-        };
-        self.finish_response(method, response).await
+        }
     }
-    pub(crate) fn compositor(
-        api: Arc<Self>,
-        method: String,
-        params: Value,
-    ) -> futures::future::BoxFuture<'static, Value> {
-        Box::pin(async move { api.dispatch_compositor(&method, params).await })
-    }
-    pub(crate) async fn dispatch_compositor(&self, method: &str, params: Value) -> Value {
-        let response = match method {
-            "bar.snapshot" => self.snapshot(params).await,
+
+    async fn route_compositor(&self, method: &str, params: Value) -> Value {
+        match method {
             "workspace.focus" => self.effects.focus_workspace(params).await,
             method if method.starts_with("workspace.") => {
                 self.state
@@ -313,56 +250,6 @@ impl ApiService {
                 self.effects.display_layout(method, params).await
             }
             _ => unsupported_method(method),
-        };
-        self.finish_response(method, response).await
-    }
-    pub(crate) fn activity(
-        api: Arc<Self>,
-        method: String,
-        params: Value,
-    ) -> futures::future::BoxFuture<'static, Value> {
-        Box::pin(async move { api.dispatch_activity(&method, params).await })
-    }
-    pub(crate) async fn dispatch_activity(&self, method: &str, params: Value) -> Value {
-        let response = match method {
-            "bar.snapshot" => self.snapshot(params).await,
-            method
-                if ["agenda.", "activity.", "locations.", "location.", "todos."]
-                    .iter()
-                    .any(|prefix| method.starts_with(prefix)) =>
-            {
-                match self.activity.as_ref() {
-                    Some(activity) => activity.dispatch(method, params).await,
-                    None => unsupported_method(method),
-                }
-            }
-            _ => unsupported_method(method),
-        };
-        self.finish_response(method, response).await
-    }
-    pub(crate) fn notifications(
-        api: Arc<Self>,
-        method: String,
-        params: Value,
-    ) -> futures::future::BoxFuture<'static, Value> {
-        Box::pin(async move { api.dispatch_notifications(&method, params).await })
-    }
-    pub(crate) async fn dispatch_notifications(&self, method: &str, params: Value) -> Value {
-        let response = match method {
-            "bar.snapshot" => self.snapshot(params).await,
-            method if method.starts_with("notifications.") => {
-                self.notifications.dispatch(method, params).await
-            }
-            _ => unsupported_method(method),
-        };
-        self.finish_response(method, response).await
-    }
-    #[cfg(test)]
-    pub(crate) fn all(
-        api: Arc<Self>,
-        method: String,
-        params: Value,
-    ) -> futures::future::BoxFuture<'static, Value> {
-        Box::pin(async move { api.dispatch(&method, params).await })
+        }
     }
 }

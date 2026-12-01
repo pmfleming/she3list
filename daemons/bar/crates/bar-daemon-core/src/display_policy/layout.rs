@@ -114,6 +114,13 @@ impl Setting {
                     && self.transform == output.transform
                     && self.advanced.matches(output)))
     }
+    /// The named output is present and already in this setting's state.
+    fn observed_in(&self, outputs: &[Output]) -> bool {
+        outputs
+            .iter()
+            .find(|o| o.name == self.name)
+            .is_some_and(|o| self.matches(o, outputs))
+    }
     fn observed(output: &Output, outputs: &[Output]) -> Self {
         Self {
             advanced: advanced::Advanced::observed(output),
@@ -183,6 +190,9 @@ pub(crate) struct Layout {
     pub outputs: Vec<Setting>,
 }
 impl Layout {
+    fn observed_in(&self, outputs: &[Output]) -> bool {
+        self.outputs.iter().all(|s| s.observed_in(outputs))
+    }
     fn validate(&self, outputs: &[Output], complete: bool) -> Result<()> {
         ensure!(
             !self.outputs.is_empty() && self.outputs.len() <= 16,
@@ -436,10 +446,7 @@ async fn restore<B: Backend>(backend: &B, previous: &Layout, store: &StateStore)
     let outputs = backend.outputs().await?;
     let present = previous.connected(&outputs)?;
     ensure!(
-        present.outputs.iter().all(|s| outputs
-            .iter()
-            .find(|o| o.name == s.name)
-            .is_some_and(|o| s.matches(o, &outputs))),
+        present.observed_in(&outputs),
         "Layout rollback is not yet observed; keeping the recovery journal"
     );
     Ok(())
@@ -691,10 +698,7 @@ async fn finish_at<B: Backend>(
         );
         trial.proposed.validate(&outputs, true)?;
         ensure!(
-            trial.proposed.outputs.iter().all(|s| outputs
-                .iter()
-                .find(|o| o.name == s.name)
-                .is_some_and(|o| s.matches(o, &outputs))),
+            trial.proposed.observed_in(&outputs),
             "Compositor has not applied the requested layout"
         );
         doc.manual_enablement |= trial.proposed.outputs.iter().any(|setting| {
@@ -788,57 +792,26 @@ async fn tick_at<B: Backend>(
         runtime.trial = None;
         return Ok((doc, true));
     }
-    if let Some(trial) = &doc.trial {
-        if trial.automatic
-            && runtime.trial.as_deref() == Some(&trial.id)
-            && runtime.resume == generation
-            && now < trial.expires_at
-        {
-            let outputs = backend.outputs().await?;
-            let context = store.display_context.read().await.clone();
-            // A changed/ambiguous match invalidates an automatic trial and
-            // must enter rollback, even when profile selection itself fails.
-            let selected = doc.profiles.select(&outputs, &context).ok().flatten();
-            if selected.map(|p| p.name.as_str()) == trial.profile.as_deref()
-                && topology(&outputs) == runtime.topology
-            {
-                if trial.proposed.outputs.iter().all(|s| {
-                    outputs
-                        .iter()
-                        .find(|o| o.name == s.name)
-                        .is_some_and(|o| s.matches(o, &outputs))
-                }) {
-                    let id = trial.id.clone();
-                    return Ok((
-                        finish_at(backend, &id, true, store, path, runtime).await?,
-                        false,
-                    ));
-                }
-            } else {
-                runtime.trial = None;
-            }
+    let tick = Tick {
+        backend,
+        store,
+        path,
+        now,
+        instant,
+        generation,
+    };
+    if let Some(trial) = doc.trial.take() {
+        if tick.confirms(runtime, &doc.profiles, &trial).await? {
+            return Ok((
+                finish_at(backend, &trial.id, true, store, path, runtime).await?,
+                false,
+            ));
         }
-        if runtime.trial.as_deref() == Some(&trial.id)
-            && now < trial.expires_at
-            && runtime.deadline.is_some_and(|deadline| instant < deadline)
-            && runtime.resume == generation
-            && topology(&backend.outputs().await?) == runtime.topology
-        {
+        if tick.pending(runtime, &trial).await? {
+            doc.trial = Some(trial);
             return Ok((doc, true));
         }
-        restore(backend, &trial.previous, store).await?;
-        let automatic = trial.automatic;
-        if automatic {
-            doc.profiles.error = Some("Automatic profile was interrupted or did not reach the requested state; previous layout restored. Edit the profile or toggle automatic switching to retry.".into());
-        }
-        doc.trial = None;
-        save_json_atomic(path, &doc).await?;
-        runtime.trial = None;
-        runtime.applied = true;
-        if automatic && let Some(error) = &doc.profiles.error {
-            bail!(error.clone());
-        }
-        return Ok((doc, false));
+        return tick.roll_back(runtime, doc, trial).await;
     }
     let outputs = backend.outputs().await?;
     let current_topology = topology(&outputs);
@@ -850,62 +823,11 @@ async fn tick_at<B: Backend>(
         runtime.error = None;
     }
     if doc.profiles.automatic && !doc.profiles.items.is_empty() {
-        let context = store.display_context.read().await.clone();
-        let key = serde_json::to_string(&(
-            doc.profiles.revision,
-            &current_topology,
-            &context,
-            generation,
-        ))?;
-        if doc.profiles.attempted.as_deref() != Some(&key)
-            && runtime
-                .since
-                .is_none_or(|since| instant.duration_since(since) >= Duration::from_secs(5))
-            && store
-                .read(|s| {
-                    s.display_policy.docking_state != super::transition::DockingState::Applying
-                })
-                .await
+        if let Some(result) = tick
+            .automatic(runtime, &mut doc, &outputs, &current_topology)
+            .await?
         {
-            doc.profiles.attempted = Some(key);
-            doc.profiles.error = None;
-            save_json_atomic(path, &doc).await?;
-            let attempt: Result<Option<Document>> = async {
-                let Some(profile) = doc.profiles.select(&outputs, &context)?.cloned() else {
-                    return Ok(None);
-                };
-                let proposed = profile.resolve(&outputs)?;
-                let policy = store.read(|s| s.display_policy.policy.clone()).await;
-                let mut result = preview_at(
-                    backend,
-                    Preview {
-                        baseline: baseline(&outputs, &policy, &doc),
-                        outputs: proposed.outputs,
-                    },
-                    store,
-                    path,
-                    runtime,
-                )
-                .await?;
-                let trial = result.trial.as_mut().context("Profile trial missing")?;
-                trial.profile = Some(profile.name);
-                trial.automatic = true;
-                save_json_atomic(path, &result).await?;
-                Ok(Some(result))
-            }
-            .await;
-            match attempt {
-                Ok(Some(result)) => return Ok((result, true)),
-                Ok(None) => {}
-                Err(error) => {
-                    let mut failed: Document = load_json_or_default(path, "display layout").await?;
-                    failed.profiles.error = Some(format!(
-                        "Automatic profile failed: {error:#}. Edit the profile or toggle automatic switching to retry."
-                    ));
-                    save_json_atomic(path, &failed).await?;
-                    return Err(error);
-                }
-            }
+            return Ok((result, true));
         }
         if let Some(error) = &doc.profiles.error {
             bail!(error.clone());
@@ -915,6 +837,154 @@ async fn tick_at<B: Backend>(
         .apply_saved(backend, &doc, &outputs, store, instant)
         .await?;
     Ok((doc, paused))
+}
+
+const AUTOMATIC_ROLLBACK: &str = "Automatic profile was interrupted or did not reach the requested state; previous layout restored. Edit the profile or toggle automatic switching to retry.";
+
+/// One policy tick's inputs, shared by its trial and profile steps.
+struct Tick<'a, B> {
+    backend: &'a B,
+    store: &'a StateStore,
+    path: &'a Path,
+    now: u64,
+    instant: Instant,
+    generation: u64,
+}
+
+impl<B: Backend> Tick<'_, B> {
+    /// An automatic trial whose profile still matches and is observed applied
+    /// confirms itself. A changed or ambiguous match invalidates it and must
+    /// enter rollback, even when profile selection itself fails.
+    async fn confirms(
+        &self,
+        runtime: &mut Runtime,
+        profiles: &super::profiles::Catalog,
+        trial: &Trial,
+    ) -> Result<bool> {
+        if !(trial.automatic
+            && runtime.trial.as_deref() == Some(&trial.id)
+            && runtime.resume == self.generation
+            && self.now < trial.expires_at)
+        {
+            return Ok(false);
+        }
+        let outputs = self.backend.outputs().await?;
+        let context = self.store.display_context.read().await.clone();
+        let selected = profiles.select(&outputs, &context).ok().flatten();
+        if selected.map(|p| p.name.as_str()) != trial.profile.as_deref()
+            || topology(&outputs) != runtime.topology
+        {
+            runtime.trial = None;
+            return Ok(false);
+        }
+        Ok(trial.proposed.observed_in(&outputs))
+    }
+
+    /// The preview is still live and awaiting the user's confirmation.
+    async fn pending(&self, runtime: &Runtime, trial: &Trial) -> Result<bool> {
+        if !(runtime.trial.as_deref() == Some(&trial.id)
+            && self.now < trial.expires_at
+            && runtime
+                .deadline
+                .is_some_and(|deadline| self.instant < deadline)
+            && runtime.resume == self.generation)
+        {
+            return Ok(false);
+        }
+        Ok(topology(&self.backend.outputs().await?) == runtime.topology)
+    }
+
+    async fn roll_back(
+        &self,
+        runtime: &mut Runtime,
+        mut doc: Document,
+        trial: Trial,
+    ) -> Result<(Document, bool)> {
+        restore(self.backend, &trial.previous, self.store).await?;
+        if trial.automatic {
+            doc.profiles.error = Some(AUTOMATIC_ROLLBACK.into());
+        }
+        save_json_atomic(self.path, &doc).await?;
+        runtime.trial = None;
+        runtime.applied = true;
+        if trial.automatic {
+            bail!(AUTOMATIC_ROLLBACK);
+        }
+        Ok((doc, false))
+    }
+
+    /// Previews the matching profile once per topology/context/revision after
+    /// the topology has settled. A failure is recorded on the profile catalog.
+    async fn automatic(
+        &self,
+        runtime: &mut Runtime,
+        doc: &mut Document,
+        outputs: &[Output],
+        topology: &[(String, i64)],
+    ) -> Result<Option<Document>> {
+        let context = self.store.display_context.read().await.clone();
+        let key =
+            serde_json::to_string(&(doc.profiles.revision, topology, &context, self.generation))?;
+        let settled = runtime
+            .since
+            .is_none_or(|since| self.instant.duration_since(since) >= Duration::from_secs(5));
+        if doc.profiles.attempted.as_deref() == Some(&key)
+            || !settled
+            || self
+                .store
+                .read(|s| {
+                    s.display_policy.docking_state == super::transition::DockingState::Applying
+                })
+                .await
+        {
+            return Ok(None);
+        }
+        doc.profiles.attempted = Some(key);
+        doc.profiles.error = None;
+        save_json_atomic(self.path, &*doc).await?;
+        match self.preview_profile(runtime, doc, outputs, &context).await {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                let mut failed: Document =
+                    load_json_or_default(self.path, "display layout").await?;
+                failed.profiles.error = Some(format!(
+                    "Automatic profile failed: {error:#}. Edit the profile or toggle automatic switching to retry."
+                ));
+                save_json_atomic(self.path, &failed).await?;
+                Err(error)
+            }
+        }
+    }
+
+    async fn preview_profile(
+        &self,
+        runtime: &mut Runtime,
+        doc: &Document,
+        outputs: &[Output],
+        context: &super::profiles::Context,
+    ) -> Result<Option<Document>> {
+        let Some(profile) = doc.profiles.select(outputs, context)?.cloned() else {
+            return Ok(None);
+        };
+        let proposed = profile.resolve(outputs)?;
+        let policy = self.store.read(|s| s.display_policy.policy.clone()).await;
+        let mut result = preview_at(
+            self.backend,
+            Preview {
+                baseline: baseline(outputs, &policy, doc),
+                outputs: proposed.outputs,
+            },
+            self.store,
+            self.path,
+            runtime,
+        )
+        .await?;
+        let trial = result.trial.as_mut().context("Profile trial missing")?;
+        trial.profile = Some(profile.name);
+        trial.automatic = true;
+        save_json_atomic(self.path, &result).await?;
+        Ok(Some(result))
+    }
 }
 
 pub(super) async fn profile_action<B: Backend>(
@@ -971,10 +1041,11 @@ async fn profile_action_at<B: Backend>(
     // saved monitor identities can no longer be resolved unambiguously.
     let configured = doc.saved.connected(&outputs).unwrap_or_default();
     for setting in &mut current.outputs {
-        if let Some(saved) = configured.outputs.iter().find(|s| {
-            s.name == setting.name
-                && s.matches(outputs.iter().find(|o| o.name == s.name).unwrap(), &outputs)
-        }) {
+        if let Some(saved) = configured
+            .outputs
+            .iter()
+            .find(|s| s.name == setting.name && s.observed_in(&outputs))
+        {
             setting.relative.clone_from(&saved.relative);
             setting.match_connector = saved.match_connector;
             setting.identity.clone_from(&saved.identity);

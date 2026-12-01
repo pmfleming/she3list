@@ -60,41 +60,29 @@ impl Component {
     pub(crate) fn owns_stream(self, name: &str) -> bool {
         Self::stream_owner(name) == Some(self)
     }
-    pub(crate) fn owns_method(self, name: &str) -> bool {
-        if name == "bar.snapshot" {
-            return true;
-        }
-        if ["notifications."]
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-        {
-            return self == Self::Notifications;
-        }
-        if ["battery.", "powerProfile.", "powerSleep."]
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-        {
-            return self == Self::Power;
-        }
-        if [
+    /// The owner of every method except `bar.snapshot`, which each owner serves.
+    pub(crate) fn method_owner(name: &str) -> Self {
+        let any = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
+        if any(&["notifications."]) {
+            Self::Notifications
+        } else if any(&["battery.", "powerProfile.", "powerSleep."]) {
+            Self::Power
+        } else if any(&[
             "workspace.",
             "displayPolicy.",
             "displayFocus.",
             "displayLayout.",
             "displayProfiles.",
-        ]
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-        {
-            return self == Self::Compositor;
+        ]) {
+            Self::Compositor
+        } else if any(&["agenda.", "activity.", "locations.", "location.", "todos."]) {
+            Self::Activity
+        } else {
+            Self::Bar
         }
-        if ["agenda.", "activity.", "locations.", "location.", "todos."]
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-        {
-            return self == Self::Activity;
-        }
-        self == Self::Bar
+    }
+    pub(crate) fn owns_method(self, name: &str) -> bool {
+        name == "bar.snapshot" || Self::method_owner(name) == self
     }
     pub(crate) fn streams(self) -> Vec<&'static str> {
         crate::protocol::STREAMS

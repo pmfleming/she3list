@@ -8,15 +8,14 @@ use zbus::{message::Header, object_server::SignalEmitter};
 
 use crate::{
     api::{self, ApiService},
+    component::Component,
     protocol::{self, read_wire::Event},
     state::StateStore,
 };
 
-pub(super) type Dispatcher =
-    fn(Arc<ApiService>, String, Value) -> futures::future::BoxFuture<'static, Value>;
-
 pub(super) struct BarDaemon {
-    dispatcher: Dispatcher,
+    /// `None` serves every owner's methods (in-process tests).
+    owner: Option<Component>,
     boundary: shelllist_daemon_tokio::ServiceBoundary,
     api: Arc<ApiService>,
     operations: super::battery_operations::Operations,
@@ -28,16 +27,12 @@ pub(super) struct BarDaemon {
 impl BarDaemon {
     #[cfg(test)]
     pub(super) fn new(api: ApiService, state: StateStore) -> Self {
-        Self::with_dispatch(api, state, ApiService::all)
+        Self::with_owner(api, state, None)
     }
 
-    pub(super) fn with_dispatch(
-        api: ApiService,
-        state: StateStore,
-        dispatcher: Dispatcher,
-    ) -> Self {
+    pub(super) fn with_owner(api: ApiService, state: StateStore, owner: Option<Component>) -> Self {
         Self {
-            dispatcher,
+            owner,
             boundary: shelllist_daemon_tokio::ServiceBoundary::with_limits(
                 shelllist_daemon_core::ApiIdentity::new(protocol::NAME, protocol::VERSION as u32),
                 64,
@@ -116,16 +111,16 @@ impl BarDaemon {
                     .call(method, params, owner, self.api.clone()),
             );
         }
+        let api = self.api.clone();
+        let owner = self
+            .owner
+            .unwrap_or_else(|| Component::method_owner(method));
+        let method = method.to_owned();
+        let call = async move { api.dispatch_for(owner, &method, params).await };
         if policy.is_some() {
-            admitted
-                .run((self.dispatcher)(
-                    self.api.clone(),
-                    method.to_owned(),
-                    params,
-                ))
-                .await
+            admitted.run(Box::pin(call)).await
         } else {
-            admitted.encode(&(self.dispatcher)(self.api.clone(), method.to_owned(), params).await)
+            admitted.encode(&call.await)
         }
     }
 

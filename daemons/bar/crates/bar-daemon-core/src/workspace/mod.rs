@@ -66,7 +66,7 @@ pub async fn run_command(
         crate::api::INTERFACE,
     )
     .await?;
-    let mut request = json!({"command":command, "monitor":monitor, "request_id":crate::state::publication::Publication::new().epoch});
+    let mut request = json!({"command":command, "monitor":monitor, "request_id":new_epoch()});
     request[if position {
         "workspace_position"
     } else {
@@ -157,7 +157,7 @@ impl Default for Service {
             changed: Arc::new(tokio::sync::Notify::new()),
             client: Client::default(),
             loaded: Mutex::new(None),
-            writer: crate::state::publication::Publication::new().epoch,
+            writer: new_epoch(),
             journal_root: None,
             handoff_events: Default::default(),
         }
@@ -197,27 +197,30 @@ impl Service {
             tracing::info!("reloading the workspace journal after a persistence failure");
             *slot = None;
         }
-        if slot.is_none() {
-            let root = self
-                .journal_root
-                .clone()
-                .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
-                .context("runtime directory required")?;
-            // instance_signature has already validated this path component.
-            let path = root
-                .join("bar-daemon")
-                .join(format!("workspaces-{}.json", snapshot.session));
-            let journal = Journal::load(&path, &snapshot.session)?;
-            *slot = Some(Loaded {
-                journal,
-                path,
-                stale: false,
-                pins_cleaned: false,
-                empty_since: Default::default(),
-            });
-            slot.as_mut().unwrap().save().await?;
-        }
-        let loaded = slot.as_mut().unwrap();
+        let loaded = match slot {
+            Some(loaded) => loaded,
+            empty => {
+                let root = self
+                    .journal_root
+                    .clone()
+                    .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from))
+                    .context("runtime directory required")?;
+                // instance_signature has already validated this path component.
+                let path = root
+                    .join("bar-daemon")
+                    .join(format!("workspaces-{}.json", snapshot.session));
+                let journal = Journal::load(&path, &snapshot.session)?;
+                let loaded = empty.insert(Loaded {
+                    journal,
+                    path,
+                    stale: false,
+                    pins_cleaned: false,
+                    empty_since: Default::default(),
+                });
+                loaded.save().await?;
+                loaded
+            }
+        };
         ensure!(
             loaded.journal.session == snapshot.session,
             "compositor session changed"
@@ -254,232 +257,15 @@ impl Service {
         let loaded = self.initialize(&mut guard, &snapshot).await?;
         match method {
             "workspace.command" => {
-                let command: Command = serde_json::from_value(params)?;
-                ensure!(
-                    if matches!(command.command, CommandKind::Focus | CommandKind::Move) {
-                        command.workspace_id.is_some() ^ command.workspace_position.is_some()
-                    } else {
-                        command.workspace_id.is_none() && command.workspace_position.is_none()
-                    },
-                    "only focus and move require exactly one workspace ID or bar position"
-                );
-                if let Some(key) = &command.request_id {
-                    if let Some(record) = loaded.journal.reservations.get(key) {
-                        ensure!(
-                            matches!(command.command, CommandKind::Create)
-                                && record.request.purpose == Purpose::LandingPad
-                                && command
-                                    .monitor
-                                    .as_ref()
-                                    .is_none_or(|m| m == &record.request.context.monitor),
-                            "request key reused with different command"
-                        );
-                        return Ok(serde_json::to_value(record)?);
-                    }
-                    if let Some(record) = loaded.journal.closes.get(key) {
-                        ensure!(
-                            matches!(command.command, CommandKind::Close)
-                                && command
-                                    .monitor
-                                    .as_ref()
-                                    .is_none_or(|m| m == &record.request.context.monitor),
-                            "request key reused with different command"
-                        );
-                        return Ok(serde_json::to_value(record)?);
-                    }
-                }
-                let monitor = snapshot
-                    .monitors
-                    .iter()
-                    .find(|m| {
-                        command
-                            .monitor
-                            .as_ref()
-                            .map_or(m.focused, |name| &m.name == name)
-                    })
-                    .context("invoking monitor unavailable")?;
-                let context = Context {
-                    session: snapshot.session.clone(),
-                    monitor: monitor.name.clone(),
-                    workspace_id: monitor
-                        .active_workspace
-                        .id
-                        .filter(|id| *id > 0)
-                        .context("ordinary workspace required")?,
-                };
-                let key = command
-                    .request_id
-                    .unwrap_or_else(|| crate::state::publication::Publication::new().epoch);
-                match command.command {
-                    CommandKind::Focus | CommandKind::Move => {
-                        let id = if let Some(position) = command.workspace_position {
-                            let index = usize::try_from(position)
-                                .ok()
-                                .and_then(|position| position.checked_sub(1))
-                                .context("invalid workspace bar position")?;
-                            *presentation::workspace_ids(
-                                &loaded.journal,
-                                &context.monitor,
-                                snapshot
-                                    .workspaces
-                                    .iter()
-                                    .filter_map(|w| Some((w.id?, w.monitor.as_str()))),
-                            )
-                            .get(index)
-                            .context("workspace bar position does not exist on this monitor")?
-                        } else {
-                            command.workspace_id.unwrap()
-                        };
-                        ensure!(
-                            (1..=wire::MAX_WORKSPACE_ID).contains(&id),
-                            "invalid workspace ID"
-                        );
-                        ensure!(!loaded.journal.closing(id), "workspace is closing");
-                        ensure!(
-                            !snapshot
-                                .workspaces
-                                .iter()
-                                .any(|w| w.id == Some(id) && w.monitor != context.monitor),
-                            "workspace belongs to another monitor"
-                        );
-                        let retained =
-                            loaded.journal.entries.get(&id).is_some_and(|e| {
-                                e.keep_until_closed && e.monitor == context.monitor
-                            });
-                        let materialize = id <= 5 || retained;
-                        ensure!(
-                            materialize
-                                || snapshot
-                                    .workspaces
-                                    .iter()
-                                    .any(|w| w.id == Some(id) && w.monitor == context.monitor),
-                            "workspace does not exist on this monitor"
-                        );
-                        compositor::execute(
-                            &self.client,
-                            &compositor::select_local(
-                                &context.monitor,
-                                context.workspace_id,
-                                id,
-                                matches!(command.command, CommandKind::Move),
-                                materialize,
-                            )?,
-                        )
-                        .await?;
-                        if matches!(command.command, CommandKind::Move)
-                            && !snapshot
-                                .windows
-                                .iter()
-                                .any(|w| w.mapped && w.workspace.id == Some(id))
-                            && let Some(entry) = loaded.journal.entries.get_mut(&id)
-                        {
-                            // Preserve the observed empty transition even if event
-                            // coalescing sees only the newly occupied destination.
-                            entry.cue_empty = true;
-                            loaded.save().await?;
-                        }
-                        Ok(serde_json::to_value(CommandReply::Focus(FocusReply {
-                            status: if matches!(command.command, CommandKind::Move) {
-                                "moved"
-                            } else {
-                                "focused"
-                            }
-                            .into(),
-                            workspace_id: id,
-                        }))?)
-                    }
-                    CommandKind::Create => {
-                        self.create(
-                            loaded,
-                            &snapshot,
-                            Create {
-                                request_id: key,
-                                context,
-                                purpose: Purpose::LandingPad,
-                                workspace_id: None,
-                                origin: "Workspace".into(),
-                                icon: "workspace".into(),
-                            },
-                        )
-                        .await
-                    }
-                    CommandKind::Close => {
-                        self.close(
-                            loaded,
-                            &snapshot,
-                            wire::Close {
-                                request_id: key,
-                                context,
-                            },
-                        )
-                        .await
-                    }
-                    CommandKind::Next | CommandKind::Previous => {
-                        let mut ids = presentation::workspace_ids(
-                            &loaded.journal,
-                            &context.monitor,
-                            snapshot
-                                .workspaces
-                                .iter()
-                                .filter_map(|w| Some((w.id?, w.monitor.as_str()))),
-                        );
-                        // Navigation never migrates a workspace from another monitor.
-                        ids.retain(|id| {
-                            !snapshot
-                                .workspaces
-                                .iter()
-                                .any(|w| w.id == Some(*id) && w.monitor != context.monitor)
-                        });
-                        ensure!(!ids.is_empty(), "no local workspace");
-                        let position = ids
-                            .iter()
-                            .position(|id| *id == context.workspace_id)
-                            .unwrap_or(0);
-                        let index = if matches!(command.command, CommandKind::Next) {
-                            (position + 1) % ids.len()
-                        } else {
-                            (position + ids.len() - 1) % ids.len()
-                        };
-                        compositor::execute(
-                            &self.client,
-                            &compositor::focus_local(
-                                &context.monitor,
-                                context.workspace_id,
-                                ids[index],
-                                true,
-                            )?,
-                        )
-                        .await?;
-                        Ok(serde_json::to_value(CommandReply::Focus(FocusReply {
-                            status: "focused".into(),
-                            workspace_id: ids[index],
-                        }))?)
-                    }
-                }
+                self.command(loaded, &snapshot, serde_json::from_value(params)?)
+                    .await
             }
             "workspace.context" => {
                 let monitor = params.get("monitor").and_then(Value::as_str);
-                let monitor = snapshot
-                    .monitors
-                    .iter()
-                    .find(|m| monitor.map_or(m.focused, |name| m.name == name))
-                    .context("invoking monitor unavailable")?;
-                ensure!(
-                    monitor.active_workspace.id.is_some_and(|id| id > 0),
-                    "ordinary workspace required"
-                );
                 Ok(serde_json::to_value(ContextReply {
                     version: wire::VERSION,
-                    context: Context {
-                        session: snapshot.session,
-                        monitor: monitor.name.clone(),
-                        workspace_id: monitor
-                            .active_workspace
-                            .id
-                            .filter(|id| *id > 0)
-                            .context("ordinary workspace required")?,
-                    },
-                    request_id: crate::state::publication::Publication::new().epoch,
+                    context: invoking_context(&snapshot, monitor)?,
+                    request_id: new_epoch(),
                 })?)
             }
             "workspace.create" => {
@@ -491,31 +277,17 @@ impl Service {
                     .await
             }
             "workspace.lease.release" => {
-                let lease: Lease = serde_json::from_value(params)?;
-                self.check_lease(loaded, &lease, false)?;
-                let reservation = loaded
-                    .journal
-                    .reservations
-                    .get_mut(&lease.request_id)
-                    .unwrap();
-                reservation.released = true;
-                if reservation.status != "unknown" {
-                    reservation.status = "released".into();
-                }
-                loaded.save().await?;
-                self.cleanup(loaded, &snapshot).await?;
-                Ok(serde_json::to_value(LeaseReply {
-                    status: "released".into(),
-                    lease,
-                })?)
+                self.release(loaded, &snapshot, serde_json::from_value(params)?)
+                    .await
             }
             "workspace.operation.get" => {
                 let query: wire::Lookup = serde_json::from_value(params)?;
                 ensure!(query.session == snapshot.session, "stale session");
-                if let Some(record) = loaded.journal.reservations.get(&query.request_id) {
+                let journal = &loaded.journal;
+                if let Some(record) = journal.reservations.get(&query.request_id) {
                     return Ok(serde_json::to_value(RecordedReply::Reservation(record))?);
                 }
-                if let Some(record) = loaded.journal.closes.get(&query.request_id) {
+                if let Some(record) = journal.closes.get(&query.request_id) {
                     return Ok(serde_json::to_value(RecordedReply::Close(record))?);
                 }
                 bail!("workspace operation not found")
@@ -526,6 +298,174 @@ impl Service {
             }
             _ => bail!("unsupported workspace method"),
         }
+    }
+
+    async fn command(
+        self: &Arc<Self>,
+        loaded: &mut Loaded,
+        snapshot: &compositor::Snapshot,
+        command: Command,
+    ) -> Result<Value> {
+        let targeted = matches!(command.command, CommandKind::Focus | CommandKind::Move);
+        ensure!(
+            if targeted {
+                command.workspace_id.is_some() ^ command.workspace_position.is_some()
+            } else {
+                command.workspace_id.is_none() && command.workspace_position.is_none()
+            },
+            "only focus and move require exactly one workspace ID or bar position"
+        );
+        if let Some(record) = replay(&loaded.journal, &command)? {
+            return Ok(record);
+        }
+        let context = invoking_context(snapshot, command.monitor.as_deref())?;
+        let request_id = command.request_id.clone().unwrap_or_else(new_epoch);
+        match command.command {
+            CommandKind::Focus | CommandKind::Move => {
+                self.select(loaded, snapshot, &command, &context).await
+            }
+            CommandKind::Create => {
+                let request = Create {
+                    request_id,
+                    context,
+                    purpose: Purpose::LandingPad,
+                    workspace_id: None,
+                    origin: "Workspace".into(),
+                    icon: "workspace".into(),
+                };
+                self.create(loaded, snapshot, request).await
+            }
+            CommandKind::Close => {
+                let request = wire::Close {
+                    request_id,
+                    context,
+                };
+                self.close(loaded, snapshot, request).await
+            }
+            CommandKind::Next | CommandKind::Previous => {
+                let forward = matches!(command.command, CommandKind::Next);
+                self.step(loaded, snapshot, &context, forward).await
+            }
+        }
+    }
+
+    /// Focuses, or moves the active window to, one workspace on this monitor.
+    async fn select(
+        &self,
+        loaded: &mut Loaded,
+        snapshot: &compositor::Snapshot,
+        command: &Command,
+        context: &Context,
+    ) -> Result<Value> {
+        let moving = matches!(command.command, CommandKind::Move);
+        let id = match command.workspace_position {
+            Some(position) => {
+                let index = usize::try_from(position)
+                    .ok()
+                    .and_then(|position| position.checked_sub(1))
+                    .context("invalid workspace bar position")?;
+                *local_ids(&loaded.journal, snapshot, &context.monitor)
+                    .get(index)
+                    .context("workspace bar position does not exist on this monitor")?
+            }
+            None => command.workspace_id.context("invalid workspace ID")?,
+        };
+        ensure!(
+            (1..=wire::MAX_WORKSPACE_ID).contains(&id),
+            "invalid workspace ID"
+        );
+        ensure!(!loaded.journal.closing(id), "workspace is closing");
+        ensure!(
+            !on_other_monitor(snapshot, id, &context.monitor),
+            "workspace belongs to another monitor"
+        );
+        let retained = loaded
+            .journal
+            .entries
+            .get(&id)
+            .is_some_and(|e| e.keep_until_closed && e.monitor == context.monitor);
+        let materialize = id <= 5 || retained;
+        ensure!(
+            materialize
+                || snapshot
+                    .workspaces
+                    .iter()
+                    .any(|w| w.id == Some(id) && w.monitor == context.monitor),
+            "workspace does not exist on this monitor"
+        );
+        let expression = compositor::select_local(
+            &context.monitor,
+            context.workspace_id,
+            id,
+            moving,
+            materialize,
+        )?;
+        compositor::execute(&self.client, &expression).await?;
+        if moving
+            && !snapshot
+                .windows
+                .iter()
+                .any(|w| w.mapped && w.workspace.id == Some(id))
+            && let Some(entry) = loaded.journal.entries.get_mut(&id)
+        {
+            // Preserve the observed empty transition even if event
+            // coalescing sees only the newly occupied destination.
+            entry.cue_empty = true;
+            loaded.save().await?;
+        }
+        focus_reply(if moving { "moved" } else { "focused" }, id)
+    }
+
+    /// Cycles through this monitor's bar order.
+    async fn step(
+        &self,
+        loaded: &Loaded,
+        snapshot: &compositor::Snapshot,
+        context: &Context,
+        forward: bool,
+    ) -> Result<Value> {
+        let mut ids = local_ids(&loaded.journal, snapshot, &context.monitor);
+        // Navigation never migrates a workspace from another monitor.
+        ids.retain(|id| !on_other_monitor(snapshot, *id, &context.monitor));
+        ensure!(!ids.is_empty(), "no local workspace");
+        let position = ids
+            .iter()
+            .position(|id| *id == context.workspace_id)
+            .unwrap_or(0);
+        let index = if forward {
+            (position + 1) % ids.len()
+        } else {
+            (position + ids.len() - 1) % ids.len()
+        };
+        let target = ids[index];
+        let expression =
+            compositor::focus_local(&context.monitor, context.workspace_id, target, true)?;
+        compositor::execute(&self.client, &expression).await?;
+        focus_reply("focused", target)
+    }
+
+    async fn release(
+        &self,
+        loaded: &mut Loaded,
+        snapshot: &compositor::Snapshot,
+        lease: Lease,
+    ) -> Result<Value> {
+        self.check_lease(loaded, &lease, false)?;
+        let reservation = loaded
+            .journal
+            .reservations
+            .get_mut(&lease.request_id)
+            .context("unknown lease")?;
+        reservation.released = true;
+        if reservation.status != "unknown" {
+            reservation.status = "released".into();
+        }
+        loaded.save().await?;
+        self.cleanup(loaded, snapshot).await?;
+        Ok(serde_json::to_value(LeaseReply {
+            status: "released".into(),
+            lease,
+        })?)
     }
 
     async fn create(
@@ -583,7 +523,7 @@ impl Service {
             .entries
             .get(&id)
             .map(|e| e.generation.clone())
-            .unwrap_or_else(|| crate::state::publication::Publication::new().epoch);
+            .unwrap_or_else(new_epoch);
         let lease = Lease {
             session: snapshot.session.clone(),
             request_id: request.request_id.clone(),
@@ -622,34 +562,20 @@ impl Service {
             .insert(request.request_id.clone(), reservation);
         loaded.save().await?;
         if request.purpose == Purpose::LandingPad {
-            let result = async {
-                compositor::execute(
-                    &self.client,
-                    &compositor::focus_local(
-                        &request.context.monitor,
-                        request.context.workspace_id,
-                        id,
-                        true,
-                    )?,
+            let result = self
+                .focus_observed(
+                    &request.context.monitor,
+                    request.context.workspace_id,
+                    id,
+                    true,
+                    "workspace focus was not observed",
                 )
-                .await?;
-                let observed = compositor::snapshot(&self.client).await?;
-                ensure!(
-                    observed
-                        .monitors
-                        .iter()
-                        .any(|m| m.name == request.context.monitor
-                            && m.active_workspace.id == Some(id)),
-                    "workspace focus was not observed"
-                );
-                Ok::<_, anyhow::Error>(())
-            }
-            .await;
+                .await;
             let record = loaded
                 .journal
                 .reservations
                 .get_mut(&request.request_id)
-                .unwrap();
+                .context("reservation disappeared")?;
             record.status = if result.is_ok() { "focused" } else { "unknown" }.into();
             loaded.save().await?;
             result?;
@@ -740,18 +666,13 @@ impl Service {
                 .handoffs
                 .insert(request.lease.request_id.clone(), handoff.clone());
         }
-        loaded
+        let record = loaded
             .journal
             .reservations
             .get_mut(&request.lease.request_id)
-            .unwrap()
-            .status = "placing".into();
-        loaded
-            .journal
-            .reservations
-            .get_mut(&request.lease.request_id)
-            .unwrap()
-            .placement = Some(request.clone());
+            .context("unknown lease")?;
+        record.status = "placing".into();
+        record.placement = Some(request.clone());
         loaded.save().await?;
         let destination_monitor = snapshot
             .workspaces
@@ -786,7 +707,7 @@ impl Service {
             .journal
             .reservations
             .get_mut(&request.lease.request_id)
-            .unwrap();
+            .context("unknown lease")?;
         record.placed = verified;
         record.status = if verified { "placed" } else { "unknown" }.into();
         if verified
@@ -861,10 +782,7 @@ impl Service {
         loaded
             .journal
             .admit(&request.request_id, crate::time::unix_ms())?;
-        let prefix = format!(
-            "{PIN_PREFIX}close-{}",
-            crate::state::publication::Publication::new().epoch
-        );
+        let prefix = format!("{PIN_PREFIX}close-{}", new_epoch());
         self.prepare_pins(loaded).await?;
         let snapshot = compositor::pinned_snapshot(
             &self.client,
@@ -999,137 +917,166 @@ impl Service {
         } else {
             snapshot
         };
-        let mut changed = false;
-        for monitor in &snapshot.monitors {
-            let Some(active) = monitor.active_workspace.id.filter(|id| *id > 0) else {
-                continue;
-            };
-            let history = loaded
-                .journal
-                .history
-                .entry(monitor.name.clone())
-                .or_default();
-            if history.first() != Some(&active) {
-                history.retain(|id| *id != active);
-                history.insert(0, active);
-                history.truncate(128);
-                changed = true;
-            }
-        }
+        let mut changed = record_history(&mut loaded.journal, snapshot);
         let ids: Vec<_> = loaded.journal.entries.keys().copied().collect();
         for id in ids {
-            let window = snapshot
-                .windows
-                .iter()
-                .filter(|w| w.mapped && w.workspace.id == Some(id))
-                .min_by_key(|w| &w.address);
-            let closing = window.is_none() && loaded.journal.closing(id);
-            let entry = loaded
-                .journal
-                .entries
-                .get_mut(&id)
-                .context("workspace entry disappeared")?;
-            changed |= entry.observe(
-                snapshot.workspaces.iter().find(|w| w.id == Some(id)),
-                window,
-            );
-            if window.is_some() {
-                loaded.empty_since.remove(&id);
-                continue;
-            }
-            let active = snapshot
-                .monitors
-                .iter()
-                .find(|m| m.active_workspace.id == Some(id));
-            // Only a destination that has never held a window can be adopted.
-            let adoptable = !entry.occupied && active.is_some();
-            if closing
-                || loaded
-                    .journal
-                    .reservations
-                    .values()
-                    .any(|r| r.lease.workspace_id == id && !r.released)
-            {
-                if !closing && !entry.landing_pad && adoptable {
-                    entry.landing_pad = true;
-                    changed = true;
-                }
-                continue;
-            }
-            // Hyprland may discard an empty, inactive compositor workspace.
-            // Keep its logical destination so focus/move can materialize it again.
-            if entry.keep_until_closed || (entry.landing_pad && adoptable) {
-                continue;
-            }
-            let explicitly_closed = loaded
-                .journal
-                .closes
-                .values()
-                .any(|close| close.request.context.workspace_id == id);
-            if entry.occupied && !explicitly_closed {
-                let since = loaded.empty_since.entry(id).or_insert_with(|| {
-                    self.wake_after_grace();
-                    tokio::time::Instant::now()
-                });
-                if since.elapsed() < handoff::GRACE
-                    || loaded
-                        .journal
-                        .handoffs
-                        .values()
-                        .any(|h| h.watching && h.window.workspace_id == id)
-                {
-                    continue;
-                }
-            }
-            if let Some(monitor) = active {
-                let fallback = presentation::fallback(&loaded.journal, snapshot, &monitor.name, id);
-                let destination = match fallback {
-                    Some(id) => id,
-                    None => {
-                        let next = loaded
-                            .journal
-                            .allocate(snapshot.workspaces.iter().filter_map(|w| w.id))?;
-                        loaded.journal.entries.insert(
-                            next,
-                            Entry {
-                                id: next,
-                                generation: crate::state::publication::Publication::new().epoch,
-                                monitor: monitor.name.clone(),
-                                occupied: false,
-                                landing_pad: true,
-                                keep_until_closed: false,
-                                origin: "Workspace".into(),
-                                icon: "workspace".into(),
-                                cue_assigned: false,
-                                cue_empty: true,
-                            },
-                        );
-                        loaded.save().await?;
-                        next
-                    }
-                };
-                compositor::execute(
-                    &self.client,
-                    &compositor::focus_local(&monitor.name, id, destination, false)?,
-                )
-                .await?;
-                let observed = compositor::snapshot(&self.client).await?;
-                ensure!(
-                    observed
-                        .monitors
-                        .iter()
-                        .any(|m| m.name == monitor.name
-                            && m.active_workspace.id == Some(destination)),
-                    "fallback focus was not observed"
-                );
-            }
-            loaded.journal.entries.remove(&id);
-            loaded.empty_since.remove(&id);
-            changed = true;
+            changed |= self.retire(loaded, snapshot, id).await?;
         }
         if changed {
             loaded.save().await?;
         }
+        Ok(())
+    }
+
+    /// Observes one logical workspace and retires it once it is empty and
+    /// nothing retains it. Returns whether the journal changed.
+    async fn retire(
+        &self,
+        loaded: &mut Loaded,
+        snapshot: &compositor::Snapshot,
+        id: i64,
+    ) -> Result<bool> {
+        let window = snapshot
+            .windows
+            .iter()
+            .filter(|w| w.mapped && w.workspace.id == Some(id))
+            .min_by_key(|w| &w.address);
+        let closing = window.is_none() && loaded.journal.closing(id);
+        let entry = loaded
+            .journal
+            .entries
+            .get_mut(&id)
+            .context("workspace entry disappeared")?;
+        let mut changed = entry.observe(
+            snapshot.workspaces.iter().find(|w| w.id == Some(id)),
+            window,
+        );
+        if window.is_some() {
+            loaded.empty_since.remove(&id);
+            return Ok(changed);
+        }
+        let active = snapshot
+            .monitors
+            .iter()
+            .find(|m| m.active_workspace.id == Some(id));
+        // Only a destination that has never held a window can be adopted.
+        let adoptable = !entry.occupied && active.is_some();
+        if closing
+            || loaded
+                .journal
+                .reservations
+                .values()
+                .any(|r| r.lease.workspace_id == id && !r.released)
+        {
+            if !closing && !entry.landing_pad && adoptable {
+                entry.landing_pad = true;
+                changed = true;
+            }
+            return Ok(changed);
+        }
+        // Hyprland may discard an empty, inactive compositor workspace.
+        // Keep its logical destination so focus/move can materialize it again.
+        if entry.keep_until_closed || (entry.landing_pad && adoptable) {
+            return Ok(changed);
+        }
+        let explicitly_closed = loaded
+            .journal
+            .closes
+            .values()
+            .any(|close| close.request.context.workspace_id == id);
+        if entry.occupied && !explicitly_closed && self.within_grace(loaded, id) {
+            return Ok(changed);
+        }
+        if let Some(monitor) = active {
+            self.refocus_away(loaded, snapshot, &monitor.name, id)
+                .await?;
+        }
+        loaded.journal.entries.remove(&id);
+        loaded.empty_since.remove(&id);
+        Ok(true)
+    }
+
+    /// A workspace that just emptied waits out the replacement grace period,
+    /// and any handoff still watching it, before it can be retired.
+    fn within_grace(&self, loaded: &mut Loaded, id: i64) -> bool {
+        let since = loaded.empty_since.entry(id).or_insert_with(|| {
+            self.wake_after_grace();
+            tokio::time::Instant::now()
+        });
+        since.elapsed() < handoff::GRACE
+            || loaded
+                .journal
+                .handoffs
+                .values()
+                .any(|h| h.watching && h.window.workspace_id == id)
+    }
+
+    /// Moves a monitor off a retiring workspace, onto a new landing pad if
+    /// no local fallback exists.
+    async fn refocus_away(
+        &self,
+        loaded: &mut Loaded,
+        snapshot: &compositor::Snapshot,
+        monitor: &str,
+        id: i64,
+    ) -> Result<()> {
+        let destination = match presentation::fallback(&loaded.journal, snapshot, monitor, id) {
+            Some(id) => id,
+            None => {
+                let next = loaded
+                    .journal
+                    .allocate(snapshot.workspaces.iter().filter_map(|w| w.id))?;
+                loaded.journal.entries.insert(
+                    next,
+                    Entry {
+                        id: next,
+                        generation: new_epoch(),
+                        monitor: monitor.into(),
+                        occupied: false,
+                        landing_pad: true,
+                        keep_until_closed: false,
+                        origin: "Workspace".into(),
+                        icon: "workspace".into(),
+                        cue_assigned: false,
+                        cue_empty: true,
+                    },
+                );
+                loaded.save().await?;
+                next
+            }
+        };
+        self.focus_observed(
+            monitor,
+            id,
+            destination,
+            false,
+            "fallback focus was not observed",
+        )
+        .await
+    }
+
+    /// Focuses `to` on `monitor` and confirms the compositor shows it there.
+    async fn focus_observed(
+        &self,
+        monitor: &str,
+        from: i64,
+        to: i64,
+        record: bool,
+        unobserved: &'static str,
+    ) -> Result<()> {
+        compositor::execute(
+            &self.client,
+            &compositor::focus_local(monitor, from, to, record)?,
+        )
+        .await?;
+        let observed = compositor::snapshot(&self.client).await?;
+        ensure!(
+            observed
+                .monitors
+                .iter()
+                .any(|m| m.name == monitor && m.active_workspace.id == Some(to)),
+            unobserved
+        );
         Ok(())
     }
 
@@ -1177,4 +1124,96 @@ fn validate_context(
         "workspace context changed"
     );
     Ok(())
+}
+
+fn new_epoch() -> String {
+    crate::state::publication::Publication::new().epoch
+}
+
+/// The named, or else focused, monitor and its ordinary active workspace.
+fn invoking_context(snapshot: &compositor::Snapshot, monitor: Option<&str>) -> Result<Context> {
+    let monitor = snapshot
+        .monitors
+        .iter()
+        .find(|m| monitor.map_or(m.focused, |name| m.name == name))
+        .context("invoking monitor unavailable")?;
+    Ok(Context {
+        session: snapshot.session.clone(),
+        monitor: monitor.name.clone(),
+        workspace_id: monitor
+            .active_workspace
+            .id
+            .filter(|id| *id > 0)
+            .context("ordinary workspace required")?,
+    })
+}
+
+/// A command whose request key was already recorded returns that record,
+/// provided it is the same kind of command.
+fn replay(journal: &Journal, command: &Command) -> Result<Option<Value>> {
+    let Some(key) = &command.request_id else {
+        return Ok(None);
+    };
+    let same_monitor = |monitor: &str| command.monitor.as_deref().is_none_or(|m| m == monitor);
+    if let Some(record) = journal.reservations.get(key) {
+        ensure!(
+            matches!(command.command, CommandKind::Create)
+                && record.request.purpose == Purpose::LandingPad
+                && same_monitor(&record.request.context.monitor),
+            "request key reused with different command"
+        );
+        return Ok(Some(serde_json::to_value(record)?));
+    }
+    if let Some(record) = journal.closes.get(key) {
+        ensure!(
+            matches!(command.command, CommandKind::Close)
+                && same_monitor(&record.request.context.monitor),
+            "request key reused with different command"
+        );
+        return Ok(Some(serde_json::to_value(record)?));
+    }
+    Ok(None)
+}
+
+fn local_ids(journal: &Journal, snapshot: &compositor::Snapshot, monitor: &str) -> Vec<i64> {
+    presentation::workspace_ids(
+        journal,
+        monitor,
+        snapshot
+            .workspaces
+            .iter()
+            .filter_map(|w| Some((w.id?, w.monitor.as_str()))),
+    )
+}
+
+fn on_other_monitor(snapshot: &compositor::Snapshot, id: i64, monitor: &str) -> bool {
+    snapshot
+        .workspaces
+        .iter()
+        .any(|w| w.id == Some(id) && w.monitor != monitor)
+}
+
+fn focus_reply(status: &str, workspace_id: i64) -> Result<Value> {
+    Ok(serde_json::to_value(CommandReply::Focus(FocusReply {
+        status: status.into(),
+        workspace_id,
+    }))?)
+}
+
+/// Moves each monitor's active ordinary workspace to the front of its history.
+fn record_history(journal: &mut Journal, snapshot: &compositor::Snapshot) -> bool {
+    let mut changed = false;
+    for monitor in &snapshot.monitors {
+        let Some(active) = monitor.active_workspace.id.filter(|id| *id > 0) else {
+            continue;
+        };
+        let history = journal.history.entry(monitor.name.clone()).or_default();
+        if history.first() != Some(&active) {
+            history.retain(|id| *id != active);
+            history.insert(0, active);
+            history.truncate(128);
+            changed = true;
+        }
+    }
+    changed
 }

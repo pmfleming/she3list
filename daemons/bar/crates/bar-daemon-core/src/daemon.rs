@@ -121,19 +121,11 @@ type ApiFactory = fn(
     MediaService,
     crate::brightness::BrightnessService,
 ) -> ApiService;
-type Spawn = fn(
-    StateStore,
-    Option<Arc<ActivityService>>,
-    Arc<notifications::service::NotificationService>,
-    MediaService,
-    crate::brightness::BrightnessService,
-    zbus::Connection,
-) -> MonitorTasks;
+type Spawn = fn(tasks::Inputs) -> MonitorTasks;
 struct Assembly {
     component: crate::component::Component,
     build: Build,
     api: ApiFactory,
-    dispatch: subscriptions::Dispatcher,
     spawn: Spawn,
 }
 fn basic_services(_: StateStore) -> futures::future::BoxFuture<'static, Result<Services>> {
@@ -183,66 +175,40 @@ fn notification_services(
         })
     })
 }
-pub(crate) async fn run_bar(native: bar_native_api::NativeProviders) -> Result<()> {
+pub(crate) async fn run_component(
+    component: crate::component::Component,
+    native: bar_native_api::NativeProviders,
+) -> Result<()> {
+    use crate::component::Component;
+    let (build, api, spawn): (Build, ApiFactory, Spawn) = match component {
+        Component::Bar => (basic_services, ApiService::new, MonitorTasks::bar),
+        Component::Power => (
+            basic_services,
+            ApiService::without_audio,
+            MonitorTasks::power,
+        ),
+        Component::Compositor => (
+            basic_services,
+            ApiService::without_audio,
+            MonitorTasks::compositor,
+        ),
+        Component::Activity => (
+            activity_services,
+            ApiService::without_audio,
+            MonitorTasks::activity,
+        ),
+        Component::Notifications => (
+            notification_services,
+            ApiService::without_audio,
+            MonitorTasks::notifications,
+        ),
+    };
     run(
         Assembly {
-            component: crate::component::Component::Bar,
-            build: basic_services,
-            api: ApiService::new,
-            dispatch: ApiService::bar,
-            spawn: MonitorTasks::bar,
-        },
-        native,
-    )
-    .await
-}
-pub(crate) async fn run_power(native: bar_native_api::NativeProviders) -> Result<()> {
-    run(
-        Assembly {
-            component: crate::component::Component::Power,
-            build: basic_services,
-            api: ApiService::without_audio,
-            dispatch: ApiService::power,
-            spawn: MonitorTasks::power,
-        },
-        native,
-    )
-    .await
-}
-pub(crate) async fn run_compositor(native: bar_native_api::NativeProviders) -> Result<()> {
-    run(
-        Assembly {
-            component: crate::component::Component::Compositor,
-            build: basic_services,
-            api: ApiService::without_audio,
-            dispatch: ApiService::compositor,
-            spawn: MonitorTasks::compositor,
-        },
-        native,
-    )
-    .await
-}
-pub(crate) async fn run_activity(native: bar_native_api::NativeProviders) -> Result<()> {
-    run(
-        Assembly {
-            component: crate::component::Component::Activity,
-            build: activity_services,
-            api: ApiService::without_audio,
-            dispatch: ApiService::activity,
-            spawn: MonitorTasks::activity,
-        },
-        native,
-    )
-    .await
-}
-pub(crate) async fn run_notifications(native: bar_native_api::NativeProviders) -> Result<()> {
-    run(
-        Assembly {
-            component: crate::component::Component::Notifications,
-            build: notification_services,
-            api: ApiService::without_audio,
-            dispatch: ApiService::notifications,
-            spawn: MonitorTasks::notifications,
+            component,
+            build,
+            api,
+            spawn,
         },
         native,
     )
@@ -277,7 +243,7 @@ async fn run(assembly: Assembly, native: bar_native_api::NativeProviders) -> Res
         media.clone(),
         brightness.clone(),
     );
-    let daemon = BarDaemon::with_dispatch(api, state.clone(), assembly.dispatch);
+    let daemon = BarDaemon::with_owner(api, state.clone(), Some(component));
     let subscriptions = Arc::clone(&daemon.subscriptions);
     connection
         .object_server()
@@ -313,14 +279,14 @@ async fn run(assembly: Assembly, native: bar_native_api::NativeProviders) -> Res
         }
         return Err(error);
     }
-    let tasks = (assembly.spawn)(
-        state.clone(),
-        activity.clone(),
-        notification_service,
+    let tasks = (assembly.spawn)(tasks::Inputs {
+        state: state.clone(),
+        activity: activity.clone(),
+        notifications: notification_service,
         media,
         brightness,
-        connection.clone(),
-    );
+        connection: connection.clone(),
+    });
 
     tracing::info!(
         bus_name = component.bus_name(),

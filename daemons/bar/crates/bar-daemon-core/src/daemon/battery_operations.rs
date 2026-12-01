@@ -72,7 +72,12 @@ impl Operations {
                 );
             }
             return self.start(owner.clone(), async move {
-                api.dispatch_power(&request.method, request.params).await
+                api.dispatch_for(
+                    crate::component::Component::Power,
+                    &request.method,
+                    request.params,
+                )
+                .await
             });
         }
         self.lookup(method, params, owner.name())

@@ -9,7 +9,7 @@ use std::{
 
 use tokio::{
     io::{Interest, unix::AsyncFd},
-    sync::mpsc,
+    sync::{mpsc, watch},
     task::JoinSet,
     time::{Instant, sleep_until},
 };
@@ -114,118 +114,161 @@ fn is_led_uevent(message: &[u8]) -> bool {
         .any(|field| field == b"SUBSYSTEM=leds")
 }
 
-async fn monitor_with(state: StateStore, root: PathBuf, mut hotplug: mpsc::Receiver<()>) {
-    let root: Arc<Path> = root.into();
-    let (changes, mut hardware) = mpsc::channel(1);
+async fn monitor_with(state: StateStore, root: PathBuf, hotplug: mpsc::Receiver<()>) {
     let mut demand = state.osd_hardware_demand();
-    let mut watchers = JoinSet::new();
-    let mut reader = LedReader::default();
-    let mut discovered = false;
-    let mut hotplug_open = true;
-    let mut published: Option<OsdHardwareState> = None;
-    loop {
-        // Nobody is watching: no timers and no sysfs or firmware reads.
-        while *demand.borrow_and_update() == 0 {
-            if demand.changed().await.is_err() {
-                return;
-            }
+    let mut monitor = HardwareMonitor::new(state, root.into(), hotplug);
+    // Nobody is watching: no timers and no sysfs or firmware reads.
+    while wait_for_demand(&mut demand).await {
+        if !monitor.watch(&mut demand).await {
+            return;
         }
+    }
+}
+
+/// Returns false once the demand channel has closed.
+async fn wait_for_demand(demand: &mut watch::Receiver<usize>) -> bool {
+    while *demand.borrow_and_update() == 0 {
+        if demand.changed().await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+struct HardwareMonitor {
+    state: StateStore,
+    root: Arc<Path>,
+    changes: mpsc::Sender<()>,
+    hardware: mpsc::Receiver<()>,
+    hotplug: mpsc::Receiver<()>,
+    hotplug_open: bool,
+    watchers: JoinSet<()>,
+    reader: LedReader,
+    discovered: bool,
+    published: Option<OsdHardwareState>,
+    schedule: Schedule,
+}
+
+impl HardwareMonitor {
+    fn new(state: StateStore, root: Arc<Path>, hotplug: mpsc::Receiver<()>) -> Self {
+        let (changes, hardware) = mpsc::channel(1);
+        Self {
+            state,
+            root,
+            changes,
+            hardware,
+            hotplug,
+            hotplug_open: true,
+            watchers: JoinSet::new(),
+            reader: LedReader::default(),
+            discovered: false,
+            published: None,
+            schedule: Schedule::new(Instant::now()),
+        }
+    }
+
+    /// Polls while subscribed. Returns false once the demand channel has closed.
+    async fn watch(&mut self, demand: &mut watch::Receiver<usize>) -> bool {
         // Resume with a fresh read of every tier. Hotplug seen while paused
         // forces a rebuild; otherwise only a changed LED set does.
-        let mut rescan = if discovered {
+        let mut rescan = if self.discovered {
             Rescan::IfChanged
         } else {
             Rescan::Always
         };
-        while hotplug.try_recv().is_ok() {
+        while self.hotplug.try_recv().is_ok() {
             rescan = Rescan::Always;
         }
-        while hardware.try_recv().is_ok() {}
-        let mut schedule = Schedule::new(Instant::now());
+        while self.hardware.try_recv().is_ok() {}
+        self.schedule = Schedule::new(Instant::now());
         let mut next = Some(Poll::Discover(rescan));
         loop {
             if let Some(poll) = next.take() {
-                let now = Instant::now();
-                let value = if let Poll::Input = poll {
-                    reader.refresh(Tier::Input);
-                    schedule.input = now + INPUT_INTERVAL;
-                    reader.read_state()
-                } else {
-                    // Firmware-backed sysfs reads must never run on a Tokio worker.
-                    let rescan = match poll {
-                        Poll::Discover(rescan) => Some(rescan),
-                        _ => None,
-                    };
-                    let directory = Arc::clone(&root);
-                    let result =
-                        tokio::task::spawn_blocking(move || reader.sample(&directory, rescan))
-                            .await;
-                    let failed = result.is_err();
-                    let sample = result.unwrap_or_else(|error| Sample {
-                        reader: LedReader::default(),
-                        notifications: None,
-                        firmware_changed: false,
-                        value: OsdHardwareState {
-                            error: Some(format!("LED reader failed: {error}")),
-                            ..OsdHardwareState::default()
-                        },
-                    });
-                    reader = sample.reader;
-                    if let Some(files) = sample.notifications {
-                        // Dropping the old set cancels readiness waits and closes old fds.
-                        watchers = hardware_watchers(files, &changes);
-                        discovered = true;
-                    }
-                    // Reap failed watches; hotplug rediscovery retries them.
-                    while watchers.try_join_next().is_some() {}
-                    schedule.firmware_sampled(now, sample.firmware_changed);
-                    if rescan.is_some() {
-                        schedule.input = now + INPUT_INTERVAL;
-                        schedule.discover = now
-                            + if hotplug_open {
-                                DISCOVERY_FALLBACK
-                            } else {
-                                DISCOVERY_FALLBACK_WITHOUT_UDEV
-                            };
-                    }
-                    if failed {
-                        // The reader was lost with the worker; rediscover soon.
-                        schedule.discover = now + DISCOVERY_FALLBACK_WITHOUT_UDEV;
-                    }
-                    sample.value
-                };
-                // An unchanged sample needs no snapshot write lock.
-                if published.as_ref() != Some(&value) {
-                    published = Some(value.clone());
-                    state.update_osd_hardware(value).await;
-                }
+                let value = self.poll(poll).await;
+                self.publish(value).await;
             }
-            next = Some(tokio::select! {
+            next = tokio::select! {
                 biased;
                 changed = demand.changed() => {
                     if changed.is_err() {
-                        return;
+                        return false;
                     }
                     if *demand.borrow_and_update() == 0 {
-                        break;
+                        return true;
                     }
-                    continue;
+                    None
                 }
-                event = hotplug.recv(), if hotplug_open => match event {
-                    Some(()) => Poll::Discover(Rescan::Always),
-                    None => {
-                        hotplug_open = false;
-                        schedule.discover = schedule
-                            .discover
-                            .min(Instant::now() + DISCOVERY_FALLBACK_WITHOUT_UDEV);
-                        continue;
-                    }
-                },
-                () = sleep_until(schedule.discover) => Poll::Discover(Rescan::IfChanged),
-                Some(()) = hardware.recv() => Poll::Firmware,
-                () = sleep_until(schedule.firmware), if reader.has(Tier::Firmware) => Poll::Firmware,
-                () = sleep_until(schedule.input), if reader.has(Tier::Input) => Poll::Input,
-            });
+                event = self.hotplug.recv(), if self.hotplug_open => self.hotplug_event(event),
+                () = sleep_until(self.schedule.discover) => Some(Poll::Discover(Rescan::IfChanged)),
+                Some(()) = self.hardware.recv() => Some(Poll::Firmware),
+                () = sleep_until(self.schedule.firmware), if self.reader.has(Tier::Firmware) => Some(Poll::Firmware),
+                () = sleep_until(self.schedule.input), if self.reader.has(Tier::Input) => Some(Poll::Input),
+            };
+        }
+    }
+
+    fn hotplug_event(&mut self, event: Option<()>) -> Option<Poll> {
+        if event.is_some() {
+            return Some(Poll::Discover(Rescan::Always));
+        }
+        self.hotplug_open = false;
+        self.schedule.discover = self
+            .schedule
+            .discover
+            .min(Instant::now() + DISCOVERY_FALLBACK_WITHOUT_UDEV);
+        None
+    }
+
+    async fn poll(&mut self, poll: Poll) -> OsdHardwareState {
+        let now = Instant::now();
+        match poll {
+            Poll::Input => {
+                self.reader.refresh(Tier::Input);
+                self.schedule.input = now + INPUT_INTERVAL;
+                self.reader.read_state()
+            }
+            Poll::Firmware => self.sample(now, None).await,
+            Poll::Discover(rescan) => self.sample(now, Some(rescan)).await,
+        }
+    }
+
+    /// Firmware-backed sysfs reads must never run on a Tokio worker.
+    async fn sample(&mut self, now: Instant, rescan: Option<Rescan>) -> OsdHardwareState {
+        let reader = std::mem::take(&mut self.reader);
+        let directory = Arc::clone(&self.root);
+        let result = tokio::task::spawn_blocking(move || reader.sample(&directory, rescan)).await;
+        let failed = result.is_err();
+        let sample = result.unwrap_or_else(Sample::lost);
+        self.reader = sample.reader;
+        if let Some(files) = sample.notifications {
+            // Dropping the old set cancels readiness waits and closes old fds.
+            self.watchers = hardware_watchers(files, &self.changes);
+            self.discovered = true;
+        }
+        // Reap failed watches; hotplug rediscovery retries them.
+        while self.watchers.try_join_next().is_some() {}
+        self.schedule.firmware_sampled(now, sample.firmware_changed);
+        if rescan.is_some() {
+            self.schedule.input = now + INPUT_INTERVAL;
+            self.schedule.discover = now
+                + if self.hotplug_open {
+                    DISCOVERY_FALLBACK
+                } else {
+                    DISCOVERY_FALLBACK_WITHOUT_UDEV
+                };
+        }
+        if failed {
+            // The reader was lost with the worker; rediscover soon.
+            self.schedule.discover = now + DISCOVERY_FALLBACK_WITHOUT_UDEV;
+        }
+        sample.value
+    }
+
+    /// An unchanged sample needs no snapshot write lock.
+    async fn publish(&mut self, value: OsdHardwareState) {
+        if self.published.as_ref() != Some(&value) {
+            self.published = Some(value.clone());
+            self.state.update_osd_hardware(value).await;
         }
     }
 }
@@ -283,6 +326,21 @@ struct Sample {
     /// A firmware LED changed from one known value to another.
     firmware_changed: bool,
     value: OsdHardwareState,
+}
+
+impl Sample {
+    /// The blocking reader worker failed; its reader is lost with it.
+    fn lost(error: tokio::task::JoinError) -> Self {
+        Self {
+            reader: LedReader::default(),
+            notifications: None,
+            firmware_changed: false,
+            value: OsdHardwareState {
+                error: Some(format!("LED reader failed: {error}")),
+                ..OsdHardwareState::default()
+            },
+        }
+    }
 }
 
 fn hardware_watchers(files: Vec<File>, changes: &mpsc::Sender<()>) -> JoinSet<()> {
@@ -464,7 +522,8 @@ fn update_led(state: &mut OsdHardwareState, kind: LedKind, brightness: u64, maxi
         LedKind::CapsLock => state.caps_lock |= active,
         LedKind::NumLock => state.num_lock |= active,
         LedKind::Keyboard => {
-            let percent = ((brightness.saturating_mul(100) / maximum).min(100)) as u8;
+            let percent =
+                u8::try_from(brightness.saturating_mul(100) / maximum).map_or(100, |p| p.min(100));
             state.keyboard_backlight_percent = Some(
                 state
                     .keyboard_backlight_percent

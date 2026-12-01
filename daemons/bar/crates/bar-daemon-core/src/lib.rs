@@ -55,7 +55,7 @@ pub async fn run_agenda_maintenance(command: AgendaMaintenance) -> anyhow::Resul
 
 /// Runs the session D-Bus daemon until it receives a termination signal.
 pub async fn run_daemon(native: bar_native_api::NativeProviders) -> anyhow::Result<()> {
-    daemon::run_bar(native).await
+    daemon::run_component(component::Component::Bar, native).await
 }
 
 /// Runs the JSON Lines bridge between standard I/O and the session daemon.
@@ -115,21 +115,21 @@ pub async fn inspect_lock() -> anyhow::Result<serde_json::Value> {
 
 /// Run the power owner with a statically selected policy assembly.
 pub async fn run_power_daemon(native: bar_native_api::NativeProviders) -> anyhow::Result<()> {
-    daemon::run_power(native).await
+    daemon::run_component(component::Component::Power, native).await
 }
 /// Run the compositor owner without unrelated native providers.
 pub async fn run_compositor_daemon(native: bar_native_api::NativeProviders) -> anyhow::Result<()> {
-    daemon::run_compositor(native).await
+    daemon::run_component(component::Component::Compositor, native).await
 }
 /// Run the activity owner without unrelated native providers.
 pub async fn run_activity_daemon(native: bar_native_api::NativeProviders) -> anyhow::Result<()> {
-    daemon::run_activity(native).await
+    daemon::run_component(component::Component::Activity, native).await
 }
 /// Run the notification owner with its native sharing provider.
 pub async fn run_notification_daemon(
     native: bar_native_api::NativeProviders,
 ) -> anyhow::Result<()> {
-    daemon::run_notifications(native).await
+    daemon::run_component(component::Component::Notifications, native).await
 }
 
 /// Pure native-provider interfaces consumed by the owner libraries.
