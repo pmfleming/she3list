@@ -102,7 +102,10 @@ fn state_previews_what_shutdown_would_select_beyond_the_manual_plan() {
         home: home.clone(),
         workspace_roots: vec![home.join("Projects")],
         observation_roots: vec![],
-        policy: Policy::default(),
+        policy: Policy {
+            shutdown_enabled: true,
+            ..Default::default()
+        },
     };
     // In use when measured: kept by the manual plan, retried at shutdown.
     let snapshot = Snapshot {
@@ -136,4 +139,26 @@ fn state_previews_what_shutdown_would_select_beyond_the_manual_plan() {
         .unwrap();
     let state = service.dispatch("storage.getState", json!({})).unwrap();
     assert!(state["shutdown_preview"].is_null());
+}
+
+#[test]
+fn shutdown_cleanup_starts_off_and_the_panel_write_path_enables_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let config = Config {
+        home: home.clone(),
+        workspace_roots: vec![home.join("Projects")],
+        observation_roots: vec![],
+        policy: Policy::default(),
+    };
+    let service = Service::new(config.clone()).unwrap();
+    let state = service.dispatch("storage.getState", json!({})).unwrap();
+    assert_eq!(state["policy"]["shutdown_enabled"], false);
+    // The panel sends the policy it was given with one field changed.
+    let mut policy = state["policy"].clone();
+    policy["shutdown_enabled"] = json!(true);
+    service.dispatch("storage.setPolicy", policy).unwrap();
+    assert!(state::policy(&config).unwrap().shutdown_enabled);
+    let state = service.dispatch("storage.getState", json!({})).unwrap();
+    assert_eq!(state["policy"]["shutdown_enabled"], true);
 }

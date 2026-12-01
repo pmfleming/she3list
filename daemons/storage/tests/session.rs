@@ -72,7 +72,7 @@ async fn transport_child() {
     let first: Value = serde_json::from_str(&initial.expect("service ready")).unwrap();
     assert_eq!(first["protocol"], "storage-api");
     assert_eq!(first["ok"], true, "{first}");
-    assert_eq!(first["data"]["policy"]["shutdown_enabled"], true);
+    assert_eq!(first["data"]["policy"]["shutdown_enabled"], false);
     async fn call(proxy: &zbus::Proxy<'_>, method: &str, params: Value) -> Value {
         let reply: String = proxy
             .call("Call", &(method, params.to_string()))

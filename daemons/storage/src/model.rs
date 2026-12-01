@@ -23,6 +23,22 @@ pub fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+pub fn now_ns() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos(),
+    )
+    .unwrap_or(u64::MAX)
+}
+// A file timestamp as nanoseconds since the epoch; pre-epoch times count as 0.
+pub(crate) fn stamp_ns(seconds: i64, nanoseconds: i64) -> u64 {
+    u64::try_from(seconds)
+        .unwrap_or_default()
+        .saturating_mul(1_000_000_000)
+        .saturating_add(u64::try_from(nanoseconds).unwrap_or_default())
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +78,8 @@ impl Config {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
+    // Unattended deletion is an explicit opt-in. Absent (no policy saved, or a
+    // policy without this field) means off; the daemon always writes it.
     pub shutdown_enabled: bool,
     pub project_budget_gib: u64,
     pub shared_budget_gib: u64,
@@ -73,7 +91,7 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
-            shutdown_enabled: true,
+            shutdown_enabled: false,
             project_budget_gib: 64,
             shared_budget_gib: 8,
             warm_hours: 24,
@@ -163,6 +181,16 @@ pub struct Run {
     // A shutdown attempt that could not run. Nothing was deleted.
     #[serde(default)]
     pub error: String,
+    // Identifies the run across its checkpoint and history row, so recovery
+    // never records a run twice.
+    #[serde(default)]
+    pub id: String,
+    // Caches this run left partially deleted (stopped or changed mid-tree).
+    #[serde(default)]
+    pub partial: Vec<PathBuf>,
+    // Caches an earlier run left partially deleted that this run finished.
+    #[serde(default)]
+    pub resumed: Vec<PathBuf>,
 }
 impl Run {
     // A shutdown that found nothing to do: only its time is worth keeping.
@@ -173,7 +201,23 @@ impl Run {
             && self.skipped == 0
             && !self.cancelled
             && self.error.is_empty()
+            && self.partial.is_empty()
+            && self.resumed.is_empty()
+            && self.details.is_empty()
     }
+}
+// A cache whose removal stopped mid-tree. The next cleanup finishes it before
+// anything else, without age gating, while every other guard still applies.
+// It is only valid for the same root directory, and only while nothing in the
+// remaining tree was written after this daemon's last unlink (`at_ns`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Interrupted {
+    pub path: PathBuf,
+    pub project: PathBuf,
+    pub kind: String,
+    pub dev: u64,
+    pub ino: u64,
+    pub at_ns: u64,
 }
 
 // The measured candidates re-planned for a cleanup at `at`. Shutdown rechecks

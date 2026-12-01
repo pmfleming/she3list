@@ -46,8 +46,20 @@ pub(crate) struct Tree {
     pub files: Vec<(PathBuf, Metadata)>,
     pub dirs: Vec<(PathBuf, Metadata)>,
     pub fingerprint: u64,
+    // Last use: the newest mtime/ctime of any entry, or atime of a regular
+    // file. Reads move atime (relatime: about daily; noatime: never) without
+    // changing ctime, so atime stays out of the fingerprint and out of the
+    // per-file identity rechecked before each unlink. Directory atimes are
+    // ignored: inventory itself lists directories, which would refresh them.
+    // The only file this daemon reads inside a candidate is a log batch's
+    // .storage-completed.json, so its atime is ignored too.
     pub newest: u64,
+    // The newest mtime/ctime in nanoseconds: the last write, never a read.
+    pub written: u64,
     pub bytes: u64,
+}
+fn written(meta: &Metadata) -> u64 {
+    stamp_ns(meta.mtime(), meta.mtime_nsec()).max(stamp_ns(meta.ctime(), meta.ctime_nsec()))
 }
 pub(crate) fn owned(path: &Path) -> bool {
     fs::symlink_metadata(path)
@@ -511,6 +523,7 @@ pub(crate) fn tree(
         dirs: vec![],
         fingerprint: 0,
         newest: 0,
+        written: 0,
         bytes: 0,
     };
     let mut todo = vec![path.to_owned()];
@@ -527,6 +540,7 @@ pub(crate) fn tree(
             "Unsafe artifact directory"
         );
         result.newest = result.newest.max(dm.mtime().max(dm.ctime()).max(0) as u64);
+        result.written = result.written.max(written(&dm));
         digest.entry(&directory, &dm);
         result.dirs.push((directory.clone(), dm));
         let mut entries: Vec<_> = fs::read_dir(&directory)?.collect::<std::io::Result<_>>()?;
@@ -562,9 +576,15 @@ pub(crate) fn tree(
                     meta.is_file() || (links && meta.file_type().is_symlink()),
                     "Special file in artifact"
                 );
+                let used = if meta.is_file() && name != ".storage-completed.json" {
+                    meta.atime()
+                } else {
+                    0
+                };
                 result.newest = result
                     .newest
-                    .max(meta.mtime().max(meta.ctime()).max(0) as u64);
+                    .max(meta.mtime().max(meta.ctime()).max(used).max(0) as u64);
+                result.written = result.written.max(written(&meta));
                 digest.entry(&path, &meta);
                 if seen.insert((meta.dev(), meta.ino())) {
                     result.bytes += meta.blocks() * 512;

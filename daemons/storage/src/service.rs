@@ -21,6 +21,9 @@ struct View {
     snapshot: Option<Snapshot>,
     policy: Policy,
     history: Vec<Run>,
+    // Caches a stopped cleanup left partially deleted; the next cleanup,
+    // manual or at shutdown, finishes them first.
+    interrupted: Vec<Interrupted>,
     busy: String,
     error: String,
 }
@@ -40,14 +43,21 @@ struct Selection {
 impl Service {
     pub fn new(config: Config) -> Result<Arc<Self>> {
         config.validate()?;
+        let mut interrupted = vec![];
         if let Some(_guard) = state::try_lock(&config)? {
-            state::recover(&config)?;
+            interrupted = state::interrupted(&config).unwrap_or_default();
+            // A checkpoint that cannot be recorded yet (full disk) stays for
+            // the next attempt; it must not keep the daemon from starting.
+            if let Err(error) = state::recover(&config) {
+                eprintln!("storage-daemon: interrupted cleanup not recovered: {error:#}");
+            }
         }
         let directory = state::directory(&config);
         let view = View {
             snapshot: state::load(&directory.join("snapshot.json"))?,
             policy: state::policy(&config)?,
             history: state::load(&directory.join("history.json"))?.unwrap_or_default(),
+            interrupted,
             busy: String::new(),
             error: String::new(),
         };
@@ -71,12 +81,17 @@ impl Service {
                 let mut busy = view.busy.clone();
                 if busy.is_empty() {
                     if let Some(_lock) = state::try_lock(&self.config)? {
-                        state::recover(&self.config)?;
+                        if let Err(error) = state::recover(&self.config) {
+                            eprintln!(
+                                "storage-daemon: interrupted cleanup not recovered: {error:#}"
+                            );
+                        }
                         let directory = state::directory(&self.config);
                         view.snapshot = state::load(&directory.join("snapshot.json"))?;
                         view.policy = state::policy(&self.config)?;
                         view.history =
                             state::load(&directory.join("history.json"))?.unwrap_or_default();
+                        view.interrupted = state::interrupted(&self.config).unwrap_or_default();
                     } else {
                         busy = "external inventory or cleanup".into();
                     }
@@ -96,7 +111,8 @@ impl Service {
                     });
                 Ok(
                     json!({"snapshot": view.snapshot, "policy": view.policy, "history": view.history,
-                    "busy": busy, "error": view.error, "shutdown_preview": shutdown_preview}),
+                    "busy": busy, "error": view.error, "shutdown_preview": shutdown_preview,
+                    "interrupted": view.interrupted}),
                 )
             }
             "storage.cancel" => {
@@ -151,9 +167,10 @@ impl Service {
                 let service = Arc::clone(self);
                 tokio::task::spawn_blocking(move || {
                     let _guard = guard;
+                    let mut finished = None;
                     let result = (|| -> Result<Snapshot> {
                         if cleanup {
-                            clean::clean_locked(
+                            finished = Some(clean::clean_locked(
                                 &service.config,
                                 &policy,
                                 &snapshot.unwrap(),
@@ -161,7 +178,7 @@ impl Service {
                                 &service.cancel,
                                 300,
                                 now(),
-                            )?;
+                            )?);
                         }
                         let snapshot = scan::scan(&service.config, &policy, &service.cancel)?;
                         state::save(
@@ -179,6 +196,16 @@ impl Service {
                         Ok(Some(history)) => view.history = history,
                         Err(error) => view.error = format!("History unavailable: {error:#}"),
                         _ => {}
+                    }
+                    // The cleanup itself succeeded; only its history row is
+                    // missing (full disk). Show it rather than lose it.
+                    if let Some(run) = finished
+                        && !view.history.iter().any(|h| h.id == run.id)
+                    {
+                        view.history.insert(0, run);
+                        if view.error.is_empty() {
+                            view.error = "Cleanup finished, but its history was not saved".into();
+                        }
                     }
                     view.busy.clear();
                 });

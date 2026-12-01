@@ -23,7 +23,11 @@ fn fixture() -> (Fixture, Config) {
         home: home.clone(),
         workspace_roots: vec![home.join("Projects")],
         observation_roots: vec![],
-        policy: Policy::default(),
+        // Shutdown cleanup is opt-in; these fixtures exercise it armed.
+        policy: Policy {
+            shutdown_enabled: true,
+            ..Default::default()
+        },
     };
     (
         Fixture {
@@ -478,4 +482,95 @@ fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
     assert_eq!(run.removed, 1);
     assert!(!run.timed_out && run.error.is_empty());
     assert!(!p.join("deps/artifact").exists());
+}
+
+#[test]
+fn shutdown_cleanup_is_opt_in_and_a_policy_without_the_field_keeps_it_off() {
+    assert!(!Policy::default().shutdown_enabled);
+    let (_temp, mut c) = fixture();
+    c.policy = Policy::default();
+    let p = profile(&c.workspace_roots[0], "target");
+    let mut aged = scan::scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
+    aged.candidates[0].newest = 1;
+    let directory = state::directory(&c);
+    state::save(&directory.join("snapshot.json"), &aged).unwrap();
+    // No policy saved (a fresh machine): nothing is deleted at shutdown.
+    assert!(clean::shutdown(&c, 30).unwrap().is_none());
+    assert!(p.join("deps/artifact").exists());
+    // A policy written without the field means no opt-in, not the old default.
+    fs::write(
+        directory.join("policy.json"),
+        r#"{"project_budget_gib":32}"#,
+    )
+    .unwrap();
+    let policy = state::policy(&c).unwrap();
+    assert_eq!(policy.project_budget_gib, 32);
+    assert!(!policy.shutdown_enabled);
+    assert!(clean::shutdown(&c, 30).unwrap().is_none());
+    assert!(p.join("deps/artifact").exists());
+    // An explicit opt-in still runs.
+    state::save(
+        &directory.join("policy.json"),
+        &Policy {
+            shutdown_enabled: true,
+            ..Policy::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(clean::shutdown(&c, 30).unwrap().unwrap().removed, 1);
+    assert!(!p.join("deps/artifact").exists());
+}
+
+#[test]
+fn last_use_counts_file_reads_but_reads_never_change_identity() {
+    use std::{
+        fs::{File, FileTimes},
+        time::{Duration, SystemTime},
+    };
+    let (_temp, c) = fixture();
+    let p = profile(&c.workspace_roots[0], "target");
+    let artifact = p.join("deps/artifact");
+    let set_atime = |path: &Path, at: SystemTime| {
+        File::open(path)
+            .unwrap()
+            .set_times(FileTimes::new().set_accessed(at))
+            .unwrap();
+    };
+    let newest = || {
+        scan::scan(&c, &c.policy, &AtomicBool::new(false))
+            .unwrap()
+            .candidates[0]
+            .newest
+    };
+    // A file read (atime) is use: it holds the cache back like a write.
+    let later = SystemTime::now() + Duration::from_secs(10 * DAY);
+    set_atime(&artifact, later);
+    assert!(newest() >= now() + 9 * DAY);
+    // Directory atimes are not: listing them is what inventory itself does.
+    set_atime(&artifact, SystemTime::UNIX_EPOCH + Duration::from_secs(1));
+    set_atime(&p.join("deps"), later);
+    assert!(newest() < now() + DAY);
+    // A read after the scan moves atime (where the mount records it) without
+    // touching ctime: the measured identity holds and cleanup proceeds.
+    let before = fs::metadata(&artifact).unwrap();
+    let s = preview(&c);
+    assert_eq!(fs::read(&artifact).unwrap().len(), 8192);
+    let after = fs::metadata(&artifact).unwrap();
+    assert_eq!(
+        (after.ctime(), after.ctime_nsec()),
+        (before.ctime(), before.ctime_nsec())
+    );
+    if after.atime() != before.atime() {
+        eprintln!(
+            "atime moved on read: {} -> {}",
+            before.atime(),
+            after.atime()
+        );
+    }
+    assert_eq!(
+        preview(&c).candidates[0].fingerprint,
+        s.candidates[0].fingerprint
+    );
+    let run = execute(&c, &s);
+    assert_eq!((run.removed, run.skipped), (1, 0), "{:?}", run.details);
 }

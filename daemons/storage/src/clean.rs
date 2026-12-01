@@ -151,15 +151,52 @@ fn allowed(config: &Config, candidate: &Candidate) -> bool {
         .any(|root| candidate.path.parent() == Some(config.home.join(root).as_path()))
 }
 
+// What establishes that the tree on disk is the one cleanup may remove.
+enum Expect<'a> {
+    // The identity measured by the scan the plan came from.
+    Measured(u64),
+    // An earlier removal that stopped mid-tree. Its own unlinks changed the
+    // fingerprint, so instead: the same root directory, and nothing in the
+    // remaining tree written after that removal's last unlink. Every other
+    // guard (recognition, containment, locks, tools, tracked source,
+    // per-file identity) is unchanged.
+    Resume(&'a Interrupted),
+}
+struct Removal {
+    // Every measured file was visited and the empty directories pruned.
+    complete: bool,
+    // Something was unlinked, so the tree is no longer what it was.
+    changed: bool,
+    root: (u64, u64),
+}
+// The tree is not the one interrupted: forget the resumption, delete nothing.
+#[derive(Debug)]
+struct Stale(&'static str);
+impl std::fmt::Display for Stale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Stale {}
+
+#[allow(clippy::too_many_arguments)]
 fn remove(
     config: &Config,
     candidate: &Candidate,
+    expect: Expect,
     cancel: &AtomicBool,
     deadline: Instant,
+    stop: &dyn Fn() -> bool,
     run: &mut Run,
     activity: &dyn Fn(&str) -> bool,
-) -> Result<()> {
+) -> Result<Removal> {
     let root = directory(&candidate.path)?;
+    let root_meta = root.metadata()?;
+    if let Expect::Resume(marker) = expect
+        && (root_meta.dev(), root_meta.ino()) != (marker.dev, marker.ino)
+    {
+        return Err(Stale("Cache directory replaced since the interruption").into());
+    }
     let cargo = matches!(candidate.kind.as_str(), "cargo" | "cargo-shared");
     ensure!(
         candidate.kind != "logs" || scan::completed_logs(&candidate.path),
@@ -182,12 +219,21 @@ fn remove(
         "node" | "node-modules" | "playwright"
     );
     let tree = scan::tree(&candidate.path, source_guard, links, cancel, deadline)?;
+    match expect {
+        Expect::Measured(fingerprint) => {
+            ensure!(
+                tree.fingerprint == fingerprint,
+                "Artifact changed since scan"
+            )
+        }
+        Expect::Resume(marker) => {
+            if tree.written > marker.at_ns {
+                return Err(Stale("Cache written since the interruption").into());
+            }
+        }
+    }
     ensure!(
-        tree.fingerprint == candidate.fingerprint,
-        "Artifact changed since scan"
-    );
-    ensure!(
-        root.metadata()?.ino() == fs::metadata(&candidate.path)?.ino(),
+        root_meta.ino() == fs::metadata(&candidate.path)?.ino(),
         "Artifact root replaced"
     );
     if let Some(repo) = candidate
@@ -234,8 +280,14 @@ fn remove(
         .collect();
     let mut unlinked = std::collections::HashMap::new();
     let mut parent_directory = ParentDirectory::default();
+    let mut removal = Removal {
+        complete: true,
+        changed: false,
+        root: (root_meta.dev(), root_meta.ino()),
+    };
     for (path, meta) in &tree.files {
-        if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+        if stop() {
+            removal.complete = false;
             break;
         }
         if is_lock(path)
@@ -270,6 +322,7 @@ fn remove(
             "Artifact replaced before deletion"
         );
         rustix::fs::unlinkat(fd, name, AtFlags::empty())?;
+        removal.changed = true;
         if actual.st_nlink == 1 {
             run.reclaimed += actual.st_blocks as u64 * 512;
         }
@@ -283,8 +336,12 @@ fn remove(
     // Keep the profile root and all lock-bearing ancestors. Removing empty
     // directories cannot erase newly created files: ENOTEMPTY leaves them intact.
     for (path, meta) in tree.dirs.iter().rev() {
-        if path == &candidate.path || cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+        if !removal.complete || path == &candidate.path {
             continue;
+        }
+        if stop() {
+            removal.complete = false;
+            break;
         }
         let parent_path = path.parent().unwrap();
         let parent = parent_directory.get(
@@ -295,11 +352,14 @@ fn remove(
         )?;
         let actual =
             rustix::fs::statat(parent, path.file_name().unwrap(), AtFlags::SYMLINK_NOFOLLOW)?;
-        if meta.ino() == actual.st_ino && meta.dev() == actual.st_dev {
-            let _ = rustix::fs::unlinkat(parent, path.file_name().unwrap(), AtFlags::REMOVEDIR);
+        if meta.ino() == actual.st_ino
+            && meta.dev() == actual.st_dev
+            && rustix::fs::unlinkat(parent, path.file_name().unwrap(), AtFlags::REMOVEDIR).is_ok()
+        {
+            removal.changed = true;
         }
     }
-    Ok(())
+    Ok(removal)
 }
 
 #[cfg(test)]
@@ -369,7 +429,11 @@ mod cache_tests {
             home: home.clone(),
             workspace_roots: vec![home.join("Projects")],
             observation_roots: vec![],
-            policy: Policy::default(),
+            // Shutdown cleanup is opt-in; these fixtures exercise it armed.
+            policy: Policy {
+                shutdown_enabled: true,
+                ..Default::default()
+            },
         };
         (temp, config, cache, proc)
     }
@@ -419,6 +483,7 @@ mod cache_tests {
             let cleanup = Cleanup {
                 config: &config,
                 activity: &activity,
+                expired: &|deadline| Instant::now() >= deadline,
             };
             let _operation = state::lock(&config).unwrap();
             let preview = scan();
@@ -482,6 +547,7 @@ mod cache_tests {
         let cleanup = Cleanup {
             config: &config,
             activity: &activity,
+            expired: &|deadline| Instant::now() >= deadline,
         };
         let blocked = cleanup
             .run(
@@ -511,6 +577,300 @@ mod cache_tests {
             1
         );
         assert!(lock_path.exists());
+    }
+}
+
+#[cfg(test)]
+mod interruption_tests {
+    use super::*;
+    use std::cell::Cell;
+    // A node_modules with several files under one package directory.
+    fn fixture() -> (tempfile::TempDir, Config, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let project = home.join("Projects/web");
+        let modules = project.join("node_modules");
+        fs::create_dir_all(modules.join("pkg/lib")).unwrap();
+        fs::write(project.join("package.json"), "{}").unwrap();
+        fs::write(project.join("package-lock.json"), "{}").unwrap();
+        for name in ["a.js", "b.js", "c.js", "lib/d.js"] {
+            fs::write(modules.join("pkg").join(name), name).unwrap();
+        }
+        let config = Config {
+            home: home.clone(),
+            workspace_roots: vec![home.join("Projects")],
+            observation_roots: vec![],
+            policy: Policy {
+                shutdown_enabled: true,
+                ..Default::default()
+            },
+        };
+        (temp, config, modules)
+    }
+    fn idle(_: &str) -> bool {
+        false
+    }
+    fn measured(config: &Config, at: u64) -> Snapshot {
+        let mut snapshot =
+            scan::scan_with_activity(config, &config.policy, &AtomicBool::new(false), &idle)
+                .unwrap();
+        plan(&mut snapshot, &config.policy, at);
+        snapshot
+    }
+    fn files(path: &Path) -> usize {
+        let mut count = 0;
+        for entry in fs::read_dir(path).unwrap().flatten() {
+            let kind = entry.file_type().unwrap();
+            count += if kind.is_dir() {
+                files(&entry.path())
+            } else {
+                1
+            };
+        }
+        count
+    }
+    fn history(config: &Config) -> Vec<Run> {
+        state::load(&state::directory(config).join("history.json"))
+            .unwrap()
+            .unwrap_or_default()
+    }
+    struct Full;
+    impl Full {
+        fn on(names: &[&'static str]) -> Self {
+            state::FULL.with_borrow_mut(|full| *full = names.to_vec());
+            Self
+        }
+    }
+    impl Drop for Full {
+        fn drop(&mut self) {
+            state::FULL.with_borrow_mut(Vec::clear);
+        }
+    }
+    // Interrupt the first removal after one unlink, as an exhausted budget
+    // would: the loop check, one file, then the budget is spent.
+    fn interrupt(config: &Config) -> Run {
+        let calls = Cell::new(0);
+        let expired = |_| {
+            calls.set(calls.get() + 1);
+            calls.get() > 2
+        };
+        let _operation = state::lock(config).unwrap();
+        Cleanup {
+            config,
+            activity: &idle,
+            expired: &expired,
+        }
+        .run(
+            &config.policy,
+            &measured(config, now() + 31 * DAY),
+            "shutdown",
+            &AtomicBool::new(false),
+            30,
+            now() + 31 * DAY,
+        )
+        .unwrap()
+    }
+    fn manual(config: &Config, snapshot: &Snapshot, activity: &dyn Fn(&str) -> bool) -> Run {
+        let _operation = state::lock(config).unwrap();
+        Cleanup {
+            config,
+            activity,
+            expired: &|deadline| Instant::now() >= deadline,
+        }
+        .run(
+            &config.policy,
+            snapshot,
+            "manual",
+            &AtomicBool::new(false),
+            30,
+            now(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_full_disk_does_not_stop_deletion_or_turn_it_into_a_failure() {
+        let (_temp, config, modules) = fixture();
+        let checkpoint = state::directory(&config).join("running.json");
+        {
+            let _full = Full::on(&["running.json", "history.json"]);
+            let _operation = state::lock(&config).unwrap();
+            let run = Cleanup {
+                config: &config,
+                activity: &idle,
+                expired: &|deadline| Instant::now() >= deadline,
+            }
+            .run(
+                &config.policy,
+                &measured(&config, now() + 31 * DAY),
+                "shutdown",
+                &AtomicBool::new(false),
+                30,
+                now() + 31 * DAY,
+            )
+            .unwrap();
+            assert_eq!(run.removed, 4, "{:?}", run.details);
+            assert_eq!(files(&modules), 0);
+            assert!(run.error.is_empty() && !run.cancelled);
+            assert!(
+                run.details
+                    .iter()
+                    .any(|d| d.starts_with("Progress checkpoint not saved"))
+            );
+            assert!(
+                run.details
+                    .iter()
+                    .any(|d| d.starts_with("History not saved"))
+            );
+            assert!(!checkpoint.exists() && history(&config).is_empty());
+        }
+        // Only history full: the finished result waits in the checkpoint and is
+        // recovered once, as finished rather than interrupted.
+        let (_temp, config, _) = fixture();
+        let run = {
+            let _full = Full::on(&["history.json"]);
+            interrupt(&config)
+        };
+        assert!(
+            run.details
+                .iter()
+                .any(|d| d.starts_with("History not saved"))
+        );
+        let saved: Run = state::load(&checkpoint_of(&config)).unwrap().unwrap();
+        assert_eq!(
+            (saved.id.as_str(), saved.finished_at),
+            (run.id.as_str(), run.finished_at)
+        );
+        state::recover(&config).unwrap();
+        state::recover(&config).unwrap();
+        let recorded = history(&config);
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].id, run.id);
+        assert_eq!(recorded[0].removed, 1);
+        assert!(
+            !recorded[0]
+                .details
+                .iter()
+                .any(|d| d.starts_with("Previous cleanup interrupted"))
+        );
+        // A checkpoint whose run already reached history is not recorded twice.
+        state::save(&checkpoint_of(&config), &recorded[0]).unwrap();
+        state::recover(&config).unwrap();
+        assert_eq!(history(&config).len(), 1);
+        assert!(!checkpoint_of(&config).exists());
+        // A dead run's checkpoint that cannot be recorded yet survives the next
+        // cleanup unchanged, and is recorded once space returns.
+        let dead = Run {
+            id: "dead".into(),
+            removed: 7,
+            ..Default::default()
+        };
+        state::save(&checkpoint_of(&config), &dead).unwrap();
+        {
+            let _full = Full::on(&["history.json"]);
+            let run = manual(&config, &measured(&config, now()), &idle);
+            assert!(
+                run.details
+                    .iter()
+                    .any(|d| d.starts_with("An earlier interrupted"))
+            );
+        }
+        let kept: Run = state::load(&checkpoint_of(&config)).unwrap().unwrap();
+        assert_eq!((kept.id.as_str(), kept.removed), ("dead", 7));
+        state::recover(&config).unwrap();
+        let recorded = history(&config);
+        assert_eq!(recorded[0].id, "dead");
+        assert!(recorded[0].cancelled);
+        assert_eq!(recorded.iter().filter(|r| r.id == "dead").count(), 1);
+    }
+    fn checkpoint_of(config: &Config) -> PathBuf {
+        state::directory(config).join("running.json")
+    }
+
+    #[test]
+    fn an_interrupted_removal_is_finished_first_despite_looking_freshly_written() {
+        let (_temp, config, modules) = fixture();
+        let run = interrupt(&config);
+        assert!(run.timed_out && run.cancelled);
+        assert_eq!(run.removed, 1);
+        assert_eq!(run.partial, vec![modules.clone()]);
+        assert_eq!(files(&modules), 3);
+        let pending = state::interrupted(&config).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].kind, "node-modules");
+        // The bug: the unlinks made the broken cache look warm.
+        let fresh = measured(&config, now());
+        assert!(!fresh.candidates[0].eligible);
+        // A manual cleanup with nothing selected still finishes it first.
+        let run = manual(&config, &fresh, &idle);
+        assert_eq!(run.resumed, vec![modules.clone()], "{:?}", run.details);
+        assert_eq!(run.removed, 3);
+        assert_eq!(files(&modules), 0);
+        assert!(modules.is_dir(), "the cache root itself is kept");
+        assert!(modules.parent().unwrap().join("package.json").exists());
+        assert!(state::interrupted(&config).unwrap().is_empty());
+        let recorded = history(&config);
+        assert_eq!(recorded[0].resumed, vec![modules.clone()]);
+        assert_eq!(recorded[1].partial, vec![modules]);
+    }
+
+    #[test]
+    fn resumption_keeps_every_other_guard_and_forgets_changed_caches() {
+        // A tool in use defers it; the marker stays and nothing is deleted.
+        let (_temp, config, modules) = fixture();
+        interrupt(&config);
+        let run = manual(&config, &measured(&config, now()), &|_| true);
+        assert_eq!(files(&modules), 3);
+        assert_eq!(run.skipped, 1);
+        assert_eq!(state::interrupted(&config).unwrap().len(), 1);
+        // Written after the interruption: no longer ours to finish.
+        std::thread::sleep(Duration::from_millis(50));
+        fs::write(modules.join("pkg/new.js"), "installed again").unwrap();
+        let run = manual(&config, &measured(&config, now()), &idle);
+        assert_eq!(run.removed, 0, "{:?}", run.details);
+        assert_eq!(files(&modules), 4);
+        assert!(state::interrupted(&config).unwrap().is_empty());
+
+        // No longer recognizable as node_modules: forgotten, untouched.
+        let (_temp, config, modules) = fixture();
+        interrupt(&config);
+        fs::remove_file(modules.parent().unwrap().join("package-lock.json")).unwrap();
+        let run = manual(&config, &measured(&config, now()), &idle);
+        assert_eq!((run.removed, files(&modules)), (0, 3));
+        assert!(state::interrupted(&config).unwrap().is_empty());
+
+        // Pinned since: forgotten, untouched.
+        let (_temp, mut config, modules) = fixture();
+        interrupt(&config);
+        config.policy.excluded_projects = vec![modules.parent().unwrap().into()];
+        let run = manual(&config, &measured(&config, now()), &idle);
+        assert_eq!((run.removed, files(&modules)), (0, 3));
+        assert!(state::interrupted(&config).unwrap().is_empty());
+
+        // Replaced by a new directory at the same path: forgotten, untouched.
+        let (_temp, config, modules) = fixture();
+        interrupt(&config);
+        fs::rename(&modules, modules.with_file_name("old")).unwrap();
+        fs::create_dir_all(modules.join("pkg")).unwrap();
+        fs::write(modules.join("pkg/a.js"), "fresh").unwrap();
+        let run = manual(&config, &measured(&config, now()), &idle);
+        assert_eq!((run.removed, files(&modules)), (0, 1));
+        assert!(state::interrupted(&config).unwrap().is_empty());
+
+        // An unrecordable marker leaves today's behavior: nothing resumes.
+        let (_temp, config, modules) = fixture();
+        let run = {
+            let _full = Full::on(&["resume.json"]);
+            interrupt(&config)
+        };
+        assert!(
+            run.details
+                .iter()
+                .any(|d| d.contains("waits for a later scan"))
+        );
+        assert!(state::interrupted(&config).unwrap().is_empty());
+        manual(&config, &measured(&config, now()), &idle);
+        assert_eq!(files(&modules), 3);
     }
 }
 
@@ -585,6 +945,7 @@ pub(crate) fn clean_locked(
     Cleanup {
         config,
         activity: &scan::active,
+        expired: &|deadline| Instant::now() >= deadline,
     }
     .run(policy, snapshot, trigger, cancel, seconds, at)
 }
@@ -592,6 +953,61 @@ pub(crate) fn clean_locked(
 struct Cleanup<'a> {
     config: &'a Config,
     activity: &'a dyn Fn(&str) -> bool,
+    // Whether the time budget is spent; tests stop a removal mid-tree.
+    expired: &'a dyn Fn(Instant) -> bool,
+}
+fn note(run: &mut Run, message: String) {
+    if run.details.len() < 64 {
+        run.details.push(message);
+    }
+}
+fn excluded(policy: &Policy, path: &Path) -> bool {
+    policy.excluded_projects.iter().any(|p| path.starts_with(p))
+}
+// Progress and history are reports, never deletion instructions. Failing to
+// write them (a full disk is exactly when cleanup matters) must not stop the
+// cleanup or turn its result into an error; the returned run says so.
+struct Checkpoint {
+    path: PathBuf,
+    // False when an earlier run's checkpoint could not be recovered: keep it
+    // for a later recovery rather than overwrite or delete it.
+    owned: bool,
+    failed: bool,
+}
+impl Checkpoint {
+    fn save(&mut self, run: &mut Run) {
+        if !self.owned {
+            return;
+        }
+        if let Err(error) = state::save(&self.path, run)
+            && !std::mem::replace(&mut self.failed, true)
+        {
+            eprintln!("storage-daemon: cleanup checkpoint not saved: {error:#}");
+            note(run, format!("Progress checkpoint not saved: {error:#}"));
+        }
+    }
+    fn finish(self, config: &Config, run: &mut Run) {
+        match state::record(config, run) {
+            Ok(()) => {
+                if self.owned
+                    && let Err(error) = state::remove_if_present(&self.path)
+                {
+                    // Recovery recognizes the recorded id; no duplicate row.
+                    eprintln!("storage-daemon: cleanup checkpoint not removed: {error:#}");
+                }
+            }
+            Err(error) => {
+                eprintln!("storage-daemon: cleanup history not saved: {error:#}");
+                note(run, format!("History not saved: {error:#}"));
+                // Leave the final result for recovery. If even that fails,
+                // drop the older progress rather than have recovery report
+                // this finished run as interrupted with a lower bound.
+                if self.owned && state::save(&self.path, run).is_err() {
+                    let _ = state::remove_if_present(&self.path);
+                }
+            }
+        }
+    }
 }
 impl Cleanup<'_> {
     fn run(
@@ -607,6 +1023,7 @@ impl Cleanup<'_> {
         config.validate()?;
         policy.validate()?;
         let mut run = Run {
+            id: revision(),
             started_at: at,
             trigger: trigger.into(),
             ..Default::default()
@@ -615,16 +1032,127 @@ impl Cleanup<'_> {
             return Ok(run);
         }
         let deadline = Instant::now() + Duration::from_secs(seconds.min(300));
+        let stop = || cancel.load(Ordering::Relaxed) || (self.expired)(deadline);
         // The persisted plan is never permission to expand the displayed selection.
         // Recompute age/budgets, then intersect with the selected eligible paths.
         let checked = replan(snapshot, policy, at, trigger == "shutdown");
-        state::save(&state::directory(config).join("running.json"), &run)?;
+        let directory = state::directory(config);
+        let mut checkpoint = Checkpoint {
+            path: directory.join("running.json"),
+            owned: true,
+            failed: false,
+        };
+        if let Err(error) = state::recover(config) {
+            checkpoint.owned = false;
+            note(
+                &mut run,
+                format!("An earlier interrupted cleanup is not yet recorded: {error:#}"),
+            );
+        }
+        checkpoint.save(&mut run);
+        let mut pending = state::interrupted(config).unwrap_or_else(|error| {
+            note(
+                &mut run,
+                format!("Interrupted cleanups unavailable: {error:#}"),
+            );
+            vec![]
+        });
+        let persist = |run: &mut Run, pending: &[Interrupted]| {
+            let result = state::save_interrupted(config, pending);
+            if let Err(error) = &result {
+                note(run, format!("Interrupted cleanups not saved: {error:#}"));
+            }
+            result.is_ok()
+        };
+        // Finish what an earlier run left half-deleted before anything else: a
+        // partial node_modules or Gradle cache is broken, and the unlinks
+        // made it look freshly written, so a scan would protect it as warm.
+        let resuming: Vec<PathBuf> = pending.iter().map(|m| m.path.clone()).collect();
+        let mut kept = Vec::new();
+        for marker in std::mem::take(&mut pending) {
+            if stop() {
+                run.cancelled = true;
+                kept.push(marker);
+                continue;
+            }
+            let shown = marker.path.display().to_string();
+            let candidate = Candidate {
+                path: marker.path.clone(),
+                project: marker.project.clone(),
+                kind: marker.kind.clone(),
+                bytes: 0,
+                newest: 0,
+                fingerprint: 0,
+                eligible: true,
+                protected: false,
+                activity_blocked: false,
+                reason: String::new(),
+            };
+            if !allowed(config, &candidate) || excluded(policy, &candidate.path) {
+                note(
+                    &mut run,
+                    format!("{shown}: no longer a recognized, unpinned cache; left as is"),
+                );
+                continue;
+            }
+            let before = run.removed;
+            match remove(
+                config,
+                &candidate,
+                Expect::Resume(&marker),
+                cancel,
+                deadline,
+                &stop,
+                &mut run,
+                self.activity,
+            ) {
+                Ok(removal) if removal.complete => run.resumed.push(marker.path.clone()),
+                Ok(removal) => {
+                    run.partial.push(marker.path.clone());
+                    note(
+                        &mut run,
+                        format!("{shown}: still partially removed; continuing at the next cleanup"),
+                    );
+                    kept.push(if removal.changed {
+                        Interrupted {
+                            at_ns: now_ns(),
+                            ..marker
+                        }
+                    } else {
+                        marker
+                    });
+                }
+                Err(error) if error.is::<Stale>() => {
+                    note(&mut run, format!("{shown}: {error}; left as is"));
+                }
+                Err(error) => {
+                    run.skipped += 1;
+                    if run.removed > before {
+                        run.partial.push(marker.path.clone());
+                        note(
+                            &mut run,
+                            format!("{shown}: partially removed, then {error}"),
+                        );
+                    } else {
+                        note(&mut run, format!("{shown}: completion deferred: {error}"));
+                        kept.push(marker);
+                    }
+                }
+            }
+            run.cancelled |= stop();
+        }
+        pending = kept;
+        if !resuming.is_empty() {
+            persist(&mut run, &pending);
+            checkpoint.save(&mut run);
+        }
         for candidate in &checked.candidates {
-            if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            if stop() {
                 run.cancelled = true;
                 break;
             }
             if !candidate.eligible
+                || resuming.contains(&candidate.path)
                 || (trigger != "shutdown"
                     && !snapshot
                         .candidates
@@ -633,36 +1161,71 @@ impl Cleanup<'_> {
             {
                 continue;
             }
-            if !allowed(config, candidate)
-                || policy
-                    .excluded_projects
-                    .iter()
-                    .any(|p| candidate.path.starts_with(p))
-            {
+            if !allowed(config, candidate) || excluded(policy, &candidate.path) {
                 run.skipped += 1;
-                run.details.push(format!(
-                    "Preserved unrecognized path {}",
-                    candidate.path.display()
-                ));
+                note(
+                    &mut run,
+                    format!("Preserved unrecognized path {}", candidate.path.display()),
+                );
                 continue;
             }
-            match remove(config, candidate, cancel, deadline, &mut run, self.activity) {
-                Ok(()) => {}
+            let shown = candidate.path.display().to_string();
+            let before = run.removed;
+            match remove(
+                config,
+                candidate,
+                Expect::Measured(candidate.fingerprint),
+                cancel,
+                deadline,
+                &stop,
+                &mut run,
+                self.activity,
+            ) {
+                Ok(removal) if removal.complete || !removal.changed => {}
+                Ok(removal) => {
+                    run.partial.push(candidate.path.clone());
+                    let resumable = pending.len() < 64 && {
+                        pending.push(Interrupted {
+                            path: candidate.path.clone(),
+                            project: candidate.project.clone(),
+                            kind: candidate.kind.clone(),
+                            dev: removal.root.0,
+                            ino: removal.root.1,
+                            at_ns: now_ns(),
+                        });
+                        persist(&mut run, &pending)
+                    };
+                    let message = if resumable {
+                        "it is finished first at the next cleanup"
+                    } else {
+                        "it waits for a later scan"
+                    };
+                    note(
+                        &mut run,
+                        format!("{shown}: partially removed when cleanup stopped; {message}"),
+                    );
+                }
                 Err(error) => {
                     run.skipped += 1;
-                    if run.details.len() < 64 {
-                        run.details
-                            .push(format!("{}: {error}", candidate.path.display()));
+                    if run.removed > before {
+                        // Changed underneath the removal: something is using
+                        // it. Never resumed; the next scan measures it again.
+                        run.partial.push(candidate.path.clone());
+                        note(
+                            &mut run,
+                            format!("{shown}: partially removed, then {error}"),
+                        );
+                    } else {
+                        note(&mut run, format!("{shown}: {error}"));
                     }
                 }
             }
-            run.cancelled |= cancel.load(Ordering::Relaxed) || Instant::now() >= deadline;
-            state::save(&state::directory(config).join("running.json"), &run)?;
+            run.cancelled |= stop();
+            checkpoint.save(&mut run);
         }
         run.timed_out = run.cancelled && !cancel.load(Ordering::Relaxed);
         run.finished_at = now();
-        state::record(config, &run)?;
-        fs::remove_file(state::directory(config).join("running.json"))?;
+        checkpoint.finish(config, &mut run);
         Ok(run)
     }
 }

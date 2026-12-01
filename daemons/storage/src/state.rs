@@ -33,7 +33,21 @@ pub fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
         .map(|bytes| Ok(serde_json::from_slice(&bytes)?))
         .transpose()
 }
+#[cfg(test)]
+thread_local! {
+    // State file names whose writes fail with ENOSPC on this test thread.
+    pub(crate) static FULL: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
 pub fn save<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+    #[cfg(test)]
+    if FULL.with_borrow(|names| {
+        names
+            .iter()
+            .any(|name| path.file_name().is_some_and(|n| n == *name))
+    }) {
+        return Err(std::io::Error::from_raw_os_error(28).into());
+    }
     let parent = path.parent().unwrap();
     fs::create_dir_all(parent)?;
     ensure!(
@@ -81,17 +95,44 @@ pub fn try_lock(config: &Config) -> Result<Option<File>> {
 }
 // Call only while holding the operation lock: an existing running checkpoint
 // may belong to the independent shutdown worker until that lock is available.
+// A checkpoint is only a report: it never selects anything for deletion. It is
+// either the last progress of a run that died (a lower bound), or the final
+// result of a run whose history write failed (finished_at is set). A run that
+// already reached history is never recorded again.
 pub(crate) fn recover(config: &Config) -> Result<()> {
     let path = directory(config).join("running.json");
     if let Some(mut run) = load::<Run>(&path)? {
-        run.cancelled = true;
-        run.finished_at = now();
-        run.details
-            .push("Previous cleanup interrupted; recorded bytes are a lower bound".into());
-        record(config, &run)?;
-        fs::remove_file(path)?;
+        let history: Vec<Run> = load(&directory(config).join("history.json"))?.unwrap_or_default();
+        if run.id.is_empty() || !history.iter().any(|h| h.id == run.id) {
+            if run.finished_at == 0 {
+                run.cancelled = true;
+                run.finished_at = now();
+                run.details
+                    .push("Previous cleanup interrupted; recorded bytes are a lower bound".into());
+            }
+            record(config, &run)?;
+        }
+        remove_if_present(&path)?;
     }
     Ok(())
+}
+pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+// Caches whose removal stopped mid-tree; see Interrupted. Lock required.
+pub(crate) fn interrupted(config: &Config) -> Result<Vec<Interrupted>> {
+    Ok(load(&directory(config).join("resume.json"))?.unwrap_or_default())
+}
+pub(crate) fn save_interrupted(config: &Config, pending: &[Interrupted]) -> Result<()> {
+    let path = directory(config).join("resume.json");
+    if pending.is_empty() {
+        remove_if_present(&path)
+    } else {
+        save(&path, &pending)
+    }
 }
 pub fn policy(config: &Config) -> Result<Policy> {
     let value: Policy =
