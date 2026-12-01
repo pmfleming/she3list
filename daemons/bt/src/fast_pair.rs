@@ -987,11 +987,19 @@ impl FastPairBatteryProvider {
             .unwrap_or_default()
     }
 
-    pub async fn features(&self, device: &Device, connected: bool) -> Option<FastPairFeatures> {
-        let reported = self.runtime.read().await.get(&device.address()).cloned();
+    /// `service_data` is the device's BlueZ `ServiceData`, read by the caller
+    /// with the rest of the snapshot rather than per device.
+    pub async fn features(
+        &self,
+        adapter: &str,
+        address: Address,
+        service_data: Option<&HashMap<Uuid, Vec<u8>>>,
+        connected: bool,
+    ) -> Option<FastPairFeatures> {
+        let reported = self.runtime.read().await.get(&address).cloned();
         let has_report = reported.is_some();
         let mut runtime = reported.unwrap_or_default();
-        let advertisement = device.service_data().await.ok().flatten().and_then(|data| {
+        let advertisement = service_data.and_then(|data| {
             data.get(&self.uuids.service)
                 .and_then(|data| metadata::advertisement(data))
         });
@@ -1001,9 +1009,7 @@ impl FastPairBatteryProvider {
         let advertised_capabilities = advertisement
             .filter(|data| Some(data.model_id) == runtime.model_id)
             .and_then(|data| data.capabilities);
-        let device_key = self
-            .identities
-            .device_key(device.adapter_name(), device.address());
+        let device_key = self.identities.device_key(adapter, address);
         let account_key_available = self.account_keys.get(&device_key).is_some();
         if !has_report && runtime.model_id.is_none() && !account_key_available {
             return None;
@@ -1020,12 +1026,7 @@ impl FastPairBatteryProvider {
             .is_some_and(|start| start.elapsed() < Duration::from_secs(60));
         let controls_available = connected
             && self.controls_enabled(&device_key)
-            && self
-                .connections
-                .lock()
-                .await
-                .writers
-                .contains_key(&device.address());
+            && self.connections.lock().await.writers.contains_key(&address);
         Some(FastPairFeatures {
             advertised_capabilities,
             controls_available,

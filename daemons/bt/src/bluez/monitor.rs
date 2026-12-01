@@ -6,7 +6,8 @@ use futures::{
     StreamExt,
     stream::{AbortHandle, Abortable, BoxStream, SelectAll},
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
+use tokio::time::Instant;
 
 enum Event {
     Session(SessionEvent),
@@ -57,7 +58,7 @@ impl Watches {
         adapter: &str,
         address: Address,
     ) -> Result<()> {
-        let key = format!("{adapter}/{address}");
+        let key = device_key(adapter, address);
         if self.handles.contains_key(&key) {
             return Ok(());
         }
@@ -116,6 +117,7 @@ pub(super) async fn run(backend: &BluezBackend) -> Result<()> {
     for name in backend.session.adapter_names().await? {
         watches.adapter(backend, &name).await?;
     }
+    let mut advertisements = AdvertisementRefresh::default();
     loop {
         let expiry = backend.observations.lock().await.next_expiry();
         let expiration = async {
@@ -125,13 +127,127 @@ pub(super) async fn run(backend: &BluezBackend) -> Result<()> {
                 futures::future::pending::<()>().await;
             }
         };
+        let deferred = advertisements.deadline();
+        let deferred_refresh = async {
+            if let Some(deadline) = deferred {
+                tokio::time::sleep_until(deadline).await;
+            } else {
+                futures::future::pending::<()>().await;
+            }
+        };
         let event = tokio::select! {
             event = watches.streams.next() => event.context("BlueZ event streams ended")?,
-            _ = expiration => { let _ = backend.changes.send(()); continue; }
+            _ = expiration => {
+                advertisements.publish(backend, Instant::now());
+                continue;
+            }
+            _ = deferred_refresh => {
+                advertisements.publish(backend, Instant::now());
+                continue;
+            }
         };
+        let advertisement_only = is_advertisement_change(&event);
         handle_event(backend, &mut watches, event).await?;
+        if advertisement_only && !advertisements.changed(Instant::now()) {
+            continue;
+        }
+        advertisements.publish(backend, Instant::now());
+    }
+}
+
+/// Scans deliver RSSI and advertisement payload changes continuously; each one
+/// would otherwise rebuild the whole snapshot. Other changes publish at once.
+const ADVERTISEMENT_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
+
+fn is_advertisement_change(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Device(
+            _,
+            _,
+            DeviceEvent::PropertyChanged(
+                DeviceProperty::Rssi(_)
+                    | DeviceProperty::TxPower(_)
+                    | DeviceProperty::ManufacturerData(_)
+                    | DeviceProperty::ServiceData(_)
+                    | DeviceProperty::AdvertisingData(_)
+                    | DeviceProperty::AdvertisingFlags(_)
+            )
+        )
+    )
+}
+
+#[derive(Default)]
+struct AdvertisementRefresh {
+    last_published: Option<Instant>,
+    pending: bool,
+}
+
+impl AdvertisementRefresh {
+    /// Whether an advertisement-only change may publish now. Otherwise it is
+    /// held until `deadline`, and any earlier publication carries it.
+    fn changed(&mut self, now: Instant) -> bool {
+        let throttled = self
+            .last_published
+            .is_some_and(|last| now < last + ADVERTISEMENT_REFRESH_INTERVAL);
+        self.pending |= throttled;
+        !throttled
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.last_published
+            .filter(|_| self.pending)
+            .map(|last| last + ADVERTISEMENT_REFRESH_INTERVAL)
+    }
+
+    fn published(&mut self, now: Instant) {
+        self.last_published = Some(now);
+        self.pending = false;
+    }
+
+    fn publish(&mut self, backend: &BluezBackend, now: Instant) {
+        self.published(now);
         let _ = backend.changes.send(());
     }
+}
+
+/// How a device whose subscription ended, or which lost an interface, is
+/// followed up once BlueZ's current objects are known.
+#[derive(Debug, PartialEq, Eq)]
+struct DeviceFollowUp {
+    /// The device is still exported, so its subscription is kept.
+    watch: bool,
+    /// The device is gone; its disconnect reason no longer describes a peer.
+    forget_history: bool,
+    /// The device is not connected, so a missed `Connected=false` must still
+    /// retire link readings and Fast Pair attempts.
+    disconnected: bool,
+}
+
+fn device_follow_up(connection: Option<bool>) -> DeviceFollowUp {
+    match connection {
+        Some(connected) => DeviceFollowUp {
+            watch: true,
+            forget_history: false,
+            disconnected: !connected,
+        },
+        None => DeviceFollowUp {
+            watch: false,
+            forget_history: true,
+            disconnected: true,
+        },
+    }
+}
+
+/// The per-device watch a subscription key names, if any. Session, disconnect
+/// and adapter subscriptions have no per-object recovery.
+fn ended_device(key: &str) -> Option<(&str, Address)> {
+    let (adapter, address) = key.split_once('/')?;
+    Some((adapter, address.parse().ok()?))
+}
+
+fn device_key(adapter: &str, address: Address) -> String {
+    format!("{adapter}/{address}")
 }
 
 async fn handle_event(backend: &BluezBackend, watches: &mut Watches, event: Event) -> Result<()> {
@@ -149,17 +265,7 @@ async fn handle_event(backend: &BluezBackend, watches: &mut Watches, event: Even
             }
         }
         Event::Adapter(name, AdapterEvent::DeviceRemoved(address)) => {
-            backend
-                .disconnects
-                .lock()
-                .await
-                .remove(&name, Some(address));
-            backend
-                .link_signals
-                .lock()
-                .await
-                .invalidate(&name, Some(address));
-            watches.remove(&format!("{name}/{address}"));
+            reconcile_device(backend, watches, &name, address).await?;
         }
         Event::Device(adapter, address, DeviceEvent::PropertyChanged(property)) => {
             handle_property(backend, &adapter, address, property).await;
@@ -167,10 +273,7 @@ async fn handle_event(backend: &BluezBackend, watches: &mut Watches, event: Even
         Event::Disconnected(report) => {
             let (adapter, address, report) = report?;
             // Ignore removed/unknown peers; never create identities from diagnostics.
-            if watches
-                .handles
-                .contains_key(&format!("{adapter}/{address}"))
-            {
+            if watches.handles.contains_key(&device_key(&adapter, address)) {
                 let key = backend.identities.device_key(&adapter, address);
                 tracing::info!(device_key = %key, reason = ?report.reason, "BlueZ device disconnected");
                 backend
@@ -181,12 +284,59 @@ async fn handle_event(backend: &BluezBackend, watches: &mut Watches, event: Even
             }
         }
         Event::Ended(key) => {
-            watches.remove(&key);
-            // Recover an unexpectedly ended subscription, not every property change.
-            anyhow::bail!("BlueZ subscription ended: {key}");
+            if let Some((adapter, address)) = ended_device(&key) {
+                reconcile_device(backend, watches, adapter, address).await?;
+            } else {
+                watches.remove(&key);
+                // Recover an unexpectedly ended subscription, not every property change.
+                anyhow::bail!("BlueZ subscription ended: {key}");
+            }
         }
         _ => {}
     }
+    Ok(())
+}
+
+/// bluer ends a device stream, and reports `DeviceRemoved`, for any interface
+/// removed from the device path (Battery1 at disconnect, for example). Only a
+/// device BlueZ no longer exports loses its watch and disconnect history.
+async fn reconcile_device(
+    backend: &BluezBackend,
+    watches: &mut Watches,
+    adapter: &str,
+    address: Address,
+) -> Result<()> {
+    let key = device_key(adapter, address);
+    watches.remove(&key);
+    // Subscribe before reading so a change after the read is still delivered.
+    if let Err(error) = watches.device(backend, adapter, address).await {
+        tracing::debug!(%error, "could not re-arm BlueZ device watch");
+    }
+    let objects = super::snapshot::objects::fetch(&backend.system_bus).await?;
+    let follow_up = device_follow_up(super::snapshot::objects::device_connection(
+        &objects, adapter, address,
+    ));
+    if !follow_up.watch {
+        watches.remove(&key);
+    }
+    if follow_up.forget_history {
+        backend
+            .disconnects
+            .lock()
+            .await
+            .remove(adapter, Some(address));
+    }
+    if follow_up.disconnected {
+        backend
+            .link_signals
+            .lock()
+            .await
+            .invalidate(adapter, Some(address));
+        if let Some(provider) = &backend.fast_pair {
+            provider.note_connection_change(address, false).await;
+        }
+    }
+    tracing::debug!(%adapter, %address, ?follow_up, "BlueZ device subscription reconciled");
     Ok(())
 }
 
@@ -253,3 +403,6 @@ async fn handle_property(
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests;

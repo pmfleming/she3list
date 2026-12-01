@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
-use bluer::{Adapter as BluezAdapter, Device as BluezDevice};
-use futures::{StreamExt, TryStreamExt, stream};
 
 use crate::{
     fast_pair::{FAST_PAIR_SERVICE_UUID, MESSAGE_STREAM_UUID},
@@ -15,9 +13,10 @@ use crate::{
 
 use crate::time::unix_time_ms;
 
-use super::{BluezBackend, BluezResultExt, CACHE_TTL, bluez_result, opaque_key};
+use super::{BluezBackend, CACHE_TTL, opaque_key};
 
 mod assembly;
+pub(super) mod objects;
 
 pub(super) struct CachedDevice {
     device: Device,
@@ -31,31 +30,28 @@ pub(super) async fn build(backend: &BluezBackend) -> Result<Snapshot> {
         .lock()
         .await
         .retain(|_, cached| cache_entry_is_fresh(cached.observed_at_ms, now_ms));
-    let adapters = backend.adapters().await?;
-    let entries = stream::iter(adapters)
-        .map(|adapter| async move {
-            let address = adapter
-                .address()
-                .await
-                .backend_context("read stable adapter identity")?
-                .to_string();
-            backend
-                .identities
-                .register_adapter(adapter.name(), &address);
-            let adapter_key = opaque_key("adapter", &address);
-            let (adapter, devices) = tokio::try_join!(
-                adapter_snapshot(&adapter, &adapter_key, address),
-                adapter_devices(backend, &adapter, &adapter_key),
-            )?;
-            Ok::<_, anyhow::Error>((adapter, devices))
-        })
-        .buffer_unordered(4)
-        .try_collect::<Vec<_>>()
-        .await?;
+    // One GetManagedObjects reply replaces per-adapter and per-device property reads.
+    let objects = objects::decode(&objects::fetch(&backend.system_bus).await?)?;
     let mut snapshot = Snapshot::default();
-    for (adapter, devices) in entries {
-        snapshot.adapters.push(adapter);
-        snapshot.devices.extend(devices);
+    for objects::AdapterObjects { adapter, devices } in objects {
+        backend
+            .identities
+            .register_adapter(&adapter.name, &adapter.address);
+        let adapter_key = opaque_key("adapter", &adapter.address);
+        let mut live = Vec::with_capacity(devices.len());
+        for device in devices {
+            live.extend(device_snapshot(backend, &adapter, device, &adapter_key).await);
+        }
+        extend_cached_devices(
+            &mut live,
+            backend.device_cache.lock().await.values(),
+            &adapter_key,
+            unix_time_ms(),
+        );
+        snapshot
+            .adapters
+            .push(adapter_snapshot(adapter, adapter_key));
+        snapshot.devices.extend(live);
     }
     snapshot
         .adapters
@@ -76,35 +72,6 @@ pub(super) async fn build(backend: &BluezBackend) -> Result<Snapshot> {
         "BlueZ snapshot completed"
     );
     Ok(snapshot)
-}
-
-async fn adapter_devices(
-    backend: &BluezBackend,
-    adapter: &BluezAdapter,
-    adapter_key: &str,
-) -> Result<Vec<Device>> {
-    let addresses = adapter
-        .device_addresses()
-        .await
-        .backend_context("list adapter devices")?;
-    let live = stream::iter(addresses)
-        .map(|address| async move {
-            let device = adapter
-                .device(address)
-                .backend_context("open BlueZ device")?;
-            device_snapshot(backend, adapter, &device, adapter_key).await
-        })
-        .buffer_unordered(8)
-        .try_collect::<Vec<_>>()
-        .await?;
-    let mut devices = live.into_iter().flatten().collect::<Vec<_>>();
-    extend_cached_devices(
-        &mut devices,
-        backend.device_cache.lock().await.values(),
-        adapter_key,
-        unix_time_ms(),
-    );
-    Ok(devices)
 }
 
 fn extend_cached_devices<'a>(
@@ -128,35 +95,21 @@ fn extend_cached_devices<'a>(
     devices.extend(missing.into_iter().map(cached_device_view));
 }
 
-async fn adapter_snapshot(adapter: &BluezAdapter, key: &str, address: String) -> Result<Adapter> {
-    Ok(Adapter {
-        key: key.to_string(),
-        name: adapter.name().to_string(),
-        alias: bluez_result(adapter.alias().await, "read adapter alias")?,
-        address,
-        address_type: bluez_result(adapter.address_type().await, "read adapter address type")?
-            .to_string(),
-        powered: bluez_result(adapter.is_powered().await, "read adapter power")?,
-        discovering: bluez_result(
-            adapter.is_discovering().await,
-            "read adapter discovery state",
-        )?,
-        discoverable: bluez_result(
-            adapter.is_discoverable().await,
-            "read adapter discoverable state",
-        )?,
-        pairable: bluez_result(adapter.is_pairable().await, "read adapter pairable state")?,
-        discoverable_timeout: bluez_result(
-            adapter.discoverable_timeout().await,
-            "read adapter discoverable timeout",
-        )?,
-        pairable_timeout: bluez_result(
-            adapter.pairable_timeout().await,
-            "read adapter pairable timeout",
-        )?,
-        modalias: bluez_result(adapter.modalias().await, "read adapter modalias")?
-            .map(modalias_string),
-    })
+fn adapter_snapshot(adapter: objects::AdapterObject, key: String) -> Adapter {
+    Adapter {
+        key,
+        name: adapter.name,
+        alias: adapter.alias,
+        address: adapter.address,
+        address_type: adapter.address_type,
+        powered: adapter.powered,
+        discovering: adapter.discovering,
+        discoverable: adapter.discoverable,
+        pairable: adapter.pairable,
+        discoverable_timeout: adapter.discoverable_timeout,
+        pairable_timeout: adapter.pairable_timeout,
+        modalias: adapter.modalias,
+    }
 }
 
 struct DeviceMetadata {
@@ -178,72 +131,34 @@ struct BluezDeviceState {
     wake_allowed: Option<bool>,
 }
 
-impl BluezDeviceState {
-    async fn read(device: &BluezDevice) -> Result<Self> {
-        Ok(Self {
-            paired: bluez_result(device.is_paired().await, "read device paired state")?,
-            connected: bluez_result(device.is_connected().await, "read device connected state")?,
-            trusted: bluez_result(device.is_trusted().await, "read device trusted state")?,
-            blocked: bluez_result(device.is_blocked().await, "read device blocked state")?,
-            wake_allowed: bluez_result(
-                device.is_wake_allowed().await,
-                "read device wake permission",
-            )?,
-        })
-    }
-}
-
-impl DeviceMetadata {
-    async fn read(device: &BluezDevice) -> Result<Self> {
-        let mut uuids = bluez_result(device.uuids().await, "read device UUIDs")?
-            .unwrap_or_default()
-            .into_iter()
-            .map(|uuid| uuid.to_string())
-            .collect::<Vec<_>>();
-        uuids.sort();
-        Ok(Self {
-            alias: bluez_result(device.alias().await, "read device alias")?,
-            remote_name: bluez_result(device.name().await, "read remote device name")?,
-            address_type: bluez_result(device.address_type().await, "read device address type")?
-                .to_string(),
-            icon: bluez_result(device.icon().await, "read device icon")?,
-            services_resolved: bluez_result(
-                device.is_services_resolved().await,
-                "read device services state",
-            )?,
-            legacy_pairing: bluez_result(
-                device.is_legacy_pairing().await,
-                "read device legacy-pairing state",
-            )?,
-            modalias: bluez_result(device.modalias().await, "read device modalias")?
-                .map(modalias_string),
-            uuids,
-        })
-    }
-}
-
 async fn device_snapshot(
     backend: &BluezBackend,
-    adapter: &BluezAdapter,
-    device: &BluezDevice,
+    adapter: &objects::AdapterObject,
+    device: objects::DeviceObject,
     adapter_key: &str,
-) -> Result<Option<Device>> {
-    let state = BluezDeviceState::read(device).await?;
-    let identity = device.address();
+) -> Option<Device> {
+    let objects::DeviceObject {
+        address: identity,
+        state,
+        metadata,
+        bonded,
+        battery_percentage,
+        service_data,
+    } = device;
+    let adapter_name = adapter.name.as_str();
     let observation = backend
         .observations
         .lock()
         .await
-        .get(adapter.name(), identity);
-    let discovering = bluez_result(adapter.is_discovering().await, "read discovery freshness")?;
+        .get(adapter_name, identity);
     let signal_live = observation
         .as_ref()
-        .is_some_and(|seen| seen.live(discovering));
+        .is_some_and(|seen| seen.live(adapter.discovering));
     let present = state.connected || signal_live;
     let key = if state.paired {
-        backend.identities.promote_device(adapter.name(), identity)
+        backend.identities.promote_device(adapter_name, identity)
     } else {
-        backend.identities.device_key(adapter.name(), identity)
+        backend.identities.device_key(adapter_name, identity)
     };
     let now_ms = unix_time_ms();
     let (cached, signal) = {
@@ -257,18 +172,27 @@ async fn device_snapshot(
         )
     };
     let signal = signal.with_link(backend.link_signals.lock().await.get(
-        adapter.name(),
+        adapter_name,
         identity,
         state.connected,
     ));
     if !should_include_device(state.paired, present, cached) {
         tracing::trace!(device_key = %key, paired = state.paired, present, "device omitted from snapshot");
-        return Ok(None);
+        return None;
     }
-    let metadata = DeviceMetadata::read(device).await?;
-    let observed_battery = device_batteries(device, identity, state.connected, backend).await?;
+    let observed_battery =
+        device_batteries(identity, state.connected, battery_percentage, backend).await;
     let fast_pair_features = match backend.fast_pair.as_deref() {
-        Some(provider) => provider.features(device, state.connected).await,
+        Some(provider) => {
+            provider
+                .features(
+                    adapter_name,
+                    identity,
+                    service_data.as_ref(),
+                    state.connected,
+                )
+                .await
+        }
         None => None,
     };
     let vendor_noise_control = match backend.sony.as_deref() {
@@ -296,14 +220,10 @@ async fn device_snapshot(
         assembly::Reading {
             state,
             metadata,
-            bonded: bonded_property(&backend.system_bus, adapter.name(), identity).await,
+            bonded,
             features: fast_pair_features,
             vendor_noise_control,
-            last_disconnect: backend
-                .disconnects
-                .lock()
-                .await
-                .get(adapter.name(), identity),
+            last_disconnect: backend.disconnects.lock().await.get(adapter_name, identity),
         },
         presentation,
         signal,
@@ -311,7 +231,7 @@ async fn device_snapshot(
     if let Some(entry) = assembly::cache_entry(&snapshot, now_ms) {
         backend.device_cache.lock().await.insert(key, entry);
     }
-    Ok(Some(snapshot))
+    Some(snapshot)
 }
 
 struct ResolvedPresentation {
@@ -405,11 +325,11 @@ const fn should_include_device(paired: bool, present: bool, cached: bool) -> boo
 }
 
 async fn device_batteries(
-    device: &BluezDevice,
     identity: bluer::Address,
     connected: bool,
+    bluez_percentage: Option<u8>,
     backend: &BluezBackend,
-) -> Result<Vec<Battery>> {
+) -> Vec<Battery> {
     let mut component_battery = match (connected, backend.fast_pair.as_deref()) {
         (true, Some(provider)) => provider.batteries(identity).await,
         _ => Vec::new(),
@@ -418,14 +338,12 @@ async fn device_batteries(
         supplement_components(&mut component_battery, provider.batteries(identity).await);
     }
     if !component_battery.is_empty() {
-        return Ok(component_battery);
+        return component_battery;
     }
-    Ok(
-        bluez_result(device.battery_percentage().await, "read device battery")?
-            .map(Battery::bluez_aggregate)
-            .into_iter()
-            .collect(),
-    )
+    bluez_percentage
+        .map(Battery::bluez_aggregate)
+        .into_iter()
+        .collect()
 }
 
 /// Vendor channels only fill components Fast Pair left unknown, such as the
@@ -592,31 +510,6 @@ const SERVICE_LABELS: &[(&str, &str)] = &[
 
 #[cfg(test)]
 mod tests;
-
-async fn bonded_property(
-    connection: &zbus::Connection,
-    adapter: &str,
-    address: bluer::Address,
-) -> Option<bool> {
-    let path = format!(
-        "/org/bluez/{adapter}/dev_{}",
-        address.to_string().replace(':', "_")
-    );
-    let proxy = match zbus::Proxy::new(connection, "org.bluez", path, "org.bluez.Device1").await {
-        Ok(proxy) => proxy,
-        Err(error) => {
-            tracing::debug!(%adapter, %address, %error, "BlueZ Bonded compatibility proxy is unavailable");
-            return None;
-        }
-    };
-    match proxy.get_property::<bool>("Bonded").await {
-        Ok(bonded) => Some(bonded),
-        Err(error) => {
-            tracing::debug!(%adapter, %address, %error, "BlueZ Bonded compatibility property is unavailable");
-            None
-        }
-    }
-}
 
 fn modalias_string(value: bluer::Modalias) -> String {
     format!(
