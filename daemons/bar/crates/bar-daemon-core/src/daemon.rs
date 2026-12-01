@@ -245,7 +245,7 @@ async fn run(assembly: Assembly, native: bar_native_api::NativeProviders) -> Res
         media.clone(),
         brightness.clone(),
     );
-    let daemon = BarDaemon::with_owner(api, state.clone(), Some(component));
+    let daemon = BarDaemon::new(api.serving(component), state.clone());
     let subscriptions = Arc::clone(&daemon.subscriptions);
     connection
         .object_server()

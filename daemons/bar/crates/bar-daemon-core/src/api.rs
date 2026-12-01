@@ -41,6 +41,9 @@ pub(crate) const INTERFACE: &str = "org.laufan.BarDaemon2";
 
 pub(crate) struct ApiService {
     state: StateStore,
+    /// The owner this process serves; `None` serves every owner's methods
+    /// (in-process tests).
+    owner: Option<Component>,
     activity: Option<ActivityApi>,
     battery: BatteryApi,
     effects: DesktopEffects,
@@ -62,6 +65,7 @@ impl ApiService {
             battery: BatteryApi::new(state.clone()),
             effects: DesktopEffects::new(state.clone(), media, brightness),
             notifications: NotificationApi::new(notifications),
+            owner: None,
             state,
         }
     }
@@ -78,8 +82,14 @@ impl ApiService {
             battery: BatteryApi::new(state.clone()),
             effects: DesktopEffects::without_audio(state.clone(), media, brightness),
             notifications: NotificationApi::new(notifications),
+            owner: None,
             state,
         }
+    }
+
+    pub(crate) fn serving(mut self, owner: Component) -> Self {
+        self.owner = Some(owner);
+        self
     }
 
     async fn snapshot(&self, params: Value) -> Value {
@@ -146,12 +156,7 @@ impl ApiService {
     }
 
     /// Serves a method as `owner`; methods owned elsewhere are unsupported.
-    pub(crate) async fn dispatch_for(
-        &self,
-        owner: Component,
-        method: &str,
-        params: Value,
-    ) -> Value {
+    async fn dispatch_for(&self, owner: Component, method: &str, params: Value) -> Value {
         let response = match (method, owner) {
             ("bar.snapshot", _) => self.snapshot(params).await,
             (_, Component::Bar) => self.route_bar(method, params).await,
@@ -182,11 +187,16 @@ impl ApiService {
         }
     }
 
-    /// Serves every owner's methods in one process (in-process tests).
-    #[cfg(test)]
+    /// Serves a method as this process's owner.
     pub(crate) async fn dispatch(&self, method: &str, params: Value) -> Value {
-        self.dispatch_for(Component::method_owner(method), method, params)
-            .await
+        let owner = self
+            .owner
+            .unwrap_or_else(|| Component::method_owner(method));
+        self.dispatch_for(owner, method, params).await
+    }
+
+    pub(crate) async fn dispatch_power(&self, method: &str, params: Value) -> Value {
+        self.dispatch_for(Component::Power, method, params).await
     }
 
     async fn route_bar(&self, method: &str, params: Value) -> Value {

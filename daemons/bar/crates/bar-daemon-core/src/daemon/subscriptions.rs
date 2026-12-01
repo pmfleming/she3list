@@ -8,14 +8,11 @@ use zbus::{message::Header, object_server::SignalEmitter};
 
 use crate::{
     api::{self, ApiService},
-    component::Component,
     protocol::{self, read_wire::Event},
     state::StateStore,
 };
 
 pub(super) struct BarDaemon {
-    /// `None` serves every owner's methods (in-process tests).
-    owner: Option<Component>,
     boundary: shelllist_daemon_tokio::ServiceBoundary,
     api: Arc<ApiService>,
     operations: super::battery_operations::Operations,
@@ -25,14 +22,8 @@ pub(super) struct BarDaemon {
 }
 
 impl BarDaemon {
-    #[cfg(test)]
     pub(super) fn new(api: ApiService, state: StateStore) -> Self {
-        Self::with_owner(api, state, None)
-    }
-
-    pub(super) fn with_owner(api: ApiService, state: StateStore, owner: Option<Component>) -> Self {
         Self {
-            owner,
             boundary: shelllist_daemon_tokio::ServiceBoundary::with_limits(
                 shelllist_daemon_core::ApiIdentity::new(protocol::NAME, protocol::VERSION as u32),
                 64,
@@ -112,11 +103,8 @@ impl BarDaemon {
             );
         }
         let api = self.api.clone();
-        let owner = self
-            .owner
-            .unwrap_or_else(|| Component::method_owner(method));
         let method = method.to_owned();
-        let call = async move { api.dispatch_for(owner, &method, params).await };
+        let call = async move { api.dispatch(&method, params).await };
         if policy.is_some() {
             admitted.run(Box::pin(call)).await
         } else {
