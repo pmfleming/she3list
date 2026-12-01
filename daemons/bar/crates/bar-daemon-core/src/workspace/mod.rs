@@ -135,7 +135,9 @@ pub(crate) fn contract<P: schemars::JsonSchema>(method: &str) -> Value {
 struct Loaded {
     journal: Journal,
     path: PathBuf,
-    poisoned: bool,
+    /// A save failed, so memory may differ from disk. Nothing more is written
+    /// from this copy; the next operation reloads the journal instead.
+    stale: bool,
     pins_cleaned: bool,
     empty_since: handoff::EmptySince,
 }
@@ -165,11 +167,12 @@ impl Default for Service {
 impl Loaded {
     async fn save(&mut self) -> Result<()> {
         ensure!(
-            !self.poisoned,
-            "workspace journal requires restart after persistence failure"
+            !self.stale,
+            "workspace journal must be reloaded after a persistence failure"
         );
         if let Err(error) = self.journal.save(&self.path).await {
-            self.poisoned = true;
+            tracing::warn!(error = %format_args!("{error:#}"), "workspace journal could not be saved; reloading it on the next operation");
+            self.stale = true;
             return Err(error);
         }
         Ok(())
@@ -185,6 +188,15 @@ impl Service {
         slot: &'a mut Option<Loaded>,
         snapshot: &compositor::Snapshot,
     ) -> Result<&'a mut Loaded> {
+        // Recover from a failed save the way a restart would: reload what is
+        // durably on disk, where load fences every earlier placement writer
+        // and pending close. Effects only follow a successful save, so nothing
+        // unrecorded was dispatched. If disk is still failing, this fails too
+        // and the next operation tries again.
+        if slot.as_ref().is_some_and(|loaded| loaded.stale) {
+            tracing::info!("reloading the workspace journal after a persistence failure");
+            *slot = None;
+        }
         if slot.is_none() {
             let root = self
                 .journal_root
@@ -199,14 +211,13 @@ impl Service {
             *slot = Some(Loaded {
                 journal,
                 path,
-                poisoned: false,
+                stale: false,
                 pins_cleaned: false,
                 empty_since: Default::default(),
             });
             slot.as_mut().unwrap().save().await?;
         }
         let loaded = slot.as_mut().unwrap();
-        ensure!(!loaded.poisoned, "workspace journal unavailable");
         ensure!(
             loaded.journal.session == snapshot.session,
             "compositor session changed"
@@ -543,7 +554,9 @@ impl Service {
             request.origin.len() <= 256 && request.icon.len() <= 256,
             "origin exceeds limit"
         );
-        loaded.journal.admit(&request.request_id)?;
+        loaded
+            .journal
+            .admit(&request.request_id, crate::time::unix_ms())?;
         let id = match request.workspace_id {
             Some(id) => {
                 ensure!(
@@ -845,7 +858,9 @@ impl Service {
         }) {
             return Ok(serde_json::to_value(record)?);
         }
-        loaded.journal.admit(&request.request_id)?;
+        loaded
+            .journal
+            .admit(&request.request_id, crate::time::unix_ms())?;
         let prefix = format!(
             "{PIN_PREFIX}close-{}",
             crate::state::publication::Publication::new().epoch

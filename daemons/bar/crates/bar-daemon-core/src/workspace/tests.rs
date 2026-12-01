@@ -1077,7 +1077,7 @@ async fn lost_close_reply_recovers_without_dispatching_again_or_sweeping_new_arr
 }
 
 #[tokio::test]
-async fn journal_failure_poisoning_prevents_effects_and_stale_context_is_rejected() {
+async fn journal_failure_recovers_by_reloading_and_stale_context_is_rejected() {
     let fixture = Fixture::new().await;
     fixture
         .service
@@ -1094,30 +1094,45 @@ async fn journal_failure_poisoning_prevents_effects_and_stale_context_is_rejecte
             .await
             .is_err()
     );
+    let before = fixture.create("before-failure").await;
+    assert_eq!(before["released"], false);
     let directory = fixture.root.path().join("bar-daemon");
     std::fs::rename(&directory, fixture.root.path().join("saved")).unwrap();
     std::fs::write(&directory, b"not a directory").unwrap();
-    assert!(
-        fixture
-            .service
-            .call(
-                "workspace.create",
-                serde_json::to_value(Fixture::request("failure")).unwrap()
-            )
-            .await
-            .is_err()
-    );
+    for key in ["failure", "still-failing"] {
+        assert!(
+            fixture
+                .service
+                .call(
+                    "workspace.create",
+                    serde_json::to_value(Fixture::request(key)).unwrap()
+                )
+                .await
+                .is_err(),
+            "nothing is admitted while the journal cannot be saved"
+        );
+    }
     std::fs::remove_file(&directory).unwrap();
     std::fs::rename(fixture.root.path().join("saved"), &directory).unwrap();
+    // No restart: the next operation reloads the durable journal.
+    let recovered = fixture.create("recovered").await;
+    assert_eq!(recovered["status"], "reserved");
+    let lookup = |key: &str| {
+        fixture.service.call(
+            "workspace.operation.get",
+            json!({"session":"test","request_id":key}),
+        )
+    };
+    let fenced = lookup("before-failure").await.unwrap();
+    assert_eq!(fenced["status"], "unknown", "reload fences like a restart");
+    assert_eq!(fenced["released"], true);
     assert!(
-        fixture
-            .service
-            .call(
-                "workspace.create",
-                serde_json::to_value(Fixture::request("poisoned")).unwrap()
-            )
-            .await
-            .is_err()
+        lookup("failure").await.is_err(),
+        "an unsaved admission never resurfaces"
+    );
+    assert_ne!(
+        recovered["lease"]["workspace_id"], before["lease"]["workspace_id"],
+        "allocation stays monotonic across the reload"
     );
     fixture.assert_read_only_requests().await;
 }
