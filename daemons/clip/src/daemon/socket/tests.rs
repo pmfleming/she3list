@@ -86,7 +86,7 @@ impl Fixture {
         .await
         .unwrap();
         let (stop, stopped) = oneshot::channel();
-        let service = Arc::new(Service(self.server.clone()));
+        let service = Arc::new(Service::new(&self.server).await.unwrap());
         let task =
             tokio::spawn(
                 listener.serve(service, crate::client::ClipCorrelation, config, async {

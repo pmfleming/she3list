@@ -1,33 +1,49 @@
 //! Direct in-process ingress through the same admitted service as D-Bus.
 use super::{Caller, ClipDaemon, OBJECT_PATH};
 use anyhow::Result;
-use serde_json::Value;
-use shelllist_daemon_tokio::{JsonlListener, JsonlSocketConfig, LocalJsonlService, SocketSession};
+use serde_json::{Value, value::RawValue};
+use shelllist_daemon_tokio::{
+    JsonPayload, JsonlListener, JsonlSocketConfig, LocalJsonlService, SocketSession,
+};
 use std::sync::Arc;
+use zbus::object_server::InterfaceRef;
 
 #[cfg(test)]
 mod tests;
 
-struct Service(zbus::Connection);
+struct Service(InterfaceRef<ClipDaemon>);
+impl Service {
+    /// The interface must already be exported; it is resolved once, not per call.
+    async fn new(connection: &zbus::Connection) -> Result<Self> {
+        Ok(Self(
+            connection
+                .object_server()
+                .interface::<_, ClipDaemon>(OBJECT_PATH)
+                .await?,
+        ))
+    }
+}
 impl LocalJsonlService for Service {
-    async fn call(&self, session: &SocketSession, method: &str, params: Value) -> Result<Value> {
-        let interface = self
-            .0
-            .object_server()
-            .interface::<_, ClipDaemon>(OBJECT_PATH)
-            .await?;
-        let daemon = interface.get().await;
+    /// The clipboard service works on values: the parameter text is parsed
+    /// once, and the reply value is encoded once, by the socket writer.
+    async fn call(
+        &self,
+        session: &SocketSession,
+        method: &str,
+        params: &RawValue,
+    ) -> Result<JsonPayload> {
+        // Valid JSON by construction; only an out-of-range number can fail.
+        let Ok(params) = serde_json::from_str::<Value>(params.get()) else {
+            return Ok(super::api::error("validation-error", "Invalid params JSON".into()).into());
+        };
+        let daemon = self.0.get().await;
         Ok(daemon
             .call_value(method, params, Caller::Socket(session.clone()))
-            .await)
+            .await
+            .into())
     }
     async fn subscribe(&self, session: &SocketSession, streams: Vec<String>) -> Result<Value> {
-        let interface = self
-            .0
-            .object_server()
-            .interface::<_, ClipDaemon>(OBJECT_PATH)
-            .await?;
-        let daemon = interface.get().await;
+        let daemon = self.0.get().await;
         let lifetime = session.clone();
         Ok(serde_json::from_str(
             &daemon
@@ -41,30 +57,13 @@ impl LocalJsonlService for Service {
         )?)
     }
     async fn cancel(&self, session: &SocketSession, id: &str) -> Result<Value> {
-        let interface = self
-            .0
-            .object_server()
-            .interface::<_, ClipDaemon>(OBJECT_PATH)
-            .await?;
-        let daemon = interface.get().await;
+        let daemon = self.0.get().await;
         Ok(serde_json::from_str(
             &daemon.cancel_owned(id, Some(session.owner())).await,
         )?)
     }
     async fn disconnected(&self, session: &SocketSession) {
-        if let Ok(interface) = self
-            .0
-            .object_server()
-            .interface::<_, ClipDaemon>(OBJECT_PATH)
-            .await
-        {
-            interface
-                .get()
-                .await
-                .api
-                .release_owner(session.owner())
-                .await;
-        }
+        self.0.get().await.api.release_owner(session.owner()).await;
     }
 }
 fn config() -> JsonlSocketConfig {
@@ -85,7 +84,7 @@ pub(super) async fn listen(
     JsonlListener::bind(std::path::Path::new(&runtime), "clip-daemon")
         .await?
         .serve(
-            Arc::new(Service(connection)),
+            Arc::new(Service::new(&connection).await?),
             crate::client::ClipCorrelation,
             config(),
             stop,

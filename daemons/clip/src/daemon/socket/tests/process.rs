@@ -230,9 +230,18 @@ struct GatedService {
     phase: String,
 }
 impl LocalJsonlService for GatedService {
-    async fn call(&self, session: &SocketSession, method: &str, params: Value) -> Result<Value> {
+    async fn call(
+        &self,
+        session: &SocketSession,
+        method: &str,
+        params: &serde_json::value::RawValue,
+    ) -> Result<shelllist_daemon_tokio::JsonPayload> {
         self.backend.audit("owner", session.owner());
-        let response = self.service.call(session, method, params).await?;
+        let shelllist_daemon_tokio::JsonPayload::Value(response) =
+            self.service.call(session, method, params).await?
+        else {
+            anyhow::bail!("the clipboard service replies with values");
+        };
         let hold = (self.phase == "pre-ack" && method == "clipboard.capture.interactive")
             || (["publication", "paste-prepared"].contains(&self.phase.as_str())
                 && method == "clipboard.entry.action")
@@ -248,7 +257,7 @@ impl LocalJsonlService for GatedService {
             // the shared listener has not received the response to encode/send.
             std::future::pending::<()>().await;
         }
-        Ok(response)
+        Ok(response.into())
     }
     async fn subscribe(&self, session: &SocketSession, streams: Vec<String>) -> Result<Value> {
         self.service.subscribe(session, streams).await
@@ -312,7 +321,7 @@ async fn private_daemon_child() {
         listener
             .serve(
                 Arc::new(GatedService {
-                    service: Service(server),
+                    service: Service::new(&server).await.unwrap(),
                     backend,
                     directory,
                     phase: std::env::var("CLIP_CRASH_PHASE").unwrap(),

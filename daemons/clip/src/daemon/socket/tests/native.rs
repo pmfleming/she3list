@@ -19,7 +19,13 @@ struct Probe {
     large: bool,
 }
 impl LocalJsonlService for Probe {
-    async fn call(&self, session: &SocketSession, method: &str, params: Value) -> Result<Value> {
+    async fn call(
+        &self,
+        session: &SocketSession,
+        method: &str,
+        params: &serde_json::value::RawValue,
+    ) -> Result<shelllist_daemon_tokio::JsonPayload> {
+        let mut params: Value = serde_json::from_str(params.get())?;
         ensure!(
             ["clipboard.history.query", "clipboard.history.revision"].contains(&method),
             "private probe attempted an effect"
@@ -47,12 +53,12 @@ impl LocalJsonlService for Probe {
         }
         // This field qualifies transport framing, not the strict public DTO.
         // Never relax production query validation for a test-only payload.
-        let mut params = params;
         params
             .as_object_mut()
             .context("query object")?
             .remove("probe_padding");
-        let response = self.service.call(session, method, params).await?;
+        let params = serde_json::value::RawValue::from_string(params.to_string())?;
+        let response = self.service.call(session, method, &params).await?;
         if (self.large && reads == 2) || (!self.large && reads == 8) {
             if !self.large {
                 self.backend
@@ -64,13 +70,7 @@ impl LocalJsonlService for Probe {
                 .history_observation()
                 .await
                 .map_err(|_| anyhow::anyhow!("fixture history observation failed"))?;
-            let interface = self
-                .service
-                .0
-                .object_server()
-                .interface::<_, ClipDaemon>(OBJECT_PATH)
-                .await?;
-            let daemon = interface.get().await;
+            let daemon = self.service.0.get().await;
             let _ =
                 daemon
                     .history_events
@@ -144,7 +144,7 @@ async fn native_case(
     let (stop, stopped) = oneshot::channel();
     let serving = tokio::spawn(listener.serve(
         Arc::new(Probe {
-            service: Service(fixture.server.clone()),
+            service: Service::new(&fixture.server).await?,
             api: fixture.api.clone(),
             backend,
             audit: audit.clone(),
