@@ -1,81 +1,97 @@
-use serde_json::json;
-use storage_daemon::{model::*, service::Service, state};
+use serde_json::{Value, json};
+use std::{fs, path::Path, sync::atomic::AtomicBool};
+use storage_daemon::{
+    model::{Candidate, Config, Policy, Run, Snapshot, now, plan},
+    scan,
+    service::Service,
+    state,
+};
+use tempfile::TempDir;
 
-#[test]
-fn policy_changes_keep_measurements_and_invalidate_only_the_manual_revision() {
+fn setup(shutdown_enabled: bool) -> (TempDir, Config) {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
     let config = Config {
         home: home.clone(),
         workspace_roots: vec![home.join("Projects")],
         observation_roots: vec![],
-        policy: Policy::default(),
+        policy: Policy {
+            shutdown_enabled,
+            ..Default::default()
+        },
     };
+    (temp, config)
+}
+fn snapshot_path(config: &Config) -> std::path::PathBuf {
+    state::directory(config).join("snapshot.json")
+}
+fn profile(config: &Config) -> std::path::PathBuf {
+    let profile = config.workspace_roots[0].join("p/target/debug");
+    fs::create_dir_all(profile.join("deps")).unwrap();
+    fs::write(profile.join(".cargo-lock"), "").unwrap();
+    fs::write(profile.join("deps/artifact"), "artifact").unwrap();
+    profile
+}
+fn set_aside(directory: &Path, name: &str) -> Vec<String> {
+    fs::read_dir(directory)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(&format!("{name}.unreadable-")))
+        .collect()
+}
+fn get_state(service: &std::sync::Arc<Service>) -> Value {
+    service.dispatch("storage.getState", json!({})).unwrap()
+}
+fn set_policy(service: &std::sync::Arc<Service>, policy: &Policy) {
+    let policy = serde_json::to_value(policy).unwrap();
+    service.dispatch("storage.setPolicy", policy).unwrap();
+}
+fn shutdown_enabled(config: &Config) -> bool {
+    state::policy(config, state::Access::Locked).shutdown_enabled
+}
+
+#[test]
+fn policy_changes_keep_measurements_and_invalidate_only_the_manual_revision() {
+    let (_temp, config) = setup(false);
     let original = Snapshot {
         revision: "previous".into(),
         scanned_at: 123,
         complete: true,
         ..Default::default()
     };
-    let path = state::directory(&config).join("snapshot.json");
+    let path = snapshot_path(&config);
     state::save(&path, &original).unwrap();
     let service = Service::new(config.clone()).unwrap();
-    service
-        .dispatch(
-            "storage.setPolicy",
-            serde_json::to_value(&config.policy).unwrap(),
-        )
-        .unwrap();
-    assert_eq!(
-        state::load::<Snapshot>(&path).unwrap().unwrap().revision,
-        "previous"
-    );
+    let revision = || state::load::<Snapshot>(&path).unwrap().unwrap().revision;
+    set_policy(&service, &config.policy);
+    assert_eq!(revision(), "previous");
     let mut policy = config.policy.clone();
-    policy.shutdown_enabled = false;
-    service
-        .dispatch("storage.setPolicy", serde_json::to_value(&policy).unwrap())
-        .unwrap();
     policy.shutdown_enabled = true;
-    service
-        .dispatch("storage.setPolicy", serde_json::to_value(&policy).unwrap())
-        .unwrap();
+    set_policy(&service, &policy);
     let saved = state::load::<Snapshot>(&path).unwrap().unwrap();
     assert_eq!(saved.scanned_at, 123);
     assert_ne!(saved.revision, "previous");
-    assert!(state::policy(&config, state::Access::Locked).shutdown_enabled);
-    assert!(
-        service
-            .dispatch("storage.clean", json!({"revision":"previous"}))
-            .is_err()
-    );
+    assert!(shutdown_enabled(&config));
+    let clean = |revision: &str| service.dispatch("storage.clean", json!({ "revision": revision }));
+    assert!(clean("previous").is_err());
 }
 
 #[test]
 fn service_starts_during_external_work_and_defers_checkpoint_recovery() {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().canonicalize().unwrap();
-    let config = Config {
-        home: home.clone(),
-        workspace_roots: vec![home.join("Projects")],
-        observation_roots: vec![],
-        policy: Policy::default(),
-    };
+    let (_temp, config) = setup(false);
     let lock = state::lock(&config).unwrap();
     let checkpoint = state::directory(&config).join("running.json");
-    state::save(
-        &checkpoint,
-        &Run {
-            removed: 7,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let dead = Run {
+        removed: 7,
+        ..Default::default()
+    };
+    state::save(&checkpoint, &dead).unwrap();
     let service = Service::new(config.clone()).unwrap();
     assert!(checkpoint.exists());
-    let busy = service.dispatch("storage.getState", json!({})).unwrap();
-    assert_eq!(busy["busy"], "external inventory or cleanup");
+    assert_eq!(get_state(&service)["busy"], "external inventory or cleanup");
     assert!(service.dispatch("storage.scan", json!({})).is_err());
-    let config_path = home.join("config.json");
+    let config_path = config.home.join("config.json");
     state::save(&config_path, &config).unwrap();
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_storage-daemon"))
         .arg("inventory")
@@ -87,7 +103,7 @@ fn service_starts_during_external_work_and_defers_checkpoint_recovery() {
         "Scheduled inventory should yield to existing work"
     );
     drop(lock);
-    let idle = service.dispatch("storage.getState", json!({})).unwrap();
+    let idle = get_state(&service);
     assert_eq!(idle["busy"], "");
     assert_eq!(idle["history"][0]["removed"], 7);
     assert_eq!(idle["history"][0]["cancelled"], true);
@@ -96,142 +112,89 @@ fn service_starts_during_external_work_and_defers_checkpoint_recovery() {
 
 #[test]
 fn state_previews_what_shutdown_would_select_beyond_the_manual_plan() {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().canonicalize().unwrap();
-    let config = Config {
-        home: home.clone(),
-        workspace_roots: vec![home.join("Projects")],
-        observation_roots: vec![],
-        policy: Policy {
-            shutdown_enabled: true,
-            ..Default::default()
-        },
-    };
+    let (_temp, config) = setup(true);
     // In use when measured: kept by the manual plan, retried at shutdown.
     let snapshot = Snapshot {
         revision: "measured".into(),
         scanned_at: 123,
         complete: true,
         candidates: vec![Candidate {
-            path: home.join("Projects/p/target/debug"),
-            project: home.join("Projects/p"),
+            path: config.home.join("Projects/p/target/debug"),
+            project: config.home.join("Projects/p"),
             kind: "cargo".into(),
             bytes: 4096,
             newest: 1,
-            fingerprint: 0,
-            eligible: false,
-            protected: false,
             activity_blocked: true,
             reason: "Active build or unavailable Cargo lock".into(),
+            ..Default::default()
         }],
         ..Default::default()
     };
-    state::save(&state::directory(&config).join("snapshot.json"), &snapshot).unwrap();
+    state::save(&snapshot_path(&config), &snapshot).unwrap();
     let service = Service::new(config.clone()).unwrap();
-    let state = service.dispatch("storage.getState", json!({})).unwrap();
+    let state = get_state(&service);
     assert_eq!(state["snapshot"]["candidates"][0]["eligible"], false);
-    assert_eq!(state["shutdown_preview"]["bytes"], 4096);
-    assert_eq!(state["shutdown_preview"]["candidates"], 1);
+    assert_eq!(
+        state["shutdown_preview"],
+        json!({"bytes": 4096, "candidates": 1})
+    );
     let mut policy = config.policy.clone();
     policy.shutdown_enabled = false;
-    service
-        .dispatch("storage.setPolicy", serde_json::to_value(&policy).unwrap())
-        .unwrap();
-    let state = service.dispatch("storage.getState", json!({})).unwrap();
-    assert!(state["shutdown_preview"].is_null());
+    set_policy(&service, &policy);
+    assert!(get_state(&service)["shutdown_preview"].is_null());
 }
 
 #[test]
 fn shutdown_cleanup_starts_off_and_the_panel_write_path_enables_it() {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().canonicalize().unwrap();
-    let config = Config {
-        home: home.clone(),
-        workspace_roots: vec![home.join("Projects")],
-        observation_roots: vec![],
-        policy: Policy::default(),
-    };
+    let (_temp, config) = setup(false);
     let service = Service::new(config.clone()).unwrap();
-    let state = service.dispatch("storage.getState", json!({})).unwrap();
+    let state = get_state(&service);
     assert_eq!(state["policy"]["shutdown_enabled"], false);
     // The panel sends the policy it was given with one field changed.
     let mut policy = state["policy"].clone();
     policy["shutdown_enabled"] = json!(true);
     service.dispatch("storage.setPolicy", policy).unwrap();
-    assert!(state::policy(&config, state::Access::Locked).shutdown_enabled);
-    let state = service.dispatch("storage.getState", json!({})).unwrap();
-    assert_eq!(state["policy"]["shutdown_enabled"], true);
-}
-
-fn set_aside(directory: &std::path::Path, name: &str) -> Vec<String> {
-    std::fs::read_dir(directory)
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with(&format!("{name}.unreadable-")))
-        .collect()
+    assert!(shutdown_enabled(&config));
+    assert_eq!(get_state(&service)["policy"]["shutdown_enabled"], true);
 }
 
 #[test]
 fn unreadable_state_is_set_aside_and_the_daemon_starts_with_shutdown_cleanup_off() {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().canonicalize().unwrap();
     // Even with an administrator opt-in, a corrupt saved choice means off.
-    let config = Config {
-        home: home.clone(),
-        workspace_roots: vec![home.join("Projects")],
-        observation_roots: vec![],
-        policy: Policy {
-            shutdown_enabled: true,
-            ..Default::default()
-        },
-    };
+    let (_temp, config) = setup(true);
     let directory = state::directory(&config);
-    std::fs::create_dir_all(&directory).unwrap();
-    for (name, contents) in [
+    fs::create_dir_all(&directory).unwrap();
+    let files = [
         ("snapshot.json", "garbage"),
         ("policy.json", "{"),
         ("history.json", "[1,"),
         ("running.json", "nope"),
         ("resume.json", "{\"path\":"),
-    ] {
-        std::fs::write(directory.join(name), contents).unwrap();
+    ];
+    for (name, contents) in files {
+        fs::write(directory.join(name), contents).unwrap();
     }
     let service = Service::new(config.clone()).unwrap();
-    let state = service.dispatch("storage.getState", json!({})).unwrap();
+    let state = get_state(&service);
     assert!(state["snapshot"].is_null());
     assert_eq!(state["policy"]["shutdown_enabled"], false);
     assert_eq!(state["history"], json!([]));
     assert_eq!(state["interrupted"], json!([]));
     assert!(state["shutdown_preview"].is_null());
-    for name in [
-        "snapshot.json",
-        "policy.json",
-        "history.json",
-        "running.json",
-        "resume.json",
-    ] {
+    for (name, _) in files {
         assert_eq!(set_aside(&directory, name).len(), 1, "{name}");
     }
     // The off state replaced the unreadable policy; it does not fall back to
     // the configured opt-in on the next read.
-    assert!(!state::policy(&config, state::Access::Locked).shutdown_enabled);
-    let again = service.dispatch("storage.getState", json!({})).unwrap();
-    assert_eq!(again["policy"]["shutdown_enabled"], false);
+    assert!(!shutdown_enabled(&config));
+    assert_eq!(get_state(&service)["policy"]["shutdown_enabled"], false);
 }
 
 #[test]
 fn saved_policy_tolerates_unknown_fields_but_not_bad_values_and_requests_stay_strict() {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().canonicalize().unwrap();
-    let config = Config {
-        home: home.clone(),
-        workspace_roots: vec![home.join("Projects")],
-        observation_roots: vec![],
-        policy: Policy::default(),
-    };
+    let (_temp, config) = setup(false);
     let directory = state::directory(&config);
-    std::fs::create_dir_all(&directory).unwrap();
+    fs::create_dir_all(&directory).unwrap();
     // Written by a newer version before a rollback.
     let mut newer = serde_json::to_value(Policy {
         shutdown_enabled: true,
@@ -240,51 +203,99 @@ fn saved_policy_tolerates_unknown_fields_but_not_bad_values_and_requests_stay_st
     })
     .unwrap();
     newer["future_option"] = json!("kept by the newer version");
-    std::fs::write(directory.join("policy.json"), newer.to_string()).unwrap();
+    fs::write(directory.join("policy.json"), newer.to_string()).unwrap();
     let policy = state::policy(&config, state::Access::Locked);
     assert!(policy.shutdown_enabled);
     assert_eq!(policy.warm_hours, 48);
     assert!(set_aside(&directory, "policy.json").is_empty());
     // Values are still validated: an out-of-range policy is set aside, off.
-    std::fs::write(
+    fs::write(
         directory.join("policy.json"),
         r#"{"shutdown_enabled":true,"project_budget_gib":0}"#,
     )
     .unwrap();
-    assert!(!state::policy(&config, state::Access::Locked).shutdown_enabled);
+    assert!(!shutdown_enabled(&config));
     assert_eq!(set_aside(&directory, "policy.json").len(), 1);
-    // Requests still reject fields the daemon does not know.
+    // Requests still reject fields the daemon does not know, and bad values.
     let service = Service::new(config.clone()).unwrap();
-    let mut request = serde_json::to_value(Policy::default()).unwrap();
-    request["future_option"] = json!(1);
-    assert!(service.dispatch("storage.setPolicy", request).is_err());
-    let mut request = serde_json::to_value(Policy::default()).unwrap();
-    request["shutdown_enabled"] = json!(true);
-    service.dispatch("storage.setPolicy", request).unwrap();
-    assert!(state::policy(&config, state::Access::Locked).shutdown_enabled);
+    let request = |field: &str, value: Value| {
+        let mut request = serde_json::to_value(Policy::default()).unwrap();
+        request[field] = value;
+        service.dispatch("storage.setPolicy", request)
+    };
+    assert!(request("future_option", json!(1)).is_err());
+    assert!(request("warm_hours", json!(0)).is_err());
+    request("shutdown_enabled", json!(true)).unwrap();
+    assert!(shutdown_enabled(&config));
+}
+
+#[test]
+fn requests_reject_unknown_methods_and_parameters() {
+    let (_temp, config) = setup(false);
+    let service = Service::new(config).unwrap();
+    for (method, params) in [
+        ("storage.delete", json!({})),
+        ("storage.getState", json!({"verbose": true})),
+        ("storage.cancel", json!({"now": true})),
+        ("storage.scan", json!({"path": "/"})),
+        ("storage.clean", json!({})),
+    ] {
+        assert!(service.dispatch(method, params).is_err(), "{method}");
+    }
+    let cancel = service.dispatch("storage.cancel", json!({})).unwrap();
+    assert_eq!(cancel["cancelling"], false);
+}
+
+// Poll as the panel does until the accepted operation has published.
+async fn settled(service: &std::sync::Arc<Service>) -> Value {
+    for _ in 0..1000 {
+        let state = get_state(service);
+        if state["busy"] == "" {
+            return state;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("operation did not finish");
+}
+
+#[tokio::test]
+async fn accepted_operations_run_in_the_background_and_publish_their_outcome() {
+    let (_temp, config) = setup(false);
+    let profile = profile(&config);
+    // A reviewed preview in which the profile has aged out.
+    let mut preview = scan::scan(&config, &config.policy, &AtomicBool::new(false)).unwrap();
+    preview.candidates[0].newest = 1;
+    plan(&mut preview, &config.policy, now());
+    assert!(preview.candidates[0].eligible);
+    state::save(&snapshot_path(&config), &preview).unwrap();
+    let service = Service::new(config.clone()).unwrap();
+    let accepted = service.dispatch("storage.clean", json!({"revision": preview.revision}));
+    assert_eq!(accepted.unwrap(), json!({"accepted": true}));
+    let state = settled(&service).await;
+    assert_eq!(state["error"], "", "{state}");
+    assert_eq!(state["history"][0]["removed"], 1);
+    assert_eq!(state["history"][0]["trigger"], "manual");
+    assert!(!profile.join("deps/artifact").exists());
+    // The follow-up inventory replaced the reviewed preview.
+    let refreshed = state["snapshot"]["revision"].as_str().unwrap();
+    assert_ne!(refreshed, preview.revision);
+    let saved = state::load::<Snapshot>(&snapshot_path(&config)).unwrap();
+    assert_eq!(saved.unwrap().revision, refreshed);
+    // A scan alone deletes nothing and records no run.
+    assert!(service.dispatch("storage.scan", json!({})).is_ok());
+    let state = settled(&service).await;
+    assert_eq!(state["history"].as_array().unwrap().len(), 1);
+    assert_eq!(state["snapshot"]["complete"], true);
 }
 
 #[test]
 fn timer_and_shutdown_commands_survive_unreadable_state() {
-    let temp = tempfile::tempdir().unwrap();
-    let home = temp.path().canonicalize().unwrap();
-    let config = Config {
-        home: home.clone(),
-        workspace_roots: vec![home.join("Projects")],
-        observation_roots: vec![],
-        policy: Policy {
-            shutdown_enabled: true,
-            ..Default::default()
-        },
-    };
-    let profile = home.join("Projects/p/target/debug");
-    std::fs::create_dir_all(profile.join("deps")).unwrap();
-    std::fs::write(profile.join(".cargo-lock"), "").unwrap();
-    std::fs::write(profile.join("deps/artifact"), "artifact").unwrap();
-    let config_path = home.join("config.json");
+    let (_temp, config) = setup(true);
+    let profile = profile(&config);
+    let config_path = config.home.join("config.json");
     state::save(&config_path, &config).unwrap();
     let directory = state::directory(&config);
-    std::fs::create_dir_all(&directory).unwrap();
+    fs::create_dir_all(&directory).unwrap();
     let command = |mode: &str| {
         std::process::Command::new(env!("CARGO_BIN_EXE_storage-daemon"))
             .arg(mode)
@@ -293,21 +304,25 @@ fn timer_and_shutdown_commands_survive_unreadable_state() {
             .unwrap()
     };
     // Shutdown with an unreadable policy: off, nothing deleted, no failure.
-    std::fs::write(directory.join("policy.json"), "{").unwrap();
+    fs::write(directory.join("policy.json"), "{").unwrap();
     let output = command("shutdown");
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty());
     assert!(profile.join("deps/artifact").exists());
     // The timer inventory replaces an unreadable snapshot.
-    std::fs::write(directory.join("snapshot.json"), "garbage").unwrap();
-    std::fs::write(directory.join("history.json"), "garbage").unwrap();
+    fs::write(directory.join("snapshot.json"), "garbage").unwrap();
+    fs::write(directory.join("history.json"), "garbage").unwrap();
     let output = command("inventory");
     assert!(output.status.success(), "{output:?}");
-    let snapshot: Snapshot = state::load(&directory.join("snapshot.json"))
-        .unwrap()
-        .unwrap();
+    let snapshot: Snapshot = state::load(&snapshot_path(&config)).unwrap().unwrap();
     assert_eq!(snapshot.candidates.len(), 1);
     assert_eq!(set_aside(&directory, "snapshot.json").len(), 0);
+    // The manual scan prints an inventory and an unknown command fails.
+    let output = command("scan");
+    assert!(output.status.success(), "{output:?}");
+    let printed: Snapshot = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(printed.candidates.len(), 1);
+    assert!(!command("purge").status.success());
     // Armed shutdown with a corrupt inventory: set aside, nothing deleted,
     // recorded as an attempt that could not run (history restarted).
     let armed = Policy {
@@ -315,7 +330,7 @@ fn timer_and_shutdown_commands_survive_unreadable_state() {
         ..Default::default()
     };
     state::save(&directory.join("policy.json"), &armed).unwrap();
-    std::fs::write(directory.join("snapshot.json"), "garbage").unwrap();
+    fs::write(directory.join("snapshot.json"), "garbage").unwrap();
     let output = command("shutdown");
     assert!(!output.status.success());
     assert!(profile.join("deps/artifact").exists());

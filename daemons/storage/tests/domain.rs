@@ -1,10 +1,14 @@
 use std::{
     fs,
-    os::unix::fs::{MetadataExt, symlink},
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
-use storage_daemon::{clean, model::*, scan, state};
+use storage_daemon::{
+    clean,
+    model::{Config, DAY, GIB, Policy, Run, Snapshot, now, plan},
+    scan, state,
+};
 use tempfile::TempDir;
 // Git child processes briefly inherit CLOEXEC descriptors before exec. Keep
 // independent fixtures from inheriting each other's deliberate lock handles;
@@ -29,13 +33,11 @@ fn fixture() -> (Fixture, Config) {
             ..Default::default()
         },
     };
-    (
-        Fixture {
-            _temp: temp,
-            _guard: guard,
-        },
-        config,
-    )
+    let fixture = Fixture {
+        _temp: temp,
+        _guard: guard,
+    };
+    (fixture, config)
 }
 fn profile(root: &Path, name: &str) -> PathBuf {
     let path = root.join(name).join("debug");
@@ -44,59 +46,62 @@ fn profile(root: &Path, name: &str) -> PathBuf {
     fs::write(path.join("deps/artifact"), vec![1u8; 8192]).unwrap();
     path
 }
+fn lock(path: &Path) -> fs::File {
+    let file = fs::File::open(path).unwrap();
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    file
+}
+fn measure(config: &Config) -> Snapshot {
+    scan::scan(config, &config.policy, &AtomicBool::new(false)).unwrap()
+}
 fn preview(config: &Config) -> Snapshot {
-    let mut s = scan::scan(config, &config.policy, &AtomicBool::new(false)).unwrap();
+    let mut s = measure(config);
     plan(&mut s, &config.policy, now() + 31 * DAY);
     s
 }
-fn execute(config: &Config, s: &Snapshot) -> Run {
+fn clean_as(config: &Config, s: &Snapshot, trigger: &str, cancel: bool) -> anyhow::Result<Run> {
+    let cancel = AtomicBool::new(cancel);
     clean::clean(
         config,
         &config.policy,
         s,
-        "manual",
-        &AtomicBool::new(false),
+        trigger,
+        &cancel,
         30,
         now() + 31 * DAY,
     )
-    .unwrap()
+}
+fn execute(config: &Config, s: &Snapshot) -> Run {
+    clean_as(config, s, "manual", false).unwrap()
+}
+fn history(config: &Config) -> Vec<Run> {
+    state::load(&state::directory(config).join("history.json"))
+        .unwrap()
+        .unwrap_or_default()
 }
 #[test]
-fn custom_profiles_are_discovered_and_cleaned_but_source_and_lock_remain() {
+fn custom_profiles_are_cleaned_but_source_locks_and_lock_data_remain() {
     let (_temp, c) = fixture();
     let p = profile(&c.workspace_roots[0], "project/quality-stage-2-build");
     let source = c.workspace_roots[0].join("project/Cargo.toml");
     fs::write(&source, "source").unwrap();
-    let s = preview(&c);
-    assert_eq!(s.candidates.len(), 1);
-    assert!(s.candidates[0].eligible);
-    let r = execute(&c, &s);
-    assert_eq!(r.removed, 1);
-    assert!(r.reclaimed >= 8192);
-    assert!(source.exists());
-    assert!(p.join(".cargo-lock").exists());
-    let history: Vec<Run> = state::load(&state::directory(&c).join("history.json"))
-        .unwrap()
-        .unwrap();
-    assert_eq!(history[0].removed, 1);
-}
-#[test]
-fn readonly_cargo_lock_data_does_not_block_artifact_cleanup() {
-    use std::os::unix::fs::PermissionsExt;
-    let (_temp, c) = fixture();
-    let p = profile(&c.workspace_roots[0], "project/target");
     let lock_data = p.join("deps/Cargo.lock");
     fs::write(&lock_data, "immutable lock data").unwrap();
     fs::set_permissions(&lock_data, fs::Permissions::from_mode(0o444)).unwrap();
     fs::set_permissions(p.join(".cargo-lock"), fs::Permissions::from_mode(0o444)).unwrap();
-    let run = execute(&c, &preview(&c));
-    assert_eq!(run.removed, 1);
-    assert_eq!(run.skipped, 0);
+    let s = preview(&c);
+    assert_eq!(s.candidates.len(), 1);
+    assert!(s.candidates[0].eligible);
+    let r = execute(&c, &s);
+    assert_eq!((r.removed, r.skipped), (1, 0), "{:?}", r.details);
+    assert!(r.reclaimed >= 8192);
+    assert!(source.exists());
+    assert!(p.join(".cargo-lock").exists());
     assert_eq!(
         fs::read_to_string(lock_data).unwrap(),
         "immutable lock data"
     );
-    assert!(p.join(".cargo-lock").exists());
+    assert_eq!(history(&c)[0].removed, 1);
 }
 
 #[test]
@@ -112,62 +117,37 @@ fn custom_named_profiles_and_cargo_auxiliary_outputs_are_reclaimable() {
     }
     let s = preview(&c);
     assert_eq!(s.candidates.len(), 3);
-    assert_eq!(
-        s.candidates
-            .iter()
-            .filter(|p| p.kind == "cargo-aux")
-            .count(),
-        2
-    );
+    let auxiliary = s.candidates.iter().filter(|p| p.kind == "cargo-aux");
+    assert_eq!(auxiliary.count(), 2);
     let run = execute(&c, &s);
-    assert_eq!(run.removed, 3);
-    assert_eq!(run.skipped, 0);
+    assert_eq!((run.removed, run.skipped), (3, 0));
 }
 
 #[test]
 fn cargo_registry_data_uses_native_locks_and_preserves_index_checkouts() {
     let (_temp, c) = fixture();
-    fs::create_dir_all(c.home.join(".cargo/registry/cache/index")).unwrap();
-    fs::create_dir_all(c.home.join(".cargo/registry/src/index/crate-1")).unwrap();
-    fs::create_dir_all(c.home.join(".cargo/registry/index/checkout/.git")).unwrap();
-    for file in [".package-cache", ".package-cache-mutate"] {
-        fs::write(c.home.join(".cargo").join(file), "").unwrap();
+    let registry = c.home.join(".cargo/registry");
+    for dir in ["cache/index", "src/index/crate-1", "index/checkout/.git"] {
+        fs::create_dir_all(registry.join(dir)).unwrap();
     }
-    fs::write(
-        c.home.join(".cargo/registry/cache/index/crate-1.crate"),
-        "archive",
-    )
-    .unwrap();
-    fs::write(
-        c.home.join(".cargo/registry/src/index/crate-1/Cargo.toml"),
-        "downloaded manifest",
-    )
-    .unwrap();
-    fs::write(
-        c.home.join(".cargo/registry/src/index/crate-1/lib.rs"),
-        "downloaded source",
-    )
-    .unwrap();
-    let index = c.home.join(".cargo/registry/index/checkout/.git/HEAD");
-    fs::write(&index, "index source").unwrap();
+    for (file, contents) in [
+        ("../.package-cache", ""),
+        ("../.package-cache-mutate", ""),
+        ("cache/index/crate-1.crate", "archive"),
+        ("src/index/crate-1/Cargo.toml", "downloaded manifest"),
+        ("src/index/crate-1/lib.rs", "downloaded source"),
+        ("index/checkout/.git/HEAD", "index source"),
+    ] {
+        fs::write(registry.join(file), contents).unwrap();
+    }
     let lock = fs::File::open(c.home.join(".cargo/.package-cache-mutate")).unwrap();
     rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
     let s = preview(&c);
     assert_eq!(s.candidates.len(), 2);
     assert!(s.candidates.iter().all(|p| p.activity_blocked));
     drop(lock);
-    let run = clean::clean(
-        &c,
-        &c.policy,
-        &s,
-        "shutdown",
-        &AtomicBool::new(false),
-        30,
-        now() + 31 * DAY,
-    )
-    .unwrap();
-    assert_eq!(run.removed, 3);
-    assert!(index.exists());
+    assert_eq!(clean_as(&c, &s, "shutdown", false).unwrap().removed, 3);
+    assert!(registry.join("index/checkout/.git/HEAD").exists());
 }
 
 #[test]
@@ -189,16 +169,12 @@ fn dependency_and_browser_downloads_are_recognized_without_following_links() {
     }
     let s = preview(&c);
     assert_eq!(s.candidates.len(), 2);
-    assert!(
-        s.candidates
-            .iter()
-            .any(|p| p.kind == "node-modules" && !p.protected)
-    );
-    assert!(
-        s.candidates
-            .iter()
-            .any(|p| p.kind == "playwright" && !p.protected)
-    );
+    for kind in ["node-modules", "playwright"] {
+        assert!(
+            s.candidates.iter().any(|p| p.kind == kind && !p.protected),
+            "{kind}"
+        );
+    }
     assert!(source.exists());
 }
 
@@ -224,40 +200,21 @@ fn active_cargo_lock_is_preserved_even_when_acquired_after_preview() {
     let (_temp, c) = fixture();
     let p = profile(&c.workspace_roots[0], "project/target");
     let s = preview(&c);
-    let lock = fs::File::open(p.join(".cargo-lock")).unwrap();
-    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let _lock = lock(&p.join(".cargo-lock"));
     let r = execute(&c, &s);
-    assert_eq!(r.removed, 0);
-    assert_eq!(r.skipped, 1);
+    assert_eq!((r.removed, r.skipped), (0, 1));
     assert!(p.join("deps/artifact").exists());
-    assert!(
-        scan::scan(&c, &c.policy, &AtomicBool::new(false))
-            .unwrap()
-            .candidates[0]
-            .activity_blocked
-    );
+    assert!(measure(&c).candidates[0].activity_blocked);
 }
 #[test]
 fn shutdown_rechecks_activity_without_expanding_a_manual_preview() {
     let (_temp, c) = fixture();
     let p = profile(&c.workspace_roots[0], "project/target");
-    let lock = fs::File::open(p.join(".cargo-lock")).unwrap();
-    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let lock = lock(&p.join(".cargo-lock"));
     let s = preview(&c);
     assert!(s.candidates[0].activity_blocked);
     assert!(!s.candidates[0].eligible);
-    let shutdown = |snapshot: &Snapshot| {
-        clean::clean(
-            &c,
-            &c.policy,
-            snapshot,
-            "shutdown",
-            &AtomicBool::new(false),
-            30,
-            now() + 31 * DAY,
-        )
-        .unwrap()
-    };
+    let shutdown = |snapshot: &Snapshot| clean_as(&c, snapshot, "shutdown", false).unwrap();
     assert_eq!(shutdown(&s).removed, 0);
     drop(lock);
     assert_eq!(execute(&c, &s).removed, 0);
@@ -292,25 +249,19 @@ fn source_manifests_nested_worktrees_and_git_tracked_files_are_protected() {
     }
     let repo = root.join("tracked");
     fs::create_dir(&repo).unwrap();
-    assert!(
-        std::process::Command::new("git")
-            .arg("init")
-            .arg(&repo)
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-    let p = profile(&repo, "target");
-    assert!(
-        std::process::Command::new("git")
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
             .arg("-C")
             .arg(&repo)
-            .args(["add", "target/debug/deps/artifact"])
-            .status()
+            .args(args)
+            .output()
             .unwrap()
-            .success()
-    );
+            .status;
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init"]);
+    let p = profile(&repo, "target");
+    git(&["add", "target/debug/deps/artifact"]);
     let s = preview(&c);
     assert!(s.candidates.iter().all(|c| c.protected && !c.eligible));
     assert_eq!(execute(&c, &s).removed, 0);
@@ -329,15 +280,14 @@ fn empty_home_git_does_not_disable_cache_measurement_and_hardlinks_are_counted_o
     let bytes = fs::metadata(p.join("deps/artifact")).unwrap().blocks() * 512;
     assert!(s.candidates[0].bytes < 2 * bytes + 12288);
     let run = execute(&c, &s);
-    assert_eq!(run.removed, 2);
-    assert_eq!(run.reclaimed, bytes);
+    assert_eq!((run.removed, run.reclaimed), (2, bytes));
 }
 #[test]
 fn warm_and_pinned_data_survive_and_small_profiles_obey_one_budget() {
     let (_temp, mut c) = fixture();
     profile(&c.workspace_roots[0], "a/target");
     profile(&c.workspace_roots[0], "b/target");
-    let mut s = scan::scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
+    let mut s = measure(&c);
     assert!(s.candidates.iter().all(|c| !c.eligible));
     c.policy.excluded_projects = vec![c.home.join("Projects/../elsewhere")];
     assert!(c.policy.validate().is_err());
@@ -346,7 +296,8 @@ fn warm_and_pinned_data_survive_and_small_profiles_obey_one_budget() {
         candidate.bytes = GIB * 3 / 4;
     }
     plan(&mut s, &c.policy, now() + 2 * DAY);
-    assert_eq!(s.candidates.iter().filter(|c| c.eligible).count(), 1);
+    let eligible = || s.candidates.iter().filter(|c| c.eligible).count();
+    assert_eq!(eligible(), 1);
     c.policy.excluded_projects = vec![c.workspace_roots[0].clone()];
     plan(&mut s, &c.policy, now() + 31 * DAY);
     assert!(s.candidates.iter().all(|c| !c.eligible));
@@ -356,45 +307,15 @@ fn cancellations_locks_and_shutdown_opt_out_produce_no_deletions() {
     let (_temp, mut c) = fixture();
     let p = profile(&c.workspace_roots[0], "target");
     let s = preview(&c);
-    let r = clean::clean(
-        &c,
-        &c.policy,
-        &s,
-        "manual",
-        &AtomicBool::new(true),
-        30,
-        now() + 31 * DAY,
-    )
-    .unwrap();
+    let r = clean_as(&c, &s, "manual", true).unwrap();
     assert!(r.cancelled);
     assert_eq!(r.removed, 0);
     assert!(!r.timed_out, "an explicit cancellation is not a time limit");
     let lock = state::lock(&c).unwrap();
-    assert!(
-        clean::clean(
-            &c,
-            &c.policy,
-            &s,
-            "manual",
-            &AtomicBool::new(false),
-            30,
-            now() + 31 * DAY
-        )
-        .is_err()
-    );
+    assert!(clean_as(&c, &s, "manual", false).is_err());
     drop(lock);
     c.policy.shutdown_enabled = false;
-    let r = clean::clean(
-        &c,
-        &c.policy,
-        &s,
-        "shutdown",
-        &AtomicBool::new(false),
-        30,
-        now() + 31 * DAY,
-    )
-    .unwrap();
-    assert_eq!(r.removed, 0);
+    assert_eq!(clean_as(&c, &s, "shutdown", false).unwrap().removed, 0);
     assert!(p.join("deps/artifact").exists());
 }
 #[test]
@@ -414,16 +335,21 @@ fn only_explicitly_completed_log_batches_are_eligible() {
     fs::write(logs.join("build.log"), "log data").unwrap();
     assert!(preview(&c).candidates.is_empty());
     fs::write(logs.join(".storage.lock"), "").unwrap();
-    fs::write(
-        logs.join(".storage-completed.json"),
-        format!("{{\"schema_version\":1,\"completed_at\":{}}}", now()),
-    )
-    .unwrap();
+    let completion = logs.join(".storage-completed.json");
+    for (completed_at, recognized) in [(0, false), (now() + DAY, false), (now(), true)] {
+        let marker = format!("{{\"schema_version\":1,\"completed_at\":{completed_at}}}");
+        fs::write(&completion, marker).unwrap();
+        assert_eq!(
+            !preview(&c).candidates.is_empty(),
+            recognized,
+            "{completed_at}"
+        );
+    }
     let s = preview(&c);
     assert_eq!(s.candidates[0].kind, "logs");
     assert!(s.candidates[0].eligible);
     assert_eq!(execute(&c, &s).removed, 1);
-    assert!(logs.join(".storage-completed.json").exists());
+    assert!(completion.exists());
     assert!(logs.join(".storage.lock").exists());
     fs::write(logs.join("report.md"), "evidence").unwrap();
     assert!(preview(&c).candidates.is_empty());
@@ -443,24 +369,19 @@ fn configuration_follows_nixos_etc_symlink() {
 #[test]
 fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
     let (_temp, c) = fixture();
-    let history = || {
-        state::load::<Vec<Run>>(&state::directory(&c).join("history.json"))
-            .unwrap()
-            .unwrap_or_default()
-    };
     // No inventory: nothing runs and nothing is recorded.
     assert!(clean::shutdown(&c, 30).unwrap().is_none());
-    assert!(history().is_empty());
+    assert!(history(&c).is_empty());
     // Nothing eligible: repeated shutdowns keep a single row.
     let p = profile(&c.workspace_roots[0], "target");
-    let fresh = scan::scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
+    let fresh = measure(&c);
     assert!(!fresh.candidates[0].eligible);
     let path = state::directory(&c).join("snapshot.json");
     state::save(&path, &fresh).unwrap();
     for _ in 0..3 {
         assert_eq!(clean::shutdown(&c, 30).unwrap().unwrap().removed, 0);
     }
-    assert_eq!(history().len(), 1);
+    assert_eq!(history(&c).len(), 1);
     // An exhausted budget is a time limit, not a cancellation.
     let mut aged = fresh.clone();
     aged.candidates[0].newest = 1;
@@ -468,11 +389,11 @@ fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
     let run = clean::shutdown(&c, 0).unwrap().unwrap();
     assert!(run.cancelled && run.timed_out);
     assert!(p.join("deps/artifact").exists());
-    assert_eq!(history().len(), 2);
+    assert_eq!(history(&c).len(), 2);
     // An attempt that cannot run is recorded and deletes nothing.
     fs::write(&path, "not json").unwrap();
     assert!(clean::shutdown(&c, 30).is_err());
-    let recorded = history();
+    let recorded = history(&c);
     assert_eq!(recorded.len(), 3);
     assert_eq!(recorded[0].trigger, "shutdown");
     assert!(!recorded[0].error.is_empty());
@@ -490,7 +411,7 @@ fn shutdown_cleanup_is_opt_in_and_a_policy_without_the_field_keeps_it_off() {
     let (_temp, mut c) = fixture();
     c.policy = Policy::default();
     let p = profile(&c.workspace_roots[0], "target");
-    let mut aged = scan::scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
+    let mut aged = measure(&c);
     aged.candidates[0].newest = 1;
     let directory = state::directory(&c);
     state::save(&directory.join("snapshot.json"), &aged).unwrap();
@@ -509,14 +430,11 @@ fn shutdown_cleanup_is_opt_in_and_a_policy_without_the_field_keeps_it_off() {
     assert!(clean::shutdown(&c, 30).unwrap().is_none());
     assert!(p.join("deps/artifact").exists());
     // An explicit opt-in still runs.
-    state::save(
-        &directory.join("policy.json"),
-        &Policy {
-            shutdown_enabled: true,
-            ..Policy::default()
-        },
-    )
-    .unwrap();
+    let armed = Policy {
+        shutdown_enabled: true,
+        ..Policy::default()
+    };
+    state::save(&directory.join("policy.json"), &armed).unwrap();
     assert_eq!(clean::shutdown(&c, 30).unwrap().unwrap().removed, 1);
     assert!(!p.join("deps/artifact").exists());
 }
@@ -536,12 +454,7 @@ fn last_use_counts_file_reads_but_reads_never_change_identity() {
             .set_times(FileTimes::new().set_accessed(at))
             .unwrap();
     };
-    let newest = || {
-        scan::scan(&c, &c.policy, &AtomicBool::new(false))
-            .unwrap()
-            .candidates[0]
-            .newest
-    };
+    let newest = || measure(&c).candidates[0].newest;
     // A file read (atime) is use: it holds the cache back like a write.
     let later = SystemTime::now() + Duration::from_secs(10 * DAY);
     set_atime(&artifact, later);
@@ -560,13 +473,6 @@ fn last_use_counts_file_reads_but_reads_never_change_identity() {
         (after.ctime(), after.ctime_nsec()),
         (before.ctime(), before.ctime_nsec())
     );
-    if after.atime() != before.atime() {
-        eprintln!(
-            "atime moved on read: {} -> {}",
-            before.atime(),
-            after.atime()
-        );
-    }
     assert_eq!(
         preview(&c).candidates[0].fingerprint,
         s.candidates[0].fingerprint
@@ -590,9 +496,7 @@ fn a_cleanup_that_deleted_is_recorded_even_when_history_was_unreadable() {
             .iter()
             .any(|d| d.starts_with("History not saved"))
     );
-    let history: Vec<Run> = state::load(&directory.join("history.json"))
-        .unwrap()
-        .unwrap();
+    let history = history(&c);
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].id, run.id);
     let kept: Vec<_> = fs::read_dir(&directory)

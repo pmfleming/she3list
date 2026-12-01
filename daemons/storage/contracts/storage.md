@@ -102,7 +102,8 @@ See the systemd [unit lifecycle](https://www.freedesktop.org/software/systemd/ma
 and [service stop-command](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#ExecStop=) contracts.
 
 Validation: `cargo test` includes isolated temporary filesystem fixtures and a real
-private D-Bus session. `cargo clippy --all-targets -- -D warnings`; Shelllist's
+private D-Bus session (admission and unsupported-member error codes, and a clean
+exit on SIGTERM). `cargo clippy --all-targets -- -D warnings`; Shelllist's
 `tst_storage.qml` covers explicit cleanup, cancellation, bounded delegates and
 policy save/discard/acknowledgement. Tests never clean the user's real artifacts.
 Activity fixtures exercise the same proc-directory reader with controlled

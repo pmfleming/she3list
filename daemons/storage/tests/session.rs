@@ -36,13 +36,31 @@ async fn transport_child() {
     )
     .unwrap();
     struct Server(std::process::Child);
-    impl Drop for Server {
-        fn drop(&mut self) {
+    impl Server {
+        // A graceful stop, as systemd stops the service; killed if it hangs.
+        fn stop(&mut self) -> Option<std::process::ExitStatus> {
+            if let Ok(Some(status)) = self.0.try_wait() {
+                return Some(status);
+            }
+            let pid = rustix::process::Pid::from_child(&self.0);
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+            for _ in 0..250 {
+                if let Ok(Some(status)) = self.0.try_wait() {
+                    return Some(status);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
             let _ = self.0.kill();
             let _ = self.0.wait();
+            None
         }
     }
-    let _server = Server(
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+    let mut server = Server(
         Command::new(env!("CARGO_BIN_EXE_storage-daemon"))
             .env("STORAGE_DAEMON_CONFIG", &config)
             .stdin(Stdio::null())
@@ -142,13 +160,21 @@ async fn transport_child() {
     assert!(delivered);
     drop(bridge);
     reader.join().unwrap();
+    // Admission, unknown members and unsupported streams answer with codes.
+    let code =
+        |reply: String| serde_json::from_str::<Value>(&reply).unwrap()["error"]["code"].clone();
     let oversized = " ".repeat(65537);
     let reply: String = proxy
         .call("Call", &("storage.getState", oversized))
         .await
         .unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&reply).unwrap()["error"]["code"],
-        "request-too-large"
-    );
+    assert_eq!(code(reply), "request-too-large");
+    let reply: String = proxy.call("Call", &("storage.delete", "{}")).await.unwrap();
+    assert_eq!(code(reply), "unsupported-method");
+    let reply: String = proxy.call("Subscribe", &(vec!["storage"],)).await.unwrap();
+    assert_eq!(code(reply), "unsupported-stream");
+    let reply: String = proxy.call("Cancel", &("request",)).await.unwrap();
+    assert_eq!(code(reply), "request-not-found");
+    // The service stops cleanly when systemd asks it to.
+    assert!(server.stop().is_some_and(|status| status.success()));
 }
