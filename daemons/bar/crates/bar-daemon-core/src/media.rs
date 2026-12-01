@@ -1,4 +1,8 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use futures::StreamExt;
@@ -28,6 +32,15 @@ const PATH: &str = "/org/mpris/MediaPlayer2";
 const ROOT_INTERFACE: &str = "org.mpris.MediaPlayer2";
 const PLAYER_INTERFACE: &str = "org.mpris.MediaPlayer2.Player";
 const MPRIS_OPERATION_TIMEOUT: Duration = Duration::from_secs(2);
+// One player's whole snapshot (about 14 property reads). A frozen player must
+// not hold back the others or the owner-change loop.
+const PLAYER_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Which players a refresh must re-read.
+enum Change {
+    Player(String),
+    All,
+}
 
 // Session-local policy, serialized with publication. No wall-clock guesses and
 // no player selection effects: pins and overrides never invoke MPRIS playback.
@@ -190,7 +203,13 @@ impl MediaService {
 
 pub(crate) async fn monitor(store: StateStore, service: MediaService) {
     loop {
-        match zbus::Connection::session().await {
+        // Every call on this connection is bounded: an unresponsive player must
+        // not stall the media domain.
+        match zbus::connection::Builder::session()
+            .method_timeout(crate::bus::TIMEOUT)
+            .build()
+            .await
+        {
             Ok(connection) => {
                 *service.connection.write().await = Some(connection.clone());
                 if let Err(error) = monitor_connection(&connection, &store, &service).await {
@@ -219,9 +238,10 @@ async fn monitor_connection(
 ) -> Result<()> {
     let dbus = zbus::fdo::DBusProxy::new(connection).await?;
     let mut owner_changes = dbus.receive_name_owner_changed().await?;
-    let (changes_tx, mut changes_rx) = mpsc::channel::<()>(32);
+    let (changes_tx, mut changes_rx) = mpsc::channel::<Change>(32);
     let mut watchers = JoinSet::new();
     let mut names = Vec::new();
+    let mut players = BTreeMap::new();
     let mut enrichment = enrichment::Enrichment::from_environment();
 
     refresh(
@@ -229,6 +249,7 @@ async fn monitor_connection(
         store,
         service,
         &mut names,
+        &mut players,
         &mut watchers,
         &changes_tx,
         &mut enrichment,
@@ -240,20 +261,23 @@ async fn monitor_connection(
                 let Some(signal) = signal else { bail!("D-Bus owner-change stream ended"); };
                 let args = signal.args()?;
                 if args.name().as_str().starts_with(PREFIX) {
-                    refresh(connection, store, service, &mut names, &mut watchers, &changes_tx, &mut enrichment).await;
+                    refresh(connection, store, service, &mut names, &mut players, &mut watchers, &changes_tx, &mut enrichment).await;
                 }
             }
             changed = changes_rx.recv() => {
-                if changed.is_none() { bail!("MPRIS property watcher ended"); }
-                refresh_players(connection, store, service, &names, &mut enrichment, None).await;
+                let Some(changed) = changed else { bail!("MPRIS property watcher ended"); };
+                // Coalesce a burst: re-read each signalling player once, not
+                // every player once per queued signal.
+                let dirty = drain_changes(changed, &mut changes_rx);
+                refresh_players(connection, store, service, &names, &mut players, dirty.as_ref(), &mut enrichment, None).await;
             }
             completed = enrichment.tasks.join_next(), if !enrichment.tasks.is_empty() => {
                 match completed {
                     Some(Ok(completed)) => {
-                        refresh_players(connection, store, service, &names, &mut enrichment, Some(completed)).await;
+                        refresh_players(connection, store, service, &names, &mut players, Some(&BTreeSet::new()), &mut enrichment, Some(completed)).await;
                         // Admit queued requests and let new owners use validated cached
                         // metadata on a fresh observation, never an old request ticket.
-                        let _ = changes_tx.try_send(());
+                        let _ = changes_tx.try_send(Change::All);
                     }
                     Some(Err(_)) => enrichment.task_failed(),
                     None => {}
@@ -263,13 +287,31 @@ async fn monitor_connection(
     }
 }
 
+/// `None` means every player; otherwise only the named ones.
+fn drain_changes(first: Change, changes: &mut mpsc::Receiver<Change>) -> Option<BTreeSet<String>> {
+    let mut dirty = BTreeSet::new();
+    let mut change = Some(first);
+    while let Some(next) = change {
+        match next {
+            Change::All => return None,
+            Change::Player(name) => {
+                dirty.insert(name);
+            }
+        }
+        change = changes.try_recv().ok();
+    }
+    Some(dirty)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn refresh(
     connection: &zbus::Connection,
     store: &StateStore,
     service: &MediaService,
     watched_names: &mut Vec<String>,
+    players: &mut BTreeMap<String, MediaPlayer>,
     watchers: &mut JoinSet<()>,
-    changes_tx: &mpsc::Sender<()>,
+    changes_tx: &mpsc::Sender<Change>,
     enrichment: &mut enrichment::Enrichment,
 ) {
     match player_names(connection).await {
@@ -286,7 +328,17 @@ async fn refresh(
                 }
                 *watched_names = next_names;
             }
-            refresh_players(connection, store, service, watched_names, enrichment, None).await;
+            refresh_players(
+                connection,
+                store,
+                service,
+                watched_names,
+                players,
+                None,
+                enrichment,
+                None,
+            )
+            .await;
         }
         Err(error) => {
             store
@@ -299,23 +351,41 @@ async fn refresh(
     }
 }
 
+/// Re-read `dirty` players (all when `None`) concurrently, each bounded, and
+/// publish every watched player from the cache of last raw observations.
+#[allow(clippy::too_many_arguments)]
 async fn refresh_players(
     connection: &zbus::Connection,
     store: &StateStore,
     service: &MediaService,
     names: &[String],
+    cache: &mut BTreeMap<String, MediaPlayer>,
+    dirty: Option<&BTreeSet<String>>,
     enrichment: &mut enrichment::Enrichment,
     completed: Option<enrichment::Completed>,
 ) {
-    let mut players = Vec::new();
-    for name in names {
-        match read_player(connection, name).await {
-            Ok(player) => players.push(player),
+    cache.retain(|name, _| names.contains(name));
+    let reads = names
+        .iter()
+        .filter(|name| dirty.is_none_or(|dirty| dirty.contains(*name)))
+        .map(|name| async move {
+            let read = tokio::time::timeout(PLAYER_READ_TIMEOUT, read_player(connection, name))
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("player did not answer in time")));
+            (name, read)
+        });
+    for (name, read) in futures::future::join_all(reads).await {
+        match read {
+            Ok(player) => {
+                cache.insert(name.clone(), player);
+            }
             Err(error) => {
+                cache.remove(name);
                 tracing::debug!(player = %name, %error, "MPRIS player unavailable during refresh")
             }
         }
     }
+    let mut players: Vec<_> = cache.values().cloned().collect();
     players.sort_by(|a, b| {
         a.identity
             .to_lowercase()
@@ -342,7 +412,11 @@ async fn player_names(connection: &zbus::Connection) -> Result<Vec<String>> {
     Ok(names)
 }
 
-async fn watch_properties(connection: zbus::Connection, name: String, changed: mpsc::Sender<()>) {
+async fn watch_properties(
+    connection: zbus::Connection,
+    name: String,
+    changed: mpsc::Sender<Change>,
+) {
     let Ok(properties_proxy) = zbus::Proxy::new(
         &connection,
         name.as_str(),
@@ -369,7 +443,7 @@ async fn watch_properties(connection: zbus::Connection, name: String, changed: m
             signal = properties.next() => signal.is_some(),
             signal = seeks.next() => signal.is_some(),
         };
-        if !received || changed.send(()).await.is_err() {
+        if !received || changed.send(Change::Player(name.clone())).await.is_err() {
             return;
         }
     }
