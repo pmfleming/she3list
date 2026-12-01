@@ -70,8 +70,12 @@ u64 values. They detect changes and are not authenticity proofs. Changing from
 the original Rust DefaultHasher requires one fresh inventory; future compiler
 upgrades do not change this encoding.
 
-Default policy: shutdown enabled; project/shared budgets 64/8 GiB; warm artifacts
-24 hours; inactive artifacts 14 days; explicitly completed log batches 30 days.
+Default policy: shutdown cleanup off until the owner enables it (a missing,
+unreadable or invalid `policy.json` also means off); project/shared budgets
+64/8 GiB; warm artifacts 24 hours; inactive artifacts 14 days, measured from the
+newest of mtime, ctime and atime; explicitly completed log batches 30 days.
+Unknown fields in a persisted `policy.json` are ignored; `storage.setPolicy`
+still rejects them.
 Budgets are soft and apply across candidates, including protected candidates.
 Pinned paths are never selected. Nix store/GC, system temporary files, journals,
 browser profiles, SDKs and updater rollback generations keep their existing owners.
