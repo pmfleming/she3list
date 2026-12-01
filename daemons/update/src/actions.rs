@@ -24,7 +24,8 @@ pub async fn serve(config: &Config, runner: &Runner) -> Result<()> {
     Ok(())
 }
 
-async fn request(config: &Config, runner: &Runner, bytes: &[u8]) -> Result<()> {
+/// Validate and admit one request; `serve` frames it. Public for fixtures.
+pub async fn request(config: &Config, runner: &Runner, bytes: &[u8]) -> Result<()> {
     ensure!(
         bytes.len() as u64 <= REQUEST_LIMIT,
         "Update action is too large"
@@ -35,10 +36,20 @@ async fn request(config: &Config, runner: &Runner, bytes: &[u8]) -> Result<()> {
     let Some(unit) = unit else {
         return crate::update::reboot(config, runner).await;
     };
+    let admission = (action == "update" || action == "recover")
+        .then(|| crate::fs::lock(&config.deployment_lock, false))
+        .transpose()?;
+    if admission.as_ref().is_some_and(Option::is_none) {
+        anyhow::bail!("A rebuild or update is already running");
+    }
+    if action == "recover" {
+        // The unit re-takes both locks; this only answers the panel promptly.
+        ensure!(
+            crate::update::recovery_pending(config),
+            "No interrupted deployment needs recovery"
+        );
+    }
     if action == "update" {
-        let Some(_held) = crate::fs::lock(&config.deployment_lock, false)? else {
-            anyhow::bail!("A rebuild or update is already running");
-        };
         crate::update::refusal(config).map_err(anyhow::Error::msg)?;
         let previous = crate::pending::load(config).ok().flatten();
         let set = crate::pending::compute(config, crate::job::now(), previous.as_ref());
@@ -50,6 +61,7 @@ async fn request(config: &Config, runner: &Runner, bytes: &[u8]) -> Result<()> {
             "The pending updates changed since they were shown; refresh and try again"
         );
     }
+    drop(admission);
     runner
         .run(
             "systemctl",

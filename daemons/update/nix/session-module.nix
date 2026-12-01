@@ -54,7 +54,8 @@ in
         StandardOutput = "inherit";
         StandardError = "journal";
         RuntimeMaxSec = "4s";
-        TimeoutStopSec = "1s";
+        # A stop lets the worker TERM its systemctl child (2 s grace) and reply.
+        TimeoutStopSec = "3s";
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = true;

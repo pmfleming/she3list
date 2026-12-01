@@ -2,12 +2,25 @@
 
 let
   systemdLib = import ./systemd.nix;
+  # After a stop or the worker's own deadline an activation may run for up to
+  # ACTIVATION_GRACE (10 min), and each recovery step gets a 2 min deadline plus
+  # that grace when it activates. The longest path, a rollback journal restored
+  # with a switch and a boot activation, needs about 26 min. Unit limits sit
+  # above the worker's so that systemd never kills a switch first.
+  deploymentStop = "30min";
+  # Units that deploy must survive the switch they perform.
+  deploymentUnit = {
+    restartIfChanged = false;
+    stopIfChanged = false;
+    unitConfig.X-StopOnRemoval = false;
+  };
   mkService =
     description: command:
     systemdLib.nixBuildService {
       ExecStart = "${updateWorker}/bin/update-worker ${command}";
       StateDirectory = "nixos-delayed-updates-v2";
-      TimeoutStartSec = "6h";
+      # Above the worker's own 6 h deadline and its 2 s TERM grace.
+      TimeoutStartSec = "6h 5min";
     }
     // {
       inherit description;
@@ -123,14 +136,10 @@ in
       # refuses anything else. It builds the approved configuration against
       # the lock the last rebuild deployed and switches now. Owner-requested,
       # so it builds like a rebuild, not at background priority.
-      "nixos-update-apply@" = {
+      "nixos-update-apply@" = deploymentUnit // {
         description = "Update pending plan %i: build and switch now";
         wants = [ "network-online.target" ];
         after = [ "network-online.target" ];
-        # The switch this unit performs must not stop or restart it.
-        restartIfChanged = false;
-        stopIfChanged = false;
-        unitConfig.X-StopOnRemoval = false;
         environment.NIX_CONFIG = ''
           max-jobs = 2
           cores = 8
@@ -144,8 +153,31 @@ in
           ];
           StateDirectoryMode = "0755";
           UMask = "0022";
-          TimeoutStartSec = "6h";
-          TimeoutStopSec = "3min";
+          # The worker's 6 h deadline plus an activation and its rollback.
+          TimeoutStartSec = "6h 35min";
+          TimeoutStopSec = deploymentStop;
+          # TERM reaches only the worker; it lets an activation finish.
+          KillMode = "mixed";
+        };
+      };
+
+      # Recover an interrupted update or generation rollback (session action
+      # "recover"). Fixed command, no arguments: the worker takes the deployment
+      # lock and restores or commits exactly what its journal records.
+      nixos-update-recover = deploymentUnit // {
+        description = "Recover an interrupted NixOS deployment";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${updateWorker}/bin/update-worker recover";
+          StateDirectory = [
+            "nixos-delayed-updates-v2"
+            "nixos-ai-tools"
+          ];
+          StateDirectoryMode = "0755";
+          UMask = "0022";
+          # The worker's 1 h deadline plus an activation and its rollback.
+          TimeoutStartSec = "1h 35min";
+          TimeoutStopSec = deploymentStop;
           KillMode = "mixed";
         };
       };

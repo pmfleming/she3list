@@ -50,6 +50,9 @@ pub enum Job {
     },
     /// The owner's Update of one published plan (its 16-hex identity).
     Update(String),
+    /// Recover an interrupted deployment (rollback or update journal) under
+    /// the deployment lock, exactly as the system lane does before any job.
+    Recover,
     /// A rebuild's manifest and, optionally, the complete lock it deployed.
     Approve(PathBuf, Option<PathBuf>),
     Vendor(Operation),
@@ -77,6 +80,7 @@ impl Job {
                 );
                 Self::Update(plan.clone())
             }
+            ("recover", []) => Self::Recover,
             ("ai-update", []) => Self::Vendor(Operation::Update(Tool::ALL.to_vec(), false)),
             ("ai-stale", []) => Self::Vendor(Operation::Stale),
             ("check-runtime", []) => Self::Runtime,
@@ -89,7 +93,11 @@ impl Job {
     pub fn collision_code(&self) -> i32 {
         if matches!(
             self,
-            Self::Approve(..) | Self::Vendor(_) | Self::Update(_) | Self::CheckAll { .. }
+            Self::Approve(..)
+                | Self::Vendor(_)
+                | Self::Update(_)
+                | Self::Recover
+                | Self::CheckAll { .. }
         ) {
             75
         } else {
@@ -99,6 +107,7 @@ impl Job {
     pub fn timeout(&self) -> std::time::Duration {
         std::time::Duration::from_secs(match self {
             Self::CheckAll { .. } => 1800,
+            Self::Recover => 3600,
             _ if self.is_ai() => 2700,
             _ => 21600,
         })
@@ -107,6 +116,7 @@ impl Job {
         match self {
             Self::CheckOnly | Self::CheckAll { .. } => "check",
             Self::Update(_) => "update",
+            Self::Recover => "recover",
             Self::Approve(..) => "approve-current",
             Self::Vendor(Operation::Stale) => "ai-stale",
             Self::Vendor(Operation::Update(_, true)) => "ai-check",

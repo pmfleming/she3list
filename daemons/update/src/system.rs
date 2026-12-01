@@ -70,9 +70,9 @@ impl System<'_> {
             None
         } else {
             let Some(held) = lock(&self.config.deployment_lock, false)? else {
-                // The owner asked for this update: say why nothing happened.
+                // The owner asked for this: say why nothing happened.
                 ensure!(
-                    !matches!(job, Job::Update(_)),
+                    !matches!(job, Job::Update(_) | Job::Recover),
                     "A rebuild or another update holds the deployment lock; try again when it finishes"
                 );
                 self.status.phase(Phase::Skipped)?;
@@ -106,11 +106,16 @@ impl System<'_> {
         {
             self.invalidate_readiness()?;
         }
+        if *job == Job::Recover {
+            self.status.phase(Phase::Recovering)?;
+        }
         crate::rollback::recover(self.config, self.runner).await?;
         if let Job::Approve(manifest, deployed) = job {
             self.invalidate_readiness()?;
             return self.approve(manifest, deployed.as_deref()).await;
         }
+        // A stop during one recovery must not start another: the journal stays.
+        self.runner.check_cancelled()?;
         if Transaction::path(self.config).exists() {
             self.status.phase(Phase::Recovering)?;
             transaction::recover(self.config, self.runner).await?;
@@ -118,6 +123,8 @@ impl System<'_> {
         self.retire_legacy()?;
         match job {
             Job::Update(plan) => crate::update::run(self, plan).await,
+            // Both journals were recovered above, under both locks.
+            Job::Recover => Ok(()),
             _ => bail!("not a system operation"),
         }
     }

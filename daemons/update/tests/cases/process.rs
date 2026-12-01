@@ -1,5 +1,5 @@
 use crate::common::{Fixture, terminate, wait_for};
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{fs, sync::atomic::Ordering, time::Duration};
 
 /// A released descendant would have marked `escaped` within its delay.
 async fn assert_no_escape(f: &Fixture) {
@@ -139,4 +139,121 @@ async fn deadline_grants_term_cleanup_before_returning_failure() {
     );
     assert!(f.root().join("started").exists());
     assert!(f.root().join("cleaned").exists());
+}
+
+/// A fake system whose activation waits for the test's `release` marker and
+/// dies on TERM (default disposition) without marking `activated`.
+fn held_activation(f: &Fixture) -> std::path::PathBuf {
+    let system = f.root().join("held-system");
+    f.effect_at(&system.join("bin/switch-to-configuration"), "activation");
+    system
+}
+
+#[tokio::test]
+async fn an_interrupted_activation_is_not_signalled_and_reports_its_real_result() {
+    for reason in ["cancelled", "deadline"] {
+        let mut f = Fixture::new();
+        f.runner.grace = Duration::from_millis(100);
+        f.runner.activation_grace = Duration::from_secs(8);
+        if reason == "deadline" {
+            f.runner.timeout = Duration::from_millis(100);
+        }
+        let system = held_activation(&f);
+        let r = f.runner.clone();
+        let task = tokio::spawn(async move { r.activate(&system, "switch").await });
+        wait_for(&f.root().join("started")).await;
+        if reason == "cancelled" {
+            f.runner.cancelled.store(true, Ordering::SeqCst);
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(
+            !task.is_finished(),
+            "{reason}: activation still owns the step"
+        );
+        f.mark("release");
+        assert_eq!(task.await.unwrap().unwrap(), b"activated", "{reason}");
+        assert!(f.root().join("activated").exists());
+    }
+}
+
+#[tokio::test]
+async fn activation_grace_is_bounded_and_ordinary_commands_keep_the_short_grace() {
+    let mut f = Fixture::new();
+    f.runner.grace = Duration::from_millis(100);
+    f.runner.activation_grace = Duration::from_millis(600);
+    let system = held_activation(&f);
+    // An ordinary command running the same program is signalled at once.
+    let r = f.runner.clone();
+    let program = system.join("bin/switch-to-configuration");
+    let task = tokio::spawn(async move { r.run(program, &["switch"]).await });
+    wait_for(&f.root().join("started")).await;
+    let cancelled = std::time::Instant::now();
+    f.runner.cancelled.store(true, Ordering::SeqCst);
+    let error = task.await.unwrap().unwrap_err();
+    assert!(cancelled.elapsed() < Duration::from_millis(500));
+    assert_eq!(
+        error.downcast_ref::<update_worker::process::Interruption>(),
+        Some(&update_worker::process::Interruption::Cancelled)
+    );
+    // An activation that outlives its grace is terminated like any group.
+    fs::remove_file(f.root().join("started")).unwrap();
+    f.runner.cancelled.store(false, Ordering::SeqCst);
+    let r = f.runner.clone();
+    let task = tokio::spawn(async move { r.activate(&system, "switch").await });
+    wait_for(&f.root().join("started")).await;
+    let cancelled = std::time::Instant::now();
+    f.runner.cancelled.store(true, Ordering::SeqCst);
+    assert!(task.await.unwrap().is_err());
+    assert!(cancelled.elapsed() >= Duration::from_millis(600));
+    f.mark("release");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !f.root().join("activated").exists(),
+        "terminated, not completed"
+    );
+    // Production grants a real switch minutes, not the 2 s TERM grace.
+    let production = update_worker::process::Runner::new("/unused");
+    assert_eq!(
+        production.activation_grace,
+        update_worker::process::ACTIVATION_GRACE
+    );
+    assert!(production.activation_grace >= Duration::from_secs(5 * 60));
+    assert_eq!(production.grace, Duration::from_secs(2));
+}
+
+#[test]
+fn deployment_units_outlast_the_workers_activation_and_rollback() {
+    let module = include_str!("../../nix/system-updates.nix");
+    let unit = |name: &str| {
+        module
+            .split(&format!("{name} = deploymentUnit // {{"))
+            .nth(1)
+            .and_then(|unit| unit.split("\n      };").next())
+            .unwrap()
+            .to_owned()
+    };
+    assert!(module.contains("deploymentStop = \"30min\";"));
+    // The units' start limits sit above these worker deadlines.
+    use update_worker::job::Job;
+    assert_eq!(
+        Job::Update("0".repeat(16)).timeout(),
+        Duration::from_secs(6 * 3600)
+    );
+    assert_eq!(Job::Recover.timeout(), Duration::from_secs(3600));
+    // Activation (10 min) + restore (2 min profile + 2 min and 10 min switch).
+    assert!(update_worker::process::ACTIVATION_GRACE <= Duration::from_secs(10 * 60));
+    for (name, start) in [
+        ("\"nixos-update-apply@\"", "\"6h 35min\""),
+        ("nixos-update-recover", "\"1h 35min\""),
+    ] {
+        let unit = unit(name);
+        assert!(unit.contains("TimeoutStopSec = deploymentStop;"), "{name}");
+        assert!(
+            unit.contains(&format!("TimeoutStartSec = {start};")),
+            "{name}"
+        );
+        // systemd's TERM reaches the worker only; its children keep running.
+        assert!(unit.contains("KillMode = \"mixed\";"), "{name}");
+    }
+    assert!(module.contains("restartIfChanged = false;"));
 }

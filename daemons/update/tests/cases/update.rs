@@ -224,3 +224,76 @@ async fn failed_runtime_restoration_keeps_the_journal_until_explicit_recovery() 
     assert_eq!(f.profile("active"), f.root().join("original"));
     assert!(!transaction::Transaction::path(&f.config).exists());
 }
+
+#[tokio::test]
+async fn the_panel_recovers_an_interrupted_deployment_without_a_rebuild() {
+    let f = approved().await;
+    let id = plan(&f);
+    f.mark("fail-after-switch");
+    f.mark("fail-restore");
+    assert!(f.system_job(Job::Update(id)).await.is_err());
+    fs::remove_file(f.root().join("fail-restore")).unwrap();
+    assert!(update::recovery_pending(&f.config));
+    assert!(update::refusal(&f.config).unwrap_err().contains("recover"));
+    f.effect("systemctl", "systemctl");
+    let recover = br#"{"action":"recover"}"#;
+    // Admission: refused while a rebuild or update holds the deployment lock.
+    let held = update_worker::fs::lock(&f.config.deployment_lock, false)
+        .unwrap()
+        .unwrap();
+    let error = update_worker::actions::request(&f.config, &f.runner, recover)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("already running"), "{error:#}");
+    // The unit itself also refuses rather than waiting or skipping silently.
+    let error = f.system_job(Job::Recover).await.unwrap_err();
+    assert!(error.to_string().contains("deployment lock"), "{error:#}");
+    assert!(transaction::Transaction::path(&f.config).exists());
+    drop(held);
+    // Otherwise the request starts only the fixed recovery unit.
+    update_worker::actions::request(&f.config, &f.runner, recover)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.calls().last().unwrap(),
+        &[
+            "--no-block",
+            "--job-mode=fail",
+            "start",
+            "nixos-update-recover.service"
+        ]
+    );
+    for invalid in [
+        &br#"{"action":"recover","plan":"0123456789abcdef"}"#[..],
+        br#"{"action":"recover","tool":"codex"}"#,
+        br#"{"action":"recover","unit":"sshd.service"}"#,
+    ] {
+        assert!(
+            update_worker::actions::request(&f.config, &f.runner, invalid)
+                .await
+                .is_err()
+        );
+    }
+    // The unit's job restores the original system under both locks.
+    f.system_job(Job::Recover).await.unwrap();
+    assert_eq!(f.profile("active"), f.root().join("original"));
+    assert_eq!(f.profile("profile"), f.root().join("original"));
+    assert!(!update::recovery_pending(&f.config));
+    assert!(
+        update::refusal(&f.config).is_ok(),
+        "Update is offered again"
+    );
+    let calls = f.calls().len();
+    let error = update_worker::actions::request(&f.config, &f.runner, recover)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("No interrupted deployment"));
+    assert_eq!(
+        f.calls().len(),
+        calls,
+        "nothing to recover: no unit started"
+    );
+    assert_eq!(Job::parse(&["recover".into()]).unwrap(), Job::Recover);
+    assert!(Job::parse(&["recover".into(), "now".into()]).is_err());
+    assert_eq!(Job::Recover.operation(), "recover");
+}

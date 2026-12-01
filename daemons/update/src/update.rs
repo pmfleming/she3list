@@ -113,10 +113,17 @@ pub fn plans(set: &PendingSet, attempt: Option<&Attempt>) -> Vec<Plan> {
     plans
 }
 
+/// An interrupted update transaction or generation rollback left its journal.
+/// The worker recovers it first under the deployment lock (`Job::Recover`,
+/// any system job, or a rebuild's `recover-deployment`).
+pub fn recovery_pending(config: &Config) -> bool {
+    Transaction::path(config).exists() || config.state_directory.join("rollback.json").exists()
+}
+
 /// The approval an Update builds from, or why it cannot run now, named for the panel.
 pub fn refusal(config: &Config) -> Result<Approval, String> {
-    if Transaction::path(config).exists() || config.state_directory.join("rollback.json").exists() {
-        return Err("An earlier deployment needs recovery; run rebuild".into());
+    if recovery_pending(config) {
+        return Err("An earlier deployment needs recovery; recover it or run rebuild".into());
     }
     let approval = transaction::read_approval(config)
         .map_err(|e| format!("The approved baseline is unreadable: {e:#}"))?
@@ -639,8 +646,7 @@ pub async fn reboot(config: &Config, runner: &crate::process::Runner) -> Result<
         bail!("A rebuild or update is running; reboot when it finishes");
     };
     ensure!(
-        !Transaction::path(config).exists()
-            && !config.state_directory.join("rollback.json").exists(),
+        !recovery_pending(config),
         "An interrupted deployment needs recovery before reboot"
     );
     let active =

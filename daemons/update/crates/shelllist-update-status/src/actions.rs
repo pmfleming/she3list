@@ -13,7 +13,7 @@ pub struct Reply {
 }
 
 /// Actions without arguments and the unit each one starts.
-pub const UNITS: [(&str, &str); 4] = [
+pub const UNITS: [(&str, &str); 5] = [
     ("check-system", "nixos-update-check-all.service"),
     ("check-ai-tools", "nixos-ai-tools-check.service"),
     (
@@ -21,6 +21,8 @@ pub const UNITS: [(&str, &str); 4] = [
         "nixos-update-application-releases.service",
     ),
     ("check-packages", "nixos-package-availability.service"),
+    // Recover an interrupted deployment (the panel's `next_update.recovery`).
+    ("recover", "nixos-update-recover.service"),
 ];
 /// `update` starts an instance of `nixos-update-apply@.service` for a 16-hex plan identity.
 pub const UPDATE_TEMPLATE: &str = "nixos-update-apply@";

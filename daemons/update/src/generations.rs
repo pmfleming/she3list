@@ -307,6 +307,7 @@ pub(crate) fn next_update(config: &Config, booted: &Path) -> Value {
     let plans = crate::update::plans(&set, attempt.as_ref());
     json!({"pending":set,"plans":plans,"attempt":attempt,"job":job,
         "blocked":crate::update::refusal(config).err(),
+        "recovery":crate::update::recovery_pending(config),
         "checked_at":crate::pending::last_check(config).ok().flatten().map(|c| c.at),
         "restart":restart(&config.active_system, booted)})
 }
@@ -722,6 +723,10 @@ mod tests {
         // The first page carries the pinned "Next update" facts, including why it cannot run.
         let next = &listed["next_update"];
         assert_eq!(next["blocked"], "No approved rebuild yet; run rebuild once");
+        assert_eq!(
+            next["recovery"], false,
+            "the panel offers recovery only for a journal"
+        );
         assert_eq!(next["plans"], json!([]));
         assert!(
             next["pending"]["errors"][0]

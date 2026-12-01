@@ -53,6 +53,10 @@ mod tests {
             Some("nixos-update-apply@0123456789abcdef.service")
         );
         assert_eq!(unit(json!({"action":"reboot"})).unwrap().1, None);
+        assert_eq!(
+            unit(json!({"action":"recover"})).unwrap().1.as_deref(),
+            Some("nixos-update-recover.service")
+        );
         for invalid in [
             json!({"action":"update"}),
             json!({"action":"update","plan":"0123456789ABCDEF"}),
@@ -61,6 +65,8 @@ mod tests {
             json!({"action":"update","plan":"0123456789abcde\n"}),
             json!({"action":"update","plan":"0123456789abcdef","tool":"codex"}),
             json!({"action":"reboot","plan":"0123456789abcdef"}),
+            json!({"action":"recover","plan":"0123456789abcdef"}),
+            json!({"action":"recover","tool":"codex"}),
             json!({"action":"retry-tool","tool":"codex","plan":"0123456789abcdef"}),
             json!({"action":"apply-delayed"}),
             json!({"action":"retry-tool"}),
@@ -94,6 +100,7 @@ mod tests {
         }
         assert!(system.contains(&format!("\"{UPDATE_TEMPLATE}\" =")));
         assert!(system.contains("update-worker update %i"));
+        assert!(system.contains("update-worker recover\""));
         // The switch must never stop or restart the unit performing it.
         assert!(system.contains("restartIfChanged = false"));
     }

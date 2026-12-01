@@ -7,7 +7,9 @@ use nix::{
 };
 use std::{
     ffi::OsStr,
+    future::Future,
     io::Write,
+    path::Path,
     process::{ExitStatus, Stdio},
     sync::{
         Arc,
@@ -21,12 +23,21 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+/// How long an interrupted activation may keep running before it is signalled.
+/// Stopping `switch-to-configuration` midway leaves units half switched, which
+/// is worse than a late cancellation; a normal switch finishes well within it.
+/// Unit stop and start timeouts allow two of these (activation, then rollback).
+pub const ACTIVATION_GRACE: Duration = Duration::from_secs(10 * 60);
+
 #[derive(Clone)]
 pub struct Runner {
     pub path: Arc<str>,
     pub cancelled: Arc<AtomicBool>,
     pub timed_out: Arc<AtomicBool>,
+    /// TERM-to-KILL interval for an interrupted process group.
     pub grace: Duration,
+    /// Extra time an interrupted activation runs unsignalled (see `activate`).
+    pub activation_grace: Duration,
     pub timeout: Duration,
 }
 struct Group(Pid);
@@ -42,6 +53,7 @@ impl Runner {
             cancelled: Arc::new(AtomicBool::new(false)),
             timed_out: Arc::new(AtomicBool::new(false)),
             grace: Duration::from_secs(2),
+            activation_grace: ACTIVATION_GRACE,
             timeout: Duration::from_secs(6 * 3600),
         }
     }
@@ -59,24 +71,65 @@ impl Runner {
             None => Ok(()),
         }
     }
+    /// Run one operation with SIGTERM, SIGINT and this runner's deadline wired
+    /// to its flags. Handlers exist before the operation is first polled, so no
+    /// effect starts unprotected. The operation is never dropped: it observes
+    /// the flags and finishes its own cleanup (process groups, recovery,
+    /// journals) before its locks are released and this returns.
+    pub async fn supervise<T>(&self, operation: impl Future<Output = T>) -> Result<T> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        tokio::pin!(operation);
+        let cancelled = async {
+            let reason = tokio::select! {
+                _ = term.recv() => Interruption::Cancelled,
+                _ = interrupt.recv() => Interruption::Cancelled,
+                _ = sleep(self.timeout) => Interruption::TimedOut,
+            };
+            let flag = match reason {
+                Interruption::Cancelled => &self.cancelled,
+                Interruption::TimedOut => &self.timed_out,
+            };
+            flag.store(true, Ordering::SeqCst);
+            eprintln!("{reason}; finishing cleanup before exit");
+        };
+        Ok(tokio::select! { result = &mut operation => result, _ = cancelled => operation.await })
+    }
     pub async fn run<S: AsRef<OsStr>>(
         &self,
         program: impl AsRef<OsStr>,
         args: &[S],
     ) -> Result<Vec<u8>> {
+        self.execute(program.as_ref(), args, Duration::ZERO).await
+    }
+    /// Activate `system` (`switch` or `boot`). Cancellation and deadlines let a
+    /// running activation finish, for up to `activation_grace`, before the
+    /// ordinary TERM/KILL; one that completes reports its real result.
+    pub async fn activate(&self, system: &Path, verb: &str) -> Result<Vec<u8>> {
+        let program = system.join("bin/switch-to-configuration");
+        self.execute(program.as_os_str(), &[verb], self.activation_grace)
+            .await
+    }
+    async fn execute<S: AsRef<OsStr>>(
+        &self,
+        program: &OsStr,
+        args: &[S],
+        settle: Duration,
+    ) -> Result<Vec<u8>> {
         self.check_cancelled()?;
         let mut child = self
-            .command(program.as_ref())?
+            .command(program)?
             .args(args)
             .spawn()
-            .with_context(|| format!("start {:?}", program.as_ref()))?;
+            .with_context(|| format!("start {program:?}"))?;
         let pid = Pid::from_raw(child.id().context("missing child pid")? as i32);
         let mut group = Some(Group(pid));
         let stdout = child.stdout.take().context("missing stdout")?;
         let stderr = child.stderr.take().context("missing stderr")?;
         let result = async {
             let output = async { tokio::try_join!(capture(stdout), capture_stderr(stderr)) };
-            let exit = self.wait(&mut child, pid);
+            let exit = self.wait(&mut child, pid, settle);
             tokio::pin!(output, exit);
             let (status, (bytes, stderr)) = tokio::select! {
                 bytes = &mut output => { let bytes = bytes?; (exit.await?, bytes) },
@@ -89,7 +142,7 @@ impl Runner {
                 }
             };
             if !status.success() {
-                return Err(CommandFailure { program: program.as_ref().to_string_lossy().into_owned(), code: status.code(), stderr }.into());
+                return Err(CommandFailure { program: program.to_string_lossy().into_owned(), code: status.code(), stderr }.into());
             }
             Ok(bytes)
         }.await;
@@ -120,17 +173,21 @@ impl Runner {
             .kill_on_drop(true);
         Ok(command)
     }
-    async fn wait(&self, child: &mut Child, pid: Pid) -> Result<ExitStatus> {
-        tokio::select! {
-            status = child.wait() => Ok(status?),
-            reason = self.interrupted() => {
-                let _ = killpg(pid, Signal::SIGTERM);
-                // Always grant the group the full grace period, even if its
-                // leader exits on TERM while a descendant ignores the signal.
-                sleep(self.grace).await;
-                Err(reason.into())
-            }
+    async fn wait(&self, child: &mut Child, pid: Pid, settle: Duration) -> Result<ExitStatus> {
+        let reason = tokio::select! {
+            status = child.wait() => return Ok(status?),
+            reason = self.interrupted() => reason,
+        };
+        if !settle.is_zero()
+            && let Ok(status) = timeout(settle, child.wait()).await
+        {
+            return Ok(status?);
         }
+        let _ = killpg(pid, Signal::SIGTERM);
+        // Always grant the group the full grace period, even if its
+        // leader exits on TERM while a descendant ignores the signal.
+        sleep(self.grace).await;
+        Err(reason.into())
     }
     fn interruption(&self) -> Option<Interruption> {
         if self.cancelled.load(Ordering::SeqCst) {

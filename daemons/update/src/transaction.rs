@@ -172,10 +172,7 @@ impl Transaction {
             self.phase(config, Phase::Activating)?;
         }
         runner
-            .run(
-                self.candidate.system.join("bin/switch-to-configuration"),
-                &[self.activation.verb()],
-            )
+            .activate(&self.candidate.system, self.activation.verb())
             .await?;
         self.phase(config, Phase::BootStaged)?;
         self.publish(config)
@@ -223,12 +220,7 @@ impl Transaction {
             ) || fs::canonicalize(&config.active_system).ok().as_ref()
                 != Some(&self.original_system)
             {
-                cleanup
-                    .run(
-                        self.original_system.join("bin/switch-to-configuration"),
-                        &["switch"],
-                    )
-                    .await?;
+                cleanup.activate(&self.original_system, "switch").await?;
             }
             ensure!(
                 fs::canonicalize(&config.active_system)? == self.original_system
@@ -257,10 +249,7 @@ impl Transaction {
         {
             set_profile(&cleanup, &config.system_profile, &self.original_system).await?;
             cleanup
-                .run(
-                    self.original_system.join("bin/switch-to-configuration"),
-                    &[self.activation.verb()],
-                )
+                .activate(&self.original_system, self.activation.verb())
                 .await?;
         }
         self.restore_metadata(config)?;

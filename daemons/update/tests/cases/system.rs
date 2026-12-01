@@ -209,3 +209,55 @@ async fn explicit_retained_rollback_records_exact_target_and_recovers_failed_act
         );
     }
 }
+
+#[tokio::test]
+async fn interrupted_rollback_command_finishes_its_activation_before_releasing_the_lock() {
+    use crate::common::wait_for;
+    use std::time::Duration;
+    let f = Fixture::system().await;
+    f.mark("rollback-mode");
+    std::os::unix::fs::symlink(f.root().join("original"), f.root().join("profile-4-link")).unwrap();
+    std::os::unix::fs::symlink(f.root().join("candidate"), f.root().join("profile-19-link"))
+        .unwrap();
+    let selected = f.root().join("candidate");
+    // The candidate activation runs until released; TERM would kill it.
+    f.mark("hold-switch");
+    let mut command = f.worker("admin");
+    command.args(["rollback-generation", selected.to_str().unwrap()]);
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    wait_for(&f.root().join("started")).await;
+    let pid = nix::unistd::Pid::from_raw(child.id().unwrap() as i32);
+    // Ctrl-C at the terminal running `sudo update-worker rollback-generation`.
+    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(child.try_wait().unwrap().is_none(), "cleanup still running");
+    assert!(
+        update_worker::fs::lock(&f.config.deployment_lock, false)
+            .unwrap()
+            .is_none(),
+        "the deployment lock outlives the activation"
+    );
+    assert!(f.root().join("state/rollback.json").exists());
+    f.mark("release-switch");
+    let status = tokio::time::timeout(Duration::from_secs(10), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status.code(), Some(143), "reported as interrupted");
+    // The activation completed and was recorded; nothing is left to recover.
+    assert_eq!(f.profile("active"), selected);
+    assert_eq!(f.profile("profile"), selected);
+    assert!(!f.root().join("state/rollback.json").exists());
+    assert_eq!(
+        f.json("state/generations/transitions.json")[0]["deployed"],
+        true
+    );
+    assert!(
+        update_worker::fs::lock(&f.config.deployment_lock, false)
+            .unwrap()
+            .is_some()
+    );
+}

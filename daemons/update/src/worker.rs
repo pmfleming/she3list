@@ -56,22 +56,10 @@ pub async fn execute_with_metadata<M: vendor::discovery::Metadata>(
     status.notification_owner = config.notification_owner;
     let mut runner = config.runner();
     runner.timeout = job.timeout();
-    // Register before any effect starts; cancellation is shared with subprocesses.
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-    let result = {
-        let operation = dispatch(config, &job, &runner, &mut status, metadata);
-        tokio::pin!(operation);
-        let cancelled = async {
-            tokio::select! {
-                _ = term.recv() => runner.cancelled.store(true, Ordering::SeqCst),
-                _ = interrupt.recv() => runner.cancelled.store(true, Ordering::SeqCst),
-                _ = tokio::time::sleep(runner.timeout) => runner.timed_out.store(true, Ordering::SeqCst),
-            }
-        };
-        // Both futures are scoped to this job; dropping execute leaves no listener.
-        tokio::select! { result = &mut operation => result, _ = cancelled => operation.await }
-    };
+    // Cancellation is shared with subprocesses; the job finishes its cleanup.
+    let result = runner
+        .supervise(dispatch(config, &job, &runner, &mut status, metadata))
+        .await?;
     let mut outcome = match result {
         Ok(outcome) => outcome,
         Err(error) => {

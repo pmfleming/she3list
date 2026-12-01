@@ -27,9 +27,7 @@ fn journal(config: &Config) -> PathBuf {
     config.state_directory.join("rollback.json")
 }
 async fn switch(runner: &Runner, system: &Path, mode: &str) -> Result<()> {
-    runner
-        .run(system.join("bin/switch-to-configuration"), &[mode])
-        .await?;
+    runner.activate(system, mode).await?;
     Ok(())
 }
 

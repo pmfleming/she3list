@@ -32,7 +32,7 @@ fn print(value: impl std::fmt::Display) -> Result<i32> {
     println!("{value}");
     Ok(0)
 }
-const HELP: &str = "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | source archive ROOT DEST [REVISION] | host-name | check | check-all [daily] | update PLAN | reboot | approve-current /absolute/manifest [/absolute/deployed.lock] | ai-update | ai-stale | check-applications | check-runtime | export-state";
+const HELP: &str = "update-worker: generation-read JSON | package-policy JSON | check-packages | package-status --json | resolve-packages | verify-package-plan FILE | rollback-generation /nix/store/SYSTEM | retain-current | capture-generation SYSTEM | status [--json] | application-status --json | source preflight ROOT | source prepare ROOT DEST MANIFEST | source verify ROOT MANIFEST | source archive ROOT DEST [REVISION] | host-name | check | check-all [daily] | update PLAN | recover | reboot | approve-current /absolute/manifest [/absolute/deployed.lock] | ai-update | ai-stale | check-applications | check-runtime | export-state";
 
 pub async fn worker(args: &[String]) -> Result<i32> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -114,74 +114,96 @@ async fn administer(words: &[&str]) -> Result<Option<i32>> {
         _ => return Ok(None),
     };
     let config = privileged_config()?;
+    administer_as(&config, command).await.map(Some)
+}
+
+/// An admitted root command with the installed configuration. Like the job
+/// lanes, SIGTERM/SIGINT only mark the runner cancelled: the command finishes
+/// its own cleanup (an activation, a recovery journal, process groups) and
+/// releases its locks before the worker exits with 143.
+pub async fn administer_as(config: &Config, command: &[&str]) -> Result<i32> {
+    if command == ["policy-service"] {
+        // Synchronous and subprocess-free; every write is an atomic replacement
+        // under locks the kernel releases. Default signal death is a clean
+        // stop, and a stalled client must not be able to defer it.
+        crate::policy_service::serve(config)?;
+        return Ok(0);
+    }
     let runner = config.runner();
+    let result = runner.supervise(admit(config, &runner, command)).await?;
+    if runner.cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+        if let Err(error) = result {
+            eprintln!("Update worker failed: {error:#}");
+        }
+        return Ok(143);
+    }
+    result
+}
+
+async fn admit(config: &Config, runner: &crate::process::Runner, command: &[&str]) -> Result<i32> {
     let code = match command {
         ["rollback-generation", system] => {
-            crate::rollback::activate(&config, &runner, Path::new(system)).await?;
+            crate::rollback::activate(config, runner, Path::new(system)).await?;
             0
         }
         ["capture-generation", system] => {
-            crate::generations::capture(&config, &runner, Path::new(system)).await?;
+            crate::generations::capture(config, runner, Path::new(system)).await?;
             0
         }
         ["verify-package-plan", path] => {
             let plan = crate::fs::read_json(Path::new(path))?.context("package plan missing")?;
-            crate::package_plan::verify(&config, &plan, crate::job::now())?;
+            crate::package_plan::verify(config, &plan, crate::job::now())?;
             0
         }
         ["retain-current"] => {
             // Checked rebuild holds the deployment lock throughout this command.
-            crate::rollback::recover(&config, &runner).await?;
-            crate::rollback::retain_previous(&config, &runner, &config.active_system).await?;
+            crate::rollback::recover(config, runner).await?;
+            crate::rollback::retain_previous(config, runner, &config.active_system).await?;
             0
         }
         ["recover-deployment"] => {
             // The interactive rebuild holds the deployment lock, before it
             // captures sources or resolves a new plan.
-            crate::rollback::recover(&config, &runner).await?;
-            crate::transaction::recover(&config, &runner).await?;
-            0
-        }
-        ["policy-service"] => {
-            crate::policy_service::serve(&config)?;
+            crate::rollback::recover(config, runner).await?;
+            crate::transaction::recover(config, runner).await?;
             0
         }
         ["resolve-packages"] => {
-            let _check = crate::pending::begin_check(&config, false)?;
-            let ledger = crate::availability::discover(&config, &runner).await?;
+            let _check = crate::pending::begin_check(config, false)?;
+            let ledger = crate::availability::discover(config, runner).await?;
             ensure!(
                 ledger.errors.is_empty(),
                 "package discovery failed: {:?}",
                 ledger.errors
             );
-            observe_inputs(&config, &runner).await;
-            if let Err(error) = check_rebuild_releases(&config, &runner).await {
+            observe_inputs(config, runner).await;
+            if let Err(error) = check_rebuild_releases(config, runner).await {
                 eprintln!("Rebuild release check failed: {error:#}");
             }
-            let plan = crate::package_plan::make(&config, crate::job::now())?;
+            let plan = crate::package_plan::make(config, crate::job::now())?;
             print(serde_json::to_string(&plan)?)?
         }
         ["check-packages"] => {
-            let ledger = crate::availability::discover(&config, &runner).await?;
-            let inputs = observe_inputs(&config, &runner).await;
+            let ledger = crate::availability::discover(config, runner).await?;
+            let inputs = observe_inputs(config, runner).await;
             i32::from(!ledger.errors.is_empty() || !inputs)
         }
         ["export-state"] => {
-            crate::storage::export(&config)?;
+            crate::storage::export(config)?;
             0
         }
         ["reboot"] => {
-            crate::update::reboot(&config, &runner).await?;
+            crate::update::reboot(config, runner).await?;
             0
         }
         ["action-service"] => {
-            crate::actions::serve(&config, &runner).await?;
+            crate::actions::serve(config, runner).await?;
             0
         }
-        // The remaining admitted command: check-applications.
-        _ => crate::application_releases::check(&config).await?,
+        ["check-applications"] => crate::application_releases::check(config).await?,
+        _ => anyhow::bail!("unsupported administrative command"),
     };
-    Ok(Some(code))
+    Ok(code)
 }
 
 async fn check_rebuild_releases(config: &Config, runner: &crate::process::Runner) -> Result<()> {

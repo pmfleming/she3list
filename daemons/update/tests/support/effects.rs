@@ -33,6 +33,12 @@ impl Effect {
             self.mark("started")?;
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
+        // Held until the test releases it; default TERM disposition, so a
+        // signalled hold never completes its effect.
+        if self.has(&format!("hold-{point}")) {
+            self.mark("started")?;
+            self.marker(&format!("release-{point}")).await?;
+        }
         ensure!(
             !self.has(&format!("fail-{point}")),
             "injected {point} failure"
@@ -339,6 +345,13 @@ impl Effect {
                 )?
             ),
             "touch" => self.mark("effect")?,
+            "systemctl" => self.log_call(args)?,
+            "activation" => {
+                self.mark("started")?;
+                self.marker("release").await?;
+                self.mark("activated")?;
+                print!("activated");
+            }
             "output" => print!("complete output"),
             "huge-output" => {
                 let bytes = vec![b'x'; 1024 * 1024];
@@ -366,6 +379,10 @@ impl Effect {
                     serde_json::from_slice(&fs::read(self.path("config.json"))?)?;
                 if args == ["retain-current"] || args == ["recover-deployment"] {
                     return Ok(0);
+                }
+                if let Some(("admin", command)) = args.split_first().map(|(a, r)| (a.as_str(), r)) {
+                    let command: Vec<&str> = command.iter().map(String::as_str).collect();
+                    return update_worker::cli::administer_as(&config, &command).await;
                 }
                 if args == ["host-name"] {
                     println!("{}", config.host_name);
