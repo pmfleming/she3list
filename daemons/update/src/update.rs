@@ -738,10 +738,6 @@ pub async fn reboot(config: &Config, runner: &crate::process::Runner) -> Result<
     Ok(())
 }
 
-pub fn attempt_path(config: &Config) -> PathBuf {
-    config.state_directory.join(ATTEMPT)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Attempt, Blocker, failed_derivation, named, plans};

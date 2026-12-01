@@ -614,6 +614,30 @@ mod tests {
         let mut unsafe_ref = by("nixpkgs").clone();
         unsafe_ref.original["ref"] = json!("a b");
         assert_eq!(unsafe_ref.reference(), None);
+        // Only HTTPS Git and forge shorthands without a custom host are checked.
+        for (original, expected) in [
+            (
+                json!({"type":"git","url":"https://example.org/r.git","ref":"main"}),
+                Some("git+https://example.org/r.git?ref=main"),
+            ),
+            (
+                json!({"type":"git","url":"https://example.org/r.git"}),
+                Some("git+https://example.org/r.git"),
+            ),
+            (json!({"type":"git","url":"http://example.org/r.git"}), None),
+            (
+                json!({"type":"gitlab","owner":"o","repo":"r","host":"git.example.org"}),
+                None,
+            ),
+            (
+                json!({"type":"tarball","url":"https://example.org/r.tar"}),
+                None,
+            ),
+        ] {
+            let mut input = by("hm").clone();
+            input.original = original;
+            assert_eq!(input.reference().as_deref(), expected);
+        }
     }
 
     #[test]

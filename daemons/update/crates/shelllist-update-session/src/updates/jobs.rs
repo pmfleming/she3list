@@ -33,23 +33,6 @@ fn last_known(directory: &Path, rows: Option<&Rows>) -> Option<Rows> {
 /// successfully observed jobs and reports the error separately; it used to
 /// replace them all with an invented failed "system" job.
 pub(super) fn read(directory: &Path) -> (Vec<UpdateJob>, Option<String>) {
-    let legacy = || -> Vec<UpdateJob> {
-        ["system", "ai-tools", "ai-tools-stale"]
-            .into_iter()
-            .filter_map(|name| {
-                let path = directory.join("jobs").join(format!("{name}.json"));
-                match fs::symlink_metadata(&path) {
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    _ => Some(read_one(&path, name).unwrap_or_else(|error| UpdateJob {
-                        name: name.into(),
-                        status: "failed".into(),
-                        error: Some(format!("Update status is unavailable: {error:#}")),
-                        ..Default::default()
-                    })),
-                }
-            })
-            .collect()
-    };
     let database = directory.join(shelllist_update_store::FILE_NAME);
     let cached = shelllist_update_store::public::namespace(
         &database,
@@ -68,27 +51,51 @@ pub(super) fn read(directory: &Path) -> (Vec<UpdateJob>, Option<String>) {
             .map(|(lane, record)| project(record, &lane))
             .collect()
     };
-    let mut error = None;
-    let mut jobs = match cached {
+    let (mut jobs, error) = match cached {
         Ok(Some(rows)) => {
             last_known(directory, Some(&rows));
-            project_all(rows)
+            (project_all(rows), None)
         }
-        Ok(None) => legacy(),
+        Ok(None) => (legacy(directory), None),
         Err(failure) => match last_known(directory, None) {
-            Some(rows) => {
-                error = Some(format!(
+            Some(rows) => (
+                project_all(rows),
+                Some(format!(
                     "Update status unavailable; showing last known jobs: {failure:#}"
-                ));
-                project_all(rows)
-            }
-            None => {
-                error = Some(format!("Update status unavailable: {failure:#}"));
-                Vec::new()
-            }
+                )),
+            ),
+            None => (
+                Vec::new(),
+                Some(format!("Update status unavailable: {failure:#}")),
+            ),
         },
     };
-    // Reconcile immediately, without waiting for the next stale-check timer.
+    reconcile_stale(&mut jobs);
+    (jobs, error)
+}
+
+/// Per-lane status files from a worker that predates the store.
+fn legacy(directory: &Path) -> Vec<UpdateJob> {
+    ["system", "ai-tools", "ai-tools-stale"]
+        .into_iter()
+        .filter_map(|name| {
+            let path = directory.join("jobs").join(format!("{name}.json"));
+            match fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                _ => Some(read_one(&path, name).unwrap_or_else(|error| UpdateJob {
+                    name: name.into(),
+                    status: "failed".into(),
+                    error: Some(format!("Update status is unavailable: {error:#}")),
+                    ..Default::default()
+                })),
+            }
+        })
+        .collect()
+}
+
+/// Clear a stale warning a later successful update superseded, immediately
+/// rather than at the next stale-check timer.
+fn reconcile_stale(jobs: &mut [UpdateJob]) {
     let superseded = jobs
         .iter()
         .find(|j| j.name == "ai-tools")
@@ -102,15 +109,13 @@ pub(super) fn read(directory: &Path) -> (Vec<UpdateJob>, Option<String>) {
                 stale.finished_at,
             )
         });
-    if superseded.is_some() {
-        for job in &mut jobs {
-            if job.name == "ai-tools-stale" {
-                job.phase = "current".into();
-                job.error = None;
-            }
-        }
+    if superseded.is_none() {
+        return;
     }
-    (jobs, error)
+    for job in jobs.iter_mut().filter(|job| job.name == "ai-tools-stale") {
+        job.phase = "current".into();
+        job.error = None;
+    }
 }
 
 fn read_one(path: &Path, name: &str) -> Result<UpdateJob> {

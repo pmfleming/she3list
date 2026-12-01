@@ -133,16 +133,12 @@ async fn report_inner(config: &Config) -> Result<Value> {
     let boot = pointer(Path::new("/run/booted-system"));
     let pending_transaction =
         fs::optional_metadata(&config.state_directory.join("transaction.json"))?.is_some();
-    let approved_system = &baseline["approval"]["system"];
-    let staged = if pending_transaction || !active.is_string() || !profile.is_string() {
-        Value::Null
-    } else if active == profile {
-        json!(false)
-    } else if approved_system == &profile {
-        json!(true)
-    } else {
-        Value::Null // A profile pointer alone does not prove boot staging completed.
-    };
+    let staged = staged(
+        pending_transaction,
+        &active,
+        &profile,
+        &baseline["approval"]["system"],
+    );
     let staged_since = if staged == true {
         baseline["approval"]["approved_at"].clone()
     } else {
@@ -155,7 +151,36 @@ async fn report_inner(config: &Config) -> Result<Value> {
             Ok(at) => json!(at),
             Err(error) => json!({"error": format!("last successful check unavailable: {error:#}")}),
         };
-    let timers = runner
+    let timers = timers(&runner).await;
+    let jobs = jobs(&config.state_directory.join("jobs"));
+    let running = running_rebuilds(&rebuild);
+    let git = git::report(config, &runner).await;
+    let inputs = inputs::report(config);
+    Ok(
+        json!({"schema_version":1,"observed_at":now(),"baseline":baseline,
+        "inputs":inputs,
+        "rebuild":{"latest":latest_rebuild(&rebuild),"last_deployment":display_file(&rebuild.join("last-deployment.json")),"running_or_abandoned":running},
+        "system":{"active":active,"booted":boot,"profile":profile,"staged_for_next_boot":staged,"staged_since":staged_since,
+            "last_successful_check":last_successful_check,"pending_transaction":pending_transaction,
+            "readiness":display_file(&config.state_directory.join("delayed/readiness.json"))},
+        "jobs":jobs,"tools":vendor::reports(config),"timers":timers,
+        "git":git,"applications":crate::application_releases::report(config)}),
+    )
+}
+/// Whether the next boot is the approved system; unknown unless proven.
+fn staged(pending_transaction: bool, active: &Value, profile: &Value, approved: &Value) -> Value {
+    if pending_transaction || !active.is_string() || !profile.is_string() {
+        Value::Null
+    } else if active == profile {
+        json!(false)
+    } else if approved == profile {
+        json!(true)
+    } else {
+        Value::Null // A profile pointer alone does not prove boot staging completed.
+    }
+}
+async fn timers(runner: &Runner) -> Value {
+    runner
         .run(
             "systemctl",
             &[
@@ -169,9 +194,11 @@ async fn report_inner(config: &Config) -> Result<Value> {
         )
         .await
         .and_then(|bytes| Ok(serde_json::from_slice::<Value>(&bytes)?))
-        .unwrap_or_else(|error| json!({"error":format!("timer status unavailable: {error:#}")}));
-    let jobs = jobs(&config.state_directory.join("jobs"));
-    let running: Vec<_> = std::fs::read_dir(&rebuild)
+        .unwrap_or_else(|error| json!({"error":format!("timer status unavailable: {error:#}")}))
+}
+/// Interactive rebuild markers, classified by whether their process lives.
+fn running_rebuilds(rebuild: &Path) -> Vec<Value> {
+    std::fs::read_dir(rebuild)
         .into_iter()
         .flatten()
         .filter_map(|entry| entry.ok())
@@ -185,19 +212,7 @@ async fn report_inner(config: &Config) -> Result<Value> {
             });
             value
         })
-        .collect();
-    let git = git::report(config, &runner).await;
-    let inputs = inputs::report(config);
-    Ok(
-        json!({"schema_version":1,"observed_at":now(),"baseline":baseline,
-        "inputs":inputs,
-        "rebuild":{"latest":latest_rebuild(&rebuild),"last_deployment":display_file(&rebuild.join("last-deployment.json")),"running_or_abandoned":running},
-        "system":{"active":active,"booted":boot,"profile":profile,"staged_for_next_boot":staged,"staged_since":staged_since,
-            "last_successful_check":last_successful_check,"pending_transaction":pending_transaction,
-            "readiness":display_file(&config.state_directory.join("delayed/readiness.json"))},
-        "jobs":jobs,"tools":vendor::reports(config),"timers":timers,
-        "git":git,"applications":crate::application_releases::report(config)}),
-    )
+        .collect()
 }
 pub(crate) fn jobs(directory: &Path) -> serde_json::Map<String, Value> {
     // Read the namespace once, so lanes share one snapshot and one database open.

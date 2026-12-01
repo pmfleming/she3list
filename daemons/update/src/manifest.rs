@@ -67,6 +67,50 @@ pub struct Inspector<'a> {
     pub root: &'a Path,
 }
 impl Inspector<'_> {
+    /// One source command, as the source user.
+    async fn dispatch(&self, operation: &str, rest: &[String]) -> Result<Value> {
+        match (operation, rest) {
+            ("preflight", []) => {
+                let mut result = self
+                    .helper(&["preflight".as_ref(), self.root.as_os_str()])
+                    .await?;
+                result["baseline"] = self.eligibility().await?;
+                Ok(result)
+            }
+            ("archive", [destination]) => self.archive(Path::new(destination), None).await,
+            ("archive", [destination, revision]) => {
+                self.archive(Path::new(destination), Some(revision)).await
+            }
+            ("verify", [manifest]) => Ok(serde_json::to_value(
+                self.verify(Path::new(manifest)).await?,
+            )?),
+            ("prepare", [destination, manifest]) => {
+                self.prepare(
+                    &std::path::absolute(destination)?,
+                    &std::path::absolute(manifest)?,
+                )
+                .await
+            }
+            _ => bail!("unknown source command or unexpected arguments"),
+        }
+    }
+    /// Copy the committed tree (HEAD or `revision`) and report its identity.
+    async fn archive(&self, destination: &Path, revision: Option<&str>) -> Result<Value> {
+        let mut source_config = self.config.clone();
+        source_config.flake_directory = self.root.to_owned();
+        let source = Source {
+            config: &source_config,
+            runner: self.runner,
+        };
+        let stage = match revision {
+            Some(revision) => source.stage_revision(revision).await?,
+            None => source.stage().await?,
+        };
+        tree::copy(&stage.path, destination)?;
+        Ok(
+            json!({"revision":stage.revision,"source_hash":stage.identity()?,"lock_hash":crate::fs::hash(&stage.lock()?)}),
+        )
+    }
     fn source(&self) -> Source<'_> {
         Source {
             config: self.config,
@@ -305,45 +349,7 @@ pub async fn command(config: &Config, args: &[String]) -> Result<Value> {
         runner: &runner,
         root: &root,
     };
-    let operation = async {
-        match (operation.as_str(), rest) {
-            ("preflight", []) => {
-                let mut result = inspector
-                    .helper(&["preflight".as_ref(), root.as_os_str()])
-                    .await?;
-                result["baseline"] = inspector.eligibility().await?;
-                Ok(result)
-            }
-            ("archive", [destination, revision @ ..]) if revision.len() <= 1 => {
-                let mut source_config = config.clone();
-                source_config.flake_directory = root.clone();
-                let source = Source {
-                    config: &source_config,
-                    runner: &runner,
-                };
-                let stage = match revision {
-                    [revision] => source.stage_revision(revision).await?,
-                    _ => source.stage().await?,
-                };
-                tree::copy(&stage.path, Path::new(destination))?;
-                Ok(
-                    json!({"revision":stage.revision,"source_hash":stage.identity()?,"lock_hash":crate::fs::hash(&stage.lock()?)}),
-                )
-            }
-            ("verify", [manifest]) => Ok(serde_json::to_value(
-                inspector.verify(Path::new(manifest)).await?,
-            )?),
-            ("prepare", [destination, manifest]) => {
-                inspector
-                    .prepare(
-                        &std::path::absolute(destination)?,
-                        &std::path::absolute(manifest)?,
-                    )
-                    .await
-            }
-            _ => bail!("unknown source command or unexpected arguments"),
-        }
-    };
+    let operation = inspector.dispatch(operation, rest);
     tokio::pin!(operation);
     let cancelled = async {
         tokio::select! { _ = term.recv() => {}, _ = interrupt.recv() => {} }
