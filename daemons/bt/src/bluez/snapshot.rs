@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 
@@ -182,23 +182,14 @@ async fn device_snapshot(
     }
     let observed_battery =
         device_batteries(identity, state.connected, battery_percentage, backend).await;
-    let fast_pair_features = match backend.fast_pair.as_deref() {
-        Some(provider) => {
-            provider
-                .features(
-                    adapter_name,
-                    identity,
-                    service_data.as_ref(),
-                    state.connected,
-                )
-                .await
-        }
-        None => None,
-    };
-    let vendor_noise_control = match backend.sony.as_deref() {
-        Some(provider) if state.connected => provider.noise_control(identity).await,
-        _ => None,
-    };
+    let (fast_pair_features, vendor_noise_control) = vendor_readings(
+        backend,
+        adapter_name,
+        identity,
+        service_data,
+        state.connected,
+    )
+    .await;
     let presentation = presentation(
         &backend.identities,
         &key,
@@ -232,6 +223,30 @@ async fn device_snapshot(
         backend.device_cache.lock().await.insert(key, entry);
     }
     Some(snapshot)
+}
+
+/// Fast Pair features and vendor-channel noise control, when providers run.
+async fn vendor_readings(
+    backend: &BluezBackend,
+    adapter: &str,
+    address: bluer::Address,
+    service_data: Option<HashMap<bluer::Uuid, Vec<u8>>>,
+    connected: bool,
+) -> (Option<crate::model::FastPairFeatures>, Option<NoiseControl>) {
+    let features = match backend.fast_pair.as_deref() {
+        Some(provider) => {
+            let service_data = service_data.as_ref();
+            provider
+                .features(adapter, address, service_data, connected)
+                .await
+        }
+        None => None,
+    };
+    let noise_control = match backend.sony.as_deref() {
+        Some(provider) if connected => provider.noise_control(address).await,
+        _ => None,
+    };
+    (features, noise_control)
 }
 
 struct ResolvedPresentation {

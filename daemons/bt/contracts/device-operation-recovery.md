@@ -47,7 +47,7 @@ still need their own ordering, authority, expiry and quiet-loss contracts.
 
 The current family inherits this operation implementation at `a5869d8` from
 original baseline `3e0ecb4`; inheritance is not integration approval. This
-checkpoint adds a serializer/registry regression in `src/protocol.rs`, without
+checkpoint adds a serializer/registry regression (now in `src/daemon/fixture.rs`), without
 changing production policy. It checks status/event identity, exact positive
 revisions, absent owner identities and the retained client's rule that a status
 reply cannot register accepted work.
@@ -116,6 +116,9 @@ this task's `quality/{before,after}`, `quality/TRIAGE.md` and
   (`3e0ecb4:src/protocol.rs:364`). It is retained, not suppressed or declared green.
   Coordinator decision is needed on the offline-fixture contract boundary or a
   separately scoped relocation; serializer duplication is not a fix.
+  Resolved 20261201 by that relocation: `daemon::fixture` assembles the offline
+  fixture from the live serializers, so `protocol` no longer depends on `daemon`;
+  no serializer was duplicated.
 
 **No additional code refactor is justified** by this bounded review. The existing
 atomic claim/retention/publication and independent cancellation reaper are clearer

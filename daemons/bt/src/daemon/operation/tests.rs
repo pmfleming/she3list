@@ -17,6 +17,30 @@ async fn start(c: &Arc<OperationCoordinator>, key: &str, owner: &str) -> Value {
     .await
 }
 
+fn id_of(receipt: &Value) -> &str {
+    receipt["data"]["operation"]["request_id"].as_str().unwrap()
+}
+
+async fn status(c: &Arc<OperationCoordinator>, id: &str, owner: &str) -> Value {
+    c.status(&json!({"request_id": id}), Some(owner)).await
+}
+
+/// Polls an operation the owner can always read until it reaches `state`.
+async fn await_state(c: &Arc<OperationCoordinator>, id: &str, state: &str, why: &str) -> Value {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let status = status(c, id, "owner").await;
+            assert_eq!(status["ok"], true, "{why}");
+            if status["data"]["operation_status"]["state"] == state {
+                return status;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn status_is_atomic_owned_and_identical_to_each_published_revision() {
     let c = coordinator(false);
@@ -78,36 +102,20 @@ async fn status_is_atomic_owned_and_identical_to_each_published_revision() {
 async fn abandoned_cancel_waiter_retains_admission_until_the_worker_and_terminal_are_reconciled() {
     let c = coordinator(false);
     let receipt = start(&c, "device", "owner").await;
-    let id = receipt["data"]["operation"]["request_id"].as_str().unwrap();
+    let id = id_of(&receipt);
     {
         let cancellation = c.cancel_owned(id, Some("owner"));
         tokio::pin!(cancellation);
         assert!(futures::poll!(&mut cancellation).is_pending());
         // Drop the caller at the first suspension after cancellation was accepted.
     }
-    assert_eq!(
-        c.status(&json!({"request_id":id}), Some("owner")).await["ok"],
-        true
-    );
+    assert_eq!(status(&c, id, "owner").await["ok"], true);
     assert_eq!(
         start(&c, "device", "peer").await["error"]["code"],
         "device-busy"
     );
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            let status = c.status(&json!({"request_id":id}), Some("owner")).await;
-            assert_eq!(
-                status["ok"], true,
-                "losing the Cancel waiter cannot lose the accepted operation"
-            );
-            if status["data"]["operation_status"]["state"] == "cancelled" {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    let why = "losing the Cancel waiter cannot lose the accepted operation";
+    await_state(&c, id, "cancelled", why).await;
     assert_eq!(start(&c, "device", "peer").await["ok"], true);
     c.cancel_owner("peer").await;
 }
@@ -118,30 +126,13 @@ async fn quiet_terminal_loss_and_completion_status_race_never_report_a_missing_a
     let mut ids = std::collections::HashSet::new();
     for _ in 0..20 {
         let receipt = start(&c, "device", "owner").await;
-        let id = receipt["data"]["operation"]["request_id"].as_str().unwrap();
+        let id = id_of(&receipt);
         assert!(ids.insert(id.to_owned()));
         // Intentionally no subscription: completion must be recoverable in silence.
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                let status = c.status(&json!({"request_id": id}), Some("owner")).await;
-                assert_eq!(
-                    status["ok"], true,
-                    "active -> terminal has no missing-result window"
-                );
-                if status["data"]["operation_status"]["state"] == "completed" {
-                    assert!(
-                        status["data"]["operation_status"]["revision"]
-                            .as_u64()
-                            .unwrap()
-                            >= 3
-                    );
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        let why = "active -> terminal has no missing-result window";
+        let status = await_state(&c, id, "completed", why).await;
+        let revision = status["data"]["operation_status"]["revision"].as_u64();
+        assert!(revision.unwrap() >= 3);
     }
 }
 
@@ -153,17 +144,13 @@ async fn terminals_are_bounded_expire_and_do_not_release_other_active_work() {
     c.state.lock().await.recent = RecentResults::new(1, Some(Duration::ZERO));
     let a = start(&c, "a", "owner").await;
     let b = start(&c, "b", "peer").await;
-    let a_id = a["data"]["operation"]["request_id"].as_str().unwrap();
-    let b_id = b["data"]["operation"]["request_id"].as_str().unwrap();
+    let (a_id, b_id) = (id_of(&a), id_of(&b));
     c.cancel_owner("owner").await;
     assert_eq!(
-        c.status(&json!({"request_id": a_id}), Some("owner")).await["error"]["code"],
+        status(&c, a_id, "owner").await["error"]["code"],
         "request-not-found"
     );
-    assert_eq!(
-        c.status(&json!({"request_id": b_id}), Some("peer")).await["ok"],
-        true
-    );
+    assert_eq!(status(&c, b_id, "peer").await["ok"], true);
     assert_eq!(
         c.snapshot(Some("peer")).await["active"]
             .as_array()
@@ -174,16 +161,13 @@ async fn terminals_are_bounded_expire_and_do_not_release_other_active_work() {
     c.state.lock().await.recent = RecentResults::new(1, Some(TERMINAL_RETENTION));
     assert!(c.cancel_owned(b_id, Some("peer")).await);
     let d = start(&c, "d", "owner").await;
-    let d_id = d["data"]["operation"]["request_id"].as_str().unwrap();
+    let d_id = id_of(&d);
     assert!(c.cancel_owned(d_id, Some("owner")).await);
     assert_eq!(
-        c.status(&json!({"request_id": b_id}), Some("peer")).await["error"]["code"],
+        status(&c, b_id, "peer").await["error"]["code"],
         "request-not-found"
     );
-    assert_eq!(
-        c.status(&json!({"request_id": d_id}), Some("owner")).await["ok"],
-        true
-    );
+    assert_eq!(status(&c, d_id, "owner").await["ok"], true);
     assert_eq!(TERMINAL_LIMIT, 64);
     assert_eq!(TERMINAL_RETENTION, Duration::from_secs(300));
 }
@@ -193,7 +177,7 @@ async fn last_exact_progress_revision_reserves_a_terminal_and_stale_callbacks_ca
     let c = coordinator(false);
     let mut events = c.subscribe();
     let receipt = start(&c, "device", "owner").await;
-    let id = receipt["data"]["operation"]["request_id"].as_str().unwrap();
+    let id = id_of(&receipt);
     // Wait until backend reached its pending effect, retaining admission.
     for _ in 0..2 {
         events.recv().await.unwrap();

@@ -57,3 +57,24 @@ pub(crate) async fn next_change(
     let received = receiver.recv().await;
     settle_changes(received, receiver, delay).await
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+    use tokio::sync::broadcast;
+
+    #[tokio::test(start_paused = true)]
+    async fn changes_coalesce_bursts_survive_lag_and_stop_when_closed() {
+        let (sender, mut receiver) = broadcast::channel(2);
+        for _ in 0..4 {
+            sender.send(()).unwrap();
+        }
+        // Lagged still means "changed"; the burst is drained in one step.
+        assert!(super::next_change(&mut receiver, Duration::from_millis(80)).await);
+        assert!(receiver.try_recv().is_err());
+        sender.send(()).unwrap();
+        drop(sender);
+        assert!(super::next_change(&mut receiver, Duration::ZERO).await);
+        assert!(!super::next_change(&mut receiver, Duration::ZERO).await);
+    }
+}
