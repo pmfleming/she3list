@@ -57,9 +57,7 @@ impl Rig {
         let listener = JsonlListener::bind(self.directory.path(), "bt-daemon")
             .await
             .unwrap();
-        let service = Arc::new(Service {
-            connection: self.connection.clone(),
-        });
+        let service = Arc::new(Service::new(&self.connection).await.unwrap());
         let (stop, stopped) = oneshot::channel();
         self.task = Some(tokio::spawn(listener.serve(
             service,

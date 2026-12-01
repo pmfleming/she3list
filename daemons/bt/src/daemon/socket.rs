@@ -1,69 +1,80 @@
 //! In-process adapter to the exact object exported on D-Bus. No proxy/bus call.
 use super::{BluetoothDaemon, OBJECT_PATH, subscription};
 use anyhow::Result;
-use serde_json::Value;
-use shelllist_daemon_tokio::{JsonlListener, JsonlSocketConfig, LocalJsonlService, SocketSession};
+use shelllist_daemon_tokio::{
+    JsonlListener, JsonlSocketConfig, SocketSession, TextJsonlService, TextService,
+};
 use std::sync::Arc;
+use zbus::object_server::InterfaceRef;
 
+/// Admission sizes the client's parameter text as is; it is parsed once, for
+/// dispatch, and the bounded reply text is written without decoding it.
 pub(super) struct Service {
-    pub connection: zbus::Connection,
+    daemon: InterfaceRef<BluetoothDaemon>,
 }
 
 impl Service {
-    async fn daemon(&self) -> zbus::Result<zbus::object_server::InterfaceRef<BluetoothDaemon>> {
-        self.connection.object_server().interface(OBJECT_PATH).await
+    /// The interface must already be exported; it is resolved once, not per call.
+    pub(super) async fn new(connection: &zbus::Connection) -> Result<TextService<Self>> {
+        let daemon = connection.object_server().interface(OBJECT_PATH).await?;
+        Ok(TextService(Self { daemon }))
     }
 }
 
-impl LocalJsonlService for Service {
-    async fn call(&self, session: &SocketSession, method: &str, params: Value) -> Result<Value> {
-        let interface = self.daemon().await?;
-        let daemon = interface.get().await;
-        let admitted =
-            match daemon
-                .boundary
-                .call(Some(session.owner()), method, &params.to_string())
-            {
-                Ok(admitted) => admitted,
-                Err(response) => return decode(response),
-            };
+impl TextJsonlService for Service {
+    async fn call(
+        &self,
+        session: &SocketSession,
+        method: &str,
+        params_json: &str,
+    ) -> Result<String> {
+        let daemon = self.daemon.get().await;
+        let admitted = match daemon
+            .boundary
+            .call(Some(session.owner()), method, params_json)
+        {
+            Ok(admitted) => admitted,
+            Err(response) => return Ok(response),
+        };
+        let params = match serde_json::from_str(params_json) {
+            Ok(params) => params,
+            Err(error) => {
+                let response =
+                    crate::api::error("validation-error", format!("invalid params JSON: {error}"));
+                crate::api::log_response(method, &response);
+                return Ok(response.to_string());
+            }
+        };
         let response = daemon
             .dispatch_call(method, params, Some(session.owner()), None)
             .await;
         crate::api::log_response(method, &response);
-        decode(admitted.encode(&response))
+        Ok(admitted.encode(&response))
     }
-    async fn subscribe(&self, session: &SocketSession, streams: Vec<String>) -> Result<Value> {
-        let interface = self.daemon().await?;
-        let daemon = interface.get().await;
+    async fn subscribe(&self, session: &SocketSession, streams: Vec<String>) -> Result<String> {
+        let daemon = self.daemon.get().await;
         let admitted = match daemon.boundary.subscribe(Some(session.owner()), &streams) {
             Ok(admitted) => admitted,
-            Err(response) => return decode(response),
+            Err(response) => return Ok(response),
         };
-        decode(admitted.encoded(subscription::start_socket(&daemon, streams, session).await))
+        Ok(admitted.encoded(subscription::start_socket(&daemon, streams, session).await))
     }
-    async fn cancel(&self, session: &SocketSession, id: &str) -> Result<Value> {
-        let interface = self.daemon().await?;
-        let daemon = interface.get().await;
+    async fn cancel(&self, session: &SocketSession, id: &str) -> Result<String> {
+        let daemon = self.daemon.get().await;
         let admitted = match daemon.boundary.cancel(Some(session.owner()), id) {
             Ok(admitted) => admitted,
-            Err(response) => return decode(response),
+            Err(response) => return Ok(response),
         };
-        decode(admitted.encoded(daemon.cancel_owned(id, Some(session.owner())).await))
+        Ok(admitted.encoded(daemon.cancel_owned(id, Some(session.owner())).await))
     }
     async fn disconnected(&self, session: &SocketSession) {
-        if let Ok(interface) = self.daemon().await {
-            let daemon = interface.get().await;
-            // Subscription tasks already observe session.closed(). No D-Bus
-            // watcher and no global cancellation of somebody else's work.
-            daemon.operations.cancel_owner(session.owner()).await;
-            daemon.obex.outgoing.cancel_owner(session.owner()).await;
-            daemon.scans.stop_owner(session.owner()).await;
-        }
+        let daemon = self.daemon.get().await;
+        // Subscription tasks already observe session.closed(). No D-Bus
+        // watcher and no global cancellation of somebody else's work.
+        daemon.operations.cancel_owner(session.owner()).await;
+        daemon.obex.outgoing.cancel_owner(session.owner()).await;
+        daemon.scans.stop_owner(session.owner()).await;
     }
-}
-fn decode(response: String) -> Result<Value> {
-    Ok(serde_json::from_str(&response)?)
 }
 
 pub(super) async fn listen(
@@ -75,7 +86,7 @@ pub(super) async fn listen(
     let listener = JsonlListener::bind(std::path::Path::new(&runtime), "bt-daemon").await?;
     listener
         .serve(
-            Arc::new(Service { connection }),
+            Arc::new(Service::new(&connection).await?),
             crate::client::BluetoothCorrelation,
             JsonlSocketConfig::default(),
             stop,
