@@ -30,10 +30,13 @@ pub(super) fn set_default_sink(adapter: &str, address: &str) -> Result<DefaultRo
     }
     set_default_node(device, endpoint)
 }
+
 /// Separately observed configured preference and effective policy-selected route.
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 pub struct DefaultRouteOutcome {
+    /// PipeWire stored the requested node as the configured default.
     pub configured: bool,
+    /// The session policy actually selected the requested node.
     pub effective: bool,
 }
 
