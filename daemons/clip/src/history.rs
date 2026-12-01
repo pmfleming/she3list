@@ -525,4 +525,69 @@ mod tests {
         assert!(backend.details(&entry.id, 100).await.is_err());
         backend.shutdown().await.unwrap();
     }
+    #[derive(Default)]
+    struct Recorder(std::sync::Mutex<Vec<(String, Vec<u8>)>>);
+    impl crate::selection::SelectionPublisher for Recorder {
+        fn publish(&self, mime: &str, bytes: Vec<u8>) -> BackendResult<()> {
+            self.0.lock().unwrap().push((mime.to_owned(), bytes));
+            Ok(())
+        }
+    }
+    #[tokio::test]
+    async fn entry_mutations_publish_reorder_and_report_through_the_store() {
+        let (_directory, backend) = fixture();
+        let recorder = Arc::new(Recorder::default());
+        let backend = HistoryBackend {
+            selection: SelectionService::with_publisher(recorder.clone()),
+            ..backend
+        };
+        let store = backend.store().unwrap();
+        let old = store.insert("text/plain", b"old").unwrap();
+        let new = store.insert("text/plain", b"new").unwrap();
+        let mutate = |id: &str, mutation| {
+            let backend = backend.clone();
+            let id = id.to_owned();
+            async move {
+                let revision = backend.revision(&id).await.unwrap();
+                backend.mutate(&id, Some(revision), mutation).await
+            }
+        };
+        // Copying an older entry publishes its bytes and makes it current and newest.
+        let copied = mutate(&old.id, BackendMutation::Restore { max_bytes: 1024 }).await;
+        assert_eq!(copied.unwrap().action, "copy");
+        assert_eq!(
+            *recorder.0.lock().unwrap(),
+            [("text/plain".to_owned(), b"old".to_vec())]
+        );
+        let page = backend.query(HistoryQuery {
+            query: String::new(),
+            generation: 0,
+            offset: 0,
+            limit: 10,
+            collapse_self_echoes: true,
+        });
+        let page = page.await.unwrap();
+        assert_eq!(page.current.unwrap().id, old.id);
+        assert_eq!(page.entries[0].id, old.id);
+        for (favorite, action) in [(true, "favorite"), (false, "unfavorite")] {
+            let result = mutate(&new.id, BackendMutation::SetFavorite(favorite)).await;
+            assert_eq!(result.unwrap().action, action);
+            assert_eq!(store.get(&new.id, None).unwrap().summary.favorite, favorite);
+        }
+        let targets: Vec<_> = [&old, &new]
+            .into_iter()
+            .map(|entry| EntryTarget {
+                opaque_id: entry.id.clone(),
+                expected_revision: store.entry_revision(&entry.id).unwrap(),
+            })
+            .collect();
+        let removed = backend.remove_many(&targets).await.unwrap();
+        assert_eq!(removed.message, "2 clipboard entries deleted");
+        assert_eq!(
+            store.revision().unwrap(),
+            backend.change_token().await.unwrap()
+        );
+        assert!(backend.details(&old.id, 100).await.is_err());
+        backend.shutdown().await.unwrap();
+    }
 }
