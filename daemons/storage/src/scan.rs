@@ -1,5 +1,9 @@
-use crate::model::*;
+use crate::model::{
+    Candidate, Config, Policy, Snapshot, Usage, has_parent_dir, links_allowed, manifests_refused,
+    now, plan, project_kind, revision, stamp, stamp_ns,
+};
 use anyhow::{Context, Result, ensure};
+use rustix::fs::{FlockOperation, Mode, OFlags};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fs::{self, File, Metadata},
@@ -10,7 +14,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const MAX_FILES: usize = 2_000_000;
+const MAX_FILES: usize = 2_000_000;
+// Fixed cache layouts only. Never SDKs, browser profiles, installed tools or
+// vendor rollback generations. Each child directory ages independently.
+const SHARED_CACHES: [(&str, &str); 7] = [
+    (".npm/_cacache/content-v2/sha512", "node"),
+    (".npm/_npx", "node"),
+    (".gradle/caches", "gradle"),
+    (".cache/pip", "python"),
+    (".cache/bun", "node"),
+    (".cache/.bun/install/cache", "node"),
+    (".cache/ms-playwright", "playwright"),
+];
+const RQLENS_HELPERS: &str = ".cache/rqlens/helpers";
 // FNV-1a/64 over an explicit byte encoding; never Rust's version-dependent
 // Hash implementations. This is a change detector, not an authenticity proof.
 struct Fingerprint(u64);
@@ -23,25 +39,26 @@ impl Fingerprint {
             self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
         }
     }
+    // Signed timestamps are encoded as their two's-complement u64 bytes.
     fn entry(&mut self, path: &Path, meta: &Metadata) {
         let bytes = path.as_os_str().as_bytes();
         self.bytes(&(bytes.len() as u64).to_le_bytes());
         self.bytes(bytes);
         self.bytes(&[u8::from(meta.is_dir())]);
         for value in [
-            meta.dev(),
-            meta.ino(),
-            meta.len(),
-            meta.mtime() as u64,
-            meta.mtime_nsec() as u64,
-            meta.ctime() as u64,
-            meta.ctime_nsec() as u64,
+            meta.dev().to_le_bytes(),
+            meta.ino().to_le_bytes(),
+            meta.len().to_le_bytes(),
+            meta.mtime().to_le_bytes(),
+            meta.mtime_nsec().to_le_bytes(),
+            meta.ctime().to_le_bytes(),
+            meta.ctime_nsec().to_le_bytes(),
         ] {
-            self.bytes(&value.to_le_bytes());
+            self.bytes(&value);
         }
     }
 }
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Tree {
     pub files: Vec<(PathBuf, Metadata)>,
     pub dirs: Vec<(PathBuf, Metadata)>,
@@ -58,18 +75,54 @@ pub(crate) struct Tree {
     pub written: u64,
     pub bytes: u64,
 }
-fn written(meta: &Metadata) -> u64 {
-    stamp_ns(meta.mtime(), meta.mtime_nsec()).max(stamp_ns(meta.ctime(), meta.ctime_nsec()))
+impl Tree {
+    // One measured entry: its last use (`used` is a counted atime, else 0),
+    // its last write and its identity.
+    fn observe(&mut self, digest: &mut Fingerprint, path: &Path, meta: &Metadata, used: i64) {
+        self.newest = self
+            .newest
+            .max(stamp(meta.mtime().max(meta.ctime()).max(used)));
+        self.written = self.written.max(
+            stamp_ns(meta.mtime(), meta.mtime_nsec())
+                .max(stamp_ns(meta.ctime(), meta.ctime_nsec())),
+        );
+        digest.entry(path, meta);
+    }
+}
+fn uid() -> u32 {
+    rustix::process::getuid().as_raw()
 }
 pub(crate) fn owned(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|m| m.uid() == rustix::process::getuid().as_raw() && !m.file_type().is_symlink())
+    fs::symlink_metadata(path).is_ok_and(|m| m.uid() == uid() && !m.file_type().is_symlink())
 }
-pub fn repository(path: &Path) -> bool {
+// This user's directories directly inside `path`, sorted.
+fn owned_dirs(path: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && owned(p))
+        .collect();
+    paths.sort();
+    paths
+}
+fn repository(path: &Path) -> bool {
     let marker = path.join(".git");
     marker.is_file() || marker.join("HEAD").is_file()
 }
-pub(crate) fn tracked(root: &Path) -> Result<BTreeSet<PathBuf>> {
+// The nearest checkout strictly above `path`.
+fn enclosing_repository(path: &Path) -> Option<&Path> {
+    path.ancestors().skip(1).find(|p| repository(p))
+}
+// Whether Git tracks anything inside `path` in its enclosing checkout.
+pub(crate) fn contains_tracked(path: &Path) -> Result<bool> {
+    let Some(repo) = enclosing_repository(path) else {
+        return Ok(false);
+    };
+    Ok(tracked(repo)?.iter().any(|p| p.starts_with(path)))
+}
+fn tracked(root: &Path) -> Result<BTreeSet<PathBuf>> {
     let mut command = Command::new("git");
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
@@ -117,18 +170,17 @@ pub(crate) fn tracked(root: &Path) -> Result<BTreeSet<PathBuf>> {
         status.success() && bytes.len() <= 16 * 1024 * 1024,
         "Cannot establish tracked source ownership"
     );
-    use std::os::unix::ffi::OsStrExt;
     Ok(bytes
         .split(|b| *b == 0)
         .filter(|p| !p.is_empty())
         .map(|p| root.join(std::ffi::OsStr::from_bytes(p)))
         .collect())
 }
-pub(crate) fn profile(path: &Path) -> bool {
+fn profile(path: &Path) -> bool {
     path.join(".cargo-lock").is_file()
         && (path.join("deps").is_dir() || path.join(".fingerprint").is_dir())
 }
-pub(crate) fn auxiliary(path: &Path) -> bool {
+fn auxiliary(path: &Path) -> bool {
     let Some(parent) = path.parent() else {
         return false;
     };
@@ -138,7 +190,7 @@ pub(crate) fn auxiliary(path: &Path) -> bool {
     ) && parent.join(".rustc_info.json").is_file()
         && fs::read_dir(parent).is_ok_and(|entries| entries.flatten().any(|e| profile(&e.path())))
 }
-pub(crate) fn node_modules(path: &Path) -> bool {
+fn node_modules(path: &Path) -> bool {
     let Some(parent) = path.parent() else {
         return false;
     };
@@ -154,7 +206,7 @@ pub(crate) fn node_modules(path: &Path) -> bool {
         .iter()
         .any(|p| parent.join(p).is_file())
 }
-pub(crate) fn playwright(path: &Path) -> bool {
+fn playwright(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     [
         "chromium-",
@@ -169,26 +221,76 @@ pub(crate) fn playwright(path: &Path) -> bool {
             .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
     })
 }
-pub(crate) fn cargo_cache_locks(home: &Path) -> Result<Vec<File>> {
-    [".package-cache", ".package-cache-mutate"]
-        .iter()
-        .map(|name| lock_file(&home.join(".cargo").join(name)))
-        .collect()
+// Quality-run trees hold preserved review evidence.
+fn quality_runs(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == "quality-runs")
 }
-fn lock_file(path: &Path) -> Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path)?;
-    ensure!(
-        file.metadata()?.is_file() && file.metadata()?.uid() == rustix::process::getuid().as_raw(),
-        "Unsafe cache lock"
-    );
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+// Playwright keeps .links and its other bookkeeping beside the downloads.
+fn shared_cache_entry(family: &str, path: &Path) -> bool {
+    family != "playwright" || playwright(path)
+}
+// A Cargo profile, Cargo doc/criterion output or node_modules owned by this
+// user, found while discovering a workspace or helper tree.
+fn build_output(path: &Path, category: &str) -> Option<&'static str> {
+    if !owned(path) {
+        return None;
+    }
+    if profile(path) {
+        return Some(if category == "shared" {
+            "cargo-shared"
+        } else {
+            "cargo"
+        });
+    }
+    if node_modules(path) {
+        Some("node-modules")
+    } else {
+        auxiliary(path).then_some("cargo-aux")
+    }
+}
+// Whether a planned or interrupted candidate is still a cache layout this
+// daemon recognizes, at a location where it may exist.
+pub(crate) fn recognized(config: &Config, candidate: &Candidate) -> bool {
+    let path = &candidate.path;
+    if has_parent_dir(path) {
+        return false;
+    }
+    let home = |suffix: &str| config.home.join(suffix);
+    let parent_is = |suffix: &str| path.parent() == Some(home(suffix).as_path());
+    match candidate.kind.as_str() {
+        "logs" => config.in_workspace(path) && completed_logs(path),
+        "cargo" => config.in_workspace(path) && profile(path),
+        "cargo-aux" => config.in_workspace(path) && auxiliary(path),
+        "node-modules" => config.in_workspace(path) && node_modules(path),
+        "cargo-shared" => path.starts_with(home(RQLENS_HELPERS)) && profile(path),
+        "cargo-registry" => {
+            parent_is(".cargo/registry/cache")
+                || path.parent().and_then(Path::parent)
+                    == Some(home(".cargo/registry/src").as_path())
+        }
+        kind => {
+            SHARED_CACHES
+                .iter()
+                .any(|(suffix, family)| *family == kind && parent_is(suffix))
+                && shared_cache_entry(kind, path)
+        }
+    }
+}
+fn lock_file(path: &Path, refusal: &'static str) -> Result<File> {
+    let file = File::from(rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let meta = file.metadata()?;
+    ensure!(meta.is_file() && meta.uid() == uid(), refusal);
+    rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive)?;
     Ok(file)
 }
-pub(crate) fn auxiliary_locks(path: &Path) -> Result<Vec<File>> {
+fn cargo_lock(profile: &Path) -> Result<File> {
+    lock_file(&profile.join(".cargo-lock"), "Unsafe Cargo lock")
+}
+fn auxiliary_locks(path: &Path) -> Result<Vec<File>> {
     let mut locks = vec![];
     for entry in fs::read_dir(path.parent().context("Missing Cargo target root")?)? {
         let path = entry?.path();
@@ -200,6 +302,19 @@ pub(crate) fn auxiliary_locks(path: &Path) -> Result<Vec<File>> {
     ensure!(!locks.is_empty(), "Cargo profile locks unavailable");
     Ok(locks)
 }
+// The native locks a cache's own tools take. Holding them all proves no build
+// or download uses it; cleanup keeps them for the whole removal.
+pub(crate) fn native_locks(kind: &str, path: &Path, home: &Path) -> Result<Vec<File>> {
+    match kind {
+        "cargo" | "cargo-shared" => Ok(vec![cargo_lock(path)?]),
+        "cargo-aux" => auxiliary_locks(path),
+        "cargo-registry" => [".package-cache", ".package-cache-mutate"]
+            .iter()
+            .map(|name| lock_file(&home.join(".cargo").join(name), "Unsafe cache lock"))
+            .collect(),
+        _ => Ok(vec![]),
+    }
+}
 // Only producer-declared completed log batches qualify. Arbitrary .log files,
 // review evidence and worktrees remain measurement-only.
 pub(crate) fn completed_logs(path: &Path) -> bool {
@@ -209,25 +324,15 @@ pub(crate) fn completed_logs(path: &Path) -> bool {
         schema_version: u32,
         completed_at: u64,
     }
-    let Ok(Some(bytes)) =
+    let completion =
         shelllist_daemon_core::read_bytes_bounded(&path.join(".storage-completed.json"), 4096)
-    else {
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Completion>(&bytes).ok());
+    let Some(done) = completion else {
         return false;
     };
-    let Ok(done) = serde_json::from_slice::<Completion>(&bytes) else {
-        return false;
-    };
-    if done.schema_version != 1
-        || done.completed_at == 0
-        || done.completed_at > now()
-        || !path.join(".storage.lock").is_file()
-    {
-        return false;
-    }
-    let Ok(mut entries) = fs::read_dir(path) else {
-        return false;
-    };
-    entries.all(|entry| {
+    let batch_entry = |entry: std::io::Result<fs::DirEntry>| {
         entry.is_ok_and(|entry| {
             let name = entry.file_name();
             let name = name.to_string_lossy();
@@ -237,20 +342,11 @@ pub(crate) fn completed_logs(path: &Path) -> bool {
                     || name.ends_with(".log")
                     || name.ends_with(".jsonl"))
         })
-    })
-}
-pub(crate) fn cargo_lock(path: &Path) -> Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path.join(".cargo-lock"))?;
-    ensure!(
-        file.metadata()?.is_file() && file.metadata()?.uid() == rustix::process::getuid().as_raw(),
-        "Unsafe Cargo lock"
-    );
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
-    Ok(file)
+    };
+    done.schema_version == 1
+        && (1..=now()).contains(&done.completed_at)
+        && path.join(".storage.lock").is_file()
+        && fs::read_dir(path).is_ok_and(|mut entries| entries.all(batch_entry))
 }
 pub(crate) fn active(family: &str) -> bool {
     active_in(family, Path::new("/proc"))
@@ -344,172 +440,18 @@ fn command_active(family: &str, command: &[u8]) -> bool {
     }
 }
 
-#[cfg(test)]
-mod activity_tests {
-    use super::{active, active_in, command_active};
-    #[test]
-    fn real_same_user_process_is_observed_and_missing_proc_is_conservative() {
-        use std::os::unix::process::CommandExt;
-        struct Child(std::process::Child);
-        impl Drop for Child {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let child = Child(
-            std::process::Command::new(std::env::current_exe().unwrap())
-                .arg0("pip3")
-                .args([
-                    "--ignored",
-                    "--exact",
-                    "scan::activity_tests::process_child",
-                ])
-                .env("STORAGE_ACTIVITY_TEST_CHILD", "1")
-                .stdout(std::process::Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let path = format!("/proc/{}/cmdline", child.0.id());
-        let mut ready = false;
-        for _ in 0..100 {
-            if std::fs::read(&path).is_ok_and(|cmd| command_active("python", &cmd)) {
-                ready = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(ready);
-        assert!(active("python"));
-        assert!(active_in(
-            "python",
-            std::path::Path::new("/nonexistent-storage-proc")
-        ));
-    }
-    #[test]
-    #[ignore = "invoked with pip argv0 by real_same_user_process_is_observed_and_missing_proc_is_conservative"]
-    fn process_child() {
-        if std::env::var_os("STORAGE_ACTIVITY_TEST_CHILD").is_some() {
-            std::thread::sleep(std::time::Duration::from_secs(30));
-        }
-    }
-    #[test]
-    fn tool_identity_does_not_confuse_unrelated_services_with_cache_writers() {
-        for cmd in [
-            "pipewire",
-            "pipewire-pulse",
-            "python3\0server.py",
-            "java\0-jar\0server.jar",
-            "node-exporter",
-            "bun-service",
-        ] {
-            for family in ["node", "python", "gradle"] {
-                assert!(!command_active(family, cmd.as_bytes()), "{family}: {cmd:?}");
-            }
-        }
-        for (family, cmd) in [
-            ("node", "/usr/bin/node\0app.js"),
-            ("node", "/usr/bin/env\0npm"),
-            ("python", "pip3.13\0install"),
-            ("python", "python3\0-m\0pip\0install"),
-            ("python", "python3\0/nix/store/example/bin/.pip3-wrapped"),
-            ("gradle", "/nix/store/example/bin/.gradle-wrapped\0build"),
-            (
-                "gradle",
-                "java\0-Xmx1G\0org.gradle.launcher.daemon.bootstrap.GradleDaemon",
-            ),
-            ("gradle", "gradlew\0build"),
-            ("gradle", "studio.sh"),
-        ] {
-            assert!(command_active(family, cmd.as_bytes()), "{cmd:?}");
-        }
-    }
+// Names a candidate of this kind may not contain.
+fn admissible(name: &str, manifests_refused: bool) -> bool {
+    name != ".git"
+        && !(manifests_refused
+            && matches!(
+                name,
+                "Cargo.toml" | "package.json" | "CMakeLists.txt" | "pyproject.toml"
+            ))
 }
-
-#[cfg(test)]
-mod fingerprint_tests {
-    use super::Fingerprint;
-    #[test]
-    fn fnv1a_vectors_stay_fixed_across_toolchains() {
-        let mut digest = Fingerprint::new();
-        assert_eq!(digest.0, 0xcbf29ce484222325);
-        digest.bytes(b"hello");
-        assert_eq!(digest.0, 0xa430d84680aabd0b);
-        let mut split = Fingerprint::new();
-        split.bytes(b"he");
-        split.bytes(b"llo");
-        assert_eq!(split.0, digest.0);
-    }
-}
-
-#[cfg(test)]
-mod observation_tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-    #[test]
-    fn private_observations_and_their_budget_do_not_obscure_cleanup_inventory() {
-        let temporary = tempfile::tempdir().unwrap();
-        let home = temporary.path().canonicalize().unwrap();
-        let projects = home.join("Projects");
-        let profile = projects.join("p/target/debug");
-        fs::create_dir_all(profile.join("deps")).unwrap();
-        fs::write(profile.join(".cargo-lock"), "").unwrap();
-        fs::write(profile.join("deps/data"), "artifact").unwrap();
-        let observation = home.join("system");
-        fs::create_dir_all(observation.join("private")).unwrap();
-        fs::set_permissions(
-            observation.join("private"),
-            fs::Permissions::from_mode(0o000),
-        )
-        .unwrap();
-        let c = Config {
-            home,
-            workspace_roots: vec![projects],
-            observation_roots: vec![observation.clone()],
-            policy: Policy::default(),
-        };
-        let result = scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
-        assert!(result.complete);
-        assert!(result.errors.is_empty());
-        assert_eq!(result.candidates.len(), 1);
-        if !rustix::process::getuid().is_root() {
-            assert_eq!(
-                result
-                    .usage
-                    .iter()
-                    .find(|u| u.path == observation)
-                    .unwrap()
-                    .unreadable,
-                1
-            );
-        }
-        let limited =
-            scan_with_observation_budget(&c, &c.policy, &AtomicBool::new(false), 1, &active)
-                .unwrap();
-        assert!(limited.complete);
-        assert!(limited.errors.is_empty());
-        assert_eq!(limited.candidates.len(), 1);
-        assert!(!limited.observation_notes.is_empty());
-        assert!(
-            limited
-                .usage
-                .iter()
-                .find(|u| u.path == observation)
-                .unwrap()
-                .partial
-        );
-        fs::set_permissions(
-            observation.join("private"),
-            fs::Permissions::from_mode(0o700),
-        )
-        .unwrap();
-    }
-}
-
 pub(crate) fn tree(
     path: &Path,
-    manifests: bool,
-    links: bool,
+    kind: &str,
     cancel: &AtomicBool,
     deadline: Instant,
 ) -> Result<Tree> {
@@ -517,15 +459,9 @@ pub(crate) fn tree(
         path.is_absolute() && fs::canonicalize(path)? == path && owned(path),
         "Unsafe artifact path"
     );
+    let (manifests, links) = (manifests_refused(kind), links_allowed(kind));
     let device = fs::symlink_metadata(path)?.dev();
-    let mut result = Tree {
-        files: vec![],
-        dirs: vec![],
-        fingerprint: 0,
-        newest: 0,
-        written: 0,
-        bytes: 0,
-    };
+    let mut result = Tree::default();
     let mut todo = vec![path.to_owned()];
     let mut seen = HashSet::new();
     let mut digest = Fingerprint::new();
@@ -539,9 +475,7 @@ pub(crate) fn tree(
             dm.is_dir() && !dm.file_type().is_symlink() && dm.dev() == device && owned(&directory),
             "Unsafe artifact directory"
         );
-        result.newest = result.newest.max(dm.mtime().max(dm.ctime()).max(0) as u64);
-        result.written = result.written.max(written(&dm));
-        digest.entry(&directory, &dm);
+        result.observe(&mut digest, &directory, &dm, 0);
         result.dirs.push((directory.clone(), dm));
         let mut entries: Vec<_> = fs::read_dir(&directory)?.collect::<std::io::Result<_>>()?;
         entries.sort_by_key(|e| e.file_name());
@@ -551,46 +485,36 @@ pub(crate) fn tree(
                 "Artifact entry limit exceeded"
             );
             let name = entry.file_name();
-            let name = name.to_string_lossy();
             ensure!(
-                name != ".git"
-                    && !(manifests
-                        && matches!(
-                            &*name,
-                            "Cargo.toml" | "package.json" | "CMakeLists.txt" | "pyproject.toml"
-                        )),
+                admissible(&name.to_string_lossy(), manifests),
                 "Source or nested repository in artifact"
             );
             let path = entry.path();
             let meta = fs::symlink_metadata(&path)?;
+            let symlink = meta.file_type().is_symlink();
             ensure!(
-                (!meta.file_type().is_symlink() || links)
-                    && meta.dev() == device
-                    && meta.uid() == rustix::process::getuid().as_raw(),
+                (!symlink || links) && meta.dev() == device && meta.uid() == uid(),
                 "Foreign, mounted or symlinked artifact"
             );
             if meta.is_dir() {
                 todo.push(path);
-            } else {
-                ensure!(
-                    meta.is_file() || (links && meta.file_type().is_symlink()),
-                    "Special file in artifact"
-                );
-                let used = if meta.is_file() && name != ".storage-completed.json" {
-                    meta.atime()
-                } else {
-                    0
-                };
-                result.newest = result
-                    .newest
-                    .max(meta.mtime().max(meta.ctime()).max(used).max(0) as u64);
-                result.written = result.written.max(written(&meta));
-                digest.entry(&path, &meta);
-                if seen.insert((meta.dev(), meta.ino())) {
-                    result.bytes += meta.blocks() * 512;
-                }
-                result.files.push((path, meta));
+                continue;
             }
+            ensure!(
+                meta.is_file() || (links && symlink),
+                "Special file in artifact"
+            );
+            let counted = meta.is_file() && name != ".storage-completed.json";
+            result.observe(
+                &mut digest,
+                &path,
+                &meta,
+                if counted { meta.atime() } else { 0 },
+            );
+            if seen.insert((meta.dev(), meta.ino())) {
+                result.bytes += meta.blocks() * 512;
+            }
+            result.files.push((path, meta));
         }
     }
     result.fingerprint = digest.0;
@@ -642,108 +566,17 @@ fn scan_with_observation_budget(
         entry_limit: 5_000_000,
         activity,
     };
-    let mut roots = config.workspace_roots.clone();
-    roots.sort();
-    roots.dedup();
-    let mut visited = Vec::<PathBuf>::new();
-    for root in roots {
-        if visited.iter().any(|p| root.starts_with(p)) {
-            continue;
-        }
-        visited.push(root.clone());
-        if !root.exists() {
-            continue;
-        }
-        if fs::canonicalize(&root)? != root || !owned(&root) {
-            scanner.error(format!("Skipped unsafe workspace {}", root.display()));
-            continue;
-        }
-        scanner.walk(&root, &root, "projects", true)?;
-    }
-    // Fixed cache layouts only. Never SDKs, browser profiles, installed tools or
-    // vendor rollback generations. Split caches into independently ageing units.
-    for (suffix, family) in [
-        (".npm/_cacache/content-v2/sha512", "node"),
-        (".npm/_npx", "node"),
-        (".gradle/caches", "gradle"),
-        (".cache/pip", "python"),
-        (".cache/bun", "node"),
-        (".cache/.bun/install/cache", "node"),
-        (".cache/ms-playwright", "playwright"),
-    ] {
-        let root = config.home.join(suffix);
-        if let Ok(entries) = fs::read_dir(&root) {
-            let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-            paths.sort();
-            for path in paths {
-                if !path.is_dir() || !owned(&path) {
-                    continue;
-                }
-                if family == "playwright" && !playwright(&path) {
-                    continue;
-                }
-                scanner.candidate(&path, &root, family, false);
-            }
-        }
-    }
-    // Cargo registry index/source checkouts remain owned by Cargo. Only cached
-    // crate archives and extracted crates are reclaimable, under Cargo's locks.
-    for suffix in [".cargo/registry/cache", ".cargo/registry/src"] {
-        let root = config.home.join(suffix);
-        if let Ok(indices) = fs::read_dir(&root) {
-            for index in indices
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| owned(p) && p.is_dir())
-            {
-                if suffix.ends_with("cache") {
-                    scanner.candidate(&index, &root, "cargo-registry", false);
-                } else if let Ok(crates) = fs::read_dir(&index) {
-                    for path in crates
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| owned(p) && p.is_dir())
-                    {
-                        scanner.candidate(&path, &root, "cargo-registry", false);
-                    }
-                }
-            }
-        }
-    }
-    let helpers = config.home.join(".cache/rqlens/helpers");
+    scanner.workspaces(&config.workspace_roots)?;
+    scanner.shared_caches();
+    scanner.registry();
+    let helpers = config.home.join(RQLENS_HELPERS);
     if helpers.exists() {
         scanner.walk(&helpers, &helpers, "shared", true)?;
     }
-    // These owners retain deletion policy; this daemon supplies measurement only.
-    // Their traversal cannot consume the workspace discovery budget or turn
-    // expected private system directories into cleanup inventory failures.
-    let observation_deadline = Instant::now() + Duration::from_secs(30);
-    for path in &config.observation_roots {
-        if path.exists() {
-            scanner.observation = Some(path.clone());
-            scanner.count = 0;
-            scanner.entry_limit = observation_entries;
-            scanner.deadline = observation_deadline.min(Instant::now() + Duration::from_secs(5));
-            scanner.walk(path, path, "managed elsewhere", false)?;
-        }
-    }
-    scanner.result.usage = scanner
-        .usage
-        .into_iter()
-        .map(|((path, category), bytes)| Usage {
-            partial: scanner.partial.contains(&path),
-            unreadable: scanner.unreadable.get(&path).copied().unwrap_or_default(),
-            path,
-            category,
-            bytes,
-        })
-        .collect();
-    scanner
-        .result
-        .usage
-        .sort_by_key(|b| std::cmp::Reverse(b.bytes));
-    plan(&mut scanner.result, policy, started);
-    Ok(scanner.result)
+    scanner.observe(&config.observation_roots, observation_entries)?;
+    let mut result = scanner.finish();
+    plan(&mut result, policy, started);
+    Ok(result)
 }
 
 struct Scanner<'a> {
@@ -762,6 +595,86 @@ struct Scanner<'a> {
     activity: &'a dyn Fn(&str) -> bool,
 }
 impl Scanner<'_> {
+    fn workspaces(&mut self, roots: &[PathBuf]) -> Result<()> {
+        let mut roots = roots.to_vec();
+        roots.sort();
+        roots.dedup();
+        let mut visited = Vec::<PathBuf>::new();
+        for root in roots {
+            if visited.iter().any(|p| root.starts_with(p)) {
+                continue;
+            }
+            visited.push(root.clone());
+            if !root.exists() {
+                continue;
+            }
+            if fs::canonicalize(&root)? != root || !owned(&root) {
+                self.error(format!("Skipped unsafe workspace {}", root.display()));
+                continue;
+            }
+            self.walk(&root, &root, "projects", true)?;
+        }
+        Ok(())
+    }
+    fn shared_caches(&mut self) {
+        for (suffix, family) in SHARED_CACHES {
+            let root = self.home.join(suffix);
+            for path in owned_dirs(&root) {
+                if shared_cache_entry(family, &path) {
+                    self.candidate(&path, &root, family);
+                }
+            }
+        }
+    }
+    // Cargo registry index/source checkouts remain owned by Cargo. Only cached
+    // crate archives and extracted crates are reclaimable, under Cargo's locks.
+    fn registry(&mut self) {
+        let cache = self.home.join(".cargo/registry/cache");
+        for index in owned_dirs(&cache) {
+            self.candidate(&index, &cache, "cargo-registry");
+        }
+        let sources = self.home.join(".cargo/registry/src");
+        for index in owned_dirs(&sources) {
+            for path in owned_dirs(&index) {
+                self.candidate(&path, &sources, "cargo-registry");
+            }
+        }
+    }
+    // These owners retain deletion policy; this daemon supplies measurement only.
+    // Their traversal cannot consume the workspace discovery budget or turn
+    // expected private system directories into cleanup inventory failures.
+    fn observe(&mut self, roots: &[PathBuf], entries: usize) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        for path in roots.iter().filter(|path| path.exists()) {
+            self.observation = Some(path.clone());
+            self.count = 0;
+            self.entry_limit = entries;
+            self.deadline = deadline.min(Instant::now() + Duration::from_secs(5));
+            self.walk(path, path, "managed elsewhere", false)?;
+        }
+        Ok(())
+    }
+    fn finish(self) -> Snapshot {
+        let Self {
+            mut result,
+            usage,
+            partial,
+            unreadable,
+            ..
+        } = self;
+        result.usage = usage
+            .into_iter()
+            .map(|((path, category), bytes)| Usage {
+                partial: partial.contains(&path),
+                unreadable: unreadable.get(&path).copied().unwrap_or_default(),
+                path,
+                category,
+                bytes,
+            })
+            .collect();
+        result.usage.sort_by_key(|u| std::cmp::Reverse(u.bytes));
+        result
+    }
     fn error(&mut self, message: String) {
         if let Some(root) = &self.observation {
             self.partial.insert(root.clone());
@@ -795,70 +708,22 @@ impl Scanner<'_> {
                 .or_default() += meta.blocks() * 512;
         }
     }
-    fn candidate(&mut self, path: &Path, project: &Path, kind: &str, source_guard: bool) {
+    fn candidate(&mut self, path: &Path, project: &Path, kind: &str) {
         if self.result.candidates.len() >= 4096 {
             self.error("Candidate limit reached".into());
             return;
         }
-        let links = matches!(kind, "node" | "node-modules" | "playwright");
-        let data = tree(path, source_guard, links, self.cancel, self.deadline);
         let mut candidate = Candidate {
             path: path.into(),
             project: project.into(),
             kind: kind.into(),
-            bytes: 0,
             newest: now(),
-            fingerprint: 0,
-            eligible: false,
-            protected: false,
-            activity_blocked: false,
-            reason: String::new(),
+            ..Default::default()
         };
-        match data {
+        match tree(path, kind, self.cancel, self.deadline) {
             Ok(data) => {
-                candidate.newest = data.newest;
-                candidate.fingerprint = data.fingerprint;
-                let category =
-                    if project.to_string_lossy().contains("/.cache/") || !project_kind(kind) {
-                        "shared"
-                    } else {
-                        "projects"
-                    };
-                for (p, meta) in data.files.iter().chain(&data.dirs) {
-                    if !self.seen.contains(&(meta.dev(), meta.ino())) {
-                        candidate.bytes += meta.blocks() * 512;
-                    }
-                    self.bytes(p, project, category);
-                }
-                let locks_available = match kind {
-                    "cargo" | "cargo-shared" => cargo_lock(path).map(|_| ()),
-                    "cargo-aux" => auxiliary_locks(path).map(|_| ()),
-                    "cargo-registry" => cargo_cache_locks(&self.home).map(|_| ()),
-                    _ => Ok(()),
-                };
-                if locks_available.is_err() {
-                    candidate.reason = "Active build or unavailable Cargo lock".into();
-                    candidate.activity_blocked = true;
-                }
-                if (self.activity)(kind) {
-                    candidate.reason = "Active ecosystem tools".into();
-                    candidate.activity_blocked = true;
-                }
-                // A real home repository is supported; only its tracked cache
-                // paths are protected. An empty .git directory is not a checkout.
-                if let Some(repo) = path.ancestors().skip(1).find(|p| repository(p)) {
-                    let files = self
-                        .tracked
-                        .entry(repo.into())
-                        .or_insert_with(|| tracked(repo).ok());
-                    if files
-                        .as_ref()
-                        .is_none_or(|files| files.iter().any(|p| p.starts_with(path)))
-                    {
-                        candidate.reason = "Tracked source or unavailable Git inventory".into();
-                        candidate.protected = true;
-                    }
-                }
+                self.measure(&mut candidate, &data);
+                self.hold_back(&mut candidate);
             }
             Err(error) => {
                 candidate.reason = error.to_string();
@@ -869,90 +734,272 @@ impl Scanner<'_> {
         }
         self.result.candidates.push(candidate);
     }
+    fn measure(&mut self, candidate: &mut Candidate, data: &Tree) {
+        candidate.newest = data.newest;
+        candidate.fingerprint = data.fingerprint;
+        let category = if candidate.project.to_string_lossy().contains("/.cache/")
+            || !project_kind(&candidate.kind)
+        {
+            "shared"
+        } else {
+            "projects"
+        };
+        for (path, meta) in data.files.iter().chain(&data.dirs) {
+            if !self.seen.contains(&(meta.dev(), meta.ino())) {
+                candidate.bytes += meta.blocks() * 512;
+            }
+            self.bytes(path, &candidate.project, category);
+        }
+    }
+    // Activity holds a candidate back while it lasts; tracked source protects
+    // it until a fresh scan.
+    fn hold_back(&mut self, candidate: &mut Candidate) {
+        let kind = candidate.kind.as_str();
+        if native_locks(kind, &candidate.path, &self.home).is_err() {
+            candidate.reason = "Active build or unavailable Cargo lock".into();
+            candidate.activity_blocked = true;
+        }
+        if (self.activity)(&candidate.kind) {
+            candidate.reason = "Active ecosystem tools".into();
+            candidate.activity_blocked = true;
+        }
+        if self.tracked_inside(&candidate.path) {
+            candidate.reason = "Tracked source or unavailable Git inventory".into();
+            candidate.protected = true;
+        }
+    }
+    // A real home repository is supported; only its tracked cache paths are
+    // protected. An empty .git directory is not a checkout.
+    fn tracked_inside(&mut self, path: &Path) -> bool {
+        let Some(repo) = enclosing_repository(path) else {
+            return false;
+        };
+        self.tracked
+            .entry(repo.into())
+            .or_insert_with(|| tracked(repo).ok())
+            .as_ref()
+            .is_none_or(|files| files.iter().any(|p| p.starts_with(path)))
+    }
+    fn exhausted(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+            || Instant::now() >= self.deadline
+            || self.count >= self.entry_limit
+    }
+    // Sorted child paths; an unreadable directory has none.
+    fn children(&mut self, path: &Path) -> Vec<PathBuf> {
+        match fs::read_dir(path) {
+            Ok(entries) => {
+                let mut children: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+                children.sort();
+                children
+            }
+            Err(error) => {
+                self.io_error(path, error);
+                vec![]
+            }
+        }
+    }
+    // An entry on the walked device, else noted and skipped.
+    fn metadata(&mut self, path: &Path, device: u64) -> Option<Metadata> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.dev() == device => Some(meta),
+            Ok(_) => {
+                self.error(format!("Mount excluded: {}", path.display()));
+                None
+            }
+            Err(error) => {
+                self.io_error(path, error);
+                None
+            }
+        }
+    }
+    // Whether a discovered directory became a candidate. Repositories and
+    // quality-run trees own what lies below them.
+    fn discover(&mut self, path: &Path, owner: &mut PathBuf, category: &str) -> bool {
+        if completed_logs(path) {
+            self.candidate(path, owner, "logs");
+            return true;
+        }
+        if repository(path) {
+            *owner = path.into();
+        }
+        if let Some(kind) = build_output(path, category) {
+            self.candidate(path, owner, kind);
+            return true;
+        }
+        if quality_runs(path) {
+            *owner = path.into();
+        }
+        false
+    }
     fn walk(&mut self, root: &Path, owner: &Path, category: &str, discover: bool) -> Result<()> {
-        let mut todo = vec![(root.to_path_buf(), owner.to_path_buf(), discover)];
         let device = fs::symlink_metadata(root)?.dev();
+        let mut todo = vec![(root.to_path_buf(), owner.to_path_buf(), discover)];
         while let Some((path, mut owner, discover)) = todo.pop() {
-            if self.cancel.load(Ordering::Relaxed)
-                || Instant::now() >= self.deadline
-                || self.count >= self.entry_limit
-            {
+            if self.exhausted() {
                 self.error("Inventory incomplete: cancelled, time or entry budget reached".into());
                 return Ok(());
             }
             self.count += 1;
-            let meta = match fs::symlink_metadata(&path) {
-                Ok(m) => m,
-                Err(e) => {
-                    self.io_error(&path, e);
-                    continue;
-                }
-            };
-            if meta.dev() != device {
-                self.error(format!("Mount excluded: {}", path.display()));
+            let Some(meta) = self.metadata(&path, device) else {
                 continue;
-            }
-            let category = if owner.file_name().is_some_and(|n| n == "quality-runs")
-                || (discover
-                    && meta.is_dir()
-                    && path.file_name().is_some_and(|n| n == "quality-runs"))
-            {
+            };
+            let evidence =
+                quality_runs(&owner) || (discover && meta.is_dir() && quality_runs(&path));
+            let category = if evidence {
                 "quality-run evidence (preserved)"
             } else {
                 category
             };
-            if meta.is_dir() && !meta.file_type().is_symlink() {
-                if discover && completed_logs(&path) {
-                    self.candidate(&path, &owner, "logs", true);
-                    continue;
-                }
-                if discover && repository(&path) {
-                    owner = path.clone();
-                }
-                if discover && owned(&path) && profile(&path) {
-                    self.candidate(
-                        &path,
-                        &owner,
-                        if category == "shared" {
-                            "cargo-shared"
-                        } else {
-                            "cargo"
-                        },
-                        true,
-                    );
-                    continue;
-                }
-                if discover && owned(&path) && (auxiliary(&path) || node_modules(&path)) {
-                    let node = node_modules(&path);
-                    self.candidate(
-                        &path,
-                        &owner,
-                        if node { "node-modules" } else { "cargo-aux" },
-                        !node,
-                    );
-                    continue;
-                }
-                if discover && path.file_name().is_some_and(|n| n == "quality-runs") {
-                    owner = path.clone();
-                }
-                self.bytes(&path, &owner, category);
-                match fs::read_dir(&path) {
-                    Ok(entries) => {
-                        let mut children: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-                        children.sort();
-                        for child in children.into_iter().rev() {
-                            let discover = discover
-                                && child.file_name().is_none_or(|n| n != ".git")
-                                && owned(&child);
-                            todo.push((child, owner.clone(), discover));
-                        }
-                    }
-                    Err(e) => self.io_error(&path, e),
-                }
-            } else {
-                self.bytes(&path, &owner, category);
+            if meta.is_dir() && discover && self.discover(&path, &mut owner, category) {
+                continue;
+            }
+            self.bytes(&path, &owner, category);
+            if !meta.is_dir() {
+                continue;
+            }
+            for child in self.children(&path).into_iter().rev() {
+                let discover =
+                    discover && child.file_name().is_none_or(|n| n != ".git") && owned(&child);
+                todo.push((child, owner.clone(), discover));
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AtomicBool, Config, Fingerprint, Policy, active, active_in, command_active, fs, scan,
+        scan_with_observation_budget,
+    };
+    #[test]
+    fn real_same_user_process_is_observed_and_missing_proc_is_conservative() {
+        use std::os::unix::process::CommandExt;
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .arg0("pip3")
+                .args(["--ignored", "--exact", "scan::tests::process_child"])
+                .env("STORAGE_ACTIVITY_TEST_CHILD", "1")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let path = format!("/proc/{}/cmdline", child.0.id());
+        let ready = (0..100).any(|_| {
+            let seen = fs::read(&path).is_ok_and(|cmd| command_active("python", &cmd));
+            if !seen {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            seen
+        });
+        assert!(ready);
+        assert!(active("python"));
+        assert!(active_in(
+            "python",
+            std::path::Path::new("/nonexistent-storage-proc")
+        ));
+    }
+    #[test]
+    #[ignore = "invoked with pip argv0 by real_same_user_process_is_observed_and_missing_proc_is_conservative"]
+    fn process_child() {
+        if std::env::var_os("STORAGE_ACTIVITY_TEST_CHILD").is_some() {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        }
+    }
+    #[test]
+    fn tool_identity_does_not_confuse_unrelated_services_with_cache_writers() {
+        for cmd in [
+            "pipewire",
+            "pipewire-pulse",
+            "python3\0server.py",
+            "java\0-jar\0server.jar",
+            "node-exporter",
+            "bun-service",
+            "",
+        ] {
+            for family in ["node", "python", "gradle", "playwright", "cargo"] {
+                assert!(!command_active(family, cmd.as_bytes()), "{family}: {cmd:?}");
+            }
+        }
+        for (family, cmd) in [
+            ("node", "/usr/bin/node\0app.js"),
+            ("node", "/usr/bin/env\0npm"),
+            ("node-modules", "bun\0install"),
+            (
+                "playwright",
+                "/home/u/.cache/ms-playwright/chromium-1/chrome",
+            ),
+            ("python", "pip3.13\0install"),
+            ("python", "python3\0-m\0pip\0install"),
+            ("python", "python3\0/nix/store/example/bin/.pip3-wrapped"),
+            ("gradle", "/nix/store/example/bin/.gradle-wrapped\0build"),
+            (
+                "gradle",
+                "java\0-Xmx1G\0org.gradle.launcher.daemon.bootstrap.GradleDaemon",
+            ),
+            ("gradle", "gradlew\0build"),
+            ("gradle", "studio.sh"),
+        ] {
+            assert!(command_active(family, cmd.as_bytes()), "{cmd:?}");
+        }
+    }
+    #[test]
+    fn fnv1a_vectors_stay_fixed_across_toolchains() {
+        let mut digest = Fingerprint::new();
+        assert_eq!(digest.0, 0xcbf29ce484222325);
+        digest.bytes(b"hello");
+        assert_eq!(digest.0, 0xa430d84680aabd0b);
+        let mut split = Fingerprint::new();
+        split.bytes(b"he");
+        split.bytes(b"llo");
+        assert_eq!(split.0, digest.0);
+    }
+    #[test]
+    fn private_observations_and_their_budget_do_not_obscure_cleanup_inventory() {
+        use std::os::unix::fs::PermissionsExt;
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path().canonicalize().unwrap();
+        let projects = home.join("Projects");
+        let profile = projects.join("p/target/debug");
+        fs::create_dir_all(profile.join("deps")).unwrap();
+        fs::write(profile.join(".cargo-lock"), "").unwrap();
+        fs::write(profile.join("deps/data"), "artifact").unwrap();
+        let observation = home.join("system");
+        let private = observation.join("private");
+        fs::create_dir_all(&private).unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o000)).unwrap();
+        let c = Config {
+            home,
+            workspace_roots: vec![projects],
+            observation_roots: vec![observation.clone()],
+            policy: Policy::default(),
+        };
+        let usage = |snapshot: &crate::model::Snapshot| {
+            let row = snapshot.usage.iter().find(|u| u.path == observation);
+            row.map(|u| (u.partial, u.unreadable)).unwrap()
+        };
+        let result = scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
+        assert!(result.complete && result.errors.is_empty());
+        assert_eq!(result.candidates.len(), 1);
+        if !rustix::process::getuid().is_root() {
+            assert_eq!(usage(&result).1, 1);
+        }
+        let limited =
+            scan_with_observation_budget(&c, &c.policy, &AtomicBool::new(false), 1, &active)
+                .unwrap();
+        assert!(limited.complete && limited.errors.is_empty());
+        assert_eq!(limited.candidates.len(), 1);
+        assert!(!limited.observation_notes.is_empty());
+        assert!(usage(&limited).0);
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
     }
 }

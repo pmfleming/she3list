@@ -22,21 +22,8 @@ async fn main() -> Result<()> {
     let config = state::load_config(Path::new(&path))?;
     match command.as_str() {
         "daemon" => service::serve(config).await,
-        "scan" | "inventory" => {
-            let guard = state::try_lock(&config)?;
-            if command == "inventory" && guard.is_none() {
-                return Ok(());
-            }
-            let _guard = guard.context("Another storage inventory or cleanup is running")?;
-            let policy = state::policy(&config, state::Access::Locked);
-            let snapshot = scan::scan(&config, &policy, &AtomicBool::new(false))?;
-            if command == "inventory" {
-                state::save(&state::directory(&config).join("snapshot.json"), &snapshot)?;
-                return Ok(());
-            }
-            println!("{}", serde_json::to_string(&snapshot)?);
-            Ok(())
-        }
+        "scan" => inventory(&config, false),
+        "inventory" => inventory(&config, true),
         "shutdown" => {
             if let Some(run) = clean::shutdown(&config, 45)? {
                 println!("{}", serde_json::to_string(&run)?);
@@ -45,4 +32,21 @@ async fn main() -> Result<()> {
         }
         _ => anyhow::bail!("Usage: storage-daemon [daemon|client|scan|shutdown]"),
     }
+}
+
+// `scan` prints a fresh inventory. The scheduled `inventory` saves it for the
+// panel and shutdown, and yields to an operation already running.
+fn inventory(config: &storage_daemon::model::Config, scheduled: bool) -> Result<()> {
+    let guard = state::try_lock(config)?;
+    if scheduled && guard.is_none() {
+        return Ok(());
+    }
+    let _guard = guard.context("Another storage inventory or cleanup is running")?;
+    let policy = state::policy(config, state::Access::Locked);
+    let snapshot = scan::scan(config, &policy, &AtomicBool::new(false))?;
+    if scheduled {
+        return state::save(&state::file(config, state::SNAPSHOT), &snapshot);
+    }
+    println!("{}", serde_json::to_string(&snapshot)?);
+    Ok(())
 }

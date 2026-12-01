@@ -1,43 +1,41 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    path::{Component, Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub const GIB: u64 = 1024 * 1024 * 1024;
 pub const DAY: u64 = 86400;
-pub fn revision() -> String {
-    format!(
-        "{}-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos(),
-        std::process::id()
-    )
-}
-pub fn now() -> u64 {
+fn since_epoch() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs()
 }
-pub fn now_ns() -> u64 {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos(),
-    )
-    .unwrap_or(u64::MAX)
+pub fn revision() -> String {
+    format!("{}-{}", since_epoch().as_nanos(), std::process::id())
+}
+pub fn now() -> u64 {
+    since_epoch().as_secs()
+}
+pub(crate) fn now_ns() -> u64 {
+    u64::try_from(since_epoch().as_nanos()).unwrap_or(u64::MAX)
+}
+pub(crate) fn now_ms() -> u128 {
+    since_epoch().as_millis()
+}
+// A file timestamp in seconds since the epoch; pre-epoch times count as 0.
+pub(crate) fn stamp(seconds: i64) -> u64 {
+    u64::try_from(seconds).unwrap_or_default()
 }
 // A file timestamp as nanoseconds since the epoch; pre-epoch times count as 0.
 pub(crate) fn stamp_ns(seconds: i64, nanoseconds: i64) -> u64 {
-    u64::try_from(seconds)
-        .unwrap_or_default()
+    stamp(seconds)
         .saturating_mul(1_000_000_000)
-        .saturating_add(u64::try_from(nanoseconds).unwrap_or_default())
+        .saturating_add(stamp(nanoseconds))
+}
+pub(crate) fn has_parent_dir(path: &Path) -> bool {
+    path.components().any(|c| matches!(c, Component::ParentDir))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -62,17 +60,21 @@ impl Config {
                 && self.observation_roots.iter().all(|p| p.is_absolute()),
             "Invalid observation roots"
         );
-        for root in &self.workspace_roots {
-            ensure!(
-                root.starts_with(&self.home)
+        ensure!(
+            self.workspace_roots
+                .iter()
+                .all(|root| root.starts_with(&self.home)
                     && root != &self.home
-                    && root
-                        .components()
-                        .all(|c| !matches!(c, std::path::Component::ParentDir)),
-                "Workspace must be beneath home"
-            );
-        }
+                    && !has_parent_dir(root)),
+            "Workspace must be beneath home"
+        );
         self.policy.validate()
+    }
+    // Strictly inside a configured workspace root.
+    pub(crate) fn in_workspace(&self, path: &Path) -> bool {
+        self.workspace_roots
+            .iter()
+            .any(|root| path.starts_with(root) && path != root)
     }
 }
 // Persisted policy tolerates fields it does not know (a newer version wrote
@@ -130,13 +132,17 @@ impl Policy {
         );
         ensure!(
             self.excluded_projects.len() <= 128
-                && self.excluded_projects.iter().all(|p| p.is_absolute()
-                    && !p
-                        .components()
-                        .any(|c| matches!(c, std::path::Component::ParentDir))),
+                && self
+                    .excluded_projects
+                    .iter()
+                    .all(|p| p.is_absolute() && !has_parent_dir(p)),
             "Invalid exclusions"
         );
         Ok(())
+    }
+    // Pinned by the owner: never selected, never resumed.
+    pub(crate) fn pins(&self, path: &Path) -> bool {
+        self.excluded_projects.iter().any(|p| path.starts_with(p))
     }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -162,7 +168,7 @@ pub struct Usage {
     #[serde(default)]
     pub unreadable: usize,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Candidate {
     pub path: PathBuf,
     pub project: PathBuf,
@@ -178,6 +184,14 @@ pub struct Candidate {
 }
 pub(crate) fn project_kind(kind: &str) -> bool {
     matches!(kind, "cargo" | "cargo-aux" | "node-modules" | "logs")
+}
+// Build outputs and log batches never hold source manifests.
+pub(crate) fn manifests_refused(kind: &str) -> bool {
+    matches!(kind, "cargo" | "cargo-shared" | "cargo-aux" | "logs")
+}
+// Dependency and browser downloads may contain symlinks, never followed.
+pub(crate) fn links_allowed(kind: &str) -> bool {
+    matches!(kind, "node" | "node-modules" | "playwright")
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Run {
@@ -219,6 +233,12 @@ impl Run {
             && self.resumed.is_empty()
             && self.details.is_empty()
     }
+    // Bounded details: the first notes explain a run best.
+    pub(crate) fn note(&mut self, message: String) {
+        if self.details.len() < 64 {
+            self.details.push(message);
+        }
+    }
 }
 // A cache whose removal stopped mid-tree. The next cleanup finishes it before
 // anything else, without age gating, while every other guard still applies.
@@ -232,6 +252,27 @@ pub struct Interrupted {
     pub dev: u64,
     pub ino: u64,
     pub at_ns: u64,
+}
+impl Interrupted {
+    pub(crate) fn new(candidate: &Candidate, (dev, ino): (u64, u64)) -> Self {
+        Self {
+            path: candidate.path.clone(),
+            project: candidate.project.clone(),
+            kind: candidate.kind.clone(),
+            dev,
+            ino,
+            at_ns: now_ns(),
+        }
+    }
+    pub(crate) fn candidate(&self) -> Candidate {
+        Candidate {
+            path: self.path.clone(),
+            project: self.project.clone(),
+            kind: self.kind.clone(),
+            eligible: true,
+            ..Default::default()
+        }
+    }
 }
 
 // The measured candidates re-planned for a cleanup at `at`. Shutdown rechecks
@@ -263,18 +304,16 @@ pub fn replan(snapshot: &Snapshot, policy: &Policy, at: u64, shutdown: bool) -> 
 }
 
 pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) {
-    let mut project: u64 = snapshot
-        .candidates
-        .iter()
-        .filter(|c| project_kind(&c.kind))
-        .map(|c| c.bytes)
-        .sum();
-    let mut shared: u64 = snapshot
-        .candidates
-        .iter()
-        .filter(|c| !project_kind(&c.kind))
-        .map(|c| c.bytes)
-        .sum();
+    let total = |project: bool| -> u64 {
+        snapshot
+            .candidates
+            .iter()
+            .filter(|c| project_kind(&c.kind) == project)
+            .map(|c| c.bytes)
+            .sum()
+    };
+    // Remaining bytes per budget: [shared, project].
+    let mut remaining = [total(false), total(true)];
     snapshot
         .candidates
         .sort_by(|a, b| a.newest.cmp(&b.newest).then(a.path.cmp(&b.path)));
@@ -283,44 +322,35 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) {
         if c.protected || c.activity_blocked {
             continue;
         }
-        c.reason.clear();
-        if policy
-            .excluded_projects
-            .iter()
-            .any(|p| c.path.starts_with(p))
-        {
-            c.reason = "Pinned project".into();
-            continue;
-        }
-        if at.saturating_sub(c.newest) < policy.warm_hours * 3600 {
-            c.reason = "Recently written; warm cache protection".into();
-            continue;
-        }
-        let is_project = project_kind(&c.kind);
-        let (remaining, budget) = if is_project {
-            (&mut project, policy.project_budget_gib * GIB)
-        } else {
-            (&mut shared, policy.shared_budget_gib * GIB)
-        };
-        let days = if c.kind == "logs" {
-            policy.log_retention_days
-        } else {
-            policy.retention_days
-        };
-        let expired = at.saturating_sub(c.newest) >= days * DAY;
-        c.eligible = expired || (c.kind != "logs" && *remaining > budget);
-        c.reason = if c.eligible {
-            if expired {
-                "Retention expired"
-            } else {
-                "Aggregate cache budget exceeded"
-            }
-        } else {
-            "Within retention and budget"
-        }
-        .into();
-        if c.eligible {
+        let remaining = &mut remaining[usize::from(project_kind(&c.kind))];
+        let (eligible, reason) = decide(c, policy, at, *remaining);
+        c.eligible = eligible;
+        c.reason = reason.into();
+        if eligible {
             *remaining = remaining.saturating_sub(c.bytes);
         }
+    }
+}
+// Whether an unprotected candidate is selected at `at`, and why.
+fn decide(c: &Candidate, policy: &Policy, at: u64, remaining: u64) -> (bool, &'static str) {
+    let age = at.saturating_sub(c.newest);
+    if policy.pins(&c.path) {
+        return (false, "Pinned project");
+    }
+    if age < policy.warm_hours * 3600 {
+        return (false, "Recently written; warm cache protection");
+    }
+    let logs = c.kind == "logs";
+    let (days, budget) = match (logs, project_kind(&c.kind)) {
+        (true, _) => (policy.log_retention_days, 0),
+        (false, true) => (policy.retention_days, policy.project_budget_gib * GIB),
+        (false, false) => (policy.retention_days, policy.shared_budget_gib * GIB),
+    };
+    if age >= days * DAY {
+        (true, "Retention expired")
+    } else if !logs && remaining > budget {
+        (true, "Aggregate cache budget exceeded")
+    } else {
+        (false, "Within retention and budget")
     }
 }

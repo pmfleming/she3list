@@ -1,14 +1,24 @@
-use crate::model::*;
-use anyhow::{Result, ensure};
+use crate::model::{Config, Interrupted, Policy, Run, Snapshot, now, now_ms};
+use anyhow::{Context, Result, ensure};
+use rustix::fs::{FlockOperation, Mode, OFlags};
 use shelllist_daemon_core::{AtomicFilePolicy, read_bytes_bounded, write_bytes_atomic};
 use std::{
-    fs::{self, File, OpenOptions},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    fs::{self, File},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
+pub const SNAPSHOT: &str = "snapshot.json";
+pub const HISTORY: &str = "history.json";
+const POLICY: &str = "policy.json";
+const RUNNING: &str = "running.json";
+const RESUME: &str = "resume.json";
+
 pub fn directory(config: &Config) -> PathBuf {
     config.home.join(".local/state/storage-daemon")
+}
+pub fn file(config: &Config, name: &str) -> PathBuf {
+    directory(config).join(name)
 }
 // Configuration is administrator-owned and, on NixOS, /etc/<name> is always a
 // symlink into /etc/static. Follow it, unlike private state files, which keep
@@ -60,15 +70,21 @@ pub fn read<T: serde::de::DeserializeOwned>(
 ) -> std::result::Result<Option<T>, Unreadable> {
     load(path).map_err(|error| quarantine(path, &error, access))
 }
+// The persisted value, or None when it is absent or unreadable.
+fn read_or_none<T: serde::de::DeserializeOwned>(path: &Path, access: Access) -> Option<T> {
+    read(path, access).ok().flatten()
+}
+pub fn snapshot(config: &Config, access: Access) -> Option<Snapshot> {
+    read_or_none(&file(config, SNAPSHOT), access)
+}
+pub fn history(config: &Config, access: Access) -> Vec<Run> {
+    read_or_none(&file(config, HISTORY), access).unwrap_or_default()
+}
 fn quarantine(path: &Path, error: &anyhow::Error, access: Access) -> Unreadable {
     let shown = path.display();
     let message = if access == Access::Locked {
-        let millis = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
         let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".unreadable-{millis}"));
+        name.push(format!(".unreadable-{}", now_ms()));
         let aside = path.with_file_name(name);
         match fs::rename(path, &aside) {
             Ok(()) => format!(
@@ -89,6 +105,11 @@ thread_local! {
     pub(crate) static FULL: std::cell::RefCell<Vec<&'static str>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
+fn private_directory(path: &Path) -> Result<()> {
+    fs::create_dir_all(path)?;
+    ensure!(fs::canonicalize(path)? == path, "Symlinked state directory");
+    Ok(())
+}
 pub fn save<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     #[cfg(test)]
     if FULL.with_borrow(|names| {
@@ -98,12 +119,8 @@ pub fn save<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
     }) {
         return Err(std::io::Error::from_raw_os_error(28).into());
     }
-    let parent = path.parent().unwrap();
-    fs::create_dir_all(parent)?;
-    ensure!(
-        fs::canonicalize(parent)? == parent,
-        "Symlinked state directory"
-    );
+    let parent = path.parent().context("State file without a directory")?;
+    private_directory(parent)?;
     fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
     let data = serde_json::to_vec(value)?;
     ensure!(
@@ -115,20 +132,13 @@ pub fn save<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
 }
 pub fn lock(config: &Config) -> Result<File> {
     let path = directory(config);
-    fs::create_dir_all(&path)?;
-    ensure!(
-        fs::canonicalize(&path)? == path,
-        "Symlinked state directory"
-    );
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path.join("operation.lock"))?;
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
+    private_directory(&path)?;
+    let file = File::from(rustix::fs::open(
+        path.join("operation.lock"),
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?);
+    rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive)?;
     Ok(file)
 }
 pub fn try_lock(config: &Config) -> Result<Option<File>> {
@@ -143,6 +153,9 @@ pub fn try_lock(config: &Config) -> Result<Option<File>> {
         Err(error) => Err(error),
     }
 }
+pub(crate) fn checkpoint(config: &Config) -> PathBuf {
+    file(config, RUNNING)
+}
 // Call only while holding the operation lock: an existing running checkpoint
 // may belong to the independent shutdown worker until that lock is available.
 // A checkpoint is only a report: it never selects anything for deletion. It is
@@ -150,12 +163,9 @@ pub fn try_lock(config: &Config) -> Result<Option<File>> {
 // result of a run whose history write failed (finished_at is set). A run that
 // already reached history is never recorded again.
 pub(crate) fn recover(config: &Config) -> Result<()> {
-    let path = directory(config).join("running.json");
+    let path = checkpoint(config);
     if let Ok(Some(mut run)) = read::<Run>(&path, Access::Locked) {
-        let history: Vec<Run> = read(&directory(config).join("history.json"), Access::Locked)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let history = history(config, Access::Locked);
         if run.id.is_empty() || !history.iter().any(|h| h.id == run.id) {
             if run.finished_at == 0 {
                 run.cancelled = true;
@@ -178,10 +188,10 @@ pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
 // Caches whose removal stopped mid-tree; see Interrupted. Lock required. An
 // unreadable list is set aside: nothing is resumed, so nothing is deleted.
 pub(crate) fn interrupted(config: &Config) -> std::result::Result<Vec<Interrupted>, Unreadable> {
-    Ok(read(&directory(config).join("resume.json"), Access::Locked)?.unwrap_or_default())
+    Ok(read(&file(config, RESUME), Access::Locked)?.unwrap_or_default())
 }
 pub(crate) fn save_interrupted(config: &Config, pending: &[Interrupted]) -> Result<()> {
-    let path = directory(config).join("resume.json");
+    let path = file(config, RESUME);
     if pending.is_empty() {
         remove_if_present(&path)
     } else {
@@ -193,43 +203,38 @@ pub(crate) fn save_interrupted(config: &Config, pending: &[Interrupted]) -> Resu
 // never becomes permission to delete at shutdown: the fallback has it off.
 // Unknown fields are tolerated; values are not.
 pub fn policy(config: &Config, access: Access) -> Policy {
-    let path = directory(config).join("policy.json");
-    let saved = read::<Policy>(&path, access).and_then(|saved| match saved {
-        Some(policy) => match policy.validate() {
-            Ok(()) => Ok(Some(policy)),
-            Err(error) => Err(quarantine(&path, &error, access)),
-        },
-        None => Ok(None),
+    let path = file(config, POLICY);
+    let saved = read::<Policy>(&path, access).and_then(|saved| {
+        saved
+            .map(|policy| policy.validate().map(|()| policy))
+            .transpose()
+            .map_err(|error| quarantine(&path, &error, access))
     });
-    match saved {
-        Ok(Some(policy)) => policy,
-        Ok(None) => config.policy.clone(),
-        Err(_) => {
-            let fallback = Policy {
-                shutdown_enabled: false,
-                ..config.policy.clone()
-            };
-            // Persist the off state in its place (once the original is kept
-            // aside), so the next read cannot fall through to a configured
-            // opt-in the user may have revoked.
-            if access == Access::Locked
-                && fs::symlink_metadata(&path).is_err()
-                && let Err(error) = save(&path, &fallback)
-            {
-                eprintln!("storage-daemon: fallback policy not saved: {error:#}");
-            }
-            fallback
-        }
+    if let Ok(saved) = saved {
+        return saved.unwrap_or_else(|| config.policy.clone());
     }
+    let fallback = Policy {
+        shutdown_enabled: false,
+        ..config.policy.clone()
+    };
+    // Persist the off state in its place (once the original is kept aside), so
+    // the next read cannot fall through to a configured opt-in the user may
+    // have revoked.
+    if access == Access::Locked
+        && fs::symlink_metadata(&path).is_err()
+        && let Err(error) = save(&path, &fallback)
+    {
+        eprintln!("storage-daemon: fallback policy not saved: {error:#}");
+    }
+    fallback
+}
+pub fn save_policy(config: &Config, policy: &Policy) -> Result<()> {
+    save(&file(config, POLICY), policy)
 }
 // Call only while holding the operation lock. Unreadable history is set aside
 // and restarted, so a cleanup that already deleted is still recorded.
 pub fn record(config: &Config, run: &Run) -> Result<()> {
-    let path = directory(config).join("history.json");
-    let mut history: Vec<Run> = read(&path, Access::Locked)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    let mut history = history(config, Access::Locked);
     // Daily shutdowns with nothing to clean keep one row, with the latest time,
     // rather than pushing real cleanups out of the bounded history.
     if run.idle_shutdown() && history.first().is_some_and(Run::idle_shutdown) {
@@ -237,5 +242,5 @@ pub fn record(config: &Config, run: &Run) -> Result<()> {
     }
     history.insert(0, run.clone());
     history.truncate(50);
-    save(&path, &history)
+    save(&file(config, HISTORY), &history)
 }
