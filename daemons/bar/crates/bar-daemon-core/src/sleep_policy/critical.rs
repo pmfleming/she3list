@@ -89,6 +89,9 @@ struct Engine {
     token: u64,
     latched: bool,
     state: State,
+    /// The last refresh needed UPower evidence (near the threshold, or no
+    /// usable local battery state); keep re-reading it promptly.
+    near_critical: bool,
 }
 impl Engine {
     fn stop(&mut self, phase: &str, error: Option<String>) {
@@ -379,15 +382,21 @@ pub(crate) async fn monitor(store: StateStore, notifications: NotificationSink) 
         ..Default::default()
     };
     let mut actions = tokio::task::JoinSet::new();
-    let mut events = store.subscribe_domains(&[crate::protocol::stream::BATTERY]);
-    let mut timer = tokio::time::interval(Duration::from_secs(5));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut events = store.subscribe_domains(&[
+        crate::protocol::stream::BATTERY,
+        crate::protocol::stream::SLEEP_POLICY,
+    ]);
     let started = std::time::Instant::now();
+    let mut next = tokio::time::Instant::now();
     loop {
         tokio::select! {
-            _ = timer.tick() => {},
+            () = tokio::time::sleep_until(next) => {},
             event = events.recv() => match event {
                 Ok(e) if e.stream == crate::protocol::stream::BATTERY => {},
+                // Only a changed critical-battery policy needs a refresh; the
+                // stream also carries this monitor's own state publications.
+                Ok(e) if e.stream == crate::protocol::stream::SLEEP_POLICY
+                    && published_policy(&e.data) != engine.policy => {},
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {},
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 _ => continue,
@@ -401,7 +410,10 @@ pub(crate) async fn monitor(store: StateStore, notifications: NotificationSink) 
                 store.update_critical_battery(engine.state.clone()).await; continue;
             }
         }
-        match engine.refresh(&mut saved, &notifications, started).await {
+        match engine
+            .refresh(&store, &mut saved, &notifications, started)
+            .await
+        {
             Ok(Some(policy)) if actions.is_empty() => {
                 actions.spawn(perform(policy, engine.token));
             }
@@ -409,14 +421,55 @@ pub(crate) async fn monitor(store: StateStore, notifications: NotificationSink) 
             _ => {}
         }
         store.update_critical_battery(engine.state.clone()).await;
+        next = tokio::time::Instant::now() + engine.poll_interval();
     }
 }
 
+/// Battery and policy events drive refreshes; this only bounds staleness.
+const IDLE_POLL: Duration = Duration::from_secs(60);
+/// Near the threshold or counting down, UPower is re-read this often.
+const CRITICAL_POLL: Duration = Duration::from_secs(5);
+/// Further than this above the threshold (or on AC), the daemon's own battery
+/// state is sufficient: the engine can only report `armed` there. It exceeds
+/// the 3-point recovery hysteresis so rounding never changes the outcome.
+const NEAR_MARGIN: u8 = 5;
+
+/// The daemon's own battery observation, when it is usable.
+fn local_sample(battery: &crate::model::BatteryState) -> Option<Sample> {
+    battery.available.then(|| Sample {
+        percent: f64::from(battery.percentage),
+        on_battery: !battery.plugged,
+        discharging: !battery.plugged && !battery.charging,
+    })
+}
+
+/// Local evidence decides only far from the threshold. Near it, while counting
+/// down, or without local evidence, UPower remains the authority (including
+/// its emergency-action level, which this protection never competes with).
+fn decisive_local(local: Option<Sample>, policy: &Policy) -> Option<Sample> {
+    local.filter(|sample| {
+        !sample.on_battery || sample.percent > f64::from(policy.percent.saturating_add(NEAR_MARGIN))
+    })
+}
+
+fn published_policy(data: &serde_json::Value) -> Option<Policy> {
+    serde_json::from_value(data.get("policy")?.get("critical_battery")?.clone()).ok()
+}
+
 impl Engine {
+    fn poll_interval(&self) -> Duration {
+        if self.near_critical || self.deadline.is_some() {
+            CRITICAL_POLL
+        } else {
+            IDLE_POLL
+        }
+    }
+
     /// Read fresh evidence, attempt the warning, then persist intent before
     /// returning an action. Notification availability never authorizes or vetoes sleep.
     async fn refresh(
         &mut self,
+        store: &StateStore,
         saved: &mut Recovery,
         notifications: &NotificationSink,
         started: std::time::Instant,
@@ -428,10 +481,16 @@ impl Engine {
         )
         .await?
         .critical_battery;
-        let sample = if policy.enabled {
-            sample().await.map(Some)
+        let local = if policy.enabled && self.deadline.is_none() {
+            decisive_local(store.read(|s| local_sample(&s.battery)).await, &policy)
         } else {
-            Ok(None)
+            None
+        };
+        self.near_critical = policy.enabled && local.is_none();
+        let sample = match local {
+            Some(local) => Ok(Some(local)),
+            None if policy.enabled => sample().await.map(Some),
+            None => Ok(None),
         };
         let sample_error = sample.as_ref().err().map(|e| format!("{e:#}"));
         let token = CANCELLATION.load(Ordering::SeqCst);
@@ -543,6 +602,53 @@ mod tests {
         assert_eq!(engine.observe(&policy(), low(), 62, 0), (false, true));
         assert!(engine.latched);
         assert_eq!(engine.observe(&policy(), low(), 600, 0), (false, false));
+    }
+
+    #[test]
+    fn local_battery_state_decides_only_far_from_the_threshold() {
+        use super::{decisive_local, local_sample};
+        let p = policy();
+        let battery = |percentage, plugged, charging| crate::model::BatteryState {
+            available: true,
+            percentage,
+            plugged,
+            charging,
+            ..Default::default()
+        };
+        let decides = |state| decisive_local(local_sample(&state), &p).is_some();
+        assert!(decides(battery(80, false, false)));
+        assert!(decides(battery(11, false, false)));
+        assert!(!decides(battery(10, false, false)), "near: ask UPower");
+        assert!(!decides(battery(3, false, false)));
+        assert!(decides(battery(3, true, true)), "AC always recovers");
+        assert!(
+            !decides(crate::model::BatteryState::default()),
+            "unavailable local state falls back to UPower"
+        );
+        // Far from the threshold the engine can only arm (and clear a latch).
+        let mut e = Engine {
+            latched: true,
+            ..Default::default()
+        };
+        let far = decisive_local(local_sample(&battery(11, false, false)), &p);
+        assert_eq!(e.observe(&p, far, 0, 0), (false, false));
+        assert_eq!(e.state.phase, "armed");
+        assert!(!e.latched);
+        assert_eq!(e.poll_interval(), super::IDLE_POLL);
+        e.near_critical = true;
+        assert_eq!(e.poll_interval(), super::CRITICAL_POLL);
+        e.near_critical = false;
+        e.observe(&p, low(), 1, 0);
+        assert_eq!(e.poll_interval(), super::CRITICAL_POLL, "countdown");
+    }
+
+    #[test]
+    fn only_a_changed_published_policy_wakes_the_monitor() {
+        let mut state = crate::sleep_policy::SleepPolicyState::default();
+        state.policy.critical_battery = policy();
+        let data = serde_json::to_value(&state).unwrap();
+        assert_eq!(super::published_policy(&data), Some(policy()));
+        assert_eq!(super::published_policy(&serde_json::Value::Null), None);
     }
 
     #[test]

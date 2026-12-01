@@ -69,6 +69,26 @@ trait Backend {
     async fn geoclue(&self, started: f64) -> Result<Fix>;
     async fn ip(&self) -> http::LookupResult;
 }
+/// Without change signals, network state is polled.
+const NETWORK_POLL: Duration = Duration::from_secs(5);
+/// NetworkManager and logind signal every observed input; this only bounds
+/// staleness if a signal is missed.
+const NETWORK_FALLBACK: Duration = Duration::from_secs(120);
+
+/// When to observe again without being woken: at a scheduled check (never in
+/// a tight loop) or after the polling or fallback period.
+fn next_observation(now: Instant, signalled: bool, due: Option<Instant>) -> Instant {
+    let period = now
+        + if signalled {
+            NETWORK_FALLBACK
+        } else {
+            NETWORK_POLL
+        };
+    due.map_or(period, |due| {
+        due.max(now + Duration::from_secs(1)).min(period)
+    })
+}
+
 fn wall_time() -> f64 {
     chrono::Utc::now().timestamp_millis() as f64 / 1000.0
 }
@@ -84,6 +104,8 @@ struct Authority {
     control_epoch: u64,
     network_status: Option<NetworkStatus>,
     commands: Option<tokio::sync::mpsc::Receiver<control::Command>>,
+    /// Bumped on NetworkManager property or ownership changes; `None` polls.
+    network_changes: Option<watch::Receiver<u64>>,
 }
 impl Authority {
     async fn new(storage: Storage, zones: Zones, backend: &impl Backend) -> Result<Self> {
@@ -117,6 +139,7 @@ impl Authority {
             control_epoch: 0,
             network_status: None,
             commands: None,
+            network_changes: None,
         })
     }
     async fn run(
@@ -124,19 +147,19 @@ impl Authority {
         backend: &impl Backend,
         mut control: watch::Receiver<Control>,
     ) -> Result<()> {
-        let mut ticks = tokio::time::interval(Duration::from_secs(5));
-        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut network = self.network_changes.take();
+        let mut queued: Option<control::Command> = None;
         loop {
             let current = *control.borrow_and_update();
             if current.shutdown {
                 return Ok(());
             }
             self.reconcile_control(backend, current).await?;
-            if let Some(command) = self
-                .commands
-                .as_mut()
-                .and_then(|queue| queue.try_recv().ok())
-            {
+            if let Some(command) = queued.take().or_else(|| {
+                self.commands
+                    .as_mut()
+                    .and_then(|queue| queue.try_recv().ok())
+            }) {
                 let result = self
                     .apply_control(backend, &control, command.uid, command.request)
                     .await
@@ -152,9 +175,31 @@ impl Authority {
                 self.observe(backend, &mut control, current.sleeping)
                     .await?;
             }
+            let observing = !(self.state.paused || self.state.write_pending || self.state.manual);
+            let wake = next_observation(
+                Instant::now(),
+                network.is_some(),
+                self.schedule.due.filter(|_| observing),
+            );
+            let mut commands_closed = false;
             tokio::select! {
-                _ = ticks.tick() => {},
+                () = tokio::time::sleep_until(wake) => {},
                 changed = control.changed() => changed.context("location control ended")?,
+                changed = async { network.as_mut().unwrap().changed().await }, if network.is_some() => {
+                    if changed.is_err() {
+                        tracing::warn!("network change signals ended; polling network state");
+                        network = None;
+                    }
+                }
+                // A command queued while a check consumed its control wake-up
+                // must not wait for the next observation.
+                command = async { self.commands.as_mut().unwrap().recv().await }, if self.commands.is_some() => {
+                    commands_closed = command.is_none();
+                    queued = command;
+                }
+            }
+            if commands_closed {
+                self.commands = None;
             }
         }
     }
@@ -525,6 +570,13 @@ pub async fn run(
     )
     .await?;
     authority.commands = Some(command_receiver);
+    let (network_sender, network_receiver) = watch::channel(0);
+    authority.network_changes = Some(network_receiver);
+    // A failed subscription drops the sender and the authority polls instead.
+    tokio::spawn(bus::network_events(
+        backend.connection.clone(),
+        network_sender,
+    ));
     let events = bus::events(&backend.connection, sender);
     tokio::pin!(events);
     let running = authority.run(&backend, receiver);

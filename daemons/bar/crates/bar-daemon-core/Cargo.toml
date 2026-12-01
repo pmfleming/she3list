@@ -31,7 +31,7 @@ material-colors = "=0.4.2"
 notify = "8"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-rustix = { version = "1", features = ["fs", "process", "rand"] }
+rustix = { version = "1", features = ["fs", "net", "process", "rand"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 schemars = "1.2.3"

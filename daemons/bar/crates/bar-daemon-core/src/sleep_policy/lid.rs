@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-use tokio::time::{MissedTickBehavior, interval, sleep};
+use tokio::time::{Instant, sleep, sleep_until};
 
 use super::{POLICY_WRITE, SleepPolicy, base_config, load, perform_profile, plugged};
 use crate::{model::PowerSleepState, sleep as power_sleep, state::StateStore};
@@ -92,12 +92,15 @@ async fn connected(store: &StateStore) -> Result<()> {
     let mut changes = power_sleep::property_changes(&manager).await?;
     let mut session_changes = power_sleep::property_changes(&session).await?;
     let mut policies = store.subscribe_domains(&[crate::protocol::stream::SLEEP_POLICY]);
-    let mut fallback = interval(Duration::from_secs(2));
-    fallback.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut controller = LidController::default();
     controller.status.available = true;
     store.update_lid(controller.status.clone()).await;
+    controller.observe(&manager, &session).await?;
+    store.update_lid(controller.status.clone()).await;
+    let mut observed = Instant::now();
+    let mut docked_polled = observed;
     loop {
+        let (wake_at, wake) = controller.next_wake(observed, docked_polled);
         tokio::select! {
             result = controller.actions.join_next(), if !controller.actions.is_empty() => {
                 if let Some(state) = controller.completed(result.context("lid action worker ended")?) {
@@ -106,7 +109,15 @@ async fn connected(store: &StateStore) -> Result<()> {
                 store.update_lid(controller.status.clone()).await;
                 continue;
             }
-            _ = fallback.tick() => {},
+            () = sleep_until(wake_at) => {
+                if wake == Wake::Docked {
+                    docked_polled = Instant::now();
+                    let docked: bool = manager.get_property("Docked").await?;
+                    if controller.docked == Some(docked) {
+                        continue;
+                    }
+                }
+            },
             _ = owner_changes.next() => bail!("logind restarted; reacquiring lid ownership"),
             signal = changes.next() => { if signal.is_none() { bail!("lid signal stream ended"); } },
             signal = session_changes.next() => { if signal.is_none() { bail!("session signal stream ended"); } },
@@ -119,7 +130,23 @@ async fn connected(store: &StateStore) -> Result<()> {
         }
         controller.observe(&manager, &session).await?;
         store.update_lid(controller.status.clone()).await;
+        observed = Instant::now();
+        docked_polled = observed;
     }
+}
+
+/// logind signals LidClosed and the session's Active/Type, and policy changes
+/// arrive on the sleep-policy stream, so observation is event driven. This
+/// safety net bounds staleness if a signal is ever missed.
+const OBSERVE_FALLBACK: Duration = Duration::from_secs(60);
+/// logind's Docked emits no change signal. It only affects a managed closed
+/// lid (eligibility and the retry chain), so it is polled only then.
+const DOCKED_POLL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    Observe,
+    Docked,
 }
 
 // Own the FD and workers together: disconnect/cancellation releases native
@@ -132,8 +159,28 @@ struct LidController {
     edge: LidEdge,
     retry: LidRetry,
     status: LidState,
+    docked: Option<bool>,
 }
 impl LidController {
+    /// The next refresh that no signal announces: the safety net, a due retry
+    /// (only when no action is running), or a Docked poll for a managed closed lid.
+    fn next_wake(&self, observed: Instant, docked_polled: Instant) -> (Instant, Wake) {
+        let mut wake = (observed + OBSERVE_FALLBACK, Wake::Observe);
+        if self.actions.is_empty()
+            && let Some(retry) = self.retry.deadline
+            && retry < wake.0
+        {
+            wake = (retry, Wake::Observe);
+        }
+        if self.status.managed && self.status.closed == Some(true) {
+            let docked = docked_polled + DOCKED_POLL;
+            if docked < wake.0 {
+                wake = (docked, Wake::Docked);
+            }
+        }
+        wake
+    }
+
     fn completed(
         &mut self,
         result: Result<ActionResult, tokio::task::JoinError>,
@@ -194,6 +241,7 @@ impl LidController {
         self.status.closed = Some(closed);
         // logind's Docked also covers external displays. Keep clamshell use safe.
         let docked: bool = manager.get_property("Docked").await?;
+        self.docked = Some(docked);
         let eligible = managed && !docked;
         let triggered = self.edge.observe(closed, eligible);
         self.retry.reconcile(&policy, closed && eligible);
@@ -485,6 +533,49 @@ mod tests {
             peer.read(&mut [0]).unwrap(),
             0,
             "native ownership FD must close"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_unsignalled_state_is_polled_and_the_fallback_is_long() {
+        use super::{DOCKED_POLL, OBSERVE_FALLBACK, Wake};
+        use tokio::time::{Duration, Instant};
+        let mut controller = super::LidController::default();
+        let observed = Instant::now();
+        let docked = observed + Duration::from_secs(1);
+        assert!(OBSERVE_FALLBACK >= Duration::from_secs(60));
+        assert_eq!(
+            controller.next_wake(observed, docked),
+            (observed + OBSERVE_FALLBACK, Wake::Observe),
+            "an open lid relies on logind and policy signals"
+        );
+        controller.status.closed = Some(true);
+        assert_eq!(
+            controller.next_wake(observed, docked).1,
+            Wake::Observe,
+            "Docked is irrelevant while the lid is not managed"
+        );
+        controller.status.managed = true;
+        assert_eq!(
+            controller.next_wake(observed, docked),
+            (docked + DOCKED_POLL, Wake::Docked),
+            "logind does not signal Docked; poll it only for a managed closed lid"
+        );
+        controller.retry.start(SleepPolicy::default());
+        let error = anyhow::anyhow!("busy").context(crate::sleep::RetryablePreflight(7));
+        assert!(controller.retry.failed(&error));
+        let retry = controller.retry.deadline.unwrap();
+        controller.status.closed = Some(false);
+        assert_eq!(
+            controller.next_wake(observed, docked),
+            (retry, Wake::Observe),
+            "a pending retry wakes the observer when due"
+        );
+        controller.actions.spawn(std::future::pending());
+        assert_eq!(
+            controller.next_wake(observed, docked).0,
+            observed + OBSERVE_FALLBACK,
+            "a running action defers retries to its completion"
         );
     }
 

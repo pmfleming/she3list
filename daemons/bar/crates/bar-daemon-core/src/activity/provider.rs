@@ -24,7 +24,7 @@ pub(crate) struct ProviderRegistry {
 impl ProviderRegistry {
     pub(crate) fn builtins() -> Self {
         let mut registry = Self::default();
-        registry.register(Arc::new(IcsProvider));
+        registry.register(Arc::new(IcsProvider::default()));
         registry
     }
 

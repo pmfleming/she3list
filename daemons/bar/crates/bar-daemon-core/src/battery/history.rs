@@ -50,6 +50,11 @@ struct HistoryStore {
     active_time_ms: u64,
     last_observation: Option<(u64, Instant)>,
     current_point: Option<BatteryHistoryPoint>,
+    /// The point carried by the published battery state. It moves only when
+    /// the reading itself changes or a history point is sampled, so an
+    /// unchanged battery publishes an equal state instead of a fresh timestamp
+    /// every 30 seconds. History reads always return `current_point`.
+    published_point: Option<BatteryHistoryPoint>,
     energy: OnceLock<crate::model::EnergyHistory>,
     /// Incremented for every snapshot taken for persistence.
     snapshot_sequence: u64,
@@ -126,6 +131,7 @@ impl HistoryStore {
             // prevents downtime before startup from entering the timescale.
             last_observation: None,
             current_point: None,
+            published_point: None,
             energy: OnceLock::new(),
             snapshot_sequence: 0,
         };
@@ -141,6 +147,7 @@ impl HistoryStore {
             active_time_ms: 0,
             last_observation: None,
             current_point: None,
+            published_point: None,
             energy: OnceLock::new(),
             snapshot_sequence: 0,
         };
@@ -152,6 +159,7 @@ impl HistoryStore {
         if !state.available {
             self.last_observation = None;
             self.current_point = None;
+            self.published_point = None;
             return false;
         }
         self.prune(now_ms);
@@ -207,10 +215,20 @@ impl HistoryStore {
             self.points.push_back(point.clone());
             self.prune(now_ms);
         }
+        if sampled
+            || self
+                .published_point
+                .as_ref()
+                .is_none_or(|published| !same_reading(published, &point))
+        {
+            self.published_point = Some(point.clone());
+        }
         self.current_point = Some(point);
         sampled
     }
 
+    /// `include_points` selects the full history read (with the latest
+    /// observation) over the summary embedded in every battery publication.
     fn state(&self, include_points: bool) -> BatteryHistoryState {
         let first_active_time_ms = self
             .points
@@ -249,7 +267,13 @@ impl HistoryStore {
                 Default::default()
             },
             points,
-            current_point: self.current_point.clone().map(|mut point| {
+            current_point: if include_points {
+                &self.current_point
+            } else {
+                &self.published_point
+            }
+            .clone()
+            .map(|mut point| {
                 point.active_time_ms = point.active_time_ms.saturating_sub(first_active_time_ms);
                 point
             }),
@@ -371,6 +395,15 @@ const fn mode(charging: bool, plugged: bool) -> &'static str {
     }
 }
 
+/// Equal apart from when it was observed.
+fn same_reading(a: &BatteryHistoryPoint, b: &BatteryHistoryPoint) -> bool {
+    BatteryHistoryPoint {
+        timestamp_ms: b.timestamp_ms,
+        active_time_ms: b.active_time_ms,
+        ..a.clone()
+    } == *b
+}
+
 fn finite_nonnegative(value: f64) -> f64 {
     if value.is_finite() && value >= 0.0 {
         (value * 100.0).round() / 100.0
@@ -401,6 +434,49 @@ fn aside_path(path: &Path, now_ms: u64) -> PathBuf {
 #[cfg(test)]
 mod persistence_tests {
     use super::*;
+
+    #[test]
+    fn an_unchanged_reading_publishes_an_equal_summary_until_it_changes() {
+        let mut store = HistoryStore::empty(None, 0);
+        let mut state = BatteryState {
+            available: true,
+            percentage: 80,
+            plugged: true,
+            ..Default::default()
+        };
+        let wall = 1_000 * BUCKET_MILLISECONDS + 60_000;
+        let awake = Instant::now();
+        let observe = |store: &mut HistoryStore, state: &BatteryState, seconds: u64| {
+            store.record(
+                state,
+                wall + seconds * 1_000,
+                awake + std::time::Duration::from_secs(seconds),
+            );
+            (store.state(false), store.state(true))
+        };
+        observe(&mut store, &state, 0);
+        let (settled, _) = observe(&mut store, &state, 30);
+        let (summary, history) = observe(&mut store, &state, 60);
+        assert_eq!(
+            summary, settled,
+            "an unchanged battery must not republish every observation"
+        );
+        assert_eq!(
+            history.current_point.unwrap().timestamp_ms,
+            wall + 60_000,
+            "history reads still carry the latest observation"
+        );
+        state.percentage = 79;
+        let (summary, _) = observe(&mut store, &state, 90);
+        assert_ne!(summary, settled);
+        assert_eq!(summary.current_point.unwrap().percentage, 79);
+        let (later, _) = observe(&mut store, &state, 15 * 60);
+        assert_eq!(
+            later.current_point.as_ref().unwrap().timestamp_ms,
+            wall + 15 * 60 * 1_000,
+            "a sampled history point still advances the published point"
+        );
+    }
 
     #[test]
     fn an_unreadable_file_is_kept_aside_not_overwritten() {

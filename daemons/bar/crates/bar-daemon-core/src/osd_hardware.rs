@@ -1,7 +1,9 @@
 use std::{
+    collections::BTreeSet,
     fs::{self, File},
     os::unix::fs::FileExt,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -9,78 +11,275 @@ use tokio::{
     io::{Interest, unix::AsyncFd},
     sync::mpsc,
     task::JoinSet,
+    time::{Instant, sleep_until},
 };
 
 use crate::{model::OsdHardwareState, state::StateStore};
 
 const LED_ROOT: &str = "/sys/class/leds";
-// Most LED drivers do not notify on `brightness` changes, so they are polled.
+// Most LED drivers do not notify on `brightness` changes, so they are polled,
+// and only while some subscriber is watching the OSD hardware stream.
 // Keyboard-lock LEDs created by the input subsystem (`inputN::capslock`) only
 // return a cached kernel value, so they are read inline at an OSD-responsive
 // rate. Other drivers may query firmware on every read (ThinkPad keyboard
-// backlight is an ACPI call), so they are read on the blocking pool, slower,
-// and immediately whenever the driver offers `brightness_hw_changed`.
+// backlight is an ACPI call), so they are read on the blocking pool as a slow
+// safety net, and immediately whenever the driver offers `brightness_hw_changed`.
+// A firmware change (the user cycling the backlight) briefly speeds that tier up.
 const INPUT_INTERVAL: Duration = Duration::from_millis(100);
-const FIRMWARE_INTERVAL: Duration = Duration::from_millis(250);
-const DISCOVERY_INTERVAL: Duration = Duration::from_secs(5);
+const FIRMWARE_INTERVAL: Duration = Duration::from_secs(2);
+const FIRMWARE_ACTIVE_INTERVAL: Duration = Duration::from_millis(250);
+const FIRMWARE_ACTIVE_WINDOW: Duration = Duration::from_secs(5);
+// udev `leds` add/remove events drive discovery. The fallback only catches a
+// missed event, and is shorter when no udev monitor is available.
+const DISCOVERY_FALLBACK: Duration = Duration::from_secs(600);
+const DISCOVERY_FALLBACK_WITHOUT_UDEV: Duration = Duration::from_secs(30);
 
 pub(crate) async fn monitor(state: StateStore) {
-    let (changes, mut events) = mpsc::channel(1);
-    let mut watchers = JoinSet::new();
-    let mut reader = LedReader::default();
-    let mut published: Option<OsdHardwareState> = None;
-    let mut input = tokio::time::interval(INPUT_INTERVAL);
-    let mut firmware = tokio::time::interval(FIRMWARE_INTERVAL);
-    let mut discover = tokio::time::interval(DISCOVERY_INTERVAL);
-    for timer in [&mut input, &mut firmware, &mut discover] {
-        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    monitor_with(state, PathBuf::from(LED_ROOT), led_uevents()).await;
+}
+
+/// LED class hotplug from kernel uevents (netlink group 1, readable without
+/// privilege), the source udev itself consumes. Read directly so the bar owner
+/// links no libudev. The channel closes if the socket is unavailable or fails,
+/// and discovery then falls back to polling.
+fn led_uevents() -> mpsc::Receiver<()> {
+    let (sender, receiver) = mpsc::channel(1);
+    match uevent_socket() {
+        Ok(socket) => {
+            tokio::spawn(forward_led_uevents(socket, sender));
+        }
+        Err(error) => {
+            tracing::warn!(%error, "LED hotplug events unavailable; LED discovery polls");
+        }
     }
+    receiver
+}
+
+fn uevent_socket() -> std::io::Result<AsyncFd<std::os::fd::OwnedFd>> {
+    use rustix::net::{AddressFamily, SocketFlags, SocketType, bind, netlink, socket_with};
+    let socket = socket_with(
+        AddressFamily::NETLINK,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        Some(netlink::KOBJECT_UEVENT),
+    )?;
+    bind(&socket, &netlink::SocketAddrNetlink::new(0, 1))?;
+    // SAFETY: the AsyncFd owns the socket, whose descriptor stays open and
+    // unchanged until the AsyncFd drops.
+    unsafe { AsyncFd::register_with_interest(socket, Interest::READABLE) }
+        .map_err(std::io::Error::from)
+}
+
+async fn forward_led_uevents(socket: AsyncFd<std::os::fd::OwnedFd>, sender: mpsc::Sender<()>) {
+    use rustix::{
+        io::Errno,
+        net::{RecvFlags, recv},
+    };
+    let mut buffer = vec![0_u8; 8192];
     loop {
-        let poll = tokio::select! {
-            biased;
-            _ = discover.tick() => Poll::Discover,
-            _ = events.recv() => Poll::Firmware,
-            _ = firmware.tick(), if reader.has(Tier::Firmware) => Poll::Firmware,
-            _ = input.tick(), if reader.has(Tier::Input) => Poll::Input,
+        let Ok(mut ready) = socket.readable().await else {
+            return;
         };
-        let value = if let Poll::Input = poll {
-            reader.refresh(Tier::Input);
-            reader.read_state()
-        } else {
-            // Firmware-backed sysfs reads must never run on a Tokio worker.
-            let rescan = matches!(poll, Poll::Discover);
-            let result = tokio::task::spawn_blocking(move || reader.sample(rescan)).await;
-            let (next, notifications, value) = result.unwrap_or_else(|error| {
-                (
-                    LedReader::default(),
-                    None,
-                    OsdHardwareState {
-                        error: Some(format!("LED reader failed: {error}")),
-                        ..OsdHardwareState::default()
-                    },
-                )
-            });
-            reader = next;
-            if let Some(files) = notifications {
-                // Dropping the old set cancels readiness waits and closes old fds.
-                watchers = hardware_watchers(files, &changes);
+        // Drain a burst; one rediscovery covers it.
+        let mut leds = false;
+        loop {
+            match recv(socket.get_ref(), &mut buffer[..], RecvFlags::empty()) {
+                Ok((size, _)) => leds |= is_led_uevent(&buffer[..size.min(buffer.len())]),
+                Err(Errno::AGAIN) => {
+                    ready.clear_ready();
+                    break;
+                }
+                // The kernel dropped messages: an LED event may be among them.
+                Err(Errno::NOBUFS) => leds = true,
+                Err(Errno::INTR) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "LED hotplug events stopped; LED discovery polls");
+                    return;
+                }
             }
-            // Reap failed watches; periodic discovery retries them after hotplug.
-            while watchers.try_join_next().is_some() {}
-            value
-        };
-        // An unchanged sample needs no snapshot write lock.
-        if published.as_ref() != Some(&value) {
-            published = Some(value.clone());
-            state.update_osd_hardware(value).await;
+        }
+        if leds && let Err(mpsc::error::TrySendError::Closed(())) = sender.try_send(()) {
+            return;
         }
     }
 }
 
+/// A kernel uevent is `ACTION@DEVPATH` followed by NUL-separated `KEY=VALUE`s.
+fn is_led_uevent(message: &[u8]) -> bool {
+    message
+        .split(|byte| *byte == 0)
+        .any(|field| field == b"SUBSYSTEM=leds")
+}
+
+async fn monitor_with(state: StateStore, root: PathBuf, mut hotplug: mpsc::Receiver<()>) {
+    let root: Arc<Path> = root.into();
+    let (changes, mut hardware) = mpsc::channel(1);
+    let mut demand = state.osd_hardware_demand();
+    let mut watchers = JoinSet::new();
+    let mut reader = LedReader::default();
+    let mut discovered = false;
+    let mut hotplug_open = true;
+    let mut published: Option<OsdHardwareState> = None;
+    loop {
+        // Nobody is watching: no timers and no sysfs or firmware reads.
+        while *demand.borrow_and_update() == 0 {
+            if demand.changed().await.is_err() {
+                return;
+            }
+        }
+        // Resume with a fresh read of every tier. Hotplug seen while paused
+        // forces a rebuild; otherwise only a changed LED set does.
+        let mut rescan = if discovered {
+            Rescan::IfChanged
+        } else {
+            Rescan::Always
+        };
+        while hotplug.try_recv().is_ok() {
+            rescan = Rescan::Always;
+        }
+        while hardware.try_recv().is_ok() {}
+        let mut schedule = Schedule::new(Instant::now());
+        let mut next = Some(Poll::Discover(rescan));
+        loop {
+            if let Some(poll) = next.take() {
+                let now = Instant::now();
+                let value = if let Poll::Input = poll {
+                    reader.refresh(Tier::Input);
+                    schedule.input = now + INPUT_INTERVAL;
+                    reader.read_state()
+                } else {
+                    // Firmware-backed sysfs reads must never run on a Tokio worker.
+                    let rescan = match poll {
+                        Poll::Discover(rescan) => Some(rescan),
+                        _ => None,
+                    };
+                    let directory = Arc::clone(&root);
+                    let result =
+                        tokio::task::spawn_blocking(move || reader.sample(&directory, rescan))
+                            .await;
+                    let failed = result.is_err();
+                    let sample = result.unwrap_or_else(|error| Sample {
+                        reader: LedReader::default(),
+                        notifications: None,
+                        firmware_changed: false,
+                        value: OsdHardwareState {
+                            error: Some(format!("LED reader failed: {error}")),
+                            ..OsdHardwareState::default()
+                        },
+                    });
+                    reader = sample.reader;
+                    if let Some(files) = sample.notifications {
+                        // Dropping the old set cancels readiness waits and closes old fds.
+                        watchers = hardware_watchers(files, &changes);
+                        discovered = true;
+                    }
+                    // Reap failed watches; hotplug rediscovery retries them.
+                    while watchers.try_join_next().is_some() {}
+                    schedule.firmware_sampled(now, sample.firmware_changed);
+                    if rescan.is_some() {
+                        schedule.input = now + INPUT_INTERVAL;
+                        schedule.discover = now
+                            + if hotplug_open {
+                                DISCOVERY_FALLBACK
+                            } else {
+                                DISCOVERY_FALLBACK_WITHOUT_UDEV
+                            };
+                    }
+                    if failed {
+                        // The reader was lost with the worker; rediscover soon.
+                        schedule.discover = now + DISCOVERY_FALLBACK_WITHOUT_UDEV;
+                    }
+                    sample.value
+                };
+                // An unchanged sample needs no snapshot write lock.
+                if published.as_ref() != Some(&value) {
+                    published = Some(value.clone());
+                    state.update_osd_hardware(value).await;
+                }
+            }
+            next = Some(tokio::select! {
+                biased;
+                changed = demand.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    if *demand.borrow_and_update() == 0 {
+                        break;
+                    }
+                    continue;
+                }
+                event = hotplug.recv(), if hotplug_open => match event {
+                    Some(()) => Poll::Discover(Rescan::Always),
+                    None => {
+                        hotplug_open = false;
+                        schedule.discover = schedule
+                            .discover
+                            .min(Instant::now() + DISCOVERY_FALLBACK_WITHOUT_UDEV);
+                        continue;
+                    }
+                },
+                () = sleep_until(schedule.discover) => Poll::Discover(Rescan::IfChanged),
+                Some(()) = hardware.recv() => Poll::Firmware,
+                () = sleep_until(schedule.firmware), if reader.has(Tier::Firmware) => Poll::Firmware,
+                () = sleep_until(schedule.input), if reader.has(Tier::Input) => Poll::Input,
+            });
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rescan {
+    /// A udev event or a resume after unobserved hotplug: rebuild everything.
+    Always,
+    /// Fallback: reopen files and rebuild watchers only if the LED set changed
+    /// or a read failed since the last discovery.
+    IfChanged,
+}
+
 enum Poll {
-    Discover,
+    Discover(Rescan),
     Firmware,
     Input,
+}
+
+struct Schedule {
+    input: Instant,
+    firmware: Instant,
+    discover: Instant,
+    firmware_active_until: Option<Instant>,
+}
+
+impl Schedule {
+    fn new(now: Instant) -> Self {
+        Self {
+            input: now,
+            firmware: now,
+            discover: now,
+            firmware_active_until: None,
+        }
+    }
+
+    fn firmware_sampled(&mut self, now: Instant, changed: bool) {
+        if changed {
+            self.firmware_active_until = Some(now + FIRMWARE_ACTIVE_WINDOW);
+        }
+        let active = self.firmware_active_until.is_some_and(|until| now < until);
+        self.firmware = now
+            + if active {
+                FIRMWARE_ACTIVE_INTERVAL
+            } else {
+                FIRMWARE_INTERVAL
+            };
+    }
+}
+
+struct Sample {
+    reader: LedReader,
+    /// New `brightness_hw_changed` files whenever the reader was rebuilt.
+    notifications: Option<Vec<File>>,
+    /// A firmware LED changed from one known value to another.
+    firmware_changed: bool,
+    value: OsdHardwareState,
 }
 
 fn hardware_watchers(files: Vec<File>, changes: &mpsc::Sender<()>) -> JoinSet<()> {
@@ -122,6 +321,10 @@ enum Tier {
 struct LedReader {
     available: bool,
     leds: Vec<Led>,
+    /// Relevant class-device names at discovery; `None` if the class was unreadable.
+    listing: Option<BTreeSet<String>>,
+    /// A read failed since discovery (e.g. the device was replaced under the same name).
+    stale: bool,
 }
 
 struct Led {
@@ -133,26 +336,47 @@ struct Led {
 }
 
 impl LedReader {
-    fn sample(mut self, rescan: bool) -> (Self, Option<Vec<File>>, OsdHardwareState) {
-        let notifications = rescan.then(|| {
-            let (next, files) = Self::discover(Path::new(LED_ROOT));
+    fn sample(mut self, root: &Path, rescan: Option<Rescan>) -> Sample {
+        let rebuild = match rescan {
+            None => false,
+            Some(Rescan::Always) => true,
+            Some(Rescan::IfChanged) => self.needs_rebuild(root),
+        };
+        let notifications = rebuild.then(|| {
+            let (next, files) = Self::discover(root);
             self = next;
             files
         });
         self.refresh(Tier::Input);
-        self.refresh(Tier::Firmware);
+        let firmware_changed = self.refresh(Tier::Firmware);
         let value = self.read_state();
-        (self, notifications, value)
+        Sample {
+            reader: self,
+            notifications,
+            firmware_changed,
+            value,
+        }
+    }
+
+    /// Cheap check (one directory listing) used by the discovery fallback.
+    fn needs_rebuild(&self, root: &Path) -> bool {
+        self.stale || led_names(root) != self.listing
     }
 
     fn has(&self, tier: Tier) -> bool {
         self.leds.iter().any(|led| led.tier == tier)
     }
 
-    fn refresh(&mut self, tier: Tier) {
+    /// Returns whether a previously known value changed.
+    fn refresh(&mut self, tier: Tier) -> bool {
+        let mut changed = false;
         for led in self.leds.iter_mut().filter(|led| led.tier == tier) {
-            led.value = read_number(&led.brightness);
+            let value = read_number(&led.brightness);
+            self.stale |= value.is_none();
+            changed |= led.value.is_some() && value != led.value;
+            led.value = value;
         }
+        changed
     }
 
     fn discover(root: &Path) -> (Self, Vec<File>) {
@@ -161,7 +385,8 @@ impl LedReader {
         };
         let mut reader = Self {
             available: true,
-            leds: Vec::new(),
+            listing: Some(BTreeSet::new()),
+            ..Self::default()
         };
         let mut notifications = Vec::new();
         for entry in entries.flatten() {
@@ -169,8 +394,12 @@ impl LedReader {
             let Some(kind) = led_kind(&name) else {
                 continue;
             };
+            if let Some(listing) = &mut reader.listing {
+                listing.insert(name.clone());
+            }
             let path = entry.path();
             let Ok(brightness) = File::open(path.join("brightness")) else {
+                reader.stale = true; // Retried by the next fallback discovery.
                 continue;
             };
             let maximum = File::open(path.join("max_brightness"))
@@ -242,6 +471,17 @@ fn update_led(state: &mut OsdHardwareState, kind: LedKind, brightness: u64, maxi
         LedKind::Microphone => state.microphone_privacy |= active,
         LedKind::Camera => state.camera_privacy |= active,
     }
+}
+
+fn led_names(root: &Path) -> Option<BTreeSet<String>> {
+    Some(
+        fs::read_dir(root)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_lowercase())
+            .filter(|name| led_kind(name).is_some())
+            .collect(),
+    )
 }
 
 fn led_kind(name: &str) -> Option<LedKind> {
@@ -326,6 +566,176 @@ mod tests {
         );
         reader.refresh(Tier::Firmware);
         assert_eq!(reader.read_state().keyboard_backlight_percent, Some(100));
+    }
+
+    #[test]
+    fn only_led_class_uevents_trigger_rediscovery() {
+        assert!(is_led_uevent(
+            b"add@/devices/platform/i8042/serio0/input/input9/input9::capslock\0ACTION=add\0DEVPATH=/devices/platform/i8042/serio0/input/input9/input9::capslock\0SUBSYSTEM=leds\0SEQNUM=4242\0"
+        ));
+        assert!(!is_led_uevent(
+            b"change@/devices/LNXSYSTM:00/PNP0C0A:00/power_supply/BAT0\0ACTION=change\0SUBSYSTEM=power_supply\0POWER_SUPPLY_NAME=leds\0"
+        ));
+        assert!(!is_led_uevent(b"SUBSYSTEM=ledsx\0"));
+    }
+
+    #[tokio::test]
+    async fn kernel_uevents_are_subscribable_without_privilege() {
+        uevent_socket().expect("an unprivileged uevent socket");
+    }
+
+    #[test]
+    fn fallback_discovery_rebuilds_only_when_the_led_set_changes() {
+        let root = tempfile::tempdir().unwrap();
+        led(root.path(), "input1::capslock", 0, 1);
+        led(root.path(), "platform::power", 0, 1); // Not an OSD LED.
+        let (reader, _) = LedReader::discover(root.path());
+        let sample = reader.sample(root.path(), Some(Rescan::IfChanged));
+        assert!(sample.notifications.is_none(), "unchanged set keeps files");
+        led(root.path(), "platform::other", 0, 1);
+        let sample = sample.reader.sample(root.path(), Some(Rescan::IfChanged));
+        assert!(
+            sample.notifications.is_none(),
+            "irrelevant LEDs are ignored"
+        );
+        led(root.path(), "input2::numlock", 1, 1);
+        let sample = sample.reader.sample(root.path(), Some(Rescan::IfChanged));
+        assert!(sample.notifications.is_some(), "a new LED is discovered");
+        assert!(sample.value.num_lock);
+        let sample = sample.reader.sample(root.path(), Some(Rescan::Always));
+        assert!(sample.notifications.is_some(), "udev events always rebuild");
+    }
+
+    async fn observed_within(
+        state: &StateStore,
+        limit: Duration,
+        predicate: impl Fn(&OsdHardwareState) -> bool,
+    ) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            if state.read(|s| predicate(&s.osd_hardware)).await {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn polling_pauses_without_subscribers_and_resumes_with_a_fresh_read() {
+        let root = tempfile::tempdir().unwrap();
+        led(root.path(), "input1::capslock", 0, 1);
+        led(root.path(), "tpacpi::kbd_backlight", 1, 2);
+        let state = StateStore::default();
+        let (_hotplug, events) = mpsc::channel(1);
+        let monitor = tokio::spawn(monitor_with(state.clone(), root.path().into(), events));
+        assert!(
+            !observed_within(&state, Duration::from_secs(30), |s| s.available).await,
+            "nothing is read before anyone subscribes"
+        );
+
+        let interest = state.osd_hardware_interest();
+        assert!(
+            observed_within(&state, Duration::from_millis(50), |s| {
+                s.available && s.keyboard_backlight_percent == Some(50)
+            })
+            .await
+        );
+        fs::write(root.path().join("input1::capslock/brightness"), "1\n").unwrap();
+        assert!(
+            observed_within(&state, Duration::from_millis(150), |s| s.caps_lock).await,
+            "caps lock stays OSD-responsive while subscribed"
+        );
+
+        drop(interest);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        fs::write(root.path().join("input1::capslock/brightness"), "0\n").unwrap();
+        fs::write(root.path().join("tpacpi::kbd_backlight/brightness"), "2\n").unwrap();
+        assert!(
+            !observed_within(&state, Duration::from_secs(30), |s| !s.caps_lock).await,
+            "no polling while unsubscribed"
+        );
+
+        let _interest = state.osd_hardware_interest();
+        assert!(
+            observed_within(&state, Duration::from_millis(50), |s| {
+                !s.caps_lock && s.keyboard_backlight_percent == Some(100)
+            })
+            .await,
+            "a new subscriber gets a fresh read of every tier"
+        );
+        monitor.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn firmware_tier_is_a_safety_net_that_speeds_up_after_a_change() {
+        let root = tempfile::tempdir().unwrap();
+        led(root.path(), "tpacpi::kbd_backlight", 0, 2);
+        let state = StateStore::default();
+        let (_hotplug, events) = mpsc::channel(1);
+        let monitor = tokio::spawn(monitor_with(state.clone(), root.path().into(), events));
+        let _interest = state.osd_hardware_interest();
+        assert!(
+            observed_within(&state, Duration::from_millis(50), |s| {
+                s.keyboard_backlight_percent == Some(0)
+            })
+            .await
+        );
+        let brightness = root.path().join("tpacpi::kbd_backlight/brightness");
+        fs::write(&brightness, "1\n").unwrap();
+        assert!(
+            !observed_within(&state, Duration::from_millis(1500), |s| {
+                s.keyboard_backlight_percent == Some(50)
+            })
+            .await,
+            "firmware reads are not repeated every 250 ms when idle"
+        );
+        assert!(
+            observed_within(&state, Duration::from_millis(600), |s| {
+                s.keyboard_backlight_percent == Some(50)
+            })
+            .await
+        );
+        fs::write(&brightness, "2\n").unwrap();
+        assert!(
+            observed_within(&state, Duration::from_millis(300), |s| {
+                s.keyboard_backlight_percent == Some(100)
+            })
+            .await,
+            "a recent change keeps the next presses responsive"
+        );
+        monitor.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn udev_hotplug_discovers_new_leds_without_waiting_for_the_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        led(root.path(), "input1::capslock", 0, 1);
+        let state = StateStore::default();
+        let (hotplug, events) = mpsc::channel(1);
+        let monitor = tokio::spawn(monitor_with(state.clone(), root.path().into(), events));
+        let _interest = state.osd_hardware_interest();
+        assert!(observed_within(&state, Duration::from_millis(50), |s| s.available).await);
+        led(root.path(), "input7::numlock", 1, 1);
+        assert!(
+            !observed_within(&state, Duration::from_secs(60), |s| s.num_lock).await,
+            "no periodic rediscovery while udev is available"
+        );
+        hotplug.send(()).await.unwrap();
+        assert!(observed_within(&state, Duration::from_millis(50), |s| s.num_lock).await);
+
+        drop(hotplug);
+        led(root.path(), "platform::micmute", 1, 1);
+        assert!(
+            observed_within(&state, DISCOVERY_FALLBACK_WITHOUT_UDEV * 2, |s| {
+                s.microphone_privacy
+            })
+            .await,
+            "without udev the fallback discovers hotplug"
+        );
+        monitor.abort();
     }
 
     #[test]

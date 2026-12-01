@@ -241,10 +241,8 @@ async fn forward_events(
     subscription_id: String,
     streams: Vec<String>,
 ) {
-    let _work_area_interest = streams
-        .iter()
-        .any(|stream| stream == protocol::stream::WORKAREA)
-        .then(|| state.work_area_interest());
+    // Demand-driven monitors run only while some subscription holds interest.
+    let _interests = state.stream_interests(&streams);
     let streams: Vec<_> = streams
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>()
@@ -390,19 +388,30 @@ mod tests {
             state.clone(),
             emitter.into(),
             "geometry".into(),
-            vec![protocol::stream::WORKAREA.into()],
+            vec![
+                protocol::stream::WORKAREA.into(),
+                protocol::stream::OSD_HARDWARE.into(),
+            ],
         ));
-        timeout(Duration::from_secs(2), signals.next())
-            .await
-            .unwrap()
-            .unwrap();
+        for _ in 0..2 {
+            timeout(Duration::from_secs(2), signals.next())
+                .await
+                .unwrap()
+                .unwrap();
+        }
         assert_eq!(*state.work_area_demand().borrow(), 1);
+        assert_eq!(*state.osd_hardware_demand().borrow(), 1);
         forwarder.abort();
         assert!(forwarder.await.unwrap_err().is_cancelled());
         assert_eq!(
             *state.work_area_demand().borrow(),
             0,
             "owner cancellation releases demand and domain workers"
+        );
+        assert_eq!(
+            *state.osd_hardware_demand().borrow(),
+            0,
+            "the LED monitor may pause once the last OSD subscriber is gone"
         );
     }
 }

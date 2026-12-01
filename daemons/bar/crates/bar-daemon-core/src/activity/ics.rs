@@ -1,4 +1,8 @@
-use std::path::Path;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Context, Result, bail};
 use chrono::{NaiveDate, NaiveDateTime, TimeZone, Utc};
@@ -10,7 +14,66 @@ use super::{
     provider::{CalendarProvider, ProviderFuture},
 };
 
-pub(crate) struct IcsProvider;
+/// Parsed files are reused while their identity and timestamps are unchanged,
+/// so a periodic refresh of an untouched calendar only stats its files.
+#[derive(Default)]
+pub(crate) struct IcsProvider {
+    cache: Arc<Cache>,
+}
+
+#[derive(Default)]
+struct Cache {
+    sources: Mutex<HashMap<String, SourceCache>>,
+    #[cfg(test)]
+    parses: std::sync::atomic::AtomicUsize,
+}
+
+/// Everything about a source that parsing depends on.
+type Fingerprint = (String, String, String, PathBuf, String);
+
+struct SourceCache {
+    fingerprint: Fingerprint,
+    files: HashMap<PathBuf, CachedFile>,
+}
+
+struct CachedFile {
+    key: FileKey,
+    events: Vec<ActivityEvent>,
+}
+
+/// Changes on any rewrite: in-place writes move mtime/ctime (ctime cannot be
+/// set back), and atomic replacement changes the inode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileKey {
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl FileKey {
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            size: metadata.size(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+}
+
+fn fingerprint(source: &CalendarSourceConfig) -> Fingerprint {
+    (
+        source.id.clone(),
+        source.name.clone(),
+        source.kind.clone(),
+        source.path.clone(),
+        source.color.clone(),
+    )
+}
 
 impl CalendarProvider for IcsProvider {
     fn kinds(&self) -> &'static [&'static str] {
@@ -18,7 +81,7 @@ impl CalendarProvider for IcsProvider {
     }
 
     fn load<'a>(&'a self, source: &'a CalendarSourceConfig) -> ProviderFuture<'a> {
-        Box::pin(load_source(source))
+        Box::pin(load_source(source, Arc::clone(&self.cache)))
     }
 }
 
@@ -41,14 +104,20 @@ struct EventBuilder {
     cancelled: bool,
 }
 
-async fn load_source(source: &CalendarSourceConfig) -> Result<Vec<ActivityEvent>> {
+async fn load_source(
+    source: &CalendarSourceConfig,
+    cache: Arc<Cache>,
+) -> Result<Vec<ActivityEvent>> {
     let source = source.clone();
-    tokio::task::spawn_blocking(move || load_source_blocking(&source))
+    tokio::task::spawn_blocking(move || load_source_blocking(&source, &cache))
         .await
         .context("join iCalendar source loader")?
 }
 
-fn load_source_blocking(source: &CalendarSourceConfig) -> Result<Vec<ActivityEvent>> {
+fn load_source_blocking(
+    source: &CalendarSourceConfig,
+    cache: &Cache,
+) -> Result<Vec<ActivityEvent>> {
     if source.id.trim().is_empty() {
         bail!("calendar source id cannot be empty");
     }
@@ -60,12 +129,56 @@ fn load_source_blocking(source: &CalendarSourceConfig) -> Result<Vec<ActivityEve
     }
     files.sort();
 
+    let fingerprint = fingerprint(source);
+    // Taken out for the load: a failed load leaves nothing cached, and only
+    // files still listed are kept for the next refresh.
+    let mut previous = cache
+        .sources
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&source.id)
+        .filter(|cached| cached.fingerprint == fingerprint)
+        .map(|cached| cached.files)
+        .unwrap_or_default();
+    let mut current = HashMap::new();
     let mut events = Vec::new();
     for path in files {
-        let contents = std::fs::read_to_string(&path)
+        // Stat before reading: a write racing the read only costs a reparse.
+        let key = std::fs::metadata(&path)
+            .map(|metadata| FileKey::of(&metadata))
             .with_context(|| format!("read iCalendar file {}", path.display()))?;
-        events.extend(parse_calendar(source, &path, &contents)?);
+        let parsed = match previous.remove(&path) {
+            Some(cached) if cached.key == key => cached.events,
+            _ => {
+                let contents = std::fs::read_to_string(&path)
+                    .with_context(|| format!("read iCalendar file {}", path.display()))?;
+                #[cfg(test)]
+                cache
+                    .parses
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                parse_calendar(source, &path, &contents)?
+            }
+        };
+        events.extend(parsed.iter().cloned());
+        current.insert(
+            path,
+            CachedFile {
+                key,
+                events: parsed,
+            },
+        );
     }
+    cache
+        .sources
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(
+            source.id.clone(),
+            SourceCache {
+                fingerprint,
+                files: current,
+            },
+        );
     events.sort_by(ActivityEvent::chronological_cmp);
     Ok(events)
 }
@@ -334,6 +447,49 @@ mod tests {
 
     use super::parse_calendar;
     use crate::activity::config::CalendarSourceConfig;
+
+    #[test]
+    fn unchanged_files_are_reused_and_changed_ones_reparsed() {
+        use super::{Cache, load_source_blocking};
+        use std::sync::atomic::Ordering;
+        let calendar = |uids: &[&str]| {
+            let events: String = uids
+                .iter()
+                .map(|uid| {
+                    format!("BEGIN:VEVENT\nUID:{uid}\nDTSTART:20260115T090000Z\nEND:VEVENT\n")
+                })
+                .collect();
+            format!("BEGIN:VCALENDAR\n{events}END:VCALENDAR\n")
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let a = directory.path().join("a.ics");
+        let b = directory.path().join("b.ics");
+        std::fs::write(&a, calendar(&["a"])).unwrap();
+        std::fs::write(&b, calendar(&["b"])).unwrap();
+        let mut source = CalendarSourceConfig {
+            id: "folder".into(),
+            kind: "ics-directory".into(),
+            path: directory.path().into(),
+            ..CalendarSourceConfig::default()
+        };
+        let cache = Cache::default();
+        let load = |source: &CalendarSourceConfig| {
+            let events = load_source_blocking(source, &cache).unwrap().len();
+            (events, cache.parses.load(Ordering::Relaxed))
+        };
+        assert_eq!(load(&source), (2, 2));
+        assert_eq!(load(&source), (2, 2), "an untouched folder is not reparsed");
+        std::fs::write(&b, calendar(&["b", "c"])).unwrap();
+        assert_eq!(load(&source), (3, 3), "only the rewritten file is reparsed");
+        std::fs::remove_file(&a).unwrap();
+        assert_eq!(load(&source), (2, 3), "removed files leave no events");
+        source.color = "#abcdef".into();
+        assert_eq!(
+            load(&source),
+            (2, 4),
+            "source settings invalidate the cache"
+        );
+    }
 
     #[test]
     fn calendar_parser_preserves_events_and_rejects_malformed_input() {

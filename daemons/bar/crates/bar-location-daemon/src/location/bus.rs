@@ -153,6 +153,45 @@ impl Backend for Bus {
     }
 }
 
+/// Wakes the authority whenever NetworkManager's observed state may have
+/// changed: its manager properties (connectivity, state, active and primary
+/// connections) all emit PropertiesChanged, and a restart changes its owner.
+/// Active-connection type/VPN flags are fixed per connection object. Ending
+/// drops `changes`, which returns the authority to periodic polling.
+pub(super) async fn network_events(
+    connection: Connection,
+    changes: tokio::sync::watch::Sender<u64>,
+) {
+    if let Err(error) = forward_network_events(&connection, &changes).await {
+        tracing::warn!(error = %format_args!("{error:#}"), "network change signals unavailable; polling");
+    }
+}
+
+async fn forward_network_events(
+    connection: &Connection,
+    changes: &tokio::sync::watch::Sender<u64>,
+) -> Result<()> {
+    let properties = Proxy::new(
+        connection,
+        NM,
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.DBus.Properties",
+    )
+    .await?;
+    let mut properties = properties.receive_signal("PropertiesChanged").await?;
+    let dbus = zbus::fdo::DBusProxy::new(connection).await?;
+    let mut owners = dbus
+        .receive_name_owner_changed_with_args(&[(0, NM)])
+        .await?;
+    loop {
+        tokio::select! {
+            signal = properties.next() => { signal.context("NetworkManager signal stream ended")?; }
+            owner = owners.next() => { owner.context("bus owner stream ended")?; }
+        }
+        changes.send_modify(|count| *count = count.wrapping_add(1));
+    }
+}
+
 pub(super) async fn events(
     connection: &Connection,
     changes: tokio::sync::watch::Sender<Control>,

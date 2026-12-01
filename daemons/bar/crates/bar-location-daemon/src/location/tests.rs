@@ -809,3 +809,51 @@ async fn durable_files_retain_private_coordinates_and_public_status_permissions(
         r#"{"accepted_revision":1,"message":""}"#
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn network_signals_replace_five_second_polling() {
+    let now = Instant::now();
+    assert_eq!(
+        super::next_observation(now, false, None),
+        now + super::NETWORK_POLL
+    );
+    assert_eq!(
+        super::next_observation(now, true, None),
+        now + super::NETWORK_FALLBACK
+    );
+    assert_eq!(
+        super::next_observation(now, true, Some(now + Duration::from_secs(10))),
+        now + Duration::from_secs(10),
+        "a scheduled check is not delayed by the fallback"
+    );
+    assert_eq!(
+        super::next_observation(now, true, Some(now)),
+        now + Duration::from_secs(1),
+        "an overdue schedule never spins"
+    );
+
+    let backend = Fake::default();
+    let (_dir, mut a) = authority(&backend).await;
+    let (changes, receiver) = watch::channel(0_u64);
+    a.network_changes = Some(receiver);
+    let driver = async {
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        let idle = backend.observe_calls.load(Ordering::SeqCst);
+        let checks = backend.geo_calls.load(Ordering::SeqCst);
+        *backend.network.lock().unwrap() = network("b");
+        changes.send_modify(|count| *count += 1);
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        (idle, checks, backend.geo_calls.load(Ordering::SeqCst))
+    };
+    let ((), (idle, checks, after)) =
+        tokio::join!(run_for(&mut a, &backend, 330, Control::default()), driver);
+    assert!(checks >= 1, "the first network is still checked");
+    assert!(
+        idle <= 12,
+        "observed {idle} times in five mostly idle minutes"
+    );
+    assert!(
+        after > checks,
+        "a signalled network change is checked without waiting for the fallback"
+    );
+}

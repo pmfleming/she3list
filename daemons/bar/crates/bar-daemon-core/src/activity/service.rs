@@ -280,11 +280,12 @@ impl ActivityService {
         tokio::spawn(async move { service.refresh().await });
     }
 
+    /// Background refreshes stay silent: only a user-requested refresh
+    /// (`request_refresh`) shows `syncing`, which the completed publication clears.
     pub(crate) async fn refresh(&self) {
         let Ok(_guard) = self.refresh_guard.try_lock() else {
             return;
         };
-        self.publish_syncing().await;
 
         {
             let _guard = self.todo_guard.lock().await;
@@ -1033,6 +1034,39 @@ mod tests {
             directory.path().join("todos.json"),
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn only_user_requested_refreshes_publish_syncing() {
+        let directory = tempdir().unwrap();
+        let service = service_in(&directory).await;
+        service.refresh().await;
+        let revision = || {
+            service.state.read(|s| {
+                (
+                    s.publications[crate::protocol::stream::ACTIVITY].revision,
+                    s.activity.syncing,
+                )
+            })
+        };
+        let (before, _) = revision().await;
+        service.refresh().await;
+        let (after, syncing) = revision().await;
+        assert!(!syncing);
+        assert!(
+            after - before <= 1,
+            "a background refresh must not publish syncing on and off ({before} -> {after})"
+        );
+
+        service.request_refresh().await;
+        assert!(revision().await.1, "a requested refresh shows progress");
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while revision().await.1 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

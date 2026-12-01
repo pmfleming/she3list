@@ -28,10 +28,17 @@ pub(crate) struct DomainEvent {
     pub data: Value,
 }
 
-/// Subscription-scoped demand belongs to the store, not the geometry worker.
-/// Dropping the last token lets an in-flight geometry read be cancelled.
-pub(crate) struct WorkAreaInterest(tokio::sync::watch::Sender<usize>);
-impl Drop for WorkAreaInterest {
+/// Subscription-scoped demand belongs to the store, not the worker it gates.
+/// Dropping the last token lets an in-flight geometry read be cancelled, and
+/// lets demand-driven monitors (OSD hardware) stop polling.
+pub(crate) struct Interest(tokio::sync::watch::Sender<usize>);
+impl Interest {
+    fn register(demand: &tokio::sync::watch::Sender<usize>) -> Self {
+        demand.send_modify(|count| *count += 1);
+        Self(demand.clone())
+    }
+}
+impl Drop for Interest {
     fn drop(&mut self) {
         self.0.send_modify(|count| *count = count.saturating_sub(1));
     }
@@ -46,6 +53,7 @@ pub(crate) struct StateStore {
     events: Arc<BTreeMap<&'static str, Source>>,
     failed_monitors: Arc<Mutex<BTreeMap<&'static str, String>>>,
     work_area_demand: tokio::sync::watch::Sender<usize>,
+    osd_hardware_demand: tokio::sync::watch::Sender<usize>,
     hyprland_connected: Arc<AtomicBool>,
     compositor_failure: tokio::sync::watch::Sender<Option<shelllist_hyprland::IpcError>>,
     pub(crate) work_area_changed: Arc<tokio::sync::Notify>,
@@ -74,6 +82,7 @@ impl Default for StateStore {
             events: Arc::new(events),
             failed_monitors: Arc::default(),
             work_area_demand: tokio::sync::watch::channel(0).0,
+            osd_hardware_demand: tokio::sync::watch::channel(0).0,
             hyprland_connected: Arc::new(AtomicBool::new(false)),
             compositor_failure: tokio::sync::watch::channel(None).0,
             work_area_changed: Arc::new(tokio::sync::Notify::new()),
@@ -348,12 +357,29 @@ impl StateStore {
         self.compositor_changed.notify_one();
     }
 
-    pub(crate) fn work_area_interest(&self) -> WorkAreaInterest {
-        self.work_area_demand.send_modify(|count| *count += 1);
-        WorkAreaInterest(self.work_area_demand.clone())
+    /// Demand held for as long as a subscription to these streams lives.
+    pub(crate) fn stream_interests(&self, streams: &[String]) -> Vec<Interest> {
+        let subscribed = |name: &str| streams.iter().any(|stream| stream == name);
+        let mut interests = Vec::new();
+        if subscribed(crate::protocol::stream::WORKAREA) {
+            interests.push(self.work_area_interest());
+        }
+        if subscribed(crate::protocol::stream::OSD_HARDWARE) {
+            interests.push(self.osd_hardware_interest());
+        }
+        interests
+    }
+    pub(crate) fn work_area_interest(&self) -> Interest {
+        Interest::register(&self.work_area_demand)
     }
     pub(crate) fn work_area_demand(&self) -> tokio::sync::watch::Receiver<usize> {
         self.work_area_demand.subscribe()
+    }
+    pub(crate) fn osd_hardware_interest(&self) -> Interest {
+        Interest::register(&self.osd_hardware_demand)
+    }
+    pub(crate) fn osd_hardware_demand(&self) -> tokio::sync::watch::Receiver<usize> {
+        self.osd_hardware_demand.subscribe()
     }
     pub(crate) async fn update_work_area(&self, mut value: WorkAreaState) {
         let mut snapshot = self.snapshot.write().await;
