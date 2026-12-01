@@ -14,6 +14,22 @@ pub enum EntryKind {
 }
 
 impl EntryKind {
+    const ALL: [Self; 8] = [
+        Self::Text,
+        Self::Link,
+        Self::Image,
+        Self::Files,
+        Self::Html,
+        Self::Json,
+        Self::Color,
+        Self::Binary,
+    ];
+
+    /// Inverse of [`Self::label`], the stored form.
+    pub(crate) fn from_label(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.label() == label)
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Text => "Text",
@@ -156,6 +172,21 @@ impl OperationResult {
             message: message.into(),
             path: None,
             warning: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EntryKind;
+
+    #[test]
+    fn stored_kind_labels_round_trip_and_reject_unknown_values() {
+        for kind in EntryKind::ALL {
+            assert_eq!(EntryKind::from_label(kind.label()), Some(kind));
+        }
+        for unknown in ["", "text", "Unknown"] {
+            assert_eq!(EntryKind::from_label(unknown), None);
         }
     }
 }

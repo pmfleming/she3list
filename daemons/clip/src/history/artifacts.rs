@@ -2,7 +2,7 @@
 use super::content::image_identity;
 use crate::{
     backend::{BackendResult, operation_error},
-    history_store::{ArtifactRecord, HistoryStore},
+    history_store::{ArtifactRecord, HistoryStore, current_uid},
 };
 use std::{
     env, fs,
@@ -43,10 +43,7 @@ impl ArtifactRegistry {
             ));
         }
         let metadata = fs::symlink_metadata(path).map_err(operation_error)?;
-        if !metadata.is_file()
-            || metadata.uid() != rustix::process::geteuid().as_raw()
-            || metadata.nlink() != 1
-        {
+        if !metadata.is_file() || metadata.uid() != current_uid() || metadata.nlink() != 1 {
             return Err(operation_error("Generated file ownership is invalid"));
         }
         self.store.register_artifact(ArtifactRecord {
@@ -130,34 +127,28 @@ impl ArtifactRegistry {
         }
         Ok(removed)
     }
+    /// Unlink a still-owned file, then forget its record either way. When
+    /// ownership is no longer provable the metadata is forgotten but nothing is
+    /// unlinked; otherwise stale rows could starve every bounded cleanup pass.
     fn remove(&self, record: &ArtifactRecord) -> BackendResult<bool> {
-        if !owned_path(self.root.as_deref(), Path::new(&record.path)) {
-            // Ownership is no longer provable. Forget metadata, never unlink;
-            // otherwise stale rows could starve every bounded cleanup pass.
-            self.store.forget_artifact(&record.path)?;
+        let removed = self.unlink_owned(record)?;
+        self.store.forget_artifact(&record.path)?;
+        Ok(removed)
+    }
+    fn unlink_owned(&self, record: &ArtifactRecord) -> BackendResult<bool> {
+        if !owned_path(self.root.as_deref(), &record.path) {
             return Ok(false);
         }
         let metadata = match fs::symlink_metadata(&record.path) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.store.forget_artifact(Path::new(&record.path))?;
-                return Ok(false);
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(operation_error(error)),
         };
         // Replaced files, symlinks, directories and hard links are never unlinked.
-        if !metadata.is_file()
-            || metadata.nlink() != 1
-            || metadata.dev() != record.device
-            || metadata.ino() != record.inode
-            || metadata.uid() != record.owner
-            || record.owner != rustix::process::geteuid().as_raw()
-        {
-            self.store.forget_artifact(&record.path)?;
+        if !record.describes(&metadata) || metadata.nlink() != 1 || record.owner != current_uid() {
             return Ok(false);
         }
         fs::remove_file(&record.path).map_err(operation_error)?;
-        self.store.forget_artifact(Path::new(&record.path))?;
         Ok(true)
     }
 }
@@ -173,10 +164,7 @@ fn owned_path(root: Option<&Path>, path: &Path) -> bool {
     let Ok(metadata) = fs::symlink_metadata(root) else {
         return false;
     };
-    if !metadata.is_dir()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.mode() & 0o022 != 0
-    {
+    if !metadata.is_dir() || metadata.uid() != current_uid() || metadata.mode() & 0o022 != 0 {
         return false;
     }
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {

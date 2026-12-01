@@ -1,4 +1,6 @@
-use super::{ArtifactRecord, InlineEchoRecord, MAX_ENTRY_BYTES, StorePolicy, StoredEntry};
+use super::{
+    ArtifactRecord, InlineEchoRecord, MAX_ENTRY_BYTES, StorePolicy, StoredEntry, current_uid,
+};
 use crate::{
     backend::{BackendError, BackendResult, EntryTarget, invalid_data, operation_error},
     classification::{INSPECTION_LIMIT, bounded_preview},
@@ -25,8 +27,20 @@ const LEGACY_FAVORITE_ORDER: &str =
 const FAVORITE_ORDER: &str =
     "CREATE INDEX entries_favorite_order ON entries(favorite DESC,recency DESC,id)";
 const COLUMNS: &str = "e.id,e.revision,e.kind,e.resolved_mime,e.byte_size,e.favorite,e.preview";
+const ARTIFACT_COLUMNS: &str =
+    "a.path,a.source_entry_id,a.image_identity,a.created_at,a.device,a.inode,a.owner";
 
+/// The store's exclusive owner lock, released on drop.
 struct Owner(File);
+impl Owner {
+    /// Fails while another process (normally the daemon) owns the store.
+    fn acquire(path: &Path) -> BackendResult<Self> {
+        let (lock, _) = open_private(&sidecar(path, ".lock"))?;
+        lock.try_lock()
+            .map_err(|_| BackendError::unavailable("History database already has an owner"))?;
+        Ok(Self(lock))
+    }
+}
 impl Drop for Owner {
     fn drop(&mut self) {
         let _ = self.0.unlock();
@@ -50,82 +64,88 @@ fn private_file(path: &Path, create_new: bool) -> BackendResult<File> {
         .write(true)
         .create_new(create_new)
         .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
         .open(path)
         .map_err(operation_error)?;
     let meta = file.metadata().map_err(operation_error)?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.uid() != rustix::process::geteuid().as_raw() {
+    if !meta.is_file() || meta.nlink() != 1 || meta.uid() != current_uid() {
         return Err(invalid_data("Unsafe history file ownership or type"));
     }
     file.set_permissions(fs::Permissions::from_mode(0o600))
         .map_err(operation_error)?;
     Ok(file)
 }
-fn open_private(path: &Path) -> BackendResult<(File, bool)> {
+/// Whether `path` exists, without following a symlink at it.
+fn exists_unfollowed(path: &Path) -> BackendResult<bool> {
     match fs::symlink_metadata(path) {
-        Ok(_) => Ok((private_file(path, false)?, false)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((private_file(path, true)?, true)),
-        Err(e) => Err(operation_error(e)),
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(operation_error(error)),
     }
+}
+/// Open or create a private file; the flag reports whether it was created.
+fn open_private(path: &Path) -> BackendResult<(File, bool)> {
+    let created = !exists_unfollowed(path)?;
+    Ok((private_file(path, created)?, created))
 }
 fn protect_sidecars(path: &Path) -> BackendResult<()> {
     for suffix in ["-wal", "-shm"] {
         let side = sidecar(path, suffix);
-        match fs::symlink_metadata(&side) {
-            Ok(_) => {
-                private_file(&side, false)?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(operation_error(error)),
+        if exists_unfollowed(&side)? {
+            private_file(&side, false)?;
         }
     }
     Ok(())
 }
-impl Database {
-    pub(super) fn open(path: &Path) -> BackendResult<Self> {
-        let root = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .ok_or_else(|| invalid_data("History database needs a parent directory"))?;
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(root)
-            .map_err(operation_error)?;
-        // Reject symlink components rather than trusting a writable redirected store.
-        for ancestor in root.ancestors().filter(|p| !p.as_os_str().is_empty()) {
-            if fs::symlink_metadata(ancestor)
-                .map_err(operation_error)?
-                .file_type()
-                .is_symlink()
-            {
-                return Err(invalid_data("Symlink history directories are not allowed"));
-            }
+/// Create the store's directory privately. Symlinked ancestry is rejected
+/// rather than trusting a writable redirected store.
+fn secure_directory(path: &Path) -> BackendResult<()> {
+    let root = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| invalid_data("History database needs a parent directory"))?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(root)
+        .map_err(operation_error)?;
+    for ancestor in root.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        if fs::symlink_metadata(ancestor)
+            .map_err(operation_error)?
+            .file_type()
+            .is_symlink()
+        {
+            return Err(invalid_data("Symlink history directories are not allowed"));
         }
-        let meta = fs::symlink_metadata(root).map_err(operation_error)?;
-        if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
-            return Err(invalid_data("Unsafe history directory ownership"));
-        }
-        fs::set_permissions(root, fs::Permissions::from_mode(0o700)).map_err(operation_error)?;
-        let lock_path = sidecar(path, ".lock");
-        let (lock, _) = open_private(&lock_path)?;
-        lock.try_lock()
-            .map_err(|_| BackendError::unavailable("History database already has an owner"))?;
-        let owner = Owner(lock);
-        let (file, mut fresh) = open_private(path)?;
-        let empty = !fresh && file.metadata().map_err(operation_error)?.len() == 0;
-        protect_sidecars(path)?;
-        let database = block_on(
-            turso::Builder::new_local(
-                path.to_str()
-                    .ok_or_else(|| invalid_data("History path must be UTF-8"))?,
-            )
+    }
+    let meta = fs::symlink_metadata(root).map_err(operation_error)?;
+    if !meta.is_dir() || meta.uid() != current_uid() {
+        return Err(invalid_data("Unsafe history directory ownership"));
+    }
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700)).map_err(operation_error)
+}
+fn connect(path: &Path) -> BackendResult<(turso::Database, Connection)> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| invalid_data("History path must be UTF-8"))?;
+    let database = block_on(
+        turso::Builder::new_local(path)
             .with_io(turso::IoBackend::Syscall)
             .experimental_index_method(true)
             .build(),
-        )
-        .map_err(operation_error)?;
-        let conn = database.connect().map_err(operation_error)?;
+    )
+    .map_err(operation_error)?;
+    let conn = database.connect().map_err(operation_error)?;
+    Ok((database, conn))
+}
+impl Database {
+    pub(super) fn open(path: &Path) -> BackendResult<Self> {
+        secure_directory(path)?;
+        let owner = Owner::acquire(path)?;
+        let (file, created) = open_private(path)?;
+        let empty = !created && file.metadata().map_err(operation_error)?.len() == 0;
+        protect_sidecars(path)?;
+        let (database, conn) = connect(path)?;
         let mut db = Self {
             conn,
             _database: database,
@@ -139,49 +159,23 @@ impl Database {
         // WAL holding only uncommitted frames. With no schema objects it holds no
         // data, so finish initializing it rather than refusing to start forever.
         // A non-empty file is never reinitialized, whatever it contains.
-        if empty && db.scalar("SELECT count(*) FROM sqlite_schema", ())? == 0 {
-            fresh = true;
-        }
+        let fresh = created || (empty && db.scalar("SELECT count(*) FROM sqlite_schema", ())? == 0);
         // Check identity before executing any schema or policy mutations.
-        let mut version = SCHEMA_VERSION;
-        if !fresh {
-            version = db.scalar("PRAGMA user_version", ())?;
-            if db.scalar("PRAGMA application_id", ())? != APP_ID
-                || !matches!(version, SCHEMA_VERSION | LEGACY_SCHEMA_VERSION)
-            {
-                return Err(invalid_data(
-                    "Unrecognized history database identity or schema",
-                ));
-            }
-            let rows = db.rows("SELECT identity FROM store_meta WHERE id=1", ())?;
-            if rows.len() != 1 || text(&rows[0], 0)? != "clip-daemon-history-v1" {
-                return Err(invalid_data("Unrecognized history database identity"));
-            }
-        }
-        db.exec("PRAGMA foreign_keys=ON", ())?;
-        db.exec("PRAGMA synchronous=FULL", ())?;
-        if db.scalar("PRAGMA foreign_keys", ())? != 1 || db.scalar("PRAGMA synchronous", ())? != 2 {
-            return Err(BackendError::unavailable(
-                "History durability settings were not applied",
-            ));
-        }
+        let version = if fresh {
+            SCHEMA_VERSION
+        } else {
+            db.identified_version()?
+        };
+        db.require_durability()?;
         if fresh {
-            db.transaction(|db| {
-                block_on(db.conn.execute_batch(super::schema::SCHEMA)).map_err(operation_error)?;
-                db.exec(&format!("PRAGMA application_id={APP_ID}"), ())?;
-                db.exec(&format!("PRAGMA user_version={SCHEMA_VERSION}"), ())?;
-                Ok(())
-            })?;
+            db.initialize()?;
         }
         db.validate_schema(version)?;
         if version == LEGACY_SCHEMA_VERSION {
             db.migrate_from_version_1()?;
         }
         // Admission is a live readiness/privacy decision, never restored on restart.
-        db.transaction(|db| {
-            db.exec("UPDATE effective_policy SET admission=0 WHERE id=1", ())?;
-            Ok(())
-        })?;
+        db.write("UPDATE effective_policy SET admission=0 WHERE id=1", ())?;
         db.current = db
             .rows(
                 "SELECT id FROM entries ORDER BY recency DESC,id LIMIT 1",
@@ -194,6 +188,42 @@ impl Database {
         db.revision()?;
         protect_sidecars(path)?;
         Ok(db)
+    }
+    /// The schema version of a store that proves it is ours.
+    fn identified_version(&self) -> BackendResult<i64> {
+        let version = self.scalar("PRAGMA user_version", ())?;
+        if self.scalar("PRAGMA application_id", ())? != APP_ID
+            || !matches!(version, SCHEMA_VERSION | LEGACY_SCHEMA_VERSION)
+        {
+            return Err(invalid_data(
+                "Unrecognized history database identity or schema",
+            ));
+        }
+        let rows = self.rows("SELECT identity FROM store_meta WHERE id=1", ())?;
+        if rows.len() != 1 || text(&rows[0], 0)? != "clip-daemon-history-v1" {
+            return Err(invalid_data("Unrecognized history database identity"));
+        }
+        Ok(version)
+    }
+    fn require_durability(&self) -> BackendResult<()> {
+        self.exec("PRAGMA foreign_keys=ON", ())?;
+        self.exec("PRAGMA synchronous=FULL", ())?;
+        if self.scalar("PRAGMA foreign_keys", ())? != 1
+            || self.scalar("PRAGMA synchronous", ())? != 2
+        {
+            return Err(BackendError::unavailable(
+                "History durability settings were not applied",
+            ));
+        }
+        Ok(())
+    }
+    fn initialize(&mut self) -> BackendResult<()> {
+        self.transaction(|db| {
+            block_on(db.conn.execute_batch(super::schema::SCHEMA)).map_err(operation_error)?;
+            db.exec(&format!("PRAGMA application_id={APP_ID}"), ())?;
+            db.exec(&format!("PRAGMA user_version={SCHEMA_VERSION}"), ())?;
+            Ok(())
+        })
     }
     /// Version 1 searchable text was `lowercase("{mime}\n{text}")`: strip that
     /// prefix in place and re-derive the FTS rows. Its favorite-order index was
@@ -297,36 +327,32 @@ impl Database {
         }
         // A failed BEGIN opened nothing, so its error is a definite non-commit.
         self.exec("BEGIN IMMEDIATE", ())?;
-        match f(self) {
-            Ok(value) => {
-                if self.exec("COMMIT", ()).is_err() {
-                    self.blocked = true;
-                    return Err(BackendError::uncertain(
-                        "History commit outcome is uncertain; restart required",
-                    ));
-                }
-                if protect_sidecars(&self.path).is_err() {
-                    self.blocked = true;
-                    return Err(BackendError::uncertain(
-                        "History sidecar protection failed; restart required",
-                    ));
-                }
-                Ok(value)
-            }
-            Err(error) => {
-                // A successful explicit ROLLBACK proves this transaction was
-                // still open and is now undone, so `error` stays definite.
-                // If the engine already rolled it back itself, ROLLBACK fails
-                // and that is not proof enough: fence as uncertain.
-                if self.exec("ROLLBACK", ()).is_err() {
-                    self.blocked = true;
-                    return Err(BackendError::uncertain(
-                        "History rollback failed; restart required",
-                    ));
-                }
-                Err(error)
-            }
+        let result = f(self);
+        let settled = if result.is_ok() {
+            self.exec("COMMIT", ())
+                .map_err(|_| "History commit outcome is uncertain; restart required")
+                .and_then(|_| {
+                    protect_sidecars(&self.path)
+                        .map_err(|_| "History sidecar protection failed; restart required")
+                })
+        } else {
+            // A successful explicit ROLLBACK proves this transaction was
+            // still open and is now undone, so the error stays definite.
+            // If the engine already rolled it back itself, ROLLBACK fails
+            // and that is not proof enough: fence as uncertain.
+            self.exec("ROLLBACK", ())
+                .map(drop)
+                .map_err(|_| "History rollback failed; restart required")
+        };
+        if let Err(message) = settled {
+            self.blocked = true;
+            return Err(BackendError::uncertain(message));
         }
+        result
+    }
+    /// One statement in its own transaction.
+    fn write(&mut self, sql: &str, params: impl IntoParams) -> BackendResult<()> {
+        self.transaction(|db| db.exec(sql, params).map(drop))
     }
     fn bump(&self) -> BackendResult<u64> {
         self.exec("UPDATE store_meta SET revision=revision+1 WHERE id=1", ())?;
@@ -337,7 +363,7 @@ impl Database {
         self.scalar("SELECT sequence FROM store_meta WHERE id=1", ())
     }
     pub(super) fn revision(&self) -> BackendResult<u64> {
-        Ok(self.scalar("SELECT revision FROM store_meta WHERE id=1", ())? as u64)
+        in_range(self.scalar("SELECT revision FROM store_meta WHERE id=1", ())?)
     }
     pub(super) fn policy(&self) -> BackendResult<StorePolicy> {
         let rows=self.rows("SELECT admission,max_entries,max_favorites,max_entry_bytes,max_total_bytes FROM effective_policy WHERE id=1",())?;
@@ -346,25 +372,24 @@ impl Database {
             .ok_or_else(|| invalid_data("Missing history policy"))?;
         Ok(StorePolicy {
             admission: integer(row, 0)? != 0,
-            max_entries: integer(row, 1)? as u32,
-            max_favorites: integer(row, 2)? as u32,
-            max_entry_bytes: integer(row, 3)? as u64,
-            max_total_bytes: integer(row, 4)? as u64,
+            max_entries: unsigned(row, 1)?,
+            max_favorites: unsigned(row, 2)?,
+            max_entry_bytes: unsigned(row, 3)?,
+            max_total_bytes: unsigned(row, 4)?,
         })
     }
     pub(super) fn apply_policy(&mut self, policy: StorePolicy) -> BackendResult<()> {
         if policy.max_entries > 100_000
             || policy.max_favorites > 10_000
-            || policy.max_entry_bytes == 0
-            || policy.max_entry_bytes > MAX_ENTRY_BYTES
+            || !(1..=MAX_ENTRY_BYTES).contains(&policy.max_entry_bytes)
             || policy.max_total_bytes == 0
-            || policy.max_total_bytes > i64::MAX as u64
+            || i64::try_from(policy.max_total_bytes).is_err()
         {
             return Err(invalid_data("Invalid history retention policy"));
         }
         self.transaction(|db| {
             if db.policy()?==policy { return Ok(()); }
-            db.exec("UPDATE effective_policy SET admission=?1,max_entries=?2,max_favorites=?3,max_entry_bytes=?4,max_total_bytes=?5 WHERE id=1",params![i64::from(policy.admission),i64::from(policy.max_entries),i64::from(policy.max_favorites),policy.max_entry_bytes as i64,policy.max_total_bytes as i64])?;
+            db.exec("UPDATE effective_policy SET admission=?1,max_entries=?2,max_favorites=?3,max_entry_bytes=?4,max_total_bytes=?5 WHERE id=1",params![i64::from(policy.admission),i64::from(policy.max_entries),i64::from(policy.max_favorites),sql_int(policy.max_entry_bytes),sql_int(policy.max_total_bytes)])?;
             db.retain(&policy,None)?;
             db.bump()?;
             Ok(())
@@ -386,34 +411,40 @@ impl Database {
         Ok(summary)
     }
     pub(super) fn get(&self, id: &str, expected: Option<u64>) -> BackendResult<StoredEntry> {
-        let summary = self.summary(id, expected)?;
-        let rows = self.rows("SELECT p.bytes,e.mime FROM payloads p JOIN entries e ON e.id=p.entry_id WHERE p.entry_id=?1", [id])?;
-        let bytes = rows
-            .first()
-            .ok_or_else(|| invalid_data("Clipboard payload is missing"))?
-            .get::<Vec<u8>>(0)
-            .map_err(operation_error)?;
-        if bytes.len() as u64 != summary.byte_size {
-            return Err(invalid_data("Clipboard payload length mismatch"));
-        }
-        let mime = text(&rows[0], 1)?;
-        Ok(StoredEntry {
-            summary,
-            mime,
-            bytes,
-        })
+        self.read_entry(id, expected, None)
     }
     /// Like `get`, but reads at most `max_bytes` of the payload in SQL, so
     /// previews and action checks never materialize a large BLOB.
     pub(super) fn get_prefix(&self, id: &str, max_bytes: usize) -> BackendResult<StoredEntry> {
-        let summary = self.summary(id, None)?;
-        let limit = i64::try_from(max_bytes).unwrap_or(i64::MAX);
-        let rows = self.rows("SELECT substr(p.bytes,1,?2),e.mime FROM payloads p JOIN entries e ON e.id=p.entry_id WHERE p.entry_id=?1", params![id, limit])?;
+        self.read_entry(id, None, Some(max_bytes))
+    }
+    fn read_entry(
+        &self,
+        id: &str,
+        expected: Option<u64>,
+        prefix: Option<usize>,
+    ) -> BackendResult<StoredEntry> {
+        const PAYLOAD: &str =
+            "FROM payloads p JOIN entries e ON e.id=p.entry_id WHERE p.entry_id=?1";
+        let summary = self.summary(id, expected)?;
+        let (rows, length) = match prefix {
+            None => (
+                self.rows(&format!("SELECT p.bytes,e.mime {PAYLOAD}"), [id])?,
+                summary.byte_size,
+            ),
+            Some(max_bytes) => (
+                self.rows(
+                    &format!("SELECT substr(p.bytes,1,?2),e.mime {PAYLOAD}"),
+                    params![id, sql_int(max_bytes)],
+                )?,
+                summary.byte_size.min(max_bytes as u64),
+            ),
+        };
         let row = rows
             .first()
             .ok_or_else(|| invalid_data("Clipboard payload is missing"))?;
         let bytes = row.get::<Vec<u8>>(0).map_err(operation_error)?;
-        if bytes.len() as u64 != summary.byte_size.min(max_bytes as u64) {
+        if bytes.len() as u64 != length {
             return Err(invalid_data("Clipboard payload length mismatch"));
         }
         Ok(StoredEntry {
@@ -425,44 +456,13 @@ impl Database {
     pub(super) fn query(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
         let needle = query.query.trim().to_lowercase();
         let limit = query.limit.min(crate::backend::MAX_QUERY_LIMIT);
-        let offset = i64::try_from(query.offset).unwrap_or(i64::MAX);
-        let mut current = match self.current.as_deref() {
-            Some(id) => self
-                .rows(
-                    &format!("SELECT {COLUMNS} FROM entries e WHERE e.id=(SELECT CASE WHEN ?2=1 THEN coalesce(echo_source_id,id) ELSE id END FROM entries WHERE id=?1)"),
-                    params![id, i64::from(query.collapse_self_echoes)],
-                )?
-                .first()
-                .map(decode_summary)
-                .transpose()?,
-            None => None,
-        };
-        if let Some(current) = &mut current {
-            current.current = true;
-        }
-        // Native FTS trigrams narrow literal substring candidates. Very short /
-        // punctuation-only queries and large unindexed documents retain exact
-        // SQL instr semantics; token syntax is never interpreted from user input.
-        let gram = search_gram(&needle);
-        let candidates = if gram.is_some() {
-            "AND e.id IN (SELECT entry_id FROM search_content WHERE fts_match(indexed_content,?5) UNION ALL SELECT entry_id FROM search_content WHERE indexed_complete=0)"
-        } else {
-            "AND ?5=''"
-        };
-        let gram = gram.unwrap_or_default();
-        let filter = if needle.is_empty() {
-            // Browsing never opens payload or searchable-text rows.
-            "FROM entries e WHERE (?4=0 OR e.echo_source_id IS NULL) AND ?1='' AND ?5=''".to_owned()
-        } else {
-            format!(
-                "FROM entries e JOIN search_content s ON s.entry_id=e.id WHERE instr(s.content,?1)>0 AND (?4=0 OR e.echo_source_id IS NULL) {candidates}"
-            )
-        };
+        let current = self.current_summary(query.collapse_self_echoes)?;
+        let (filter, gram) = search_filter(&needle);
         let parameters = || {
             params![
                 needle.as_str(),
-                (limit + 1) as i64,
-                offset,
+                sql_int(limit + 1),
+                sql_int(query.offset),
                 i64::from(query.collapse_self_echoes),
                 gram.as_str()
             ]
@@ -471,10 +471,10 @@ impl Database {
             &format!("SELECT {COLUMNS} {filter} ORDER BY e.favorite DESC,e.recency DESC,e.id LIMIT ?2 OFFSET ?3"),
             parameters(),
         )?;
-        let total = self.scalar(
+        let total = in_range(self.scalar(
             &format!("SELECT count(*) {filter} AND ?2>=0 AND ?3>=0"),
             parameters(),
-        )? as usize;
+        )?)?;
         let has_more = rows.len() > limit;
         let mut entries = rows
             .iter()
@@ -501,6 +501,21 @@ impl Database {
             next_offset,
         })
     }
+    /// The current entry, as the echo-collapsed history shows it.
+    fn current_summary(&self, collapse_self_echoes: bool) -> BackendResult<Option<EntrySummary>> {
+        let Some(id) = self.current.as_deref() else {
+            return Ok(None);
+        };
+        let rows = self.rows(
+            &format!("SELECT {COLUMNS} FROM entries e WHERE e.id=(SELECT CASE WHEN ?2=1 THEN coalesce(echo_source_id,id) ELSE id END FROM entries WHERE id=?1)"),
+            params![id, i64::from(collapse_self_echoes)],
+        )?;
+        let current = rows.first().map(decode_summary).transpose()?;
+        Ok(current.map(|summary| EntrySummary {
+            current: true,
+            ..summary
+        }))
+    }
     fn allowed_payload(policy: &StorePolicy, bytes: &[u8]) -> BackendResult<()> {
         if bytes.len() as u64 > policy.max_entry_bytes
             || bytes.len() as u64 > policy.max_total_bytes
@@ -512,41 +527,59 @@ impl Database {
         Ok(())
     }
     pub(super) fn insert(&mut self, mime: &str, bytes: &[u8]) -> BackendResult<EntrySummary> {
-        let mut summary = self.transaction(|db| {
-            let policy=db.policy()?;
-            if !policy.admission { return Err(BackendError::unavailable("Clipboard history admission is closed")); }
-            Self::allowed_payload(&policy,bytes)?;
-            let digest=Sha256::digest(bytes).to_vec();
-            // Digest narrows indexed candidates; BLOB equality authorizes deduplication.
-            let candidates=db.rows("SELECT e.id FROM entries e JOIN payloads p ON p.entry_id=e.id WHERE e.digest=?1 AND e.mime=?2 AND e.byte_size=?3 AND p.bytes=?4 ORDER BY e.recency DESC LIMIT 1",params![digest.clone(),mime,bytes.len() as i64,bytes])?;
-            if let Some(row)=candidates.first() {
-                let existing=db.summary(&text(row,0)?,None)?;
-                // Re-observing the already-current exact bytes changes nothing.
-                // In particular an explicit copy must not invalidate its own
-                // revision merely because our capture worker sees publication.
-                if existing.current && db.is_newest(&existing.id)? { return Ok(existing); }
-            }
-            let revision=db.bump()?;
-            let recency=db.sequence()?;
-            let id=if let Some(row)=candidates.first() {
-                let id=text(row,0)?;
-                db.exec("UPDATE entries SET revision=?1,recency=?2 WHERE id=?3",params![revision as i64,recency,id.clone()])?;
-                id
-            } else {
-                if policy.max_entries==0 { return Err(invalid_data("Clipboard main history capacity is zero")); }
-                let id=format!("entry-{}",uuid::Uuid::new_v4());
-                let content=ResolvedContent::resolve(mime,bytes,MAX_ENTRY_BYTES);
-                db.exec("INSERT INTO entries(id,revision,favorite,recency,mime,byte_size,digest,preview,kind,resolved_mime) VALUES(?1,?2,0,?3,?4,?5,?6,?7,?8,?9)",params![id.clone(),revision as i64,recency,mime,bytes.len() as i64,digest,bounded_preview(bytes,INSPECTION_LIMIT),content.kind().label(),content.mime()])?;
-                db.write_content(&id,bytes,&content)?;
-                id
-            };
-            db.retain(&policy,Some(&id))?;
-            db.summary(&id,None)
-        })?;
+        let mut summary = self.transaction(|db| db.insert_locked(mime, bytes))?;
         // Only capture and our own publication insert, so this is now on the clipboard.
         self.current = Some(summary.id.clone());
         summary.current = true;
         Ok(summary)
+    }
+    fn insert_locked(&self, mime: &str, bytes: &[u8]) -> BackendResult<EntrySummary> {
+        let policy = self.policy()?;
+        if !policy.admission {
+            return Err(BackendError::unavailable(
+                "Clipboard history admission is closed",
+            ));
+        }
+        Self::allowed_payload(&policy, bytes)?;
+        let digest = Sha256::digest(bytes).to_vec();
+        // Digest narrows indexed candidates; BLOB equality authorizes deduplication.
+        let duplicate = self
+            .rows("SELECT e.id FROM entries e JOIN payloads p ON p.entry_id=e.id WHERE e.digest=?1 AND e.mime=?2 AND e.byte_size=?3 AND p.bytes=?4 ORDER BY e.recency DESC LIMIT 1", params![digest.as_slice(), mime, sql_int(bytes.len()), bytes])?
+            .first()
+            .map(|row| text(row, 0))
+            .transpose()?;
+        if let Some(id) = &duplicate {
+            let existing = self.summary(id, None)?;
+            // Re-observing the already-current exact bytes changes nothing.
+            // In particular an explicit copy must not invalidate its own
+            // revision merely because our capture worker sees publication.
+            if existing.current && self.is_newest(id)? {
+                return Ok(existing);
+            }
+        }
+        let revision = sql_int(self.bump()?);
+        let recency = self.sequence()?;
+        let id = match duplicate {
+            Some(id) => {
+                self.exec(
+                    "UPDATE entries SET revision=?1,recency=?2 WHERE id=?3",
+                    params![revision, recency, id.as_str()],
+                )?;
+                id
+            }
+            None if policy.max_entries == 0 => {
+                return Err(invalid_data("Clipboard main history capacity is zero"));
+            }
+            None => {
+                let id = format!("entry-{}", uuid::Uuid::new_v4());
+                let content = ResolvedContent::resolve(mime, bytes, MAX_ENTRY_BYTES);
+                self.exec("INSERT INTO entries(id,revision,favorite,recency,mime,byte_size,digest,preview,kind,resolved_mime) VALUES(?1,?2,0,?3,?4,?5,?6,?7,?8,?9)", params![id.as_str(), revision, recency, mime, sql_int(bytes.len()), digest, bounded_preview(bytes, INSPECTION_LIMIT), content.kind().label(), content.mime()])?;
+                self.write_content(&id, bytes, &content)?;
+                id
+            }
+        };
+        self.retain(&policy, Some(&id))?;
+        self.summary(&id, None)
     }
     fn is_newest(&self, id: &str) -> BackendResult<bool> {
         Ok(self.scalar(
@@ -594,50 +627,56 @@ impl Database {
         // Only payload text is searchable; invalid UTF-8 is not lossily decoded.
         // The MIME stays out so that queries such as `t` or `/` don't match
         // every entry.
-        let content = std::str::from_utf8(bytes).unwrap_or("").to_lowercase();
+        let text = std::str::from_utf8(bytes).ok();
+        let content = text.unwrap_or("").to_lowercase();
         let (indexed_content, indexed_complete) = indexed_search_content(&content);
         self.exec("INSERT INTO search_content(entry_id,content,indexed_content,indexed_complete) VALUES(?1,?2,?3,?4)",params![id,content.as_str(),indexed_content,i64::from(indexed_complete)])?;
-        if let Ok(text) = std::str::from_utf8(bytes) {
-            let mut paths = HashSet::new();
-            for line in text.lines() {
-                if let Ok(url) = url::Url::parse(line.trim())
-                    && let Ok(path) = url.to_file_path()
-                    && let Some(path) = path.to_str()
-                {
-                    paths.insert(path.to_owned());
-                }
-            }
-            for path in paths {
-                self.exec(
-                    "INSERT INTO entry_artifacts(entry_id,path) VALUES(?1,?2)",
-                    params![id, path],
-                )?;
-            }
+        let paths: HashSet<_> = text
+            .into_iter()
+            .flat_map(str::lines)
+            .filter_map(local_path)
+            .collect();
+        for path in paths {
+            self.exec(
+                "INSERT INTO entry_artifacts(entry_id,path) VALUES(?1,?2)",
+                params![id, path],
+            )?;
         }
-        // A URI echo is hidden only after checking registered file ownership and
-        // exact image identity; arbitrary user paths never become echo aliases.
-        if let Some(source) = resolved.local_image()
-            && let Some(path) = source.path.to_str()
-            && let Some(record) = self.artifact_get(path)?
-            && record.source_entry_id != id
+        if let Some(source) = self.echo_source(id, resolved)? {
+            self.exec(
+                "UPDATE entries SET echo_source_id=?1 WHERE id=?2",
+                params![source, id],
+            )?;
+        }
+        Ok(())
+    }
+    /// A URI echo is hidden only after checking registered file ownership and
+    /// exact image identity; arbitrary user paths never become echo aliases.
+    fn echo_source(
+        &self,
+        id: &str,
+        resolved: &ResolvedContent<'_>,
+    ) -> BackendResult<Option<String>> {
+        let Some((source, path)) = resolved
+            .local_image()
+            .and_then(|source| Some((source, source.path.to_str()?)))
+        else {
+            return Ok(None);
+        };
+        let Some(record) = self.artifact_get(path)? else {
+            return Ok(None);
+        };
+        let echoes = record.source_entry_id != id
             && self.scalar(
                 "SELECT count(*) FROM entries WHERE id=?1",
                 [record.source_entry_id.as_str()],
             )? == 1
-            && source.path.symlink_metadata().is_ok_and(|m| {
-                m.is_file()
-                    && m.dev() == record.device
-                    && m.ino() == record.inode
-                    && m.uid() == record.owner
-            })
-            && source.identity().as_deref() == Some(record.image_identity.as_str())
-        {
-            self.exec(
-                "UPDATE entries SET echo_source_id=?1 WHERE id=?2",
-                params![record.source_entry_id, id],
-            )?;
-        }
-        Ok(())
+            && source
+                .path
+                .symlink_metadata()
+                .is_ok_and(|m| record.describes(&m))
+            && source.identity().as_deref() == Some(record.image_identity.as_str());
+        Ok(echoes.then_some(record.source_entry_id))
     }
     pub(super) fn replace(
         &mut self,
@@ -652,11 +691,11 @@ impl Database {
             Self::allowed_payload(&policy,bytes)?;
             let revision=db.bump()?;
             let content=ResolvedContent::resolve(mime,bytes,MAX_ENTRY_BYTES);
-            db.exec("UPDATE entries SET revision=?1,mime=?2,byte_size=?3,digest=?4,preview=?5,kind=?6,resolved_mime=?9,echo_source_id=NULL WHERE id=?7 AND revision=?8",params![revision as i64,mime,bytes.len() as i64,Sha256::digest(bytes).to_vec(),bounded_preview(bytes,INSPECTION_LIMIT),content.kind().label(),id,expected as i64,content.mime()])?;
+            db.exec("UPDATE entries SET revision=?1,mime=?2,byte_size=?3,digest=?4,preview=?5,kind=?6,resolved_mime=?9,echo_source_id=NULL WHERE id=?7 AND revision=?8",params![sql_int(revision),mime,sql_int(bytes.len()),Sha256::digest(bytes).to_vec(),bounded_preview(bytes,INSPECTION_LIMIT),content.kind().label(),id,sql_int(expected),content.mime()])?;
             db.exec("UPDATE entries SET echo_source_id=NULL WHERE echo_source_id=?1",[id])?;
-            db.exec("DELETE FROM payloads WHERE entry_id=?1",[id])?;
-            db.exec("DELETE FROM search_content WHERE entry_id=?1",[id])?;
-            db.exec("DELETE FROM entry_artifacts WHERE entry_id=?1",[id])?;
+            for table in ["payloads", "search_content", "entry_artifacts"] {
+                db.exec(&format!("DELETE FROM {table} WHERE entry_id=?1"), [id])?;
+            }
             db.write_content(id,bytes,&content)?;
             db.retain(&policy,Some(id))?;
             db.summary(id,None)
@@ -669,16 +708,20 @@ impl Database {
                 return Ok(());
             }
             let policy = db.policy()?;
-            if (value && policy.max_favorites == 0) || (!value && policy.max_entries == 0) {
+            let capacity = if value {
+                policy.max_favorites
+            } else {
+                policy.max_entries
+            };
+            if capacity == 0 {
                 return Err(invalid_data("Requested history category has zero capacity"));
             }
             let revision = db.bump()?;
             db.exec(
                 "UPDATE entries SET favorite=?1,revision=?2 WHERE id=?3 AND revision=?4",
-                params![i64::from(value), revision as i64, id, expected as i64],
+                params![i64::from(value), sql_int(revision), id, sql_int(expected)],
             )?;
-            db.retain(&policy, Some(id))?;
-            Ok(())
+            db.retain(&policy, Some(id))
         })
     }
     pub(super) fn remove_many(&mut self, targets: &[EntryTarget]) -> BackendResult<()> {
@@ -694,27 +737,37 @@ impl Database {
             turso::params_from_iter(targets.iter().flat_map(|target| {
                 [
                     turso::Value::Text(target.opaque_id.clone()),
-                    turso::Value::Integer(target.expected_revision as i64),
+                    turso::Value::Integer(sql_int(target.expected_revision)),
                 ]
             }))
         };
+        let expected = sql_int(targets.len());
         self.transaction(|db| {
-            let valid=db.scalar(&format!("{cte} SELECT count(*) FROM targets t JOIN entries e ON e.id=t.id AND e.revision=t.revision"),bindings())?;
-            if valid!=targets.len() as i64 {
-                let present=db.scalar(&format!("{cte} SELECT count(*) FROM targets t JOIN entries e ON e.id=t.id"),bindings())?;
-                return Err(if present!=targets.len() as i64 {BackendError::not_found("Clipboard entry does not exist")} else {BackendError::stale("Clipboard entry revision changed")});
+            let matching = |join: &str| {
+                db.scalar(
+                    &format!("{cte} SELECT count(*) FROM targets t JOIN entries e ON {join}"),
+                    bindings(),
+                )
+            };
+            if matching("e.id=t.id AND e.revision=t.revision")? != expected {
+                return Err(if matching("e.id=t.id")? != expected {
+                    BackendError::not_found("Clipboard entry does not exist")
+                } else {
+                    BackendError::stale("Clipboard entry revision changed")
+                });
             }
-            db.exec(&format!("{cte} DELETE FROM entries WHERE id IN (SELECT id FROM targets)"),bindings())?;
-            db.bump()?;
-            Ok(())
+            db.exec(
+                &format!("{cte} DELETE FROM entries WHERE id IN (SELECT id FROM targets)"),
+                bindings(),
+            )?;
+            db.bump().map(drop)
         })
     }
     pub(super) fn wipe(&mut self) -> BackendResult<()> {
         self.transaction(|db| {
             db.exec("DELETE FROM entries", ())?;
             db.exec("DELETE FROM inline_echoes", ())?;
-            db.bump()?;
-            Ok(())
+            db.bump().map(drop)
         })
     }
     // All eviction decisions are SQL metadata queries. Favorites are evicted last
@@ -724,81 +777,88 @@ impl Database {
         let protected = protected.unwrap_or("");
         self.exec(
             "DELETE FROM entries WHERE byte_size>?1 AND id<>?2",
-            params![policy.max_entry_bytes as i64, protected],
+            params![sql_int(policy.max_entry_bytes), protected],
         )?;
         for (favorite, limit) in [(0, policy.max_entries), (1, policy.max_favorites)] {
             self.exec("DELETE FROM entries WHERE id IN (SELECT id FROM entries WHERE favorite=?1 ORDER BY (id=?2) DESC,recency DESC,id LIMIT -1 OFFSET ?3)",params![favorite,protected,i64::from(limit)])?;
         }
         // Running total supports set-based byte retention without payload reads.
-        self.exec("DELETE FROM entries WHERE id IN (SELECT id FROM (SELECT id,sum(byte_size) OVER (ORDER BY (id=?1) DESC,favorite DESC,recency DESC,id ROWS UNBOUNDED PRECEDING) AS running FROM entries) WHERE running>?2)",params![protected,policy.max_total_bytes as i64])?;
+        self.exec("DELETE FROM entries WHERE id IN (SELECT id FROM (SELECT id,sum(byte_size) OVER (ORDER BY (id=?1) DESC,favorite DESC,recency DESC,id ROWS UNBOUNDED PRECEDING) AS running FROM entries) WHERE running>?2)",params![protected,sql_int(policy.max_total_bytes)])?;
         if !protected.is_empty() {
             self.summary(protected, None)?;
         }
         Ok(())
     }
+    fn artifact_rows(
+        &self,
+        filter: &str,
+        params: impl IntoParams,
+    ) -> BackendResult<Vec<ArtifactRecord>> {
+        self.rows(
+            &format!("SELECT {ARTIFACT_COLUMNS} FROM artifacts a {filter}"),
+            params,
+        )?
+        .iter()
+        .map(decode_artifact)
+        .collect()
+    }
     pub(super) fn artifacts(&self) -> BackendResult<Vec<ArtifactRecord>> {
-        self.rows("SELECT path,source_entry_id,image_identity,created_at,device,inode,owner FROM artifacts ORDER BY path",())?.iter().map(decode_artifact).collect()
+        self.artifact_rows("ORDER BY a.path", ())
     }
     pub(super) fn artifact_get(&self, path: &str) -> BackendResult<Option<ArtifactRecord>> {
-        self.rows("SELECT path,source_entry_id,image_identity,created_at,device,inode,owner FROM artifacts WHERE path=?1",[path])?.first().map(decode_artifact).transpose()
+        Ok(self
+            .artifact_rows("WHERE a.path=?1", [path])?
+            .into_iter()
+            .next())
     }
     pub(super) fn artifact_candidates(
         &self,
         before: u64,
         limit: usize,
     ) -> BackendResult<Vec<ArtifactRecord>> {
-        self.rows("SELECT a.path,a.source_entry_id,a.image_identity,a.created_at,a.device,a.inode,a.owner FROM artifacts a WHERE a.created_at<=?1 AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.id=a.source_entry_id) AND NOT EXISTS (SELECT 1 FROM entry_artifacts ea WHERE ea.path=a.path) ORDER BY a.created_at,a.path LIMIT ?2",params![before.min(i64::MAX as u64) as i64,limit.min(4096) as i64])?.iter().map(decode_artifact).collect()
+        self.artifact_rows("WHERE a.created_at<=?1 AND NOT EXISTS (SELECT 1 FROM entries e WHERE e.id=a.source_entry_id) AND NOT EXISTS (SELECT 1 FROM entry_artifacts ea WHERE ea.path=a.path) ORDER BY a.created_at,a.path LIMIT ?2",params![sql_int(before),sql_int(limit.min(4096))])
     }
     pub(super) fn register_artifact(&mut self, record: ArtifactRecord) -> BackendResult<()> {
-        let path = record
-            .path
-            .to_str()
-            .ok_or_else(|| invalid_data("Artifact path must be UTF-8"))?;
+        let path = utf8_path(&record.path)?;
         if !Path::new(path).is_absolute()
             || path.len() > 32768
-            || record.image_identity.len() > 256
-            || record.source_entry_id.len() > 128
-            || record.created_at > i64::MAX as u64
+            || !valid_echo_metadata(
+                &record.image_identity,
+                &record.source_entry_id,
+                record.created_at,
+            )
         {
             return Err(invalid_data("Invalid artifact metadata"));
         }
         self.transaction(|db| {
             if db.scalar("SELECT count(*) FROM artifacts",())?>=4096 && db.scalar("SELECT count(*) FROM artifacts WHERE path=?1",[path])?==0 { return Err(invalid_data("Artifact registry is full")); }
-            db.exec("INSERT INTO artifacts(path,source_entry_id,image_identity,created_at,device,inode,owner) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(path) DO UPDATE SET source_entry_id=excluded.source_entry_id,image_identity=excluded.image_identity,created_at=excluded.created_at,device=excluded.device,inode=excluded.inode,owner=excluded.owner",params![path,record.source_entry_id,record.image_identity,record.created_at as i64,record.device as i64,record.inode as i64,i64::from(record.owner)])?; Ok(())
+            db.exec("INSERT INTO artifacts(path,source_entry_id,image_identity,created_at,device,inode,owner) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(path) DO UPDATE SET source_entry_id=excluded.source_entry_id,image_identity=excluded.image_identity,created_at=excluded.created_at,device=excluded.device,inode=excluded.inode,owner=excluded.owner",params![path,record.source_entry_id,record.image_identity,sql_int(record.created_at),record.device.cast_signed(),record.inode.cast_signed(),i64::from(record.owner)]).map(drop)
         })
     }
     pub(super) fn forget_artifact(&mut self, path: &Path) -> BackendResult<()> {
-        let path = path
-            .to_str()
-            .ok_or_else(|| invalid_data("Artifact path must be UTF-8"))?;
-        self.transaction(|db| {
-            db.exec("DELETE FROM artifacts WHERE path=?1", [path])?;
-            Ok(())
-        })
+        self.write("DELETE FROM artifacts WHERE path=?1", [utf8_path(path)?])
     }
     pub(super) fn artifact_references(&self) -> BackendResult<HashSet<PathBuf>> {
         self.rows("SELECT a.path FROM artifacts a WHERE EXISTS (SELECT 1 FROM entries e WHERE e.id=a.source_entry_id) OR EXISTS (SELECT 1 FROM entry_artifacts ea WHERE ea.path=a.path)",())?.iter().map(|r|text(r,0).map(PathBuf::from)).collect()
     }
     pub(super) fn inline_echoes(&self) -> BackendResult<Vec<InlineEchoRecord>> {
-        self.rows("SELECT source_entry_id,image_identity,created_at FROM inline_echoes ORDER BY image_identity",())?.iter().map(|r|Ok(InlineEchoRecord {source_entry_id:text(r,0)?,image_identity:text(r,1)?,created_at:integer(r,2)? as u64})).collect()
+        self.rows("SELECT source_entry_id,image_identity,created_at FROM inline_echoes ORDER BY image_identity",())?.iter().map(|r|Ok(InlineEchoRecord {source_entry_id:text(r,0)?,image_identity:text(r,1)?,created_at:unsigned(r,2)?})).collect()
     }
     pub(super) fn register_inline_echo(&mut self, record: InlineEchoRecord) -> BackendResult<()> {
-        if record.image_identity.len() > 256
-            || record.source_entry_id.len() > 128
-            || record.created_at > i64::MAX as u64
-        {
+        if !valid_echo_metadata(
+            &record.image_identity,
+            &record.source_entry_id,
+            record.created_at,
+        ) {
             return Err(invalid_data("Invalid inline echo metadata"));
         }
         self.transaction(|db|{
-            db.exec("INSERT INTO inline_echoes(image_identity,source_entry_id,created_at) VALUES(?1,?2,?3) ON CONFLICT(image_identity) DO UPDATE SET source_entry_id=excluded.source_entry_id,created_at=excluded.created_at",params![record.image_identity,record.source_entry_id,record.created_at as i64])?;
-            db.exec("DELETE FROM inline_echoes WHERE image_identity IN (SELECT image_identity FROM inline_echoes ORDER BY created_at DESC,image_identity LIMIT -1 OFFSET 4096)",())?; Ok(())
+            db.exec("INSERT INTO inline_echoes(image_identity,source_entry_id,created_at) VALUES(?1,?2,?3) ON CONFLICT(image_identity) DO UPDATE SET source_entry_id=excluded.source_entry_id,created_at=excluded.created_at",params![record.image_identity,record.source_entry_id,sql_int(record.created_at)])?;
+            db.exec("DELETE FROM inline_echoes WHERE image_identity IN (SELECT image_identity FROM inline_echoes ORDER BY created_at DESC,image_identity LIMIT -1 OFFSET 4096)",()).map(drop)
         })
     }
     pub(super) fn clear_inline_echoes(&mut self) -> BackendResult<()> {
-        self.transaction(|db| {
-            db.exec("DELETE FROM inline_echoes", ())?;
-            Ok(())
-        })
+        self.write("DELETE FROM inline_echoes", ())
     }
     pub(super) fn shutdown(&mut self) -> BackendResult<()> {
         if self.blocked {
@@ -806,10 +866,7 @@ impl Database {
                 "Fenced history storage cannot confirm clean shutdown",
             ));
         }
-        self.transaction(|db| {
-            db.exec("UPDATE effective_policy SET admission=0 WHERE id=1", ())?;
-            Ok(())
-        })?;
+        self.write("UPDATE effective_policy SET admission=0 WHERE id=1", ())?;
         let rows = self.rows("PRAGMA wal_checkpoint(TRUNCATE)", ())?;
         let row = rows
             .first()
@@ -870,6 +927,39 @@ fn normalize_schema(sql: &str) -> String {
         })
         .collect()
 }
+/// The SQL filter for a lowered search needle and its FTS trigram query.
+/// Native FTS trigrams narrow literal substring candidates. Very short /
+/// punctuation-only queries and large unindexed documents retain exact
+/// SQL instr semantics; token syntax is never interpreted from user input.
+fn search_filter(needle: &str) -> (String, String) {
+    let gram = search_gram(needle);
+    let candidates = if gram.is_some() {
+        "AND e.id IN (SELECT entry_id FROM search_content WHERE fts_match(indexed_content,?5) UNION ALL SELECT entry_id FROM search_content WHERE indexed_complete=0)"
+    } else {
+        "AND ?5=''"
+    };
+    let filter = if needle.is_empty() {
+        // Browsing never opens payload or searchable-text rows.
+        "FROM entries e WHERE (?4=0 OR e.echo_source_id IS NULL) AND ?1='' AND ?5=''".to_owned()
+    } else {
+        format!(
+            "FROM entries e JOIN search_content s ON s.entry_id=e.id WHERE instr(s.content,?1)>0 AND (?4=0 OR e.echo_source_id IS NULL) {candidates}"
+        )
+    };
+    (filter, gram.unwrap_or_default())
+}
+/// A `file:` URI line names a local path that the entry references.
+fn local_path(line: &str) -> Option<String> {
+    let path = url::Url::parse(line.trim()).ok()?.to_file_path().ok()?;
+    path.to_str().map(str::to_owned)
+}
+fn utf8_path(path: &Path) -> BackendResult<&str> {
+    path.to_str()
+        .ok_or_else(|| invalid_data("Artifact path must be UTF-8"))
+}
+fn valid_echo_metadata(image_identity: &str, source_entry_id: &str, created_at: u64) -> bool {
+    image_identity.len() <= 256 && source_entry_id.len() <= 128 && i64::try_from(created_at).is_ok()
+}
 /// Move the store and its sidecars aside so the next open starts fresh. Takes
 /// the owner lock first, so it refuses while a daemon owns the store. Nothing
 /// is deleted: the moved files keep the old history for export or recovery.
@@ -877,18 +967,16 @@ pub(super) fn reset(path: &Path) -> BackendResult<Option<PathBuf>> {
     if !path.parent().is_some_and(|parent| parent.is_dir()) {
         return Ok(None);
     }
-    let (lock, _) = open_private(&sidecar(path, ".lock"))?;
-    lock.try_lock()
-        .map_err(|_| BackendError::unavailable("History database already has an owner"))?;
-    let _owner = Owner(lock);
-    if !fs::exists(path).map_err(operation_error)? {
+    let _owner = Owner::acquire(path)?;
+    let exists = |path: &Path| fs::exists(path).map_err(operation_error);
+    if !exists(path)? {
         return Ok(None);
     }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
     let backup = sidecar(path, &format!(".reset-{stamp}"));
-    if fs::exists(&backup).map_err(operation_error)? {
+    if exists(&backup)? {
         return Err(BackendError::unavailable(
             "A reset backup already exists; retry",
         ));
@@ -896,7 +984,7 @@ pub(super) fn reset(path: &Path) -> BackendResult<Option<PathBuf>> {
     // Sidecars first: a crash midway leaves the main file, which still opens.
     for suffix in ["-wal", "-shm"] {
         let side = sidecar(path, suffix);
-        if fs::exists(&side).map_err(operation_error)? {
+        if exists(&side)? {
             fs::rename(&side, sidecar(&backup, suffix)).map_err(operation_error)?;
         }
     }
@@ -908,41 +996,43 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     name.push(suffix);
     PathBuf::from(name)
 }
+/// SQL INTEGER for an unsigned value; validated callers stay below `i64::MAX`.
+fn sql_int(value: impl TryInto<i64>) -> i64 {
+    value.try_into().unwrap_or(i64::MAX)
+}
+/// A stored INTEGER the schema constrains to the target type's range.
+fn in_range<T: TryFrom<i64>>(value: i64) -> BackendResult<T> {
+    T::try_from(value).map_err(|_| invalid_data("Stored history value is out of range"))
+}
 fn text(row: &Row, index: usize) -> BackendResult<String> {
     row.get(index).map_err(operation_error)
 }
 fn integer(row: &Row, index: usize) -> BackendResult<i64> {
     row.get(index).map_err(operation_error)
 }
+fn unsigned<T: TryFrom<i64>>(row: &Row, index: usize) -> BackendResult<T> {
+    in_range(integer(row, index)?)
+}
 fn decode_artifact(row: &Row) -> BackendResult<ArtifactRecord> {
     Ok(ArtifactRecord {
         path: PathBuf::from(text(row, 0)?),
         source_entry_id: text(row, 1)?,
         image_identity: text(row, 2)?,
-        created_at: integer(row, 3)? as u64,
-        device: integer(row, 4)? as u64,
-        inode: integer(row, 5)? as u64,
-        owner: integer(row, 6)? as u32,
+        created_at: unsigned(row, 3)?,
+        // Device and inode numbers are stored bit-for-bit in signed columns.
+        device: integer(row, 4)?.cast_unsigned(),
+        inode: integer(row, 5)?.cast_unsigned(),
+        owner: unsigned(row, 6)?,
     })
 }
 fn decode_summary(row: &Row) -> BackendResult<EntrySummary> {
-    let kind = match text(row, 2)?.as_str() {
-        "Text" => EntryKind::Text,
-        "Link" => EntryKind::Link,
-        "Image" => EntryKind::Image,
-        "Files" => EntryKind::Files,
-        "Html" => EntryKind::Html,
-        "Json" => EntryKind::Json,
-        "Color" => EntryKind::Color,
-        "Binary" => EntryKind::Binary,
-        _ => return Err(invalid_data("Invalid stored entry kind")),
-    };
     Ok(EntrySummary {
         id: text(row, 0)?,
-        revision: integer(row, 1)? as u64,
-        kind,
+        revision: unsigned(row, 1)?,
+        kind: EntryKind::from_label(&text(row, 2)?)
+            .ok_or_else(|| invalid_data("Invalid stored entry kind"))?,
         mime: text(row, 3)?,
-        byte_size: integer(row, 4)? as u64,
+        byte_size: unsigned(row, 4)?,
         favorite: integer(row, 5)? != 0,
         preview: text(row, 6)?,
         current: false,
@@ -976,60 +1066,47 @@ mod failure_tests {
     }
 
     #[test]
-    fn dangling_sidecar_after_commit_fences_storage() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("history.db");
-        let mut db = Database::open(&path).unwrap();
-        std::os::unix::fs::symlink("missing", sidecar(&path, "-shm")).unwrap();
-        assert!(db.transaction(|_| Ok(())).is_err());
-        assert!(db.blocked);
-    }
-    #[test]
-    fn ambiguous_commit_fences_but_recovery_observes_durable_revision() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("history.db");
-        let mut db = Database::open(&path).unwrap();
-        // Commit reaches the real engine, then the outer commit loses its valid
-        // transaction: models an acknowledged storage write with a lost result.
-        let result = db.transaction(|db| {
-            db.bump()?;
-            db.exec("COMMIT", ())?;
-            Ok(())
-        });
-        assert!(result.is_err());
-        assert!(db.blocked);
-        assert!(db.apply_policy(StorePolicy::default()).is_err());
-        drop(db);
-        let mut db = Database::open(&path).unwrap();
-        assert_eq!(db.revision().unwrap(), 1);
-        db.shutdown().unwrap();
-    }
-    #[test]
-    fn failed_rollback_fences_and_does_not_publish_uncommitted_revision() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("history.db");
-        let mut db = Database::open(&path).unwrap();
-        let result: BackendResult<()> = db.transaction(|db| {
-            db.bump()?;
-            db.exec("ROLLBACK", ())?;
-            Err(invalid_data("injected mutation failure"))
-        });
-        assert!(result.is_err());
-        assert!(db.blocked);
-        drop(db);
-        let mut db = Database::open(&path).unwrap();
-        assert_eq!(db.revision().unwrap(), 0);
-        db.shutdown().unwrap();
+    fn uncertain_transaction_outcomes_fence_until_restart_recovery() {
+        // (case, revision durable after the restart)
+        for (case, durable) in [
+            ("dangling-sidecar", 1),
+            ("lost-commit", 1),
+            ("failed-rollback", 0),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("history.db");
+            let mut db = Database::open(&path).unwrap();
+            let result: BackendResult<()> = match case {
+                "dangling-sidecar" => {
+                    std::os::unix::fs::symlink("missing", sidecar(&path, "-shm")).unwrap();
+                    db.transaction(|db| db.bump().map(drop))
+                }
+                // Commit reaches the real engine, then the outer commit loses its valid
+                // transaction: models an acknowledged storage write with a lost result.
+                "lost-commit" => db.transaction(|db| {
+                    db.bump()?;
+                    db.exec("COMMIT", ()).map(drop)
+                }),
+                _ => db.transaction(|db| {
+                    db.bump()?;
+                    db.exec("ROLLBACK", ())?;
+                    Err(invalid_data("injected mutation failure"))
+                }),
+            };
+            assert!(result.unwrap_err().is_uncertain(), "{case}");
+            assert!(db.blocked);
+            assert!(db.apply_policy(StorePolicy::default()).is_err());
+            drop(db);
+            let _ = fs::remove_file(sidecar(&path, "-shm"));
+            let mut db = Database::open(&path).unwrap();
+            assert_eq!(db.revision().unwrap(), durable, "{case}");
+            db.shutdown().unwrap();
+        }
     }
     #[test]
     fn rollback_restores_payload_search_index_and_catalog_revision() {
         let dir = tempfile::tempdir().unwrap();
-        let mut db = Database::open(&dir.path().join("history.db")).unwrap();
-        db.apply_policy(StorePolicy {
-            admission: true,
-            ..StorePolicy::default()
-        })
-        .unwrap();
+        let mut db = admitting(&dir.path().join("history.db"));
         let entry = db
             .insert("text/plain", b"searchable rollback needle")
             .unwrap();
@@ -1039,23 +1116,14 @@ mod failure_tests {
             db.bump()?;
             Err(invalid_data("injected failure after indexed delete"))
         });
-        assert!(result.is_err());
+        assert!(!result.unwrap_err().is_uncertain());
         assert!(!db.blocked);
         assert_eq!(db.revision().unwrap(), revision);
         assert_eq!(
             db.get(&entry.id, None).unwrap().bytes,
             b"searchable rollback needle"
         );
-        let page = db
-            .query(HistoryQuery {
-                query: "needle".into(),
-                generation: 0,
-                offset: 0,
-                limit: 10,
-                collapse_self_echoes: false,
-            })
-            .unwrap();
-        assert_eq!(page.total, 1);
+        assert_eq!(total(&db, "needle"), 1);
         db.shutdown().unwrap();
     }
     /// The favorites-first browse order is served by the index, with no sort.

@@ -413,7 +413,7 @@ fn artifact_ownership_references_and_cleanup_survive_restart_and_wipe() {
         inode: 456,
         owner: 1000,
     };
-    s.artifact_register(artifact.clone()).unwrap();
+    s.register_artifact(artifact.clone()).unwrap();
     let uri = s
         .insert("text/uri-list", b"file:///tmp/owned-image.png\r\n")
         .unwrap();
@@ -434,7 +434,7 @@ fn artifact_ownership_references_and_cleanup_survive_restart_and_wipe() {
     );
     s.wipe().unwrap();
     assert!(s.artifact_get(&artifact.path).unwrap().is_some());
-    s.artifact_forget(&artifact.path).unwrap();
+    s.forget_artifact(&artifact.path).unwrap();
     assert!(s.artifact_candidates(100, 128).unwrap().is_empty());
 }
 

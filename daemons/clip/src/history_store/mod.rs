@@ -12,6 +12,7 @@ use crate::{
 };
 use std::{
     collections::HashSet,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -56,6 +57,19 @@ pub struct ArtifactRecord {
     pub device: u64,
     pub inode: u64,
     pub owner: u32,
+}
+impl ArtifactRecord {
+    /// Whether `metadata` is still the exact regular file this record registered.
+    pub fn describes(&self, metadata: &std::fs::Metadata) -> bool {
+        metadata.is_file()
+            && metadata.dev() == self.device
+            && metadata.ino() == self.inode
+            && metadata.uid() == self.owner
+    }
+}
+/// Effective user ID: the only owner history files and directories may have.
+pub(crate) fn current_uid() -> u32 {
+    rustix::process::geteuid().as_raw()
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineEchoRecord {
@@ -376,12 +390,6 @@ impl HistoryStore {
     pub fn policy(&self) -> BackendResult<StorePolicy> {
         self.call(|db| db.policy())
     }
-    pub fn artifact_register(&self, record: ArtifactRecord) -> BackendResult<()> {
-        self.register_artifact(record)
-    }
-    pub fn artifact_forget(&self, path: impl AsRef<Path>) -> BackendResult<()> {
-        self.forget_artifact(path.as_ref())
-    }
     pub fn artifact_get(&self, path: impl AsRef<Path>) -> BackendResult<Option<ArtifactRecord>> {
         validate_path(path.as_ref())?;
         let path = path
@@ -403,12 +411,7 @@ impl HistoryStore {
     }
     pub fn register_artifact(&self, record: ArtifactRecord) -> BackendResult<()> {
         validate_path(&record.path)?;
-        validate_id(&record.source_entry_id)?;
-        if record.image_identity.len() > 256 {
-            return Err(crate::backend::invalid_data(
-                "Artifact identity is too long",
-            ));
-        }
+        validate_identity(&record.source_entry_id, &record.image_identity)?;
         let reservation = self.reserve(
             record.path.as_os_str().len()
                 + record.source_entry_id.len()
@@ -428,12 +431,7 @@ impl HistoryStore {
         self.call(|db| db.inline_echoes())
     }
     pub fn register_inline_echo(&self, record: InlineEchoRecord) -> BackendResult<()> {
-        validate_id(&record.source_entry_id)?;
-        if record.image_identity.len() > 256 {
-            return Err(crate::backend::invalid_data(
-                "Artifact identity is too long",
-            ));
-        }
+        validate_identity(&record.source_entry_id, &record.image_identity)?;
         self.call_mut(move |db| db.register_inline_echo(record))
     }
     pub fn clear_inline_echoes(&self) -> BackendResult<()> {
@@ -444,6 +442,15 @@ fn validate_id(id: &str) -> BackendResult<()> {
     if id.len() > 128 {
         return Err(crate::backend::invalid_data(
             "Clipboard entry ID is too long",
+        ));
+    }
+    Ok(())
+}
+fn validate_identity(source_entry_id: &str, image_identity: &str) -> BackendResult<()> {
+    validate_id(source_entry_id)?;
+    if image_identity.len() > 256 {
+        return Err(crate::backend::invalid_data(
+            "Artifact identity is too long",
         ));
     }
     Ok(())
