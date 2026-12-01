@@ -306,41 +306,36 @@ async fn activity_restarts_without_resetting_power_or_bar() -> Result<()> {
     Ok(())
 }
 
+// A store that cannot be opened must not crash-loop the only notification
+// server (swaync is a declared conflict): the daemon starts with in-memory
+// history, advertises readiness only once that engine is initialized, says
+// why history is unavailable, and leaves the unopenable path untouched.
 #[tokio::test]
-async fn failed_notification_store_never_advertises_public_readiness() -> Result<()> {
-    use futures::StreamExt;
+async fn failed_notification_store_starts_degraded_and_says_why() -> Result<()> {
     let session = Session::new().await?;
-    std::fs::create_dir_all(
-        session
-            .root
-            .path()
-            .join("state/bar-daemon/notifications-turso-v2.db"),
-    )?;
-    let proxy = zbus::Proxy::new(
-        &session.connection,
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-    )
-    .await?;
-    let mut changes = proxy.receive_signal("NameOwnerChanged").await?;
+    let store = session
+        .root
+        .path()
+        .join("state/bar-daemon/notifications-turso-v2.db");
+    std::fs::create_dir_all(&store)?;
     let mut process = session.start(Path::new(env!("CARGO_BIN_EXE_notification-daemon")))?;
+    session.ready("org.freedesktop.Notifications").await?;
+    let snapshot = session.snapshot("org.laufan.BarNotificationDaemon").await?;
+    let error = snapshot["data"]["snapshot"]["notifications"]["error"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
     ensure!(
-        !timeout(Duration::from_secs(20), process.wait())
-            .await??
-            .success()
+        error.contains("history is unavailable"),
+        "degraded startup must explain itself: {snapshot}"
     );
-    while let Ok(Some(message)) = timeout(Duration::from_millis(100), changes.next()).await {
-        let (name, _, new): (String, String, String) = message.body().deserialize()?;
-        ensure!(
-            new.is_empty()
-                || !matches!(
-                    name.as_str(),
-                    "org.laufan.BarNotificationDaemon" | "org.freedesktop.Notifications"
-                ),
-            "failed startup advertised {name}"
-        );
-    }
+    ensure!(
+        process.try_wait()?.is_none(),
+        "the daemon stays up without history"
+    );
+    ensure!(store.is_dir(), "the unopenable store is left untouched");
+    process.start_kill()?;
+    let _ = process.wait().await;
     Ok(())
 }
 

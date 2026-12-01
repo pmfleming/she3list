@@ -162,7 +162,7 @@ fn notification_services(
             .is_ok_and(|v| v.eq_ignore_ascii_case("swaync"))
         {
             Some(
-                notifications::engine::NotificationEngine::persistent(
+                notifications::engine::NotificationEngine::open(
                     state,
                     crate::activity::config::notification_database_path(),
                 )

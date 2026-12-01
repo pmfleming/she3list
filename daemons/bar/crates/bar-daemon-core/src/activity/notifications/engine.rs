@@ -146,6 +146,8 @@ pub(crate) struct NotificationEngine {
     state: StateStore,
     policy: NotificationPolicy,
     persistence: Option<NotificationPersistence>,
+    /// Why history storage could not be opened; shown until the next start.
+    history_unavailable: Option<String>,
     history_epoch: String,
     history_readers: Semaphore,
     context_effects: Mutex<()>,
@@ -154,7 +156,9 @@ pub(crate) struct NotificationEngine {
 impl NotificationEngine {
     #[cfg(test)]
     pub(crate) async fn new(state: StateStore) -> Arc<Self> {
-        Self::build(state, None, 0, false, None).await.unwrap()
+        Self::build(state, None, None, 0, false, None)
+            .await
+            .unwrap()
     }
 
     #[cfg(test)]
@@ -191,7 +195,35 @@ impl NotificationEngine {
     pub(crate) async fn persistent(state: StateStore, path: PathBuf) -> Result<Arc<Self>> {
         let (persistence, last_id, dnd, dnd_until_unix_ms) =
             NotificationPersistence::open(&path).await?;
-        Self::build(state, Some(persistence), last_id, dnd, dnd_until_unix_ms).await
+        Self::build(
+            state,
+            Some(persistence),
+            None,
+            last_id,
+            dnd,
+            dnd_until_unix_ms,
+        )
+        .await
+    }
+
+    /// Open persistent history, or keep notifications working without it. A
+    /// store that cannot be opened (unsupported schema, foreign or damaged
+    /// file, held lock) is left untouched for the next start; it must not take
+    /// down every toast with it.
+    pub(crate) async fn open(state: StateStore, path: PathBuf) -> Result<Arc<Self>> {
+        match Self::persistent(state.clone(), path.clone()).await {
+            Ok(engine) => Ok(engine),
+            Err(error) => {
+                tracing::error!(
+                    path = %path.display(),
+                    error = %format_args!("{error:#}"),
+                    "notification history unavailable; continuing without it"
+                );
+                let reason =
+                    format!("Notification history is unavailable until the next start: {error:#}");
+                Self::build(state, None, Some(reason), 0, false, None).await
+            }
+        }
     }
 
     pub(crate) async fn shutdown(&self) -> Result<()> {
@@ -215,6 +247,7 @@ impl NotificationEngine {
     async fn build(
         state: StateStore,
         persistence: Option<NotificationPersistence>,
+        history_unavailable: Option<String>,
         last_id: u32,
         mut dnd: bool,
         mut dnd_until_unix_ms: Option<u64>,
@@ -260,6 +293,7 @@ impl NotificationEngine {
             state,
             policy: NotificationPolicy::default(),
             persistence,
+            history_unavailable,
             history_epoch: history::new_epoch()?,
             history_readers: Semaphore::new(2),
             context_effects: Mutex::new(()),
@@ -1231,7 +1265,10 @@ impl NotificationEngine {
                     settings: Some(data.settings.clone()),
                     sharing: Some(data.sharing.clone()),
                     app_policies: data.app_policies.clone(),
-                    error: data.retention_error.clone(),
+                    error: data
+                        .retention_error
+                        .clone()
+                        .or_else(|| self.history_unavailable.clone()),
                 },
                 NotificationActiveState {
                     available: true,
@@ -1346,6 +1383,33 @@ mod tests {
             .unwrap();
         assert_eq!(engine.active().await.len(), 1);
         assert_eq!(engine.history(None, 100).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_unopenable_history_store_degrades_instead_of_stopping_notifications() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        std::fs::write(&path, b"not a database").unwrap();
+        let engine = NotificationEngine::open(StateStore::default(), path.clone())
+            .await
+            .expect("notifications start without history");
+        let error = engine.state.read(|s| s.notifications.error.clone()).await;
+        assert!(
+            error
+                .as_deref()
+                .is_some_and(|e| e.contains("history is unavailable")),
+            "{error:?}"
+        );
+        engine
+            .notify(0, notification("Still delivered", 0))
+            .await
+            .unwrap();
+        assert_eq!(engine.active().await.len(), 1);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"not a database",
+            "the unreadable store is left for the next start"
+        );
     }
 
     #[tokio::test]

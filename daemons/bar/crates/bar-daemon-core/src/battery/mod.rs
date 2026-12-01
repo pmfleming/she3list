@@ -46,7 +46,7 @@ pub(crate) async fn refresh_state(store: &StateStore) -> Result<BatteryState> {
     let state = tokio::task::spawn_blocking(|| sysfs::PowerSupplyFs::system().read_state())
         .await
         .context("join battery state refresh")??;
-    let state = history::attach_summary(decorate_from_disk(state).await);
+    let state = history::attach_summary(decorate_from_disk(state).await).await;
     store.update_battery(state.clone()).await;
     Ok(state)
 }
@@ -737,7 +737,7 @@ async fn publish(
     alerts: &mut AlertTracker,
     notifications: &NotificationSink,
 ) {
-    let state = history::attach_summary(state);
+    let state = history::attach_summary(state).await;
     let alert = alerts.observe(&state, state.policy.notify_when_full);
     store.update_battery(state).await;
     if let Some(alert) = alert

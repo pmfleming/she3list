@@ -6,6 +6,8 @@ use std::{
     time::Instant,
 };
 
+use shelllist_daemon_core::AtomicFilePolicy;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -27,6 +29,9 @@ const LEGACY_POINT_GAP_MILLISECONDS: u64 = BUCKET_MILLISECONDS + MAX_OBSERVATION
 const CLOCK_TOLERANCE_MILLISECONDS: u64 = 1_000;
 
 static HISTORY: OnceLock<Mutex<HistoryStore>> = OnceLock::new();
+// Serializes durable writes and remembers the newest snapshot written, so a
+// slower write of an older snapshot can never replace a newer file.
+static WRITES: OnceLock<tokio::sync::Mutex<u64>> = OnceLock::new();
 
 // Deserialize owned points; persist a borrowed deque without copying its samples.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -46,16 +51,67 @@ struct HistoryStore {
     last_observation: Option<(u64, Instant)>,
     current_point: Option<BatteryHistoryPoint>,
     energy: OnceLock<crate::model::EnergyHistory>,
+    /// Incremented for every snapshot taken for persistence.
+    snapshot_sequence: u64,
+}
+
+/// What a history file on disk turned out to be.
+enum Loaded {
+    Missing,
+    Usable(HistoryFile),
+    /// Written by a newer daemon: never overwrite it.
+    Newer(u8),
+    Unreadable(String),
+}
+
+fn read_history(path: &Path) -> Loaded {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Loaded::Missing,
+        Err(error) => return Loaded::Unreadable(error.to_string()),
+    };
+    match serde_json::from_slice::<HistoryFile>(&bytes) {
+        Ok(file) if (1..=FILE_VERSION).contains(&file.version) => Loaded::Usable(file),
+        Ok(file) if file.version > FILE_VERSION => Loaded::Newer(file.version),
+        Ok(file) => Loaded::Unreadable(format!("unsupported version {}", file.version)),
+        Err(error) => Loaded::Unreadable(error.to_string()),
+    }
 }
 
 impl HistoryStore {
-    fn load(path: Option<PathBuf>, now_ms: u64) -> Self {
-        let mut file = path
-            .as_ref()
-            .and_then(|path| fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice::<HistoryFile>(&bytes).ok())
-            .filter(|file| (1..=FILE_VERSION).contains(&file.version))
-            .unwrap_or_default();
+    fn load(mut path: Option<PathBuf>, now_ms: u64) -> Self {
+        let loaded = path.as_deref().map_or(Loaded::Missing, read_history);
+        let mut file = match loaded {
+            Loaded::Missing => HistoryFile::default(),
+            Loaded::Usable(file) => file,
+            Loaded::Newer(version) => {
+                // Keep recording in memory; the newer file stays authoritative.
+                tracing::warn!(
+                    version,
+                    "battery history was written by a newer daemon; not saving over it"
+                );
+                path = None;
+                HistoryFile::default()
+            }
+            Loaded::Unreadable(error) => {
+                // Keep the evidence instead of silently overwriting it.
+                if let Some(path) = path.as_deref() {
+                    let aside = aside_path(path, now_ms);
+                    match fs::rename(path, &aside) {
+                        Ok(()) => {
+                            tracing::warn!(%error, aside = %aside.display(), "battery history unreadable; kept aside and starting fresh")
+                        }
+                        Err(rename) => {
+                            tracing::warn!(%error, %rename, "battery history unreadable and could not be kept aside; not saving over it");
+                        }
+                    }
+                    if path.exists() {
+                        return Self::empty(None, now_ms);
+                    }
+                }
+                HistoryFile::default()
+            }
+        };
         if file.version < FILE_VERSION {
             migrate_legacy_points(&mut file.points);
         }
@@ -71,6 +127,22 @@ impl HistoryStore {
             last_observation: None,
             current_point: None,
             energy: OnceLock::new(),
+            snapshot_sequence: 0,
+        };
+        store.prune(now_ms);
+        store
+    }
+
+    fn empty(path: Option<PathBuf>, now_ms: u64) -> Self {
+        let mut store = Self {
+            path,
+            last_charge_timestamp_ms: 0,
+            points: VecDeque::new(),
+            active_time_ms: 0,
+            last_observation: None,
+            current_point: None,
+            energy: OnceLock::new(),
+            snapshot_sequence: 0,
         };
         store.prune(now_ms);
         store
@@ -196,36 +268,59 @@ impl HistoryStore {
         }
     }
 
-    fn persist(&self) -> std::io::Result<()> {
-        let Some(path) = self.path.as_ref() else {
-            return Ok(());
-        };
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
+    /// Serialize under the history lock; the durable write happens after it.
+    fn persistence_snapshot(&mut self) -> Option<(u64, PathBuf, serde_json::Result<Vec<u8>>)> {
+        let path = self.path.clone()?;
+        self.snapshot_sequence += 1;
         let file = HistoryFile {
             version: FILE_VERSION,
             last_charge_timestamp_ms: self.last_charge_timestamp_ms,
             points: &self.points,
         };
-        let temporary = temporary_path(path);
-        fs::write(&temporary, serde_json::to_vec(&file)?)?;
-        fs::rename(temporary, path)
+        Some((self.snapshot_sequence, path, serde_json::to_vec(&file)))
     }
 }
 
-pub(super) fn attach_summary(mut state: BatteryState) -> BatteryState {
-    let now_ms = now_milliseconds();
-    let history = shared_history(now_ms);
-    let mut history = history
+/// Durable (fsynced, atomically renamed) and off the runtime threads.
+async fn persist(sequence: u64, path: PathBuf, bytes: Vec<u8>) -> anyhow::Result<()> {
+    let mut written = WRITES
+        .get_or_init(|| tokio::sync::Mutex::new(0))
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if history.record(&state, now_ms, Instant::now())
-        && let Err(error) = history.persist()
-    {
-        tracing::warn!(%error, "battery history could not be saved");
+        .await;
+    if sequence <= *written {
+        return Ok(()); // A newer snapshot already reached the disk.
     }
-    state.history = history.state(false);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    shelllist_daemon_tokio::write_bytes_atomic_async(path, bytes, AtomicFilePolicy::DURABLE)
+        .await?;
+    *written = sequence;
+    Ok(())
+}
+
+pub(super) async fn attach_summary(mut state: BatteryState) -> BatteryState {
+    let now_ms = now_milliseconds();
+    let snapshot = {
+        let mut history = shared_history(now_ms)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let snapshot = history
+            .record(&state, now_ms, Instant::now())
+            .then(|| history.persistence_snapshot())
+            .flatten();
+        state.history = history.state(false);
+        snapshot
+    };
+    if let Some((sequence, path, bytes)) = snapshot {
+        let result = match bytes {
+            Ok(bytes) => persist(sequence, path, bytes).await,
+            Err(error) => Err(error.into()),
+        };
+        if let Err(error) = result {
+            tracing::warn!(error = %format_args!("{error:#}"), "battery history could not be saved");
+        }
+    }
     state.forecast = super::derived::forecast(&state);
     state
 }
@@ -297,8 +392,70 @@ fn history_path() -> Option<PathBuf> {
         })
 }
 
-fn temporary_path(path: &Path) -> PathBuf {
+fn aside_path(path: &Path, now_ms: u64) -> PathBuf {
     let mut value = path.as_os_str().to_owned();
-    value.push(".tmp");
+    value.push(format!(".unreadable-{now_ms}"));
     PathBuf::from(value)
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+
+    #[test]
+    fn an_unreadable_file_is_kept_aside_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("battery-history-v1.json");
+        fs::write(&path, b"{\"version\":2,\"points\":[trunc").unwrap();
+        let store = HistoryStore::load(Some(path.clone()), 1_000);
+        assert_eq!(
+            store.path.as_deref(),
+            Some(path.as_path()),
+            "a fresh file may be written"
+        );
+        assert!(store.points.is_empty());
+        let aside = aside_path(&path, 1_000);
+        assert_eq!(
+            fs::read(&aside).unwrap(),
+            b"{\"version\":2,\"points\":[trunc"
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_newer_file_is_left_alone_and_never_saved_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("battery-history-v1.json");
+        let newer = format!("{{\"version\":{},\"points\":[]}}", FILE_VERSION + 1);
+        fs::write(&path, &newer).unwrap();
+        let mut store = HistoryStore::load(Some(path.clone()), 1_000);
+        assert!(store.path.is_none());
+        assert!(store.persistence_snapshot().is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+    }
+
+    #[tokio::test]
+    async fn writes_are_durable_and_an_older_snapshot_never_replaces_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested/battery-history-v1.json");
+        let mut store = HistoryStore::load(Some(path.clone()), 1_000);
+        let (older, older_path, older_bytes) = store.persistence_snapshot().unwrap();
+        store.last_charge_timestamp_ms = 42;
+        let (newer, newer_path, newer_bytes) = store.persistence_snapshot().unwrap();
+        assert!(newer > older);
+        persist(newer, newer_path, newer_bytes.unwrap())
+            .await
+            .unwrap();
+        persist(older, older_path, older_bytes.unwrap())
+            .await
+            .unwrap();
+        let saved: HistoryFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved.last_charge_timestamp_ms, 42,
+            "the newer snapshot stays on disk"
+        );
+        assert_eq!(saved.version, FILE_VERSION);
+        let reloaded = HistoryStore::load(Some(path), 2_000);
+        assert_eq!(reloaded.last_charge_timestamp_ms, 42);
+    }
 }
