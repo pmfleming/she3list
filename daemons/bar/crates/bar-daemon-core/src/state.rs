@@ -266,8 +266,11 @@ impl StateStore {
     }
 
     /// The Updates catalog changed without changing the worker's current state.
-    pub(crate) async fn invalidate_update_history(&self) {
+    /// A `Changed` signal from the update owner may also change history that
+    /// this snapshot does not carry, so it always publishes, but exactly once.
+    pub(crate) async fn replace_updates(&self, value: UpdateState) {
         let mut snapshot = self.snapshot.write().await;
+        snapshot.updates = value;
         self.publish(&mut snapshot, crate::protocol::stream::UPDATES);
     }
 
