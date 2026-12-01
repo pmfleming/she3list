@@ -1,7 +1,7 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, fmt, sync::Arc};
 
-use zbus::OwnedVariant;
-use zbus::{Connection, fdo, object_server::SignalEmitter};
+use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use zbus::{Connection, OwnedVariant, Signature, fdo, object_server::SignalEmitter};
 
 use super::{
     engine::NotificationEngine,
@@ -48,7 +48,7 @@ impl NotificationServer {
         summary: &str,
         body: &str,
         actions: Vec<String>,
-        hints: HashMap<String, OwnedVariant>,
+        hints: Hints,
         expire_timeout: i32,
     ) -> fdo::Result<u32> {
         if !actions.len().is_multiple_of(2) {
@@ -158,20 +158,22 @@ async fn emit_signal(connection: &Connection, signal: NotificationSignal) -> zbu
     }
 }
 
-fn normalize_hints(hints: &HashMap<String, OwnedVariant>) -> NotificationHints {
+fn normalize_hints(hints: &Hints) -> NotificationHints {
     NotificationHints {
-        urgency: hint_u8(hints, "urgency").unwrap_or(1).min(2),
-        category: hint_string(hints, "category"),
-        desktop_entry: hint_string(hints, "desktop-entry")
-            .or_else_empty(|| hint_string(hints, "desktop_entry")),
-        image_path: hint_string(hints, "image-path")
-            .or_else_empty(|| hint_string(hints, "image_path")),
-        sound_name: hint_string(hints, "sound-name"),
-        sound_file: hint_string(hints, "sound-file"),
-        resident: hint_bool(hints, "resident"),
-        transient: hint_bool(hints, "transient"),
-        suppress_sound: hint_bool(hints, "suppress-sound"),
-        image_data_present: hints.contains_key("image-data") || hints.contains_key("image_data"),
+        urgency: hints.byte("urgency").unwrap_or(1).min(2),
+        category: hints.string("category"),
+        desktop_entry: hints
+            .string("desktop-entry")
+            .or_else_empty(|| hints.string("desktop_entry")),
+        image_path: hints
+            .string("image-path")
+            .or_else_empty(|| hints.string("image_path")),
+        sound_name: hints.string("sound-name"),
+        sound_file: hints.string("sound-file"),
+        resident: hints.flag("resident"),
+        transient: hints.flag("transient"),
+        suppress_sound: hints.flag("suppress-sound"),
+        image_data_present: hints.contains("image-data") || hints.contains("image_data"),
     }
 }
 
@@ -185,23 +187,101 @@ impl EmptyStringFallback for String {
     }
 }
 
-fn hint_string(hints: &HashMap<String, OwnedVariant>, key: &str) -> String {
-    hints
-        .get(key)
-        .and_then(|value| <&str>::try_from(value).ok())
-        .unwrap_or_default()
-        .into()
+/// Notify's `a{sv}` hints, keeping only the value types the daemon reads.
+///
+/// zbus decodes an `OwnedVariant` array element by element, so an `image-data`
+/// hint (`(iiibiiay)`, any size up to the 128 MiB message limit) used to become
+/// one heap `Variant` per pixel byte before anything could look at it. Here
+/// every other value, image data included, is walked with `IgnoredAny` and
+/// dropped while the message is parsed: only its presence is recorded.
+#[derive(Debug, Default)]
+pub(crate) struct Hints(HashMap<String, Hint>);
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Hint {
+    Str(String),
+    Bool(bool),
+    Byte(u8),
+    Other,
 }
 
-fn hint_bool(hints: &HashMap<String, OwnedVariant>, key: &str) -> bool {
-    hints
-        .get(key)
-        .and_then(|value| bool::try_from(value).ok())
-        .unwrap_or(false)
+impl Hints {
+    fn string(&self, key: &str) -> String {
+        match self.0.get(key) {
+            Some(Hint::Str(value)) => value.clone(),
+            _ => String::new(),
+        }
+    }
+
+    fn flag(&self, key: &str) -> bool {
+        matches!(self.0.get(key), Some(Hint::Bool(true)))
+    }
+
+    fn byte(&self, key: &str) -> Option<u8> {
+        match self.0.get(key) {
+            Some(Hint::Byte(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn contains(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
 }
 
-fn hint_u8(hints: &HashMap<String, OwnedVariant>, key: &str) -> Option<u8> {
-    hints.get(key).and_then(|value| u8::try_from(value).ok())
+impl zbus::Type for Hints {
+    const SIGNATURE: &'static Signature = <HashMap<String, OwnedVariant> as zbus::Type>::SIGNATURE;
+}
+
+impl<'de> Deserialize<'de> for Hints {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct HintsVisitor;
+        impl<'de> Visitor<'de> for HintsVisitor {
+            type Value = Hints;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("notification hints")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Hints, M::Error> {
+                let mut hints = HashMap::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let value = map.next_value::<Hint>()?;
+                    hints.insert(key, value);
+                }
+                Ok(Hints(hints))
+            }
+        }
+        deserializer.deserialize_map(HintsVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for Hint {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct HintVisitor;
+        impl<'de> Visitor<'de> for HintVisitor {
+            type Value = Hint;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a notification hint variant")
+            }
+            // A D-Bus variant arrives as (signature, value).
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Hint, A::Error> {
+                use serde::de::Error;
+                let signature = seq
+                    .next_element::<Signature>()?
+                    .ok_or_else(|| A::Error::invalid_length(0, &self))?;
+                let missing = || A::Error::invalid_length(1, &HintVisitor);
+                Ok(match signature {
+                    Signature::Str => Hint::Str(seq.next_element()?.ok_or_else(missing)?),
+                    Signature::Bool => Hint::Bool(seq.next_element()?.ok_or_else(missing)?),
+                    Signature::U8 => Hint::Byte(seq.next_element()?.ok_or_else(missing)?),
+                    _ => {
+                        seq.next_element::<IgnoredAny>()?.ok_or_else(missing)?;
+                        Hint::Other
+                    }
+                })
+            }
+        }
+        deserializer.deserialize_any(HintVisitor)
+    }
 }
 
 #[cfg(test)]
@@ -209,6 +289,63 @@ mod tests {
     use super::*;
     use futures::StreamExt;
     use tokio::time::{Duration, timeout};
+
+    type NotifyBody = (String, u32, String, String, String, Vec<String>, Hints, i32);
+
+    fn decode_notify(hints: HashMap<&str, zbus::Variant<'_>>) -> Hints {
+        let message = zbus::Message::method_call(OBJECT_PATH, "Notify")
+            .build(&(
+                "app",
+                0_u32,
+                "",
+                "Summary",
+                "",
+                Vec::<String>::new(),
+                hints,
+                -1_i32,
+            ))
+            .unwrap();
+        message.body().deserialize::<NotifyBody>().unwrap().6
+    }
+
+    #[test]
+    fn hints_keep_what_the_daemon_reads_and_drop_image_data_while_parsing() {
+        let pixels = vec![7_u8; 256 * 256 * 4];
+        let image = zbus::Variant::from((256_i32, 256_i32, 1024_i32, true, 8_i32, 4_i32, pixels));
+        let hints = decode_notify(HashMap::from([
+            ("urgency", zbus::Variant::from(2_u8)),
+            ("category", zbus::Variant::from("email.arrived")),
+            ("desktop_entry", zbus::Variant::from("org.example.Mail")),
+            ("resident", zbus::Variant::from(true)),
+            ("transient", zbus::Variant::from(false)),
+            ("image-data", image),
+            ("x-kde-origin-name", zbus::Variant::from(42_u32)),
+        ]));
+        assert_eq!(hints.0.get("image-data"), Some(&Hint::Other));
+        assert_eq!(hints.0.get("x-kde-origin-name"), Some(&Hint::Other));
+        let normalized = normalize_hints(&hints);
+        assert_eq!(normalized.urgency, 2);
+        assert_eq!(normalized.category, "email.arrived");
+        assert_eq!(normalized.desktop_entry, "org.example.Mail");
+        assert!(normalized.resident && !normalized.transient);
+        assert!(normalized.image_data_present);
+    }
+
+    #[test]
+    fn hints_of_an_unexpected_type_fall_back_like_missing_ones() {
+        let hints = decode_notify(HashMap::from([
+            ("urgency", zbus::Variant::from(9_u32)),
+            ("category", zbus::Variant::from(3_i32)),
+            ("resident", zbus::Variant::from("yes")),
+        ]));
+        let normalized = normalize_hints(&hints);
+        assert_eq!(normalized.urgency, 1);
+        assert_eq!(normalized.category, "");
+        assert!(!normalized.resident && !normalized.image_data_present);
+        // A known byte above the spec's range is clamped, as before.
+        let clamped = decode_notify(HashMap::from([("urgency", zbus::Variant::from(9_u8))]));
+        assert_eq!(normalize_hints(&clamped).urgency, 2);
+    }
 
     // A private peer connection exercises real D-Bus serialization/dispatch,
     // without owning the user's session-bus name or touching their notifications.
