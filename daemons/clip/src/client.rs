@@ -1,10 +1,13 @@
 use anyhow::{Context, Result};
+use std::time::Duration;
+
 use futures_util::StreamExt;
 use serde_json::Value;
 use shelllist_daemon_core::{DaemonEndpoint, MAX_JSONL_REQUEST_BYTES};
 use shelllist_daemon_tokio::{
     CorrelationPolicy, JsonlClientConfig, run_jsonl_client_with_input_limit,
 };
+use zbus::proxy::SignalStream;
 
 use crate::daemon::{BUS_NAME, INTERFACE, OBJECT_PATH};
 
@@ -38,11 +41,41 @@ impl CorrelationPolicy for ClipCorrelation {
     }
 }
 
+const OUTCOME_UNKNOWN: &str = "Screenshot outcome unknown; do not replay";
+
+async fn daemon_proxy(connection: &zbus::Connection) -> zbus::Result<zbus::Proxy<'_>> {
+    zbus::Proxy::new(connection, BUS_NAME, OBJECT_PATH, INTERFACE).await
+}
+
+/// Fail with the daemon's error message unless the response is a success.
+fn ensure_ok(response: &Value, fallback: &str) -> Result<()> {
+    anyhow::ensure!(
+        response["ok"] == true,
+        "{}",
+        response
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .unwrap_or(fallback)
+    );
+    Ok(())
+}
+
+async fn call(proxy: &zbus::Proxy<'_>, method: &str, params: Value) -> Result<Value> {
+    let response: String = proxy.call("Call", &(method, params.to_string())).await?;
+    Ok(serde_json::from_str(&response)?)
+}
+
+async fn next_event(events: &mut SignalStream<'_>, ended: &'static str) -> Result<Value> {
+    let message = events.next().await.context(ended)?;
+    let (_, event): (String, String) = message.body().deserialize()?;
+    Ok(serde_json::from_str(&event)?)
+}
+
 pub async fn publish(mime: &str, bytes: Vec<u8>) -> Result<()> {
     let connection = zbus::Connection::session()
         .await
         .context("connect to session D-Bus")?;
-    let proxy = zbus::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE)
+    let proxy = daemon_proxy(&connection)
         .await
         .context("create clip-daemon proxy")?;
     let response: String = proxy
@@ -51,22 +84,39 @@ pub async fn publish(mime: &str, bytes: Vec<u8>) -> Result<()> {
         .context("publish clipboard content")?;
     let response: Value =
         serde_json::from_str(&response).context("decode clipboard publish response")?;
-    match response.get("ok").and_then(Value::as_bool) {
-        Some(true) => Ok(()),
-        _ => anyhow::bail!(
-            response
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("clip-daemon rejected the clipboard content")
-                .to_owned()
-        ),
-    }
+    ensure_ok(&response, "clip-daemon rejected the clipboard content")
 }
 
 pub async fn screenshot(screen: bool, annotate: bool) -> Result<()> {
     let connection = zbus::Connection::session().await?;
-    let proxy = zbus::Proxy::new(&connection, BUS_NAME, OBJECT_PATH, INTERFACE).await?;
+    let proxy = daemon_proxy(&connection).await?;
     let mut events = proxy.receive_signal("Event").await?;
+    // Ensure the receiver exists before launching. Keep this connection alive
+    // throughout the interactive effect; CLI success now means a terminal result,
+    // not merely acceptance followed by owner-loss cancellation.
+    let subscription = subscribe_operations(&proxy, &mut events).await?;
+    let mode = if screen { "screen" } else { "region" };
+    let params = serde_json::json!({ "mode": mode, "annotate": annotate });
+    let response = call(&proxy, "clipboard.capture.interactive", params).await?;
+    ensure_ok(&response, "Screenshot request failed")?;
+    let started = &response["data"]["operation"];
+    let id = started["id"]
+        .as_str()
+        .context("Missing screenshot operation identity")?;
+    let operation = await_outcome(&proxy, &mut events, &subscription, id, started.clone()).await?;
+    anyhow::ensure!(
+        operation["status"] == "completed",
+        "Screenshot did not complete: {}",
+        operation["status"].as_str().unwrap_or("unknown")
+    );
+    Ok(())
+}
+
+/// Subscribe to operation events; returns once the subscription is acknowledged.
+async fn subscribe_operations(
+    proxy: &zbus::Proxy<'_>,
+    events: &mut SignalStream<'_>,
+) -> Result<String> {
     let subscribed: String = proxy
         .call("Subscribe", &(vec![crate::protocol::stream::OPERATION],))
         .await?;
@@ -78,70 +128,45 @@ pub async fn screenshot(screen: bool, annotate: bool) -> Result<()> {
     let subscription = subscribed["data"]["subscription"]["id"]
         .as_str()
         .context("Missing subscription identity")?;
-    // Ensure the receiver exists before launching. Keep this connection alive
-    // throughout the interactive effect; CLI success now means a terminal result,
-    // not merely acceptance followed by owner-loss cancellation.
     loop {
-        let message = events
-            .next()
-            .await
-            .context("Screenshot observation ended")?;
-        let (_, event): (String, String) = message.body().deserialize()?;
-        let event: Value = serde_json::from_str(&event)?;
+        let event = next_event(events, "Screenshot observation ended").await?;
         if event["subscription_id"] == subscription && event["event"] == "subscribed" {
-            break;
+            return Ok(subscription.to_owned());
         }
     }
-    let params = serde_json::json!({
-        "mode": if screen { "screen" } else { "region" }, "annotate": annotate,
-    })
-    .to_string();
-    let response: String = proxy
-        .call("Call", &("clipboard.capture.interactive", params))
-        .await?;
-    let response: Value = serde_json::from_str(&response)?;
-    anyhow::ensure!(
-        response["ok"] == true,
-        "{}",
-        response
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .unwrap_or("Screenshot request failed")
-    );
-    let id = response["data"]["operation"]["id"]
-        .as_str()
-        .context("Missing screenshot operation identity")?;
-    let mut operation = response["data"]["operation"].clone();
-    let mut timer = tokio::time::interval(std::time::Duration::from_secs(1));
+}
+
+/// Follow a started operation to its outcome through events, polling its
+/// status each second in case an event is lost.
+async fn await_outcome(
+    proxy: &zbus::Proxy<'_>,
+    events: &mut SignalStream<'_>,
+    subscription: &str,
+    id: &str,
+    mut operation: Value,
+) -> Result<Value> {
+    let mut timer = tokio::time::interval(Duration::from_secs(1));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     while operation["status"] == "started" {
         tokio::select! {
-            message = events.next() => {
-                let message = message.context("Screenshot outcome unknown; do not replay")?;
-                let (_, event): (String, String) = message.body().deserialize()?;
-                let event: Value = serde_json::from_str(&event)?;
+            event = next_event(events, OUTCOME_UNKNOWN) => {
+                let event = event?;
                 if event["subscription_id"] == subscription && event["data"]["operation"]["id"] == id {
                     operation = event["data"]["operation"].clone();
                 }
             }
             _ = timer.tick() => {
-                let params = serde_json::json!({"operation_id":id}).to_string();
-                let status: String = tokio::time::timeout(std::time::Duration::from_secs(3),
-                    proxy.call("Call", &("clipboard.operation.status", params))).await
-                    .context("Screenshot outcome unknown; do not replay")??;
-                let status: Value = serde_json::from_str(&status)?;
+                let params = serde_json::json!({"operation_id":id});
+                let status = tokio::time::timeout(Duration::from_secs(3),
+                    call(proxy, "clipboard.operation.status", params)).await
+                    .context(OUTCOME_UNKNOWN)??;
                 anyhow::ensure!(status["ok"] == true && status["data"]["operation"]["id"] == id,
-                    "Screenshot outcome unknown; do not replay");
+                    OUTCOME_UNKNOWN);
                 operation = status["data"]["operation"].clone();
             }
         }
     }
-    anyhow::ensure!(
-        operation["status"] == "completed",
-        "Screenshot did not complete: {}",
-        operation["status"].as_str().unwrap_or("unknown")
-    );
-    Ok(())
+    Ok(operation)
 }
 
 pub async fn run() -> Result<()> {

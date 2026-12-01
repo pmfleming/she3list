@@ -96,33 +96,29 @@ impl State {
             self.error = Some("No Wayland seat");
             return;
         }
-        if let Some(name) = self.ext {
-            let manager: em::ExtDataControlManagerV1 = self.registry.bind(name, 1, qh, ());
-            for seat in &self.seats {
-                let source = manager.create_data_source(qh, ());
-                for mime in MIMES {
-                    source.offer((*mime).into());
+        // Both protocol families have the same shape but distinct types.
+        macro_rules! own_seats {
+            ($manager:ty, $name:expr, $version:expr) => {{
+                let manager: $manager = self.registry.bind($name, $version, qh, ());
+                for seat in &self.seats {
+                    let source = manager.create_data_source(qh, ());
+                    for mime in MIMES {
+                        source.offer((*mime).into());
+                    }
+                    manager
+                        .get_data_device(seat, qh, ())
+                        .set_selection(Some(&source));
+                    self.owners += 1;
                 }
-                manager
-                    .get_data_device(seat, qh, ())
-                    .set_selection(Some(&source));
-                self.owners += 1;
+            }};
+        }
+        match (self.ext, self.wlr) {
+            (Some(name), _) => own_seats!(em::ExtDataControlManagerV1, name, 1),
+            (None, Some(name)) => own_seats!(wm::ZwlrDataControlManagerV1, name, 2),
+            (None, None) => {
+                self.error = Some("Sensitive clipboard requires Wayland data-control");
+                return;
             }
-        } else if let Some(name) = self.wlr {
-            let manager: wm::ZwlrDataControlManagerV1 = self.registry.bind(name, 2, qh, ());
-            for seat in &self.seats {
-                let source = manager.create_data_source(qh, ());
-                for mime in MIMES {
-                    source.offer((*mime).into());
-                }
-                manager
-                    .get_data_device(seat, qh, ())
-                    .set_selection(Some(&source));
-                self.owners += 1;
-            }
-        } else {
-            self.error = Some("Sensitive clipboard requires Wayland data-control");
-            return;
         }
         connection.display().sync(qh, Barrier::Owned);
     }

@@ -16,31 +16,12 @@ impl OfferedMimes {
         }
         self.count += 1;
         self.bytes += value.len();
-        self.rejected = matches!(
-            value.as_str(),
-            "application/x-shelllist-sensitive" | "x-kde-passwordManagerHint"
-        ) || value.is_empty()
-            || self.count > MAX_OFFERS
-            || self.bytes > 8192
-            || value.len() > 96
-            || value.bytes().any(|byte| !(b' '..=b'~').contains(&byte));
+        self.rejected = rejects_selection(&value) || self.count > MAX_OFFERS || self.bytes > 8192;
         if self.rejected {
             return;
         }
-        // Preserve the established preference/fallback contract without an SDK.
-        let essence = value.split(';').next().unwrap_or(&value);
-        let rank = match essence {
-            "text/plain" | "UTF8_STRING" | "STRING" | "TEXT" => 0,
-            value if value.starts_with("image/") => 1,
-            value if value.starts_with("x-special/") => 2,
-            "application/x-gnome-copied-files" => 2,
-            "chromium/x-web-custom-data" => 3,
-            value if value.starts_with("chromium/x-internal") => return,
-            value if value.starts_with("text/") => 4,
-            value if value.contains('/') && value.starts_with(|c: char| c.is_ascii_lowercase()) => {
-                5
-            }
-            _ => return,
+        let Some(rank) = preference_rank(&value) else {
+            return;
         };
         let replace = self.choices[rank]
             .as_ref()
@@ -56,6 +37,35 @@ impl OfferedMimes {
         } else {
             self.choices.iter_mut().find_map(Option::take)
         }
+    }
+}
+
+/// A sensitive marker or a malformed offer rejects the whole selection.
+fn rejects_selection(value: &str) -> bool {
+    matches!(
+        value,
+        "application/x-shelllist-sensitive" | "x-kde-passwordManagerHint"
+    ) || value.is_empty()
+        || value.len() > 96
+        || value.bytes().any(|byte| !(b' '..=b'~').contains(&byte))
+}
+
+/// Preference slot, most preferred first; `None` is never captured. This
+/// preserves the established preference/fallback contract without an SDK.
+fn preference_rank(value: &str) -> Option<usize> {
+    let essence = value.split(';').next().unwrap_or(value);
+    match essence {
+        "text/plain" | "UTF8_STRING" | "STRING" | "TEXT" => Some(0),
+        value if value.starts_with("image/") => Some(1),
+        value if value.starts_with("x-special/") => Some(2),
+        "application/x-gnome-copied-files" => Some(2),
+        "chromium/x-web-custom-data" => Some(3),
+        value if value.starts_with("chromium/x-internal") => None,
+        value if value.starts_with("text/") => Some(4),
+        value if value.contains('/') && value.starts_with(|c: char| c.is_ascii_lowercase()) => {
+            Some(5)
+        }
+        _ => None,
     }
 }
 
