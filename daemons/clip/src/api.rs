@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::{
     actions::{self, ApiError, ClipboardService, decode},
+    owned::{Owned, lease_owners, release_owned, take_owned},
     protocol,
     settings::{SettingsManager, SettingsUpdate},
 };
@@ -50,6 +51,12 @@ impl LifecycleEvent {
 struct WipeChallenge {
     owner: Option<String>,
     expires: Instant,
+}
+
+impl Owned for WipeChallenge {
+    fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
 }
 
 pub struct ApiService {
@@ -356,10 +363,7 @@ impl ApiService {
             self.actions.cancel(&id).await;
             self.refresh_operation(&id);
         }
-        self.wipe_challenges
-            .lock()
-            .await
-            .retain(|_, challenge| challenge.owner.as_deref() != Some(owner));
+        release_owned(&mut *self.wipe_challenges.lock().await, owner);
     }
 
     pub(crate) async fn resource_owners(&self) -> std::collections::HashSet<String> {
@@ -374,11 +378,7 @@ impl ApiService {
         );
         let mut challenges = self.wipe_challenges.lock().await;
         challenges.retain(|_, challenge| challenge.expires > Instant::now());
-        owners.extend(
-            challenges
-                .values()
-                .filter_map(|challenge| challenge.owner.clone()),
-        );
+        owners.extend(lease_owners(&challenges));
         owners
     }
 
@@ -571,14 +571,9 @@ impl ApiService {
         }
         let challenge = {
             let mut challenges = self.wipe_challenges.lock().await;
-            challenges
-                .get(&params.challenge_id)
-                .is_some_and(|challenge| challenge.owner.as_deref() == owner)
-                .then(|| challenges.remove(&params.challenge_id))
-                .flatten()
-                .ok_or_else(|| {
-                    ApiError::new("stale-action", "wipe challenge is unknown or already used")
-                })?
+            take_owned(&mut challenges, &params.challenge_id, owner).ok_or_else(|| {
+                ApiError::new("stale-action", "wipe challenge is unknown or already used")
+            })?
         };
         if challenge.expires <= Instant::now() {
             return Err(ApiError::new("stale-action", "wipe challenge expired"));

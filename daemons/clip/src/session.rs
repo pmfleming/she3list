@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use tokio::{process::Command, sync::Mutex, time::sleep};
 use uuid::Uuid;
 
+use crate::owned::{Owned, lease_owners, release_owned, take_owned};
+
 const SESSION_TTL: Duration = Duration::from_secs(300);
 const ACTIVE_TARGET_TIMEOUT: Duration = Duration::from_millis(200);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
@@ -29,6 +31,12 @@ struct Session {
     paste_pending: bool,
     hidden: bool,
     paste_task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Owned for Session {
+    fn owner(&self) -> Option<&str> {
+        self.owner.as_deref()
+    }
 }
 
 impl Drop for Session {
@@ -161,35 +169,18 @@ impl SessionManager {
     }
 
     pub async fn end(&self, id: &str, owner: Option<&str>) -> SessionView {
-        let mut sessions = self.sessions.lock().await;
-        let available = if sessions
-            .get(id)
-            .is_some_and(|session| session.owner.as_deref() == owner)
-        {
-            sessions
-                .remove(id)
-                .is_some_and(|session| session.target.is_some())
-        } else {
-            false
-        };
+        let available = take_owned(&mut *self.sessions.lock().await, id, owner)
+            .is_some_and(|session| session.target.is_some());
         view(id.into(), available, "ended")
     }
 
     pub(crate) async fn release_owner(&self, owner: &str) {
-        self.sessions
-            .lock()
-            .await
-            .retain(|_, session| session.owner.as_deref() != Some(owner));
+        release_owned(&mut *self.sessions.lock().await, owner);
     }
 
     pub(crate) async fn owners(&self) -> Vec<String> {
         self.remove_expired().await;
-        self.sessions
-            .lock()
-            .await
-            .values()
-            .filter_map(|session| session.owner.clone())
-            .collect()
+        lease_owners(&*self.sessions.lock().await).collect()
     }
 
     #[cfg(test)]
