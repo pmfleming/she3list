@@ -29,3 +29,31 @@ fn mutation_gate(key: &str) -> Arc<tokio::sync::Mutex<()>> {
     gates.insert(key.to_owned(), Arc::downgrade(&gate));
     gate
 }
+
+/// Completes one change notification: `false` once the sender is gone,
+/// otherwise waits `delay` and drains the burst that arrived meanwhile.
+/// A lagged receiver still observed a change.
+pub(crate) async fn settle_changes(
+    received: Result<(), tokio::sync::broadcast::error::RecvError>,
+    receiver: &mut tokio::sync::broadcast::Receiver<()>,
+    delay: std::time::Duration,
+) -> bool {
+    if matches!(
+        received,
+        Err(tokio::sync::broadcast::error::RecvError::Closed)
+    ) {
+        return false;
+    }
+    tokio::time::sleep(delay).await;
+    while receiver.try_recv().is_ok() {}
+    true
+}
+
+/// Waits for the next coalesced change; `false` once the sender is gone.
+pub(crate) async fn next_change(
+    receiver: &mut tokio::sync::broadcast::Receiver<()>,
+    delay: std::time::Duration,
+) -> bool {
+    let received = receiver.recv().await;
+    settle_changes(received, receiver, delay).await
+}

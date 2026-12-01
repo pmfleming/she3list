@@ -95,6 +95,38 @@ fn headphones() -> Address {
     "AA:BB:CC:DD:EE:01".parse().unwrap()
 }
 
+type Object<'a> = (&'a str, Vec<(&'static str, Properties)>);
+
+fn adapter_at(path: &'static str, address: &'static str) -> Object<'static> {
+    (path, vec![("org.bluez.Adapter1", adapter(address, false))])
+}
+
+fn hci0() -> Object<'static> {
+    adapter_at(HCI0, "00:1A:7D:DA:71:13")
+}
+
+fn device_at(path: &str, properties: Properties) -> Object<'_> {
+    (path, vec![("org.bluez.Device1", properties)])
+}
+
+fn battery(percentage: u8) -> (&'static str, Properties) {
+    (
+        "org.bluez.Battery1",
+        vec![("Percentage", percentage.into())],
+    )
+}
+
+/// `properties` with `name` dropped, or replaced by `value`.
+fn replaced(
+    mut properties: Properties,
+    name: &'static str,
+    value: Option<Variant<'static>>,
+) -> Properties {
+    properties.retain(|(candidate, _)| *candidate != name);
+    properties.extend(value.map(|value| (name, value)));
+    properties
+}
+
 #[test]
 fn managed_objects_decode_to_the_values_per_property_getters_returned() {
     let objects = managed(vec![
@@ -107,10 +139,7 @@ fn managed_objects_decode_to_the_values_per_property_getters_returned() {
             HEADPHONES,
             vec![
                 ("org.bluez.Device1", device("Headphones", true)),
-                (
-                    "org.bluez.Battery1",
-                    vec![("Percentage", Variant::from(80_u8))],
-                ),
+                battery(80),
                 ("org.bluez.MediaControl1", vec![("Connected", true.into())]),
             ],
         ),
@@ -179,11 +208,10 @@ fn optional_properties_stay_unknown_when_bluez_omits_them() {
             "Name" | "Icon" | "WakeAllowed" | "Modalias" | "UUIDs" | "Bonded" | "ServiceData"
         )
     });
-    let mut adapter_properties = adapter("00:1A:7D:DA:71:13", false);
-    adapter_properties.retain(|(name, _)| *name != "Modalias");
+    let adapter = replaced(adapter("00:1A:7D:DA:71:13", false), "Modalias", None);
     let objects = managed(vec![
-        (HCI0, vec![("org.bluez.Adapter1", adapter_properties)]),
-        (HEADPHONES, vec![("org.bluez.Device1", properties)]),
+        (HCI0, vec![("org.bluez.Adapter1", adapter)]),
+        device_at(HEADPHONES, properties),
     ]);
     let decoded = decode(&objects).unwrap();
     assert_eq!(decoded[0].adapter.modalias, None);
@@ -199,175 +227,144 @@ fn optional_properties_stay_unknown_when_bluez_omits_them() {
 }
 
 #[test]
-fn a_malformed_device_is_skipped_without_hiding_its_peers() {
-    let mut missing = device("Missing paired", false);
-    missing.retain(|(name, _)| *name != "Paired");
-    let mut mistyped = device("Mistyped", false);
-    mistyped.retain(|(name, _)| *name != "Connected");
-    mistyped.push(("Connected", "yes".into()));
-    let mut bad_uuid = device("Bad UUID", false);
-    bad_uuid.retain(|(name, _)| *name != "UUIDs");
-    bad_uuid.push(("UUIDs", vec!["not-a-uuid"].into()));
-    let mut odd_bonded = device("Odd bonded", false);
-    odd_bonded.retain(|(name, _)| *name != "Bonded");
-    odd_bonded.push(("Bonded", "yes".into()));
-    let objects = managed(vec![
+fn malformed_devices_are_skipped_but_a_malformed_adapter_fails_the_view() {
+    let broken: [(_, _, _, Option<Variant<'static>>); 5] = [
+        ("dev_AA_BB_CC_DD_EE_02", "Missing paired", "Paired", None),
         (
-            HCI0,
-            vec![("org.bluez.Adapter1", adapter("00:1A:7D:DA:71:13", false))],
+            "dev_AA_BB_CC_DD_EE_03",
+            "Mistyped",
+            "Connected",
+            Some("yes".into()),
         ),
         (
-            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_02",
-            vec![("org.bluez.Device1", missing)],
+            "dev_AA_BB_CC_DD_EE_04",
+            "Bad UUID",
+            "UUIDs",
+            Some(vec!["x"].into()),
         ),
         (
-            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_03",
-            vec![("org.bluez.Device1", mistyped)],
-        ),
-        (
-            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_04",
-            vec![("org.bluez.Device1", bad_uuid)],
+            "dev_AA_BB_CC_DD_EE_07",
+            "Bad modalias",
+            "Modalias",
+            Some("x".into()),
         ),
         // The Bonded compatibility read never failed a device; it stays unknown.
         (
-            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_05",
-            vec![("org.bluez.Device1", odd_bonded)],
+            "dev_AA_BB_CC_DD_EE_05",
+            "Odd bonded",
+            "Bonded",
+            Some("yes".into()),
         ),
-        (
-            HEADPHONES,
-            vec![("org.bluez.Device1", device("Headphones", true))],
-        ),
+    ];
+    let paths = broken.each_ref().map(|(dev, ..)| format!("{HCI0}/{dev}"));
+    let mut objects = vec![
+        hci0(),
+        device_at(HEADPHONES, device("Headphones", true)),
         // A device whose adapter is not exported is not listed, as before.
-        (
+        device_at(
             "/org/bluez/hci1/dev_AA_BB_CC_DD_EE_06",
-            vec![("org.bluez.Device1", device("Orphan", false))],
+            device("Orphan", false),
         ),
-    ]);
-    let decoded = decode(&objects).unwrap();
-    let devices = decoded[0]
+    ];
+    for (path, (_, alias, name, value)) in paths.iter().zip(broken) {
+        objects.push(device_at(path, replaced(device(alias, false), name, value)));
+    }
+    let devices = decode(&managed(objects)).unwrap()[0]
         .devices
         .iter()
-        .map(|device| (device.metadata.alias.as_str(), device.bonded))
+        .map(|device| (device.metadata.alias.clone(), device.bonded))
         .collect::<Vec<_>>();
-    assert_eq!(devices, [("Headphones", Some(true)), ("Odd bonded", None)]);
-}
-
-#[test]
-fn a_malformed_adapter_still_fails_the_view() {
-    let mut properties = adapter("00:1A:7D:DA:71:13", false);
-    properties.retain(|(name, _)| *name != "Powered");
-    let objects = managed(vec![(HCI0, vec![("org.bluez.Adapter1", properties)])]);
-    let error = decode(&objects).err().expect("adapter without Powered");
-    assert!(
-        format!("{error:#}").contains("missing property Powered"),
-        "{error:#}"
+    assert_eq!(
+        devices,
+        [
+            ("Headphones".into(), Some(true)),
+            ("Odd bonded".into(), None)
+        ]
     );
+
+    for (name, replacement, expected) in [
+        ("Powered", None, "missing property Powered"),
+        (
+            "AddressType",
+            Some("bogus".into()),
+            "unknown address type bogus",
+        ),
+    ] {
+        let properties = replaced(adapter("00:1A:7D:DA:71:13", false), name, replacement);
+        let objects = managed(vec![(HCI0, vec![("org.bluez.Adapter1", properties)])]);
+        let error = decode(&objects).err().expect("malformed adapter");
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
 }
 
 #[test]
 fn adapters_and_devices_follow_object_path_order() {
     let objects = managed(vec![
-        (
+        device_at(
             "/org/bluez/hci1/dev_AA_BB_CC_DD_EE_09",
-            vec![("org.bluez.Device1", device("Second adapter", false))],
+            device("Second adapter", false),
         ),
-        (
-            "/org/bluez/hci1",
-            vec![("org.bluez.Adapter1", adapter("00:1A:7D:DA:71:14", false))],
-        ),
-        (
-            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_03",
-            vec![("org.bluez.Device1", device("C", false))],
-        ),
-        (
-            HCI0,
-            vec![("org.bluez.Adapter1", adapter("00:1A:7D:DA:71:13", false))],
-        ),
-        (
-            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_02",
-            vec![("org.bluez.Device1", device("B", false))],
-        ),
+        adapter_at("/org/bluez/hci1", "00:1A:7D:DA:71:14"),
+        device_at("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_03", device("C", false)),
+        hci0(),
+        device_at("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_02", device("B", false)),
     ]);
-    let decoded = decode(&objects).unwrap();
-    let listed = decoded
+    let listed = decode(&objects)
+        .unwrap()
         .iter()
         .map(|entry| {
-            (
-                entry.adapter.name.as_str(),
-                entry
-                    .devices
-                    .iter()
-                    .map(|device| device.address.to_string())
-                    .collect::<Vec<_>>(),
-            )
+            let addresses = entry
+                .devices
+                .iter()
+                .map(|device| device.address.to_string());
+            (entry.adapter.name.clone(), addresses.collect::<Vec<_>>())
         })
         .collect::<Vec<_>>();
     assert_eq!(
         listed,
         [
             (
-                "hci0",
+                "hci0".to_string(),
                 vec!["AA:BB:CC:DD:EE:02".to_string(), "AA:BB:CC:DD:EE:03".into()]
             ),
-            ("hci1", vec!["AA:BB:CC:DD:EE:09".into()]),
+            ("hci1".into(), vec!["AA:BB:CC:DD:EE:09".into()]),
         ]
     );
 }
 
 #[test]
 fn device_connection_distinguishes_removed_devices_from_lost_interfaces() {
-    let connected = managed(vec![
-        (
-            HCI0,
-            vec![("org.bluez.Adapter1", adapter("00:1A:7D:DA:71:13", false))],
-        ),
-        (
-            HEADPHONES,
-            vec![("org.bluez.Device1", device("Headphones", true))],
-        ),
-    ]);
+    let listing = |connected: Option<bool>| {
+        let device =
+            connected.map(|connected| device_at(HEADPHONES, device("Headphones", connected)));
+        managed([hci0()].into_iter().chain(device).collect())
+    };
+    let connected = listing(Some(true));
     assert_eq!(
         device_connection(&connected, "hci0", headphones()),
         Some(true)
     );
     assert_eq!(device_connection(&connected, "hci1", headphones()), None);
     // Battery1 dropped at disconnect: the device remains, now disconnected.
-    let disconnected = managed(vec![
-        (
-            HCI0,
-            vec![("org.bluez.Adapter1", adapter("00:1A:7D:DA:71:13", false))],
-        ),
-        (
-            HEADPHONES,
-            vec![("org.bluez.Device1", device("Headphones", false))],
-        ),
-    ]);
     assert_eq!(
-        device_connection(&disconnected, "hci0", headphones()),
+        device_connection(&listing(Some(false)), "hci0", headphones()),
         Some(false)
     );
-    let removed = managed(vec![(
-        HCI0,
-        vec![("org.bluez.Adapter1", adapter("00:1A:7D:DA:71:13", false))],
-    )]);
-    assert_eq!(device_connection(&removed, "hci0", headphones()), None);
+    assert_eq!(
+        device_connection(&listing(None), "hci0", headphones()),
+        None
+    );
 }
 
 #[test]
 fn decoded_device_assembles_into_the_published_device() {
     let objects = managed(vec![
-        (
-            HCI0,
-            vec![("org.bluez.Adapter1", adapter("00:1A:7D:DA:71:13", false))],
-        ),
+        hci0(),
         (
             HEADPHONES,
             vec![
                 ("org.bluez.Device1", device("Headphones", true)),
-                (
-                    "org.bluez.Battery1",
-                    vec![("Percentage", Variant::from(80_u8))],
-                ),
+                battery(80),
             ],
         ),
     ]);

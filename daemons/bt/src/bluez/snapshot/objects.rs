@@ -3,7 +3,7 @@
 //! The reply is a single consistent view, so a device that disappears while a
 //! snapshot is assembled can no longer fail the whole snapshot. Values keep the
 //! normalization the former per-property `bluer` getters applied.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::{Context, Result, anyhow};
 use bluer::{Address, AddressType, Modalias, Uuid};
@@ -150,17 +150,14 @@ fn decode_adapter(name: &str, values: &HashMap<String, OwnedVariant>) -> Result<
             .context("parse Address")?
             .to_string(),
         alias: properties.required("Alias")?,
-        address_type: address_type(properties.required("AddressType")?)?,
+        address_type: properties.address_type()?,
         powered: properties.required("Powered")?,
         discovering: properties.required("Discovering")?,
         discoverable: properties.required("Discoverable")?,
         pairable: properties.required("Pairable")?,
         discoverable_timeout: properties.required("DiscoverableTimeout")?,
         pairable_timeout: properties.required("PairableTimeout")?,
-        modalias: properties
-            .optional::<String>("Modalias")?
-            .map(modalias)
-            .transpose()?,
+        modalias: properties.modalias()?,
     })
 }
 
@@ -170,19 +167,6 @@ fn decode_device(
     battery: Option<&HashMap<String, OwnedVariant>>,
 ) -> Result<DeviceObject> {
     let properties = Properties(values);
-    let mut uuids = properties
-        .optional::<Vec<String>>("UUIDs")?
-        .unwrap_or_default()
-        .iter()
-        .map(|uuid| {
-            uuid.parse::<Uuid>()
-                .with_context(|| format!("parse UUID {uuid}"))
-        })
-        .collect::<Result<HashSet<_>>>()?
-        .into_iter()
-        .map(|uuid| uuid.to_string())
-        .collect::<Vec<_>>();
-    uuids.sort();
     Ok(DeviceObject {
         address,
         state: BluezDeviceState {
@@ -195,15 +179,12 @@ fn decode_device(
         metadata: DeviceMetadata {
             alias: properties.required("Alias")?,
             remote_name: properties.optional("Name")?,
-            address_type: address_type(properties.required("AddressType")?)?,
+            address_type: properties.address_type()?,
             icon: properties.optional("Icon")?,
             services_resolved: properties.required("ServicesResolved")?,
             legacy_pairing: properties.required("LegacyPairing")?,
-            modalias: properties
-                .optional::<String>("Modalias")?
-                .map(modalias)
-                .transpose()?,
-            uuids,
+            modalias: properties.modalias()?,
+            uuids: properties.uuids()?,
         },
         bonded: properties.optional("Bonded").ok().flatten(),
         battery_percentage: battery
@@ -212,20 +193,6 @@ fn decode_device(
             .flatten(),
         service_data: values.get("ServiceData").and_then(service_data),
     })
-}
-
-fn address_type(value: String) -> Result<String> {
-    Ok(value
-        .parse::<AddressType>()
-        .map_err(|_| anyhow!("unknown address type {value}"))?
-        .to_string())
-}
-
-fn modalias(value: String) -> Result<String> {
-    value
-        .parse::<Modalias>()
-        .map(modalias_string)
-        .map_err(|error| anyhow!("parse modalias: {error}"))
 }
 
 /// Entries that are not byte arrays are dropped, as `bluer` did.
@@ -252,6 +219,40 @@ impl Properties<'_> {
             .get(name)
             .map(|value| T::decode(value).with_context(|| format!("unexpected type for {name}")))
             .transpose()
+    }
+
+    fn address_type(&self) -> Result<String> {
+        let value: String = self.required("AddressType")?;
+        Ok(value
+            .parse::<AddressType>()
+            .map_err(|_| anyhow!("unknown address type {value}"))?
+            .to_string())
+    }
+
+    fn modalias(&self) -> Result<Option<String>> {
+        self.optional::<String>("Modalias")?
+            .map(|value| {
+                value
+                    .parse::<Modalias>()
+                    .map(modalias_string)
+                    .map_err(|error| anyhow!("parse modalias: {error}"))
+            })
+            .transpose()
+    }
+
+    /// Parsed as UUIDs (normalized, deduplicated), then sorted as strings.
+    fn uuids(&self) -> Result<Vec<String>> {
+        let uuids = self.optional::<Vec<String>>("UUIDs")?.unwrap_or_default();
+        let normalized = uuids
+            .iter()
+            .map(|uuid| {
+                let parsed = uuid.parse::<Uuid>();
+                Ok(parsed
+                    .with_context(|| format!("parse UUID {uuid}"))?
+                    .to_string())
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
+        Ok(normalized.into_iter().collect())
     }
 }
 

@@ -331,13 +331,15 @@ pub async fn run(backend: Arc<dyn BluetoothBackend>, pairing: Arc<PairingBroker>
     // are populated in the background.
     tasks.spawn("bluetooth-snapshots", async move {
         Published::update(&snapshots, backend.snapshot().await.into());
-        while receive_refresh(&mut changes, std::time::Duration::from_millis(80)).await {
+        while crate::task::next_change(&mut changes, std::time::Duration::from_millis(80)).await {
             Published::update(&snapshots, backend.snapshot().await.into());
         }
     });
     tasks.spawn("bluetooth-audio-snapshots", async move {
         Published::update(&audio_snapshots, audio::snapshot(&pairing).await);
-        while receive_refresh(&mut audio_changes, std::time::Duration::from_millis(150)).await {
+        while crate::task::next_change(&mut audio_changes, std::time::Duration::from_millis(150))
+            .await
+        {
             Published::update(&audio_snapshots, audio::snapshot(&pairing).await);
         }
     });
@@ -367,19 +369,6 @@ pub async fn run(backend: Arc<dyn BluetoothBackend>, pairing: Arc<PairingBroker>
     tasks.shutdown().await;
     drop(connection);
     result
-}
-
-async fn receive_refresh(
-    receiver: &mut broadcast::Receiver<()>,
-    delay: std::time::Duration,
-) -> bool {
-    match receiver.recv().await {
-        Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-        Err(broadcast::error::RecvError::Closed) => return false,
-    }
-    tokio::time::sleep(delay).await;
-    while receiver.try_recv().is_ok() {}
-    true
 }
 
 #[cfg(test)]

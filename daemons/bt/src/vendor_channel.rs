@@ -276,12 +276,8 @@ impl Channels {
             loop {
                 tokio::select! {
                     _ = interval.tick() => {}
-                    result = changes.recv() => match result {
-                        Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                            while changes.try_recv().is_ok() {}
-                        }
-                        Err(broadcast::error::RecvError::Closed) => break,
+                    result = changes.recv() => if !crate::task::settle_changes(result, &mut changes, Duration::from_millis(100)).await {
+                        break;
                     }
                 }
                 channels.reconcile().await;
