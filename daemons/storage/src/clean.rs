@@ -1,6 +1,7 @@
 use crate::{
+    caches,
     model::{Candidate, Config, Interrupted, Policy, Run, Snapshot, now, now_ns, replan, revision},
-    scan, state,
+    state, tree,
 };
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags, Stat};
@@ -147,7 +148,7 @@ enum Expect<'a> {
 }
 // A candidate revalidated for removal, with every lock that must stay held.
 struct Verified {
-    tree: scan::Tree,
+    tree: tree::Tree,
     root: (u64, u64),
     _locks: Vec<File>,
 }
@@ -246,7 +247,7 @@ pub(crate) fn clean_locked(
 ) -> Result<Run> {
     Cleanup {
         config,
-        activity: &scan::active,
+        activity: &caches::active,
         expired: &|deadline| Instant::now() >= deadline,
     }
     .run(policy, snapshot, trigger, cancel, seconds, at)
@@ -473,7 +474,7 @@ impl<'a> Pass<'a> {
     fn finish_interrupted(&mut self, marker: Interrupted) -> Option<Interrupted> {
         let candidate = marker.candidate();
         let shown = marker.path.display().to_string();
-        if !scan::recognized(self.config, &candidate) || self.policy.pins(&marker.path) {
+        if !caches::recognized(self.config, &candidate) || self.policy.pins(&marker.path) {
             self.run.note(format!(
                 "{shown}: no longer a recognized, unpinned cache; left as is"
             ));
@@ -512,7 +513,7 @@ impl<'a> Pass<'a> {
     }
     fn clean(&mut self, candidate: &Candidate) {
         let path = &candidate.path;
-        if !scan::recognized(self.config, candidate) || self.policy.pins(path) {
+        if !caches::recognized(self.config, candidate) || self.policy.pins(path) {
             self.run.skipped += 1;
             self.run
                 .note(format!("Preserved unrecognized path {}", path.display()));
@@ -560,12 +561,12 @@ impl<'a> Pass<'a> {
             return Err(Stale("Cache directory replaced since the interruption").into());
         }
         ensure!(
-            kind != "logs" || scan::completed_logs(path),
+            kind != "logs" || caches::completed_logs(path),
             "Log completion changed"
         );
-        let mut locks = scan::native_locks(kind, path, &self.config.home)?;
+        let mut locks = caches::native_locks(kind, path, &self.config.home)?;
         ensure!(!(self.activity)(kind), "Active ecosystem tools");
-        let tree = scan::tree(path, kind, self.cancel, self.deadline)?;
+        let tree = tree::tree(path, kind, self.cancel, self.deadline)?;
         match expect {
             Expect::Measured(fingerprint) => ensure!(
                 tree.fingerprint == fingerprint,
@@ -581,7 +582,7 @@ impl<'a> Pass<'a> {
             "Artifact root replaced"
         );
         ensure!(
-            !scan::contains_tracked(path)?,
+            !caches::contains_tracked(path)?,
             "Artifact now contains tracked source"
         );
         // Download caches use both POSIX and BSD locks where present. Preserve
@@ -692,8 +693,9 @@ impl<'a> Pass<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AtFlags, Cleanup, File, ParentDirectory, Path, PathBuf, fs, scan, state};
+    use super::{AtFlags, Cleanup, File, ParentDirectory, Path, PathBuf, caches, fs, state};
     use crate::model::{Config, DAY, Policy, Run, Snapshot, now, plan};
+    use crate::scan;
     use std::{
         cell::Cell,
         sync::atomic::AtomicBool,
@@ -818,7 +820,7 @@ mod tests {
             let manifest = cache.join("Cargo.lock");
             fs::write(&manifest, "immutable dependency manifest").unwrap();
             fs::set_permissions(&manifest, fs::Permissions::from_mode(0o444)).unwrap();
-            let activity = |kind: &str| scan::active_in(kind, &proc);
+            let activity = |kind: &str| caches::active_in(kind, &proc);
             let at = now() + 31 * DAY;
             let preview = measured(&config, at, &activity);
             assert_eq!(preview.candidates.len(), 1, "{suffix}");
@@ -856,7 +858,7 @@ mod tests {
         fs::write(&lock_path, "").unwrap();
         let lock = File::open(&lock_path).unwrap();
         rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
-        let activity = |kind: &str| scan::active_in(kind, &proc);
+        let activity = |kind: &str| caches::active_in(kind, &proc);
         let at = now() + 31 * DAY;
         let preview = measured(&config, at, &activity);
         let blocked = run(&config, &preview, "manual", at, &activity, &until_deadline);
