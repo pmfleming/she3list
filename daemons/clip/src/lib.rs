@@ -3,6 +3,8 @@ mod actions;
 mod frontend_contract;
 mod history_search;
 mod wayland_io;
+#[cfg(test)]
+mod wayland_test_server;
 
 pub mod api;
 pub mod backend;

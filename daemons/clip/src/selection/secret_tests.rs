@@ -1,126 +1,18 @@
 //! Native data-control interaction against an isolated compositor, never the user's clipboard.
+use crate::wayland_test_server::{self as compositor, Server};
 use std::{
     sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
     time::Duration,
 };
-use wayland_protocols_wlr::data_control::v1::server::{
-    zwlr_data_control_device_v1 as device, zwlr_data_control_manager_v1 as manager,
-    zwlr_data_control_source_v1 as source,
-};
-use wayland_server::{
-    Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
-    protocol::wl_seat,
-};
-#[derive(Default)]
-struct Server {
-    sources: Vec<source::ZwlrDataControlSourceV1>,
-    offers: Vec<String>,
-    clears: usize,
-}
-impl GlobalDispatch<manager::ZwlrDataControlManagerV1, ()> for Server {
-    fn bind(
-        _: &mut Self,
-        _: &DisplayHandle,
-        _: &Client,
-        resource: New<manager::ZwlrDataControlManagerV1>,
-        _: &(),
-        data: &mut DataInit<'_, Self>,
-    ) {
-        data.init(resource, ());
-    }
-}
-impl GlobalDispatch<wl_seat::WlSeat, ()> for Server {
-    fn bind(
-        _: &mut Self,
-        _: &DisplayHandle,
-        _: &Client,
-        resource: New<wl_seat::WlSeat>,
-        _: &(),
-        data: &mut DataInit<'_, Self>,
-    ) {
-        data.init(resource, ());
-    }
-}
-impl Dispatch<wl_seat::WlSeat, ()> for Server {
-    fn request(
-        _: &mut Self,
-        _: &Client,
-        _: &wl_seat::WlSeat,
-        _: wl_seat::Request,
-        _: &(),
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, Self>,
-    ) {
-    }
-}
-impl Dispatch<manager::ZwlrDataControlManagerV1, ()> for Server {
-    fn request(
-        _: &mut Self,
-        _: &Client,
-        _: &manager::ZwlrDataControlManagerV1,
-        request: manager::Request,
-        _: &(),
-        _: &DisplayHandle,
-        data: &mut DataInit<'_, Self>,
-    ) {
-        match request {
-            manager::Request::CreateDataSource { id } => {
-                data.init(id, ());
-            }
-            manager::Request::GetDataDevice { id, .. } => {
-                data.init(id, ());
-            }
-            _ => {}
-        }
-    }
-}
-impl Dispatch<source::ZwlrDataControlSourceV1, ()> for Server {
-    fn request(
-        state: &mut Self,
-        _: &Client,
-        _: &source::ZwlrDataControlSourceV1,
-        request: source::Request,
-        _: &(),
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, Self>,
-    ) {
-        if let source::Request::Offer { mime_type } = request {
-            state.offers.push(mime_type);
-        }
-    }
-}
-impl Dispatch<device::ZwlrDataControlDeviceV1, ()> for Server {
-    fn request(
-        state: &mut Self,
-        _: &Client,
-        _: &device::ZwlrDataControlDeviceV1,
-        request: device::Request,
-        _: &(),
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, Self>,
-    ) {
-        if let device::Request::SetSelection { source } = request {
-            if let Some(source) = source {
-                state.sources.push(source);
-            } else {
-                state.clears += 1;
-            }
-        }
-    }
-}
+use wayland_server::Resource;
 
 #[test]
 fn native_expiry_destroys_only_its_source_and_never_clears_a_newer_selection() {
-    let mut display = Display::<Server>::new().unwrap();
-    let mut handle = display.handle();
-    handle.create_global::<Server, manager::ZwlrDataControlManagerV1, _>(2, ());
-    handle.create_global::<Server, wl_seat::WlSeat, _>(7, ());
+    let mut display = compositor::display();
     let mut workers = Vec::new();
     let mut acknowledgements = Vec::new();
     for expiry in [Some(Duration::from_millis(100)), None] {
-        let (server, client) = std::os::unix::net::UnixStream::pair().unwrap();
-        handle.insert_client(server, Arc::new(())).unwrap();
-        let connection = wayland_client::Connection::from_socket(client).unwrap();
+        let (_, connection) = compositor::connect(&display);
         let (send, recv) = mpsc::sync_channel(1);
         workers.push(std::thread::spawn(move || {
             super::run_on(

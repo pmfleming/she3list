@@ -301,12 +301,9 @@ async fn direct_ingress_shares_validation_scopes_operations_and_preserves_peers(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn disconnect_before_acknowledgement_releases_late_accepted_work_without_replay() {
     let (_finish, waiting) = oneshot::channel();
-    let gate = Arc::new(DetailsGate {
-        entered: Default::default(),
-        release: tokio::sync::Semaphore::new(0),
-    });
+    let gate = DetailsGate::new(0);
     let mut backend = FakeBackend::default().with_operations(vec![waiting]);
-    backend.operation_gate = Some(gate.clone());
+    backend.hooks.operation_gate = Some(gate.clone());
     let backend = Arc::new(backend);
     let mut events = backend.operation_events();
     let fixture = Fixture::new(backend.clone()).await;

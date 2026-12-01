@@ -232,12 +232,9 @@ async fn late_lease(loss: &str) {
     let server = bus.connect().await;
     let a = bus.connect().await;
     let owner = a.unique_name().unwrap().to_string();
-    let gate = Arc::new(DetailsGate {
-        entered: Default::default(),
-        release: tokio::sync::Semaphore::new(0),
-    });
+    let gate = DetailsGate::new(0);
     let mut backend = FakeBackend::with_entries(vec![entry()]);
-    backend.details_gate = Some(gate.clone());
+    backend.hooks.details_gate = Some(gate.clone());
     let api = Arc::new(ApiService::new(Arc::new(backend)));
     let tasks = TaskGroup::default();
     let owners = Owners::start(server.clone(), api.clone(), &tasks)

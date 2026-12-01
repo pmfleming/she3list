@@ -23,15 +23,18 @@ pub struct FakeBackend {
     entries: Arc<RwLock<Vec<EntryDetails>>>,
     operation_events: broadcast::Sender<OperationResult>,
     #[cfg(test)]
+    pub(crate) hooks: TestHooks,
+}
+
+/// Test-only fault injection and pause points.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct TestHooks {
     fail_publication: bool,
-    #[cfg(test)]
-    pub(crate) details_gate: Option<Arc<DetailsGate>>,
-    #[cfg(test)]
-    pub(crate) query_gate: Option<Arc<DetailsGate>>,
-    #[cfg(test)]
+    pub details_gate: Option<Arc<DetailsGate>>,
+    pub query_gate: Option<Arc<DetailsGate>>,
+    pub operation_gate: Option<Arc<DetailsGate>>,
     operations: Option<Arc<TestOperations>>,
-    #[cfg(test)]
-    pub(crate) operation_gate: Option<Arc<DetailsGate>>,
 }
 
 #[cfg(test)]
@@ -40,28 +43,39 @@ struct TestOperations {
     finishes: std::sync::Mutex<std::collections::VecDeque<tokio::sync::oneshot::Receiver<bool>>>,
 }
 
+/// Announces each arrival, then holds it until a permit is released.
 #[cfg(test)]
 pub(crate) struct DetailsGate {
     pub entered: tokio::sync::Notify,
     pub release: tokio::sync::Semaphore,
 }
 
+#[cfg(test)]
+impl DetailsGate {
+    pub(crate) fn new(permits: usize) -> Arc<Self> {
+        Arc::new(Self {
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Semaphore::new(permits),
+        })
+    }
+
+    async fn pass(gate: Option<&Arc<Self>>) {
+        if let Some(gate) = gate {
+            gate.entered.notify_one();
+            if let Ok(permit) = gate.release.acquire().await {
+                permit.forget();
+            }
+        }
+    }
+}
+
 impl Default for FakeBackend {
     fn default() -> Self {
-        let (operation_events, _) = broadcast::channel(16);
         Self {
-            entries: Arc::new(RwLock::new(Vec::new())),
-            operation_events,
+            entries: Arc::default(),
+            operation_events: broadcast::channel(16).0,
             #[cfg(test)]
-            fail_publication: false,
-            #[cfg(test)]
-            details_gate: None,
-            #[cfg(test)]
-            query_gate: None,
-            #[cfg(test)]
-            operations: None,
-            #[cfg(test)]
-            operation_gate: None,
+            hooks: TestHooks::default(),
         }
     }
 }
@@ -79,7 +93,7 @@ impl FakeBackend {
         mut self,
         finishes: Vec<tokio::sync::oneshot::Receiver<bool>>,
     ) -> Self {
-        self.operations = Some(Arc::new(TestOperations {
+        self.hooks.operations = Some(Arc::new(TestOperations {
             backend: Default::default(),
             finishes: std::sync::Mutex::new(finishes.into()),
         }));
@@ -88,7 +102,7 @@ impl FakeBackend {
 
     #[cfg(test)]
     pub(crate) fn with_failed_publication(mut self) -> Self {
-        self.fail_publication = true;
+        self.hooks.fail_publication = true;
         self
     }
 
@@ -154,7 +168,7 @@ impl FakeBackend {
 impl ClipboardBackend for FakeBackend {
     fn operation_events(&self) -> broadcast::Receiver<OperationResult> {
         #[cfg(test)]
-        if let Some(operations) = &self.operations {
+        if let Some(operations) = &self.hooks.operations {
             return operations.backend.operation_events();
         }
         self.operation_events.subscribe()
@@ -162,7 +176,7 @@ impl ClipboardBackend for FakeBackend {
 
     #[cfg(test)]
     fn operation_status(&self, id: &str) -> BackendResult<Option<OperationResult>> {
-        match &self.operations {
+        match &self.hooks.operations {
             Some(operations) => operations.backend.operation_status(id),
             None => Ok(None),
         }
@@ -170,7 +184,7 @@ impl ClipboardBackend for FakeBackend {
 
     #[cfg(test)]
     fn active_operations(&self) -> BackendResult<HashSet<String>> {
-        match &self.operations {
+        match &self.hooks.operations {
             Some(operations) => operations.backend.active_operations(),
             None => Ok(Default::default()),
         }
@@ -182,18 +196,16 @@ impl ClipboardBackend for FakeBackend {
         _: crate::backend::InteractiveScreenshot,
         _: u64,
     ) -> BackendResult<OperationResult> {
-        if let Some(gate) = &self.operation_gate {
-            gate.entered.notify_one();
-            gate.release.acquire().await.unwrap().forget();
-        }
+        DetailsGate::pass(self.hooks.operation_gate.as_ref()).await;
         let operations = self
+            .hooks
             .operations
             .as_ref()
             .ok_or_else(|| BackendError::unavailable("No test operation fixture"))?;
         let finish = operations
             .finishes
             .lock()
-            .unwrap()
+            .map_err(fake_unavailable)?
             .pop_front()
             .ok_or_else(|| BackendError::unavailable("No test operation queued"))?;
         operations.backend.test_operation(finish)
@@ -213,10 +225,7 @@ impl ClipboardBackend for FakeBackend {
 
     async fn query(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
         #[cfg(test)]
-        if let Some(gate) = &self.query_gate {
-            gate.entered.notify_one();
-            gate.release.acquire().await.unwrap().forget();
-        }
+        DetailsGate::pass(self.hooks.query_gate.as_ref()).await;
         let needle = query.query.trim().to_lowercase();
         let entries = self.entries()?;
         let current = entries
@@ -250,10 +259,7 @@ impl ClipboardBackend for FakeBackend {
         _max_text_bytes: usize,
     ) -> BackendResult<EntryDetails> {
         #[cfg(test)]
-        if let Some(gate) = &self.details_gate {
-            gate.entered.notify_one();
-            gate.release.acquire().await.unwrap().forget();
-        }
+        DetailsGate::pass(self.hooks.details_gate.as_ref()).await;
         self.with_entry(opaque_id, Clone::clone)
     }
 
@@ -316,7 +322,7 @@ impl ClipboardBackend for FakeBackend {
             self.validate_revision(opaque_id, expected_revision)?;
         }
         #[cfg(test)]
-        if self.fail_publication
+        if self.hooks.fail_publication
             && matches!(
                 mutation,
                 BackendMutation::Restore { .. } | BackendMutation::ImageAsFile { .. }
@@ -378,7 +384,7 @@ impl ClipboardBackend for FakeBackend {
             details.clone()
         })?;
         #[cfg(test)]
-        if self.fail_publication {
+        if self.hooks.fail_publication {
             return Ok(ReplacementResult {
                 entry,
                 selection_published: false,
@@ -394,7 +400,7 @@ impl ClipboardBackend for FakeBackend {
 
     async fn cancel_operation(&self, _operation_id: &str) -> BackendResult<bool> {
         #[cfg(test)]
-        if let Some(operations) = &self.operations {
+        if let Some(operations) = &self.hooks.operations {
             return operations.backend.cancel_operation(_operation_id).await;
         }
         Ok(false)

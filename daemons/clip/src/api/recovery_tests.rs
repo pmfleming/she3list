@@ -81,12 +81,9 @@ async fn history_reads_are_token_sealed_and_share_invalidation_watermarks() {
         json!({"entry":summary,"text":"test","files":[],"image":null,"preview_truncated":false}),
     )
     .unwrap();
-    let gate = Arc::new(DetailsGate {
-        entered: Default::default(),
-        release: tokio::sync::Semaphore::new(1),
-    });
+    let gate = DetailsGate::new(1);
     let mut backend = FakeBackend::with_entries(vec![entry]);
-    backend.query_gate = Some(gate.clone());
+    backend.hooks.query_gate = Some(gate.clone());
     let backend = Arc::new(backend);
     let api = Arc::new(ApiService::new(backend.clone()));
     let old = api.dispatch("clipboard.history.query", json!({})).await;
