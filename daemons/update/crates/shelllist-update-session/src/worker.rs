@@ -15,6 +15,24 @@ const MAX_GENERATION_BYTES: usize = 2 * 1024 * 1024;
 /// Inside the desktop's five-second request deadline.
 const DEADLINE: Duration = Duration::from_secs(4);
 
+/// Send one request, close the write side, and read a bounded reply.
+pub(crate) async fn exchange(
+    stream: &mut tokio::net::UnixStream,
+    request: &[u8],
+    limit: u64,
+    too_large: &str,
+) -> Result<Vec<u8>> {
+    stream.write_all(request).await?;
+    stream.shutdown().await?;
+    let mut bytes = Vec::new();
+    stream.take(limit + 1).read_to_end(&mut bytes).await?;
+    ensure!(
+        u64::try_from(bytes.len()).is_ok_and(|len| len <= limit),
+        "{too_large}"
+    );
+    Ok(bytes)
+}
+
 pub(crate) fn executable() -> PathBuf {
     std::env::var_os("BAR_DAEMON_UPDATE_WORKER")
         .map(PathBuf::from)
@@ -108,17 +126,13 @@ pub async fn set_package_policy(params: Value) -> Result<Value> {
     let mut stream = tokio::net::UnixStream::connect(POLICY_SOCKET)
         .await
         .context("package policy service unavailable")?;
-    stream.write_all(format!("{data}\n").as_bytes()).await?;
-    stream.shutdown().await?;
-    let mut bytes = Vec::new();
-    stream
-        .take(MAX_POLICY_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .await?;
-    ensure!(
-        bytes.len() as u64 <= MAX_POLICY_BYTES,
-        "policy response too large"
-    );
+    let bytes = exchange(
+        &mut stream,
+        format!("{data}\n").as_bytes(),
+        MAX_POLICY_BYTES,
+        "policy response too large",
+    )
+    .await?;
     let reply: Value = serde_json::from_slice(&bytes)?;
     ensure!(
         reply["ok"] == true,

@@ -107,6 +107,17 @@ pub(crate) fn optional_bounded(path: &Path, limit: u64, message: &str) -> Result
         .transpose()
 }
 
+/// `optional_bounded` JSON.
+pub(crate) fn optional_bounded_json<T: DeserializeOwned>(
+    path: &Path,
+    limit: u64,
+    message: &str,
+) -> Result<Option<T>> {
+    optional_bounded(path, limit, message)?
+        .map(|bytes| Ok(serde_json::from_slice(&bytes)?))
+        .transpose()
+}
+
 pub fn file_hash(path: &Path) -> Result<String> {
     Ok(hash(&read_regular(path)?))
 }

@@ -70,12 +70,10 @@ fn load(directory: &Path) -> Result<Cache> {
         });
     }
     let path = directory.join(FILE);
-    let Some(bytes) = fs::optional_bounded(&path, MAX_BYTES, "Release cache exceeds size limit")?
-    else {
-        return Ok(Cache::default());
-    };
-    let cache: Cache = serde_json::from_slice(&bytes)?;
-    validate(cache)
+    match fs::optional_bounded_json(&path, MAX_BYTES, "Release cache exceeds size limit")? {
+        Some(cache) => validate(cache),
+        None => Ok(Cache::default()),
+    }
 }
 fn validate(cache: Cache) -> Result<Cache> {
     ensure!(

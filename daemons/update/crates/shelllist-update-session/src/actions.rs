@@ -2,10 +2,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use shelllist_update_status::actions::{RESPONSE_LIMIT, Reply, SOCKET, unit};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
-};
+use tokio::net::UnixStream;
 
 pub async fn run(params: Value) -> Result<Value> {
     let (action, unit) = unit(params.clone()).map_err(anyhow::Error::msg)?;
@@ -15,11 +12,7 @@ pub async fn run(params: Value) -> Result<Value> {
             .await
             .context("Cannot access the update action socket; check that it is installed and your session is in wheel")?;
         ensure!(stream.peer_cred()?.uid() == 0, "The update action socket is not owned by root");
-        stream.write_all(&request).await?;
-        stream.shutdown().await?;
-        let mut bytes = Vec::new();
-        stream.take(RESPONSE_LIMIT + 1).read_to_end(&mut bytes).await?;
-        ensure!(bytes.len() as u64 <= RESPONSE_LIMIT, "Update action reply is too large");
+        let bytes = crate::worker::exchange(&mut stream, &request, RESPONSE_LIMIT, "Update action reply is too large").await?;
         serde_json::from_slice::<Reply>(&bytes).context("Invalid update action reply")
     })
     .await

@@ -3,6 +3,18 @@ use crate::process::Runner;
 use anyhow::Result;
 use std::path::Path;
 
+/// A direct child of the Nix store: a 32-character hash, a dash and a name,
+/// with no further path components.
+pub fn store_path(path: &str) -> bool {
+    path.strip_prefix("/nix/store/").is_some_and(|name| {
+        name.len() > 33
+            && name.as_bytes()[32] == b'-'
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+-._?=".contains(&c))
+    })
+}
+
 /// Keep `path` alive through an indirect GC root at `root`.
 pub async fn add_root(runner: &Runner, root: &Path, path: &Path) -> Result<()> {
     runner

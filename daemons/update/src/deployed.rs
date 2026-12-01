@@ -18,16 +18,13 @@ pub fn directory(config: &Config) -> PathBuf {
     config.state_directory.join("deployed")
 }
 
-fn store_path(path: &str) -> bool {
-    path.strip_prefix("/nix/store/").is_some_and(|name| {
-        !name.is_empty()
-            && !name.contains('/')
-            && name.len() > 33
-            && name.as_bytes()[32] == b'-'
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"+-._?=".contains(&c))
-    })
+fn root_inputs<'a>(lock: &'a Value, name: &str) -> Result<&'a serde_json::Map<String, Value>> {
+    let root = lock["root"]
+        .as_str()
+        .with_context(|| format!("{name} lock has no root"))?;
+    lock["nodes"][root]["inputs"]
+        .as_object()
+        .with_context(|| format!("{name} lock has no root inputs"))
 }
 
 fn root_locked<'a>(lock: &'a Value, input: &str) -> Option<&'a Value> {
@@ -74,7 +71,7 @@ fn immutable_source<'a>(name: &str, locked: &'a Value) -> Result<Option<&'a str>
         Some("path") => {
             let path = locked["path"].as_str().unwrap_or_default();
             ensure!(
-                store_path(path),
+                crate::nix_cli::store_path(path),
                 "deployed lock node {name} is not an immutable store copy"
             );
             Ok(Some(path))
@@ -93,18 +90,8 @@ fn immutable_source<'a>(name: &str, locked: &'a Value) -> Result<Option<&'a str>
 
 /// Approved root inputs are unchanged; any other root input is a local copy.
 fn root_inputs_approved(deployed: &Value, approved: &Value) -> Result<()> {
-    let root = deployed["root"]
-        .as_str()
-        .context("deployed lock has no root")?;
-    let inputs = deployed["nodes"][root]["inputs"]
-        .as_object()
-        .context("deployed lock has no root inputs")?;
-    let approved_root = approved["root"]
-        .as_str()
-        .context("approved lock has no root")?;
-    let approved_inputs = approved["nodes"][approved_root]["inputs"]
-        .as_object()
-        .context("approved lock has no root inputs")?;
+    let inputs = root_inputs(deployed, "deployed")?;
+    let approved_inputs = root_inputs(approved, "approved")?;
     for (name, reference) in approved_inputs {
         ensure!(
             !reference.is_string() || root_locked(deployed, name) == root_locked(approved, name),

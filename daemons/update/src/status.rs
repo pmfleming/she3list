@@ -13,12 +13,12 @@ use std::{
 };
 
 fn optional_json(path: &Path) -> Result<Option<Value>> {
-    let Some(bytes) = fs::optional_bounded(path, 1024 * 1024, "status record too large")? else {
-        return Ok(None);
-    };
-    let value: Value = serde_json::from_slice(&bytes)?;
-    anyhow::ensure!(value.is_object(), "status record must be an object");
-    Ok(Some(value))
+    let value = fs::optional_bounded_json::<Value>(path, 1024 * 1024, "status record too large")?;
+    anyhow::ensure!(
+        value.as_ref().is_none_or(Value::is_object),
+        "status record must be an object"
+    );
+    Ok(value)
 }
 fn display_file(path: &Path) -> Value {
     match optional_json(path) {

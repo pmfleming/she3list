@@ -1,4 +1,5 @@
 //! Package eligibility is independent of host revisions and queued builds.
+use crate::nix_cli::store_path;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -142,16 +143,6 @@ impl Candidate {
         );
         Ok(())
     }
-}
-
-fn store_path(path: &str) -> bool {
-    path.strip_prefix("/nix/store/").is_some_and(|name| {
-        name.len() > 33
-            && name.as_bytes()[32] == b'-'
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"+-._?=".contains(&c))
-    })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

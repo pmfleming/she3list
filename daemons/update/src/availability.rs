@@ -99,14 +99,12 @@ impl Default for Ledger {
 }
 impl Ledger {
     pub fn load(directory: &Path) -> Result<Self> {
-        let ledger: Self = match fs::optional_bounded(
+        let ledger: Self = fs::optional_bounded_json(
             &directory.join("availability.json"),
             32 * 1024 * 1024,
             "availability ledger too large",
-        )? {
-            Some(bytes) => serde_json::from_slice(&bytes)?,
-            None => Self::default(),
-        };
+        )?
+        .unwrap_or_default();
         ensure!(
             ledger.schema_version == 1 && ledger.candidates.len() <= 50000,
             "invalid availability ledger"

@@ -309,6 +309,24 @@ mod tests {
     use super::{
         Delivery, Entry, NotificationService, Publisher, incident_pairs, update_incidents,
     };
+    use crate::notification::tests::NotificationEngine;
+
+    /// A persistent engine, and fresh first-scan publishers delivering to it.
+    async fn persistent(
+        root: &std::path::Path,
+    ) -> (std::sync::Arc<NotificationEngine>, impl Fn() -> Publisher) {
+        let engine = NotificationEngine::persistent(root.join("notifications.db"))
+            .await
+            .unwrap();
+        let service = NotificationService::native(engine.clone());
+        let path = root.join("delivery.json");
+        let publisher = move || Publisher {
+            service: service.clone(),
+            path: path.clone(),
+            first_scan: true,
+        };
+        (engine, publisher)
+    }
     #[tokio::test]
     #[ignore = "manual resource audit; run alone with --ignored --nocapture"]
     async fn profile_update_idle_history() {
@@ -423,18 +441,9 @@ mod tests {
     #[tokio::test]
     async fn manual_rebuilds_notify_after_import_and_do_not_replay_after_restart() {
         use super::super::manual_tests::{publish, report};
-        use crate::notification::tests::NotificationEngine;
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
-        let engine = NotificationEngine::persistent(root.join("notifications.db"))
-            .await
-            .unwrap();
-        let service = NotificationService::native(engine.clone());
-        let new_publisher = || Publisher {
-            service: service.clone(),
-            path: root.join("delivery.json"),
-            first_scan: true,
-        };
+        let (engine, new_publisher) = persistent(root).await;
         let mut publisher = new_publisher();
         // Upgrade from the worker-only coordinator: its initialized bit must not
         // turn an old manual ledger into a new notification backlog.
@@ -471,18 +480,8 @@ mod tests {
     #[tokio::test]
     async fn a_pending_set_is_announced_once_including_across_restarts() {
         use super::super::pending::tests::set;
-        use crate::notification::tests::NotificationEngine;
         let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        let engine = NotificationEngine::persistent(root.join("notifications.db"))
-            .await
-            .unwrap();
-        let service = NotificationService::native(engine.clone());
-        let publisher = || Publisher {
-            service: service.clone(),
-            path: root.join("delivery.json"),
-            first_scan: true,
-        };
+        let (engine, publisher) = persistent(directory.path()).await;
         let six = set(&[("sops-nix", 128), ("NixOS", 112)]);
         let mut first = publisher();
         for _ in 0..2 {
