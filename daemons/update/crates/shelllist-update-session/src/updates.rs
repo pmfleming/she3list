@@ -110,8 +110,6 @@ async fn monitor_path(
                     tracing::warn!(error = %format_args!("{error:#}"), "Update history refresh unavailable")
                 }
             }
-        }
-        if let Some(history) = &mut history {
             pending
                 .refresh(&directory, history.publisher.as_mut(), tray.as_ref())
                 .await;

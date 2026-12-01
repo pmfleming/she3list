@@ -134,32 +134,7 @@ impl System<'_> {
             "recover pending transaction before approving another baseline"
         );
         self.status.phase(Phase::Verifying)?;
-        let identity = if nix::unistd::geteuid().is_root() {
-            // Re-enter the installed executable as the source user, not a helper
-            // selected by the caller or mutable checkout.
-            serde_json::from_slice::<crate::manifest::Verified>(
-                &as_user(
-                    self.runner,
-                    self.config,
-                    std::env::current_exe()?,
-                    &[
-                        "source".as_ref(),
-                        "verify".as_ref(),
-                        self.config.flake_directory.as_os_str(),
-                        manifest.as_os_str(),
-                    ],
-                )
-                .await?,
-            )?
-        } else {
-            crate::manifest::Inspector {
-                config: self.config,
-                runner: self.runner,
-                root: &self.config.flake_directory,
-            }
-            .verify(manifest)
-            .await?
-        };
+        let identity = self.verify_manifest(manifest).await?;
         ensure!(
             self.source().clean_except_lock().await?,
             "configuration has unapproved edits"
@@ -187,31 +162,40 @@ impl System<'_> {
         let source_hash = stage.identity()?;
         let mut approval = transaction::approval(stage.revision, system, &lock, source_hash);
         if let Some(path) = deployed {
-            let root = path
-                .parent()
-                .ok_or_else(|| anyhow::anyhow!("Deployed lock has no source directory"))?;
-            if nix::unistd::geteuid().is_root() {
-                ensure!(
-                    root.parent() == Some(Path::new("/nix/store"))
-                        && path.file_name().is_some_and(|name| name == "flake.lock")
-                        && fs::canonicalize(path)? == path,
-                    "The deployed lock must be in the immutable rebuild snapshot"
-                );
-            }
-            let mut entries = crate::tree::entries(root)?;
-            entries.remove(crate::package_plan::SNAPSHOT_FILE);
-            entries.remove(".update-sources.json");
-            ensure!(
-                hash(&serde_json::to_vec(&entries)?) == approval.source_hash,
-                "The deployed source snapshot differs from the approved configuration"
-            );
-            let bytes = crate::fs::read_bounded(path, 4 * 1024 * 1024, "deployed lock too large")?;
+            let bytes = deployed_lock(path, &approval.source_hash)?;
             approval.deployed_lock =
                 Some(crate::deployed::record(self.config, self.runner, &bytes, &lock).await?);
         }
         transaction::write_approval(self.config, &approval)?;
         self.retire_legacy()?;
         self.status.phase(Phase::Approved)
+    }
+    /// The manifest's verified source identity. As root, the installed
+    /// executable re-enters as the source user, never a helper selected by
+    /// the caller or a mutable checkout.
+    async fn verify_manifest(&self, manifest: &Path) -> Result<crate::manifest::Verified> {
+        if !nix::unistd::geteuid().is_root() {
+            return crate::manifest::Inspector {
+                config: self.config,
+                runner: self.runner,
+                root: &self.config.flake_directory,
+            }
+            .verify(manifest)
+            .await;
+        }
+        let output = as_user(
+            self.runner,
+            self.config,
+            std::env::current_exe()?,
+            &[
+                "source".as_ref(),
+                "verify".as_ref(),
+                self.config.flake_directory.as_os_str(),
+                manifest.as_os_str(),
+            ],
+        )
+        .await?;
+        Ok(serde_json::from_slice(&output)?)
     }
     /// The configured host's system, never re-locking the frozen lock.
     pub(crate) async fn build_system(
@@ -238,4 +222,28 @@ impl System<'_> {
         args.extend_from_slice(options);
         self.runner.run("nix", &args).await
     }
+}
+
+/// A rebuild's deployed lock, once its snapshot is proven to be the approved
+/// source. As root it must be the immutable store snapshot's own lock.
+fn deployed_lock(path: &Path, source_hash: &str) -> Result<Vec<u8>> {
+    let root = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Deployed lock has no source directory"))?;
+    if nix::unistd::geteuid().is_root() {
+        ensure!(
+            root.parent() == Some(Path::new("/nix/store"))
+                && path.file_name().is_some_and(|name| name == "flake.lock")
+                && fs::canonicalize(path)? == path,
+            "The deployed lock must be in the immutable rebuild snapshot"
+        );
+    }
+    let mut entries = crate::tree::entries(root)?;
+    entries.remove(crate::package_plan::SNAPSHOT_FILE);
+    entries.remove(".update-sources.json");
+    ensure!(
+        hash(&serde_json::to_vec(&entries)?) == source_hash,
+        "The deployed source snapshot differs from the approved configuration"
+    );
+    crate::fs::read_bounded(path, 4 * 1024 * 1024, "deployed lock too large")
 }

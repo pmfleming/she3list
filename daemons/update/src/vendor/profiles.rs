@@ -103,16 +103,7 @@ impl Profiles<'_> {
             );
         } else {
             state.profile = self.bootstrap(tool).map(fs::canonicalize).transpose()?;
-            state.installed_version = state
-                .profile
-                .as_ref()
-                .and_then(|path| path.to_str())
-                .and_then(|path| {
-                    path.split('/')
-                        .filter_map(|part| part.rsplit_once('-').map(|(_, v)| v))
-                        .find(|v| v.parse::<Version>().is_ok())
-                })
-                .map(str::to_owned);
+            state.installed_version = state.profile.as_deref().and_then(store_version);
             state.origin = "bootstrap".into();
         }
         state.hold = read_json(&directory.join("hold.json"))?;
@@ -121,22 +112,29 @@ impl Profiles<'_> {
             now(),
             self.config.stale_seconds,
         );
-        state.comparison = state.latest_release.as_ref().and_then(|target| {
-            if target.tool != tool || state.latest_version.as_ref() != Some(&target.version) {
-                return None;
-            }
-            let target_version = target.version.parse::<Version>().ok()?;
-            let Some(version) = state.installed_version.as_ref() else {
-                return Some("available".into());
-            };
-            let installed_version = version.parse::<Version>().ok()?;
-            let relation = match installed_version.cmp(&target_version) {
+        state.comparison = self
+            .comparison(&state, installed.as_ref())
+            .map(str::to_owned);
+        Ok(state)
+    }
+    /// How the installed tool relates to the observed latest release.
+    fn comparison(&self, state: &ToolState, installed: Option<&Release>) -> Option<&'static str> {
+        let target = state.latest_release.as_ref()?;
+        if target.tool != state.tool || state.latest_version.as_ref() != Some(&target.version) {
+            return None;
+        }
+        let target_version = target.version.parse::<Version>().ok()?;
+        let Some(version) = state.installed_version.as_ref() else {
+            return Some("available");
+        };
+        Some(
+            match version.parse::<Version>().ok()?.cmp(&target_version) {
                 std::cmp::Ordering::Less => "newer",
                 std::cmp::Ordering::Greater => "ahead",
                 std::cmp::Ordering::Equal => {
                     // Bootstrap versions alone cannot prove an artifact is current.
-                    let receipt = installed.as_ref()?;
-                    let fingerprint = self.current_fingerprint(tool).ok()??;
+                    let receipt = installed?;
+                    let fingerprint = self.current_fingerprint(state.tool).ok()??;
                     if receipt == target
                         && fingerprint == target.fingerprint(&self.config.vendor).ok()?
                     {
@@ -145,11 +143,10 @@ impl Profiles<'_> {
                         "rebuild"
                     }
                 }
-            };
-            Some(relation.to_owned())
-        });
-        Ok(state)
+            },
+        )
     }
+
     pub fn report(&self, tool: Tool) -> ToolState {
         self.status(tool).unwrap_or_else(|error| {
             let mut state = ToolState::empty(tool);
@@ -276,4 +273,12 @@ impl Profiles<'_> {
         state.last_activation = Some(now());
         self.save(&state)
     }
+}
+/// The parseable version in a bootstrap tool's store path, such as `name-1.2.3`.
+fn store_version(path: &std::path::Path) -> Option<String> {
+    path.to_str()?
+        .split('/')
+        .filter_map(|part| part.rsplit_once('-').map(|(_, v)| v))
+        .find(|v| v.parse::<Version>().is_ok())
+        .map(str::to_owned)
 }

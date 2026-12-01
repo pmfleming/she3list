@@ -7,8 +7,8 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use shelllist_update_status::{
-    ComponentResult, HISTORY_DAYS, HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, JobStatus,
-    NotificationOwner, Phase, RunRecord, valid_run_id,
+    ComponentResult, HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, JobStatus, NotificationOwner,
+    Phase, RunRecord, valid_run_id,
 };
 use std::{
     collections::BTreeMap,
@@ -303,7 +303,7 @@ pub(super) fn load(directory: &Path) -> Result<Catalog> {
         ..Default::default()
     };
     let mut records = BTreeMap::new();
-    let cutoff = (crate::time::unix_ms() / 1000).saturating_sub(HISTORY_DAYS * 86400);
+    let cutoff = super::catalog::retention_cutoff();
     let mut add = |report: Report| -> Result<()> {
         let entry = entry(directory, report)?;
         if entry.retained_since(cutoff) {

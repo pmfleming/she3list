@@ -116,22 +116,6 @@ async fn update_switches_now_from_the_approved_commit_and_deployed_local_copies(
 }
 
 #[tokio::test]
-async fn observations_for_another_branch_do_not_authorize_an_update() {
-    let f = approved().await;
-    let id = plan(&f);
-    let directory = f.config.packages_directory();
-    let mut ledger = upstream::Ledger::load(&directory).unwrap();
-    ledger.inputs.get_mut("nixpkgs").unwrap().reference =
-        "github:NixOS/nixpkgs/another-branch".into();
-    ledger.save(&directory).unwrap();
-    let calls = f.calls().len();
-    let error = f.system_job(Job::Update(id)).await.unwrap_err().to_string();
-    assert!(error.contains("pending updates changed"), "{error}");
-    assert_eq!(f.calls().len(), calls);
-    assert!(!f.root().join("switch-mode").exists());
-}
-
-#[tokio::test]
 async fn failed_builds_change_nothing_name_a_blocker_and_never_retry() {
     let f = approved().await;
     let id = plan(&f);
@@ -157,11 +141,25 @@ async fn failed_builds_change_nothing_name_a_blocker_and_never_retry() {
 
 #[tokio::test]
 async fn stale_plans_and_unapproved_states_are_refused_with_a_reason() {
-    for scenario in ["stale", "no-deployed-lock", "rolled-back", "lock-edited"] {
+    for scenario in [
+        "stale",
+        "another-branch",
+        "no-deployed-lock",
+        "rolled-back",
+        "lock-edited",
+    ] {
         let f = approved().await;
         let mut id = plan(&f);
         match scenario {
             "stale" => id = "0123456789abcdef".into(),
+            // Observations for another branch do not authorize the plan.
+            "another-branch" => {
+                let directory = f.config.packages_directory();
+                let mut ledger = upstream::Ledger::load(&directory).unwrap();
+                ledger.inputs.get_mut("nixpkgs").unwrap().reference =
+                    "github:NixOS/nixpkgs/another-branch".into();
+                ledger.save(&directory).unwrap();
+            }
             "no-deployed-lock" => {
                 let mut approval = transaction::read_approval(&f.config).unwrap().unwrap();
                 approval.deployed_lock = None;
@@ -175,6 +173,9 @@ async fn stale_plans_and_unapproved_states_are_refused_with_a_reason() {
         let record = attempt(&f);
         assert_eq!(record["outcome"], "refused", "{scenario}");
         assert_eq!(record["error"], error.as_str(), "{scenario}");
+        if matches!(scenario, "stale" | "another-branch") {
+            assert!(error.contains("pending updates changed"), "{error}");
+        }
         assert_eq!(f.calls().len(), calls, "{scenario} built something");
         assert!(!f.root().join("switch-mode").exists(), "{scenario}");
     }
@@ -208,23 +209,8 @@ async fn switch_recovery_restores_runtime_and_preserves_a_concurrent_lock_edit()
     assert!(!transaction::Transaction::path(&f.config).exists());
 }
 
-#[tokio::test]
-async fn failed_runtime_restoration_keeps_the_journal_until_explicit_recovery() {
-    let f = approved().await;
-    let id = plan(&f);
-    f.mark("fail-after-switch");
-    f.mark("fail-restore");
-    assert!(f.system_job(Job::Update(id)).await.is_err());
-    assert_eq!(attempt(&f)["outcome"], "partial");
-    assert!(transaction::Transaction::path(&f.config).exists());
-    assert_eq!(f.profile("active"), f.root().join("candidate"));
-    assert!(update::refusal(&f.config).unwrap_err().contains("recovery"));
-    fs::remove_file(f.root().join("fail-restore")).unwrap();
-    transaction::recover(&f.config, &f.runner).await.unwrap();
-    assert_eq!(f.profile("active"), f.root().join("original"));
-    assert!(!transaction::Transaction::path(&f.config).exists());
-}
-
+/// A failed runtime restoration keeps the journal until an explicit recovery,
+/// which the panel requests without a rebuild.
 #[tokio::test]
 async fn the_panel_recovers_an_interrupted_deployment_without_a_rebuild() {
     let f = approved().await;
@@ -232,6 +218,9 @@ async fn the_panel_recovers_an_interrupted_deployment_without_a_rebuild() {
     f.mark("fail-after-switch");
     f.mark("fail-restore");
     assert!(f.system_job(Job::Update(id)).await.is_err());
+    assert_eq!(attempt(&f)["outcome"], "partial");
+    assert_eq!(f.profile("active"), f.root().join("candidate"));
+    assert!(update::refusal(&f.config).unwrap_err().contains("recovery"));
     fs::remove_file(f.root().join("fail-restore")).unwrap();
     assert!(update::recovery_pending(&f.config));
     assert!(update::refusal(&f.config).unwrap_err().contains("recover"));

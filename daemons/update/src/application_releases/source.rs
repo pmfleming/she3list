@@ -61,72 +61,68 @@ impl Source {
             "Release metadata exceeds size limit"
         );
         ensure!(self.validate(), "Invalid release source");
-        if matches!(self, Self::ElectrumStable) {
-            return catalogue::electrum(bytes);
-        }
-        if matches!(self, Self::AndroidStudioStable) {
-            return catalogue::android_studio(bytes);
-        }
-        if let Self::Archive { project } = self {
-            return catalogue::archive(project, bytes);
-        }
-        let value: Value = serde_json::from_slice(bytes)?;
-        let version = match self {
-            Self::Archive { .. } | Self::ElectrumStable | Self::AndroidStudioStable => {
-                unreachable!("catalogue parsed above")
-            }
-            Self::Gnome { project } => return catalogue::gnome(project, &value),
-            Self::KernelStable => {
-                let version = value["latest_stable"]["version"]
+        let json = || serde_json::from_slice::<Value>(bytes);
+        match self {
+            Self::ElectrumStable => catalogue::electrum(bytes),
+            Self::AndroidStudioStable => catalogue::android_studio(bytes),
+            Self::Archive { project } => catalogue::archive(project, bytes),
+            Self::Gnome { project } => catalogue::gnome(project, &json()?),
+            Self::KernelStable => checked(kernel(&json()?)?),
+            Self::Github { tag_prefix, .. } => checked(github(&json()?, tag_prefix)?),
+            Self::ChromeStable => checked(chrome(&json()?)?),
+            Self::VscodeStable => checked(
+                json()?["productVersion"]
                     .as_str()
-                    .context("Missing latest stable kernel version")?;
-                ensure!(
-                    version.split('.').count() >= 2
-                        && version.split('.').all(
-                            |part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
-                        )
-                        && value["releases"].as_array().is_some_and(|releases| releases
-                            .iter()
-                            .any(|release| release["version"] == version
-                                && release["iseol"] == false
-                                && matches!(
-                                    release["moniker"].as_str(),
-                                    Some("stable" | "mainline")
-                                ))),
-                    "Latest stable kernel is not a supported public release"
-                );
-                version
-            }
-            Self::Github { tag_prefix, .. } => {
-                ensure!(
-                    value["draft"] == false && value["prerelease"] == false,
-                    "Upstream did not report a stable public release"
-                );
-                value["tag_name"]
-                    .as_str()
-                    .and_then(|tag| tag.strip_prefix(tag_prefix))
-                    .context("Unexpected upstream release tag")?
-            }
-            Self::ChromeStable => {
-                let rows = value.as_array().context("Invalid Chrome release list")?;
-                ensure!(
-                    rows.len() == 1
-                        && rows[0]["channel"] == "Stable"
-                        && rows[0]["platform"] == "Linux",
-                    "Unexpected Chrome channel or platform"
-                );
-                rows[0]["version"]
-                    .as_str()
-                    .context("Missing Chrome version")?
-            }
-            Self::VscodeStable => value["productVersion"]
-                .as_str()
-                .context("Missing VS Code product version")?,
-        };
-        ensure!(valid_version(version), "Invalid upstream release version");
-        Ok(version.into())
+                    .context("Missing VS Code product version")?,
+            ),
+        }
     }
 }
+fn checked(version: &str) -> Result<String> {
+    ensure!(valid_version(version), "Invalid upstream release version");
+    Ok(version.into())
+}
+fn kernel(value: &Value) -> Result<&str> {
+    let version = value["latest_stable"]["version"]
+        .as_str()
+        .context("Missing latest stable kernel version")?;
+    ensure!(
+        version.split('.').count() >= 2
+            && version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            && value["releases"].as_array().is_some_and(|releases| {
+                releases.iter().any(|release| {
+                    release["version"] == version
+                        && release["iseol"] == false
+                        && matches!(release["moniker"].as_str(), Some("stable" | "mainline"))
+                })
+            }),
+        "Latest stable kernel is not a supported public release"
+    );
+    Ok(version)
+}
+fn github<'a>(value: &'a Value, tag_prefix: &str) -> Result<&'a str> {
+    ensure!(
+        value["draft"] == false && value["prerelease"] == false,
+        "Upstream did not report a stable public release"
+    );
+    value["tag_name"]
+        .as_str()
+        .and_then(|tag| tag.strip_prefix(tag_prefix))
+        .context("Unexpected upstream release tag")
+}
+fn chrome(value: &Value) -> Result<&str> {
+    let rows = value.as_array().context("Invalid Chrome release list")?;
+    ensure!(
+        rows.len() == 1 && rows[0]["channel"] == "Stable" && rows[0]["platform"] == "Linux",
+        "Unexpected Chrome channel or platform"
+    );
+    rows[0]["version"]
+        .as_str()
+        .context("Missing Chrome version")
+}
+
 pub(crate) fn valid_version(version: &str) -> bool {
     !version.is_empty()
         && version.len() <= 80

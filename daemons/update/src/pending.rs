@@ -6,7 +6,7 @@ use crate::{
     fs,
     job::{Phase, Status},
     package_plan::Plan,
-    policy::Lane,
+    policy::{Candidate, Lane, Policy},
     upstream,
 };
 use anyhow::{Context, Result};
@@ -184,75 +184,90 @@ fn inputs(config: &Config, now: u64, set: &mut PendingSet) {
 }
 
 fn packages(config: &Config, now: u64, set: &mut PendingSet) {
-    let result = (|| -> Result<()> {
-        let ledger = crate::availability::Ledger::load(&config.packages_directory())?;
-        for (source, error) in &ledger.errors {
-            set.errors
-                .push(format!("Package source {source}: {}", first_line(error)));
-        }
-        let plan = crate::package_plan::make(config, now)?;
-        let installed = installed_plan(&config.active_system);
-        let (_, policies) = crate::package_plan::policies(config)?;
-        for policy in policies.iter().filter(|p| p.lane != Lane::Local) {
-            let key = format!("package:{}", policy.package);
-            let old = installed
-                .iter()
-                .flat_map(|p| &p.selections)
-                .find(|c| c.package == policy.package);
-            let from = old.map(|c| c.version.clone());
-            let title = if policy.lane == Lane::Ai {
-                format!("{} (Nixpkgs fallback)", policy.package)
-            } else {
-                policy.package.clone()
-            };
-            let behind =
-                crate::generations::behind(policy, &ledger.candidates, from.as_deref(), now);
-            let selected = plan.selections.iter().find(|c| c.package == policy.package);
-            if let Some(new) = selected
-                && old.is_none_or(|old| old.derivation != new.derivation)
-            {
-                set.items.push(PendingItem {
-                    key: key.clone(),
-                    kind: "package".into(),
-                    name: title.clone(),
-                    from: from.clone(),
-                    to: Some(new.version.clone()),
-                    target: Some(new.derivation.clone()),
-                    from_at: None,
-                    to_at: None,
-                    channel: policy.source.clone(),
-                    behind_days: behind["days"].as_u64(),
-                    since: behind["since"].as_u64(),
-                });
-            }
-            let latest = ledger
-                .candidates
-                .iter()
-                .filter(|c| c.matches(policy))
-                .max_by_key(|c| c.sequence);
-            if policy.pin.is_none()
-                && let Some(latest) = latest
-                && let Some(eligible_at) = latest.available_since.checked_add(policy.wait_seconds)
-                && eligible_at > now
-                && old.is_none_or(|old| old.derivation != latest.derivation)
-                && selected.is_none_or(|selected| selected.derivation != latest.derivation)
-            {
-                set.waiting.push(WaitingItem {
-                    key,
-                    name: title,
-                    from,
-                    to: Some(latest.version.clone()),
-                    eligible_at,
-                    channel: Some(policy.source.clone()),
-                    behind_days: behind["days"].as_u64(),
-                });
-            }
-        }
-        Ok(())
-    })();
-    if let Err(error) = result {
+    if let Err(error) = package_items(config, now, set) {
         set.errors
             .push(format!("Packages: {}", first_line(&format!("{error:#}"))));
+    }
+}
+
+fn package_items(config: &Config, now: u64, set: &mut PendingSet) -> Result<()> {
+    let ledger = crate::availability::Ledger::load(&config.packages_directory())?;
+    for (source, error) in &ledger.errors {
+        set.errors
+            .push(format!("Package source {source}: {}", first_line(error)));
+    }
+    let plan = crate::package_plan::make(config, now)?;
+    let installed = installed_plan(&config.active_system);
+    let (_, policies) = crate::package_plan::policies(config)?;
+    for policy in policies.iter().filter(|p| p.lane != Lane::Local) {
+        let old = installed
+            .iter()
+            .flat_map(|p| &p.selections)
+            .find(|c| c.package == policy.package);
+        let selected = plan.selections.iter().find(|c| c.package == policy.package);
+        push_package(set, policy, &ledger.candidates, old, selected, now);
+    }
+    Ok(())
+}
+
+/// The package's pending item when its selection moves, and its waiting item
+/// while a newer release is still inside its wait period.
+fn push_package(
+    set: &mut PendingSet,
+    policy: &Policy,
+    candidates: &[Candidate],
+    old: Option<&Candidate>,
+    selected: Option<&Candidate>,
+    now: u64,
+) {
+    let key = format!("package:{}", policy.package);
+    let from = old.map(|c| c.version.clone());
+    let title = if policy.lane == Lane::Ai {
+        format!("{} (Nixpkgs fallback)", policy.package)
+    } else {
+        policy.package.clone()
+    };
+    let behind = crate::generations::behind(policy, candidates, from.as_deref(), now);
+    let moves = |new: &Candidate| old.is_none_or(|old| old.derivation != new.derivation);
+    if let Some(new) = selected.filter(|new| moves(new)) {
+        set.items.push(PendingItem {
+            key: key.clone(),
+            kind: "package".into(),
+            name: title.clone(),
+            from: from.clone(),
+            to: Some(new.version.clone()),
+            target: Some(new.derivation.clone()),
+            from_at: None,
+            to_at: None,
+            channel: policy.source.clone(),
+            behind_days: behind["days"].as_u64(),
+            since: behind["since"].as_u64(),
+        });
+    }
+    if policy.pin.is_some() {
+        return;
+    }
+    let Some(latest) = candidates
+        .iter()
+        .filter(|c| c.matches(policy))
+        .max_by_key(|c| c.sequence)
+    else {
+        return;
+    };
+    if let Some(eligible_at) = latest.available_since.checked_add(policy.wait_seconds)
+        && eligible_at > now
+        && moves(latest)
+        && selected.is_none_or(|selected| selected.derivation != latest.derivation)
+    {
+        set.waiting.push(WaitingItem {
+            key,
+            name: title,
+            from,
+            to: Some(latest.version.clone()),
+            eligible_at,
+            channel: Some(policy.source.clone()),
+            behind_days: behind["days"].as_u64(),
+        });
     }
 }
 

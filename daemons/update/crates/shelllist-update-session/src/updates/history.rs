@@ -37,23 +37,25 @@ pub struct Query {
 fn load(root: &Path) -> Result<Catalog> {
     let database = root.join(shelllist_update_store::FILE_NAME);
     if let Some(history) = shelllist_update_store::public::history(&database)? {
-        let cutoff = (crate::time::unix_ms() / 1000)
-            .saturating_sub(shelllist_update_status::HISTORY_DAYS * 86400);
-        let mut result = Catalog {
+        let cutoff = super::catalog::retention_cutoff();
+        return Ok(Catalog {
             available: true,
             errors: history.errors,
+            entries: history
+                .runs
+                .into_iter()
+                .map(from_record)
+                .filter(|entry| entry.retained_since(cutoff))
+                .collect(),
             ..Default::default()
-        };
-        for record in history.runs {
-            let entry = from_record(record);
-            if entry.retained_since(cutoff) {
-                result.entries.push(entry);
-            }
-        }
-        return Ok(result);
+        });
     }
-    let directory = root.join("history");
-    let metadata = match std::fs::symlink_metadata(&directory) {
+    load_files(&root.join("history"))
+}
+
+/// Legacy per-run JSON records from a worker that predates the store.
+fn load_files(directory: &Path) -> Result<Catalog> {
+    let metadata = match std::fs::symlink_metadata(directory) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Catalog::default()),
         value => value?,
     };
@@ -62,13 +64,12 @@ fn load(root: &Path) -> Result<Catalog> {
         "Untrusted update history directory"
     );
     let owner = metadata.uid();
-    let cutoff = (crate::time::unix_ms() / 1000)
-        .saturating_sub(shelllist_update_status::HISTORY_DAYS * 86400);
+    let cutoff = super::catalog::retention_cutoff();
     let mut result = Catalog {
         available: true,
         ..Default::default()
     };
-    for (count, item) in std::fs::read_dir(&directory)?.enumerate() {
+    for (count, item) in std::fs::read_dir(directory)?.enumerate() {
         ensure!(
             count < HISTORY_LIMIT + 128,
             "Update history directory exceeds record limit"

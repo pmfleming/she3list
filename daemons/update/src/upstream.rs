@@ -197,30 +197,27 @@ impl RootInput {
             Some(_) => return None,
             None => None,
         };
-        match o["type"].as_str()? {
+        let (base, separator) = match o["type"].as_str()? {
             kind @ ("github" | "gitlab" | "sourcehut") => {
                 let (owner, repo) = (o["owner"].as_str()?, o["repo"].as_str()?);
                 if !safe(owner) || !safe(repo) || o.get("host").is_some() {
                     return None;
                 }
-                Some(match branch {
-                    Some(branch) => format!("{kind}:{owner}/{repo}/{branch}"),
-                    None => format!("{kind}:{owner}/{repo}"),
-                })
+                (format!("{kind}:{owner}/{repo}"), "/")
             }
             "git" => {
                 let url = o["url"].as_str()?;
-                let rest = url.strip_prefix("https://")?;
-                if !safe(rest) {
+                if !safe(url.strip_prefix("https://")?) {
                     return None;
                 }
-                Some(match branch {
-                    Some(branch) => format!("git+{url}?ref={branch}"),
-                    None => format!("git+{url}"),
-                })
+                (format!("git+{url}"), "?ref=")
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some(match branch {
+            Some(branch) => format!("{base}{separator}{branch}"),
+            None => base,
+        })
     }
 }
 

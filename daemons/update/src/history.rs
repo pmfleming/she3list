@@ -2,7 +2,7 @@
 use crate::{fs, job::now};
 use anyhow::Result;
 use shelllist_update_status::{HISTORY_LIMIT, HISTORY_MAX_BYTES, JobState, RunRecord, retain};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn publish(directory: &Path, record: &RunRecord) -> Result<()> {
     fs::private_directory(directory)?;
@@ -32,31 +32,7 @@ pub fn publish(directory: &Path, record: &RunRecord) -> Result<()> {
     let Some(_lock) = fs::lock(&directory.join("retention.lock"), true)? else {
         return Ok(());
     };
-    let mut terminal = Vec::new();
-    for entry in std::fs::read_dir(directory)?.take(HISTORY_LIMIT + 128) {
-        let path = entry?.path();
-        if path.extension().is_none_or(|ext| ext != "json") {
-            continue;
-        }
-        let Ok(bytes) =
-            fs::read_bounded(&path, HISTORY_MAX_BYTES as u64, "History record too large")
-        else {
-            continue;
-        };
-        let Ok(run) = RunRecord::decode(&bytes) else {
-            continue;
-        };
-        // Retire abandoned records, but preserve genuine running processes.
-        if run.job.status == JobState::Running && process_alive(&run.job) {
-            continue;
-        }
-        terminal.push((
-            run.job.finished_at.unwrap_or(run.job.started_at),
-            run.job.id.clone(),
-            path,
-            run,
-        ));
-    }
+    let mut terminal = terminal_records(directory)?;
     terminal.sort_by(|a, b| (b.0, &b.1).cmp(&(a.0, &a.1)));
     let plan = retain(&terminal.iter().map(|t| &t.3).collect::<Vec<_>>(), now());
     for ((_, _, path, _), keep) in terminal.iter().zip(plan) {
@@ -65,6 +41,31 @@ pub fn publish(directory: &Path, record: &RunRecord) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Readable records other than genuinely running ones, keyed by end time and id.
+fn terminal_records(directory: &Path) -> Result<Vec<(u64, String, PathBuf, RunRecord)>> {
+    let mut terminal = Vec::new();
+    for entry in std::fs::read_dir(directory)?.take(HISTORY_LIMIT + 128) {
+        let path = entry?.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Some(run) =
+            fs::read_bounded(&path, HISTORY_MAX_BYTES as u64, "History record too large")
+                .ok()
+                .and_then(|bytes| RunRecord::decode(&bytes).ok())
+        else {
+            continue;
+        };
+        // Retire abandoned records, but preserve genuine running processes.
+        if run.job.status == JobState::Running && process_alive(&run.job) {
+            continue;
+        }
+        let ended = run.job.finished_at.unwrap_or(run.job.started_at);
+        terminal.push((ended, run.job.id.clone(), path, run));
+    }
+    Ok(terminal)
 }
 
 pub fn process_alive(record: &shelllist_update_status::JobStatus) -> bool {

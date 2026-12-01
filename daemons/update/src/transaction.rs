@@ -210,33 +210,7 @@ impl Transaction {
         );
         let cleanup = runner.cleanup();
         if self.activation == Activation::Switch {
-            if fs::canonicalize(&config.system_profile).ok().as_ref() != Some(&self.original_system)
-            {
-                set_profile(&cleanup, &config.system_profile, &self.original_system).await?;
-            }
-            if matches!(
-                self.phase,
-                Phase::ProfileInstalled | Phase::Activating | Phase::BootStaged
-            ) || fs::canonicalize(&config.active_system).ok().as_ref()
-                != Some(&self.original_system)
-            {
-                cleanup.activate(&self.original_system, "switch").await?;
-            }
-            ensure!(
-                fs::canonicalize(&config.active_system)? == self.original_system
-                    && fs::canonicalize(&config.system_profile)? == self.original_system,
-                "the original system could not be verified after recovery"
-            );
-            // Runtime recovery must proceed even if the owner edited or removed
-            // their working-tree lock while the switch ran.
-            if self.candidate.lock_hash != hash(&self.original_lock)
-                && file_hash(&config.flake_directory.join("flake.lock"))
-                    .is_ok_and(|hash| hash == self.candidate.lock_hash)
-            {
-                install_lock(config, &self.original_lock)?;
-            }
-            self.restore_metadata(config)?;
-            return remove(&Self::path(config));
+            return self.rollback_switch(config, &cleanup).await;
         }
         let live_hash = file_hash(&config.flake_directory.join("flake.lock"))?;
         ensure!(
@@ -251,6 +225,35 @@ impl Transaction {
             cleanup
                 .activate(&self.original_system, self.activation.verb())
                 .await?;
+        }
+        self.restore_metadata(config)?;
+        remove(&Self::path(config))
+    }
+    /// Restore a switched runtime to the original system, then its lock and
+    /// approval metadata, and retire the journal.
+    async fn rollback_switch(&self, config: &Config, cleanup: &Runner) -> Result<()> {
+        if fs::canonicalize(&config.system_profile).ok().as_ref() != Some(&self.original_system) {
+            set_profile(cleanup, &config.system_profile, &self.original_system).await?;
+        }
+        if matches!(
+            self.phase,
+            Phase::ProfileInstalled | Phase::Activating | Phase::BootStaged
+        ) || fs::canonicalize(&config.active_system).ok().as_ref() != Some(&self.original_system)
+        {
+            cleanup.activate(&self.original_system, "switch").await?;
+        }
+        ensure!(
+            fs::canonicalize(&config.active_system)? == self.original_system
+                && fs::canonicalize(&config.system_profile)? == self.original_system,
+            "the original system could not be verified after recovery"
+        );
+        // Runtime recovery must proceed even if the owner edited or removed
+        // their working-tree lock while the switch ran.
+        if self.candidate.lock_hash != hash(&self.original_lock)
+            && file_hash(&config.flake_directory.join("flake.lock"))
+                .is_ok_and(|hash| hash == self.candidate.lock_hash)
+        {
+            install_lock(config, &self.original_lock)?;
         }
         self.restore_metadata(config)?;
         remove(&Self::path(config))

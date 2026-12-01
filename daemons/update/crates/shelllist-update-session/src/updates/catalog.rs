@@ -15,6 +15,11 @@ pub(crate) struct Entry {
     #[serde(skip)]
     pub manual_log: Option<PathBuf>,
 }
+/// Oldest finish time (Unix seconds) the history retention window keeps.
+pub(super) fn retention_cutoff() -> u64 {
+    (crate::time::unix_ms() / 1000).saturating_sub(shelllist_update_status::HISTORY_DAYS * 86400)
+}
+
 impl Entry {
     pub(super) fn is_problem(&self) -> bool {
         matches!(
@@ -221,7 +226,14 @@ impl<'a> Changes<'a> {
         if changes.failures.is_empty() && entry.is_problem() {
             changes.failures.push((job_key(entry), None));
         }
-        if entry.record.job.error.is_none()
+        if Self::job_recovered(entry) {
+            changes.recoveries.push(job_key(entry));
+        }
+        changes
+    }
+    /// A clean, successful run with nothing held or still incident-bearing.
+    fn job_recovered(entry: &Entry) -> bool {
+        entry.record.job.error.is_none()
             && !entry
                 .record
                 .components
@@ -231,10 +243,6 @@ impl<'a> Changes<'a> {
                 entry.outcome.as_str(),
                 "current" | "activated" | "staged" | "ready" | "approved" | "completed"
             )
-        {
-            changes.recoveries.push(job_key(entry));
-        }
-        changes
     }
 }
 
