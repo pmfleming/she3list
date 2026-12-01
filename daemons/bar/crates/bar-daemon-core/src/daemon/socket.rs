@@ -4,7 +4,8 @@ use crate::api::OBJECT_PATH;
 use anyhow::Result;
 use serde_json::Value;
 use shelllist_daemon_tokio::{
-    BasicCorrelation, JsonlListener, JsonlSocketConfig, LocalJsonlService, SocketSession,
+    BasicCorrelation, JsonPayload, JsonlListener, JsonlSocketConfig, LocalJsonlService,
+    SocketSession,
 };
 use std::sync::Arc;
 #[cfg(test)]
@@ -13,21 +14,35 @@ mod tests;
 struct Service(zbus::Connection);
 impl LocalJsonlService for Service {
     async fn call(&self, session: &SocketSession, method: &str, params: Value) -> Result<Value> {
+        Ok(match self.call_encoded(session, method, params).await? {
+            JsonPayload::Value(value) => value,
+            JsonPayload::Encoded(text) => serde_json::from_str(text.get())?,
+        })
+    }
+    /// The service already returns encoded JSON; the socket writes it as is
+    /// instead of parsing it into a value tree and encoding it again.
+    async fn call_encoded(
+        &self,
+        session: &SocketSession,
+        method: &str,
+        params: Value,
+    ) -> Result<JsonPayload> {
         let interface = self
             .0
             .object_server()
             .interface::<_, BarDaemon>(OBJECT_PATH)
             .await?;
         let daemon = interface.get().await;
-        Ok(serde_json::from_str(
-            &daemon
-                .call_owned(
-                    method,
-                    &params.to_string(),
-                    Some(Owner::Socket(session.clone())),
-                )
-                .await,
-        )?)
+        let reply = daemon
+            .call_owned(
+                method,
+                &params.to_string(),
+                Some(Owner::Socket(session.clone())),
+            )
+            .await;
+        Ok(JsonPayload::Encoded(
+            serde_json::value::RawValue::from_string(reply)?,
+        ))
     }
     async fn subscribe(&self, session: &SocketSession, streams: Vec<String>) -> Result<Value> {
         let interface = self

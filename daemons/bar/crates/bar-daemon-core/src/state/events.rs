@@ -57,10 +57,15 @@ impl Source {
     }
     pub(super) fn send(&self, event: DomainEvent) {
         let revision = self.metrics.events.fetch_add(1, Ordering::Relaxed) + 1;
-        let bytes = event.data.to_string().len() as u64;
-        let payload_bytes_total = self.metrics.bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
-        tracing::trace!(stream = %event.stream, events_total = revision, payload_bytes = bytes,
-            payload_bytes_total, "bar domain publication");
+        // Sizing a payload means serializing it; only pay for that when the
+        // trace that reports it is enabled (this runs under the snapshot lock).
+        if tracing::enabled!(tracing::Level::TRACE) {
+            let bytes = event.data.to_string().len() as u64;
+            let payload_bytes_total =
+                self.metrics.bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
+            tracing::trace!(stream = %event.stream, events_total = revision, payload_bytes = bytes,
+                payload_bytes_total, "bar domain publication");
+        }
         match &self.channel {
             Channel::State(sender) => {
                 sender.send_replace((revision, event));

@@ -92,9 +92,6 @@ impl Event {
     pub(crate) fn stream(&self) -> &str {
         &self.stream
     }
-    pub(crate) fn value(&self) -> &Value {
-        &self.value
-    }
     pub(crate) fn into_value(self) -> Value {
         self.value
     }

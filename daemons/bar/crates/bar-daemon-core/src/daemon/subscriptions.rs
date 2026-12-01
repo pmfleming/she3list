@@ -288,9 +288,10 @@ async fn forward_events(
 }
 
 async fn emit_event(emitter: &EventEmitter<'_>, event: Event) {
-    let stream = event.stream();
+    // Each subscriber already owns its envelope; hand it over, do not deep-copy it.
+    let stream = event.stream().to_owned();
     if let Err(error) = emitter
-        .emit(api::INTERFACE, stream, event.value().clone())
+        .emit(api::INTERFACE, &stream, event.into_value())
         .await
     {
         tracing::warn!(%stream, %error, "bar-api event could not be emitted");
