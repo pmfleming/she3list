@@ -9,7 +9,7 @@ use crate::{
     media::MediaService,
     state::StateStore,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
@@ -114,7 +114,7 @@ impl Fixture {
         .unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let serving = tokio::spawn(listener.serve(
-            Arc::new(Service(server)),
+            Arc::new(Service::new(&server).await.unwrap()),
             BasicCorrelation,
             JsonlSocketConfig::default(),
             async {

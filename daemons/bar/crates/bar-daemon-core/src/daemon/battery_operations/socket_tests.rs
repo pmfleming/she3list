@@ -18,8 +18,8 @@ struct Probe {
     cancelled: Arc<Notify>,
     settled: Arc<Semaphore>,
 }
-impl LocalJsonlService for Probe {
-    async fn call(
+impl Probe {
+    async fn call_value(
         &self,
         session: &SocketSession,
         method: &str,
@@ -41,6 +41,17 @@ impl LocalJsonlService for Probe {
                 settled.acquire().await.unwrap().forget();
                 api::error("outcome-unknown", "private fixture reconciled cancellation")
             }))
+    }
+}
+impl LocalJsonlService for Probe {
+    async fn call(
+        &self,
+        session: &SocketSession,
+        method: &str,
+        params: &serde_json::value::RawValue,
+    ) -> anyhow::Result<shelllist_daemon_tokio::JsonPayload> {
+        let params = serde_json::from_str(params.get())?;
+        Ok(self.call_value(session, method, params).await?.into())
     }
     async fn subscribe(&self, _: &SocketSession, _: Vec<String>) -> anyhow::Result<Value> {
         anyhow::bail!("unused")

@@ -2,75 +2,55 @@
 use super::{owner::Owner, subscriptions::BarDaemon};
 use crate::api::OBJECT_PATH;
 use anyhow::Result;
-use serde_json::Value;
 use shelllist_daemon_tokio::{
-    BasicCorrelation, JsonPayload, JsonlListener, JsonlSocketConfig, LocalJsonlService,
-    SocketSession,
+    BasicCorrelation, JsonlListener, JsonlSocketConfig, SocketSession, TextJsonlService,
+    TextService,
 };
 use std::sync::Arc;
+use zbus::object_server::InterfaceRef;
 #[cfg(test)]
 mod tests;
 
-struct Service(zbus::Connection);
-impl LocalJsonlService for Service {
-    async fn call(&self, session: &SocketSession, method: &str, params: Value) -> Result<Value> {
-        Ok(match self.call_encoded(session, method, params).await? {
-            JsonPayload::Value(value) => value,
-            JsonPayload::Encoded(text) => serde_json::from_str(text.get())?,
-        })
+/// Parameters reach `call_owned` as the client's text, and the service's
+/// reply text is written as is, without parsing it into a value tree and
+/// encoding it again on the connection's output task.
+struct Service(InterfaceRef<BarDaemon>);
+impl Service {
+    /// The interface must already be exported; it is resolved once, not per call.
+    async fn new(connection: &zbus::Connection) -> Result<TextService<Self>> {
+        Ok(TextService(Self(
+            connection
+                .object_server()
+                .interface::<_, BarDaemon>(OBJECT_PATH)
+                .await?,
+        )))
     }
-    /// The service already returns encoded JSON; the socket writes it as is
-    /// instead of parsing it into a value tree and encoding it again.
-    async fn call_encoded(
+}
+impl TextJsonlService for Service {
+    async fn call(
         &self,
         session: &SocketSession,
         method: &str,
-        params: Value,
-    ) -> Result<JsonPayload> {
-        let interface = self
-            .0
-            .object_server()
-            .interface::<_, BarDaemon>(OBJECT_PATH)
-            .await?;
-        let daemon = interface.get().await;
-        let reply = daemon
-            .call_owned(
-                method,
-                &params.to_string(),
+        params_json: &str,
+    ) -> Result<String> {
+        let daemon = self.0.get().await;
+        Ok(daemon
+            .call_owned(method, params_json, Some(Owner::Socket(session.clone())))
+            .await)
+    }
+    async fn subscribe(&self, session: &SocketSession, streams: Vec<String>) -> Result<String> {
+        let daemon = self.0.get().await;
+        Ok(daemon
+            .subscribe_owned(
+                streams,
                 Some(Owner::Socket(session.clone())),
+                session.clone().into(),
             )
-            .await;
-        Ok(JsonPayload::Encoded(
-            serde_json::value::RawValue::from_string(reply)?,
-        ))
+            .await)
     }
-    async fn subscribe(&self, session: &SocketSession, streams: Vec<String>) -> Result<Value> {
-        let interface = self
-            .0
-            .object_server()
-            .interface::<_, BarDaemon>(OBJECT_PATH)
-            .await?;
-        let daemon = interface.get().await;
-        Ok(serde_json::from_str(
-            &daemon
-                .subscribe_owned(
-                    streams,
-                    Some(Owner::Socket(session.clone())),
-                    session.clone().into(),
-                )
-                .await,
-        )?)
-    }
-    async fn cancel(&self, session: &SocketSession, id: &str) -> Result<Value> {
-        let interface = self
-            .0
-            .object_server()
-            .interface::<_, BarDaemon>(OBJECT_PATH)
-            .await?;
-        let daemon = interface.get().await;
-        Ok(serde_json::from_str(
-            &daemon.cancel_owned(id, Some(session.owner())).await,
-        )?)
+    async fn cancel(&self, session: &SocketSession, id: &str) -> Result<String> {
+        let daemon = self.0.get().await;
+        Ok(daemon.cancel_owned(id, Some(session.owner())).await)
     }
     async fn disconnected(&self, _: &SocketSession) {
         // Subscription and battery-operation lifetimes observe SocketSession::closed,
@@ -88,7 +68,7 @@ pub(super) async fn listen(
     JsonlListener::bind(std::path::Path::new(&runtime), component.name())
         .await?
         .serve(
-            Arc::new(Service(connection)),
+            Arc::new(Service::new(&connection).await?),
             BasicCorrelation,
             JsonlSocketConfig {
                 maximum_request_bytes: component.request_bytes(),

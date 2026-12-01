@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::owner::Owner;
 use serde_json::{Value, json};
-use shelllist_daemon_tokio::{EventEmitter, OwnedTaskRegistry, directed_emitter};
+use shelllist_daemon_tokio::{EventCorrelation, EventEmitter, OwnedTaskRegistry, directed_emitter};
 use tokio::sync::broadcast::error::RecvError;
 use zbus::{message::Header, object_server::SignalEmitter};
 
@@ -79,25 +79,29 @@ impl BarDaemon {
             Ok(admitted) => admitted,
             Err(response) => return response,
         };
-        let params: Value = match serde_json::from_str(params_json) {
-            Ok(value) => value,
-            Err(error) => {
-                return api::error("validation-error", format!("invalid params JSON: {error}"))
-                    .to_string();
-            }
-        };
+        // Search requests (catalogs up to the 32 MiB socket frame) decode
+        // straight from their text into typed requests: no value tree.
         if method.starts_with("search.") {
             let Some(owner) = lifetime.as_ref() else {
+                // Malformed text is still reported first, as before.
+                if let Err(error) = serde_json::from_str::<serde::de::IgnoredAny>(params_json) {
+                    return protocol::invalid_params_json(&error).to_string();
+                }
                 return api::error("owner-required", "search requires a transport owner")
                     .to_string();
             };
             let search = self.search.clone();
             let owner = owner.clone();
             let method = method.to_owned();
+            let params_json = params_json.to_owned();
             return admitted
-                .run(async move { search.call(&method, params, &owner).await })
+                .run(async move { search.call(&method, &params_json, &owner).await })
                 .await;
         }
+        let params: Value = match serde_json::from_str(params_json) {
+            Ok(value) => value,
+            Err(error) => return protocol::invalid_params_json(&error).to_string(),
+        };
         if matches!(
             method,
             "battery.operation.start" | "battery.operation.status" | "battery.operation.cancel"
@@ -286,10 +290,13 @@ async fn forward_events(
 }
 
 async fn emit_event(emitter: &EventEmitter<'_>, event: Event) {
-    // Each subscriber already owns its envelope; hand it over, do not deep-copy it.
+    // The envelope names this subscription; its data text is the one encoding
+    // shared by every subscriber of the publication, spliced in unparsed.
+    let event = event.into_shared();
     let stream = event.stream().to_owned();
+    let correlation = EventCorrelation::subscription(&event);
     if let Err(error) = emitter
-        .emit(api::INTERFACE, &stream, event.into_value())
+        .emit_shared(api::INTERFACE, event, correlation)
         .await
     {
         tracing::warn!(%stream, %error, "bar-api event could not be emitted");
@@ -306,6 +313,82 @@ mod tests {
     #[zbus::interface(name = "org.laufan.BarDaemon2")]
     impl Peer {
         fn ping(&self) {}
+    }
+
+    // Every subscriber of a publication writes the same data text; it is
+    // encoded once, not once per subscriber, and still reaches D-Bus peers.
+    #[tokio::test]
+    async fn subscribers_of_one_publication_share_one_encoding() {
+        const SUBSCRIBERS: usize = 4;
+        let state = StateStore::default();
+        let (server, client) = timeout(
+            Duration::from_secs(2),
+            crate::test_support::dbus_peer(|builder| builder.serve_at(api::OBJECT_PATH, Peer)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let proxy = zbus::Proxy::new(&client, api::BUS_NAME, api::OBJECT_PATH, api::INTERFACE)
+            .await
+            .unwrap();
+        let mut signals = proxy.receive_signal("Event").await.unwrap();
+        let mut forwarders = Vec::new();
+        for n in 0..SUBSCRIBERS {
+            let emitter = SignalEmitter::new(&server, api::OBJECT_PATH)
+                .unwrap()
+                .to_owned();
+            forwarders.push(tokio::spawn(forward_events(
+                state.clone(),
+                emitter.into(),
+                format!("sub-{n}"),
+                vec![protocol::stream::BATTERY.into()],
+            )));
+        }
+        let mut next = async || {
+            let message = timeout(Duration::from_secs(2), signals.next())
+                .await
+                .unwrap()
+                .unwrap();
+            let (stream, text): (String, String) = message.body().deserialize().unwrap();
+            assert_eq!(stream, protocol::stream::BATTERY);
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        for _ in 0..SUBSCRIBERS {
+            assert_eq!(next().await["event"], "subscribed");
+        }
+        // Observes the same publication, without writing it.
+        let mut observer = state.subscribe_domains(&[protocol::stream::BATTERY]);
+        state
+            .update_battery(crate::model::BatteryState {
+                available: true,
+                percentage: 42,
+                ..Default::default()
+            })
+            .await;
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..SUBSCRIBERS {
+            let event = next().await;
+            assert_eq!(event["event"], "changed");
+            assert_eq!(event["data"]["percentage"], 42);
+            seen.insert(event["subscription_id"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(
+            seen.len(),
+            SUBSCRIBERS,
+            "each envelope names its subscriber"
+        );
+        let published = observer.try_recv().unwrap();
+        assert_eq!(
+            published
+                .data
+                .encodings
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "{SUBSCRIBERS} subscribers, one encoding"
+        );
+        for forwarder in forwarders {
+            forwarder.abort();
+        }
     }
 
     #[tokio::test]

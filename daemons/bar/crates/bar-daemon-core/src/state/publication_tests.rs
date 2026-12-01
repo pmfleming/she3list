@@ -41,7 +41,7 @@ async fn snapshots_events_health_and_effect_observations_share_only_atomic_publi
     let receipt = crate::api::success(json!({"audio": {"volume_percent":42}, "acknowledged":true}));
     let reconciled = store.reconcile_reply(receipt.clone()).await;
     assert_eq!(reconciled["data"]["audio"], receipt["data"]["audio"]);
-    assert_eq!(reconciled["data"]["snapshot"]["audio"], latest.data);
+    assert_eq!(reconciled["data"]["snapshot"]["audio"], **latest.data);
     store
         .monitor_failed("audio", &[stream::AUDIO], "panicked")
         .await;
@@ -50,7 +50,7 @@ async fn snapshots_events_health_and_effect_observations_share_only_atomic_publi
     assert_eq!(unavailable.data["_publication"]["revision"], 4);
     assert_eq!(
         read_wire::snapshot(&store.snapshot().await)["data"]["snapshot"]["audio"],
-        unavailable.data
+        **unavailable.data
     );
     assert_eq!(
         read_wire::snapshot(&captured)["data"]["snapshot"]["audio"]["available"],
@@ -118,4 +118,42 @@ async fn bounded_transition_lag_recovers_current_state_not_missing_edges() {
         current["data"]["_publication"],
         serde_json::to_value(&baseline.publications[stream::BATTERY]).unwrap()
     );
+}
+
+// A publication nobody receives is counted but never projected or encoded;
+// later subscribers still start from the committed state and see only
+// later changes, for replaceable and ordered streams alike.
+#[tokio::test]
+async fn unreceived_publications_leave_later_subscribers_consistent() {
+    let store = StateStore::default();
+    for percent in [10, 20] {
+        store
+            .update_audio(AudioState {
+                volume_percent: percent,
+                ..Default::default()
+            })
+            .await;
+        store
+            .update_battery(BatteryState {
+                percentage: percent,
+                ..Default::default()
+            })
+            .await;
+    }
+    let (initial, mut events) = store
+        .snapshot_and_subscribe_domains(&[stream::AUDIO, stream::BATTERY])
+        .await;
+    assert_eq!(initial.audio.volume_percent, 20);
+    assert_eq!(initial.publications[stream::AUDIO].revision, 3);
+    assert!(events.try_recv().is_err(), "no stale publication surfaces");
+    store
+        .update_audio(AudioState {
+            volume_percent: 30,
+            ..Default::default()
+        })
+        .await;
+    let event = events.try_recv().unwrap();
+    assert_eq!(event.data["volume_percent"], 30);
+    assert_eq!(event.data["_publication"]["revision"], 4);
+    assert!(events.try_recv().is_err());
 }

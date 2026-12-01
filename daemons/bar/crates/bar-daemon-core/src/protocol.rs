@@ -96,6 +96,32 @@ pub(crate) fn decode_request<T: serde::de::DeserializeOwned>(
         )
     })
 }
+/// Malformed parameter text, reported before any method decodes it.
+pub(crate) fn invalid_params_json(error: &serde_json::Error) -> Value {
+    self::error("validation-error", format!("invalid params JSON: {error}"))
+}
+
+/// `decode_request` for parameters still in their JSON text: the request is
+/// read straight from the text, never through a value tree. Replies match the
+/// value path: malformed text first, then the typed error without a position.
+pub(crate) fn decode_request_text<T: serde::de::DeserializeOwned>(
+    params_json: &str,
+    method: &str,
+) -> Result<T, Value> {
+    serde_json::from_str(params_json).map_err(|error| {
+        if let Err(malformed) = serde_json::from_str::<serde::de::IgnoredAny>(params_json) {
+            return invalid_params_json(&malformed);
+        }
+        let message = error.to_string();
+        let position = format!(" at line {} column {}", error.line(), error.column());
+        let message = message.strip_suffix(&position).unwrap_or(&message);
+        self::error(
+            "validation-error",
+            format!("{method} parameters are invalid: {message}"),
+        )
+    })
+}
+
 pub(crate) fn error(code: &str, message: impl Into<String>) -> Value {
     shelllist_daemon_core::error(API, shelllist_daemon_core::ApiError::new(code, message))
 }

@@ -1,6 +1,7 @@
 //! Ephemeral, transport-owned result catalogs. No persistence or domain effects.
 use super::owner::Owner;
-use crate::api::{decode_request, error, success};
+use crate::api::{error, success};
+use crate::protocol::decode_request_text;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -86,13 +87,14 @@ impl Default for Search {
     }
 }
 impl Search {
-    pub(super) async fn call(&self, method: &str, params: Value, owner: &Owner) -> Value {
+    /// Requests decode from their text; a catalog never becomes a value tree.
+    pub(super) async fn call(&self, method: &str, params_json: &str, owner: &Owner) -> Value {
         if !owner.exists().await {
             return error("owner-lost", "search caller disconnected");
         }
         match method {
             "search.catalog" => {
-                let request = match decode_request::<CatalogRequest>(params, method) {
+                let request = match decode_request_text::<CatalogRequest>(params_json, method) {
                     Ok(request) => request,
                     Err(response) => return response,
                 };
@@ -214,7 +216,7 @@ impl Search {
             }
 
             "search.query" => {
-                let request = match decode_request::<QueryRequest>(params, method) {
+                let request = match decode_request_text::<QueryRequest>(params_json, method) {
                     Ok(request) => request,
                     Err(response) => return response,
                 };
@@ -253,7 +255,7 @@ impl Search {
                 result.unwrap_or_else(|_| error("internal-error", "search worker failed"))
             }
             "search.release" => {
-                let request = match decode_request::<ReleaseRequest>(params, method) {
+                let request = match decode_request_text::<ReleaseRequest>(params_json, method) {
                     Ok(request) => request,
                     Err(response) => return response,
                 };
@@ -297,7 +299,13 @@ fn prepare_catalog(request: CatalogRequest) -> Result<(String, Catalog), Value> 
             "search catalog exceeds its bounds",
         ));
     }
-    let fingerprint = Sha256::digest(serde_json::to_vec(&request.items).unwrap()).into();
+    // The canonical encoding of the typed items, streamed into the digest
+    // rather than collected into a buffer. Raw request text would not do: it
+    // differs between equal catalogs (key order, spacing, escapes, number
+    // spelling), so an idempotent replay could be refused as stale.
+    let mut digest = DigestWriter(Sha256::new());
+    serde_json::to_writer(&mut digest, &request.items).expect("serializable search items");
+    let fingerprint = digest.0.finalize().into();
     let prepared = Arc::new(PreparedCatalog::new(&request.items));
     Ok((
         request.owner,
@@ -308,6 +316,17 @@ fn prepare_catalog(request: CatalogRequest) -> Result<(String, Catalog), Value> 
             prepared,
         },
     ))
+}
+
+struct DigestWriter(Sha256);
+impl std::io::Write for DigestWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn valid_owner(owner: &str) -> bool {

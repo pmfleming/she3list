@@ -44,8 +44,13 @@ fn audit(path: &Path, event: &str, case: &str) {
     .unwrap();
 }
 
-impl LocalJsonlService for Runtime {
-    async fn call(&self, session: &SocketSession, method: &str, params: Value) -> Result<Value> {
+impl Runtime {
+    async fn call_value(
+        &self,
+        session: &SocketSession,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
         match method {
             "fixture.battery.start" => {
                 let case = params["case"].as_str().context("fixture case")?;
@@ -139,6 +144,17 @@ impl LocalJsonlService for Runtime {
             // effects, application launch, host services or battery helpers.
             _ => bail!("private runtime refuses method {method}"),
         }
+    }
+}
+impl LocalJsonlService for Runtime {
+    async fn call(
+        &self,
+        session: &SocketSession,
+        method: &str,
+        params: &serde_json::value::RawValue,
+    ) -> anyhow::Result<shelllist_daemon_tokio::JsonPayload> {
+        let params = serde_json::from_str(params.get())?;
+        Ok(self.call_value(session, method, params).await?.into())
     }
     async fn subscribe(&self, session: &SocketSession, streams: Vec<String>) -> Result<Value> {
         ensure!(

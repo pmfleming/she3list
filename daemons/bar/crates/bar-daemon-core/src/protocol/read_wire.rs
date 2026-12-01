@@ -1,10 +1,10 @@
 //! Read-only bar-api v1 envelopes, shared by live dispatch and contract fixtures.
-use serde::Serialize;
-use serde_json::{Value, to_value};
+use serde_json::{Value, to_value, value::RawValue};
 use shelllist_daemon_core::{
     ApiIdentity, Correlation,
-    wire::{Event as Envelope, Gap},
+    wire::{Gap, SharedEvent},
 };
+use std::sync::Arc;
 
 use super::{NAME, VERSION, stream};
 use crate::{model::BarSnapshot, state::DomainEvent};
@@ -48,53 +48,60 @@ impl Kind {
 }
 
 /// The signal stream and envelope stream come from the same constructor.
-pub(crate) struct Event {
-    stream: String,
-    value: Value,
-}
+/// Its data is JSON text: a publication's subscribers share one encoding.
+pub(crate) struct Event(SharedEvent);
 
 impl Event {
-    fn new(stream: String, kind: Kind, subscription_id: &str, data: impl Serialize) -> Self {
-        let value = Envelope::new(
+    fn new(stream: &str, kind: Kind, subscription_id: &str, data: Arc<RawValue>) -> Self {
+        Self(SharedEvent::new(
             ApiIdentity::new(NAME, VERSION as u32),
-            &stream,
+            stream,
             kind.as_str(),
             Correlation::Subscription(subscription_id),
             data,
-        )
-        .into_value()
-        .expect("serializable bar event");
-        Self { stream, value }
+        ))
     }
 
     pub(crate) fn subscribed(stream: &str, subscription_id: &str, snapshot: &BarSnapshot) -> Self {
         Self::new(
-            stream.into(),
+            stream,
             Kind::Subscribed,
             subscription_id,
-            initial_stream_data(stream, snapshot),
+            encode(&initial_stream_data(stream, snapshot)),
         )
     }
 
     pub(crate) fn changed(subscription_id: &str, event: DomainEvent) -> Self {
-        Self::new(event.stream, Kind::Changed, subscription_id, event.data)
-    }
-
-    pub(crate) fn lagged(stream: &str, subscription_id: &str, missed: u64) -> Self {
         Self::new(
-            stream.into(),
-            Kind::Lagged,
+            &event.stream,
+            Kind::Changed,
             subscription_id,
-            Gap::lagged(missed),
+            event.data.encoded(),
         )
     }
 
+    pub(crate) fn lagged(stream: &str, subscription_id: &str, missed: u64) -> Self {
+        let gap = to_value(Gap::lagged(missed)).expect("serializable gap");
+        Self::new(stream, Kind::Lagged, subscription_id, encode(&gap))
+    }
+
     pub(crate) fn stream(&self) -> &str {
-        &self.stream
+        self.0.stream()
     }
+    pub(crate) fn into_shared(self) -> SharedEvent {
+        self.0
+    }
+    /// For contract fixtures: the envelope as a value tree.
     pub(crate) fn into_value(self) -> Value {
-        self.value
+        to_value(&self.0).expect("bar event as a value")
     }
+}
+
+/// A value tree's text, keys sorted, as the envelopes have always carried it.
+fn encode(value: &Value) -> Arc<RawValue> {
+    serde_json::value::to_raw_value(value)
+        .expect("serializable bar event data")
+        .into()
 }
 
 pub(crate) struct StreamSpec {

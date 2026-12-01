@@ -44,7 +44,7 @@ impl Source {
                     0,
                     DomainEvent {
                         stream: stream.into(),
-                        data: serde_json::Value::Null,
+                        data: super::DomainData::new(serde_json::Value::Null),
                     },
                 ))
                 .0,
@@ -55,12 +55,33 @@ impl Source {
             metrics: Arc::default(),
         }
     }
+    /// Receivers that would observe a publication now. Subscriptions made
+    /// under the snapshot lock cannot appear while a publication holds it.
+    pub(super) fn has_receivers(&self) -> bool {
+        match &self.channel {
+            Channel::State(sender) => sender.receiver_count() > 0,
+            Channel::Transitions(sender) => sender.receiver_count() > 0,
+        }
+    }
+    /// Count a publication that nobody receives. A receiver registered later
+    /// starts from its revision, so it never sees this one as coalesced.
+    pub(super) fn skip(&self) {
+        let revision = self.metrics.events.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Channel::State(sender) = &self.channel {
+            // Not a change: the stale data is never read without one.
+            sender.send_if_modified(|(current, _)| {
+                *current = revision;
+                false
+            });
+        }
+    }
     pub(super) fn send(&self, event: DomainEvent) {
         let revision = self.metrics.events.fetch_add(1, Ordering::Relaxed) + 1;
-        // Sizing a payload means serializing it; only pay for that when the
+        // Sizing a payload means encoding it; only pay for that when the
         // trace that reports it is enabled (this runs under the snapshot lock).
+        // Subscribers then reuse that encoding.
         if tracing::enabled!(tracing::Level::TRACE) {
-            let bytes = event.data.to_string().len() as u64;
+            let bytes = event.data.encoded().get().len() as u64;
             let payload_bytes_total =
                 self.metrics.bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
             tracing::trace!(stream = %event.stream, events_total = revision, payload_bytes = bytes,

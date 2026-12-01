@@ -22,10 +22,55 @@ use crate::model::{
     TimezoneState, UpdateState, WorkAreaState, WorkspaceState,
 };
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DomainEvent {
     pub stream: String,
-    pub data: Value,
+    /// Shared by every receiver of this publication.
+    pub data: Arc<DomainData>,
+}
+
+/// One publication's domain data. Subscribers that write it share a single
+/// encoding, made by the first of them, outside the snapshot lock.
+#[derive(Debug)]
+pub(crate) struct DomainData {
+    value: Value,
+    encoded: std::sync::OnceLock<Arc<serde_json::value::RawValue>>,
+    #[cfg(test)]
+    pub(crate) encodings: std::sync::atomic::AtomicUsize,
+}
+impl DomainData {
+    pub(crate) fn new(value: Value) -> Arc<Self> {
+        Arc::new(Self {
+            value,
+            encoded: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            encodings: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+    /// The data as JSON text, encoded on first use. A value tree writes its
+    /// keys sorted, as the per-subscriber envelopes this replaces did.
+    pub(crate) fn encoded(&self) -> Arc<serde_json::value::RawValue> {
+        self.encoded
+            .get_or_init(|| {
+                #[cfg(test)]
+                self.encodings.fetch_add(1, Ordering::Relaxed);
+                serde_json::value::to_raw_value(&self.value)
+                    .expect("serializable domain data")
+                    .into()
+            })
+            .clone()
+    }
+}
+impl std::ops::Deref for DomainData {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        &self.value
+    }
+}
+impl PartialEq for DomainData {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
 }
 
 /// Subscription-scoped demand belongs to the store, not the worker it gates.
@@ -476,17 +521,26 @@ impl StateStore {
     }
 
     // Called under the snapshot write lock: subscription and commit order agree.
+    // The projection is taken here; its text is encoded later, once, by the
+    // first subscriber that writes it.
     fn publish(&self, snapshot: &mut BarSnapshot, stream: &str) {
         snapshot
             .publications
             .get_mut(stream)
             .expect("registered publication")
             .advance();
+        let source = &self.events[stream];
+        // With no receiver (subscriptions register under this lock) nobody
+        // can observe the data, so it is not even projected.
+        if !source.has_receivers() {
+            source.skip();
+            return;
+        }
         let mut data = crate::protocol::read_wire::initial_stream_data(stream, snapshot);
         self.unhealthy(stream, &mut data);
-        self.events[stream].send(DomainEvent {
+        source.send(DomainEvent {
             stream: stream.into(),
-            data,
+            data: DomainData::new(data),
         });
     }
 }

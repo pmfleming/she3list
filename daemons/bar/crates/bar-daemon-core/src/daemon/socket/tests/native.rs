@@ -2,6 +2,7 @@
 //! by the release package. No monitors, hardware helpers or host buses are started.
 use super::*;
 use anyhow::{Context, ensure};
+use shelllist_daemon_tokio::LocalJsonlService;
 use std::{collections::HashSet, os::unix::fs::PermissionsExt, sync::Mutex};
 
 #[derive(Default)]
@@ -13,12 +14,17 @@ struct Audit {
     disconnects: usize,
 }
 struct ReadOnlyProbe {
-    service: Service,
+    service: shelllist_daemon_tokio::TextService<Service>,
     state: StateStore,
     audit: Arc<Mutex<Audit>>,
 }
 impl LocalJsonlService for ReadOnlyProbe {
-    async fn call(&self, session: &SocketSession, method: &str, params: Value) -> Result<Value> {
+    async fn call(
+        &self,
+        session: &SocketSession,
+        method: &str,
+        params: &serde_json::value::RawValue,
+    ) -> Result<shelllist_daemon_tokio::JsonPayload> {
         // Fail before dispatch if the probe ever attempts an effect.
         ensure!(
             method == "bar.snapshot",
@@ -118,7 +124,7 @@ async fn native_quickshell_bar_socket_acceptance() -> Result<()> {
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let serving = tokio::spawn(listener.serve(
         Arc::new(ReadOnlyProbe {
-            service: Service(server),
+            service: Service::new(&server).await?,
             state: state.clone(),
             audit: audit.clone(),
         }),

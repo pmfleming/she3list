@@ -75,7 +75,7 @@ async fn dispatch_preserves_projection_publication_validation_and_failure_fences
     assert_eq!(configured["data"]["theme"], resolved["data"]["theme"]);
     assert!(configured["data"]["theme"].get("_publication").is_none());
     assert_eq!(
-        events.try_recv().unwrap().data,
+        **events.try_recv().unwrap().data,
         configured["data"]["snapshot"]["theme"]
     );
     assert_eq!(

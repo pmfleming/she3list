@@ -14,12 +14,13 @@ impl LocalJsonlService for Probe {
         &self,
         session: &SocketSession,
         method: &str,
-        params: Value,
-    ) -> anyhow::Result<Value> {
+        params: &serde_json::value::RawValue,
+    ) -> anyhow::Result<shelllist_daemon_tokio::JsonPayload> {
         Ok(self
             .0
-            .call(method, params, &Owner::Socket(session.clone()))
-            .await)
+            .call(method, params.get(), &Owner::Socket(session.clone()))
+            .await
+            .into())
     }
     async fn subscribe(&self, _: &SocketSession, _: Vec<String>) -> anyhow::Result<Value> {
         anyhow::bail!("unused")
@@ -191,7 +192,8 @@ async fn preparation_does_not_hold_store_lock_and_release_fences_its_result() {
             search
                 .call(
                     "search.catalog",
-                    json!({"owner":"pending","revision":1,"items":[{"key":"one","title":"One"}]}),
+                    &json!({"owner":"pending","revision":1,"items":[{"key":"one","title":"One"}]})
+                        .to_string(),
                     &owner,
                 )
                 .await
@@ -206,7 +208,11 @@ async fn preparation_does_not_hold_store_lock_and_release_fences_its_result() {
     .unwrap();
     let released = timeout(
         Duration::from_secs(2),
-        search.call("search.release", json!({"owner":"pending"}), &owner),
+        search.call(
+            "search.release",
+            &json!({"owner":"pending"}).to_string(),
+            &owner,
+        ),
     )
     .await
     .unwrap();
@@ -217,4 +223,33 @@ async fn preparation_does_not_hold_store_lock_and_release_fences_its_result() {
         "catalog-released"
     );
     assert!(search.catalogs.lock().unwrap().clients[owner.name()].is_empty());
+}
+
+// Search requests decode from their text. Replies must match the value path
+// they replaced: the generic parse into a tree, then `decode_request`.
+#[test]
+fn text_decoding_reports_what_value_decoding_reported() {
+    use crate::protocol::{decode_request, decode_request_text, invalid_params_json};
+    let previous = |text: &str| match serde_json::from_str::<Value>(text) {
+        Err(error) => Err(invalid_params_json(&error)),
+        Ok(params) => decode_request::<CatalogRequest>(params, "search.catalog").map(|_| ()),
+    };
+    for text in [
+        r#"{"owner":"o","revision":1,"items":[{"key":"a","title":"A"}]}"#,
+        "null",
+        "[]",
+        r#"{"owner":"o"}"#,
+        r#"{"owner":5,"revision":1,"items":[]}"#,
+        r#"{"owner":"o","revision":1,"items":[],"extra":true}"#,
+        r#"{"owner":"o","revision":-1,"items":[]}"#,
+        r#"{"owner":"o","revision":12345678901234567890123,"items":[]}"#,
+        r#"{"owner":"o","revision":1,"items":[{"key":"a"}]}"#,
+        "{\n  \"owner\": \"o\",\n  \"revision\": \"1\",\n  \"items\": []\n}",
+        r#"{"owner":"o","revision":1,"items":[}"#,
+        r#"{"owner":"o""#,
+        "",
+    ] {
+        let current = decode_request_text::<CatalogRequest>(text, "search.catalog").map(|_| ());
+        assert_eq!(current, previous(text), "{text}");
+    }
 }
