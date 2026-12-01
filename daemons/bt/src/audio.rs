@@ -1,7 +1,6 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::{HashMap, HashSet},
-    io::Cursor,
     rc::Rc,
     sync::Once,
     time::Duration,
@@ -14,14 +13,19 @@ use pw::{
     metadata::Metadata,
     node::{Node, NodeState},
     proxy::Listener,
+    registry::RegistryRc,
+    spa::utils::dict::DictRef,
     types::ObjectType,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 mod profile;
+mod route;
 mod wait;
 use profile::parse_profile;
+pub use profile::set_profile;
+pub use route::{DefaultRouteOutcome, set_default_node};
 use wait::Completion;
 
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(8);
@@ -144,7 +148,7 @@ impl PolicyRequest {
             set_profile(&device, profile).context(PolicyMutationFailed)?;
         }
         if self.switch_output {
-            set_default_sink(&self.adapter, &self.address).context(PolicyMutationFailed)?;
+            route::set_default_sink(&self.adapter, &self.address).context(PolicyMutationFailed)?;
         }
         Ok(())
     }
@@ -195,6 +199,7 @@ struct Defaults {
 
 type DeviceEndpoints = HashMap<u32, AudioEndpoint>;
 
+type Global<'a> = pw::registry::GlobalObject<&'a DictRef>;
 type ChangeCallback = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 fn initialize() {
@@ -202,7 +207,7 @@ fn initialize() {
     INITIALIZE.call_once(pw::init);
 }
 
-fn monitor_relevant(global: &pw::registry::GlobalObject<&pw::spa::utils::dict::DictRef>) -> bool {
+fn monitor_relevant(global: &Global<'_>) -> bool {
     match global.type_ {
         ObjectType::Device => global
             .props
@@ -221,8 +226,8 @@ fn monitor_relevant(global: &pw::registry::GlobalObject<&pw::spa::utils::dict::D
 }
 
 fn bind_monitor_object(
-    registry: &pw::registry::RegistryRc,
-    global: &pw::registry::GlobalObject<&pw::spa::utils::dict::DictRef>,
+    registry: &RegistryRc,
+    global: &Global<'_>,
     objects: &Rc<RefCell<Objects>>,
     event: ChangeCallback,
 ) -> Result<()> {
@@ -360,66 +365,6 @@ pub fn probe() -> Result<Vec<AudioDevice>> {
     Ok(state.finish())
 }
 
-/// Make this Bluetooth device's sink the PipeWire default; performs blocking I/O.
-pub fn set_default_sink(adapter: &str, address: &str) -> Result<DefaultRouteOutcome> {
-    set_default_endpoint(adapter, address, EndpointKind::Sink)
-}
-
-/// Make this Bluetooth device's source the PipeWire default; performs blocking I/O.
-pub fn set_default_source(adapter: &str, address: &str) -> Result<DefaultRouteOutcome> {
-    set_default_endpoint(adapter, address, EndpointKind::Source)
-}
-
-fn set_default_endpoint(
-    adapter: &str,
-    address: &str,
-    kind: EndpointKind,
-) -> Result<DefaultRouteOutcome> {
-    let devices = probe()?;
-    let device = devices
-        .iter()
-        .find(|device| device.adapter == adapter && device.address.eq_ignore_ascii_case(address))
-        .context("Bluetooth audio device is unavailable")?;
-    let endpoint = match kind {
-        EndpointKind::Sink => device.sink.as_ref(),
-        EndpointKind::Source => device.source.as_ref(),
-    }
-    .context("requested Bluetooth audio endpoint is unavailable")?;
-    if endpoint.name.is_empty() {
-        anyhow::bail!("requested Bluetooth audio endpoint has no PipeWire node name");
-    }
-    set_default_node(device, endpoint)
-}
-
-/// Separately observed configured preference and effective policy-selected route.
-#[derive(Debug, Default, Clone, Copy, Serialize)]
-pub struct DefaultRouteOutcome {
-    pub configured: bool,
-    pub effective: bool,
-}
-
-impl DefaultRouteOutcome {
-    fn confirmed(&self, written: bool) -> bool {
-        written && self.configured && self.effective
-    }
-
-    fn observe(
-        &mut self,
-        kind: EndpointKind,
-        expected: &str,
-        key: Option<&str>,
-        value: Option<&str>,
-    ) {
-        let matches = value.and_then(default_node_name).as_deref() == Some(expected);
-        match key {
-            Some(key) if key == configured_default_key(kind) => self.configured = matches,
-            Some(key) if key == effective_default_key(kind) => self.effective = matches,
-            None => *self = Self::default(),
-            _ => {}
-        }
-    }
-}
-
 /// Only transport identity crosses into callbacks, not a cloned device snapshot.
 struct DeviceIdentity {
     id: u32,
@@ -439,384 +384,10 @@ impl From<&AudioDevice> for DeviceIdentity {
     }
 }
 
-struct RouteChange {
-    device: DeviceIdentity,
-    node_id: u32,
-    node_serial: Option<u64>,
-    name: String,
-    kind: EndpointKind,
-    completion: Completion,
-    outcome: RefCell<DefaultRouteOutcome>,
-    device_seen: Cell<bool>,
-    node_seen: Cell<bool>,
-    written: Cell<bool>,
-    metadata_id: Cell<Option<u32>>,
-    metadata: RefCell<Option<Rc<Metadata>>>,
-}
-
-impl RouteChange {
-    fn confirm(&self) {
-        if self.outcome.borrow().confirmed(self.written.get()) {
-            self.completion.succeed();
-        }
-    }
-
-    fn write_if_ready(&self) {
-        if !self.device_seen.get()
-            || !self.node_seen.get()
-            || self.written.get()
-            || self.completion.failed()
-        {
-            return;
-        }
-        let metadata = self.metadata.borrow();
-        let Some(metadata) = metadata.as_ref() else {
-            return;
-        };
-        self.written.set(true);
-        metadata.set_property(
-            0,
-            configured_default_key(self.kind),
-            Some("Spa:String:JSON"),
-            Some(&serde_json::json!({ "name": self.name }).to_string()),
-        );
-        self.confirm();
-    }
-
-    fn bind_device(
-        self: &Rc<Self>,
-        registry: &pw::registry::RegistryRc,
-        global: &pw::registry::GlobalObject<&pw::spa::utils::dict::DictRef>,
-        objects: &mut Objects,
-    ) -> Result<()> {
-        let device = registry
-            .bind::<Device, _>(global)
-            .context("bind PipeWire routing device")?;
-        let state = Rc::clone(self);
-        let listener = device
-            .add_listener_local()
-            .info(move |info| {
-                let Some(properties) = info.props() else {
-                    return;
-                };
-                if !device_properties_match(
-                    &state.device.adapter,
-                    &state.device.address,
-                    properties,
-                ) {
-                    state
-                        .completion
-                        .fail("PipeWire routing device changed identity");
-                    return;
-                }
-                state.device_seen.set(true);
-                state.write_if_ready();
-            })
-            .register();
-        objects.retain(global.id, device, listener);
-        Ok(())
-    }
-
-    fn bind_metadata(
-        self: &Rc<Self>,
-        registry: &pw::registry::RegistryRc,
-        global: &pw::registry::GlobalObject<&pw::spa::utils::dict::DictRef>,
-        objects: &mut Objects,
-    ) -> Result<()> {
-        if let Some(previous) = self.metadata_id.replace(Some(global.id)) {
-            objects.remove(previous);
-        }
-        let metadata = Rc::new(
-            registry
-                .bind::<Metadata, _>(global)
-                .context("bind PipeWire default metadata")?,
-        );
-        let state = Rc::clone(self);
-        let listener = metadata
-            .add_listener_local()
-            .property(move |subject, key, _, value| {
-                if subject == 0 {
-                    state
-                        .outcome
-                        .borrow_mut()
-                        .observe(state.kind, &state.name, key, value);
-                    state.confirm();
-                }
-                0
-            })
-            .register();
-        *self.metadata.borrow_mut() = Some(Rc::clone(&metadata));
-        // Listeners live outside state so their Rc callbacks cannot form a cycle.
-        objects.retain(global.id, metadata, listener);
-        Ok(())
-    }
-
-    fn observe(
-        self: &Rc<Self>,
-        registry: &pw::registry::RegistryRc,
-        global: &pw::registry::GlobalObject<&pw::spa::utils::dict::DictRef>,
-        objects: &mut Objects,
-    ) -> Result<()> {
-        match global.type_ {
-            ObjectType::Device if object_matches(global, self.device.id, self.device.serial) => {
-                self.bind_device(registry, global, objects)?;
-            }
-            ObjectType::Node if object_matches(global, self.node_id, self.node_serial) => {
-                anyhow::ensure!(
-                    global.props.is_some_and(|props| {
-                        props.get("device.id").and_then(|id| id.parse::<u32>().ok())
-                            == Some(self.device.id)
-                            && props.get("node.name") == Some(self.name.as_str())
-                            && endpoint_kind(props.get("media.class")) == Some(self.kind)
-                    }),
-                    "PipeWire endpoint changed identity"
-                );
-                self.node_seen.set(true);
-            }
-            ObjectType::Metadata
-                if global.props.and_then(|props| props.get("metadata.name")) == Some("default") =>
-            {
-                self.bind_metadata(registry, global, objects)?;
-            }
-            _ => {}
-        }
-        // Serial checks alone do not protect against server restarts: device
-        // info must also confirm the adapter/address before any write.
-        self.write_if_ready();
-        Ok(())
-    }
-}
-
-/// Route to a current public endpoint after validating its device and object serials.
-pub fn set_default_node(
-    target: &AudioDevice,
-    endpoint: &AudioEndpoint,
-) -> Result<DefaultRouteOutcome> {
-    anyhow::ensure!(
-        target.serial.is_some()
-            && !target.adapter.is_empty()
-            && endpoint.serial.is_some()
-            && !endpoint.name.is_empty()
-            && !endpoint.internal
-            && target
-                .endpoints
-                .iter()
-                .any(|node| node.pipewire_id == endpoint.pipewire_id
-                    && node.serial == endpoint.serial),
-        "PipeWire endpoint identity is unavailable or does not belong to this device"
-    );
-    let session = pipewire_session()?;
-    let completion = Completion::new(&session.main_loop);
-    let _core_listener = completion.watch_core(&session.core);
-    let state = Rc::new(RouteChange {
-        device: target.into(),
-        node_id: endpoint.pipewire_id,
-        node_serial: endpoint.serial,
-        name: endpoint.name.clone(),
-        kind: endpoint.kind,
-        completion: completion.clone(),
-        outcome: RefCell::default(),
-        device_seen: Cell::new(false),
-        node_seen: Cell::new(false),
-        written: Cell::new(false),
-        metadata_id: Cell::new(None),
-        metadata: RefCell::default(),
-    });
-    let observed = Rc::clone(&state);
-    let removed = Rc::clone(&state);
-    let registry_weak = session.registry.downgrade();
-    let objects = RefCell::new(Objects::default());
-    let _registry_listener = session
-        .registry
-        .add_listener_local()
-        .global(move |global| {
-            if let Some(registry) = registry_weak.upgrade()
-                && let Err(error) = observed.observe(&registry, global, &mut objects.borrow_mut())
-            {
-                observed.completion.fail(format!("{error:#}"));
-            }
-        })
-        .global_remove(move |id| {
-            if removed.metadata_id.get() == Some(id)
-                || id == removed.device.id
-                || id == removed.node_id
-            {
-                removed
-                    .completion
-                    .fail("PipeWire routing target or default metadata disappeared");
-            }
-        })
-        .register();
-    completion.wait(OPERATION_TIMEOUT)?;
-    let outcome = *state.outcome.borrow();
-    anyhow::ensure!(
-        state.written.get() && outcome.configured,
-        "PipeWire did not confirm the requested default before the deadline (target may have disappeared)"
-    );
-    Ok(outcome)
-}
-
-/// Activate a profile on the adapter-scoped, serial-validated device and confirm it.
-/// Returns an error if the device/profile disappears or activation is not observed.
-pub fn set_profile(target: &AudioDevice, index: u32) -> Result<()> {
-    anyhow::ensure!(
-        target.serial.is_some() && !target.adapter.is_empty(),
-        "PipeWire device identity is unavailable"
-    );
-    let bytes = profile_parameter(index)?;
-    let session = pipewire_session()?;
-    let registry = &session.registry;
-    let registry_weak = registry.downgrade();
-    let completion = Completion::new(&session.main_loop);
-    let _core_listener = completion.watch_core(&session.core);
-    let change = Rc::new(ProfileChange {
-        target: DeviceIdentity::from(target),
-        index,
-        bytes,
-        completion: completion.clone(),
-        written: Cell::new(false),
-    });
-    let target_id = Rc::new(Cell::new(None));
-    let removed_id = target_id.clone();
-    let removed = completion.clone();
-    let objects = RefCell::new(Objects::default());
-    let _registry_listener = registry
-        .add_listener_local()
-        .global(move |global| {
-            if global.type_ != ObjectType::Device
-                || !object_matches(global, change.target.id, change.target.serial)
-            {
-                return;
-            }
-            let Some(registry) = registry_weak.upgrade() else {
-                return;
-            };
-            target_id.set(Some(global.id));
-            if let Err(error) = apply_profile(&registry, global, &change, &objects) {
-                change
-                    .completion
-                    .fail(format!("apply PipeWire Bluetooth profile: {error:#}"));
-            }
-        })
-        .global_remove(move |id| {
-            if removed_id.get() == Some(id) {
-                removed.fail("PipeWire Bluetooth device disappeared during profile change");
-            }
-        })
-        .register();
-    if !completion.wait(OPERATION_TIMEOUT)? {
-        anyhow::bail!(
-            "PipeWire profile activation was not observed before the deadline; the write may still complete"
-        );
-    }
-    Ok(())
-}
-
-fn profile_parameter(index: u32) -> Result<Vec<u8>> {
-    use pw::spa::pod::{Object, Property, Value, serialize::PodSerializer};
-
-    let index = i32::try_from(index).context("PipeWire profile index exceeds i32")?;
-    let value = Value::Object(Object {
-        type_: pw::spa::sys::SPA_TYPE_OBJECT_ParamProfile,
-        id: pw::spa::sys::SPA_PARAM_Profile,
-        properties: vec![
-            Property::new(pw::spa::sys::SPA_PARAM_PROFILE_index, Value::Int(index)),
-            Property::new(pw::spa::sys::SPA_PARAM_PROFILE_save, Value::Bool(true)),
-        ],
-    });
-    Ok(PodSerializer::serialize(Cursor::new(Vec::new()), &value)
-        .context("serialize PipeWire profile parameter")?
-        .0
-        .into_inner())
-}
-
-// One operation state is shared by all bindings/callbacks. A write is recorded
-// only after the writer runs successfully; any terminal failure prevents replay.
-struct ProfileChange {
-    target: DeviceIdentity,
-    index: u32,
-    bytes: Vec<u8>,
-    completion: Completion,
-    written: Cell<bool>,
-}
-
-impl ProfileChange {
-    fn info(
-        &self,
-        properties: Option<&pw::spa::utils::dict::DictRef>,
-        write: impl FnOnce() -> Result<()>,
-    ) {
-        if self.completion.failed() {
-            return;
-        }
-        let Some(properties) = properties else { return };
-        if !device_properties_match(&self.target.adapter, &self.target.address, properties) {
-            self.completion
-                .fail("PipeWire Bluetooth device changed identity");
-            return;
-        }
-        if self.written.get() {
-            return;
-        }
-        match write() {
-            Ok(()) => self.written.set(true),
-            Err(error) => self
-                .completion
-                .fail(format!("write PipeWire profile: {error:#}")),
-        }
-    }
-
-    fn observe(&self, parameter: pw::spa::param::ParamType, pod: Option<&pw::spa::pod::Pod>) {
-        if self.written.get()
-            && parameter == pw::spa::param::ParamType::Profile
-            && pod
-                .and_then(parse_profile)
-                .is_some_and(|profile| profile.index == self.index)
-        {
-            self.completion.succeed();
-        }
-    }
-}
-
-fn apply_profile(
-    registry: &pw::registry::RegistryRc,
-    global: &pw::registry::GlobalObject<&pw::spa::utils::dict::DictRef>,
-    change: &Rc<ProfileChange>,
-    objects: &RefCell<Objects>,
-) -> Result<()> {
-    let device = Rc::new(
-        registry
-            .bind::<Device, _>(global)
-            .context("bind PipeWire device for profile change")?,
-    );
-    let weak = Rc::downgrade(&device);
-    let checked = Rc::clone(change);
-    let applied = Rc::clone(change);
-    let listener = device
-        .add_listener_local()
-        .info(move |info| {
-            checked.info(info.props(), || {
-                let device = weak
-                    .upgrade()
-                    .context("PipeWire profile device disappeared")?;
-                let pod = pw::spa::pod::Pod::from_bytes(&checked.bytes)
-                    .context("decode serialized PipeWire profile parameter")?;
-                device.set_param(pw::spa::param::ParamType::Profile, 0, pod);
-                Ok(())
-            })
-        })
-        .param(move |_, parameter, _, _, pod| applied.observe(parameter, pod))
-        .register();
-    // Rebinding must retain observations even after this operation has written.
-    device.subscribe_params(&[pw::spa::param::ParamType::Profile]);
-    objects.borrow_mut().retain(global.id, device, listener);
-    Ok(())
-}
-
 struct PipewireSession {
     main_loop: pw::main_loop::MainLoopRc,
     core: pw::core::CoreRc,
-    registry: pw::registry::RegistryRc,
+    registry: RegistryRc,
 }
 
 impl PipewireSession {
@@ -872,11 +443,7 @@ struct ProbeState {
 }
 
 impl ProbeState {
-    fn bind_global(
-        &self,
-        registry: &pw::registry::RegistryRc,
-        global: &pw::registry::GlobalObject<&pw::spa::utils::dict::DictRef>,
-    ) {
+    fn bind_global(&self, registry: &RegistryRc, global: &Global<'_>) {
         let Some(properties) = global.props else {
             return;
         };
@@ -892,12 +459,7 @@ impl ProbeState {
         }
     }
 
-    fn bind_device(
-        &self,
-        registry: &pw::registry::RegistryRc,
-        global: &pw::registry::GlobalObject<&pw::spa::utils::dict::DictRef>,
-        properties: &pw::spa::utils::dict::DictRef,
-    ) {
+    fn bind_device(&self, registry: &RegistryRc, global: &Global<'_>, properties: &DictRef) {
         let device = bind_or_return!(registry, global, Device);
         self.devices.borrow_mut().insert(
             global.id,
@@ -960,12 +522,7 @@ impl ProbeState {
             .retain(global.id, device, listener);
     }
 
-    fn bind_node(
-        &self,
-        registry: &pw::registry::RegistryRc,
-        global: &pw::registry::GlobalObject<&pw::spa::utils::dict::DictRef>,
-        properties: &pw::spa::utils::dict::DictRef,
-    ) {
+    fn bind_node(&self, registry: &RegistryRc, global: &Global<'_>, properties: &DictRef) {
         let Some(device_id) = properties
             .get("device.id")
             .and_then(|value| value.parse::<u32>().ok())
@@ -1016,11 +573,7 @@ impl ProbeState {
         self.objects.borrow_mut().retain(global.id, node, listener);
     }
 
-    fn bind_metadata(
-        &self,
-        registry: &pw::registry::RegistryRc,
-        global: &pw::registry::GlobalObject<&pw::spa::utils::dict::DictRef>,
-    ) {
+    fn bind_metadata(&self, registry: &RegistryRc, global: &Global<'_>) {
         let metadata = bind_or_return!(registry, global, Metadata);
         let defaults_for_events = Rc::clone(&self.defaults);
         let listener = metadata
@@ -1067,11 +620,7 @@ impl ProbeState {
     }
 }
 
-fn object_matches(
-    global: &pw::registry::GlobalObject<&pw::spa::utils::dict::DictRef>,
-    id: u32,
-    serial: Option<u64>,
-) -> bool {
+fn object_matches(global: &Global<'_>, id: u32, serial: Option<u64>) -> bool {
     global.id == id
         && serial.is_some()
         && global
@@ -1081,11 +630,7 @@ fn object_matches(
             == serial
 }
 
-fn device_properties_match(
-    adapter: &str,
-    address: &str,
-    properties: &pw::spa::utils::dict::DictRef,
-) -> bool {
+fn device_properties_match(adapter: &str, address: &str, properties: &DictRef) -> bool {
     properties
         .get("api.bluez5.address")
         .is_some_and(|value| value.eq_ignore_ascii_case(address))
@@ -1096,10 +641,7 @@ fn device_properties_match(
             == Some(adapter)
 }
 
-fn update_endpoint_properties(
-    endpoint: &mut AudioEndpoint,
-    properties: &pw::spa::utils::dict::DictRef,
-) {
+fn update_endpoint_properties(endpoint: &mut AudioEndpoint, properties: &DictRef) {
     if let Some(value) = properties.get("api.bluez5.codec") {
         endpoint.codec = profile::codec_name(value);
     }
@@ -1114,7 +656,7 @@ fn update_endpoint_properties(
     }
 }
 
-fn update_device_properties(device: &mut AudioDevice, properties: &pw::spa::utils::dict::DictRef) {
+fn update_device_properties(device: &mut AudioDevice, properties: &DictRef) {
     if let Some(address) = properties.get("api.bluez5.address") {
         device.address = address.to_string();
     }
@@ -1230,20 +772,6 @@ impl EndpointKind {
             Self::Sink => "sink",
             Self::Source => "source",
         }
-    }
-}
-
-fn configured_default_key(kind: EndpointKind) -> &'static str {
-    match kind {
-        EndpointKind::Sink => "default.configured.audio.sink",
-        EndpointKind::Source => "default.configured.audio.source",
-    }
-}
-
-fn effective_default_key(kind: EndpointKind) -> &'static str {
-    match kind {
-        EndpointKind::Sink => "default.audio.sink",
-        EndpointKind::Source => "default.audio.source",
     }
 }
 
@@ -1456,121 +984,7 @@ mod tests {
         assert_eq!(node.priority, 100);
     }
 
-    #[test]
-    fn profile_callbacks_require_a_write_and_fail_closed_without_replaying() -> anyhow::Result<()> {
-        use super::{Cell, Completion, DeviceIdentity, Duration, ProfileChange, profile_parameter};
-        use pipewire::{
-            main_loop::MainLoopRc,
-            spa::{param::ParamType, pod::Pod},
-        };
-
-        super::initialize();
-        let main_loop = MainLoopRc::new(None)?;
-        let valid = pipewire::properties::properties! {
-            "api.bluez5.address" => "aa:bb:cc:dd:ee:ff",
-            "api.bluez5.path" => "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF",
-        };
-        let wrong = pipewire::properties::properties! {
-            "api.bluez5.address" => "aa:bb:cc:dd:ee:ff",
-            "api.bluez5.path" => "/org/bluez/hci1/dev_AA_BB_CC_DD_EE_FF",
-        };
-        let new_change = || ProfileChange {
-            target: DeviceIdentity::from(&audio_device()),
-            index: 2,
-            bytes: profile_parameter(2).unwrap(),
-            completion: Completion::new(&main_loop),
-            written: Cell::new(false),
-        };
-        let change = new_change();
-        let matching = Pod::from_bytes(&change.bytes).unwrap();
-        let deadline = Duration::from_millis(1);
-        change.observe(ParamType::Profile, Some(matching));
-        assert!(
-            !change.completion.wait(deadline)?,
-            "pre-write observation is not confirmation"
-        );
-        let writes = Cell::new(0);
-        let write = || {
-            writes.set(writes.get() + 1);
-            Ok(())
-        };
-        change.info(None, write);
-        assert_eq!(writes.get(), 0);
-        change.info(Some(valid.dict()), write);
-        change.info(Some(valid.dict()), write);
-        assert_eq!(writes.get(), 1);
-        change.observe(ParamType::EnumProfile, Some(matching));
-        change.observe(ParamType::Profile, None);
-        let other = profile_parameter(3)?;
-        change.observe(ParamType::Profile, Pod::from_bytes(&other));
-        assert!(!change.completion.wait(deadline)?);
-        change.observe(ParamType::Profile, Some(matching));
-        assert!(change.completion.wait(deadline)?);
-        change.info(Some(wrong.dict()), write);
-        change.info(Some(valid.dict()), write);
-        change.observe(ParamType::Profile, Some(matching));
-        assert!(
-            change.completion.failed(),
-            "late identity failure overrides success"
-        );
-        assert_eq!(writes.get(), 1);
-
-        for (properties, write_ok, pre_failed, expected_writes) in [
-            (valid.dict(), false, false, 1),
-            (wrong.dict(), true, false, 0),
-            (valid.dict(), true, true, 0),
-        ] {
-            let failed = new_change();
-            let attempts = Cell::new(0);
-            if pre_failed {
-                failed
-                    .completion
-                    .fail("core disconnected or target removed");
-            }
-            failed.info(Some(properties), || {
-                attempts.set(attempts.get() + 1);
-                anyhow::ensure!(write_ok, "write unavailable");
-                Ok(())
-            });
-            failed.info(Some(valid.dict()), || {
-                attempts.set(attempts.get() + 1);
-                Ok(())
-            });
-            failed.observe(ParamType::Profile, Some(matching));
-            assert_eq!(attempts.get(), expected_writes);
-            assert!(!failed.written.get());
-            assert!(failed.completion.failed());
-        }
-        assert!(profile_parameter(u32::MAX).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn route_confirmation_requires_a_write_and_matching_configured_and_effective_defaults() {
-        use super::{
-            DefaultRouteOutcome, EndpointKind, configured_default_key, effective_default_key,
-        };
-        let expected = Some(r#"{"name":"logical"}"#);
-        for kind in [EndpointKind::Sink, EndpointKind::Source] {
-            let mut outcome = DefaultRouteOutcome::default();
-            let configured = Some(configured_default_key(kind));
-            let effective = Some(effective_default_key(kind));
-            outcome.observe(kind, "logical", configured, expected);
-            for value in [None, Some("invalid JSON"), Some(r#"{"name":"other"}"#)] {
-                outcome.observe(kind, "logical", effective, value);
-                assert!(!outcome.confirmed(true));
-            }
-            outcome.observe(kind, "logical", effective, expected);
-            assert!(outcome.confirmed(true));
-            assert!(!outcome.confirmed(false));
-            outcome.observe(kind, "logical", Some("unrelated"), None);
-            assert!(outcome.confirmed(true));
-            outcome.observe(kind, "logical", None, None);
-            assert!(!outcome.configured && !outcome.effective);
-        }
-    }
-
-    fn audio_device() -> AudioDevice {
+    pub(super) fn audio_device() -> AudioDevice {
         AudioDevice {
             pipewire_id: 7,
             serial: Some(70),

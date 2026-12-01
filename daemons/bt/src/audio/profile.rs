@@ -1,6 +1,17 @@
-use pipewire as pw;
+use std::{
+    cell::{Cell, RefCell},
+    io::Cursor,
+    rc::Rc,
+};
 
-use super::AudioProfile;
+use anyhow::{Context, Result};
+use pipewire as pw;
+use pw::{device::Device, spa::utils::dict::DictRef, types::ObjectType};
+
+use super::{
+    AudioDevice, AudioProfile, Completion, DeviceIdentity, Global, OPERATION_TIMEOUT, Objects,
+    RegistryRc, device_properties_match, object_matches, pipewire_session,
+};
 
 pub(super) fn parse_profile(pod: &pw::spa::pod::Pod) -> Option<AudioProfile> {
     use pw::spa::pod::{Value, deserialize::PodDeserializer};
@@ -80,9 +91,6 @@ pub(super) fn profile_mode(name: &str) -> &'static str {
     .unwrap_or("other")
 }
 
-#[cfg(test)]
-mod tests;
-
 /// Profile names are machine identifiers; translated descriptions are not data.
 /// The highest-priority codec has an unsuffixed name, so its codec remains unknown
 /// until an active endpoint reports api.bluez5.codec.
@@ -116,3 +124,159 @@ pub(super) fn codec_name(value: &str) -> Option<String> {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')))
     .then(|| value.to_owned())
 }
+
+/// Activate a profile on the adapter-scoped, serial-validated device and confirm it.
+/// Returns an error if the device/profile disappears or activation is not observed.
+pub fn set_profile(target: &AudioDevice, index: u32) -> Result<()> {
+    anyhow::ensure!(
+        target.serial.is_some() && !target.adapter.is_empty(),
+        "PipeWire device identity is unavailable"
+    );
+    let bytes = profile_parameter(index)?;
+    let session = pipewire_session()?;
+    let registry = &session.registry;
+    let registry_weak = registry.downgrade();
+    let completion = Completion::new(&session.main_loop);
+    let _core_listener = completion.watch_core(&session.core);
+    let change = Rc::new(ProfileChange {
+        target: DeviceIdentity::from(target),
+        index,
+        bytes,
+        completion: completion.clone(),
+        written: Cell::new(false),
+    });
+    let target_id = Rc::new(Cell::new(None));
+    let removed_id = target_id.clone();
+    let removed = completion.clone();
+    let objects = RefCell::new(Objects::default());
+    let _registry_listener = registry
+        .add_listener_local()
+        .global(move |global| {
+            if global.type_ != ObjectType::Device
+                || !object_matches(global, change.target.id, change.target.serial)
+            {
+                return;
+            }
+            let Some(registry) = registry_weak.upgrade() else {
+                return;
+            };
+            target_id.set(Some(global.id));
+            if let Err(error) = apply_profile(&registry, global, &change, &objects) {
+                change
+                    .completion
+                    .fail(format!("apply PipeWire Bluetooth profile: {error:#}"));
+            }
+        })
+        .global_remove(move |id| {
+            if removed_id.get() == Some(id) {
+                removed.fail("PipeWire Bluetooth device disappeared during profile change");
+            }
+        })
+        .register();
+    if !completion.wait(OPERATION_TIMEOUT)? {
+        anyhow::bail!(
+            "PipeWire profile activation was not observed before the deadline; the write may still complete"
+        );
+    }
+    Ok(())
+}
+
+fn profile_parameter(index: u32) -> Result<Vec<u8>> {
+    use pw::spa::pod::{Object, Property, Value, serialize::PodSerializer};
+
+    let index = i32::try_from(index).context("PipeWire profile index exceeds i32")?;
+    let value = Value::Object(Object {
+        type_: pw::spa::sys::SPA_TYPE_OBJECT_ParamProfile,
+        id: pw::spa::sys::SPA_PARAM_Profile,
+        properties: vec![
+            Property::new(pw::spa::sys::SPA_PARAM_PROFILE_index, Value::Int(index)),
+            Property::new(pw::spa::sys::SPA_PARAM_PROFILE_save, Value::Bool(true)),
+        ],
+    });
+    Ok(PodSerializer::serialize(Cursor::new(Vec::new()), &value)
+        .context("serialize PipeWire profile parameter")?
+        .0
+        .into_inner())
+}
+
+// One operation state is shared by all bindings/callbacks. A write is recorded
+// only after the writer runs successfully; any terminal failure prevents replay.
+struct ProfileChange {
+    target: DeviceIdentity,
+    index: u32,
+    bytes: Vec<u8>,
+    completion: Completion,
+    written: Cell<bool>,
+}
+
+impl ProfileChange {
+    fn info(&self, properties: Option<&DictRef>, write: impl FnOnce() -> Result<()>) {
+        if self.completion.failed() {
+            return;
+        }
+        let Some(properties) = properties else { return };
+        if !device_properties_match(&self.target.adapter, &self.target.address, properties) {
+            self.completion
+                .fail("PipeWire Bluetooth device changed identity");
+            return;
+        }
+        if self.written.get() {
+            return;
+        }
+        match write() {
+            Ok(()) => self.written.set(true),
+            Err(error) => self
+                .completion
+                .fail(format!("write PipeWire profile: {error:#}")),
+        }
+    }
+
+    fn observe(&self, parameter: pw::spa::param::ParamType, pod: Option<&pw::spa::pod::Pod>) {
+        if self.written.get()
+            && parameter == pw::spa::param::ParamType::Profile
+            && pod
+                .and_then(parse_profile)
+                .is_some_and(|profile| profile.index == self.index)
+        {
+            self.completion.succeed();
+        }
+    }
+}
+
+fn apply_profile(
+    registry: &RegistryRc,
+    global: &Global<'_>,
+    change: &Rc<ProfileChange>,
+    objects: &RefCell<Objects>,
+) -> Result<()> {
+    let device = Rc::new(
+        registry
+            .bind::<Device, _>(global)
+            .context("bind PipeWire device for profile change")?,
+    );
+    let weak = Rc::downgrade(&device);
+    let checked = Rc::clone(change);
+    let applied = Rc::clone(change);
+    let listener = device
+        .add_listener_local()
+        .info(move |info| {
+            checked.info(info.props(), || {
+                let device = weak
+                    .upgrade()
+                    .context("PipeWire profile device disappeared")?;
+                let pod = pw::spa::pod::Pod::from_bytes(&checked.bytes)
+                    .context("decode serialized PipeWire profile parameter")?;
+                device.set_param(pw::spa::param::ParamType::Profile, 0, pod);
+                Ok(())
+            })
+        })
+        .param(move |_, parameter, _, _, pod| applied.observe(parameter, pod))
+        .register();
+    // Rebinding must retain observations even after this operation has written.
+    device.subscribe_params(&[pw::spa::param::ParamType::Profile]);
+    objects.borrow_mut().retain(global.id, device, listener);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

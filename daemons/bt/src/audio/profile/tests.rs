@@ -97,3 +97,93 @@ fn profile_pods_expose_typed_metadata_and_reject_invalid_shapes() {
     }
     assert!(parse_value(Value::Int(3)).is_none());
 }
+
+#[test]
+fn profile_callbacks_require_a_write_and_fail_closed_without_replaying() -> anyhow::Result<()> {
+    use super::{Cell, Completion, DeviceIdentity, ProfileChange, profile_parameter};
+    use pipewire::{
+        main_loop::MainLoopRc,
+        spa::{param::ParamType, pod::Pod},
+    };
+    use std::time::Duration;
+
+    crate::audio::initialize();
+    let main_loop = MainLoopRc::new(None)?;
+    let valid = pipewire::properties::properties! {
+        "api.bluez5.address" => "aa:bb:cc:dd:ee:ff",
+        "api.bluez5.path" => "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF",
+    };
+    let wrong = pipewire::properties::properties! {
+        "api.bluez5.address" => "aa:bb:cc:dd:ee:ff",
+        "api.bluez5.path" => "/org/bluez/hci1/dev_AA_BB_CC_DD_EE_FF",
+    };
+    let new_change = || ProfileChange {
+        target: DeviceIdentity::from(&crate::audio::tests::audio_device()),
+        index: 2,
+        bytes: profile_parameter(2).unwrap(),
+        completion: Completion::new(&main_loop),
+        written: Cell::new(false),
+    };
+    let change = new_change();
+    let matching = Pod::from_bytes(&change.bytes).unwrap();
+    let deadline = Duration::from_millis(1);
+    change.observe(ParamType::Profile, Some(matching));
+    assert!(
+        !change.completion.wait(deadline)?,
+        "pre-write observation is not confirmation"
+    );
+    let writes = Cell::new(0);
+    let write = || {
+        writes.set(writes.get() + 1);
+        Ok(())
+    };
+    change.info(None, write);
+    assert_eq!(writes.get(), 0);
+    change.info(Some(valid.dict()), write);
+    change.info(Some(valid.dict()), write);
+    assert_eq!(writes.get(), 1);
+    change.observe(ParamType::EnumProfile, Some(matching));
+    change.observe(ParamType::Profile, None);
+    let other = profile_parameter(3)?;
+    change.observe(ParamType::Profile, Pod::from_bytes(&other));
+    assert!(!change.completion.wait(deadline)?);
+    change.observe(ParamType::Profile, Some(matching));
+    assert!(change.completion.wait(deadline)?);
+    change.info(Some(wrong.dict()), write);
+    change.info(Some(valid.dict()), write);
+    change.observe(ParamType::Profile, Some(matching));
+    assert!(
+        change.completion.failed(),
+        "late identity failure overrides success"
+    );
+    assert_eq!(writes.get(), 1);
+
+    for (properties, write_ok, pre_failed, expected_writes) in [
+        (valid.dict(), false, false, 1),
+        (wrong.dict(), true, false, 0),
+        (valid.dict(), true, true, 0),
+    ] {
+        let failed = new_change();
+        let attempts = Cell::new(0);
+        if pre_failed {
+            failed
+                .completion
+                .fail("core disconnected or target removed");
+        }
+        failed.info(Some(properties), || {
+            attempts.set(attempts.get() + 1);
+            anyhow::ensure!(write_ok, "write unavailable");
+            Ok(())
+        });
+        failed.info(Some(valid.dict()), || {
+            attempts.set(attempts.get() + 1);
+            Ok(())
+        });
+        failed.observe(ParamType::Profile, Some(matching));
+        assert_eq!(attempts.get(), expected_writes);
+        assert!(!failed.written.get());
+        assert!(failed.completion.failed());
+    }
+    assert!(profile_parameter(u32::MAX).is_err());
+    Ok(())
+}
