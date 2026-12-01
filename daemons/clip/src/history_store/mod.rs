@@ -232,7 +232,7 @@ impl HistoryStore {
         let (sender, receiver) = mpsc::sync_channel(1);
         let job: Job = Box::new(move |db| {
             let result = if db.blocked {
-                Err(BackendError::unavailable(
+                Err(BackendError::uncertain(
                     "History storage is fenced; restart required",
                 ))
             } else {
@@ -251,15 +251,25 @@ impl HistoryStore {
                 .submission
                 .lock()
                 .map_err(|_| BackendError::unavailable("History submission lock failed"))?;
-            match &state.sender {
-                Some(sender) => sender.try_send(job),
-                None => Err(mpsc::TrySendError::Disconnected(job)),
-            }
+            state.sender.as_ref().map(|sender| sender.try_send(job))
         };
-        send.map_err(|_| BackendError::unavailable("History queue is full or closed"))?;
+        // A job that was never queued never ran: full and closed are definite.
+        // Only shutdown clears the sender, so a disconnected receiver behind a
+        // live sender means the worker died, possibly inside a transaction.
+        match send {
+            None => return Err(BackendError::unavailable("History storage is closed")),
+            Some(Err(mpsc::TrySendError::Full(_))) => {
+                return Err(BackendError::unavailable("History queue is full"));
+            }
+            Some(Err(mpsc::TrySendError::Disconnected(_))) => {
+                return Err(BackendError::uncertain("History worker stopped"));
+            }
+            Some(Ok(())) => {}
+        }
+        // A queued job that never replied was dropped by a panicking worker.
         receiver
             .recv()
-            .map_err(|_| BackendError::unavailable("History worker stopped"))?
+            .map_err(|_| BackendError::uncertain("History worker stopped"))?
     }
     fn call<T: Send + 'static>(
         &self,

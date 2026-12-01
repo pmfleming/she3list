@@ -12,6 +12,28 @@ mod wayland;
 mod worker;
 pub use worker::{CaptureSink, Controller};
 
+/// Why a capture submission was not stored. Messages never carry clipboard
+/// content or MIME types.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IngestError {
+    /// Definitely not committed (rejected, rolled back, queue full or closed):
+    /// drop this capture and keep capturing.
+    Dropped(String),
+    /// The commit outcome is unknown, storage is fenced, or the sink panicked:
+    /// capture latches closed and the owner must restart to recover storage.
+    Uncertain(String),
+}
+
+impl From<crate::backend::BackendError> for IngestError {
+    fn from(error: crate::backend::BackendError) -> Self {
+        if error.is_uncertain() {
+            Self::Uncertain(error.to_string())
+        } else {
+            Self::Dropped(error.to_string())
+        }
+    }
+}
+
 /// Implementations acknowledge pause only after fencing every storage submission.
 #[async_trait]
 pub trait CaptureControl: Send + Sync {
@@ -20,6 +42,12 @@ pub trait CaptureControl: Send + Sync {
 
     async fn shutdown(&self) -> Result<(), String> {
         self.set_paused(true, 0).await
+    }
+
+    /// The most recent capture dropped after a definite storage failure,
+    /// until a later submission succeeds. Capture itself keeps running.
+    fn last_dropped(&self) -> Option<String> {
+        None
     }
 }
 
@@ -99,26 +127,28 @@ impl Admission {
         self.open.load(Ordering::SeqCst) && generation.0 == self.generation.load(Ordering::SeqCst)
     }
 
-    /// `Err` means uncertain persistence, not a safe rejection. Such a result
+    /// `Dropped` is a definite non-commit and leaves admission open.
+    /// `Uncertain` (including a panic) means unknown persistence: it
     /// permanently closes this generation's controller; never blindly retry Add.
     pub fn submit<T>(
         &self,
         generation: Generation,
-        submit: impl FnOnce() -> Result<T, String>,
-    ) -> Result<Option<T>, String> {
+        submit: impl FnOnce() -> Result<T, IngestError>,
+    ) -> Result<Option<T>, IngestError> {
         let _guard = self
             .submission
             .lock()
-            .map_err(|_| "Capture sink panicked")?;
+            .map_err(|_| IngestError::Uncertain("Capture sink panicked".into()))?;
         if !self.accepts(generation) {
             return Ok(None);
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(submit))
-            .map_err(|_| "Capture sink panicked".to_owned())
+            .map_err(|_| IngestError::Uncertain("Capture sink panicked".into()))
             .and_then(|result| result);
         match result {
             Ok(value) => Ok(Some(value)),
-            Err(error) => {
+            Err(error @ IngestError::Dropped(_)) => Err(error),
+            Err(error @ IngestError::Uncertain(_)) => {
                 self.uncertain.store(true, Ordering::SeqCst);
                 self.close();
                 Err(error)
@@ -131,7 +161,7 @@ impl Admission {
 mod tests {
     use std::sync::{Arc, mpsc};
 
-    use super::Admission;
+    use super::{Admission, IngestError};
 
     #[test]
     fn pause_fences_in_flight_submission_and_rejects_queued_transfers() {
@@ -172,6 +202,40 @@ mod tests {
         assert_eq!(
             gate.submit(gate.admit().unwrap(), || Ok(7)).unwrap(),
             Some(7)
+        );
+    }
+
+    #[test]
+    fn definite_failure_keeps_admission_but_uncertain_failure_latches() {
+        let gate = Admission::default();
+        gate.resume().unwrap();
+        let generation = gate.admit().unwrap();
+        assert_eq!(
+            gate.submit::<()>(generation, || Err(IngestError::Dropped("full".into()))),
+            Err(IngestError::Dropped("full".into()))
+        );
+        assert!(gate.accepts(generation));
+        gate.fence().unwrap();
+        assert_eq!(gate.submit(generation, || Ok(1)).unwrap(), Some(1));
+        assert!(matches!(
+            gate.submit::<()>(generation, || Err(IngestError::Uncertain("lost".into()))),
+            Err(IngestError::Uncertain(_))
+        ));
+        assert!(gate.admit().is_none());
+        assert!(gate.fence().is_err());
+        assert!(gate.resume().is_err());
+    }
+
+    #[test]
+    fn backend_errors_classify_by_commit_certainty() {
+        use crate::backend::BackendError;
+        assert_eq!(
+            IngestError::from(BackendError::unavailable("History queue is full")),
+            IngestError::Dropped("History queue is full".into())
+        );
+        assert_eq!(
+            IngestError::from(BackendError::uncertain("History storage is fenced")),
+            IngestError::Uncertain("History storage is fenced".into())
         );
     }
 }

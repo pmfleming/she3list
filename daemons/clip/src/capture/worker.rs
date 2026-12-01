@@ -6,25 +6,105 @@ use std::{
         mpsc::{self, Receiver, SyncSender},
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
-use tokio::sync::{Mutex as AsyncMutex, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 
 use super::{
-    Admission, CaptureControl, Generation,
+    Admission, CaptureControl, Generation, IngestError,
     transfer::{Budget, Reservation},
 };
 
-/// Storage errors mean an uncertain outcome. Safe rejection returns success.
+/// After a definite storage failure, captures arriving within this window are
+/// dropped unsubmitted, so a store that keeps refusing (full queue, exhausted
+/// input budget) is not retried at clipboard speed.
+const STORAGE_BACKOFF: Duration = Duration::from_secs(1);
+
+/// Safe rejection returns success. `Dropped` is a definite non-commit that
+/// capture survives; `Uncertain` latches capture until the owner restarts.
 pub trait CaptureSink: Send + Sync + 'static {
     fn ready(&self, max_bytes: u64) -> Result<(), String>;
     /// Applied on the storage owner, not merely a local capture-state flag.
     fn set_admission(&self, _enabled: bool) -> Result<(), String> {
         Ok(())
     }
-    fn ingest(&self, mime: &str, file: &File) -> Result<(), String>;
+    fn ingest(&self, mime: &str, file: &File) -> Result<(), IngestError>;
+}
+
+/// Capture health shared by every worker that one controller starts.
+pub(super) struct Health {
+    dropped: Mutex<Option<String>>,
+    /// Set once, when capture latches an uncertain storage outcome.
+    recovery: watch::Sender<Option<String>>,
+}
+
+impl Default for Health {
+    fn default() -> Self {
+        Self {
+            dropped: Mutex::new(None),
+            recovery: watch::Sender::new(None),
+        }
+    }
+}
+
+impl Health {
+    fn set_dropped(&self, error: Option<String>) {
+        if let Ok(mut dropped) = self.dropped.lock() {
+            *dropped = error;
+        }
+    }
+
+    fn require_recovery(&self, error: &str) {
+        self.recovery.send_if_modified(|recovery| {
+            let first = recovery.is_none();
+            if first {
+                *recovery = Some(error.to_owned());
+            }
+            first
+        });
+    }
+}
+
+/// Submit each received capture. A definite failure drops that capture and
+/// keeps going; an uncertain one has latched the gate, so stop and ask the
+/// owner for the restart that runs storage recovery.
+fn ingest_jobs(
+    control: &Control,
+    health: &Health,
+    sink: &dyn CaptureSink,
+    incoming: &Receiver<Job>,
+    backoff: Duration,
+) {
+    let mut resume_at: Option<Instant> = None;
+    while let Ok(job) = incoming.recv() {
+        if resume_at.is_some_and(|at| Instant::now() < at) {
+            tracing::debug!(reason = "storage-backoff", "capture transfer dropped");
+            continue;
+        }
+        // Errors never include clipboard bytes or the offered MIME type.
+        match control
+            .gate
+            .submit(job.generation, || sink.ingest(&job.mime, &job.file))
+        {
+            Ok(None) => {}
+            Ok(Some(())) => {
+                resume_at = None;
+                health.set_dropped(None);
+            }
+            Err(IngestError::Dropped(error)) => {
+                tracing::warn!(%error, "clipboard capture was not stored; capture continues");
+                health.set_dropped(Some(format!("Clipboard capture was not stored: {error}")));
+                resume_at = Some(Instant::now() + backoff);
+            }
+            Err(IngestError::Uncertain(error)) => {
+                tracing::error!(%error, "clipboard capture outcome is uncertain; restart required");
+                health.require_recovery(&error);
+                break;
+            }
+        }
+    }
 }
 
 pub(super) struct Job {
@@ -85,36 +165,41 @@ impl Session {
     fn run(
         self: Arc<Self>,
         sink: Arc<dyn CaptureSink>,
+        health: Arc<Health>,
         incoming: Receiver<Job>,
         skip_initial: bool,
     ) {
         let control = self.control.clone();
         let ingest = sink.clone();
+        let ingest_health = health.clone();
         let sink_thread = std::thread::Builder::new()
             .name("clip-ingest".into())
             .spawn(move || {
-                while let Ok(job) = incoming.recv() {
-                    if control
-                        .gate
-                        .submit(job.generation, || ingest.ingest(&job.mime, &job.file))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
+                ingest_jobs(
+                    &control,
+                    &ingest_health,
+                    ingest.as_ref(),
+                    &incoming,
+                    STORAGE_BACKOFF,
+                );
             });
         let Ok(sink_thread) = sink_thread else {
             self.report(Err("Could not start capture ingest worker".into()));
             return;
         };
-        self.reconnect(sink.as_ref(), skip_initial);
+        self.reconnect(sink.as_ref(), &health, skip_initial);
         // Control has no sender: dropping the session disconnects and drains the
         // queue even while Worker retains control for the final submission fence.
         drop(self);
         let _ = sink_thread.join();
     }
 
-    fn reconnect(self: &Arc<Self>, sink: &dyn CaptureSink, mut skip_initial: bool) {
+    fn reconnect(
+        self: &Arc<Self>,
+        sink: &dyn CaptureSink,
+        health: &Health,
+        mut skip_initial: bool,
+    ) {
         let mut backoff = Duration::from_millis(250);
         while !self.control.stop.load(Ordering::SeqCst) {
             let result = sink
@@ -127,6 +212,7 @@ impl Session {
             let admission = sink.set_admission(false);
             if let Err(error) = fence.and(admission) {
                 self.control.gate.uncertain.store(true, Ordering::SeqCst);
+                health.require_recovery(&error);
                 self.report(Err(error));
                 break;
             }
@@ -141,6 +227,7 @@ impl Session {
         // Also close SQL admission when stop raced with initial startup.
         if let Err(error) = sink.set_admission(false) {
             self.control.gate.uncertain.store(true, Ordering::SeqCst);
+            health.require_recovery(&error);
             self.report(Err(error));
         }
     }
@@ -155,6 +242,7 @@ struct Worker {
 impl Worker {
     fn start(
         sink: Arc<dyn CaptureSink>,
+        health: Arc<Health>,
         limit: u64,
         skip_initial: bool,
     ) -> Result<(Self, oneshot::Receiver<Result<(), String>>), String> {
@@ -164,7 +252,7 @@ impl Worker {
         let control = session.control.clone();
         let thread = std::thread::Builder::new()
             .name("clip-capture".into())
-            .spawn(move || session.run(sink, incoming, skip_initial))
+            .spawn(move || session.run(sink, health, incoming, skip_initial))
             .map_err(|_| "Could not start capture worker")?;
         Ok((
             Self {
@@ -237,6 +325,7 @@ impl Runtime {
 
 pub struct Controller {
     sink: Arc<dyn CaptureSink>,
+    health: Arc<Health>,
     runtime: AsyncMutex<Runtime>,
 }
 
@@ -244,7 +333,27 @@ impl Controller {
     pub fn new(sink: Arc<dyn CaptureSink>) -> Self {
         Self {
             sink,
+            health: Arc::default(),
             runtime: AsyncMutex::new(Runtime::default()),
+        }
+    }
+
+    /// Resolves with the cause once capture has latched an uncertain storage
+    /// outcome. Capture cannot reopen in this process: the owner must exit
+    /// non-zero so the service manager restarts it and storage recovery runs.
+    pub fn recovery_required(&self) -> impl std::future::Future<Output = String> + Send + 'static {
+        let mut recovery = self.health.recovery.subscribe();
+        async move {
+            let cause = recovery
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|cause| cause.clone());
+            match cause {
+                Some(cause) => cause,
+                // The controller is gone without ever requiring recovery.
+                None => std::future::pending().await,
+            }
         }
     }
 }
@@ -279,7 +388,12 @@ impl CaptureControl for Controller {
         if limit == 0 {
             return Err("Capture byte limit must be positive".into());
         }
-        let (worker, ready) = Worker::start(self.sink.clone(), limit, runtime.attached)?;
+        let (worker, ready) = Worker::start(
+            self.sink.clone(),
+            self.health.clone(),
+            limit,
+            runtime.attached,
+        )?;
         runtime.attached = true;
         runtime.worker = Some(worker);
         tokio::time::timeout(Duration::from_secs(6), ready)
@@ -305,15 +419,24 @@ impl CaptureControl for Controller {
             Some(worker) => worker.state(),
         }
     }
+
+    fn last_dropped(&self) -> Option<String> {
+        self.health.dropped.lock().ok()?.clone()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CaptureControl, CaptureSink, Control, Controller, Worker};
-    use crate::capture::Admission;
+    use super::{
+        CaptureControl, CaptureSink, Control, Controller, Health, Job, Worker, ingest_jobs,
+    };
+    use crate::capture::{Admission, IngestError, transfer::Budget};
     use std::{
+        collections::VecDeque,
         fs::File,
-        sync::{Arc, Mutex, atomic::AtomicBool},
+        io::{Read, Seek, Write},
+        sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
+        time::Duration,
     };
 
     struct Unavailable;
@@ -321,9 +444,167 @@ mod tests {
         fn ready(&self, _: u64) -> Result<(), String> {
             Err("injected unavailable engine".into())
         }
-        fn ingest(&self, _: &str, _: &File) -> Result<(), String> {
+        fn ingest(&self, _: &str, _: &File) -> Result<(), IngestError> {
             panic!("admission should stay closed")
         }
+    }
+
+    /// Answers each ingest with the next scripted outcome and keeps what it stored.
+    #[derive(Default)]
+    struct Scripted {
+        outcomes: Mutex<VecDeque<Result<(), IngestError>>>,
+        stored: Mutex<Vec<Vec<u8>>>,
+        calls: Mutex<usize>,
+    }
+    impl Scripted {
+        fn new(outcomes: impl IntoIterator<Item = Result<(), IngestError>>) -> Self {
+            Self {
+                outcomes: Mutex::new(outcomes.into_iter().collect()),
+                ..Self::default()
+            }
+        }
+    }
+    impl CaptureSink for Scripted {
+        fn ready(&self, _: u64) -> Result<(), String> {
+            Ok(())
+        }
+        fn ingest(&self, _: &str, mut file: &File) -> Result<(), IngestError> {
+            *self.calls.lock().unwrap() += 1;
+            let outcome = self.outcomes.lock().unwrap().pop_front().unwrap_or(Ok(()));
+            if outcome.is_ok() {
+                let mut bytes = Vec::new();
+                file.rewind().unwrap();
+                file.read_to_end(&mut bytes).unwrap();
+                self.stored.lock().unwrap().push(bytes);
+            }
+            outcome
+        }
+    }
+
+    fn open_control() -> Arc<Control> {
+        let control = Arc::new(Control {
+            gate: Admission::default(),
+            stop: AtomicBool::new(false),
+            status: Mutex::new(Ok(false)),
+        });
+        control.gate.resume().unwrap();
+        control
+    }
+
+    fn job(control: &Control, bytes: &[u8]) -> Job {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(bytes).unwrap();
+        Job {
+            file,
+            mime: "text/plain".into(),
+            generation: control.gate.admit().unwrap(),
+            _reservation: Arc::new(Budget::default()).reserve(0).unwrap(),
+        }
+    }
+
+    /// Feed `payloads` through the ingest loop, then disconnect and wait for it.
+    fn ingest_all(
+        control: &Arc<Control>,
+        health: &Arc<Health>,
+        sink: &Arc<Scripted>,
+        backoff: Duration,
+        payloads: &[&[u8]],
+    ) {
+        let (jobs, incoming) = mpsc::sync_channel(payloads.len());
+        for payload in payloads {
+            jobs.send(job(control, payload)).unwrap();
+        }
+        drop(jobs);
+        let (control, health, sink) = (control.clone(), health.clone(), sink.clone());
+        std::thread::spawn(move || {
+            ingest_jobs(&control, &health, sink.as_ref(), &incoming, backoff);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn definite_storage_failure_drops_one_capture_and_keeps_capturing() {
+        let control = open_control();
+        let health = Arc::new(Health::default());
+        let sink = Arc::new(Scripted::new([
+            Err(IngestError::Dropped("History queue is full".into())),
+            Ok(()),
+            Err(IngestError::Dropped("History queue is full".into())),
+        ]));
+        ingest_all(
+            &control,
+            &health,
+            &sink,
+            Duration::ZERO,
+            &[b"first", b"second", b"third"],
+        );
+        assert_eq!(*sink.stored.lock().unwrap(), [b"second".to_vec()]);
+        assert!(control.gate.admit().is_some());
+        control.gate.fence().unwrap();
+        assert!(health.recovery.borrow().is_none());
+        let dropped = health.dropped.lock().unwrap().clone().unwrap();
+        assert!(dropped.contains("History queue is full"), "{dropped}");
+        // The next successful capture clears the transient notice.
+        ingest_all(&control, &health, &sink, Duration::ZERO, &[b"fourth"]);
+        assert_eq!(sink.stored.lock().unwrap().len(), 2);
+        assert!(health.dropped.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn definite_storage_failure_backs_off_instead_of_spinning() {
+        let control = open_control();
+        let health = Arc::new(Health::default());
+        let sink = Arc::new(Scripted::new([Err(IngestError::Dropped(
+            "History input byte budget exhausted".into(),
+        ))]));
+        ingest_all(
+            &control,
+            &health,
+            &sink,
+            Duration::from_secs(3600),
+            &[b"first", b"second"],
+        );
+        assert_eq!(*sink.calls.lock().unwrap(), 1);
+        assert!(control.gate.admit().is_some());
+    }
+
+    #[tokio::test]
+    async fn uncertain_storage_failure_latches_and_requires_restart() {
+        let controller = Controller::new(Arc::new(Unavailable));
+        let recovery = controller.recovery_required();
+        let control = open_control();
+        let sink = Arc::new(Scripted::new([Err(IngestError::Uncertain(
+            "History commit outcome is uncertain; restart required".into(),
+        ))]));
+        let (jobs, incoming) = mpsc::sync_channel(2);
+        jobs.send(job(&control, b"first")).unwrap();
+        jobs.send(job(&control, b"second")).unwrap();
+        // The loop stops on its own while the sender is still connected.
+        let (thread_control, health, thread_sink) =
+            (control.clone(), controller.health.clone(), sink.clone());
+        std::thread::spawn(move || {
+            ingest_jobs(
+                &thread_control,
+                &health,
+                thread_sink.as_ref(),
+                &incoming,
+                Duration::ZERO,
+            );
+        })
+        .join()
+        .unwrap();
+        drop(jobs);
+        assert_eq!(*sink.calls.lock().unwrap(), 1);
+        assert!(sink.stored.lock().unwrap().is_empty());
+        assert!(control.gate.admit().is_none());
+        assert!(control.gate.fence().is_err());
+        assert!(control.gate.resume().is_err());
+        let cause = tokio::time::timeout(Duration::from_secs(1), recovery)
+            .await
+            .expect("uncertain capture must request a restart");
+        assert!(cause.contains("uncertain"), "{cause}");
+        assert!(controller.last_dropped().is_none());
     }
 
     #[tokio::test]
@@ -347,7 +628,7 @@ mod tests {
             assert!(
                 gate.submit::<()>(gate.admit().unwrap(), || {
                     assert!(!panics, "injected sink panic");
-                    Err("injected lost reply".into())
+                    Err(IngestError::Uncertain("injected lost reply".into()))
                 })
                 .is_err()
             );

@@ -293,29 +293,34 @@ impl Database {
         f: impl FnOnce(&mut Self) -> BackendResult<T>,
     ) -> BackendResult<T> {
         if self.blocked {
-            return Err(BackendError::unavailable("History storage is fenced"));
+            return Err(BackendError::uncertain("History storage is fenced"));
         }
+        // A failed BEGIN opened nothing, so its error is a definite non-commit.
         self.exec("BEGIN IMMEDIATE", ())?;
         match f(self) {
             Ok(value) => {
                 if self.exec("COMMIT", ()).is_err() {
                     self.blocked = true;
-                    return Err(BackendError::unavailable(
+                    return Err(BackendError::uncertain(
                         "History commit outcome is uncertain; restart required",
                     ));
                 }
                 if protect_sidecars(&self.path).is_err() {
                     self.blocked = true;
-                    return Err(BackendError::unavailable(
+                    return Err(BackendError::uncertain(
                         "History sidecar protection failed; restart required",
                     ));
                 }
                 Ok(value)
             }
             Err(error) => {
+                // A successful explicit ROLLBACK proves this transaction was
+                // still open and is now undone, so `error` stays definite.
+                // If the engine already rolled it back itself, ROLLBACK fails
+                // and that is not proof enough: fence as uncertain.
                 if self.exec("ROLLBACK", ()).is_err() {
                     self.blocked = true;
-                    return Err(BackendError::unavailable(
+                    return Err(BackendError::uncertain(
                         "History rollback failed; restart required",
                     ));
                 }

@@ -116,6 +116,7 @@ impl BackendErrorKind {
 pub struct BackendError {
     pub kind: BackendErrorKind,
     message: String,
+    uncertain: bool,
 }
 
 impl BackendError {
@@ -123,11 +124,26 @@ impl BackendError {
         Self {
             kind,
             message: message.into(),
+            uncertain: false,
         }
     }
 
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new(BackendErrorKind::Unavailable, message)
+    }
+
+    /// The write may or may not have committed, or storage is fenced after
+    /// such a write. Only a restart's storage recovery can settle it.
+    pub fn uncertain(message: impl Into<String>) -> Self {
+        Self {
+            uncertain: true,
+            ..Self::unavailable(message)
+        }
+    }
+
+    /// Every other error is a definite outcome: the write did not commit.
+    pub const fn is_uncertain(&self) -> bool {
+        self.uncertain
     }
 
     pub fn not_found(message: impl Into<String>) -> Self {

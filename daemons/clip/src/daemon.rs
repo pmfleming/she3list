@@ -290,10 +290,20 @@ pub async fn run(backend: crate::history::HistoryBackend) -> Result<()> {
     let store_backend = backend.clone();
     let store = tokio::task::spawn_blocking(move || store_backend.store()).await??;
     let capture = Arc::new(crate::capture::Controller::new(backend.clone()));
+    let recovery = capture.recovery_required();
     let settings = crate::settings::SettingsManager::with_store(capture.clone(), store);
     let api = Arc::new(ApiService::with_settings(backend.clone(), settings));
     let janitor = tokio::spawn(backend.as_ref().clone().maintain_artifacts());
-    let result = serve(api).await;
+    // An uncertain capture commit latches capture for this process. Shut down
+    // through the normal path and fail, so `Restart=on-failure` brings capture
+    // back after startup storage recovery instead of leaving it off until re-login.
+    let result = serve(api, async move {
+        anyhow::anyhow!(
+            "{}; restarting to recover clipboard history",
+            recovery.await
+        )
+    })
+    .await;
     janitor.abort();
     let stopped = crate::capture::CaptureControl::shutdown(capture.as_ref())
         .await
@@ -307,11 +317,20 @@ pub async fn run_with_capture(
     backend: Arc<dyn ClipboardBackend>,
     capture: Arc<dyn crate::capture::CaptureControl>,
 ) -> Result<()> {
-    let result = serve(Arc::new(ApiService::with_capture(backend, capture.clone()))).await;
+    let result = serve(
+        Arc::new(ApiService::with_capture(backend, capture.clone())),
+        std::future::pending(),
+    )
+    .await;
     let shutdown = capture.shutdown().await.map_err(anyhow::Error::msg);
     result.and(shutdown)
 }
-async fn serve(api: Arc<ApiService>) -> Result<()> {
+/// Serves until a shutdown signal, the socket listener ending, or `failure`,
+/// which ends the service with that error after the normal teardown.
+async fn serve(
+    api: Arc<ApiService>,
+    failure: impl std::future::Future<Output = anyhow::Error>,
+) -> Result<()> {
     let tasks = shelllist_daemon_tokio::TaskGroup::default();
     let connection = connection::Builder::session()
         .build()
@@ -347,6 +366,10 @@ async fn serve(api: Arc<ApiService>) -> Result<()> {
     );
     let (result, ended) = tokio::select! {
         result = shelllist_daemon_tokio::wait_for_shutdown() => (result, false),
+        error = failure => {
+            tracing::error!(%error, "clip-daemon is stopping after a capture storage failure");
+            (Err(error), false)
+        }
         result = &mut listener => (result.context("join clipboard socket listener").and_then(|r|r), true),
     };
     // Invalidate capture before waiting for client/resource teardown. This

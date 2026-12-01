@@ -47,6 +47,9 @@ pub struct CaptureState {
     pub private_mode: bool,
     pub verified: bool,
     pub error: Option<String>,
+    /// A capture dropped after a definite storage failure while capture kept
+    /// running; cleared by the next stored capture.
+    pub last_dropped: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -397,6 +400,7 @@ impl SettingsManager {
             private_mode: state.capture_verified && state.value.private_mode,
             verified: state.capture_verified,
             error: state.capture_error.clone(),
+            last_dropped: self.capture.last_dropped(),
         })
     }
 
