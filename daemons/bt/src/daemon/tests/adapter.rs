@@ -145,7 +145,7 @@ async fn batches_validate_before_writing_and_report_partial_outcomes() {
 }
 
 fn assert_batch_fixture(response: &Value) {
-    let mut fixture = crate::protocol::contract_fixture().unwrap();
+    let mut fixture = crate::daemon::contract_fixture().unwrap();
     if std::env::var_os("BT_DAEMON_UPDATE_CONTRACT_FIXTURE").is_some() {
         fixture["adapter_update"] = response.clone();
         fixture["registry"] = crate::protocol::registry();

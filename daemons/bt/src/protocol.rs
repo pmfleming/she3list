@@ -1,4 +1,3 @@
-use anyhow::Context;
 use serde_json::{Map, Value, json};
 
 use crate::backend::{AdapterOperation, BackendErrorKind, DeviceOperation};
@@ -7,6 +6,9 @@ use crate::backend::{AdapterOperation, BackendErrorKind, DeviceOperation};
 pub const NAME: &str = "bt-api";
 /// Wire-contract version; incompatible schema changes require a new version.
 pub const VERSION: u8 = shelllist_daemon_core::CONTRACT_VERSION as u8;
+/// Identity embedded in every bt-api response and event envelope.
+pub const IDENTITY: shelllist_daemon_core::ApiIdentity =
+    shelllist_daemon_core::ApiIdentity::new(NAME, shelllist_daemon_core::CONTRACT_VERSION);
 /// Event stream identifiers accepted by subscription requests.
 pub mod stream {
     /// Cached Bluetooth snapshot updates.
@@ -326,112 +328,9 @@ pub fn registry() -> Value {
     })
 }
 
-/// Fixture payload examples use the same canonical constructors as live signals.
-pub fn contract_fixture() -> anyhow::Result<Value> {
-    fixture_from(include_str!("../test_support/bt-api-v1.json"))
-}
-
-fn fixture_from(encoded: &str) -> anyhow::Result<Value> {
-    use shelllist_daemon_core::{ApiIdentity, Correlation, wire::Event};
-    let mut fixture: Value = serde_json::from_str(encoded).context("parse protocol fixture")?;
-    if let Some(devices) = fixture
-        .pointer_mut("/snapshot/data/snapshot/devices")
-        .and_then(Value::as_array_mut)
-    {
-        for device in devices {
-            let battery: Vec<crate::model::Battery> =
-                serde_json::from_value(device["battery"].clone()).context("fixture batteries")?;
-            let services: Vec<crate::model::Service> =
-                serde_json::from_value(device["services"].clone()).context("fixture services")?;
-            device["icon_id"] = json!(crate::model::icon_id(
-                device["device_type"].as_str().unwrap_or_default(),
-                device["icon"].as_str(),
-                &battery,
-                &services
-            ));
-        }
-    }
-    for example in fixture
-        .as_object_mut()
-        .context("protocol fixture must be an object")?
-        .values_mut()
-    {
-        if example["ok"] == true {
-            *example = crate::api::success(example["data"].take());
-        } else if let (Some(stream), Some(event), Some(id)) = (
-            example["stream"].as_str(),
-            example["event"].as_str(),
-            example["subscription_id"].as_str(),
-        ) {
-            *example = Event::new(
-                ApiIdentity::new(NAME, VERSION as u32),
-                stream,
-                event,
-                Correlation::Subscription(id),
-                example["data"].clone(),
-            )
-            .into_value()
-            .context("serialize protocol event fixture")?;
-        }
-    }
-    fixture["operation_ordering"] = crate::daemon::operation_ordering_fixture();
-    fixture["operation_event"]["data"] = fixture["operation_ordering"]["completed"].clone();
-    fixture["snapshot_ordering"] = crate::daemon::snapshot_ordering_fixture();
-    fixture["snapshot"]["data"]["state"] =
-        fixture["snapshot_ordering"]["old_read"]["data"]["state"].clone();
-    fixture["audio_snapshot"]["data"]["state"] =
-        fixture["snapshot_ordering"]["audio_read"]["data"]["state"].clone();
-    fixture["version"] = json!(VERSION);
-    fixture["registry"] = registry();
-    Ok(fixture)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{METHODS, STREAMS, VERSION, contract_fixture, registry};
-
-    #[test]
-    fn operation_fixture_keeps_status_read_only_and_owner_identity_private() {
-        use shelllist_daemon_tokio::CorrelationPolicy;
-
-        let fixture = contract_fixture().unwrap();
-        let ordering = &fixture["operation_ordering"];
-        let method = fixture["registry"]["methods"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|method| method["name"] == "bluetooth.operation.status")
-            .unwrap();
-        assert_eq!(method["response_key"], "operation_status");
-        assert_eq!(method["cancellable"], false);
-        assert_eq!(
-            ordering["status"]["data"]["operation_status"],
-            fixture["operation_event"]["data"]
-        );
-        assert!(
-            crate::client::BluetoothCorrelation
-                .operation_id(&ordering["status"])
-                .is_none(),
-            "a status read must not register another accepted-work route"
-        );
-        for name in [
-            "queued",
-            "started",
-            "progress",
-            "completed",
-            "failed",
-            "cancelled",
-        ] {
-            let operation = &ordering[name];
-            assert!(
-                operation.get("owner").is_none(),
-                "{name} leaks owner identity"
-            );
-            assert_eq!(operation["request_id"], ordering["queued"]["request_id"]);
-            let revision = operation["revision"].as_u64().unwrap();
-            assert!((1..=(1_u64 << 53) - 1).contains(&revision));
-        }
-    }
+    use super::{METHODS, STREAMS, registry};
 
     #[test]
     fn registry_preserves_the_wire_contract_and_rejects_invalid_examples() {
@@ -451,21 +350,7 @@ mod tests {
         )
         .unwrap();
 
-        let fixture = contract_fixture().unwrap();
-        if std::env::var_os("BT_DAEMON_UPDATE_CONTRACT_FIXTURE").is_some() {
-            std::fs::write(
-                "test_support/bt-api-v1.json",
-                format!("{}\n", serde_json::to_string_pretty(&fixture).unwrap()),
-            )
-            .unwrap();
-            return;
-        }
-        let frozen: serde_json::Value =
-            serde_json::from_str(include_str!("../test_support/bt-api-v1.json")).unwrap();
-        assert_eq!(fixture, frozen);
-        assert_eq!(fixture["version"], VERSION);
         let registry = registry();
-        assert_eq!(fixture["registry"], registry);
         assert!(
             registry["methods"]
                 .as_array()

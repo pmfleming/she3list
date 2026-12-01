@@ -322,64 +322,53 @@ fn audio_fields(state: Published<Value>, event: &'static str) -> (&'static str, 
 
 /// Offline witnesses use the same captured state and serializers as both ingress paths.
 /// Only generated epoch identities are normalized; no alternate fixture wire model.
-pub(super) fn snapshot_ordering_fixture() -> Value {
-    fn event(state: Published<SharedSnapshot>) -> Value {
-        let (name, body) = snapshot_fields(state, "changed");
-        body.envelope(
-            shelllist_daemon_core::ApiIdentity::new(api::PROTOCOL, api::VERSION as u32),
-            CHANGED_STREAM,
-            name,
-            shelllist_daemon_core::Correlation::Subscription("ordering-subscription"),
-        )
-        .into_value()
-        .expect("serializable snapshot event")
+pub(super) fn snapshot_ordering_fixture() -> anyhow::Result<Value> {
+    fn envelope(stream: &str, (name, body): (&str, EventBody)) -> anyhow::Result<Value> {
+        let correlation = shelllist_daemon_core::Correlation::Subscription("ordering-subscription");
+        Ok(body
+            .envelope(protocol::IDENTITY, stream, name, correlation)
+            .into_value()?)
     }
     let (sender, _) = watch::channel(Published::new(SharedSnapshot::Loading));
-    let loading = event(sender.borrow().clone());
-    let loading_read = sender.borrow().response();
+    let mut records = serde_json::Map::new();
+    let mut capture = |event: &str, read: &str| -> anyhow::Result<()> {
+        let state = sender.borrow().clone();
+        records.insert(read.into(), state.response());
+        records.insert(
+            event.into(),
+            envelope(CHANGED_STREAM, snapshot_fields(state, "changed"))?,
+        );
+        Ok(())
+    };
+    capture("loading", "loading_read")?;
     Published::update(
         &sender,
         SharedSnapshot::Available(Arc::new(Snapshot::default())),
     );
-    let baseline = event(sender.borrow().clone());
-    let old_read = sender.borrow().response();
+    capture("baseline", "old_read")?;
     let mut next = Snapshot::default();
     next.radio.powered = true;
     Published::update(&sender, SharedSnapshot::Available(Arc::new(next)));
-    let changed = event(sender.borrow().clone());
-    let latest_read = sender.borrow().response();
+    capture("changed", "latest_read")?;
     Published::update(
         &sender,
         SharedSnapshot::Unavailable(Arc::new("Unavailable".into())),
     );
-    let unavailable = event(sender.borrow().clone());
-    let unavailable_read = sender.borrow().response();
+    capture("unavailable", "unavailable_read")?;
     let audio = Published::new(api::success(json!({"audio_devices": []})));
-    let audio_read = audio.response();
-    let (name, body) = audio_fields(audio, "subscribed");
-    let audio_event = body
-        .envelope(
-            shelllist_daemon_core::ApiIdentity::new(api::PROTOCOL, api::VERSION as u32),
-            AUDIO_STREAM,
-            name,
-            shelllist_daemon_core::Correlation::Subscription("ordering-subscription"),
-        )
-        .into_value()
-        .expect("serializable audio event");
-    let mut fixture = json!({
-        "loading": loading, "loading_read": loading_read, "baseline": baseline,
-        "old_read": old_read, "changed": changed, "latest_read": latest_read,
-        "unavailable": unavailable, "unavailable_read": unavailable_read,
-        "audio_read": audio_read, "audio_event": audio_event,
-    });
-    for (name, record) in fixture.as_object_mut().expect("object fixture") {
+    records.insert("audio_read".into(), audio.response());
+    records.insert(
+        "audio_event".into(),
+        envelope(AUDIO_STREAM, audio_fields(audio, "subscribed"))?,
+    );
+    for (name, record) in &mut records {
         record["data"]["state"]["epoch"] = json!(if name.starts_with("audio_") {
             "fixture-audio"
         } else {
             "fixture-radio"
         });
     }
-    fixture
+    Ok(Value::Object(records))
 }
 
 async fn emit_event(
@@ -389,7 +378,7 @@ async fn emit_event(
     event: &str,
     fields: EventBody,
 ) {
-    let identity = shelllist_daemon_core::ApiIdentity::new(api::PROTOCOL, api::VERSION as u32);
+    let identity = protocol::IDENTITY;
     let correlation = shelllist_daemon_core::Correlation::Subscription(subscription_id);
     let result: anyhow::Result<()> = match emitter {
         Target::Bus(emitter) => shelllist_daemon_tokio::emit_event_body(

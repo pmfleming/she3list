@@ -2,13 +2,11 @@ use std::sync::Arc;
 
 use anyhow::Error;
 use serde_json::{Value, json};
-use shelllist_daemon_core::{ApiError as EnvelopeError, ApiIdentity};
+use shelllist_daemon_core::ApiError as EnvelopeError;
 
 use crate::backend::{AdapterOperation, BackendError, BackendErrorKind, BluetoothBackend, Params};
 
-/// Protocol identity shared by every response envelope.
-pub use crate::protocol::{NAME as PROTOCOL, VERSION};
-const API: ApiIdentity = ApiIdentity::new(PROTOCOL, VERSION as u32);
+use crate::protocol::IDENTITY as API;
 
 mod adapter;
 

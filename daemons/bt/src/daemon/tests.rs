@@ -179,12 +179,7 @@ fn daemon(
     ));
     (
         BluetoothDaemon {
-            boundary: shelllist_daemon_tokio::ServiceBoundary::new(
-                shelllist_daemon_core::ApiIdentity::new(
-                    crate::protocol::NAME,
-                    crate::protocol::VERSION as u32,
-                ),
-            ),
+            boundary: shelllist_daemon_tokio::ServiceBoundary::new(crate::protocol::IDENTITY),
             backend,
             pairing: PairingBroker::new(DeviceIdentityRegistry::in_memory()),
             subscriptions: Arc::new(shelllist_daemon_tokio::OwnedTaskRegistry::default()),

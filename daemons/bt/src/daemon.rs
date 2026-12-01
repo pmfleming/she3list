@@ -21,6 +21,7 @@ pub use crate::protocol::stream::{
 };
 
 mod audio;
+mod fixture;
 mod obex;
 mod operation;
 mod published;
@@ -28,6 +29,8 @@ mod scan;
 mod socket;
 mod subscription;
 
+/// Offline bt-api contract fixture built with the live serializers.
+pub use self::fixture::contract_fixture;
 use self::{
     obex::ObexCoordinator, operation::OperationCoordinator, published::Published,
     scan::ScanCoordinator, subscription::SharedSnapshot,
@@ -302,12 +305,7 @@ pub async fn run(backend: Arc<dyn BluetoothBackend>, pairing: Arc<PairingBroker>
         .serve_at(
             OBJECT_PATH,
             BluetoothDaemon {
-                boundary: shelllist_daemon_tokio::ServiceBoundary::new(
-                    shelllist_daemon_core::ApiIdentity::new(
-                        protocol::NAME,
-                        protocol::VERSION as u32,
-                    ),
-                ),
+                boundary: shelllist_daemon_tokio::ServiceBoundary::new(protocol::IDENTITY),
                 backend: Arc::clone(&backend),
                 pairing: Arc::clone(&pairing),
                 subscriptions: Arc::clone(&subscriptions),
@@ -369,14 +367,6 @@ pub async fn run(backend: Arc<dyn BluetoothBackend>, pairing: Arc<PairingBroker>
     tasks.shutdown().await;
     drop(connection);
     result
-}
-
-pub(crate) fn snapshot_ordering_fixture() -> Value {
-    subscription::snapshot_ordering_fixture()
-}
-
-pub(crate) fn operation_ordering_fixture() -> Value {
-    operation::ordering_fixture()
 }
 
 async fn receive_refresh(

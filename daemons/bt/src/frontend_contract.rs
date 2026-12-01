@@ -1,11 +1,11 @@
 use crate::{
+    daemon,
     model::{Snapshot, audio_wire::Device as AudioDevice},
-    protocol,
 };
 use serde_json::json;
 #[test]
 fn frontend_contract_owned_snapshot_audio_and_adapter_outcomes() {
-    let f = protocol::contract_fixture().unwrap();
+    let f = daemon::contract_fixture().unwrap();
     let s: Snapshot = serde_json::from_value(f["snapshot"]["data"]["snapshot"].clone()).unwrap();
     assert_eq!(s.management.version, 1);
     assert!(!s.devices.is_empty());
