@@ -28,7 +28,7 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             let _guard = guard.context("Another storage inventory or cleanup is running")?;
-            let policy = state::policy(&config)?;
+            let policy = state::policy(&config, state::Access::Locked);
             let snapshot = scan::scan(&config, &policy, &AtomicBool::new(false))?;
             if command == "inventory" {
                 state::save(&state::directory(&config).join("snapshot.json"), &snapshot)?;

@@ -879,16 +879,25 @@ mod interruption_tests {
 // candidates. An attempt that cannot run is recorded so the panel can show it.
 pub fn shutdown(config: &Config, seconds: u64) -> Result<Option<Run>> {
     let attempt = || -> Result<Option<Run>> {
-        let policy = state::policy(config)?;
+        // Off (including an unreadable policy): nothing to do, nothing locked.
+        if !state::policy(config, state::Access::Shared).shutdown_enabled {
+            return Ok(None);
+        }
+        let _exclusive = state::lock(config)?;
+        let policy = state::policy(config, state::Access::Locked);
         if !policy.shutdown_enabled {
             return Ok(None);
         }
-        let Some(snapshot) =
-            state::load::<Snapshot>(&state::directory(config).join("snapshot.json"))?
+        // An unreadable inventory is set aside and means no inventory: this
+        // attempt deletes nothing and is recorded as one that could not run.
+        let Some(snapshot) = state::read::<Snapshot>(
+            &state::directory(config).join("snapshot.json"),
+            state::Access::Locked,
+        )?
         else {
             return Ok(None);
         };
-        clean(
+        clean_locked(
             config,
             &policy,
             &snapshot,

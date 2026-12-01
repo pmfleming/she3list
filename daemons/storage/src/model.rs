@@ -75,8 +75,10 @@ impl Config {
         self.policy.validate()
     }
 }
+// Persisted policy tolerates fields it does not know (a newer version wrote
+// it, then the system rolled back); D-Bus input does not (`from_request`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Policy {
     // Unattended deletion is an explicit opt-in. Absent (no policy saved, or a
     // policy without this field) means off; the daemon always writes it.
@@ -102,6 +104,18 @@ impl Default for Policy {
     }
 }
 impl Policy {
+    // A policy from a caller: only known fields, and valid values.
+    pub fn from_request(params: serde_json::Value) -> Result<Self> {
+        let known = serde_json::to_value(Self::default())?;
+        if let (Some(given), Some(known)) = (params.as_object(), known.as_object())
+            && let Some(field) = given.keys().find(|field| !known.contains_key(*field))
+        {
+            anyhow::bail!("unknown policy field `{field}`");
+        }
+        let policy: Self = serde_json::from_value(params)?;
+        policy.validate()?;
+        Ok(policy)
+    }
     pub fn validate(&self) -> Result<()> {
         ensure!(
             (1..=4096).contains(&self.project_budget_gib)

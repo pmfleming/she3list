@@ -503,7 +503,7 @@ fn shutdown_cleanup_is_opt_in_and_a_policy_without_the_field_keeps_it_off() {
         r#"{"project_budget_gib":32}"#,
     )
     .unwrap();
-    let policy = state::policy(&c).unwrap();
+    let policy = state::policy(&c, state::Access::Locked);
     assert_eq!(policy.project_budget_gib, 32);
     assert!(!policy.shutdown_enabled);
     assert!(clean::shutdown(&c, 30).unwrap().is_none());
@@ -573,4 +573,40 @@ fn last_use_counts_file_reads_but_reads_never_change_identity() {
     );
     let run = execute(&c, &s);
     assert_eq!((run.removed, run.skipped), (1, 0), "{:?}", run.details);
+}
+
+#[test]
+fn a_cleanup_that_deleted_is_recorded_even_when_history_was_unreadable() {
+    let (_temp, c) = fixture();
+    let p = profile(&c.workspace_roots[0], "target");
+    let directory = state::directory(&c);
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(directory.join("history.json"), "{ not a history").unwrap();
+    let run = execute(&c, &preview(&c));
+    assert_eq!(run.removed, 1);
+    assert!(!p.join("deps/artifact").exists());
+    assert!(
+        !run.details
+            .iter()
+            .any(|d| d.starts_with("History not saved"))
+    );
+    let history: Vec<Run> = state::load(&directory.join("history.json"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].id, run.id);
+    let kept: Vec<_> = fs::read_dir(&directory)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("history.json.unreadable-")
+        })
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        fs::read_to_string(kept[0].path()).unwrap(),
+        "{ not a history"
+    );
 }

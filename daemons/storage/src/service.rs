@@ -43,8 +43,16 @@ struct Selection {
 impl Service {
     pub fn new(config: Config) -> Result<Arc<Self>> {
         config.validate()?;
+        // Unreadable state starts from defaults instead of stopping the
+        // daemon; only while holding the lock is it also set aside.
+        let guard = state::try_lock(&config)?;
+        let access = if guard.is_some() {
+            state::Access::Locked
+        } else {
+            state::Access::Shared
+        };
         let mut interrupted = vec![];
-        if let Some(_guard) = state::try_lock(&config)? {
+        if guard.is_some() {
             interrupted = state::interrupted(&config).unwrap_or_default();
             // A checkpoint that cannot be recorded yet (full disk) stays for
             // the next attempt; it must not keep the daemon from starting.
@@ -54,13 +62,19 @@ impl Service {
         }
         let directory = state::directory(&config);
         let view = View {
-            snapshot: state::load(&directory.join("snapshot.json"))?,
-            policy: state::policy(&config)?,
-            history: state::load(&directory.join("history.json"))?.unwrap_or_default(),
+            snapshot: state::read(&directory.join("snapshot.json"), access)
+                .ok()
+                .flatten(),
+            policy: state::policy(&config, access),
+            history: state::read(&directory.join("history.json"), access)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
             interrupted,
             busy: String::new(),
             error: String::new(),
         };
+        drop(guard);
         Ok(Arc::new(Self {
             config,
             view: Mutex::new(view),
@@ -87,10 +101,15 @@ impl Service {
                             );
                         }
                         let directory = state::directory(&self.config);
-                        view.snapshot = state::load(&directory.join("snapshot.json"))?;
-                        view.policy = state::policy(&self.config)?;
-                        view.history =
-                            state::load(&directory.join("history.json"))?.unwrap_or_default();
+                        let locked = state::Access::Locked;
+                        view.snapshot = state::read(&directory.join("snapshot.json"), locked)
+                            .ok()
+                            .flatten();
+                        view.policy = state::policy(&self.config, locked);
+                        view.history = state::read(&directory.join("history.json"), locked)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default();
                         view.interrupted = state::interrupted(&self.config).unwrap_or_default();
                     } else {
                         busy = "external inventory or cleanup".into();
@@ -122,10 +141,9 @@ impl Service {
             }
             "storage.setPolicy" => {
                 ensure!(view.busy.is_empty(), "Storage operation is running");
-                let policy: Policy = serde_json::from_value(params)?;
-                policy.validate()?;
+                let policy = Policy::from_request(params)?;
                 let _lock = state::lock(&self.config)?;
-                if policy == state::policy(&self.config)? {
+                if policy == state::policy(&self.config, state::Access::Locked) {
                     return Ok(json!({"policy": policy}));
                 }
                 state::save(&state::directory(&self.config).join("policy.json"), &policy)?;
@@ -133,7 +151,7 @@ impl Service {
                 // Keep measured identities for shutdown, but require the UI to
                 // acknowledge a newly planned revision before manual cleanup.
                 let path = state::directory(&self.config).join("snapshot.json");
-                view.snapshot = state::load(&path)?;
+                view.snapshot = state::read(&path, state::Access::Locked).ok().flatten();
                 let policy = view.policy.clone();
                 if let Some(snapshot) = &mut view.snapshot {
                     snapshot.revision = revision();
@@ -192,7 +210,10 @@ impl Service {
                         Ok(snapshot) => view.snapshot = Some(snapshot),
                         Err(error) => view.error = format!("{error:#}"),
                     }
-                    match state::load(&state::directory(&service.config).join("history.json")) {
+                    match state::read(
+                        &state::directory(&service.config).join("history.json"),
+                        state::Access::Locked,
+                    ) {
                         Ok(Some(history)) => view.history = history,
                         Err(error) => view.error = format!("History unavailable: {error:#}"),
                         _ => {}

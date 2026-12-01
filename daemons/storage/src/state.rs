@@ -33,6 +33,56 @@ pub fn load<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
         .map(|bytes| Ok(serde_json::from_slice(&bytes)?))
         .transpose()
 }
+// Whether the reader holds the operation lock. Every state writer holds it,
+// so only then is an unreadable file the one on disk, safe to rename aside
+// rather than a file another writer has just replaced.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Access {
+    Locked,
+    Shared,
+}
+// A state file that could not be used. With the lock it has been renamed to
+// `<name>.unreadable-<unix-ms>` and kept; the caller continues from defaults.
+#[derive(Debug)]
+pub struct Unreadable(String);
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Unreadable {}
+// Persisted state is this daemon's own cache of measurements and choices. One
+// bad file (corrupt, foreign, from a newer version) must not stop the daemon,
+// the timer or shutdown for good: it is set aside, logged, and treated as absent.
+pub fn read<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    access: Access,
+) -> std::result::Result<Option<T>, Unreadable> {
+    load(path).map_err(|error| quarantine(path, &error, access))
+}
+fn quarantine(path: &Path, error: &anyhow::Error, access: Access) -> Unreadable {
+    let shown = path.display();
+    let message = if access == Access::Locked {
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".unreadable-{millis}"));
+        let aside = path.with_file_name(name);
+        match fs::rename(path, &aside) {
+            Ok(()) => format!(
+                "{shown} unreadable ({error:#}); kept as {}, using defaults",
+                aside.display()
+            ),
+            Err(rename) => format!("{shown} unreadable ({error:#}); not set aside: {rename}"),
+        }
+    } else {
+        format!("{shown} unreadable ({error:#}); using defaults")
+    };
+    eprintln!("storage-daemon: {message}");
+    Unreadable(message)
+}
 #[cfg(test)]
 thread_local! {
     // State file names whose writes fail with ENOSPC on this test thread.
@@ -101,8 +151,11 @@ pub fn try_lock(config: &Config) -> Result<Option<File>> {
 // already reached history is never recorded again.
 pub(crate) fn recover(config: &Config) -> Result<()> {
     let path = directory(config).join("running.json");
-    if let Some(mut run) = load::<Run>(&path)? {
-        let history: Vec<Run> = load(&directory(config).join("history.json"))?.unwrap_or_default();
+    if let Ok(Some(mut run)) = read::<Run>(&path, Access::Locked) {
+        let history: Vec<Run> = read(&directory(config).join("history.json"), Access::Locked)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         if run.id.is_empty() || !history.iter().any(|h| h.id == run.id) {
             if run.finished_at == 0 {
                 run.cancelled = true;
@@ -122,9 +175,10 @@ pub(crate) fn remove_if_present(path: &Path) -> Result<()> {
         _ => Ok(()),
     }
 }
-// Caches whose removal stopped mid-tree; see Interrupted. Lock required.
-pub(crate) fn interrupted(config: &Config) -> Result<Vec<Interrupted>> {
-    Ok(load(&directory(config).join("resume.json"))?.unwrap_or_default())
+// Caches whose removal stopped mid-tree; see Interrupted. Lock required. An
+// unreadable list is set aside: nothing is resumed, so nothing is deleted.
+pub(crate) fn interrupted(config: &Config) -> std::result::Result<Vec<Interrupted>, Unreadable> {
+    Ok(read(&directory(config).join("resume.json"), Access::Locked)?.unwrap_or_default())
 }
 pub(crate) fn save_interrupted(config: &Config, pending: &[Interrupted]) -> Result<()> {
     let path = directory(config).join("resume.json");
@@ -134,15 +188,48 @@ pub(crate) fn save_interrupted(config: &Config, pending: &[Interrupted]) -> Resu
         save(&path, &pending)
     }
 }
-pub fn policy(config: &Config) -> Result<Policy> {
-    let value: Policy =
-        load(&directory(config).join("policy.json"))?.unwrap_or_else(|| config.policy.clone());
-    value.validate()?;
-    Ok(value)
+// The saved policy, else the configured one. A policy that cannot be read or
+// fails validation (corrupt, or values from a newer version) is set aside and
+// never becomes permission to delete at shutdown: the fallback has it off.
+// Unknown fields are tolerated; values are not.
+pub fn policy(config: &Config, access: Access) -> Policy {
+    let path = directory(config).join("policy.json");
+    let saved = read::<Policy>(&path, access).and_then(|saved| match saved {
+        Some(policy) => match policy.validate() {
+            Ok(()) => Ok(Some(policy)),
+            Err(error) => Err(quarantine(&path, &error, access)),
+        },
+        None => Ok(None),
+    });
+    match saved {
+        Ok(Some(policy)) => policy,
+        Ok(None) => config.policy.clone(),
+        Err(_) => {
+            let fallback = Policy {
+                shutdown_enabled: false,
+                ..config.policy.clone()
+            };
+            // Persist the off state in its place (once the original is kept
+            // aside), so the next read cannot fall through to a configured
+            // opt-in the user may have revoked.
+            if access == Access::Locked
+                && fs::symlink_metadata(&path).is_err()
+                && let Err(error) = save(&path, &fallback)
+            {
+                eprintln!("storage-daemon: fallback policy not saved: {error:#}");
+            }
+            fallback
+        }
+    }
 }
+// Call only while holding the operation lock. Unreadable history is set aside
+// and restarted, so a cleanup that already deleted is still recorded.
 pub fn record(config: &Config, run: &Run) -> Result<()> {
     let path = directory(config).join("history.json");
-    let mut history: Vec<Run> = load(&path)?.unwrap_or_default();
+    let mut history: Vec<Run> = read(&path, Access::Locked)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     // Daily shutdowns with nothing to clean keep one row, with the latest time,
     // rather than pushing real cleanups out of the bounded history.
     if run.idle_shutdown() && history.first().is_some_and(Run::idle_shutdown) {
