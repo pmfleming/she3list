@@ -20,62 +20,6 @@ use std::{
 
 const CHILD_TEST: &str = "daemon::socket::tests::process::real_process_crash_restart_keeps_lost_receipts_unknown_and_never_replays";
 
-struct PrivateBus {
-    child: Child,
-    address: String,
-    _directory: tempfile::TempDir,
-}
-impl PrivateBus {
-    async fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("bus");
-        let address = format!("unix:path={}", path.display());
-        let log = File::create(directory.path().join("bus.log")).unwrap();
-        let child = Command::new("dbus-daemon")
-            .args([
-                "--config-file",
-                concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/test_support/owner-session.conf"
-                ),
-                "--nofork",
-                "--nopidfile",
-            ])
-            .arg(format!("--address={address}"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log)
-            .spawn()
-            .unwrap();
-        let mut bus = Self {
-            child,
-            address,
-            _directory: directory,
-        };
-        timeout(DEADLINE, async {
-            loop {
-                assert!(
-                    bus.child.try_wait().unwrap().is_none(),
-                    "private no-activation bus exited"
-                );
-                if UnixStream::connect(&path).await.is_ok() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("private bus startup deadline");
-        bus
-    }
-}
-impl Drop for PrivateBus {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 // This backend deliberately does NOT use FakeBackend::with_operations: that
 // helper uses HistoryBackend internally. Only inert history/edit methods are
 // delegated to FakeBackend; asynchronous work is entirely in-memory here.
@@ -290,16 +234,7 @@ async fn private_daemon_child() {
             crate::settings::SettingsManager::isolated(),
         ));
         let tasks = shelllist_daemon_tokio::TaskGroup::default();
-        let owners = Owners::start(server.clone(), api.clone(), &tasks)
-            .await
-            .unwrap();
-        let daemon = ClipDaemon::new(api, tokio::sync::broadcast::channel(32).0, owners);
-        server
-            .object_server()
-            .at(OBJECT_PATH, daemon)
-            .await
-            .unwrap();
-        server.request_name(BUS_NAME).await.unwrap();
+        export(&server, api, &tasks).await.unwrap();
         let listener = JsonlListener::bind(&directory, "clip-daemon")
             .await
             .unwrap();
@@ -346,7 +281,7 @@ struct Process {
     child: Child,
 }
 impl Process {
-    fn spawn(directory: &Path, bus: &PrivateBus, phase: &str) -> Self {
+    fn spawn(directory: &Path, bus: &Bus, phase: &str) -> Self {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700)).unwrap();
         for marker in ["ready", "held", "finished"] {
@@ -403,7 +338,7 @@ esac
             .env("PATH", tools)
             .env("CLIP_CRASH_CHILD", "1")
             .env("CLIP_CRASH_DIRECTORY", directory)
-            .env("CLIP_CRASH_BUS", &bus.address)
+            .env("CLIP_CRASH_BUS", bus.address())
             .env("CLIP_CRASH_PHASE", phase)
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
@@ -428,13 +363,13 @@ impl Drop for Process {
 // runtime directory. All crash cases share this resource/ownership boundary.
 struct ProcessFixture {
     process: Process,
-    bus: PrivateBus,
+    bus: Bus,
     _directory: tempfile::TempDir,
     runtime: PathBuf,
 }
 impl ProcessFixture {
     async fn new(phase: &str) -> Self {
-        let bus = PrivateBus::new().await;
+        let bus = Bus::new();
         let directory = tempfile::tempdir().unwrap();
         let runtime = directory.path().canonicalize().unwrap();
         let process = Process::spawn(&runtime, &bus, phase);
@@ -530,30 +465,12 @@ async fn complete(directory: &Path, ids: &[String]) {
     marker(directory, "finished").await;
 }
 async fn capture(peer: &mut Peer) -> String {
-    let response = request(
-        peer,
-        call(
-            "capture",
-            "clipboard.capture.interactive",
-            json!({"mode":"region"}),
-        ),
-        &mut Vec::new(),
-    )
-    .await;
+    let response = request(peer, interactive("capture"), &mut Vec::new()).await;
     assert_eq!(response["ok"], true, "{response}");
     response["data"]["operation"]["id"].as_str().unwrap().into()
 }
 async fn status(peer: &mut Peer, id: &str) -> Value {
-    request(
-        peer,
-        call(
-            "status",
-            "clipboard.operation.status",
-            json!({"operation_id":id}),
-        ),
-        &mut Vec::new(),
-    )
-    .await
+    request(peer, status_call("status", id), &mut Vec::new()).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -620,11 +537,7 @@ async fn crash_case(phase: &str) {
                 json!({"entry_id":"fixture","revision":1,"action":"copy"}),
             )
         } else {
-            call(
-                "lost",
-                "clipboard.capture.interactive",
-                json!({"mode":"region"}),
-            )
+            interactive("lost")
         };
         send(&mut a, request).await;
         let held: Value = serde_json::from_str(&marker(&directory, "held").await).unwrap();
@@ -660,15 +573,7 @@ async fn crash_case(phase: &str) {
         if phase.starts_with("terminal-") {
             complete(&directory, std::slice::from_ref(&operation_id)).await;
             if phase == "terminal-receipt" {
-                send(
-                    &mut a,
-                    call(
-                        "lost-terminal",
-                        "clipboard.operation.status",
-                        json!({"operation_id":operation_id}),
-                    ),
-                )
-                .await;
+                send(&mut a, status_call("lost-terminal", &operation_id)).await;
                 let held: Value = serde_json::from_str(&marker(&directory, "held").await).unwrap();
                 assert_eq!(held["data"]["operation"]["status"], "completed");
             } else {
@@ -942,11 +847,7 @@ async fn real_process_owner_cleanup_retains_committing_admission_and_healthy_pee
         let directory = fixture.runtime.clone();
         let mut peers = Vec::new();
         let mut ids = Vec::new();
-        let busy = call(
-            "busy",
-            "clipboard.capture.interactive",
-            json!({"mode":"region"}),
-        );
+        let busy = interactive("busy");
         for _ in 0..4 {
             let mut connection = peer(&directory).await;
             let mut owned = Vec::new();

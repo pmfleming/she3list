@@ -325,23 +325,15 @@ pub async fn run_with_capture(
     let shutdown = capture.shutdown().await.map_err(anyhow::Error::msg);
     result.and(shutdown)
 }
-/// Serves until a shutdown signal, the socket listener ending, or `failure`,
-/// which ends the service with that error after the normal teardown.
-async fn serve(
+/// Track resource owners, export the interface and claim the bus name.
+/// Returns the owner tracker and the subscription registry to shut down.
+async fn export(
+    connection: &zbus::Connection,
     api: Arc<ApiService>,
-    failure: impl std::future::Future<Output = anyhow::Error>,
-) -> Result<()> {
-    let tasks = shelllist_daemon_tokio::TaskGroup::default();
-    let connection = connection::Builder::session()
-        .build()
-        .await
-        .context("start clip-daemon D-Bus service")?;
-    let owners = owner::Owners::start(connection.clone(), api.clone(), &tasks).await?;
-    let daemon = ClipDaemon::new(
-        api.clone(),
-        tokio::sync::broadcast::channel(32).0,
-        owners.clone(),
-    );
+    tasks: &shelllist_daemon_tokio::TaskGroup,
+) -> Result<(owner::Owners, Arc<OwnedTaskRegistry>)> {
+    let owners = owner::Owners::start(connection.clone(), api.clone(), tasks).await?;
+    let daemon = ClipDaemon::new(api, tokio::sync::broadcast::channel(32).0, owners.clone());
     let subscriptions = daemon.subscriptions.clone();
     connection
         .object_server()
@@ -353,6 +345,20 @@ async fn serve(
         .request_name(BUS_NAME)
         .await
         .context("claim clip-daemon bus name")?;
+    Ok((owners, subscriptions))
+}
+/// Serves until a shutdown signal, the socket listener ending, or `failure`,
+/// which ends the service with that error after the normal teardown.
+async fn serve(
+    api: Arc<ApiService>,
+    failure: impl std::future::Future<Output = anyhow::Error>,
+) -> Result<()> {
+    let tasks = shelllist_daemon_tokio::TaskGroup::default();
+    let connection = connection::Builder::session()
+        .build()
+        .await
+        .context("start clip-daemon D-Bus service")?;
+    let (owners, subscriptions) = export(&connection, api.clone(), &tasks).await?;
     api.initialize().await;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let socket_connection = connection.clone();

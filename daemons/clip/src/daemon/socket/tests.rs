@@ -3,7 +3,7 @@ use crate::{
     api::ApiService,
     backend::ClipboardBackend,
     daemon::{
-        BUS_NAME, INTERFACE,
+        BUS_NAME, INTERFACE, export,
         owner::{
             Owners,
             tests::{Bus, entry},
@@ -44,21 +44,7 @@ impl Fixture {
             crate::settings::SettingsManager::isolated(),
         ));
         let tasks = shelllist_daemon_tokio::TaskGroup::default();
-        let owners = Owners::start(server.clone(), api.clone(), &tasks)
-            .await
-            .unwrap();
-        let daemon = ClipDaemon::new(
-            api.clone(),
-            tokio::sync::broadcast::channel(32).0,
-            owners.clone(),
-        );
-        let subscriptions = daemon.subscriptions.clone();
-        server
-            .object_server()
-            .at(OBJECT_PATH, daemon)
-            .await
-            .unwrap();
-        server.request_name(BUS_NAME).await.unwrap();
+        let (owners, subscriptions) = export(&server, api.clone(), &tasks).await.unwrap();
         let directory = tempfile::tempdir().unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -143,6 +129,20 @@ fn call(id: &str, method: &str, params: Value) -> Value {
     json!({"op":"call", "id":id, "method":method, "params":params,
         "route":{"consumerId":"fixture", "localId":id, "generation":3, "kind":"call"}})
 }
+fn interactive(id: &str) -> Value {
+    call(
+        id,
+        "clipboard.capture.interactive",
+        json!({"mode":"region"}),
+    )
+}
+fn status_call(id: &str, operation: &str) -> Value {
+    call(
+        id,
+        "clipboard.operation.status",
+        json!({"operation_id":operation}),
+    )
+}
 async fn no_active(backend: &dyn ClipboardBackend, id: &str) {
     timeout(DEADLINE, async {
         while backend.active_operations().unwrap().contains(id) {
@@ -207,40 +207,13 @@ async fn direct_ingress_shares_validation_scopes_operations_and_preserves_peers(
     )
     .await;
     assert_eq!(cancel_foreign["error"]["code"], "request-not-found");
-    let op_a = request(
-        &mut a,
-        call(
-            "a",
-            "clipboard.capture.interactive",
-            json!({"mode":"region"}),
-        ),
-        &mut events,
-    )
-    .await;
-    let op_b = request(
-        &mut b,
-        call(
-            "b",
-            "clipboard.capture.interactive",
-            json!({"mode":"region"}),
-        ),
-        &mut events,
-    )
-    .await;
+    let op_a = request(&mut a, interactive("a"), &mut events).await;
+    let op_b = request(&mut b, interactive("b"), &mut events).await;
     let a_id = op_a["data"]["operation"]["id"].as_str().unwrap();
     let b_id = op_b["data"]["operation"]["id"].as_str().unwrap();
     assert_ne!(a_id, b_id);
     assert_eq!(
-        request(
-            &mut b,
-            call(
-                "foreign",
-                "clipboard.operation.status",
-                json!({"operation_id":a_id})
-            ),
-            &mut events
-        )
-        .await["error"]["code"],
+        request(&mut b, status_call("foreign", a_id), &mut events).await["error"]["code"],
         "operation-unknown"
     );
     assert_eq!(
@@ -260,16 +233,7 @@ async fn direct_ingress_shares_validation_scopes_operations_and_preserves_peers(
     finish_b.send(true).unwrap();
     no_active(backend.as_ref(), b_id).await;
     events.clear();
-    let terminal = request(
-        &mut b,
-        call(
-            "status",
-            "clipboard.operation.status",
-            json!({"operation_id":b_id}),
-        ),
-        &mut events,
-    )
-    .await;
+    let terminal = request(&mut b, status_call("status", b_id), &mut events).await;
     assert_eq!(terminal["data"]["operation"]["status"], "completed");
     assert!(
         events
@@ -278,16 +242,7 @@ async fn direct_ingress_shares_validation_scopes_operations_and_preserves_peers(
     );
     let mut fresh = fixture.peer().await;
     assert_eq!(
-        request(
-            &mut fresh,
-            call(
-                "old",
-                "clipboard.operation.status",
-                json!({"operation_id":b_id})
-            ),
-            &mut events
-        )
-        .await["error"]["code"],
+        request(&mut fresh, status_call("old", b_id), &mut events).await["error"]["code"],
         "operation-unknown"
     );
     assert_eq!(request(&mut b, json!({"id":"cancel-sub", "op":"cancel", "request_id":peer_sub["data"]["subscription"]["id"]}), &mut events).await["ok"], true);
@@ -310,17 +265,7 @@ async fn disconnect_before_acknowledgement_releases_late_accepted_work_without_r
     let (stop, task) = fixture.listen(config()).await;
     let mut peer = fixture.peer().await;
     peer.get_mut()
-        .write_all(
-            format!(
-                "{}\n",
-                call(
-                    "late",
-                    "clipboard.capture.interactive",
-                    json!({"mode":"region"})
-                )
-            )
-            .as_bytes(),
-        )
+        .write_all(format!("{}\n", interactive("late")).as_bytes())
         .await
         .unwrap();
     timeout(DEADLINE, gate.entered.notified()).await.unwrap();

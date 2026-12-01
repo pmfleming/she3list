@@ -1,7 +1,7 @@
 //! Real private D-Bus, fake clipboard, no capture initialization or host helpers.
 use super::*;
 use crate::{
-    daemon::{BUS_NAME, ClipDaemon, INTERFACE, OBJECT_PATH},
+    daemon::{BUS_NAME, INTERFACE, OBJECT_PATH},
     fake::{DetailsGate, FakeBackend},
     model::{EntryDetails, EntryKind, EntrySummary},
 };
@@ -54,6 +54,9 @@ impl Bus {
         );
         bus.address = bus.address.trim().into();
         bus
+    }
+    pub(crate) fn address(&self) -> &str {
+        &self.address
     }
     pub(crate) async fn connect(&self) -> zbus::Connection {
         zbus::connection::Builder::address(self.address.as_str())
@@ -117,19 +120,11 @@ async fn released(api: &ApiService, owner: &str) {
 async fn private_bus_scopes_leases_receipts_and_disconnect_cleanup() {
     let bus = Bus::new();
     let server = bus.connect().await;
-    server.request_name(BUS_NAME).await.unwrap();
     let api = Arc::new(ApiService::new(Arc::new(FakeBackend::with_entries(vec![
         entry(),
     ]))));
     let tasks = TaskGroup::default();
-    let owners = Owners::start(server.clone(), api.clone(), &tasks)
-        .await
-        .unwrap();
-    let daemon = ClipDaemon::new(api.clone(), tokio::sync::broadcast::channel(32).0, owners);
-    let subscriptions = daemon.subscriptions.clone();
-    server
-        .object_server()
-        .at(OBJECT_PATH, daemon)
+    let (_, subscriptions) = crate::daemon::export(&server, api.clone(), &tasks)
         .await
         .unwrap();
     let a = bus.connect().await;

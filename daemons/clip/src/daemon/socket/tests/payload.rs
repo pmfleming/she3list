@@ -163,30 +163,12 @@ async fn payload_qualification_maximum_response_and_slow_reader_owner_isolation(
         })
         .await
         .unwrap();
-        let status = request(
-            &mut peer,
-            call(
-                "healthy",
-                "clipboard.operation.status",
-                json!({"operation_id":id_b}),
-            ),
-            &mut events,
-        )
-        .await;
+        let status = request(&mut peer, status_call("healthy", id_b), &mut events).await;
         assert_eq!(
             status["data"]["operation"]["status"], "started",
             "{scenario}: unrelated owner was cancelled"
         );
-        let foreign = request(
-            &mut peer,
-            call(
-                "foreign",
-                "clipboard.operation.status",
-                json!({"operation_id":id_a}),
-            ),
-            &mut events,
-        )
-        .await;
+        let foreign = request(&mut peer, status_call("foreign", id_a), &mut events).await;
         assert_eq!(foreign["error"]["code"], "operation-unknown");
         finish_b.send(true).unwrap();
         no_active(backend.as_ref(), id_b).await;
