@@ -8,7 +8,13 @@ use storage_daemon::{
 };
 use tempfile::TempDir;
 
-fn setup(shutdown_enabled: bool) -> (TempDir, Config) {
+// Spawned commands briefly inherit every open descriptor, including another
+// test's operation lock, until exec closes it. Tests that lock or spawn run
+// one at a time so a lock is only ever held by its own test.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+type Fixture = (TempDir, std::sync::MutexGuard<'static, ()>);
+fn setup(shutdown_enabled: bool) -> (Fixture, Config) {
+    let guard = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().canonicalize().unwrap();
     let config = Config {
@@ -20,7 +26,7 @@ fn setup(shutdown_enabled: bool) -> (TempDir, Config) {
             ..Default::default()
         },
     };
-    (temp, config)
+    ((temp, guard), config)
 }
 fn snapshot_path(config: &Config) -> std::path::PathBuf {
     state::directory(config).join("snapshot.json")
@@ -248,14 +254,16 @@ fn requests_reject_unknown_methods_and_parameters() {
 
 // Poll as the panel does until the accepted operation has published.
 async fn settled(service: &std::sync::Arc<Service>) -> Value {
+    let mut state = get_state(service);
     for _ in 0..1000 {
-        let state = get_state(service);
         if state["busy"] == "" {
-            return state;
+            break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        state = get_state(service);
     }
-    panic!("operation did not finish");
+    assert_eq!(state["busy"], "", "operation did not finish");
+    state
 }
 
 #[tokio::test]
