@@ -66,12 +66,12 @@ async fn worker_watch_ignores_checkout_io_but_observes_published_history() {
     fs::write(checkout.join("build.log"), b"unrelated output").unwrap();
     fs::write(state.path().join("temporary"), b"not published yet").unwrap();
     assert!(
-        tokio::time::timeout(Duration::from_millis(150), watch.wait())
+        tokio::time::timeout(Duration::from_millis(150), watch.wait(false))
             .await
             .is_err()
     );
     fs::write(history.join("run.json"), b"published").unwrap();
-    tokio::time::timeout(Duration::from_secs(2), watch.wait())
+    tokio::time::timeout(Duration::from_secs(2), watch.wait(false))
         .await
         .unwrap();
 }
@@ -112,7 +112,7 @@ async fn new_subdirectories_are_registered_after_bounded_recovery() {
     watch.refresh(state.path());
     let child = state.path().join("history");
     fs::create_dir(&child).unwrap();
-    tokio::time::timeout(Duration::from_secs(2), watch.wait())
+    tokio::time::timeout(Duration::from_secs(2), watch.wait(false))
         .await
         .unwrap();
     watch.refresh(state.path());
@@ -246,4 +246,47 @@ fn profile_manual_watch_registration() {
         "25 worker registrations, 512-dir checkout: {:.3} ms; active: {active}",
         start.elapsed().as_secs_f64() * 1000.0
     );
+}
+
+#[test]
+fn only_a_healthy_idle_watch_relaxes_the_safety_net() {
+    use super::{ACTIVE_INTERVAL, RECONCILE_INTERVAL, UNWATCHED_POLL};
+    let state = tempfile::tempdir().unwrap();
+    let mut watch = Watch::new();
+    let now = Instant::now();
+    assert_eq!(watch.interval(false, now), Duration::ZERO, "install first");
+    watch.refresh_at(state.path(), now);
+    assert!(watch.watcher.is_some());
+    assert_eq!(watch.interval(false, now), RECONCILE_INTERVAL);
+    assert!(RECONCILE_INTERVAL >= Duration::from_secs(15 * 60));
+    // Process death has no file event: liveness keeps the original cadence.
+    assert_eq!(watch.interval(true, now), Duration::from_secs(60));
+    assert_eq!(ACTIVE_INTERVAL, Duration::from_secs(60));
+    // A failed watch immediately falls back to polling, at least as often as
+    // before, until a rate-limited reinstall succeeds.
+    watch.rebuild.store(true, Ordering::Relaxed);
+    watch.refresh_at(state.path(), now);
+    assert!(watch.watcher.is_none());
+    for active in [false, true] {
+        assert_eq!(watch.interval(active, now), Duration::from_secs(1));
+        assert_eq!(
+            watch.interval(active, now - Duration::from_secs(60)),
+            UNWATCHED_POLL
+        );
+    }
+    watch.refresh_at(state.path(), watch.recovery.deadline());
+    assert_eq!(watch.interval(false, now), RECONCILE_INTERVAL);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_safety_net_still_wakes_without_events() {
+    let state = tempfile::tempdir().unwrap();
+    let mut watch = Watch::new();
+    watch.refresh(state.path());
+    let start = tokio::time::Instant::now();
+    watch.wait(false).await;
+    assert_eq!(start.elapsed(), super::RECONCILE_INTERVAL);
+    let start = tokio::time::Instant::now();
+    watch.wait(true).await;
+    assert_eq!(start.elapsed(), super::ACTIVE_INTERVAL);
 }

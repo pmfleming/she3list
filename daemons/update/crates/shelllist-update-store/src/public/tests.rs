@@ -285,3 +285,69 @@ fn service_subprocess() {
     let stream = UnixStream::from(rustix::io::dup(std::io::stdin()).unwrap());
     serve(Path::new(&root), &stream, &stream).unwrap();
 }
+
+#[test]
+fn unchanged_settled_store_is_answered_without_another_root_reader() {
+    use super::{Clock, MEMO_AGE, Memo};
+    use std::{cell::Cell, sync::Mutex, time::SystemTime};
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join(FILE_NAME);
+    fs::write(&database, b"one").unwrap();
+    let memo = Memo(Mutex::new(Vec::new()));
+    let fetches = Cell::new(0);
+    let read = |clock: Clock, request: Request| {
+        memo.read(&database, request, clock, || {
+            fetches.set(fetches.get() + 1);
+            Ok(Payload::Jobs(Some(Vec::new())))
+        })
+        .is_ok()
+    };
+    // Every stamp is ten seconds old from this observer's point of view.
+    let settled = |age: Duration| Clock {
+        wall: SystemTime::now() + Duration::from_secs(10),
+        monotonic: Instant::now() + age,
+    };
+    let jobs = Request::Namespace(Namespace::Jobs);
+    // Just written: same-tick writes could share a timestamp, so always read.
+    assert!(read(Clock::now(), jobs) && read(Clock::now(), jobs));
+    assert_eq!(fetches.get(), 2);
+    assert!(read(settled(Duration::ZERO), jobs) && read(settled(Duration::ZERO), jobs));
+    assert_eq!(fetches.get(), 3, "settled and unchanged: no second reader");
+    assert!(read(settled(Duration::ZERO), Request::History));
+    assert_eq!(fetches.get(), 4, "requests are remembered separately");
+    fs::write(&database, b"changed").unwrap();
+    assert!(read(settled(Duration::ZERO), jobs) && read(settled(Duration::ZERO), jobs));
+    assert_eq!(fetches.get(), 5, "a database write is a new revision");
+    fs::write(root.path().join(format!("{FILE_NAME}-wal")), b"frame").unwrap();
+    assert!(read(settled(Duration::ZERO), jobs));
+    assert_eq!(fetches.get(), 6, "a WAL commit is a new revision");
+    assert!(read(settled(MEMO_AGE), jobs));
+    assert_eq!(
+        fetches.get(),
+        7,
+        "an old reply is refreshed even when unchanged"
+    );
+    // Failures are never remembered and retire the previous reply.
+    assert!(
+        memo.read(&database, jobs, settled(MEMO_AGE * 2), || anyhow::bail!(
+            "down"
+        ))
+        .is_err()
+    );
+    assert!(read(settled(MEMO_AGE * 2), jobs));
+    assert_eq!(fetches.get(), 8);
+}
+
+#[test]
+fn routine_reader_activations_do_not_reach_the_journal() {
+    let module = include_str!("../../../../nix/system-updates.nix");
+    let reader = module
+        .split("\"nixos-update-observations@\" = {")
+        .nth(1)
+        .and_then(|unit| unit.split("\n      };").next())
+        .unwrap();
+    assert!(reader.contains("update-observation-reader"));
+    // Errors are written to stderr; they must stay above the unit's filter.
+    assert!(reader.contains("LogLevelMax = \"notice\""));
+    assert!(reader.contains("SyslogLevel = \"warning\""));
+}

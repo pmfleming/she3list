@@ -340,12 +340,12 @@ async fn rebuild_watch_ignores_log_chatter_but_observes_terminal_publication() {
     )
     .unwrap();
     assert!(
-        tokio::time::timeout(Duration::from_millis(150), watch.wait())
+        tokio::time::timeout(Duration::from_millis(150), watch.wait(false))
             .await
             .is_err()
     );
     publish(directory.path(), &[report(directory.path(), 1, 0, true)]);
-    tokio::time::timeout(Duration::from_secs(2), watch.wait())
+    tokio::time::timeout(Duration::from_secs(2), watch.wait(false))
         .await
         .unwrap();
 }

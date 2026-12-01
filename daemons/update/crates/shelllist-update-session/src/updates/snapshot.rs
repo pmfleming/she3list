@@ -15,9 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The monitor reconciles at least every 60 s, so an older snapshot means it
-/// stopped observing and must not be served.
-const MAX_AGE: Duration = Duration::from_secs(90);
+/// The monitor invalidates on every observed change and reconciles at least
+/// this often, so an older snapshot means it stopped observing.
+const MAX_AGE: Duration = super::watch::RECONCILE_INTERVAL.saturating_add(Duration::from_secs(30));
 /// Production has one monitor; the bound only matters for tests and fixtures.
 const MAX_SOURCES: usize = 4;
 

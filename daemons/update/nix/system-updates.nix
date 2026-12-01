@@ -76,6 +76,11 @@ in
           StandardInput = "socket";
           StandardOutput = "inherit";
           StandardError = "journal";
+          # Every unprivileged observation read activates one instance; its
+          # routine start/stop lines would flood the journal. Reader errors
+          # (stderr, logged at warning) and failed activations still pass.
+          SyslogLevel = "warning";
+          LogLevelMax = "notice";
           RuntimeMaxSec = "3s";
           TimeoutStopSec = "1s";
           MemoryMax = "256M";

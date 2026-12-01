@@ -18,7 +18,18 @@ use tokio::{sync::mpsc, time};
 #[cfg(test)]
 mod tests;
 
-const RECONCILE_INTERVAL: Duration = Duration::from_secs(60);
+/// Changes arrive through the watch, so this safety net only covers a watch
+/// that stalled silently (overflow and errors already rebuild it) and slow,
+/// time-based projections such as the days-long retention cutoff. It bounds how
+/// stale a missed event can leave the view. A wake against an unchanged store
+/// starts no root reader (`shelllist_update_store::public` remembers replies).
+pub(super) const RECONCILE_INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// A worker that dies without a terminal record changes no file. While any job
+/// or run is projected as running, re-project its liveness at the old cadence.
+const ACTIVE_INTERVAL: Duration = Duration::from_secs(60);
+/// Without a working watch nothing announces changes: poll (cheaply, against an
+/// unchanged store) until a rate-limited reinstall succeeds.
+const UNWATCHED_POLL: Duration = Duration::from_secs(2);
 const COALESCE_WINDOW: Duration = Duration::from_millis(75);
 const WORKER_DIRECTORIES: [&str; 3] = ["delayed", "history", "jobs"];
 
@@ -243,15 +254,22 @@ impl Watch {
         Ok(watcher)
     }
 
-    pub(super) async fn wait(&mut self) {
-        let interval = if self.watcher.is_some() {
-            RECONCILE_INTERVAL
-        } else {
-            self.recovery
+    /// How long to wait for an event before reconciling anyway.
+    fn interval(&self, active: bool, now: Instant) -> Duration {
+        match (&self.watcher, active) {
+            (None, _) => self
+                .recovery
                 .deadline()
-                .saturating_duration_since(Instant::now())
-                .min(Duration::from_secs(2))
-        };
+                .saturating_duration_since(now)
+                .min(UNWATCHED_POLL),
+            (Some(_), true) => ACTIVE_INTERVAL,
+            (Some(_), false) => RECONCILE_INTERVAL,
+        }
+    }
+
+    /// `active`: something is projected as running, whose death has no event.
+    pub(super) async fn wait(&mut self, active: bool) {
+        let interval = self.interval(active, Instant::now());
         if let Ok(Some(())) = time::timeout(interval, self.rx.recv()).await {
             // Fixed rather than trailing-edge debounce: sustained writes must
             // not postpone a snapshot indefinitely. A change during the next

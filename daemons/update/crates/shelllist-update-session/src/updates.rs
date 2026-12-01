@@ -99,20 +99,24 @@ async fn monitor_path(
             // Readers between this wake and the reload below load directly.
             snapshot::invalidate(&directory, manual_directory.as_deref());
         }
-        refresh_path(&store, directory.clone()).await;
-        if let Some(history) = &mut history
-            && let Err(error) = history
+        let mut active = refresh_path(&store, directory.clone()).await;
+        if let Some(history) = &mut history {
+            match history
                 .refresh(&store, directory.clone(), manual_directory.clone())
                 .await
-        {
-            tracing::warn!(error = %format_args!("{error:#}"), "Update history refresh unavailable");
+            {
+                Ok(running) => active |= running,
+                Err(error) => {
+                    tracing::warn!(error = %format_args!("{error:#}"), "Update history refresh unavailable")
+                }
+            }
         }
         if let Some(history) = &mut history {
             pending
                 .refresh(&directory, history.publisher.as_mut(), tray.as_ref())
                 .await;
         }
-        tokio::select! { _ = watch.wait() => {}, _ = manual_watch.wait(), if manual_directory.is_some() => {} }
+        tokio::select! { _ = watch.wait(active) => {}, _ = manual_watch.wait(active), if manual_directory.is_some() => {} }
     }
 }
 
@@ -173,7 +177,7 @@ impl HistoryMonitor {
         store: &StateStore,
         directory: PathBuf,
         manual: Option<PathBuf>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let catalog = {
             let (directory, manual) = (directory.clone(), manual.clone());
             reader::run(move || {
@@ -206,7 +210,10 @@ impl HistoryMonitor {
                 .context("Deliver update outcomes")?;
             self.delivered_revision = Some(revision);
         }
-        Ok(())
+        Ok(catalog
+            .entries
+            .iter()
+            .any(|entry| entry.outcome == "running"))
     }
 }
 
@@ -219,7 +226,8 @@ pub async fn refresh_default(store: &StateStore) -> Result<UpdateState> {
     Ok(state)
 }
 
-async fn refresh_path(store: &StateStore, directory: PathBuf) {
+/// True while a job is projected as running.
+async fn refresh_path(store: &StateStore, directory: PathBuf) -> bool {
     let state_directory = directory_display(&directory);
     let result = tokio::task::spawn_blocking(move || read_state(&directory))
         .await
@@ -234,7 +242,9 @@ async fn refresh_path(store: &StateStore, directory: PathBuf) {
             ..store.snapshot().await
         },
     };
+    let active = state.jobs.iter().any(|job| job.status == "running");
     store.update_updates(state).await;
+    active
 }
 
 fn read_state(directory: &Path) -> Result<UpdateState> {
