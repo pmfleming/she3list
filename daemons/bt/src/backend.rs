@@ -39,6 +39,11 @@ impl BackendErrorKind {
             Self::Timeout | Self::DeviceUnavailable | Self::Unavailable
         )
     }
+
+    /// Wraps `message` as a classified failure of this kind.
+    pub fn error(self, message: impl Into<String>) -> anyhow::Error {
+        BackendError::new(self, message).into()
+    }
 }
 
 #[derive(Debug)]
@@ -83,11 +88,7 @@ fn invalid_parameter(name: &str, expected: &str, optional: bool) -> anyhow::Erro
     } else {
         "missing or invalid"
     };
-    BackendError::new(
-        BackendErrorKind::InvalidInput,
-        format!("{qualifier} {expected} parameter '{name}'"),
-    )
-    .into()
+    BackendErrorKind::InvalidInput.error(format!("{qualifier} {expected} parameter '{name}'"))
 }
 
 impl Params for Value {

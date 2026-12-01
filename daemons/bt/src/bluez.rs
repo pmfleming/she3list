@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use bluer::{
     Adapter as BluezAdapter, Device as BluezDevice, Session,
@@ -16,8 +16,8 @@ use tokio::{
 
 use crate::{
     backend::{
-        AdapterOperation, BackendError, BackendErrorKind, BluetoothBackend, DeviceOperation,
-        ObexRemote, ObexTarget, OperationProgress, Params,
+        AdapterOperation, BackendErrorKind, BluetoothBackend, DeviceOperation, ObexRemote,
+        ObexTarget, OperationProgress, Params,
     },
     fast_pair::FastPairBatteryProvider,
     identity::DeviceIdentityRegistry,
@@ -332,20 +332,14 @@ impl BluezBackend {
             return Ok(());
         }
         if !power_on {
-            return Err(BackendError::new(
-                BackendErrorKind::Rejected,
-                "Bluetooth adapter is powered off and power_on is disabled",
-            )
-            .into());
+            return Err(BackendErrorKind::Rejected
+                .error("Bluetooth adapter is powered off and power_on is disabled"));
         }
         progress("powering-on");
         let before = self.snapshot().await?;
         if before.radio.hard_blocked {
-            return Err(BackendError::new(
-                BackendErrorKind::Rejected,
-                "Bluetooth is disabled by a hardware radio switch",
-            )
-            .into());
+            return Err(BackendErrorKind::Rejected
+                .error("Bluetooth is disabled by a hardware radio switch"));
         }
         unblock_rfkill(&before, false)?;
         adapter
@@ -369,11 +363,8 @@ impl BluezBackend {
     async fn set_all_adapter_power(&self, powered: bool) -> Result<()> {
         let before = self.snapshot().await?;
         if powered && before.radio.hard_blocked {
-            return Err(BackendError::new(
-                BackendErrorKind::Rejected,
-                "Bluetooth is disabled by a hardware radio switch",
-            )
-            .into());
+            return Err(BackendErrorKind::Rejected
+                .error("Bluetooth is disabled by a hardware radio switch"));
         }
         let adapters = self.adapters().await?;
         if powered {
@@ -429,11 +420,7 @@ impl BluezBackend {
                 return Ok(adapter);
             }
         }
-        Err(BackendError::new(
-            BackendErrorKind::DeviceUnavailable,
-            "Bluetooth adapter is no longer available",
-        )
-        .into())
+        Err(BackendErrorKind::DeviceUnavailable.error("Bluetooth adapter is no longer available"))
     }
 
     async fn find_device(&self, key: &str) -> Result<(BluezAdapter, BluezDevice)> {
@@ -451,11 +438,7 @@ impl BluezBackend {
                 }
             }
         }
-        Err(BackendError::new(
-            BackendErrorKind::DeviceUnavailable,
-            "Bluetooth device is no longer available",
-        )
-        .into())
+        Err(BackendErrorKind::DeviceUnavailable.error("Bluetooth device is no longer available"))
     }
 
     async fn start_discovery(&self, adapter: BluezAdapter) -> Result<bool> {
@@ -706,38 +689,24 @@ async fn find_adapter_address(
             return Ok(adapter);
         }
     }
-    Err(BackendError::new(
-        BackendErrorKind::DeviceUnavailable,
-        "incoming OBEX adapter is unavailable",
-    )
-    .into())
+    Err(BackendErrorKind::DeviceUnavailable.error("incoming OBEX adapter is unavailable"))
 }
 
 fn validate_obex_send_state(paired: bool, blocked: bool) -> Result<()> {
     if !paired {
-        return Err(BackendError::new(
-            BackendErrorKind::Rejected,
-            "outgoing transfers require a paired Bluetooth device",
-        )
-        .into());
+        return Err(BackendErrorKind::Rejected
+            .error("outgoing transfers require a paired Bluetooth device"));
     }
     if blocked {
-        return Err(BackendError::new(
-            BackendErrorKind::Rejected,
-            "outgoing transfers are disabled for blocked Bluetooth devices",
-        )
-        .into());
+        return Err(BackendErrorKind::Rejected
+            .error("outgoing transfers are disabled for blocked Bluetooth devices"));
     }
     Ok(())
 }
 
 fn parse_obex_address(value: &str, role: &str) -> Result<bluer::Address> {
     value.parse().map_err(|error| {
-        BackendError::new(
-            BackendErrorKind::InvalidInput,
-            format!("parse incoming OBEX {role} address: {error}"),
-        )
-        .into()
+        BackendErrorKind::InvalidInput.error(format!("parse incoming OBEX {role} address: {error}"))
     })
 }
 
@@ -757,7 +726,7 @@ async fn validated_obex_remote(
         } else {
             "incoming transfers require a paired Bluetooth device"
         };
-        return Err(BackendError::new(BackendErrorKind::Rejected, message).into());
+        return Err(BackendErrorKind::Rejected.error(message));
     }
     Ok(ObexRemote {
         device_key: identities.device_key(adapter.name(), device.address()),
@@ -773,11 +742,9 @@ fn unblock_rfkill(before: &Snapshot, no_adapters: bool) -> Result<()> {
         return Ok(());
     };
     if no_adapters {
-        return Err(BackendError::new(
-            BackendErrorKind::Rejected,
-            format!("could not unblock Bluetooth through rfkill: {error:#}"),
-        )
-        .into());
+        return Err(BackendErrorKind::Rejected.error(format!(
+            "could not unblock Bluetooth through rfkill: {error:#}"
+        )));
     }
     tracing::warn!(%error, "direct rfkill unblock failed; asking BlueZ to power available adapters");
     Ok(())
@@ -830,13 +797,10 @@ async fn discover_powered_adapters(
             }
         }
     }
-    ensure!(
-        eligible,
-        BackendError::new(
-            BackendErrorKind::Rejected,
-            "Bluetooth discovery requires at least one powered adapter"
-        )
-    );
+    if !eligible {
+        return Err(BackendErrorKind::Rejected
+            .error("Bluetooth discovery requires at least one powered adapter"));
+    }
     Ok(())
 }
 
@@ -853,279 +817,15 @@ async fn set_adapter_scanning(
 ) -> Result<()> {
     if enabled {
         if !bluez_result(adapter.is_powered().await, "read adapter power")? {
-            return Err(BackendError::new(
-                BackendErrorKind::Rejected,
-                "Bluetooth discovery requires a powered adapter",
-            )
-            .into());
+            return Err(
+                BackendErrorKind::Rejected.error("Bluetooth discovery requires a powered adapter")
+            );
         }
         backend.start_discovery(adapter).await?;
     } else {
         backend.stop_discovery(Some(adapter.name())).await;
     }
     Ok(())
-}
-
-async fn run_device_operation(
-    adapter: &BluezAdapter,
-    device: &BluezDevice,
-    operation: DeviceOperation,
-    params: &Value,
-    fast_pair: Option<&FastPairBatteryProvider>,
-    policy: &DevicePolicy,
-    progress: &OperationProgress,
-) -> Result<()> {
-    use DeviceOperation::{
-        ProvisionFastPair, ResetAlias, SetAlias, SetBlocked, SetMultipoint, SetNoiseControl,
-        SetTrusted, SetWakeAllowed,
-    };
-    match operation {
-        DeviceOperation::Pair => {
-            pair_with_policy(
-                adapter,
-                device,
-                params,
-                fast_pair,
-                policy.trust_after_pair,
-                policy.wait_for_services,
-                progress,
-            )
-            .await
-        }
-        DeviceOperation::Connect => {
-            connect_workflow(device, params, policy.wait_for_services, progress).await
-        }
-        DeviceOperation::Disconnect => {
-            disconnect_device(device, "disconnect Bluetooth device").await
-        }
-        DeviceOperation::Remove => remove_device(adapter, device).await,
-        SetTrusted | SetBlocked | SetWakeAllowed | SetAlias | ResetAlias => {
-            run_property_operation(device, operation, params).await
-        }
-        ProvisionFastPair | SetMultipoint | SetNoiseControl => {
-            run_fast_pair_operation(adapter, device, operation, params, fast_pair).await
-        }
-    }
-}
-
-async fn pair_with_policy(
-    adapter: &BluezAdapter,
-    device: &BluezDevice,
-    params: &Value,
-    fast_pair: Option<&FastPairBatteryProvider>,
-    default_trust_after_pair: bool,
-    default_wait_for_services: bool,
-    progress: &OperationProgress,
-) -> Result<()> {
-    let trust_after_pair = params
-        .optional_bool("trust_after_pair")?
-        .unwrap_or(default_trust_after_pair);
-    let public_key = params.optional_string("fast_pair_anti_spoofing_public_key")?;
-    if public_key.is_some() && fast_pair.is_none() {
-        bail!("Fast Pair provider is unavailable");
-    }
-    pair_device(
-        device,
-        trust_after_pair,
-        default_wait_for_services,
-        progress,
-        fast_pair,
-    )
-    .await?;
-    provision_after_pair(adapter, device, public_key, fast_pair).await
-}
-
-async fn run_fast_pair_operation(
-    adapter: &BluezAdapter,
-    device: &BluezDevice,
-    operation: DeviceOperation,
-    params: &Value,
-    fast_pair: Option<&FastPairBatteryProvider>,
-) -> Result<()> {
-    let provider = fast_pair.context("Fast Pair provider is unavailable")?;
-    match operation {
-        DeviceOperation::ProvisionFastPair => {
-            match params.optional_string("anti_spoofing_public_key")? {
-                Some(key) => provider.provision_account_key(adapter, device, key).await,
-                None => provider.provision_from_catalog(adapter, device).await,
-            }
-        }
-        DeviceOperation::SetMultipoint => {
-            provider
-                .set_multipoint(device, params.require_bool("enabled")?)
-                .await
-        }
-        DeviceOperation::SetNoiseControl => {
-            provider
-                .set_noise_control(device, params.require_string("mode")?)
-                .await
-        }
-        _ => bail!("invalid Fast Pair operation group"),
-    }
-}
-
-async fn run_property_operation(
-    device: &BluezDevice,
-    operation: DeviceOperation,
-    params: &Value,
-) -> Result<()> {
-    match operation {
-        DeviceOperation::SetTrusted => device
-            .set_trusted(params.require_bool("trusted")?)
-            .await
-            .backend_context("set trusted state"),
-        DeviceOperation::SetBlocked => device
-            .set_blocked(params.require_bool("blocked")?)
-            .await
-            .backend_context("set blocked state"),
-        DeviceOperation::SetWakeAllowed => device
-            .set_wake_allowed(params.require_bool("wake_allowed")?)
-            .await
-            .backend_context("set wake permission"),
-        DeviceOperation::SetAlias => device
-            .set_alias(params.require_string("alias")?.to_string())
-            .await
-            .backend_context("set device alias"),
-        DeviceOperation::ResetAlias => device
-            .set_alias(String::new())
-            .await
-            .backend_context("reset device alias"),
-        _ => bail!("invalid property operation group"),
-    }
-}
-
-async fn provision_after_pair(
-    adapter: &BluezAdapter,
-    device: &BluezDevice,
-    public_key: Option<&str>,
-    fast_pair: Option<&FastPairBatteryProvider>,
-) -> Result<()> {
-    if let Some(public_key) = public_key {
-        fast_pair
-            .context("Fast Pair provider is unavailable")?
-            .provision_account_key(adapter, device, public_key)
-            .await?;
-    } else if let Some(provider) = fast_pair
-        && let Err(error) = provider.auto_provision(adapter, device).await
-    {
-        // Traditional pairing already succeeded. Optional Fast Pair support
-        // must not misreport it as a failed Bluetooth bond.
-        tracing::warn!(%error, "paired successfully, but automatic Fast Pair provisioning failed");
-    }
-    Ok(())
-}
-
-async fn pair_device(
-    device: &BluezDevice,
-    trust_after_pair: bool,
-    wait_for_service_resolution: bool,
-    progress: &OperationProgress,
-    fast_pair: Option<&FastPairBatteryProvider>,
-) -> Result<()> {
-    progress("pairing");
-    operation_timeout(
-        Duration::from_secs(75),
-        "pair Bluetooth device",
-        device.pair(),
-    )
-    .await?;
-    if let Some(provider) = fast_pair {
-        provider
-            .note_pairing(device.adapter_name(), device.address(), true)
-            .await;
-    }
-    if trust_after_pair {
-        progress("trusting");
-        device
-            .set_trusted(true)
-            .await
-            .backend_context("trust paired Bluetooth device")?;
-    }
-    if !bluez_result(device.is_connected().await, "read device connected state")? {
-        progress("connecting");
-        connect_device(device, "connect paired Bluetooth device").await?;
-    }
-    if wait_for_service_resolution {
-        progress("resolving-services");
-        wait_for_services(device).await;
-    }
-    Ok(())
-}
-
-async fn connect_workflow(
-    device: &BluezDevice,
-    params: &Value,
-    default_wait_for_services: bool,
-    progress: &OperationProgress,
-) -> Result<()> {
-    if params.optional_bool("trust")?.unwrap_or(false)
-        && bluez_result(
-            device.is_paired().await,
-            "read connect device pairing state",
-        )?
-        && !bluez_result(device.is_trusted().await, "read connect device trust state")?
-    {
-        progress("trusting");
-        device
-            .set_trusted(true)
-            .await
-            .backend_context("trust Bluetooth device before connecting")?;
-    }
-    progress("connecting");
-    connect_device(device, "connect Bluetooth device").await?;
-    if params
-        .optional_bool("wait_for_services")?
-        .unwrap_or(default_wait_for_services)
-    {
-        progress("resolving-services");
-        wait_for_services(device).await;
-    }
-    Ok(())
-}
-
-async fn wait_for_services(device: &BluezDevice) {
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            match device.is_services_resolved().await {
-                Ok(true) => return,
-                Ok(false) => tokio::time::sleep(Duration::from_millis(200)).await,
-                Err(error) => {
-                    tracing::debug!(%error, "could not read Bluetooth service-resolution state");
-                    return;
-                }
-            }
-        }
-    })
-    .await;
-    if result.is_err() {
-        tracing::debug!(
-            "Bluetooth service resolution did not complete before the workflow deadline"
-        );
-    }
-}
-
-async fn connect_device(device: &BluezDevice, operation: &'static str) -> Result<()> {
-    operation_timeout(Duration::from_secs(25), operation, async {
-        match device.connect().await {
-            Err(error) if error.kind == bluer::ErrorKind::AlreadyConnected => Ok(()),
-            result => result,
-        }
-    })
-    .await
-}
-
-async fn disconnect_device(device: &BluezDevice, operation: &'static str) -> Result<()> {
-    operation_timeout(Duration::from_secs(12), operation, device.disconnect()).await
-}
-
-async fn remove_device(adapter: &BluezAdapter, device: &BluezDevice) -> Result<()> {
-    if bluez_result(device.is_connected().await, "read device connected state")? {
-        disconnect_device(device, "disconnect Bluetooth device before removal").await?;
-    }
-    adapter
-        .remove_device(device.address())
-        .await
-        .backend_context("remove Bluetooth device")
 }
 
 async fn adapter_key(adapter: &BluezAdapter) -> Result<String> {
@@ -1174,17 +874,6 @@ fn bluez_result<T>(result: bluer::Result<T>, operation: &str) -> Result<T> {
             _ => BackendErrorKind::OperationFailed,
         };
         tracing::warn!(%operation, code = kind.code(), %error, "BlueZ operation failed");
-        BackendError::new(kind, format!("{operation}: {error}")).into()
+        kind.error(format!("{operation}: {error}"))
     })
-}
-
-async fn operation_timeout<T>(
-    duration: Duration,
-    operation: &'static str,
-    future: impl std::future::Future<Output = bluer::Result<T>>,
-) -> Result<T> {
-    let result = tokio::time::timeout(duration, future).await.map_err(|_| {
-        BackendError::new(BackendErrorKind::Timeout, format!("{operation} timed out"))
-    })?;
-    bluez_result(result, operation)
 }

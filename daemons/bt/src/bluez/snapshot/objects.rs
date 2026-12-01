@@ -10,7 +10,7 @@ use bluer::{Address, AddressType, Modalias, Uuid};
 use zbus::{OwnedVariant, fdo::ManagedObjects, wire::Variant};
 
 use super::{BluezDeviceState, DeviceMetadata, modalias_string};
-use crate::backend::{BackendError, BackendErrorKind};
+use crate::backend::BackendErrorKind;
 
 const SERVICE: &str = "org.bluez";
 const PATH_PREFIX: &str = "/org/bluez/";
@@ -32,11 +32,7 @@ pub(in crate::bluez) async fn fetch(connection: &zbus::Connection) -> Result<Man
         .and_then(|reply| reply.body().deserialize::<ManagedObjects>());
     reply.map_err(|error| {
         tracing::warn!(%error, "BlueZ object listing failed");
-        BackendError::new(
-            BackendErrorKind::Unavailable,
-            format!("list BlueZ objects: {error}"),
-        )
-        .into()
+        BackendErrorKind::Unavailable.error(format!("list BlueZ objects: {error}"))
     })
 }
 

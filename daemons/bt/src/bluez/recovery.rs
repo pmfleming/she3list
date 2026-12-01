@@ -15,8 +15,8 @@ use tokio::sync::{Mutex, broadcast};
 
 use crate::{
     backend::{
-        AdapterOperation, BackendError, BackendErrorKind, BluetoothBackend, DeviceOperation,
-        ObexRemote, ObexTarget, OperationProgress,
+        AdapterOperation, BackendErrorKind, BluetoothBackend, DeviceOperation, ObexRemote,
+        ObexTarget, OperationProgress,
     },
     identity::DeviceIdentityRegistry,
     management::ManagementStore,
@@ -91,7 +91,7 @@ impl RecoveringBackend {
         {
             return Ok(Arc::clone(backend));
         }
-        Err(BackendError::new(BackendErrorKind::Unavailable, "BlueZ is recovering").into())
+        Err(BackendErrorKind::Unavailable.error("BlueZ is recovering"))
     }
 
     fn forward_changes(&self, backend: Arc<BluezBackend>) {

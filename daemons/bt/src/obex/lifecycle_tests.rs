@@ -1,8 +1,8 @@
 use super::{AuthorizationDecision, IncomingBroker, ObexEvent, authorization::Prompt};
 use crate::{
     backend::{
-        AdapterOperation, BackendError, BackendErrorKind, BluetoothBackend, DeviceOperation,
-        ObexRemote, ObexTarget, OperationProgress,
+        AdapterOperation, BackendErrorKind, BluetoothBackend, DeviceOperation, ObexRemote,
+        ObexTarget, OperationProgress,
     },
     model::Snapshot,
 };
@@ -18,7 +18,7 @@ macro_rules! offline_backend {
             fn subscribe_changes(&self) -> broadcast::Receiver<()> { broadcast::channel(1).1 }
             $(async fn $name(&self, $($arg:$ty),*) -> anyhow::Result<$result> {
                 let _ = ($($arg,)*);
-                Err(BackendError::new(BackendErrorKind::Unavailable, "hardware is unavailable in lifecycle tests").into())
+                Err(BackendErrorKind::Unavailable.error("hardware is unavailable in lifecycle tests"))
             })+
         }
     };

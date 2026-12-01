@@ -1,15 +1,16 @@
 //! Ordered device-operation effects, independently testable without D-Bus.
 use std::{sync::Arc, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde_json::Value;
 
-use super::{BluezAdapter, BluezBackend, BluezDevice};
+use super::{BluezAdapter, BluezBackend, BluezDevice, BluezResultExt, bluez_result};
 use crate::management::DevicePolicy;
 use crate::{
     audio::{PolicyMutationFailed, PolicyRequest},
-    backend::{DeviceOperation, OperationProgress, Params},
+    backend::{BackendErrorKind, DeviceOperation, OperationProgress, Params},
+    fast_pair::FastPairBatteryProvider,
 };
 
 pub(super) struct Plan {
@@ -117,16 +118,7 @@ impl Effects for DeviceEffects<'_> {
                 .set_noise_control(self.device.address(), self.params.require_string("mode")?)
                 .await;
         }
-        super::run_device_operation(
-            self.adapter,
-            self.device,
-            operation,
-            self.params,
-            self.backend.fast_pair.as_deref(),
-            self.policy,
-            self.progress,
-        )
-        .await
+        self.run_operation(operation).await
     }
 
     async fn route_audio(&self) -> Result<()> {
@@ -159,6 +151,232 @@ impl Effects for DeviceEffects<'_> {
     }
 }
 
+impl DeviceEffects<'_> {
+    fn fast_pair(&self) -> Option<&FastPairBatteryProvider> {
+        self.backend.fast_pair.as_deref()
+    }
+
+    async fn run_operation(&self, operation: DeviceOperation) -> Result<()> {
+        use DeviceOperation::{
+            Connect, Disconnect, Pair, ProvisionFastPair, Remove, ResetAlias, SetAlias, SetBlocked,
+            SetMultipoint, SetNoiseControl, SetTrusted, SetWakeAllowed,
+        };
+        match operation {
+            Pair => self.pair().await,
+            Connect => self.connect().await,
+            Disconnect => disconnect_device(self.device, "disconnect Bluetooth device").await,
+            Remove => self.remove().await,
+            SetTrusted | SetBlocked | SetWakeAllowed | SetAlias | ResetAlias => {
+                self.set_property(operation).await
+            }
+            ProvisionFastPair | SetMultipoint | SetNoiseControl => {
+                self.fast_pair_control(operation).await
+            }
+        }
+    }
+
+    async fn pair(&self) -> Result<()> {
+        let trust_after_pair = self
+            .params
+            .optional_bool("trust_after_pair")?
+            .unwrap_or(self.policy.trust_after_pair);
+        let public_key = self
+            .params
+            .optional_string("fast_pair_anti_spoofing_public_key")?;
+        if public_key.is_some() && self.fast_pair().is_none() {
+            bail!("Fast Pair provider is unavailable");
+        }
+        (self.progress)("pairing");
+        operation_timeout(
+            Duration::from_secs(75),
+            "pair Bluetooth device",
+            self.device.pair(),
+        )
+        .await?;
+        if let Some(provider) = self.fast_pair() {
+            provider
+                .note_pairing(self.device.adapter_name(), self.device.address(), true)
+                .await;
+        }
+        if trust_after_pair {
+            (self.progress)("trusting");
+            self.device
+                .set_trusted(true)
+                .await
+                .backend_context("trust paired Bluetooth device")?;
+        }
+        if !bluez_result(
+            self.device.is_connected().await,
+            "read device connected state",
+        )? {
+            (self.progress)("connecting");
+            connect_device(self.device, "connect paired Bluetooth device").await?;
+        }
+        if self.policy.wait_for_services {
+            self.resolve_services().await;
+        }
+        self.provision_after_pair(public_key).await
+    }
+
+    async fn provision_after_pair(&self, public_key: Option<&str>) -> Result<()> {
+        let Some(provider) = self.fast_pair() else {
+            return Ok(());
+        };
+        if let Some(public_key) = public_key {
+            provider
+                .provision_account_key(self.adapter, self.device, public_key)
+                .await?;
+        } else if let Err(error) = provider.auto_provision(self.adapter, self.device).await {
+            // Traditional pairing already succeeded. Optional Fast Pair support
+            // must not misreport it as a failed Bluetooth bond.
+            tracing::warn!(%error, "paired successfully, but automatic Fast Pair provisioning failed");
+        }
+        Ok(())
+    }
+
+    async fn connect(&self) -> Result<()> {
+        if self.params.optional_bool("trust")?.unwrap_or(false)
+            && bluez_result(
+                self.device.is_paired().await,
+                "read connect device pairing state",
+            )?
+            && !bluez_result(
+                self.device.is_trusted().await,
+                "read connect device trust state",
+            )?
+        {
+            (self.progress)("trusting");
+            self.device
+                .set_trusted(true)
+                .await
+                .backend_context("trust Bluetooth device before connecting")?;
+        }
+        (self.progress)("connecting");
+        connect_device(self.device, "connect Bluetooth device").await?;
+        if self
+            .params
+            .optional_bool("wait_for_services")?
+            .unwrap_or(self.policy.wait_for_services)
+        {
+            self.resolve_services().await;
+        }
+        Ok(())
+    }
+
+    async fn resolve_services(&self) {
+        (self.progress)("resolving-services");
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match self.device.is_services_resolved().await {
+                    Ok(true) => return,
+                    Ok(false) => tokio::time::sleep(Duration::from_millis(200)).await,
+                    Err(error) => {
+                        tracing::debug!(%error, "could not read Bluetooth service-resolution state");
+                        return;
+                    }
+                }
+            }
+        })
+        .await;
+        if result.is_err() {
+            tracing::debug!(
+                "Bluetooth service resolution did not complete before the workflow deadline"
+            );
+        }
+    }
+
+    async fn remove(&self) -> Result<()> {
+        if bluez_result(
+            self.device.is_connected().await,
+            "read device connected state",
+        )? {
+            disconnect_device(self.device, "disconnect Bluetooth device before removal").await?;
+        }
+        self.adapter
+            .remove_device(self.device.address())
+            .await
+            .backend_context("remove Bluetooth device")
+    }
+
+    async fn set_property(&self, operation: DeviceOperation) -> Result<()> {
+        let (device, params) = (self.device, self.params);
+        match operation {
+            DeviceOperation::SetTrusted => device
+                .set_trusted(params.require_bool("trusted")?)
+                .await
+                .backend_context("set trusted state"),
+            DeviceOperation::SetBlocked => device
+                .set_blocked(params.require_bool("blocked")?)
+                .await
+                .backend_context("set blocked state"),
+            DeviceOperation::SetWakeAllowed => device
+                .set_wake_allowed(params.require_bool("wake_allowed")?)
+                .await
+                .backend_context("set wake permission"),
+            DeviceOperation::SetAlias => device
+                .set_alias(params.require_string("alias")?.to_string())
+                .await
+                .backend_context("set device alias"),
+            DeviceOperation::ResetAlias => device
+                .set_alias(String::new())
+                .await
+                .backend_context("reset device alias"),
+            _ => bail!("invalid property operation group"),
+        }
+    }
+
+    async fn fast_pair_control(&self, operation: DeviceOperation) -> Result<()> {
+        let provider = self
+            .fast_pair()
+            .context("Fast Pair provider is unavailable")?;
+        let (adapter, device, params) = (self.adapter, self.device, self.params);
+        match operation {
+            DeviceOperation::ProvisionFastPair => {
+                match params.optional_string("anti_spoofing_public_key")? {
+                    Some(key) => provider.provision_account_key(adapter, device, key).await,
+                    None => provider.provision_from_catalog(adapter, device).await,
+                }
+            }
+            DeviceOperation::SetMultipoint => {
+                provider
+                    .set_multipoint(device, params.require_bool("enabled")?)
+                    .await
+            }
+            DeviceOperation::SetNoiseControl => {
+                provider
+                    .set_noise_control(device, params.require_string("mode")?)
+                    .await
+            }
+            _ => bail!("invalid Fast Pair operation group"),
+        }
+    }
+}
+
+async fn connect_device(device: &BluezDevice, operation: &'static str) -> Result<()> {
+    operation_timeout(Duration::from_secs(25), operation, async {
+        match device.connect().await {
+            Err(error) if error.kind == bluer::ErrorKind::AlreadyConnected => Ok(()),
+            result => result,
+        }
+    })
+    .await
+}
+
+async fn disconnect_device(device: &BluezDevice, operation: &'static str) -> Result<()> {
+    operation_timeout(Duration::from_secs(12), operation, device.disconnect()).await
+}
+
+async fn operation_timeout<T>(
+    duration: Duration,
+    operation: &'static str,
+    future: impl std::future::Future<Output = bluer::Result<T>>,
+) -> Result<T> {
+    let result = tokio::time::timeout(duration, future)
+        .await
+        .map_err(|_| BackendErrorKind::Timeout.error(format!("{operation} timed out")))?;
+    bluez_result(result, operation)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Effects, Plan, execute};
@@ -185,11 +403,7 @@ mod tests {
                 std::future::pending::<()>().await;
             }
             if self.fail == Some(name) {
-                return Err(BackendError::new(
-                    BackendErrorKind::DeviceUnavailable,
-                    "peer disappeared",
-                )
-                .into());
+                return Err(BackendErrorKind::DeviceUnavailable.error("peer disappeared"));
             }
             Ok(())
         }
