@@ -9,7 +9,7 @@ use crate::{
             tests::{Bus, entry},
         },
     },
-    fake::{DetailsGate, FakeBackend},
+    fake::{DetailsGate, FakeBackend, until_inactive},
 };
 use serde_json::json;
 use tokio::{
@@ -143,15 +143,6 @@ fn status_call(id: &str, operation: &str) -> Value {
         json!({"operation_id":operation}),
     )
 }
-async fn no_active(backend: &dyn ClipboardBackend, id: &str) {
-    timeout(DEADLINE, async {
-        while backend.active_operations().unwrap().contains(id) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-}
 
 #[tokio::test]
 async fn direct_ingress_shares_validation_scopes_operations_and_preserves_peers() {
@@ -228,10 +219,10 @@ async fn direct_ingress_shares_validation_scopes_operations_and_preserves_peers(
     fixture.owners.shutdown(&fixture.api).await; // unrelated D-Bus loss is not socket ownership loss
     assert!(backend.active_operations().unwrap().contains(a_id));
     drop(a);
-    no_active(backend.as_ref(), a_id).await;
+    until_inactive(backend.as_ref(), a_id).await;
     assert!(backend.active_operations().unwrap().contains(b_id));
     finish_b.send(true).unwrap();
-    no_active(backend.as_ref(), b_id).await;
+    until_inactive(backend.as_ref(), b_id).await;
     events.clear();
     let terminal = request(&mut b, status_call("status", b_id), &mut events).await;
     assert_eq!(terminal["data"]["operation"]["status"], "completed");

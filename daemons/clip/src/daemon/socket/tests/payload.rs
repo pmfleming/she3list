@@ -171,7 +171,7 @@ async fn payload_qualification_maximum_response_and_slow_reader_owner_isolation(
         let foreign = request(&mut peer, status_call("foreign", id_a), &mut events).await;
         assert_eq!(foreign["error"]["code"], "operation-unknown");
         finish_b.send(true).unwrap();
-        no_active(backend.as_ref(), id_b).await;
+        until_inactive(backend.as_ref(), id_b).await;
         drop(peer);
         fixture.shutdown(stop, task).await;
     }

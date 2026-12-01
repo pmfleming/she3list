@@ -790,13 +790,7 @@ mod tests {
         let b = backend.test_operation(wait_b).unwrap();
         finish_a.send(true).unwrap();
         // Force terminal-before-registration, without relying on broadcast delivery.
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while backend.active_operations().unwrap().contains(&a.id) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        crate::fake::until_inactive(backend.as_ref(), &a.id).await;
         api.track_operation(a.clone(), Some(":1.a".into()));
         api.track_operation(b.clone(), Some(":1.b".into()));
         let first = receipts.recv().await.unwrap();

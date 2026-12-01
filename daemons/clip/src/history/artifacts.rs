@@ -192,8 +192,7 @@ fn unix_time() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn staging_does_not_replace_active_selection_until_publication() {
+    fn registry() -> (tempfile::TempDir, PathBuf, ArtifactRegistry) {
         let directory = tempfile::tempdir().unwrap();
         let store = HistoryStore::open(&directory.path().join("history.db")).unwrap();
         let root = directory.path().join("generated");
@@ -203,6 +202,11 @@ mod tests {
             root: Some(root.clone()),
             active: Arc::default(),
         };
+        (directory, root, registry)
+    }
+    #[test]
+    fn staging_does_not_replace_active_selection_until_publication() {
+        let (_directory, root, registry) = registry();
         let paths: Vec<_> = (0..2)
             .map(|_| root.join(format!("clipboard-{}.png", Uuid::new_v4())))
             .collect();
@@ -228,15 +232,7 @@ mod tests {
 
     #[test]
     fn reconciliation_never_unlinks_replacements_or_arbitrary_uris() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = HistoryStore::open(&directory.path().join("history.db")).unwrap();
-        let root = directory.path().join("generated");
-        fs::create_dir(&root).unwrap();
-        let registry = ArtifactRegistry {
-            store,
-            root: Some(root.clone()),
-            active: Arc::default(),
-        };
+        let (_directory, root, registry) = registry();
         let path = root.join(format!("clipboard-{}.png", Uuid::new_v4()));
         fs::write(&path, b"image").unwrap();
         registry

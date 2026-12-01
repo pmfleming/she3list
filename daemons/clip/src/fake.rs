@@ -425,3 +425,15 @@ fn fake_unavailable<T>(_: std::sync::PoisonError<T>) -> BackendError {
 fn unknown_entry() -> BackendError {
     BackendError::not_found("Unknown clipboard entry ID")
 }
+
+/// Wait until `id` is no longer an active operation of `backend`.
+#[cfg(test)]
+pub(crate) async fn until_inactive(backend: &dyn ClipboardBackend, id: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while backend.active_operations().unwrap().contains(id) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}

@@ -25,13 +25,7 @@ async fn quiet_terminal_loss_recovers_by_owned_read_without_restarting_work() {
         );
     }
     finish.send(true).unwrap();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while backend.active_operations().unwrap().contains(&operation.id) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    crate::fake::until_inactive(backend.as_ref(), &operation.id).await;
     // No event observer was running: the retained native result is authoritative.
     let terminal = api
         .dispatch_owned("clipboard.operation.status", params(), Some("a".into()))
