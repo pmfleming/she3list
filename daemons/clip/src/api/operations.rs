@@ -2,7 +2,7 @@
 use crate::{actions::ApiError, model::OperationResult};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::{Duration, Instant},
 };
 
@@ -36,12 +36,14 @@ pub(super) struct Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         if let Some(book) = self.book.upgrade() {
-            book.lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .pending
-                .remove(&self.id);
+            lock(&book).pending.remove(&self.id);
         }
     }
+}
+
+/// Records are plain data, so the book stays usable after a panic elsewhere.
+pub(super) fn lock(book: &Mutex<Book>) -> MutexGuard<'_, Book> {
+    book.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Book {
@@ -51,7 +53,7 @@ impl Book {
     }
 
     pub fn reserve(book: &Arc<Mutex<Self>>, owner: Option<&str>) -> Result<Reservation, ApiError> {
-        let mut state = book.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = lock(book);
         state.prune();
         let mut active = state.pending.len();
         let mut own = state

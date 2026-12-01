@@ -37,18 +37,8 @@ impl Owners {
             loop {
                 match losses.recv().await {
                     Ok(owner) => api.release_owner(&owner).await,
-                    Err(OwnerLossError::Lagged(_)) => {
-                        for owner in api
-                            .resource_owners()
-                            .await
-                            .into_iter()
-                            .filter(|owner| owner.starts_with(':'))
-                        {
-                            if !watcher.alive(&owner).await {
-                                api.release_owner(&owner).await;
-                            }
-                        }
-                    }
+                    // Notifications were lost: probe every owner still holding resources.
+                    Err(OwnerLossError::Lagged(_)) => watcher.release_lost(&api).await,
                     Err(OwnerLossError::Stopped) => {
                         watcher.shutdown(&api).await;
                         return;
@@ -61,13 +51,16 @@ impl Owners {
 
     pub async fn shutdown(&self, api: &ApiService) {
         self.stopped.store(true, Ordering::Release);
-        for owner in api
-            .resource_owners()
-            .await
-            .into_iter()
-            .filter(|owner| owner.starts_with(':'))
-        {
+        for owner in bus_owners(api).await {
             api.release_owner(&owner).await;
+        }
+    }
+
+    async fn release_lost(&self, api: &ApiService) {
+        for owner in bus_owners(api).await {
+            if !self.alive(&owner).await {
+                api.release_owner(&owner).await;
+            }
         }
     }
 
@@ -102,4 +95,10 @@ impl Owners {
         }
         response
     }
+}
+
+/// Owners that are D-Bus unique names; socket owners are never probed on D-Bus.
+async fn bus_owners(api: &ApiService) -> Vec<String> {
+    let owners = api.resource_owners().await.into_iter();
+    owners.filter(|owner| owner.starts_with(':')).collect()
 }

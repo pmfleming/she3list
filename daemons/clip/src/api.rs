@@ -141,9 +141,7 @@ impl ApiService {
     pub async fn cancel_operation_owned(&self, operation_id: &str, owner: Option<&str>) -> bool {
         self.refresh_operations();
         if !self
-            .operations
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .book()
             .records
             .get(operation_id)
             .is_some_and(|record| record.owner.as_deref() == owner && record.active())
@@ -156,8 +154,12 @@ impl ApiService {
         cancelled
     }
 
+    fn book(&self) -> std::sync::MutexGuard<'_, operations::Book> {
+        operations::lock(&self.operations)
+    }
+
     fn track_operation(&self, initial: crate::model::OperationResult, owner: Option<String>) {
-        let mut book = self.operations.lock().unwrap_or_else(|p| p.into_inner());
+        let mut book = self.book();
         let current = self
             .actions
             .operation_status(&initial.id)
@@ -195,7 +197,7 @@ impl ApiService {
             return Err(ApiError::validation("Invalid operation identity"));
         }
         self.refresh_operation(&params.operation_id);
-        let mut book = self.operations.lock().unwrap_or_else(|p| p.into_inner());
+        let mut book = self.book();
         book.prune();
         let record = book
             .records
@@ -211,7 +213,7 @@ impl ApiService {
     }
 
     fn refresh_operation(&self, id: &str) {
-        let mut book = self.operations.lock().unwrap_or_else(|p| p.into_inner());
+        let mut book = self.book();
         let Some(record) = book.records.get_mut(id) else {
             return;
         };
@@ -248,21 +250,11 @@ impl ApiService {
     }
 
     fn refresh_operations(&self) {
-        let ids: Vec<_> = self
-            .operations
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .records
-            .keys()
-            .cloned()
-            .collect();
+        let ids: Vec<_> = self.book().records.keys().cloned().collect();
         for id in ids {
             self.refresh_operation(&id);
         }
-        self.operations
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .prune();
+        self.book().prune();
     }
 
     pub(crate) async fn observe_operations(&self, mut events: actions::OperationEvents) {
@@ -311,36 +303,42 @@ impl ApiService {
         owner: Option<String>,
     ) -> Value {
         tracing::debug!(%method, "clip-api request started");
+        let result = self.dispatch_admitted(method, params, owner).await;
+        finish_request(method, result)
+    }
+
+    async fn dispatch_admitted(
+        &self,
+        method: &str,
+        params: Value,
+        owner: Option<String>,
+    ) -> Result<Value, ApiError> {
         self.refresh_operations();
-        let _reservation = if operations::may_start(method, &params) {
-            match operations::Book::reserve(&self.operations, owner.as_deref()) {
-                Ok(reservation) => Some(reservation),
-                Err(error) => return finish_request(method, Err(error)),
-            }
-        } else {
-            None
-        };
-        let mut result = if method == "clipboard.history.query" {
+        // Held until the started operation is tracked.
+        let _reservation = operations::may_start(method, &params)
+            .then(|| operations::Book::reserve(&self.operations, owner.as_deref()))
+            .transpose()?;
+        let mut data = if method == "clipboard.history.query" {
             self.query_history(params, owner.as_deref()).await
         } else {
             self.dispatch_method(method, params, owner.as_deref()).await
-        };
-        if let Some(data) = result.as_ref().ok().filter(|data| {
-            method != "clipboard.operation.status" && started_operation_id(data).is_some()
-        }) && let Ok(operation) = serde_json::from_value(data["operation"].clone())
+        }?;
+        if method == "clipboard.operation.status" {
+            self.stamp_receipt(&mut data);
+            return Ok(data);
+        }
+        if started_operation_id(&data).is_some()
+            && let Ok(operation) = serde_json::from_value(data["operation"].clone())
         {
             self.track_operation(operation, owner.clone());
-            result = self.operation_status(
+            return self.operation_status(
                 json!({"operation_id":data["operation"]["id"]}),
                 owner.as_deref(),
             );
-        } else if let Ok(data) = &mut result {
-            self.stamp_receipt(data);
-            if method != "clipboard.operation.status" {
-                self.publish_lifecycle(method, data, owner.as_deref());
-            }
         }
-        finish_request(method, result)
+        self.stamp_receipt(&mut data);
+        self.publish_lifecycle(method, &data, owner.as_deref());
+        Ok(data)
     }
 
     /// Revoke authority and request cancellation. Committing work retains its
@@ -348,9 +346,7 @@ impl ApiService {
     pub(crate) async fn release_owner(&self, owner: &str) {
         self.actions.release_owner(owner).await;
         let ids: Vec<_> = self
-            .operations
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .book()
             .records
             .iter()
             .filter(|(_, record)| record.active() && record.owner.as_deref() == Some(owner))
@@ -370,9 +366,7 @@ impl ApiService {
         let mut owners: std::collections::HashSet<_> =
             self.actions.owners().await.into_iter().collect();
         owners.extend(
-            self.operations
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+            self.book()
                 .records
                 .values()
                 .filter(|record| record.active())

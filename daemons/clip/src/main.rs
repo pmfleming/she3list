@@ -67,10 +67,6 @@ enum DebugCommand {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    run(Cli::parse().command).await
-}
-
-async fn run(command: Command) -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(std::io::stderr().is_terminal())
@@ -79,11 +75,12 @@ async fn run(command: Command) -> Result<()> {
                 .unwrap_or_else(|_| EnvFilter::new("clip_daemon=debug")),
         )
         .init();
+    run(Cli::parse().command).await
+}
+
+async fn run(command: Command) -> Result<()> {
     match command {
-        Command::Daemon => {
-            let backend = tokio::task::spawn_blocking(HistoryBackend::open).await??;
-            daemon::run(backend).await
-        }
+        Command::Daemon => daemon::run(open_backend().await?).await,
         Command::Client => client::run().await,
         Command::Publish { mime } => publish_stdin(&mime).await,
         Command::Screenshot { screen, annotate } => client::screenshot(screen, annotate).await,
@@ -107,18 +104,21 @@ async fn run(command: Command) -> Result<()> {
             })
             .await
         }
-        Command::ResetStore => {
-            tokio::task::spawn_blocking(|| {
-                match HistoryStore::reset(&HistoryStore::default_path()?)? {
-                    Some(backup) => eprintln!("History store moved to {}", backup.display()),
-                    None => eprintln!("No history store to reset"),
-                }
-                Ok(())
-            })
-            .await?
-        }
+        Command::ResetStore => tokio::task::spawn_blocking(reset_store).await?,
         Command::Debug { command } => print_debug(command),
     }
+}
+
+async fn open_backend() -> Result<HistoryBackend> {
+    Ok(tokio::task::spawn_blocking(HistoryBackend::open).await??)
+}
+
+fn reset_store() -> Result<()> {
+    match HistoryStore::reset(&HistoryStore::default_path()?)? {
+        Some(backup) => eprintln!("History store moved to {}", backup.display()),
+        None => eprintln!("No history store to reset"),
+    }
+    Ok(())
 }
 
 fn print_debug(command: DebugCommand) -> Result<()> {
@@ -157,7 +157,7 @@ async fn offline_store(
 }
 
 async fn store_status() -> Result<()> {
-    let backend = tokio::task::spawn_blocking(HistoryBackend::open).await??;
+    let backend = open_backend().await?;
     let status = backend.status().await;
     // Never print clipboard IDs, previews, MIME values, or content.
     let report = serde_json::to_string_pretty(&status);

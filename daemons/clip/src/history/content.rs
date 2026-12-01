@@ -40,26 +40,7 @@ impl HistoryBackend {
         ));
         let (width, height) = match cached_dimensions(&path) {
             Some(dimensions) => dimensions,
-            None => {
-                let image = match content.image() {
-                    Some(ResolvedImage::Inline { .. })
-                        if stored.summary.byte_size <= MAX_THUMBNAIL_BYTES =>
-                    {
-                        decode_image(io::Cursor::new(&stored.bytes))?
-                    }
-                    Some(ResolvedImage::LocalFile(source)) => {
-                        let bytes = read_path(&source.path, MAX_THUMBNAIL_BYTES)?;
-                        decode_image(io::Cursor::new(bytes))?
-                    }
-                    _ => return Err(invalid_entry("Clipboard entry cannot be thumbnailed")),
-                };
-                let thumbnail = image.thumbnail(edge, edge);
-                thumbnail
-                    .save_with_format(&path, image::ImageFormat::Png)
-                    .map_err(|_| invalid_entry("Clipboard thumbnail could not be written"))?;
-                private_permissions(&path, 0o600)?;
-                (thumbnail.width(), thumbnail.height())
-            }
+            None => write_thumbnail(&stored, &content, edge, &path)?,
         };
         Ok(EntryThumbnail {
             entry_id: stored.summary.id,
@@ -69,6 +50,31 @@ impl HistoryBackend {
             height,
         })
     }
+}
+
+/// Decode the entry's image and cache a private PNG thumbnail at `path`.
+fn write_thumbnail(
+    stored: &StoredEntry,
+    content: &ResolvedContent<'_>,
+    edge: u32,
+    path: &Path,
+) -> BackendResult<(u32, u32)> {
+    let image = match content.image() {
+        Some(ResolvedImage::Inline { .. }) if stored.summary.byte_size <= MAX_THUMBNAIL_BYTES => {
+            decode_image(io::Cursor::new(&stored.bytes))?
+        }
+        Some(ResolvedImage::LocalFile(source)) => {
+            let bytes = read_path(&source.path, MAX_THUMBNAIL_BYTES)?;
+            decode_image(io::Cursor::new(bytes))?
+        }
+        _ => return Err(invalid_entry("Clipboard entry cannot be thumbnailed")),
+    };
+    let thumbnail = image.thumbnail(edge, edge);
+    thumbnail
+        .save_with_format(path, image::ImageFormat::Png)
+        .map_err(|_| invalid_entry("Clipboard thumbnail could not be written"))?;
+    private_permissions(path, 0o600)?;
+    Ok((thumbnail.width(), thumbnail.height()))
 }
 
 pub(super) fn entry_details(
@@ -361,16 +367,7 @@ fn prune_thumbnail_cache(directory: &Path) {
         .take(1024)
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name
-                .to_str()?
-                .strip_prefix("entry-")?
-                .strip_suffix(".png")?;
-            let id = name.get(..36)?;
-            uuid::Uuid::parse_str(id).ok()?;
-            let (revision, edge) = name.get(37..)?.split_once('-')?;
-            revision.parse::<u64>().ok()?;
-            edge.parse::<u32>().ok()?;
+            thumbnail_name(entry.file_name().to_str()?)?;
             let metadata = entry.path().symlink_metadata().ok()?;
             metadata
                 .is_file()
@@ -382,6 +379,15 @@ fn prune_thumbnail_cache(directory: &Path) {
     for (_, path) in cached.into_iter().take(excess) {
         let _ = fs::remove_file(path);
     }
+}
+
+/// Matches `entry-<uuid>-<revision>-<edge>.png`, the names `thumbnail_sync` writes.
+fn thumbnail_name(name: &str) -> Option<()> {
+    let name = name.strip_prefix("entry-")?.strip_suffix(".png")?;
+    uuid::Uuid::parse_str(name.get(..36)?).ok()?;
+    let (revision, edge) = name.get(37..)?.split_once('-')?;
+    revision.parse::<u64>().ok()?;
+    edge.parse::<u32>().ok().map(drop)
 }
 
 fn cache_root() -> BackendResult<PathBuf> {
@@ -398,6 +404,22 @@ fn private_permissions(path: &Path, mode: u32) -> BackendResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cache_pruning_only_matches_generated_thumbnail_names() {
+        let id = "0b8f2c1e-6d4a-4c1b-9a7e-3f5d2e1c0a9b";
+        assert!(thumbnail_name(&format!("entry-{id}-7-512.png")).is_some());
+        for name in [
+            format!("entry-{id}-7-512.jpg"),
+            format!("entry-{id}-7.png"),
+            format!("entry-{id}-x-512.png"),
+            format!("entry-{id}-7-99999999999.png"),
+            format!("thumb-{id}-7-512.png"),
+            "entry-not-a-uuid-at-all-but-long-enough-7-512.png".into(),
+            "entry-.png".into(),
+        ] {
+            assert!(thumbnail_name(&name).is_none(), "{name}");
+        }
+    }
     #[test]
     fn edited_images_must_fully_decode() {
         use image::ImageFormat::{Gif, Jpeg, Png, Tiff};
