@@ -58,9 +58,9 @@ fn decode(escaped: &[u8]) -> Result<Frame> {
     let [kind, sequence, a, b, c, d, payload @ ..] = body else {
         bail!("Sony frame header is truncated");
     };
-    let length = u32::from_be_bytes([*a, *b, *c, *d]) as usize;
+    let length = u32::from_be_bytes([*a, *b, *c, *d]);
     ensure!(
-        length == payload.len(),
+        usize::try_from(length).is_ok_and(|length| length == payload.len()),
         "Sony frame length {length} does not match payload {}",
         payload.len()
     );

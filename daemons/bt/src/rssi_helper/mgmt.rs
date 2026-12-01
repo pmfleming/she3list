@@ -93,7 +93,7 @@ fn reply(packet: &[u8], index: u16, peer: &[u8; 7]) -> Option<Reply> {
             if *rssi == 127 {
                 Reply::Unavailable
             } else {
-                Reply::Reading(i16::from(*rssi as i8))
+                Reply::Reading(i16::from(i8::from_ne_bytes([*rssi])))
             }
         }
         (0, _, _) => return None,
