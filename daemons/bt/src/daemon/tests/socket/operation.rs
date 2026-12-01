@@ -57,12 +57,11 @@ async fn operation_status_and_streams_are_owned_on_socket_and_bus() -> anyhow::R
     )
     .await?;
     let mut terminal = None;
-    let mut cancelled = false;
-    while !cancelled {
+    loop {
         let record = next(&mut owner).await?;
         if record["kind"] == "response" {
             assert_eq!(record["response"]["ok"], true);
-            cancelled = true;
+            break;
         } else if record["event"]["event"] == "cancelled" {
             terminal = Some(record["event"]["data"].clone());
         }
@@ -92,13 +91,8 @@ async fn operation_status_and_streams_are_owned_on_socket_and_bus() -> anyhow::R
     );
     // The retained bridge/D-Bus caller gets the same private status dispatch,
     // but its own identity (never socket authority).
-    let started = bus_call(
-        &proxy,
-        "bluetooth.device.operation",
-        &json!({"key":"bus-device","operation":"connect"}),
-    )
-    .await?;
-    let bus_id = started["data"]["operation"]["request_id"].as_str().unwrap();
+    let started = bus_connect(&proxy, "bus-device").await?;
+    let bus_id = request_id(&started);
     let bus_params = json!({"request_id":bus_id});
     let status = bus_call(&proxy, "bluetooth.operation.status", &bus_params).await?;
     assert_eq!(status["ok"], true);
@@ -123,32 +117,14 @@ async fn dbus_owner_loss_cancels_only_its_admitted_operation() -> anyhow::Result
     let mut rig = Rig::new().await;
     let mut peer = rig.client().await;
     let proxy = rig.proxy().await?;
-    let started = bus_call(
-        &proxy,
-        "bluetooth.device.operation",
-        &json!({"key":"bus-device","operation":"connect"}),
-    )
-    .await?;
-    assert_eq!(started["ok"], true);
-    let retained = call(
-        &mut peer,
-        "bluetooth.device.operation",
-        json!({"key":"peer-device", "operation":"connect"}),
-    )
-    .await?;
-    let peer_id = retained["data"]["operation"]["request_id"]
-        .as_str()
-        .unwrap();
+    assert_eq!(bus_connect(&proxy, "bus-device").await?["ok"], true);
+    let retained = connect(&mut peer, "peer-device").await?;
+    let peer_id = request_id(&retained);
     proxy.connection().clone().close().await?;
     drop(proxy);
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            let response = call(
-                &mut peer,
-                "bluetooth.device.operation",
-                json!({"key":"bus-device", "operation":"connect"}),
-            )
-            .await?;
+            let response = connect(&mut peer, "bus-device").await?;
             if response["ok"] == true {
                 break Ok::<(), anyhow::Error>(());
             }

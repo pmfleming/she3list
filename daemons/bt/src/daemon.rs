@@ -94,18 +94,7 @@ impl BluetoothDaemon {
                 }
             })),
             "bluetooth.operation.status" => self.operations.status(&params, owner).await,
-            "bluetooth.device.operation" => {
-                let response = self
-                    .operations
-                    .start_owned(params, owner.map(str::to_owned))
-                    .await;
-                if response["ok"] == true
-                    && let (Some(owner), Some(connection)) = (owner, connection)
-                {
-                    self.watch_request_owner(connection, owner.to_owned()).await;
-                }
-                response
-            }
+            "bluetooth.device.operation" => self.start_operation(params, owner, connection).await,
             "bluetooth.snapshot" => self.snapshots.borrow().response(),
             "bluetooth.pairing.respond" => match self.pairing.respond(&params).await {
                 Ok(accepted) => api::success(json!({ "result": { "accepted": accepted } })),
@@ -113,6 +102,24 @@ impl BluetoothDaemon {
             },
             _ => api::dispatch(Arc::clone(&self.backend), method, params).await,
         }
+    }
+
+    async fn start_operation(
+        &self,
+        params: Value,
+        owner: Option<&str>,
+        connection: Option<&zbus::Connection>,
+    ) -> Value {
+        let response = self
+            .operations
+            .start_owned(params, owner.map(str::to_owned))
+            .await;
+        if response["ok"] == true
+            && let (Some(owner), Some(connection)) = (owner, connection)
+        {
+            self.watch_request_owner(connection, owner.to_owned()).await;
+        }
+        response
     }
 
     async fn start_scan(

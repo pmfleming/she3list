@@ -119,29 +119,16 @@ pub(super) async fn run(backend: &BluezBackend) -> Result<()> {
     }
     let mut advertisements = AdvertisementRefresh::default();
     loop {
+        // An observation expiring or a held advertisement change both republish.
         let expiry = backend.observations.lock().await.next_expiry();
-        let expiration = async {
-            if let Some(deadline) = expiry {
-                tokio::time::sleep_until(deadline.into()).await;
-            } else {
-                futures::future::pending::<()>().await;
-            }
-        };
-        let deferred = advertisements.deadline();
-        let deferred_refresh = async {
-            if let Some(deadline) = deferred {
-                tokio::time::sleep_until(deadline).await;
-            } else {
-                futures::future::pending::<()>().await;
-            }
-        };
+        let wake = expiry
+            .map(Instant::from)
+            .into_iter()
+            .chain(advertisements.deadline())
+            .min();
         let event = tokio::select! {
             event = watches.streams.next() => event.context("BlueZ event streams ended")?,
-            _ = expiration => {
-                advertisements.publish(backend, Instant::now());
-                continue;
-            }
-            _ = deferred_refresh => {
+            () = sleep_until(wake) => {
                 advertisements.publish(backend, Instant::now());
                 continue;
             }
@@ -270,19 +257,7 @@ async fn handle_event(backend: &BluezBackend, watches: &mut Watches, event: Even
         Event::Device(adapter, address, DeviceEvent::PropertyChanged(property)) => {
             handle_property(backend, &adapter, address, property).await;
         }
-        Event::Disconnected(report) => {
-            let (adapter, address, report) = report?;
-            // Ignore removed/unknown peers; never create identities from diagnostics.
-            if watches.handles.contains_key(&device_key(&adapter, address)) {
-                let key = backend.identities.device_key(&adapter, address);
-                tracing::info!(device_key = %key, reason = ?report.reason, "BlueZ device disconnected");
-                backend
-                    .disconnects
-                    .lock()
-                    .await
-                    .record(adapter, address, report);
-            }
-        }
+        Event::Disconnected(report) => record_disconnect(backend, &watches.handles, report?).await,
         Event::Ended(key) => {
             if let Some((adapter, address)) = ended_device(&key) {
                 reconcile_device(backend, watches, adapter, address).await?;
@@ -295,6 +270,30 @@ async fn handle_event(backend: &BluezBackend, watches: &mut Watches, event: Even
         _ => {}
     }
     Ok(())
+}
+
+async fn sleep_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => futures::future::pending().await,
+    }
+}
+
+async fn record_disconnect(
+    backend: &BluezBackend,
+    watched: &HashMap<String, AbortHandle>,
+    (adapter, address, report): super::disconnect::Report,
+) {
+    // Ignore removed/unknown peers; never create identities from diagnostics.
+    if watched.contains_key(&device_key(&adapter, address)) {
+        let key = backend.identities.device_key(&adapter, address);
+        tracing::info!(device_key = %key, reason = ?report.reason, "BlueZ device disconnected");
+        backend
+            .disconnects
+            .lock()
+            .await
+            .record(adapter, address, report);
+    }
 }
 
 /// bluer ends a device stream, and reports `DeviceRemoved`, for any interface

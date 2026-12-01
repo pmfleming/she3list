@@ -58,6 +58,7 @@ const AUDIO_SWITCH_GROUP: u8 = 0x07;
 const GET_AUDIO_SWITCH_CAPABILITY_CODE: u8 = 0x10;
 const AUDIO_SWITCH_CAPABILITY_CODE: u8 = 0x11;
 const SET_MULTIPOINT_CODE: u8 = 0x12;
+const AUDIO_SWITCH_NOTIFICATION_CODE: u8 = 0x32;
 const HEARABLE_CONTROLS_GROUP: u8 = 0x08;
 const GET_ANC_STATE_CODE: u8 = 0x11;
 const SET_ANC_STATE_CODE: u8 = 0x12;
@@ -617,39 +618,8 @@ async fn apply_frame(
         (DEVICE_INFORMATION_GROUP, _) => {
             apply_device_information(provider, address, frame.code, &frame.payload).await?;
         }
-        (AUDIO_SWITCH_GROUP, GET_AUDIO_SWITCH_CAPABILITY_CODE) => {
-            let worker = Arc::clone(provider);
-            provider.tasks.spawn("fast-pair-seeker-capability", async move {
-                if let Err(error) = worker.answer_audio_switch_query(address).await {
-                    // Per SASS, no response within 1s also means unsupported.
-                    tracing::debug!(%address, %error, "Audio Switch seeker capability unavailable");
-                }
-            });
-        }
-        (AUDIO_SWITCH_GROUP, 0x32) => {
-            let event = audio_switch::notification(&frame.payload)?;
-            tracing::info!(%address, reason = %event.reason, target = %event.target, "Fast Pair audio switched");
-            provider
-                .update_runtime(address, event, |state| &mut state.last_switch)
-                .await;
-        }
-        (AUDIO_SWITCH_GROUP, AUDIO_SWITCH_CAPABILITY_CODE) => {
-            let capability = decode_audio_switch_capability(&frame.payload)?;
-            // SASS Notify Capability is bidirectional and requires an ACK.
-            // Provider-to-Seeker notifications do not carry a MAC.
-            provider
-                .send_frame(
-                    address,
-                    Frame::encoded(
-                        ACKNOWLEDGEMENT_GROUP,
-                        ACK_CODE,
-                        &[AUDIO_SWITCH_GROUP, AUDIO_SWITCH_CAPABILITY_CODE],
-                    )?,
-                )
-                .await?;
-            provider
-                .update_runtime(address, capability, |state| &mut state.multipoint)
-                .await;
+        (AUDIO_SWITCH_GROUP, _) => {
+            apply_audio_switch(provider, address, frame.code, &frame.payload).await?;
         }
         (HEARABLE_CONTROLS_GROUP, ANC_STATE_CODE) => {
             let noise_control = decode_anc_state(&frame.payload)?;
@@ -698,6 +668,45 @@ async fn apply_device_information(
                 .await;
         }
         _ => {}
+    }
+    Ok(())
+}
+
+async fn apply_audio_switch(
+    provider: &Arc<FastPairBatteryProvider>,
+    address: Address,
+    code: u8,
+    payload: &[u8],
+) -> Result<()> {
+    match code {
+        GET_AUDIO_SWITCH_CAPABILITY_CODE => {
+            let worker = Arc::clone(provider);
+            provider.tasks.spawn("fast-pair-seeker-capability", async move {
+                if let Err(error) = worker.answer_audio_switch_query(address).await {
+                    // Per SASS, no response within 1s also means unsupported.
+                    tracing::debug!(%address, %error, "Audio Switch seeker capability unavailable");
+                }
+            });
+        }
+        AUDIO_SWITCH_NOTIFICATION_CODE => {
+            let event = audio_switch::notification(payload)?;
+            tracing::info!(%address, reason = %event.reason, target = %event.target, "Fast Pair audio switched");
+            provider
+                .update_runtime(address, event, |state| &mut state.last_switch)
+                .await;
+        }
+        AUDIO_SWITCH_CAPABILITY_CODE => {
+            let capability = decode_audio_switch_capability(payload)?;
+            // SASS Notify Capability is bidirectional and requires an ACK.
+            // Provider-to-Seeker notifications do not carry a MAC.
+            let ack = [AUDIO_SWITCH_GROUP, AUDIO_SWITCH_CAPABILITY_CODE];
+            let frame = Frame::encoded(ACKNOWLEDGEMENT_GROUP, ACK_CODE, &ack)?;
+            provider.send_frame(address, frame).await?;
+            provider
+                .update_runtime(address, capability, |state| &mut state.multipoint)
+                .await;
+        }
+        _ => tracing::trace!(%address, code, "ignored Fast Pair audio switch frame"),
     }
     Ok(())
 }

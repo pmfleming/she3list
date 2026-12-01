@@ -126,6 +126,27 @@ async fn call(
     .await?;
     Ok(next(client).await?["response"].take())
 }
+/// Starts a connect operation for `key` and returns the call response.
+async fn connect(client: &mut BufReader<UnixStream>, key: &str) -> anyhow::Result<Value> {
+    let params = json!({"key":key, "operation":"connect"});
+    call(client, "bluetooth.device.operation", params).await
+}
+async fn bus_connect(proxy: &zbus::Proxy<'_>, key: &str) -> anyhow::Result<Value> {
+    let params = json!({"key":key, "operation":"connect"});
+    bus_call(proxy, "bluetooth.device.operation", &params).await
+}
+/// Sends a transport-level cancel and returns its response envelope.
+async fn cancel(client: &mut BufReader<UnixStream>, request_id: &str) -> anyhow::Result<Value> {
+    send(
+        client,
+        json!({"op":"cancel", "id":"cancel", "request_id":request_id}),
+    )
+    .await?;
+    Ok(next(client).await?["response"].take())
+}
+fn request_id(started: &Value) -> &str {
+    started["data"]["operation"]["request_id"].as_str().unwrap()
+}
 
 #[tokio::test]
 async fn snapshot_reads_and_events_share_atomic_state_on_both_transports() -> anyhow::Result<()> {
@@ -200,26 +221,14 @@ async fn socket_and_bus_share_dispatch_and_disconnect_cancels_only_socket_owned_
         call(&mut a, "bluetooth.snapshot", json!({})).await?,
         bus_snapshot
     );
-    let operation = call(
-        &mut a,
-        "bluetooth.device.operation",
-        json!({"key":"device-socket","operation":"connect"}),
-    )
-    .await?;
-    let id = operation["data"]["operation"]["request_id"]
-        .as_str()
-        .unwrap();
+    let operation = connect(&mut a, "device-socket").await?;
+    let id = request_id(&operation);
     assert_eq!(
         bus_rpc(&proxy, "Cancel", &(id,)).await?["error"]["code"],
         "request-not-found"
     );
-    send(
-        &mut b,
-        json!({"op":"cancel","id":"foreign","request_id":id}),
-    )
-    .await?;
     assert_eq!(
-        next(&mut b).await?["response"]["error"]["code"],
+        cancel(&mut b, id).await?["error"]["code"],
         "request-not-found"
     );
     assert_eq!(
@@ -254,22 +263,9 @@ async fn socket_and_bus_share_dispatch_and_disconnect_cancels_only_socket_owned_
             let state = call(&mut b, "bluetooth.requests.snapshot", json!({})).await?;
             // Operation snapshots are now caller-private; a foreign empty list
             // is not evidence of cleanup. Re-admission on the same device is.
-            let admitted = call(
-                &mut b,
-                "bluetooth.device.operation",
-                json!({"key":"device-socket", "operation":"connect"}),
-            )
-            .await?;
+            let admitted = connect(&mut b, "device-socket").await?;
             if admitted["ok"] == true {
-                let peer_id = admitted["data"]["operation"]["request_id"]
-                    .as_str()
-                    .unwrap();
-                send(
-                    &mut b,
-                    json!({"op":"cancel", "id":"peer-cleanup", "request_id":peer_id}),
-                )
-                .await?;
-                assert_eq!(next(&mut b).await?["response"]["ok"], true);
+                assert_eq!(cancel(&mut b, request_id(&admitted)).await?["ok"], true);
             } else {
                 assert_eq!(admitted["error"]["code"], "device-busy");
             }

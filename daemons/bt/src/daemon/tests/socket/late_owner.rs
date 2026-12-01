@@ -25,7 +25,7 @@ async fn late_admission_during_dbus_owner_cleanup_is_cancelled_without_touching_
             None,
         )
         .await;
-    let peer_id = peer["data"]["operation"]["request_id"].as_str().unwrap();
+    let peer_id = request_id(&peer);
     let late = daemon
         .dispatch_call(
             "bluetooth.device.operation",
@@ -34,7 +34,7 @@ async fn late_admission_during_dbus_owner_cleanup_is_cancelled_without_touching_
             Some(&rig.connection),
         )
         .await;
-    let late_id = late["data"]["operation"]["request_id"].as_str().unwrap();
+    let late_id = request_id(&late);
     let status = daemon
         .dispatch_call(
             "bluetooth.operation.status",
