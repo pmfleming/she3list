@@ -122,6 +122,13 @@ impl State {
         }
         connection.display().sync(qh, Barrier::Owned);
     }
+    /// Ends the owner: a protocol error, or every owned source was cancelled.
+    fn outcome(&self) -> Option<Result<(), String>> {
+        if let Some(error) = self.error {
+            return Some(Err(error.into()));
+        }
+        (self.owned && self.owners == 0).then_some(Ok(()))
+    }
     fn send(&self, mime: &str, fd: std::os::fd::OwnedFd) {
         let mut file = File::from(fd);
         // Never block the expiry loop on a stalled/malicious paste client.
@@ -173,10 +180,13 @@ fn run_on(
     };
     connection.display().sync(&qh, Barrier::Registry);
     let started = Instant::now();
-    let mut deadline = None;
-    let mut acknowledged = false;
+    // Once ownership is acknowledged: when it expires, if ever.
+    let mut acknowledged: Option<Option<Instant>> = None;
     loop {
-        if cancel.load(Ordering::SeqCst) || deadline.is_some_and(|until| Instant::now() >= until) {
+        let expired = acknowledged
+            .flatten()
+            .is_some_and(|until| Instant::now() >= until);
+        if cancel.load(Ordering::SeqCst) || expired {
             return Ok(());
         }
         if !state.owned && started.elapsed() > Duration::from_secs(2) {
@@ -185,24 +195,20 @@ fn run_on(
         queue
             .dispatch_pending(&mut state)
             .map_err(|_| "Sensitive clipboard dispatch failed")?;
-        if let Some(error) = state.error {
-            return Err(error.into());
+        if let Some(result) = state.outcome() {
+            return result;
         }
-        if state.owned && state.owners == 0 {
-            return Ok(());
-        }
-        if state.owned && !acknowledged {
-            deadline = expiry.map(|duration| Instant::now() + duration);
+        if state.owned && acknowledged.is_none() {
+            let deadline = expiry.map(|duration| Instant::now() + duration);
             ack.send(Ok(()))
                 .map_err(|_| "Sensitive clipboard caller disappeared")?;
-            acknowledged = true;
+            acknowledged = Some(deadline);
         }
         // Until acknowledged, tick so caller cancellation and the startup timeout
         // are observed. Afterwards only Wayland traffic or expiry can end ownership.
-        let timeout = if acknowledged {
-            deadline.map(|until| until.saturating_duration_since(Instant::now()))
-        } else {
-            Some(Duration::from_millis(25))
+        let timeout = match acknowledged {
+            Some(deadline) => deadline.map(|until| until.saturating_duration_since(Instant::now())),
+            None => Some(Duration::from_millis(25)),
         };
         crate::wayland_io::read_events::<_, 1>(&connection, &mut queue, [], timeout)?;
     }
