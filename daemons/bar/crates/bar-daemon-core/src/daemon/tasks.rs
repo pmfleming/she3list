@@ -58,9 +58,12 @@ impl MonitorTasks {
         domains: &'static [&'static str],
         future: impl Future<Output = ()> + Send + 'static,
     ) {
-        if !domains
-            .iter()
-            .any(|domain| self.component.owns_stream(domain))
+        // A monitor without published domains feeds component-internal state
+        // (for example the display power context) and always runs.
+        if !domains.is_empty()
+            && !domains
+                .iter()
+                .any(|domain| self.component.owns_stream(domain))
         {
             return;
         }
@@ -168,11 +171,14 @@ impl MonitorTasks {
             &[DISPLAY_POLICY],
             crate::display_policy::monitor(state.clone()),
         );
-        tasks.add(
-            "display-power-context",
-            &[],
-            crate::display_policy::profiles::power::monitor(state.clone()),
-        );
+        // Feeds plugged/lid conditions to profile selection; publishes no stream.
+        if crate::display_policy::enabled() {
+            tasks.add(
+                "display-power-context",
+                &[],
+                crate::display_policy::profiles::power::monitor(state.clone()),
+            );
+        }
         tasks.add(
             "session-sleep",
             &[DISPLAY_POLICY],
@@ -246,8 +252,34 @@ impl MonitorTasks {
 
 #[cfg(test)]
 mod tests {
-    use super::supervise;
-    use crate::{model::AudioState, protocol::stream, state::StateStore};
+    use super::{MonitorTasks, supervise};
+    use crate::{component::Component, model::AudioState, protocol::stream, state::StateStore};
+
+    #[tokio::test]
+    async fn monitors_without_published_domains_still_start() {
+        let tasks = MonitorTasks::empty(StateStore::for_component(Component::Compositor));
+        let (started, ran) = tokio::sync::oneshot::channel();
+        tasks.add("internal", &[], async move {
+            let _ = started.send(());
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(1), ran)
+            .await
+            .expect("domainless monitor was never spawned")
+            .unwrap();
+        tasks.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn monitors_for_foreign_domains_are_skipped() {
+        let tasks = MonitorTasks::empty(StateStore::for_component(Component::Compositor));
+        let (started, mut ran) = tokio::sync::oneshot::channel();
+        tasks.add("foreign", &[stream::BATTERY], async move {
+            let _ = started.send(());
+        });
+        tokio::task::yield_now().await;
+        assert!(ran.try_recv().is_err());
+        tasks.shutdown().await;
+    }
 
     #[tokio::test]
     async fn safe_owner_failure_requests_restart_after_publishing_unavailable() {

@@ -89,7 +89,7 @@ impl DisplayPolicyState {
     }
 }
 
-fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     std::env::var("BAR_DAEMON_DISPLAY_CONTROL").is_ok_and(|v| v == "1")
 }
 fn policy_path() -> PathBuf {
