@@ -1,12 +1,7 @@
+use super::super::test_socket::{TestSocket, call};
 use super::*;
-use shelllist_daemon_tokio::{
-    BasicCorrelation, JsonlListener, JsonlSocketConfig, LocalJsonlService, SocketSession,
-};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::UnixStream,
-    time::{Duration, timeout},
-};
+use shelllist_daemon_tokio::{LocalJsonlService, SocketSession};
+use tokio::time::{Duration, timeout};
 
 struct Probe(Search);
 impl LocalJsonlService for Probe {
@@ -30,52 +25,14 @@ impl LocalJsonlService for Probe {
     }
     async fn disconnected(&self, _: &SocketSession) {}
 }
-async fn call(peer: &mut BufReader<UnixStream>, method: &str, params: Value) -> Value {
-    peer.get_mut()
-        .write_all(
-            format!(
-                "{}\n",
-                json!({"id":"search", "op":"call", "method":method, "params":params})
-            )
-            .as_bytes(),
-        )
-        .await
-        .unwrap();
-    let mut line = String::new();
-    assert!(peer.read_line(&mut line).await.unwrap() > 0);
-    serde_json::from_str::<Value>(&line).unwrap()["response"].clone()
-}
 
 #[tokio::test]
 async fn ranking_is_revision_fenced_owner_scoped_bounded_and_reclaimed_on_disconnect() {
     timeout(Duration::from_secs(5), async {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let search = Search::default();
-        let listener =
-            JsonlListener::bind(&std::fs::canonicalize(root.path()).unwrap(), "bar-daemon")
-                .await
-                .unwrap();
-        let (stop, stopped) = tokio::sync::oneshot::channel();
-        let serving = tokio::spawn(listener.serve(
-            Arc::new(Probe(search.clone())),
-            BasicCorrelation,
-            JsonlSocketConfig::default(),
-            async {
-                let _ = stopped.await;
-            },
-        ));
-        let mut a = BufReader::new(
-            UnixStream::connect(root.path().join("bar-daemon.sock"))
-                .await
-                .unwrap(),
-        );
-        let mut b = BufReader::new(
-            UnixStream::connect(root.path().join("bar-daemon.sock"))
-                .await
-                .unwrap(),
-        );
+        let socket = TestSocket::serve(Arc::new(Probe(search.clone()))).await;
+        let mut a = socket.connect().await;
+        let mut b = socket.connect().await;
         let catalog = json!({"owner":"same", "revision":1, "items":[
             {"key":"a", "title":"Café", "score":0.25}, {"key":"b", "title":"Beta", "score":0.5}]});
         assert_eq!(
@@ -166,8 +123,7 @@ async fn ranking_is_revision_fenced_owner_scoped_bounded_and_reclaimed_on_discon
             tokio::task::yield_now().await;
         }
         drop(b);
-        stop.send(()).unwrap();
-        serving.await.unwrap().unwrap();
+        socket.shutdown().await;
     })
     .await
     .unwrap();

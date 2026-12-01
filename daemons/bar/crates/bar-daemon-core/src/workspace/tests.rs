@@ -2,6 +2,18 @@ use super::*;
 use std::os::unix::fs::PermissionsExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+async fn journal(service: &Service) -> tokio::sync::MappedMutexGuard<'_, Journal> {
+    tokio::sync::MutexGuard::map(service.loaded.lock().await, |loaded| {
+        &mut loaded.as_mut().expect("loaded workspace journal").journal
+    })
+}
+
+async fn project(service: &Service) {
+    service
+        .project(&mut crate::model::WorkspaceState::default())
+        .await;
+}
+
 // Housekeeping may forget only this owner's stale references. Safety assertions
 // below continue to reject every window/workspace mutation.
 fn reference_cleanup(request: &str) -> bool {
@@ -251,15 +263,7 @@ async fn bar_positions_resolve_gaps_retained_entries_and_monitor_ownership() -> 
             json!({"id":2,"monitor":"other","windows":1}),
             json!({"id":id,"monitor":"other","windows":0}),
         ]);
-    let high = fixture
-        .service
-        .loaded
-        .lock()
-        .await
-        .as_ref()
-        .unwrap()
-        .journal
-        .high;
+    let high = journal(&fixture.service).await.high;
     for command in ["focus", "move"] {
         for position in [0, -1, 2, 7, 8, i64::MAX] {
             fixture.requests.lock().await.clear();
@@ -320,18 +324,7 @@ async fn bar_positions_resolve_gaps_retained_entries_and_monitor_ownership() -> 
                 .is_err()
         );
     }
-    assert_eq!(
-        fixture
-            .service
-            .loaded
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .journal
-            .high,
-        high
-    );
+    assert_eq!(journal(&fixture.service).await.high, high);
     Ok(())
 }
 
@@ -382,18 +375,7 @@ async fn numeric_commands_reject_absent_foreign_and_invalid_destinations_without
             .await
             .is_err()
     );
-    assert!(
-        fixture
-            .service
-            .loaded
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .journal
-            .entries
-            .is_empty()
-    );
+    assert!(journal(&fixture.service).await.entries.is_empty());
 }
 
 #[tokio::test]
@@ -648,7 +630,7 @@ async fn empty_icon_state_survives_restart_and_cues_use_bounded_first_mapped_ide
         entry.occupied = true;
         loaded.save().await?;
     }
-    fixture.service.project(&mut Default::default()).await;
+    project(&fixture.service).await;
     let path = fixture.root.path().join("bar-daemon/workspaces-test.json");
     assert!(Journal::load(&path, "test")?.entries[&6].cue_empty);
     let restarted = Fixture::service(fixture.root.path());
@@ -673,7 +655,7 @@ async fn empty_icon_state_survives_restart_and_cues_use_bounded_first_mapped_ide
             {"address":"0x001","pid":42,"mapped":false,"workspace":{"id":6},"class":"Unmapped"}
         ]);
         for _ in 0..2 {
-            restarted.project(&mut Default::default()).await;
+            project(&restarted).await;
             let journal = Journal::load(&path, "test")?;
             let entry = &journal.entries[&6];
             assert_eq!(entry.icon, "workspace");
@@ -682,7 +664,7 @@ async fn empty_icon_state_survives_restart_and_cues_use_bounded_first_mapped_ide
             fixture.state.lock().await["windows"][1]["class"] = "Changed while occupied".into();
         }
         fixture.state.lock().await["windows"] = json!([]);
-        restarted.project(&mut Default::default()).await;
+        project(&restarted).await;
     }
     Ok(())
 }
@@ -721,8 +703,8 @@ async fn manual_workspace_survives_switching_away_becoming_empty_and_restart_unt
             .any(|item| item.id == 6)
     );
     {
-        let guard = restored.loaded.lock().await;
-        let entry = &guard.as_ref().unwrap().journal.entries[&6];
+        let journal = journal(&restored).await;
+        let entry = &journal.entries[&6];
         assert!(entry.keep_until_closed);
         assert_eq!(serde_json::to_value(&entry.generation).unwrap(), generation);
     }
@@ -746,17 +728,7 @@ async fn manual_workspace_survives_switching_away_becoming_empty_and_restart_unt
         .unwrap();
     fixture.state.lock().await["windows"] = json!([]);
     restored.project(&mut projection).await;
-    assert!(
-        restored
-            .loaded
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .journal
-            .entries[&6]
-            .occupied
-    );
+    assert!(journal(&restored).await.entries[&6].occupied);
     assert_eq!(
         fixture.state.lock().await["monitors"][0]["activeWorkspace"]["id"],
         6
@@ -769,33 +741,13 @@ async fn manual_workspace_survives_switching_away_becoming_empty_and_restart_unt
         .await
         .unwrap();
     for _ in 0..50 {
-        if restored
-            .loaded
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .journal
-            .closes["close-manual"]
-            .status
-            == "closed"
-        {
+        if journal(&restored).await.closes["close-manual"].status == "closed" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     restored.project(&mut projection).await;
-    assert!(
-        !restored
-            .loaded
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .journal
-            .entries
-            .contains_key(&6)
-    );
+    assert!(!journal(&restored).await.entries.contains_key(&6));
     assert_ne!(
         fixture.state.lock().await["monitors"][0]["activeWorkspace"]["id"],
         6
@@ -803,17 +755,7 @@ async fn manual_workspace_survives_switching_away_becoming_empty_and_restart_unt
     // Durable close admission must not be migrated back into a kept workspace.
     let restarted = Fixture::service(fixture.root.path());
     restarted.project(&mut projection).await;
-    assert!(
-        !restarted
-            .loaded
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .journal
-            .entries
-            .contains_key(&6)
-    );
+    assert!(!journal(&restarted).await.entries.contains_key(&6));
 }
 
 #[tokio::test]
@@ -846,32 +788,11 @@ async fn pending_empty_close_cannot_readopt_a_manual_workspace() {
     }
     let mut projection = crate::model::WorkspaceState::default();
     fixture.service.project(&mut projection).await;
-    assert!(
-        !fixture
-            .service
-            .loaded
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .journal
-            .entries[&6]
-            .landing_pad
-    );
+    assert!(!journal(&fixture.service).await.entries[&6].landing_pad);
     // Restart fences the observer but must still complete empty retirement.
     let restarted = Fixture::service(fixture.root.path());
     restarted.project(&mut projection).await;
-    assert!(
-        !restarted
-            .loaded
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .journal
-            .entries
-            .contains_key(&6)
-    );
+    assert!(!journal(&restarted).await.entries.contains_key(&6));
 }
 
 #[tokio::test]
@@ -1214,18 +1135,7 @@ async fn an_unobserved_fallback_never_retires_the_active_workspace() {
     tokio::time::sleep(handoff::GRACE).await;
     fixture.service.project(&mut projection).await;
     assert!(projection.lifecycle.error.unwrap().contains("not observed"));
-    assert!(
-        fixture
-            .service
-            .loaded
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .journal
-            .entries
-            .contains_key(&6)
-    );
+    assert!(journal(&fixture.service).await.entries.contains_key(&6));
 }
 
 impl Fixture {
@@ -1245,6 +1155,16 @@ impl Fixture {
             .unwrap();
         reserved
     }
+    /// The replacement stays where it mapped and no handoff remains.
+    async fn assert_not_replaced(&self, service: &Service, case: &str) {
+        project(service).await;
+        assert_eq!(
+            self.state.lock().await["windows"][0]["workspace"]["id"],
+            1,
+            "{case}"
+        );
+        assert!(journal(service).await.handoffs.is_empty(), "{case}");
+    }
     async fn replacement(&self, pid: u32) {
         let mut state = self.state.lock().await;
         state["pinned_status"] = "gone".into();
@@ -1259,16 +1179,12 @@ async fn replacement_reuses_address_but_preserves_destination_without_following(
     let fixture = Fixture::new().await;
     fixture.tracked_launch().await;
     fixture.replacement(std::process::id()).await;
-    fixture
-        .service
-        .project(&mut crate::model::WorkspaceState::default())
-        .await;
+    project(&fixture.service).await;
     let state = fixture.state.lock().await;
     assert_eq!(state["windows"][0]["workspace"]["id"], 6);
     assert_eq!(state["monitors"][0]["activeWorkspace"]["id"], 1);
-    let loaded = fixture.service.loaded.lock().await;
     assert_eq!(
-        loaded.as_ref().unwrap().journal.handoffs["tracked"].replacements,
+        journal(&fixture.service).await.handoffs["tracked"].replacements,
         1
     );
 }
@@ -1282,87 +1198,45 @@ async fn empty_gap_is_retained_then_expires_without_further_window_events() {
         state["windows"] = json!([]);
         state["pinned_status"] = "gone".into();
     }
-    fixture
-        .service
-        .project(&mut crate::model::WorkspaceState::default())
-        .await;
-    assert!(
-        fixture
-            .service
-            .loaded
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .journal
-            .entries
-            .contains_key(&6)
-    );
+    project(&fixture.service).await;
+    assert!(journal(&fixture.service).await.entries.contains_key(&6));
     tokio::time::timeout(
         handoff::GRACE + Duration::from_secs(1),
         fixture.service.changed.notified(),
     )
     .await
     .unwrap();
-    fixture
-        .service
-        .project(&mut crate::model::WorkspaceState::default())
-        .await;
-    let loaded = fixture.service.loaded.lock().await;
-    assert!(!loaded.as_ref().unwrap().journal.entries.contains_key(&6));
-    assert!(loaded.as_ref().unwrap().journal.handoffs.is_empty());
+    project(&fixture.service).await;
+    let journal = journal(&fixture.service).await;
+    assert!(!journal.entries.contains_key(&6));
+    assert!(journal.handoffs.is_empty());
 }
 
 #[tokio::test]
-async fn manual_move_even_followed_by_close_or_return_cancels_replacement() {
-    for moved in [
+async fn manual_moves_restart_close_and_lost_identity_never_replay_replacement() {
+    for case in [
         "movewindowv2>>123,3,3",
         "movewindowv2>>123,special:probe,special:probe",
         "movewindow>>123,project",
         "movewindowv2>>123,project,project",
+        "restart",
+        "close",
+        "lost",
+        "disconnect",
     ] {
         let fixture = Fixture::new().await;
         fixture.tracked_launch().await;
-        fixture
-            .service
-            .handoff_event(&shelllist_hyprland::Event::Compositor(
-                shelllist_hyprland::CompositorEvent::parse(moved),
-            ));
-        fixture
-            .service
-            .handoff_event(&shelllist_hyprland::Event::Compositor(
-                shelllist_hyprland::CompositorEvent::parse("movewindowv2>>123,6,6"),
-            ));
-        fixture.replacement(std::process::id()).await;
-        fixture
-            .service
-            .project(&mut crate::model::WorkspaceState::default())
-            .await;
-        assert_eq!(
-            fixture.state.lock().await["windows"][0]["workspace"]["id"],
-            1
-        );
-        assert!(
-            fixture
-                .service
-                .loaded
-                .lock()
-                .await
-                .as_ref()
-                .unwrap()
-                .journal
-                .handoffs
-                .is_empty()
-        );
-    }
-}
-
-#[tokio::test]
-async fn restart_explicit_close_and_lost_identity_never_replay_replacement() {
-    for reason in ["restart", "close", "lost", "disconnect"] {
-        let fixture = Fixture::new().await;
-        fixture.tracked_launch().await;
-        if reason == "close" {
+        if case.starts_with("movewindow") {
+            // A manual move cancels even when followed by a return.
+            for line in [case, "movewindowv2>>123,6,6"] {
+                fixture
+                    .service
+                    .handoff_event(&shelllist_hyprland::Event::Compositor(
+                        shelllist_hyprland::CompositorEvent::parse(line),
+                    ));
+            }
+        }
+        if case == "close" {
             fixture.state.lock().await["monitors"][0]["activeWorkspace"]["id"] = 6.into();
             fixture
                 .service
@@ -1374,39 +1248,20 @@ async fn restart_explicit_close_and_lost_identity_never_replay_replacement() {
                 .unwrap();
         }
         fixture.replacement(std::process::id()).await;
-        if reason == "lost" {
+        if case == "lost" {
             fixture.state.lock().await["pinned_status"] = "lost".into();
         }
-        if reason == "disconnect" {
+        if case == "disconnect" {
             fixture
                 .service
                 .handoff_event(&shelllist_hyprland::Event::Disconnected(None));
         }
-        let service = if reason == "restart" {
+        let service = if case == "restart" {
             Fixture::service(fixture.root.path())
         } else {
             fixture.service.clone()
         };
-        service
-            .project(&mut crate::model::WorkspaceState::default())
-            .await;
-        assert_eq!(
-            fixture.state.lock().await["windows"][0]["workspace"]["id"],
-            1,
-            "{reason}"
-        );
-        assert!(
-            service
-                .loaded
-                .lock()
-                .await
-                .as_ref()
-                .unwrap()
-                .journal
-                .handoffs
-                .is_empty(),
-            "{reason}"
-        );
+        fixture.assert_not_replaced(&service, case).await;
     }
 }
 
@@ -1415,45 +1270,19 @@ async fn unrelated_process_and_reused_pid_are_not_replacement_authority() {
     let fixture = Fixture::new().await;
     fixture.tracked_launch().await;
     fixture.replacement(std::process::id() + 1).await;
-    fixture
-        .service
-        .project(&mut crate::model::WorkspaceState::default())
-        .await;
+    project(&fixture.service).await;
     assert_eq!(
         fixture.state.lock().await["windows"][0]["workspace"]["id"],
         1
     );
     fixture.replacement(std::process::id()).await;
-    fixture
-        .service
-        .loaded
-        .lock()
+    journal(&fixture.service)
         .await
-        .as_mut()
-        .unwrap()
-        .journal
         .handoffs
         .get_mut("tracked")
         .unwrap()
         .process_start += 1;
     fixture
-        .service
-        .project(&mut crate::model::WorkspaceState::default())
+        .assert_not_replaced(&fixture.service, "reused pid")
         .await;
-    assert_eq!(
-        fixture.state.lock().await["windows"][0]["workspace"]["id"],
-        1
-    );
-    assert!(
-        fixture
-            .service
-            .loaded
-            .lock()
-            .await
-            .as_ref()
-            .unwrap()
-            .journal
-            .handoffs
-            .is_empty()
-    );
 }

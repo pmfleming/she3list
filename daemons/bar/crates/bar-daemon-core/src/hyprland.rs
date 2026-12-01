@@ -150,60 +150,8 @@ where
     let intake = async {
         let mut connected = false;
         while let Some(event) = events.recv().await {
-            store.workspace_lifecycle.handoff_event(&event);
-            if match &event {
-                Event::Compositor(event) => matches!(
-                    event,
-                    shelllist_hyprland::CompositorEvent::MonitorAdded
-                        | shelllist_hyprland::CompositorEvent::MonitorRemoved
-                        | shelllist_hyprland::CompositorEvent::ConfigReloaded
-                        | shelllist_hyprland::CompositorEvent::Malformed { .. }
-                ),
-                _ => true,
-            } {
-                store.display_changed.notify_one();
-            }
-            let refresh = match event {
-                Event::Connected { .. } => {
-                    connected = true;
-                    store.set_hyprland_connected(connected);
-                    true
-                }
-                Event::Disconnected(cause) => {
-                    connected = false;
-                    store.set_hyprland_connected(connected);
-                    if let Some(cause) = cause {
-                        tracing::warn!(%cause, "Hyprland event stream failed; continuing reconciliation");
-                    }
-                    true
-                }
-                Event::ConnectFailed(cause) => {
-                    connected = false;
-                    store.set_hyprland_connected(connected);
-                    tracing::warn!(%cause, "Hyprland event connection failed; continuing reconciliation");
-                    true
-                }
-                Event::SessionGone { configured, live } => {
-                    store.compositor_failed(shelllist_hyprland::IpcError::SessionGone {
-                        configured,
-                        live,
-                    });
-                    return;
-                }
-                Event::Lagged => {
-                    store.compositor_changed.notify_one();
-                    store.work_area_changed.notify_one();
-                    true
-                }
-                Event::Compositor(event) => {
-                    if event.invalidates_preferences() {
-                        store.compositor_changed.notify_one();
-                    }
-                    if event.invalidates_geometry() {
-                        store.work_area_changed.notify_one();
-                    }
-                    refresh_event(&event)
-                }
+            let Some(refresh) = intake_event(&store, event, &mut connected) else {
+                return;
             };
             if refresh {
                 changes.send_replace(connected);
@@ -214,6 +162,57 @@ where
         _ = intake => {},
         _ = refresh_workspaces(&store, updates, fetch) => {},
     }
+}
+
+/// Routes one event to the stores it invalidates. Returns whether workspaces
+/// need a refresh, or `None` once the compositor session is gone.
+fn intake_event(store: &StateStore, event: Event, connected: &mut bool) -> Option<bool> {
+    use shelllist_hyprland::CompositorEvent as C;
+    store.workspace_lifecycle.handoff_event(&event);
+    let displays = match &event {
+        Event::Compositor(event) => matches!(
+            event,
+            C::MonitorAdded | C::MonitorRemoved | C::ConfigReloaded | C::Malformed { .. }
+        ),
+        _ => true,
+    };
+    if displays {
+        store.display_changed.notify_one();
+    }
+    let link = match event {
+        Event::Connected { .. } => true,
+        Event::Disconnected(cause) => {
+            if let Some(cause) = cause {
+                tracing::warn!(%cause, "Hyprland event stream failed; continuing reconciliation");
+            }
+            false
+        }
+        Event::ConnectFailed(cause) => {
+            tracing::warn!(%cause, "Hyprland event connection failed; continuing reconciliation");
+            false
+        }
+        Event::SessionGone { configured, live } => {
+            store.compositor_failed(shelllist_hyprland::IpcError::SessionGone { configured, live });
+            return None;
+        }
+        Event::Lagged => {
+            store.compositor_changed.notify_one();
+            store.work_area_changed.notify_one();
+            return Some(true);
+        }
+        Event::Compositor(event) => {
+            if event.invalidates_preferences() {
+                store.compositor_changed.notify_one();
+            }
+            if event.invalidates_geometry() {
+                store.work_area_changed.notify_one();
+            }
+            return Some(refresh_event(&event));
+        }
+    };
+    *connected = link;
+    store.set_hyprland_connected(link);
+    Some(true)
 }
 
 async fn refresh_workspaces<F, Fut>(

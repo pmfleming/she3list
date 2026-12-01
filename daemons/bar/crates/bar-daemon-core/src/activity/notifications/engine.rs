@@ -1132,23 +1132,7 @@ impl NotificationEngine {
         };
         let prune_due = self.data.lock().await.next_prune_ms <= unix_ms();
         if prune_due {
-            let result = match &self.persistence {
-                Some(store) => store.prune().await,
-                None => Ok(0),
-            };
-            let mut data = self.data.lock().await;
-            data.next_prune_ms = unix_ms().saturating_add(60_000);
-            match result {
-                Ok(removed) => {
-                    data.retention_error = None;
-                    if removed > 0 {
-                        data.history_revision = data.history_revision.wrapping_add(1);
-                    }
-                }
-                Err(error) => {
-                    data.retention_error = Some(format!("Notification retention failed: {error}"))
-                }
-            }
+            self.prune_retention().await;
         }
         let batch = self.data.lock().await.expire(unix_ms());
         if let Some(persistence) = &mut writes {
@@ -1164,6 +1148,28 @@ impl NotificationEngine {
                 .await;
         }
         self.publish_summary().await;
+    }
+
+    /// Applies history retention at most once a minute; failures are reported
+    /// on the summary rather than retried immediately.
+    async fn prune_retention(&self) {
+        let result = match &self.persistence {
+            Some(store) => store.prune().await,
+            None => Ok(0),
+        };
+        let mut data = self.data.lock().await;
+        data.next_prune_ms = unix_ms().saturating_add(60_000);
+        match result {
+            Ok(removed) => {
+                data.retention_error = None;
+                if removed > 0 {
+                    data.history_revision = data.history_revision.wrapping_add(1);
+                }
+            }
+            Err(error) => {
+                data.retention_error = Some(format!("Notification retention failed: {error}"))
+            }
+        }
     }
 
     fn allocate_id(&self, active: &BTreeMap<u32, ActiveNotification>) -> Result<u32> {

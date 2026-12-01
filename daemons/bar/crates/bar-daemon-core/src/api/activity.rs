@@ -221,12 +221,7 @@ mod tests {
     async fn location_api_requires_revision_and_never_removes_protected_roles() {
         let directory = tempfile::tempdir().unwrap();
         let state = StateStore::default();
-        let service = ActivityService::with_paths(
-            state.clone(),
-            directory.path().join("config.json"),
-            directory.path().join("todos.json"),
-        )
-        .await;
+        let service = ActivityService::in_dir(state.clone(), directory.path()).await;
         let api = ActivityApi::new(state, service);
         let place = json!({
             "name": "Haarlem", "country": "Netherlands", "region": "North Holland",

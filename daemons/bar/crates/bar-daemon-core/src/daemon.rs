@@ -20,6 +20,8 @@ mod search;
 mod socket;
 mod subscriptions;
 mod tasks;
+#[cfg(test)]
+mod test_socket;
 
 async fn claim_names(
     connection: &zbus::Connection,

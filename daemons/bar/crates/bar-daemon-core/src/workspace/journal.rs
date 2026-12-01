@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::{
     AtomicFilePolicy, read_bytes_bounded,
@@ -51,24 +51,26 @@ impl Entry {
                 self.icon =
                     crate::desktop_identity::window_icon(&window.class, &window.initial_class)
                         .unwrap_or_else(|| "workspace".into());
-                let origin = if window.class.is_empty() {
-                    &window.initial_class
-                } else {
-                    &window.class
-                };
-                self.origin = if origin.is_empty()
-                    || origin.len() > 256
-                    || origin.chars().any(char::is_control)
-                {
-                    "Workspace".into()
-                } else {
-                    origin.into()
-                };
+                self.origin = origin(window);
                 self.cue_assigned = true;
                 changed = true;
             }
         }
         changed
+    }
+}
+
+/// The window's class, or initial class, when it is a displayable label.
+fn origin(window: &Window) -> String {
+    let origin = if window.class.is_empty() {
+        &window.initial_class
+    } else {
+        &window.class
+    };
+    if origin.is_empty() || origin.len() > 256 || origin.chars().any(char::is_control) {
+        "Workspace".into()
+    } else {
+        origin.into()
     }
 }
 
@@ -136,28 +138,39 @@ impl Journal {
             Err(error) => return Err(error.into()),
         };
         let mut journal: Self = serde_json::from_slice(&bytes)?;
+        journal.validate(session)?;
+        journal.fence_restart();
+        // Keys from journals that predate admission times get a full
+        // retention window from now; the fencing above has settled them.
+        let now = crate::time::unix_ms();
+        for key in journal.reservations.keys().chain(journal.closes.keys()) {
+            journal.admitted.entry(key.clone()).or_insert(now);
+        }
+        journal.prune(now);
+        Ok(journal)
+    }
+
+    fn validate(&self, session: &str) -> Result<()> {
         ensure!(
-            journal.version == wire::VERSION && journal.session == session,
+            self.version == wire::VERSION && self.session == session,
             "workspace journal session/version mismatch"
         );
         ensure!(
-            (5..=wire::MAX_WORKSPACE_ID).contains(&journal.high),
+            (5..=wire::MAX_WORKSPACE_ID).contains(&self.high),
             "invalid workspace high watermark"
         );
         ensure!(
-            journal.reservations.len() + journal.closes.len() <= MAX_RECORDS,
+            self.reservations.len() + self.closes.len() <= MAX_RECORDS,
             "workspace journal exceeds admission limit"
         );
         ensure!(
-            journal
-                .entries
+            self.entries
                 .iter()
-                .all(|(id, entry)| *id > 5 && *id <= journal.high && entry.id == *id),
+                .all(|(id, entry)| *id > 5 && *id <= self.high && entry.id == *id),
             "invalid workspace entries"
         );
         ensure!(
-            journal
-                .reservations
+            self.reservations
                 .iter()
                 .all(|(key, r)| wire::valid_request_id(key)
                     && key == &r.request.request_id
@@ -167,14 +180,34 @@ impl Journal {
                     && (1..=wire::MAX_WORKSPACE_ID).contains(&r.lease.workspace_id)),
             "invalid reservation identity"
         );
+        ensure!(self.handoffs.len() <= 128, "too many launch handoffs");
+        for (key, handoff) in &self.handoffs {
+            let reservation = self
+                .reservations
+                .get(key)
+                .context("orphan launch handoff")?;
+            ensure!(
+                handoff.window.workspace_id == reservation.lease.workspace_id
+                    && handoff.excluded.len() <= 512
+                    && wire::valid_request_id(&handoff.token),
+                "invalid launch handoff"
+            );
+        }
+        Ok(())
+    }
+
+    /// A restarted owner fences every old placement writer, pending close and
+    /// replacement observer. No old effect is resumed, even when its last
+    /// durable receipt precedes compositor dispatch.
+    fn fence_restart(&mut self) {
         // Older journals already identify manual creates by their reservation.
         // Preserve those still-owned entries, but never undo an admitted close.
-        for entry in journal.entries.values_mut() {
-            if !journal
+        for entry in self.entries.values_mut() {
+            if !self
                 .closes
                 .values()
                 .any(|close| close.request.context.workspace_id == entry.id)
-                && journal.reservations.values().any(|reservation| {
+                && self.reservations.values().any(|reservation| {
                     reservation.request.purpose == wire::Purpose::LandingPad
                         && reservation.request.workspace_id.is_none()
                         && reservation.lease.workspace_id == entry.id
@@ -184,42 +217,21 @@ impl Journal {
                 entry.keep_until_closed = true;
             }
         }
-        // A restarted owner fences every old placement writer. No old effect is
-        // resumed, even when its last durable receipt precedes compositor dispatch.
-        for reservation in journal.reservations.values_mut() {
+        for reservation in self.reservations.values_mut() {
             if !reservation.released {
                 reservation.released = true;
                 reservation.status = "unknown".into();
             }
         }
-        for close in journal.closes.values_mut() {
+        for close in self.closes.values_mut() {
             if matches!(close.status.as_str(), "dispatching" | "waiting") {
                 close.status = "unknown".into();
             }
         }
-        ensure!(journal.handoffs.len() <= 128, "too many launch handoffs");
-        for (key, handoff) in &mut journal.handoffs {
-            ensure!(
-                journal.reservations.contains_key(key),
-                "orphan launch handoff"
-            );
-            ensure!(
-                handoff.window.workspace_id == journal.reservations[key].lease.workspace_id
-                    && handoff.excluded.len() <= 512
-                    && wire::valid_request_id(&handoff.token),
-                "invalid launch handoff"
-            );
-            // A replacement is never replayed or re-adopted after restart.
+        // A replacement is never replayed or re-adopted after restart.
+        for handoff in self.handoffs.values_mut() {
             handoff.watching = false;
         }
-        // Keys from journals that predate admission times get a full
-        // retention window from now; the fencing above has settled them.
-        let now = crate::time::unix_ms();
-        for key in journal.reservations.keys().chain(journal.closes.keys()) {
-            journal.admitted.entry(key.clone()).or_insert(now);
-        }
-        journal.prune(now);
-        Ok(journal)
     }
 
     /// Forget settled tombstones once their retention window has passed.

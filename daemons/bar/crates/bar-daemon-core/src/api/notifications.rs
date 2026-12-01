@@ -12,6 +12,12 @@ use serde_json::Value;
 
 type Response = Result<Value, Value>;
 
+fn state_reply(
+    notifications: &crate::activity::notifications::model::NotificationState,
+) -> Response {
+    Ok(Reply::Notifications { notifications }.body())
+}
+
 pub(super) struct NotificationApi {
     notifications: Arc<NotificationService>,
 }
@@ -76,10 +82,7 @@ impl NotificationApi {
             .set_app_policy(request.app_key, request.policy)
             .await
             .map_err(|e| ErrorCode::PolicyFailed.reply(e.to_string()))?;
-        Ok(Reply::Notifications {
-            notifications: &state,
-        }
-        .body())
+        state_reply(&state)
     }
     async fn prepare_delete(&self, params: Value) -> Response {
         let request: DeleteScope = decode_request(params, "notifications.prepareDelete")?;
@@ -119,10 +122,7 @@ impl NotificationApi {
             .snooze_sharing(r.generation, r.minutes)
             .await
             .map_err(operation_error)?;
-        Ok(Reply::Notifications {
-            notifications: &state,
-        }
-        .body())
+        state_reply(&state)
     }
 
     async fn context_action(&self, params: Value) -> Response {
@@ -150,10 +150,7 @@ impl NotificationApi {
             .set_settings(request)
             .await
             .map_err(operation_error)?;
-        Ok(Reply::Notifications {
-            notifications: &state,
-        }
-        .body())
+        state_reply(&state)
     }
 
     async fn set_reading(&self, params: Value) -> Response {
@@ -178,10 +175,7 @@ impl NotificationApi {
             .set_dnd(request.enabled, request.until_unix_ms)
             .await
             .map_err(operation_error)?;
-        Ok(Reply::Notifications {
-            notifications: &state,
-        }
-        .body())
+        state_reply(&state)
     }
     async fn query_center(&self, params: Value) -> Response {
         let engine = self.engine()?;

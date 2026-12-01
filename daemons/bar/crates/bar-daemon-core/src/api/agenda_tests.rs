@@ -6,12 +6,7 @@ use serde_json::{Value, json};
 async fn real_agenda_api_crud_receipts_conflicts_and_legacy_adapter_share_one_store() {
     let dir = tempfile::tempdir().unwrap();
     let state = StateStore::default();
-    let service = ActivityService::with_paths(
-        state.clone(),
-        dir.path().join("config.json"),
-        dir.path().join("todos.json"),
-    )
-    .await;
+    let service = ActivityService::in_dir(state.clone(), dir.path()).await;
     // Exercise the real top-level bar dispatcher, not only the domain adapter.
     // Unused service constructors are inert; the isolated test never starts
     // their monitors or contacts desktop/system services.
@@ -149,12 +144,7 @@ async fn read_only_ics_conversion_markers_native_scope_and_recurrence_diagnostic
     )
     .unwrap();
     let state = StateStore::default();
-    let service = ActivityService::with_paths(
-        state.clone(),
-        dir.path().join("config.json"),
-        dir.path().join("todos.json"),
-    )
-    .await;
+    let service = ActivityService::in_dir(state.clone(), dir.path()).await;
     service.refresh().await;
     let api = ActivityApi::new(state.clone(), service.clone());
     let items = api
@@ -385,12 +375,7 @@ async fn actual_migration_and_database_failures_reach_agenda_reads_without_priva
 async fn abandoned_transport_waiter_cannot_cancel_durable_publication_or_duplicate_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let state = StateStore::default();
-    let service = ActivityService::with_paths(
-        state.clone(),
-        dir.path().join("config.json"),
-        dir.path().join("todos.json"),
-    )
-    .await;
+    let service = ActivityService::in_dir(state.clone(), dir.path()).await;
     let api = ActivityApi::new(state.clone(), service.clone());
     let mut agenda_view = state.subscribe_domains(&[crate::protocol::stream::ACTIVITY]);
     let mut calendar_view = state.subscribe_domains(&[crate::protocol::stream::ACTIVITY]);
@@ -428,12 +413,7 @@ async fn abandoned_transport_waiter_cannot_cancel_durable_publication_or_duplica
 async fn schedule_api_validates_wall_time_and_native_calendar_scope() {
     let dir = tempfile::tempdir().unwrap();
     let state = StateStore::default();
-    let service = ActivityService::with_paths(
-        state.clone(),
-        dir.path().join("config.json"),
-        dir.path().join("todos.json"),
-    )
-    .await;
+    let service = ActivityService::in_dir(state.clone(), dir.path()).await;
     let api = ActivityApi::new(state, service);
     let request =
         |text| json!({"mode":"timed","start_text":text,"end_text":"","timezone":"Europe/Berlin"});

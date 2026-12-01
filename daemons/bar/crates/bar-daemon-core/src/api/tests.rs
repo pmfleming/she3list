@@ -7,12 +7,7 @@ use serde_json::{Value, json};
 async fn dispatch_preserves_projection_publication_validation_and_failure_fences() {
     let directory = tempfile::tempdir().unwrap();
     let state = StateStore::default();
-    let activity = ActivityService::with_paths(
-        state.clone(),
-        directory.path().join("config.json"),
-        directory.path().join("todos.json"),
-    )
-    .await;
+    let activity = ActivityService::in_dir(state.clone(), directory.path()).await;
     let notifications = NotificationService::native(NotificationEngine::new(state.clone()).await);
     let api = ApiService::new(
         state.clone(),

@@ -612,26 +612,21 @@ impl Service {
         request: Placement,
     ) -> Result<Value> {
         self.check_lease(loaded, &request.lease, true)?;
-        let record = &loaded.journal.reservations[&request.lease.request_id];
+        let key = request.lease.request_id.clone();
+        let record = &loaded.journal.reservations[&key];
         if record.placed {
             ensure!(
                 record.placement.as_ref() == Some(&request),
                 "placement parameters changed"
             );
-            return Ok(serde_json::to_value(LeaseReply {
-                status: "placed".into(),
-                lease: request.lease,
-            })?);
+            return placed_reply(request.lease);
         }
         ensure!(
             record.status == "reserved",
             "placement outcome requires reconciliation; never replay"
         );
         ensure!(
-            snapshot.windows.iter().any(|w| w.mapped
-                && w.address == request.window.address
-                && w.pid == request.window.pid
-                && w.workspace.id == Some(request.window.workspace_id)),
+            maps(snapshot, &request.window, request.window.workspace_id),
             "stale placement candidate"
         );
         ensure!(
@@ -657,78 +652,46 @@ impl Service {
             self.cancel_handoff(loaded, &key).await?;
         }
         let handoff = handoff::Handoff::prepare(loaded, &request, snapshot);
-        if handoff.is_some() {
-            self.prepare_pins(loaded).await?;
-        }
         if let Some(handoff) = &handoff {
-            loaded
-                .journal
-                .handoffs
-                .insert(request.lease.request_id.clone(), handoff.clone());
+            self.prepare_pins(loaded).await?;
+            loaded.journal.handoffs.insert(key.clone(), handoff.clone());
         }
         let record = loaded
             .journal
             .reservations
-            .get_mut(&request.lease.request_id)
+            .get_mut(&key)
             .context("unknown lease")?;
         record.status = "placing".into();
         record.placement = Some(request.clone());
         loaded.save().await?;
+        let window = &request.window;
         let destination_monitor = snapshot
             .workspaces
             .iter()
             .find(|w| w.id == Some(id))
             .map_or(context.monitor.as_str(), |w| w.monitor.as_str());
         let mut expression = compositor::move_local(
-            &request.window.address,
-            request.window.pid,
-            request.window.workspace_id,
+            &window.address,
+            window.pid,
+            window.workspace_id,
             id,
             destination_monitor,
         )?;
         if let Some(handoff) = &handoff {
             expression = expression.then(compositor::pin_window(
                 &handoff.token,
-                &request.window.address,
-                request.window.pid,
+                &window.address,
+                window.pid,
                 id,
             )?);
         }
         let result = compositor::execute(&self.client, &expression).await;
         let current = compositor::snapshot(&self.client).await?;
-        let verified = result.is_ok()
-            && current.windows.iter().any(|w| {
-                w.mapped
-                    && w.address == request.window.address
-                    && w.pid == request.window.pid
-                    && w.workspace.id == Some(id)
-            });
-        let record = loaded
-            .journal
-            .reservations
-            .get_mut(&request.lease.request_id)
-            .context("unknown lease")?;
-        record.placed = verified;
-        record.status = if verified { "placed" } else { "unknown" }.into();
-        if verified
-            && let Some(handoff) = loaded.journal.handoffs.get_mut(&request.lease.request_id)
-        {
-            handoff.watching = true;
-        }
-        if verified && let Some(entry) = loaded.journal.entries.get_mut(&id) {
-            entry.occupied = true;
-            if !entry.cue_assigned || entry.cue_empty {
-                let origin = &loaded.journal.reservations[&request.lease.request_id].request;
-                entry.origin = origin.origin.clone();
-                entry.icon = origin.icon.clone();
-                entry.cue_assigned = true;
-            }
-            entry.cue_empty = false;
-        }
+        let verified = result.is_ok() && maps(&current, window, id);
+        record_placement(&mut loaded.journal, &key, id, verified)?;
         loaded.save().await?;
         if !verified {
-            self.cancel_handoff(loaded, &request.lease.request_id)
-                .await?;
+            self.cancel_handoff(loaded, &key).await?;
         }
         ensure!(
             verified,
@@ -741,22 +704,16 @@ impl Service {
                 .iter()
                 .any(|m| m.focused && m.name == context.monitor)
         {
-            compositor::execute(
-                &self.client,
-                &compositor::follow_window(
-                    &request.window.address,
-                    request.window.pid,
-                    id,
-                    &context.monitor,
-                    context.workspace_id,
-                )?,
-            )
-            .await?;
+            let follow = compositor::follow_window(
+                &window.address,
+                window.pid,
+                id,
+                &context.monitor,
+                context.workspace_id,
+            )?;
+            compositor::execute(&self.client, &follow).await?;
         }
-        Ok(serde_json::to_value(LeaseReply {
-            status: "placed".into(),
-            lease: request.lease,
-        })?)
+        placed_reply(request.lease)
     }
 
     async fn close(
@@ -807,45 +764,21 @@ impl Service {
             .collect();
         ensure!(targets.len() <= 512, "workspace window limit exceeded");
         let key = request.request_id.clone();
+        let closing_id = request.context.workspace_id;
         loaded.journal.closes.insert(
             key.clone(),
             CloseRecord {
                 request,
-                targets,
+                targets: targets.clone(),
                 status: "dispatching".into(),
                 error: None,
             },
         );
-        // Admission fences every pending writer for this destination before the
-        // first close. A late window may map, but cannot revive placement here.
-        let closing_id = loaded.journal.closes[&key].request.context.workspace_id;
-        for handoff in loaded
-            .journal
-            .handoffs
-            .values_mut()
-            .filter(|h| h.window.workspace_id == closing_id)
-        {
-            handoff.watching = false;
-        }
-        for reservation in loaded
-            .journal
-            .reservations
-            .values_mut()
-            .filter(|r| r.lease.workspace_id == closing_id && !r.released)
-        {
-            reservation.released = true;
-            reservation.status = "released".into();
-        }
-        // Persist explicit retirement with admission, before any window close.
-        if let Some(entry) = loaded.journal.entries.get_mut(&closing_id) {
-            entry.landing_pad = false;
-            entry.keep_until_closed = false;
-        }
+        retire_for_close(&mut loaded.journal, closing_id);
         loaded.save().await?;
-        for index in 0..loaded.journal.closes[&key].targets.len() {
-            loaded.journal.closes.get_mut(&key).unwrap().targets[index].attempted = true;
+        for (index, target) in targets.iter().enumerate() {
+            close_record(&mut loaded.journal, &key)?.targets[index].attempted = true;
             loaded.save().await?;
-            let target = &loaded.journal.closes[&key].targets[index];
             let w = &target.window;
             let release = compositor::release_window(&target.token)?;
             if let Err(error) = compositor::execute(
@@ -854,11 +787,11 @@ impl Service {
             )
             .await
             {
-                loaded.journal.closes.get_mut(&key).unwrap().error = Some(error.to_string());
+                close_record(&mut loaded.journal, &key)?.error = Some(error.to_string());
             }
             let _ = compositor::execute(&self.client, &release).await;
         }
-        loaded.journal.closes.get_mut(&key).unwrap().status = "waiting".into();
+        close_record(&mut loaded.journal, &key)?.status = "waiting".into();
         loaded.save().await?;
         let service = Arc::clone(self);
         let observe_key = key.clone();
@@ -1216,4 +1149,75 @@ fn record_history(journal: &mut Journal, snapshot: &compositor::Snapshot) -> boo
         }
     }
     changed
+}
+
+fn placed_reply(lease: Lease) -> Result<Value> {
+    Ok(serde_json::to_value(LeaseReply {
+        status: "placed".into(),
+        lease,
+    })?)
+}
+
+/// The window is mapped on workspace `id`.
+fn maps(snapshot: &compositor::Snapshot, window: &wire::WindowIdentity, id: i64) -> bool {
+    snapshot.windows.iter().any(|w| {
+        w.mapped && w.address == window.address && w.pid == window.pid && w.workspace.id == Some(id)
+    })
+}
+
+/// Records an observed, or unknown, placement on the reservation, its
+/// handoff and its destination's cues.
+fn record_placement(journal: &mut Journal, key: &str, id: i64, verified: bool) -> Result<()> {
+    let record = journal.reservations.get_mut(key).context("unknown lease")?;
+    record.placed = verified;
+    record.status = if verified { "placed" } else { "unknown" }.into();
+    if !verified {
+        return Ok(());
+    }
+    let (origin, icon) = (record.request.origin.clone(), record.request.icon.clone());
+    if let Some(handoff) = journal.handoffs.get_mut(key) {
+        handoff.watching = true;
+    }
+    if let Some(entry) = journal.entries.get_mut(&id) {
+        entry.occupied = true;
+        if !entry.cue_assigned || entry.cue_empty {
+            entry.origin = origin;
+            entry.icon = icon;
+            entry.cue_assigned = true;
+        }
+        entry.cue_empty = false;
+    }
+    Ok(())
+}
+
+fn close_record<'a>(journal: &'a mut Journal, key: &str) -> Result<&'a mut CloseRecord> {
+    journal
+        .closes
+        .get_mut(key)
+        .context("workspace close record disappeared")
+}
+
+/// Close admission fences every pending writer for this destination before the
+/// first close, and persists its explicit retirement. A late window may map,
+/// but cannot revive placement here.
+fn retire_for_close(journal: &mut Journal, id: i64) {
+    for handoff in journal
+        .handoffs
+        .values_mut()
+        .filter(|h| h.window.workspace_id == id)
+    {
+        handoff.watching = false;
+    }
+    for reservation in journal
+        .reservations
+        .values_mut()
+        .filter(|r| r.lease.workspace_id == id && !r.released)
+    {
+        reservation.released = true;
+        reservation.status = "released".into();
+    }
+    if let Some(entry) = journal.entries.get_mut(&id) {
+        entry.landing_pad = false;
+        entry.keep_until_closed = false;
+    }
 }

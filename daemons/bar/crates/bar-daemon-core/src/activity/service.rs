@@ -126,6 +126,17 @@ impl ActivityService {
         Self::with_paths(state, config::config_path(), config::todo_path()).await
     }
 
+    /// A service whose config and agenda live in one test directory.
+    #[cfg(test)]
+    pub(crate) async fn in_dir(state: StateStore, directory: &std::path::Path) -> Arc<Self> {
+        Self::with_paths(
+            state,
+            directory.join("config.json"),
+            directory.join("todos.json"),
+        )
+        .await
+    }
+
     pub(crate) async fn with_paths(
         state: StateStore,
         config_path: PathBuf,

@@ -13,12 +13,17 @@ use crate::{
     state::StateStore,
 };
 use anyhow::{Context, Result, bail, ensure};
+use shelllist_daemon_tokio::{BasicCorrelation, JsonlListener, JsonlSocketConfig};
 use std::{
     io::Write,
     os::unix::{fs::PermissionsExt, process::ExitStatusExt},
     path::{Path, PathBuf},
 };
-use tokio::process::{Child, Command};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
+    process::{Child, Command},
+};
 
 const DEADLINE: Duration = Duration::from_secs(5);
 const CHILD_TEST: &str = "daemon::battery_operations::socket_tests::process::private_runtime_child";

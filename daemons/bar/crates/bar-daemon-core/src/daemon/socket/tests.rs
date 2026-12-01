@@ -55,12 +55,7 @@ async fn demand(state: &StateStore, expected: usize) {
     .unwrap();
 }
 async fn fixture_daemon(directory: &std::path::Path, state: StateStore) -> BarDaemon {
-    let activity = ActivityService::with_paths(
-        state.clone(),
-        directory.join("config.json"),
-        directory.join("todos.json"),
-    )
-    .await;
+    let activity = ActivityService::in_dir(state.clone(), directory).await;
     let api = ApiService::new(
         state.clone(),
         activity,
