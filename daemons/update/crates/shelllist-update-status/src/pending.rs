@@ -60,6 +60,34 @@ pub struct PendingSet {
     pub errors: Vec<String>,
 }
 
+/// Non-empty bounded display text without control characters.
+fn field(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+fn optional(value: Option<&str>, max: usize) -> bool {
+    value.is_none_or(|v| field(v, max))
+}
+impl PendingItem {
+    fn valid(&self) -> bool {
+        field(&self.key, 200)
+            && field(&self.kind, 40)
+            && field(&self.name, 160)
+            && field(&self.channel, 80)
+            && optional(self.from.as_deref(), 160)
+            && optional(self.to.as_deref(), 160)
+            && optional(self.target.as_deref(), 512)
+    }
+}
+impl WaitingItem {
+    fn valid(&self) -> bool {
+        field(&self.key, 200)
+            && field(&self.name, 160)
+            && optional(self.from.as_deref(), 160)
+            && optional(self.to.as_deref(), 160)
+            && optional(self.channel.as_deref(), 80)
+    }
+}
+
 impl PendingSet {
     const WIRE: crate::WireFormat<Self> = crate::WireFormat {
         limit: MAX_BYTES,
@@ -80,27 +108,9 @@ impl PendingSet {
         if self.id != identity(&self.items) {
             return reject("Pending update identity does not match its items");
         }
-        let field = |value: &str, max: usize| {
-            !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
-        };
-        let optional = |value: &Option<String>| value.as_deref().is_none_or(|v| field(v, 160));
-        if !self.items.iter().all(|i| {
-            field(&i.key, 200)
-                && field(&i.kind, 40)
-                && field(&i.name, 160)
-                && field(&i.channel, 80)
-                && optional(&i.from)
-                && optional(&i.to)
-                && i.target.as_deref().is_none_or(|target| field(target, 512))
-        }) || !self.waiting.iter().all(|i| {
-            field(&i.key, 200)
-                && field(&i.name, 160)
-                && optional(&i.from)
-                && optional(&i.to)
-                && i.channel
-                    .as_deref()
-                    .is_none_or(|channel| field(channel, 80))
-        }) {
+        if !self.items.iter().all(PendingItem::valid)
+            || !self.waiting.iter().all(WaitingItem::valid)
+        {
             return reject("Invalid pending update item");
         }
         Ok(())

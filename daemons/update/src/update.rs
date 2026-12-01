@@ -336,28 +336,46 @@ pub(crate) async fn run(system: &mut System<'_>, plan_id: &str) -> Result<()> {
         system_after: None,
         restart_needed: None,
     };
-    let refuse = |attempt: &mut Attempt, reason: String| -> Result<()> {
-        attempt.outcome = "refused".into();
-        attempt.finished_at = Some(now());
-        attempt.error = Some(reason.clone());
-        save(config, attempt)?;
-        Err(anyhow!(reason))
+    let refused = match (refusal(config), plan) {
+        (Err(reason), _) => Err(reason),
+        (Ok(_), None) => Err(
+            "The pending updates changed since they were shown; refresh and try again".to_owned(),
+        ),
+        (Ok(approval), Some(plan)) => Ok((approval, plan)),
     };
-    let approval = match refusal(config) {
-        Ok(approval) => approval,
+    let (approval, plan) = match refused {
+        Ok(admitted) => admitted,
         Err(reason) => {
             system.status.phase(Phase::Blocked)?;
-            return refuse(&mut attempt, reason);
+            attempt.outcome = "refused".into();
+            attempt.finished_at = Some(now());
+            attempt.error = Some(reason.clone());
+            save(config, &attempt)?;
+            bail!(reason);
         }
     };
-    let Some(plan) = plan else {
-        system.status.phase(Phase::Blocked)?;
-        return refuse(
-            &mut attempt,
-            "The pending updates changed since they were shown; refresh and try again".into(),
-        );
-    };
     save(config, &attempt)?;
+    let result = apply(system, &approval, &plan, &mut attempt).await?;
+    finish(config, &mut attempt, &result, &plan.items);
+    save(config, &attempt)?;
+    // The pending set the panel and tray read reflects the new system.
+    let after = pending::compute(config, now(), Some(&set));
+    if let Err(error) = pending::publish(config, &after) {
+        eprintln!("Pending set not published: {error:#}");
+    }
+    result?;
+    system.status.phase(Phase::Activated)
+}
+
+/// The plan's system items, then its tools, then the session refresh a switch
+/// needs. The outer error is an unsaved attempt record after a switch.
+async fn apply(
+    system: &mut System<'_>,
+    approval: &Approval,
+    plan: &Plan,
+    attempt: &mut Attempt,
+) -> Result<Result<()>> {
+    let config = system.config;
     let base: Vec<&PendingItem> = plan
         .items
         .iter()
@@ -373,63 +391,57 @@ pub(crate) async fn run(system: &mut System<'_>, plan_id: &str) -> Result<()> {
             ))
         })
         .collect();
-    let mut result = async {
+    let result = async {
         if !base.is_empty() {
-            system_update(system, &approval, &base, &mut attempt).await?;
+            system_update(system, approval, &base, attempt).await?;
         }
         if !tools.is_empty() {
             attempt.step = "tools".into();
-            save(config, &attempt)?;
-            tool_update(config, system.runner, tools, &mut attempt).await?;
+            save(config, attempt)?;
+            tool_update(config, system.runner, tools, attempt).await?;
         }
         Ok::<_, anyhow::Error>(())
     }
     .await;
-    if attempt.system_after.is_some() {
-        attempt.step = "desktop".into();
-        save(config, &attempt)?;
-        let desktop = refresh_desktop(config, system.runner)
-            .await
-            .context("The system switched, but the Shelllist session could not be refreshed");
-        result = match (result, desktop) {
-            (Ok(()), desktop) => desktop,
-            (failed, Ok(())) => failed,
-            (Err(update), Err(desktop)) => Err(anyhow!("{update:#}; {desktop:#}")),
-        };
+    if attempt.system_after.is_none() {
+        return Ok(result);
     }
+    attempt.step = "desktop".into();
+    save(config, attempt)?;
+    let desktop = refresh_desktop(config, system.runner)
+        .await
+        .context("The system switched, but the Shelllist session could not be refreshed");
+    Ok(match (result, desktop) {
+        (Ok(()), desktop) => desktop,
+        (failed, Ok(())) => failed,
+        (Err(update), Err(desktop)) => Err(anyhow!("{update:#}; {desktop:#}")),
+    })
+}
+
+/// Record how the attempt ended and, for a build failure, what blocked it.
+fn finish(config: &Config, attempt: &mut Attempt, result: &Result<()>, items: &[PendingItem]) {
     attempt.finished_at = Some(now());
     attempt.restart_needed = crate::generations::restart(
         &config.active_system,
         Path::new("/run/booted-system"),
     )["needed"]
         .as_bool();
-    match &result {
-        Ok(()) => {
-            attempt.outcome = "activated".into();
-            attempt.step = "done".into();
-        }
-        Err(error) => {
-            let text = format!("{error:#}");
-            attempt.outcome = if attempt.changed || Transaction::path(config).exists() {
-                "partial"
-            } else {
-                "failed"
-            }
-            .into();
-            attempt.error = Some(text.chars().take(4000).collect());
-            if attempt.step == "evaluate and build" {
-                attempt.blocker = Some(blocker(config, &text, &plan.items));
-            }
-        }
+    let Err(error) = result else {
+        attempt.outcome = "activated".into();
+        attempt.step = "done".into();
+        return;
+    };
+    let text = format!("{error:#}");
+    attempt.outcome = if attempt.changed || Transaction::path(config).exists() {
+        "partial"
+    } else {
+        "failed"
     }
-    save(config, &attempt)?;
-    // The pending set the panel and tray read reflects the new system.
-    let after = pending::compute(config, now(), Some(&set));
-    if let Err(error) = pending::publish(config, &after) {
-        eprintln!("Pending set not published: {error:#}");
+    .into();
+    attempt.error = Some(text.chars().take(4000).collect());
+    if attempt.step == "evaluate and build" {
+        attempt.blocker = Some(blocker(config, &text, items));
     }
-    result?;
-    system.status.phase(Phase::Activated)
 }
 
 async fn refresh_desktop(config: &Config, runner: &crate::process::Runner) -> Result<()> {
@@ -501,6 +513,43 @@ async fn system_update(
     attempt: &mut Attempt,
 ) -> Result<()> {
     let config = system.config;
+    let prepared = prepare(system, approval, items, attempt.started_at).await?;
+
+    attempt.step = "evaluate and build".into();
+    save(config, attempt)?;
+    system.status.phase(Phase::Building)?;
+    let built = build(system, &prepared.stage).await?;
+
+    attempt.step = "switch".into();
+    save(config, attempt)?;
+    system.status.phase(Phase::Staging)?;
+    switch(system, approval, &prepared, &built).await?;
+    attempt.changed = true;
+    attempt.system_after = Some(built.to_string_lossy().into_owned());
+    fs::remove(&Transaction::path(config))?;
+    if let Err(error) = crate::generations::capture(config, system.runner, &built).await {
+        eprintln!("Generation dependency inventory unavailable: {error:#}");
+    }
+    Ok(())
+}
+
+/// The approved configuration staged with the advanced build lock and package
+/// plan, plus the live lock the switch records.
+struct Prepared {
+    stage: crate::source::Stage,
+    live_lock: Vec<u8>,
+    plan: package_plan::Plan,
+    installed: Option<package_plan::Plan>,
+    excluded: Vec<String>,
+}
+
+async fn prepare(
+    system: &System<'_>,
+    approval: &Approval,
+    items: &[&PendingItem],
+    at: u64,
+) -> Result<Prepared> {
+    let config = system.config;
     let inputs: Vec<&PendingItem> = items
         .iter()
         .copied()
@@ -527,7 +576,6 @@ async fn system_update(
         "flake.lock changed during the update"
     );
     let mut live: Value = serde_json::from_slice(&live_bytes)?;
-    let at = attempt.started_at;
     let observations = input_observations(config, &live, &inputs, at)?;
     let (plan, installed, excluded) = package_selection(config, &approval.system, items, at)?;
     deployed::validate(&build, &live)?;
@@ -540,8 +588,7 @@ async fn system_update(
         bytes.push(b'\n');
         bytes
     };
-    let build_lock = serde_json::to_vec_pretty(&build)?;
-    stage.replace_lock(&build_lock)?;
+    stage.replace_lock(&serde_json::to_vec_pretty(&build)?)?;
     package_plan::inject(&stage.path, &plan)?;
     // The new system records the same deployed local sources as the running one.
     if let Ok(sources) = std::fs::canonicalize(
@@ -553,15 +600,21 @@ async fn system_update(
     {
         fs::atomic_write(&stage.path.join(".update-sources.json"), &sources, 0o644)?;
     }
+    Ok(Prepared {
+        stage,
+        live_lock,
+        plan,
+        installed,
+        excluded,
+    })
+}
 
-    attempt.step = "evaluate and build".into();
-    save(config, attempt)?;
-    system.status.phase(Phase::Building)?;
-    let update = config.state_directory.join("update");
+async fn build(system: &System<'_>, stage: &crate::source::Stage) -> Result<PathBuf> {
+    let update = system.config.state_directory.join("update");
     fs::private_directory(&update)?;
     let link = update.join("build");
     system
-        .build_system(&stage, &["--out-link".as_ref(), link.as_os_str()])
+        .build_system(stage, &["--out-link".as_ref(), link.as_os_str()])
         .await?;
     let built = std::fs::canonicalize(update.join("build-1"))?;
     ensure!(
@@ -569,21 +622,41 @@ async fn system_update(
         "the built system is not switchable"
     );
     system.runner.check_cancelled()?;
+    Ok(built)
+}
 
-    attempt.step = "switch".into();
-    save(config, attempt)?;
-    system.status.phase(Phase::Staging)?;
+/// Stage the built system; a failure before commit restores the previous one.
+async fn switch(
+    system: &mut System<'_>,
+    approval: &Approval,
+    prepared: &Prepared,
+    built: &Path,
+) -> Result<()> {
+    let config = system.config;
     let mut candidate = transaction::approval(
         approval.revision.clone(),
-        built.clone(),
-        &live_lock,
+        built.to_owned(),
+        &prepared.live_lock,
         approval.source_hash.clone(),
     );
-    candidate.deployed_lock =
-        Some(deployed::record(config, system.runner, &stage.lock()?, &live_lock).await?);
-    package_plan::verify_excluding(config, &plan, now(), installed.as_ref(), &excluded)?;
+    candidate.deployed_lock = Some(
+        deployed::record(
+            config,
+            system.runner,
+            &prepared.stage.lock()?,
+            &prepared.live_lock,
+        )
+        .await?,
+    );
+    package_plan::verify_excluding(
+        config,
+        &prepared.plan,
+        now(),
+        prepared.installed.as_ref(),
+        &prepared.excluded,
+    )?;
     let mut tx = Transaction::begin_switch(config, candidate, approval)?;
-    if let Err(error) = tx.stage(config, system.runner, &live_lock).await {
+    if let Err(error) = tx.stage(config, system.runner, &prepared.live_lock).await {
         let durable = Transaction::load(config)?.context("transaction disappeared")?;
         if durable.phase != transaction::Phase::Committed {
             system.status.phase(Phase::Recovering).ok();
@@ -593,12 +666,6 @@ async fn system_update(
                 .context("rollback failed; persistent transaction retained")?;
             return Err(error.context("switch failed; the previous system was restored"));
         }
-    }
-    attempt.changed = true;
-    attempt.system_after = Some(built.to_string_lossy().into_owned());
-    fs::remove(&Transaction::path(config))?;
-    if let Err(error) = crate::generations::capture(config, system.runner, &built).await {
-        eprintln!("Generation dependency inventory unavailable: {error:#}");
     }
     Ok(())
 }

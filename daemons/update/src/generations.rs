@@ -335,140 +335,184 @@ async fn read_with(config: &Config, query: Query, booted: &Path) -> Result<Value
         .find(|g| g.id == id)
         .context("generation is no longer retained")?;
     let mut result = json!({"revision":revision,"generation":generation,"page":query.page,"items":[],"total":0,"next_offset":null});
-    let system = Path::new(&generation.system);
-    let packages = packages(system);
     let needle = query.query.to_lowercase();
-    match query.page.as_str() {
-        "system" => {
-            let kernel = kernel(system);
-            let hyprland = packages
-                .iter()
-                .flatten()
-                .find(|p| p["name"] == "hyprland")
-                .and_then(|p| p["version"].as_str());
-            result["items"] = json!([
-                {"name":"NixOS","version":text(system,"nixos-version")},
-                {"name":"Linux","version":kernel,"package":"linux"},
-                {"name":"Hyprland","version":hyprland,"package":"hyprland"},
-                {"name":"System path","version":generation.system}
-            ]);
-            if generation.active {
-                current_system(config, booted, &mut result);
-            }
-        }
+    let page = query.page.as_str();
+    match page {
+        "system" => system_page(config, generation, booted, &mut result),
         "local" | "applications" => {
-            let Some(packages) = packages else {
-                result["error"] = json!("Inventory not recorded");
-                return Ok(result);
-            };
-            let filtered = packages
-                .into_iter()
-                .filter(|p| on_page(&query.page, p) && package_matches(p, &needle))
-                .collect();
-            let mut items = paginate(&mut result, filtered, query.offset);
-            if generation.active && query.page == "local" {
-                let recorded =
-                    document(system, "etc/shelllist/local-sources.json").unwrap_or(Value::Null);
-                let mut runner = config.runner();
-                runner.timeout = std::time::Duration::from_secs(2);
-                let repos: BTreeSet<PathBuf> =
-                    items.iter().filter_map(|p| repo_for(config, p)).collect();
-                let compared: BTreeMap<PathBuf, Value> =
-                    futures_util::future::join_all(repos.into_iter().map(|repo| {
-                        let (runner, recorded) = (&runner, &recorded);
-                        async move {
-                            let comparison =
-                                local_comparison(config, runner, &repo, recorded).await;
-                            (repo, comparison)
-                        }
-                    }))
-                    .await
-                    .into_iter()
-                    .collect();
-                for item in &mut items {
-                    item["comparison"] = match repo_for(config, item) {
-                        Some(repo) => compared[&repo].clone(),
-                        None => {
-                            json!({"available":false,"reason":"Repository mapping not recorded"})
-                        }
-                    };
-                }
-            }
-            result["items"] = json!(items);
+            package_page(config, &query, generation, &needle, &mut result).await;
         }
-        "libraries" => {
-            let Some(dependencies) = dependencies(config, &generation.system)? else {
-                result["error"] = json!("Dependency inventory not recorded");
-                return Ok(result);
-            };
-            let filtered = dependencies
-                .into_iter()
-                .filter(|v| contains(&v["store_path"], &needle))
-                .collect();
-            result["items"] = json!(paginate(&mut result, filtered, query.offset));
-        }
+        "libraries" => libraries_page(config, &query, generation, &needle, &mut result)?,
         "changes" => changes(config, generation, &mut result)?,
-        "locks" => {
-            // Locks describe the configuration this system runs, not old closures.
-            if !generation.active {
-                result["error"] = json!("Locks describe the current configuration");
-                return Ok(result);
-            }
-            let policies = crate::package_plan::policies(config)?.1;
-            let tools = crate::vendor::reports(config);
-            match crate::locks::report(config, &policies, &tools) {
-                Ok(mut locks) => {
-                    if let Some(blocker) = crate::update::last_attempt(config)
-                        .filter(|a| a.outcome == "failed")
-                        .and_then(|a| a.blocker)
-                        && let Some(name) = &blocker.lock
-                    {
-                        for lock in locks.iter_mut().filter(|l| &l.name == name) {
-                            lock.effect = Some(crate::locks::Effect {
-                                summary: format!(
-                                    "Blocks the {} update",
-                                    blocker.name.as_deref().unwrap_or("system")
-                                ),
-                                detail: blocker.reason.clone(),
-                            });
-                        }
-                    }
-                    let filtered: Vec<_> = locks
-                        .into_iter()
-                        .filter(|l| needle.is_empty() || l.name.to_lowercase().contains(&needle))
-                        .collect();
-                    result["total"] = json!(filtered.len());
-                    result["items"] = json!(filtered);
-                }
-                Err(error) => result["error"] = json!(format!("{error:#}")),
-            }
-            return Ok(result);
-        }
+        "locks" => locks_page(config, generation, &needle, &mut result)?,
         _ => bail!("unknown generation page"),
     }
-    if generation.active && query.page != "local" && query.page != "libraries" {
-        let policies = crate::package_plan::policies(config)?.1;
-        result["availability"] =
-            availability(config, &policies).unwrap_or_else(|e| json!({"error":e.to_string()}));
-        if let Ok(ledger) = crate::availability::Ledger::load(&config.packages_directory())
-            && let Some(items) = result["items"].as_array_mut()
-        {
-            let now = crate::job::now();
-            for item in items {
-                let id = ["package_id", "package", "name"]
-                    .iter()
-                    .find_map(|key| item[*key].as_str())
-                    .unwrap_or_default();
-                if let Some(policy) = policies.iter().find(|p| p.package == id) {
-                    item["behind"] =
-                        behind(policy, &ledger.candidates, item["version"].as_str(), now);
-                }
-            }
-        }
-        result["policies"] = json!(policies);
-        result["vendor"] = json!(crate::vendor::reports(config));
+    // Availability annotates the running system's complete pages only.
+    if generation.active
+        && matches!(page, "system" | "applications" | "changes")
+        && result["error"].is_null()
+    {
+        annotate_availability(config, &mut result)?;
     }
     Ok(result)
+}
+
+fn system_page(config: &Config, generation: &Generation, booted: &Path, result: &mut Value) {
+    let system = Path::new(&generation.system);
+    let packages = packages(system).unwrap_or_default();
+    let hyprland = packages
+        .iter()
+        .find(|p| p["name"] == "hyprland")
+        .and_then(|p| p["version"].as_str());
+    result["items"] = json!([
+        {"name":"NixOS","version":text(system,"nixos-version")},
+        {"name":"Linux","version":kernel(system),"package":"linux"},
+        {"name":"Hyprland","version":hyprland,"package":"hyprland"},
+        {"name":"System path","version":generation.system}
+    ]);
+    if generation.active {
+        current_system(config, booted, result);
+    }
+}
+
+async fn package_page(
+    config: &Config,
+    query: &Query,
+    generation: &Generation,
+    needle: &str,
+    result: &mut Value,
+) {
+    let system = Path::new(&generation.system);
+    let Some(packages) = packages(system) else {
+        result["error"] = json!("Inventory not recorded");
+        return;
+    };
+    let filtered = packages
+        .into_iter()
+        .filter(|p| on_page(&query.page, p) && package_matches(p, needle))
+        .collect();
+    let mut items = paginate(result, filtered, query.offset);
+    if generation.active && query.page == "local" {
+        compare_local(config, system, &mut items).await;
+    }
+    result["items"] = json!(items);
+}
+
+/// Attach each local package's checkout comparison, one read per checkout.
+async fn compare_local(config: &Config, system: &Path, items: &mut [Value]) {
+    let recorded = document(system, "etc/shelllist/local-sources.json").unwrap_or(Value::Null);
+    let mut runner = config.runner();
+    runner.timeout = std::time::Duration::from_secs(2);
+    let repos: BTreeSet<PathBuf> = items.iter().filter_map(|p| repo_for(config, p)).collect();
+    let compared: BTreeMap<PathBuf, Value> =
+        futures_util::future::join_all(repos.into_iter().map(|repo| {
+            let (runner, recorded) = (&runner, &recorded);
+            async move {
+                let comparison = local_comparison(config, runner, &repo, recorded).await;
+                (repo, comparison)
+            }
+        }))
+        .await
+        .into_iter()
+        .collect();
+    for item in items {
+        item["comparison"] = match repo_for(config, item) {
+            Some(repo) => compared[&repo].clone(),
+            None => json!({"available":false,"reason":"Repository mapping not recorded"}),
+        };
+    }
+}
+
+fn libraries_page(
+    config: &Config,
+    query: &Query,
+    generation: &Generation,
+    needle: &str,
+    result: &mut Value,
+) -> Result<()> {
+    let Some(dependencies) = dependencies(config, &generation.system)? else {
+        result["error"] = json!("Dependency inventory not recorded");
+        return Ok(());
+    };
+    let filtered = dependencies
+        .into_iter()
+        .filter(|v| contains(&v["store_path"], needle))
+        .collect();
+    result["items"] = json!(paginate(result, filtered, query.offset));
+    Ok(())
+}
+
+/// Locks describe the configuration this system runs, not old closures.
+fn locks_page(
+    config: &Config,
+    generation: &Generation,
+    needle: &str,
+    result: &mut Value,
+) -> Result<()> {
+    if !generation.active {
+        result["error"] = json!("Locks describe the current configuration");
+        return Ok(());
+    }
+    let policies = crate::package_plan::policies(config)?.1;
+    let tools = crate::vendor::reports(config);
+    let mut locks = match crate::locks::report(config, &policies, &tools) {
+        Ok(locks) => locks,
+        Err(error) => {
+            result["error"] = json!(format!("{error:#}"));
+            return Ok(());
+        }
+    };
+    mark_blocking_lock(config, &mut locks);
+    locks.retain(|l| needle.is_empty() || l.name.to_lowercase().contains(needle));
+    result["total"] = json!(locks.len());
+    result["items"] = json!(locks);
+    Ok(())
+}
+
+/// Explain the lock that blocked the last failed Update.
+fn mark_blocking_lock(config: &Config, locks: &mut [crate::locks::Lock]) {
+    let Some(blocker) = crate::update::last_attempt(config)
+        .filter(|a| a.outcome == "failed")
+        .and_then(|a| a.blocker)
+    else {
+        return;
+    };
+    let Some(name) = &blocker.lock else {
+        return;
+    };
+    for lock in locks.iter_mut().filter(|l| &l.name == name) {
+        lock.effect = Some(crate::locks::Effect {
+            summary: format!(
+                "Blocks the {} update",
+                blocker.name.as_deref().unwrap_or("system")
+            ),
+            detail: blocker.reason.clone(),
+        });
+    }
+}
+
+/// Policies, provider observations and per-row lag for the running system.
+fn annotate_availability(config: &Config, result: &mut Value) -> Result<()> {
+    let policies = crate::package_plan::policies(config)?.1;
+    result["availability"] =
+        availability(config, &policies).unwrap_or_else(|e| json!({"error":e.to_string()}));
+    if let Ok(ledger) = crate::availability::Ledger::load(&config.packages_directory())
+        && let Some(items) = result["items"].as_array_mut()
+    {
+        let now = crate::job::now();
+        for item in items {
+            let id = ["package_id", "package", "name"]
+                .iter()
+                .find_map(|key| item[*key].as_str())
+                .unwrap_or_default();
+            if let Some(policy) = policies.iter().find(|p| p.package == id) {
+                item["behind"] = behind(policy, &ledger.candidates, item["version"].as_str(), now);
+            }
+        }
+    }
+    result["policies"] = json!(policies);
+    result["vendor"] = json!(crate::vendor::reports(config));
+    Ok(())
 }
 
 fn kernel(system: &Path) -> Option<String> {

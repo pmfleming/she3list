@@ -114,6 +114,23 @@ pub struct RunRecord {
     pub components: Vec<ComponentResult>,
 }
 
+impl ComponentResult {
+    fn valid(&self) -> bool {
+        let within =
+            |text: &Option<String>, max: usize| text.as_ref().is_none_or(|t| t.len() <= max);
+        !self.name.trim().is_empty()
+            && self.name.len() <= 128
+            && !self.phase.is_empty()
+            && self.phase.len() <= 64
+            && within(&self.before, 4096)
+            && within(&self.after, 4096)
+            && within(&self.error, 8192)
+            && self.incident.as_ref().is_none_or(|text| {
+                !text.trim().is_empty() && text.len() <= 2048 && !text.chars().any(char::is_control)
+            })
+    }
+}
+
 pub fn valid_run_id(id: &str) -> bool {
     id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && id.len() <= 160
@@ -133,20 +150,7 @@ impl RunRecord {
             || !valid_run_id(&self.job.id)
             || !["system", "ai-tools", "ai-tools-stale"].contains(&self.lane.as_str())
             || self.components.len() > 32
-            || self.components.iter().any(|part| {
-                part.name.trim().is_empty()
-                    || part.name.len() > 128
-                    || part.phase.is_empty()
-                    || part.phase.len() > 64
-                    || part.before.as_ref().is_some_and(|text| text.len() > 4096)
-                    || part.after.as_ref().is_some_and(|text| text.len() > 4096)
-                    || part.error.as_ref().is_some_and(|text| text.len() > 8192)
-                    || part.incident.as_ref().is_some_and(|text| {
-                        text.trim().is_empty()
-                            || text.len() > 2048
-                            || text.chars().any(char::is_control)
-                    })
-            })
+            || !self.components.iter().all(ComponentResult::valid)
             || self.job.started_at == 0
             || (self.job.status != JobState::Running && self.job.finished_at.is_none())
         {

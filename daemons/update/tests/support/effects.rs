@@ -212,60 +212,68 @@ impl Effect {
                 println!("{}", json!({"repositories":[root]}));
             }
             ("prepare", [input, destination, flag]) => {
-                ensure!(!self.has("fail-prepare"), "injected preparation failure");
-                ensure!(
-                    flag == "--root-is-snapshot" || flag == "--capture-root",
-                    "helper must use the captured root"
-                );
-                let dest = Path::new(destination).join("root");
-                fs::create_dir_all(destination)?;
-                copy_tree(Path::new(input), &dest)?;
-                if self.has("change-helper-source") {
-                    fs::write(dest.join("source"), "changed")?;
-                }
-                let mut result = json!({"flake": format!("path:{}", dest.display())});
-                if flag == "--capture-root" {
-                    let original = Path::new(destination).join(".approval-root");
-                    copy_tree(Path::new(input), &original)?;
-                    result["originalRoot"] = json!(original);
-                }
-                let remote_drift = flag == "--capture-root" && self.has("remote-drift");
-                if self.has("local-source") || remote_drift {
-                    let path = dest.join("flake.lock");
-                    let mut lock: Value = serde_json::from_slice(&fs::read(&path)?)?;
-                    if self.has("local-source") {
-                        lock["nodes"]["root"]["inputs"]["local"] = "local".into();
-                        lock["nodes"]["local"] = json!({"locked": {"path": format!("/nix/store/{}-source", update_worker::fs::hash(&fs::read(self.path("local-source"))?))}});
-                    }
-                    if remote_drift {
-                        lock["nodes"]["stable"]["locked"]["rev"] = "changed".into();
-                    }
-                    fs::write(path, serde_json::to_vec(&lock)?)?;
-                }
-                if self.has("wrong-helper-root") {
-                    result["flake"] = "path:/wrong".into();
-                }
-                println!("{result}");
+                println!("{}", self.prepare(input, Path::new(destination), flag)?);
             }
             ("prune-lock", [_, path]) => {
                 ensure!(!self.has("fail-prune"), "injected pruning failure");
-                let mut lock: Value = serde_json::from_slice(&fs::read(path)?)?;
                 if self.has("local-source") {
-                    lock["nodes"]["root"]["inputs"]
-                        .as_object_mut()
-                        .context("inputs")?
-                        .remove("local");
-                    lock["nodes"]
-                        .as_object_mut()
-                        .context("nodes")?
-                        .remove("local");
-                    fs::write(path, serde_json::to_vec(&lock)?)?;
+                    edit_lock(Path::new(path), |lock| {
+                        lock["nodes"]["root"]["inputs"]
+                            .as_object_mut()
+                            .context("inputs")?
+                            .remove("local");
+                        lock["nodes"]
+                            .as_object_mut()
+                            .context("nodes")?
+                            .remove("local");
+                        Ok(())
+                    })?;
                 }
             }
             _ => bail!("unexpected helper command: {args:?}"),
         }
         Ok(0)
     }
+    fn prepare(&self, input: &str, destination: &Path, flag: &str) -> Result<Value> {
+        ensure!(!self.has("fail-prepare"), "injected preparation failure");
+        ensure!(
+            flag == "--root-is-snapshot" || flag == "--capture-root",
+            "helper must use the captured root"
+        );
+        let dest = destination.join("root");
+        fs::create_dir_all(destination)?;
+        copy_tree(Path::new(input), &dest)?;
+        if self.has("change-helper-source") {
+            fs::write(dest.join("source"), "changed")?;
+        }
+        let mut result = json!({"flake": format!("path:{}", dest.display())});
+        let capture = flag == "--capture-root";
+        if capture {
+            let original = destination.join(".approval-root");
+            copy_tree(Path::new(input), &original)?;
+            result["originalRoot"] = json!(original);
+        }
+        let local = self.has("local-source");
+        let remote_drift = capture && self.has("remote-drift");
+        if local || remote_drift {
+            edit_lock(&dest.join("flake.lock"), |lock| {
+                if local {
+                    let source = fs::read(self.path("local-source"))?;
+                    lock["nodes"]["root"]["inputs"]["local"] = "local".into();
+                    lock["nodes"]["local"] = json!({"locked": {"path": format!("/nix/store/{}-source", update_worker::fs::hash(&source))}});
+                }
+                if remote_drift {
+                    lock["nodes"]["stable"]["locked"]["rev"] = "changed".into();
+                }
+                Ok(())
+            })?;
+        }
+        if self.has("wrong-helper-root") {
+            result["flake"] = "path:/wrong".into();
+        }
+        Ok(result)
+    }
+
     async fn descendants(&self) -> Result<()> {
         let mut term = term_handler()?;
         let _child = Command::new(std::env::current_exe()?)
@@ -296,37 +304,7 @@ impl Effect {
                     Path::new(option(args, "--profile")?),
                 )?;
             }
-            "switch-original" | "switch-candidate" => {
-                ensure!(
-                    args == ["boot"]
-                        || ((self.has("rollback-mode") || self.has("switch-now"))
-                            && args == ["switch"]),
-                    "must stage boot, never activate the session"
-                );
-                fs::write(self.path(&format!("{}-mode", self.role)), &args[0])?;
-                if self.role == "switch-candidate" {
-                    fs::write(self.path("switch-mode"), format!("{}\n", args[0]))?;
-                    self.pause("switch").await?;
-                } else {
-                    self.pause("restore").await?;
-                }
-                if args == ["switch"] {
-                    replace_link(
-                        &self.path(if self.role == "switch-candidate" {
-                            "candidate"
-                        } else {
-                            "original"
-                        }),
-                        &self.path("active"),
-                    )?;
-                }
-                if self.role == "switch-candidate" && self.has("fail-after-switch") {
-                    if self.has("edit-lock-after-switch") {
-                        fs::write(self.path("flake/flake.lock"), "owner edit")?;
-                    }
-                    bail!("injected failure after switching the active system");
-                }
-            }
+            "switch-original" | "switch-candidate" => self.switch(args).await?,
             "local-build" => return self.helper(args),
             "nix-build" => self.vendor_build(args).await?,
             "hook" => {
@@ -374,86 +352,92 @@ impl Effect {
                 self.mark("escaped")?;
             }
             "descendants" | "orphan" => self.descendants().await?,
-            "worker" => {
-                let config: update_worker::config::Config =
-                    serde_json::from_slice(&fs::read(self.path("config.json"))?)?;
-                if args == ["retain-current"] || args == ["recover-deployment"] {
-                    return Ok(0);
-                }
-                if let Some(("admin", command)) = args.split_first().map(|(a, r)| (a.as_str(), r)) {
-                    let command: Vec<&str> = command.iter().map(String::as_str).collect();
-                    return update_worker::cli::administer_as(&config, &command).await;
-                }
-                if args == ["host-name"] {
-                    println!("{}", config.host_name);
-                    return Ok(0);
-                }
-                if args.first().is_some_and(|s| s == "capture-generation") {
-                    return Ok(0);
-                }
-                if args == ["resolve-packages"] {
-                    println!(
-                        "{}",
-                        serde_json::to_string(&update_worker::package_plan::make(
-                            &config,
-                            update_worker::job::now()
-                        )?)?
-                    );
-                    return Ok(0);
-                }
-                if let [operation, path] = args
-                    && operation == "verify-package-plan"
-                {
-                    let plan = serde_json::from_slice(&fs::read(path)?)?;
-                    update_worker::package_plan::verify(&config, &plan, update_worker::job::now())?;
-                    return Ok(0);
-                }
-                if args.first().is_some_and(|s| s == "source") {
-                    println!(
-                        "{}",
-                        update_worker::manifest::command(&config, &args[1..]).await?
-                    );
-                    return Ok(0);
-                }
-                let job = if args.first().is_some_and(|s| s == "ai-tools") {
-                    let operation = update_worker::vendor::Operation::parse(&args[1..])?;
-                    match operation {
-                        update_worker::vendor::Operation::Status(_) => {
-                            println!(
-                                "{}",
-                                serde_json::to_string_pretty(&update_worker::vendor::reports(
-                                    &config
-                                ))?
-                            );
-                            return Ok(0);
-                        }
-                        update_worker::vendor::Operation::Rollback(_)
-                        | update_worker::vendor::Operation::Resume(_) => {
-                            update_worker::vendor::control(&config, &operation)?;
-                            return Ok(0);
-                        }
-                        _ => update_worker::job::Job::Vendor(operation),
-                    }
-                } else {
-                    update_worker::job::Job::parse(args)?
-                };
-                if self.has("metadata.json") {
-                    let client: metadata::Metadata =
-                        serde_json::from_slice(&fs::read(self.path("metadata.json"))?)?;
-                    return update_worker::worker::execute_with_metadata(
-                        &config,
-                        job,
-                        Some(&client),
-                    )
-                    .await;
-                }
-                return update_worker::worker::execute(&config, job).await;
-            }
+            "worker" => return self.worker(args).await,
             role => bail!("unexpected effect role: {role}"),
         }
         Ok(0)
     }
+    async fn switch(&self, args: &[String]) -> Result<()> {
+        let candidate = self.role == "switch-candidate";
+        ensure!(
+            args == ["boot"]
+                || ((self.has("rollback-mode") || self.has("switch-now")) && args == ["switch"]),
+            "must stage boot, never activate the session"
+        );
+        fs::write(self.path(&format!("{}-mode", self.role)), &args[0])?;
+        if candidate {
+            fs::write(self.path("switch-mode"), format!("{}\n", args[0]))?;
+            self.pause("switch").await?;
+        } else {
+            self.pause("restore").await?;
+        }
+        if args == ["switch"] {
+            let target = if candidate { "candidate" } else { "original" };
+            replace_link(&self.path(target), &self.path("active"))?;
+        }
+        if candidate && self.has("fail-after-switch") {
+            if self.has("edit-lock-after-switch") {
+                fs::write(self.path("flake/flake.lock"), "owner edit")?;
+            }
+            bail!("injected failure after switching the active system");
+        }
+        Ok(())
+    }
+    /// The production worker entry points, run against the fixture config.
+    async fn worker(&self, args: &[String]) -> Result<i32> {
+        use update_worker::{job::Job, vendor::Operation};
+        let config: update_worker::config::Config =
+            serde_json::from_slice(&fs::read(self.path("config.json"))?)?;
+        let words: Vec<&str> = args.iter().map(String::as_str).collect();
+        match words.as_slice() {
+            ["retain-current"] | ["recover-deployment"] | ["capture-generation", ..] => {}
+            ["admin", command @ ..] => {
+                return update_worker::cli::administer_as(&config, command).await;
+            }
+            ["host-name"] => println!("{}", config.host_name),
+            ["resolve-packages"] => println!(
+                "{}",
+                serde_json::to_string(&update_worker::package_plan::make(
+                    &config,
+                    update_worker::job::now()
+                )?)?
+            ),
+            ["verify-package-plan", path] => {
+                let plan = serde_json::from_slice(&fs::read(path)?)?;
+                update_worker::package_plan::verify(&config, &plan, update_worker::job::now())?;
+            }
+            ["source", ..] => println!(
+                "{}",
+                update_worker::manifest::command(&config, &args[1..]).await?
+            ),
+            ["ai-tools", ..] => match Operation::parse(&args[1..])? {
+                Operation::Status(_) => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&update_worker::vendor::reports(&config))?
+                ),
+                operation @ (Operation::Rollback(_) | Operation::Resume(_)) => {
+                    update_worker::vendor::control(&config, &operation)?;
+                }
+                operation => return self.execute(&config, Job::Vendor(operation)).await,
+            },
+            _ => return self.execute(&config, Job::parse(args)?).await,
+        }
+        Ok(0)
+    }
+    async fn execute(
+        &self,
+        config: &update_worker::config::Config,
+        job: update_worker::job::Job,
+    ) -> Result<i32> {
+        if !self.has("metadata.json") {
+            return update_worker::worker::execute(config, job).await;
+        }
+        let client: metadata::Metadata =
+            serde_json::from_slice(&fs::read(self.path("metadata.json"))?)?;
+        update_worker::worker::execute_with_metadata(config, job, Some(&client)).await
+    }
 }
+
 fn term_handler() -> std::io::Result<tokio::signal::unix::Signal> {
     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
 }
@@ -519,4 +503,9 @@ async fn main() {
             std::process::exit(1);
         }
     }
+}
+fn edit_lock(path: &Path, edit: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
+    let mut lock: Value = serde_json::from_slice(&fs::read(path)?)?;
+    edit(&mut lock)?;
+    Ok(fs::write(path, serde_json::to_vec(&lock)?)?)
 }

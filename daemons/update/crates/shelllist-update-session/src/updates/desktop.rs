@@ -109,28 +109,7 @@ impl Publisher {
         let id = (!set.items.is_empty()).then(|| set.id.clone());
         if id.is_some() && id != state.pending {
             let (summary, body) = super::pending::announcement(set);
-            let notification = IncomingNotification {
-                app_name: "Shelllist Updates".into(),
-                app_icon: "shelllist-updates".into(),
-                summary,
-                body,
-                actions: if self.service.durable_updates() {
-                    vec![NotificationAction {
-                        key: "default".into(),
-                        label: "Open Updates".into(),
-                    }]
-                } else {
-                    vec![]
-                },
-                hints: NotificationHints {
-                    desktop_entry: "shelllist-updates".into(),
-                    urgency: 1,
-                    category: "system.update".into(),
-                    suppress_sound: true,
-                    ..Default::default()
-                },
-                expire_timeout: -1,
-            };
+            let notification = self.notification(summary, body, "Open Updates");
             let key = format!("updates:pending:{}", set.id);
             self.service
                 .notify_update_once(key, String::new(), notification)
@@ -138,6 +117,32 @@ impl Publisher {
         }
         state.pending = id;
         self.save(&state, old).await
+    }
+
+    /// A persistent update notification; only a durable service offers its action.
+    fn notification(&self, summary: String, body: String, action: &str) -> IncomingNotification {
+        IncomingNotification {
+            app_name: "Shelllist Updates".into(),
+            app_icon: "shelllist-updates".into(),
+            summary,
+            body,
+            actions: if self.service.durable_updates() {
+                vec![NotificationAction {
+                    key: "default".into(),
+                    label: action.into(),
+                }]
+            } else {
+                vec![]
+            },
+            hints: NotificationHints {
+                desktop_entry: "shelllist-updates".into(),
+                urgency: 1,
+                category: "system.update".into(),
+                suppress_sound: true,
+                ..Default::default()
+            },
+            expire_timeout: -1,
+        }
     }
 
     async fn send(&self, last: &Entry, count: usize, unresolved: usize) -> Result<()> {
@@ -155,28 +160,7 @@ impl Publisher {
         } else {
             outcome_body(last)
         };
-        let notification = IncomingNotification {
-            app_name: "Shelllist Updates".into(),
-            app_icon: "shelllist-updates".into(),
-            summary: summary.into(),
-            body,
-            actions: if self.service.durable_updates() {
-                vec![NotificationAction {
-                    key: "default".into(),
-                    label: "Review update".into(),
-                }]
-            } else {
-                vec![]
-            },
-            hints: NotificationHints {
-                desktop_entry: "shelllist-updates".into(),
-                urgency: 1,
-                category: "system.update".into(),
-                suppress_sound: true,
-                ..Default::default()
-            },
-            expire_timeout: -1,
-        };
+        let notification = self.notification(summary.into(), body, "Review update");
         let target = if catchup { "" } else { &last.record.job.id };
         // Stable across a crash after delivery but before the cursor write.
         let key = format!("updates:run:{}", last.record.job.id);

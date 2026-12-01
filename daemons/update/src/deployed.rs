@@ -44,40 +44,55 @@ pub fn validate(deployed: &Value, approved: &Value) -> Result<Vec<String>> {
     let nodes = deployed["nodes"]
         .as_object()
         .context("deployed lock has no nodes")?;
-    let mut paths = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
     for (name, node) in nodes {
         // Nix evaluates `locked`; `original` only repeats what flake.nix declares.
         let locked = &node["locked"];
         if name == deployed["root"].as_str().unwrap_or_default() && locked.is_null() {
             continue;
         }
-        ensure!(
-            locked["narHash"]
-                .as_str()
-                .is_some_and(|hash| hash.starts_with("sha256-")),
-            "deployed lock node {name} has no content hash"
-        );
-        match locked["type"].as_str() {
-            Some("path") => {
-                let path = locked["path"].as_str().unwrap_or_default();
-                ensure!(
-                    store_path(path),
-                    "deployed lock node {name} is not an immutable store copy"
-                );
-                if !paths.iter().any(|p| p == path) {
-                    paths.push(path.to_owned());
-                }
-            }
-            Some("github" | "gitlab" | "sourcehut") => {}
-            Some("git" | "tarball" | "file")
-                if locked["url"]
-                    .as_str()
-                    .is_some_and(|url| url.starts_with("https://")) => {}
-            _ => bail!(
-                "deployed lock node {name} is not a supported remote or immutable local source"
-            ),
+        if let Some(path) = immutable_source(name, locked)?
+            && !paths.iter().any(|p| p == path)
+        {
+            paths.push(path.to_owned());
         }
     }
+    root_inputs_approved(deployed, approved)?;
+    Ok(paths)
+}
+
+/// A node's store copy when it is local; remote nodes must be content-hashed
+/// and fetched over a supported immutable protocol.
+fn immutable_source<'a>(name: &str, locked: &'a Value) -> Result<Option<&'a str>> {
+    ensure!(
+        locked["narHash"]
+            .as_str()
+            .is_some_and(|hash| hash.starts_with("sha256-")),
+        "deployed lock node {name} has no content hash"
+    );
+    match locked["type"].as_str() {
+        Some("path") => {
+            let path = locked["path"].as_str().unwrap_or_default();
+            ensure!(
+                store_path(path),
+                "deployed lock node {name} is not an immutable store copy"
+            );
+            Ok(Some(path))
+        }
+        Some("github" | "gitlab" | "sourcehut") => Ok(None),
+        Some("git" | "tarball" | "file")
+            if locked["url"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("https://")) =>
+        {
+            Ok(None)
+        }
+        _ => bail!("deployed lock node {name} is not a supported remote or immutable local source"),
+    }
+}
+
+/// Approved root inputs are unchanged; any other root input is a local copy.
+fn root_inputs_approved(deployed: &Value, approved: &Value) -> Result<()> {
     let root = deployed["root"]
         .as_str()
         .context("deployed lock has no root")?;
@@ -90,13 +105,11 @@ pub fn validate(deployed: &Value, approved: &Value) -> Result<Vec<String>> {
     let approved_inputs = approved["nodes"][approved_root]["inputs"]
         .as_object()
         .context("approved lock has no root inputs")?;
-    for name in approved_inputs.keys() {
-        if approved_inputs[name].is_string() {
-            ensure!(
-                root_locked(deployed, name) == root_locked(approved, name),
-                "deployed input {name} differs from the approved lock"
-            );
-        }
+    for (name, reference) in approved_inputs {
+        ensure!(
+            !reference.is_string() || root_locked(deployed, name) == root_locked(approved, name),
+            "deployed input {name} differs from the approved lock"
+        );
     }
     for (name, reference) in inputs {
         if approved_inputs.contains_key(name) || !reference.is_string() {
@@ -108,7 +121,7 @@ pub fn validate(deployed: &Value, approved: &Value) -> Result<Vec<String>> {
             "deployed input {name} is neither approved nor a deployed local copy"
         );
     }
-    Ok(paths)
+    Ok(())
 }
 
 /// Keep `bytes` (validated against the approved live lock) and GC-root every

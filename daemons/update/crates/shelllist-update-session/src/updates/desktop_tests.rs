@@ -43,44 +43,22 @@ fn real_sni_registration_activation_and_watcher_restart() {
     );
     std::fs::write(&launcher, text).unwrap();
     std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let result = std::process::Command::new("dbus-run-session")
-        // Pure builds have no host /etc/dbus-1/session.conf. Keep this bus
-        // isolated from host configuration and service activation.
-        .arg(concat!(
-            "--config-file=",
-            env!("CARGO_MANIFEST_DIR"),
-            "/test_support/dbus-session.conf"
-        ))
-        .arg("--")
-        .arg(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "updates::desktop_tests::private_bus_child",
-            "--nocapture",
-        ])
-        .env("UPDATES_TRAY_CHILD", "1")
-        .env("BAR_DAEMON_SHELLLIST", &launcher)
-        .env("UPDATES_TRAY_RESULT", root.path().join("result"))
-        .env(
-            "PATH",
-            format!(
-                "{}:{}",
-                root.path().display(),
-                std::env::var("PATH").unwrap()
-            ),
-        )
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&result.stdout),
-        String::from_utf8_lossy(&result.stderr)
+    let result = root.path().join("result");
+    let path = format!(
+        "{}:{}",
+        root.path().display(),
+        std::env::var("PATH").unwrap()
     );
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("result")).unwrap(),
-        "updates\nnext\n"
+    crate::test_bus::run_child(
+        "updates::desktop_tests::private_bus_child",
+        &[
+            ("UPDATES_TRAY_CHILD", "1".as_ref()),
+            ("BAR_DAEMON_SHELLLIST", launcher.as_ref()),
+            ("UPDATES_TRAY_RESULT", result.as_ref()),
+            ("PATH", path.as_ref()),
+        ],
     );
+    assert_eq!(std::fs::read_to_string(result).unwrap(), "updates\nnext\n");
 }
 
 #[tokio::test]

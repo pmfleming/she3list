@@ -155,32 +155,17 @@ mod tests {
     #[test]
     fn private_bus_api_boundary() {
         let root = tempfile::tempdir().unwrap();
-        let result = std::process::Command::new("dbus-run-session")
-            .arg(concat!(
-                "--config-file=",
-                env!("CARGO_MANIFEST_DIR"),
-                "/test_support/dbus-session.conf"
-            ))
-            .arg("--")
-            .arg(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "service::tests::private_bus_api_child",
-                "--nocapture",
-            ])
-            .env("UPDATE_API_TEST_CHILD", "1")
-            .env(
-                "BAR_DAEMON_UPDATE_STATE_DIR",
-                root.path().join("absent-worker"),
-            )
-            .env("BAR_DAEMON_REBUILD_STATE_DIR", root.path().join("manual"))
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
+        let (worker, manual) = (
+            root.path().join("absent-worker"),
+            root.path().join("manual"),
+        );
+        crate::test_bus::run_child(
+            "service::tests::private_bus_api_child",
+            &[
+                ("UPDATE_API_TEST_CHILD", "1".as_ref()),
+                ("BAR_DAEMON_UPDATE_STATE_DIR", worker.as_ref()),
+                ("BAR_DAEMON_REBUILD_STATE_DIR", manual.as_ref()),
+            ],
         );
     }
 

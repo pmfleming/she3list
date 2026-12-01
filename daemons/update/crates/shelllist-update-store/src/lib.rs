@@ -122,6 +122,42 @@ fn legacy_jobs(directory: &Path, owner: u32) -> Result<Vec<(&'static str, String
     Ok(jobs)
 }
 
+/// The database directory's owner, after checking that no other user can
+/// write it and that a writer owns it.
+fn trusted_directory(path: &Path, write: bool) -> Result<u32> {
+    let parent = path.parent().context("Missing update database parent")?;
+    if write {
+        fs::create_dir_all(parent)?;
+    }
+    let directory = fs::symlink_metadata(parent)?;
+    ensure!(
+        directory.is_dir() && directory.mode() & 0o022 == 0,
+        "Untrusted update storage directory"
+    );
+    let owner = directory.uid();
+    ensure!(
+        !write || owner == rustix::process::geteuid().as_raw(),
+        "Update writer must own its directory"
+    );
+    Ok(owner)
+}
+
+/// WAL sidecars belong to an existing database and have its owner and mode.
+fn check_sidecars(path: &Path, write: bool, owner: u32, mode: u32) -> Result<()> {
+    let exists = present(path)?;
+    for suffix in ["-wal", "-shm", "-tshm"] {
+        let side = PathBuf::from(format!("{}{suffix}", path.display()));
+        if present(&side)? {
+            ensure!(
+                exists,
+                "Orphaned update database sidecar; restore the matched database and WAL"
+            );
+            regular(&side, write, false, owner, mode)?;
+        }
+    }
+    Ok(())
+}
+
 impl Store {
     /// Legacy fallback is allowed only before this namespace is migrated.
     /// Missing storage is not an error; malformed, inaccessible or untrusted storage is.
@@ -142,21 +178,8 @@ impl Store {
     }
 
     pub fn open(path: &Path, write: bool, public: bool) -> Result<Self> {
-        let parent = path.parent().context("Missing update database parent")?;
         let mode = if public { 0o644 } else { 0o600 };
-        if write {
-            fs::create_dir_all(parent)?;
-        }
-        let directory = fs::symlink_metadata(parent)?;
-        ensure!(
-            directory.is_dir() && directory.mode() & 0o022 == 0,
-            "Untrusted update storage directory"
-        );
-        let owner = directory.uid();
-        ensure!(
-            !write || owner == rustix::process::geteuid().as_raw(),
-            "Update writer must own its directory"
-        );
+        let owner = trusted_directory(path, write)?;
         let lock = if write {
             let lock = regular(&path.with_extension("db.lock"), true, true, owner, 0o600)?;
             acquire(&lock)?;
@@ -164,17 +187,7 @@ impl Store {
         } else {
             None
         };
-        let exists = present(path)?;
-        for suffix in ["-wal", "-shm", "-tshm"] {
-            let side = PathBuf::from(format!("{}{suffix}", path.display()));
-            if present(&side)? {
-                ensure!(
-                    exists,
-                    "Orphaned update database sidecar; restore the matched database and WAL"
-                );
-                regular(&side, write, false, owner, mode)?;
-            }
-        }
+        check_sidecars(path, write, owner, mode)?;
         let file = regular(path, write, write, owner, mode)?;
         let database = block_on(
             turso::Builder::new_local(path.to_str().context("Non-UTF8 database path")?)

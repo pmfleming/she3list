@@ -1,16 +1,9 @@
 //! Bounded local reads only; status never resolves/fetches a remote flake.
-use crate::{config::Config, fs};
-use anyhow::{Context, Result, ensure};
+use crate::{config::Config, fs, upstream};
+use anyhow::{Context, Result};
 use serde_json::Value;
 use shelllist_update_status::inputs::{InputPolicy, InputVersions, LockedInput};
 
-/// Local worktrees are not remote package revisions; local-build captures them.
-fn local(original: &Value) -> bool {
-    original["type"] == "path"
-        || original["url"]
-            .as_str()
-            .is_some_and(|url| url.starts_with("file:") || url.starts_with("git+file:"))
-}
 fn input_policy(name: &str, original: &Value, manual: &[String]) -> InputPolicy {
     if manual.iter().any(|m| m == name) {
         InputPolicy::Manual
@@ -32,30 +25,16 @@ fn text(value: &Value) -> Option<String> {
 }
 
 fn locked_inputs(lock: &Value, manual: &[String]) -> Result<Vec<LockedInput>> {
-    ensure!(
-        lock["version"] == 7,
-        "Unsupported configuration lock version"
-    );
-    let root = lock["root"].as_str().context("Missing lock root")?;
-    let nodes = lock["nodes"].as_object().context("Missing lock nodes")?;
-    let inputs = nodes.get(root).context("Missing root node")?["inputs"]
-        .as_object()
-        .context("Missing root inputs")?;
-    ensure!(inputs.len() <= 64, "Too many configuration inputs");
+    let (nodes, inputs) = upstream::lock_roots(lock)?;
     let mut result = Vec::new();
     // Follows references (arrays) own no independent pin.
     for (name, node) in inputs.iter().filter(|(_, node)| !node.is_array()) {
-        let node = nodes
-            .get(node.as_str().context("Invalid input reference")?)
-            .context("Missing input node")?;
-        let (original, locked) = (&node["original"], &node["locked"]);
-        ensure!(
-            original.is_object() && locked.is_object(),
-            "Missing input lock metadata"
-        );
-        if local(original) {
+        let node = node.as_str().context("Invalid input reference")?;
+        let (original, locked) = upstream::input_node(nodes, node)?;
+        if upstream::local_source(original) {
             continue;
         }
+
         result.push(LockedInput {
             name: name.clone(),
             reference: optional(&original["ref"], text, "Invalid lock text")?,

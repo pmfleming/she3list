@@ -60,36 +60,9 @@ async fn update_inner(
 ) -> Result<bool> {
     let tool = state.tool;
     if target.is_none() {
-        let release = discovery::discover(client, tool).await?;
-        if state.latest_version.as_deref() != Some(&release.version) {
-            state.latest_first_seen = Some(now());
-        } else if state.latest_first_seen.is_none() {
-            state.latest_first_seen = state.last_successful_check.or_else(|| Some(now()));
-        }
-        state.latest_version = Some(release.version.clone());
-        state.latest_release = Some(release);
-        state.last_successful_check = Some(now());
-        profiles.save(state)?;
+        observe(profiles, client, state).await?;
     }
-    if let Some(package) = profiles
-        .config
-        .package_registry
-        .packages
-        .iter()
-        .find(|p| crate::policy_service::tool(&p.policy.package) == Some(tool))
-        && let Some(pin) = crate::package_plan::policies(profiles.config)?
-            .1
-            .into_iter()
-            .find(|p| p.package == package.policy.package)
-            .and_then(|policy| policy.pin)
-    {
-        ensure!(
-            state
-                .installed_version
-                .as_deref()
-                .is_some_and(|v| crate::fs::hash(v.as_bytes()) == pin),
-            "pinned AI release is not installed"
-        );
+    if pinned(profiles, state)? {
         // An intentional pin satisfies policy; it is not a failed update.
         state.phase = ToolPhase::Current;
         state.error = None;
@@ -120,20 +93,10 @@ async fn update_inner(
     );
     let current = current && profiles.current_fingerprint(tool)?.as_deref() == Some(&fingerprint);
     if target.is_none()
-        && let Some(failure) = &state.build_failure
-        && failure.fingerprint == fingerprint
-        && (check_only || failure.blocked(&fingerprint, now()))
+        && let Some(error) = suppressed(state.build_failure.as_ref(), &fingerprint, check_only)
     {
         state.phase = ToolPhase::Failed;
-        state.error = Some(format!(
-            "{}\nBuild suppressed: {}. Use Update to try again.",
-            failure.error,
-            failure
-                .retry_at
-                .map_or("unchanged failed inputs".into(), |at| format!(
-                    "retry after {at}"
-                ))
-        ));
+        state.error = Some(error);
         return Ok(false);
     }
     if current || check_only {
@@ -170,6 +133,72 @@ async fn update_inner(
     state.last_activation = Some(now());
     Ok(true)
 }
+/// Record the provider's latest release and when it was first seen.
+async fn observe(
+    profiles: &Profiles<'_>,
+    client: &impl Metadata,
+    state: &mut ToolState,
+) -> Result<()> {
+    let release = discovery::discover(client, state.tool).await?;
+    if state.latest_version.as_deref() != Some(&release.version) {
+        state.latest_first_seen = Some(now());
+    } else if state.latest_first_seen.is_none() {
+        state.latest_first_seen = state.last_successful_check.or_else(|| Some(now()));
+    }
+    state.latest_version = Some(release.version.clone());
+    state.latest_release = Some(release);
+    state.last_successful_check = Some(now());
+    profiles.save(state)
+}
+/// Whether an intentional policy pin governs the tool; the pinned release
+/// must be the installed one.
+fn pinned(profiles: &Profiles<'_>, state: &ToolState) -> Result<bool> {
+    let Some(package) = profiles
+        .config
+        .package_registry
+        .packages
+        .iter()
+        .find(|p| crate::policy_service::tool(&p.policy.package) == Some(state.tool))
+    else {
+        return Ok(false);
+    };
+    let Some(pin) = crate::package_plan::policies(profiles.config)?
+        .1
+        .into_iter()
+        .find(|p| p.package == package.policy.package)
+        .and_then(|policy| policy.pin)
+    else {
+        return Ok(false);
+    };
+    ensure!(
+        state
+            .installed_version
+            .as_deref()
+            .is_some_and(|v| crate::fs::hash(v.as_bytes()) == pin),
+        "pinned AI release is not installed"
+    );
+    Ok(true)
+}
+/// The error shown instead of rebuilding a release whose build already failed.
+fn suppressed(
+    failure: Option<&failure::BuildFailure>,
+    fingerprint: &str,
+    check_only: bool,
+) -> Option<String> {
+    let failure = failure.filter(|f| {
+        f.fingerprint == fingerprint && (check_only || f.blocked(fingerprint, now()))
+    })?;
+    let retry = failure
+        .retry_at
+        .map_or("unchanged failed inputs".into(), |at| {
+            format!("retry after {at}")
+        });
+    Some(format!(
+        "{}\nBuild suppressed: {retry}. Use Update to try again.",
+        failure.error
+    ))
+}
+
 fn incident_keys(states: &[ToolState]) -> Vec<String> {
     states.iter().filter_map(ToolState::incident).collect()
 }
@@ -300,30 +329,14 @@ pub async fn batch(
     } else {
         summarize(&states, succeeded, matches!(operation, Operation::Stale))
     };
+    let mutating = matches!(operation, Operation::Update(_, false) | Operation::Apply(_));
     // Both reports enumerate Tool::ALL in order, including unreadable tool state.
     status.components = states
         .into_iter()
         .zip(before)
         .map(|(state, old)| {
-            let changed = matches!(operation, Operation::Update(_, false) | Operation::Apply(_))
-                && results.contains_key(&state.tool)
-                && state.phase == ToolPhase::Activated
-                && (old.installed_version != state.installed_version
-                    || old.profile != state.profile
-                    || old.last_activation != state.last_activation);
-            let incident = state.incident();
-            let error = state
-                .problem()
-                .map(|message| message.chars().take(1200).collect());
-            shelllist_update_status::ComponentResult {
-                name: state.tool.to_string(),
-                before: old.installed_version,
-                after: state.installed_version,
-                changed,
-                phase: state.phase.as_str().into(),
-                error,
-                incident,
-            }
+            let attempted = mutating && results.contains_key(&state.tool);
+            component(state, old, attempted)
         })
         .collect();
     status.phase(phase)?;
@@ -333,6 +346,30 @@ pub async fn batch(
         eprintln!("Desktop notification unavailable: {notification:#}");
     }
     Ok(outcome)
+}
+
+/// One tool's public result; only an attempted activation can change it.
+fn component(
+    state: ToolState,
+    old: ToolState,
+    attempted: bool,
+) -> shelllist_update_status::ComponentResult {
+    let changed = attempted
+        && state.phase == ToolPhase::Activated
+        && (old.installed_version != state.installed_version
+            || old.profile != state.profile
+            || old.last_activation != state.last_activation);
+    shelllist_update_status::ComponentResult {
+        name: state.tool.to_string(),
+        changed,
+        phase: state.phase.as_str().into(),
+        error: state
+            .problem()
+            .map(|message| message.chars().take(1200).collect()),
+        incident: state.incident(),
+        before: old.installed_version,
+        after: state.installed_version,
+    }
 }
 
 fn summarize(states: &[ToolState], succeeded: bool, stale: bool) -> (Phase, Outcome) {

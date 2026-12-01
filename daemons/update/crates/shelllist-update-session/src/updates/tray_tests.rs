@@ -54,24 +54,7 @@ fn private_bus_registration_survives_a_hung_and_failing_watcher() {
 }
 
 fn run_on_private_bus(child: &str) {
-    let result = std::process::Command::new("dbus-run-session")
-        .arg(concat!(
-            "--config-file=",
-            env!("CARGO_MANIFEST_DIR"),
-            "/test_support/dbus-session.conf"
-        ))
-        .arg("--")
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", child, "--nocapture"])
-        .env("UPDATES_TRAY_ITEM_CHILD", "1")
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&result.stdout),
-        String::from_utf8_lossy(&result.stderr)
-    );
+    crate::test_bus::run_child(child, &[("UPDATES_TRAY_ITEM_CHILD", "1".as_ref())]);
 }
 
 async fn proxy<'a>(

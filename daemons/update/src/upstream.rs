@@ -224,9 +224,10 @@ impl RootInput {
     }
 }
 
-/// Root inputs with their own pin. Follows references and local checkouts
-/// (rebuilt from their worktrees, never updated) are excluded.
-pub fn root_inputs(lock: &Value, manual: &[String]) -> Result<Vec<RootInput>> {
+type Object = serde_json::Map<String, Value>;
+
+/// A version-7 lock's nodes and its bounded root inputs.
+pub(crate) fn lock_roots(lock: &Value) -> Result<(&Object, &Object)> {
     ensure!(
         lock["version"] == 7,
         "Unsupported configuration lock version"
@@ -237,22 +238,39 @@ pub fn root_inputs(lock: &Value, manual: &[String]) -> Result<Vec<RootInput>> {
         .as_object()
         .context("Missing root inputs")?;
     ensure!(inputs.len() <= 64, "Too many configuration inputs");
+    Ok((nodes, inputs))
+}
+
+/// The `original` and `locked` metadata of an input's lock node.
+pub(crate) fn input_node<'a>(nodes: &'a Object, node: &str) -> Result<(&'a Value, &'a Value)> {
+    let value = nodes.get(node).context("Missing input node")?;
+    let (original, locked) = (&value["original"], &value["locked"]);
+    ensure!(
+        original.is_object() && locked.is_object(),
+        "Missing input lock metadata"
+    );
+    Ok((original, locked))
+}
+
+/// Local worktrees are not remote package revisions; local-build captures them.
+pub(crate) fn local_source(original: &Value) -> bool {
+    original["type"] == "path"
+        || original["url"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("file:") || url.starts_with("git+file:"))
+}
+
+/// Root inputs with their own pin. Follows references and local checkouts
+/// (rebuilt from their worktrees, never updated) are excluded.
+pub fn root_inputs(lock: &Value, manual: &[String]) -> Result<Vec<RootInput>> {
+    let (nodes, inputs) = lock_roots(lock)?;
     let mut result = Vec::new();
     for (name, reference) in inputs {
         let Some(node) = reference.as_str() else {
             continue;
         };
-        let value = nodes.get(node).context("Missing input node")?;
-        let (original, locked) = (&value["original"], &value["locked"]);
-        ensure!(
-            original.is_object() && locked.is_object(),
-            "Missing input lock metadata"
-        );
-        let local = original["type"] == "path"
-            || original["url"]
-                .as_str()
-                .is_some_and(|url| url.starts_with("file:") || url.starts_with("git+file:"));
-        if local || manual.contains(name) {
+        let (original, locked) = input_node(nodes, node)?;
+        if local_source(original) || manual.contains(name) {
             continue;
         }
         result.push(RootInput {
