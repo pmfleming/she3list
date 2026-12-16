@@ -37,3 +37,10 @@ public API, so it must migrate in the framework together with every consumer.
 
 **Not done:** no host switch. HFP microphone behaviour across repeated headset
 sessions must be accepted on hardware after deploying the audio-stack module.
+
+## Follow-up — 2026-12-16
+
+The `nixpkgs` build pin is back on the Shelllist product pin (`nixos-26.05`,
+`8eeec93`), because the product build-input policy requires every product repository
+to share one `nixpkgs` pin. `runtimeNixpkgs` (`2786a2a`) is unchanged and still
+supplies PipeWire 1.6.11, WirePlumber 0.5.19 and BlueZ 5.87.
