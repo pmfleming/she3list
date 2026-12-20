@@ -1,9 +1,9 @@
 use crate::{
     advise::{self, Places},
     caches::{
-        Processes, RQLENS_HELPERS, SHARED_CACHES, active, agent_session, build_output,
-        completed_logs, enclosing_repository, native_locks, owned, owned_dirs, quality_runs,
-        repository, shared_cache_entry, tracked,
+        CARGO_REGISTRY, Processes, RQLENS_HELPERS, SHARED_CACHES, active, agent_session,
+        build_output, completed_logs, enclosing_repository, native_locks, owned, owned_dirs,
+        quality_runs, repository, shared_cache_entry, tracked,
     },
     model::{
         AGENT_SCRATCH, Candidate, Config, DAY, NOT_MEASURED, Observed, Policy, SESSION_IN_USE,
@@ -192,6 +192,7 @@ fn scan_budgeted(
         activity: probes.activity,
         proc: probes.proc,
         processes: None,
+        registry_free: None,
         caches: 0,
         sessions: 0,
         units: Units {
@@ -276,6 +277,8 @@ struct Scanner<'a> {
     proc: &'a Path,
     // What this user's processes use, read once for every agent session.
     processes: Option<Processes>,
+    // Whether the Cargo registry's locks were free, once probed.
+    registry_free: Option<bool>,
     // Candidates so far: caches, and agent sessions, each with its own limit.
     caches: usize,
     sessions: usize,
@@ -342,12 +345,12 @@ impl Scanner<'_> {
     fn registry(&mut self) {
         let cache = self.home.join(".cargo/registry/cache");
         for index in owned_dirs(&cache) {
-            self.candidate(&index, &cache, "cargo-registry");
+            self.candidate(&index, &cache, CARGO_REGISTRY);
         }
         let sources = self.home.join(".cargo/registry/src");
         for index in owned_dirs(&sources) {
             for path in owned_dirs(&index) {
-                self.candidate(&path, &sources, "cargo-registry");
+                self.candidate(&path, &sources, CARGO_REGISTRY);
             }
         }
     }
@@ -652,8 +655,7 @@ impl Scanner<'_> {
     // Activity holds a candidate back while it lasts; tracked source protects
     // it until a fresh scan.
     fn hold_back(&mut self, candidate: &mut Candidate) {
-        let kind = candidate.kind.as_str();
-        if native_locks(kind, &candidate.path, &self.home).is_err() {
+        if !self.lockable(candidate) {
             candidate.reason = "Active build or unavailable Cargo lock".into();
             candidate.activity_blocked = true;
         }
@@ -673,6 +675,18 @@ impl Scanner<'_> {
         if self.tracked_inside(&candidate.path) {
             candidate.reason = "Tracked source or unavailable Git inventory".into();
             candidate.protected = true;
+        }
+    }
+    // Whether the native locks of a candidate's tools can be taken now. The
+    // Cargo registry's two locks guard every crate alike: probed once per
+    // scan, so that a Cargo starting midway cannot hold back some crates and
+    // not others.
+    fn lockable(&mut self, candidate: &Candidate) -> bool {
+        let (kind, home) = (candidate.kind.as_str(), &self.home);
+        let probe = || native_locks(kind, &candidate.path, home).is_ok();
+        match kind {
+            CARGO_REGISTRY => *self.registry_free.get_or_insert_with(probe),
+            _ => probe(),
         }
     }
     // A real home repository is supported; only its tracked cache paths are

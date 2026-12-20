@@ -1,5 +1,5 @@
 use crate::{
-    caches,
+    caches::{self, CARGO_REGISTRY},
     model::{
         AGENT_SCRATCH, Candidate, Config, DISK_SPACE_LOW, GIB, Interrupted, NOTHING_LEFT, Policy,
         Run, SESSION_IN_USE, Snapshot, Trigger, now, now_ns, on_request, replan, revision, spare,
@@ -516,19 +516,17 @@ impl<'a> Cleanup<'a> {
             !resuming.iter().any(|path| c.path.starts_with(path))
                 && self.owners.include(&c.kind, &c.project)
         };
-        let chosen = (checked.candidates.iter())
+        let chosen: Vec<_> = (checked.candidates.iter())
             .filter(|c| self.chosen(c, snapshot, trigger))
-            .filter(reach);
+            .filter(reach)
+            .collect();
         let fallback = fallback(&checked, pass, trigger);
-        for candidate in chosen.chain(fallback.iter().filter(reach)) {
-            if pass.stop() {
-                pass.run.cancelled = true;
+        let fallback: Vec<_> = fallback.iter().filter(reach).collect();
+        for phase in [chosen, fallback] {
+            pass.remove_all(&phase);
+            if pass.run.cancelled || pass.met {
                 break;
             }
-            if pass.reached() {
-                break;
-            }
-            pass.clean(candidate);
         }
     }
     // Whether the replanned candidate is to be removed. A manual cleanup
@@ -650,6 +648,8 @@ struct Pass<'a> {
     met: bool,
     // `run.removed` when the inventory it cleans from was measured.
     measured: usize,
+    // The Cargo registry's locks, while its crates are removed.
+    registry: Option<Vec<caches::NativeLock>>,
     // The time the cleanup plans for; ages and last use are judged against it.
     at: u64,
     run: Run,
@@ -681,6 +681,7 @@ impl<'a> Pass<'a> {
             target,
             met: false,
             measured: 0,
+            registry: None,
             at: run.started_at,
             run,
             checkpoint: Checkpoint {
@@ -860,6 +861,52 @@ impl<'a> Pass<'a> {
                 marker
             }),
         }
+    }
+    // Each candidate in order, until stopped or at a pressure run's target.
+    // The Cargo registry's crates go together where the first comes, under
+    // one taking of its locks.
+    fn remove_all(&mut self, candidates: &[&Candidate]) {
+        let mut registry = false;
+        for candidate in candidates {
+            if self.stop() {
+                self.run.cancelled = true;
+                return;
+            }
+            if self.reached() {
+                return;
+            }
+            if candidate.kind != CARGO_REGISTRY {
+                self.clean(candidate);
+            } else if !std::mem::replace(&mut registry, true) {
+                let crates = candidates.iter().filter(|c| c.kind == CARGO_REGISTRY);
+                self.clean_registry(crates);
+            }
+        }
+    }
+    // Crates of the Cargo registry, holding its two package-cache locks for
+    // all of them and for no longer. Locks Cargo holds skip every crate,
+    // counted in one note rather than one each.
+    fn clean_registry<'c>(&mut self, crates: impl Iterator<Item = &'c &'c Candidate>) {
+        let home = &self.config.home;
+        let locks = match caches::native_locks(CARGO_REGISTRY, home, home) {
+            Ok(locks) => locks,
+            Err(error) => {
+                let count = crates.count();
+                self.run.skipped += count;
+                self.run.note(format!(
+                    "Cargo registry: {count} crates skipped, its locks are taken: {error}"
+                ));
+                return;
+            }
+        };
+        self.registry = Some(locks);
+        for candidate in crates {
+            if self.stop() || self.reached() {
+                break;
+            }
+            self.clean(candidate);
+        }
+        self.registry = None;
     }
     fn clean(&mut self, candidate: &Candidate) {
         let path = &candidate.path;
@@ -1063,7 +1110,13 @@ impl<'a> Pass<'a> {
             kind != "logs" || caches::completed_logs(path),
             "Log completion changed"
         );
-        let locks = caches::native_locks(kind, path, &self.config.home)?;
+        // The registry's locks are held for all its crates at once, when they
+        // are; an interrupted crate finished on its own takes them itself.
+        let batch = self.registry.as_deref().filter(|_| kind == CARGO_REGISTRY);
+        let locks = match batch {
+            Some(_) => vec![],
+            None => caches::native_locks(kind, path, &self.config.home)?,
+        };
         ensure!(!(self.activity)(kind), "Active ecosystem tools");
         let tree = tree::tree(path, kind, self.cancel, self.deadline)?;
         match expect {
@@ -1099,7 +1152,8 @@ impl<'a> Pass<'a> {
         );
         // Measuring took time: each held lock must still be the inode at its
         // path, or a tool could have locked a replacement and started.
-        if let Some(lock) = locks.iter().find(|lock| !lock.in_place()) {
+        let mut taken = locks.iter().chain(batch.unwrap_or_default());
+        if let Some(lock) = taken.find(|lock| !lock.in_place()) {
             anyhow::bail!("Lock file replaced: {}", lock.path().display());
         }
         // Download caches use both POSIX and BSD locks where present. Preserve
@@ -1482,6 +1536,68 @@ mod tests {
         assert!(!cache.join("data").exists());
         assert_eq!(files(&cache), 3700);
     }
+    #[test]
+    fn cargo_registry_locks_are_probed_once_and_held_across_its_crates() {
+        use rustix::fs::{FlockOperation, flock};
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let config = config(&home);
+        let cargo = home.join(".cargo");
+        let sources = cargo.join("registry/src/index.crates.io-0");
+        let crates = ["a-1.0.0", "b-2.0.0", "c-0.1.0"].map(|name| sources.join(name));
+        for krate in &crates {
+            fs::create_dir_all(krate.join("src")).unwrap();
+            fs::write(krate.join("Cargo.toml"), "[package]").unwrap();
+            fs::write(krate.join("src/lib.rs"), "pub fn f() {}").unwrap();
+        }
+        for lock in [".package-cache", ".package-cache-mutate"] {
+            fs::write(cargo.join(lock), "").unwrap();
+        }
+        // A Cargo holds the package cache through the inventory and the first
+        // cleanup: every crate is held back alike, and skipped in one note.
+        let cache = File::open(cargo.join(".package-cache")).unwrap();
+        flock(&cache, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let at = now() + 31 * DAY;
+        let preview = measured(&config, at, &idle);
+        assert_eq!(preview.candidates.len(), 3);
+        assert!(preview.candidates.iter().all(|c| c.activity_blocked));
+        let skipped = run(
+            &config,
+            &preview,
+            Trigger::Shutdown,
+            at,
+            &idle,
+            &until_deadline,
+        );
+        assert_eq!(
+            (skipped.removed, skipped.skipped),
+            (0, 3),
+            "{:?}",
+            skipped.details
+        );
+        assert_eq!(skipped.details.len(), 1, "{:?}", skipped.details);
+        assert!(skipped.details[0].starts_with("Cargo registry: 3 crates skipped"));
+        // Free: taken once and held from the first crate to the last.
+        drop(cache);
+        let gone = || crates.iter().filter(|c| !c.join("src").exists()).count();
+        let held = Cell::new(true);
+        let expired = |_| {
+            if (1..3).contains(&gone()) {
+                let cache = File::open(cargo.join(".package-cache")).unwrap();
+                let free = flock(&cache, FlockOperation::NonBlockingLockExclusive).is_ok();
+                held.set(held.get() && !free);
+            }
+            false
+        };
+        let run = run(&config, &preview, Trigger::Shutdown, at, &idle, &expired);
+        assert_eq!((run.removed, run.skipped), (6, 0), "{:?}", run.details);
+        assert_eq!(gone(), 3);
+        assert!(held.get());
+        for lock in [".package-cache", ".package-cache-mutate"] {
+            assert!(cargo.join(lock).is_file());
+        }
+    }
+
     // A node_modules with several files under one package directory.
     fn node_modules() -> (tempfile::TempDir, Config, PathBuf) {
         let temp = tempfile::tempdir().unwrap();

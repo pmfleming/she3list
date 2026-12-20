@@ -236,7 +236,13 @@ already emptied, and rustdoc's `doc/.lock`. A removal that stopped mid-tree is
 finished at the next cleanup when the root is the same directory and the Cargo
 lock set alone remains recognizable, even after `build/`, `deps/` or
 `incremental/` is gone; a lock set alone is never a fresh candidate. Cargo registry
-archives/extracted crates require both package-cache locks; registry indexes,
+archives/extracted crates require both package-cache locks, which guard every
+crate alike: an inventory probes them once for all its crates, and a cleanup
+takes them once for all the crates it removes (together, where the first comes
+in its order) and holds them from the first to the last. When Cargo holds them,
+every crate is skipped with one note, "Cargo registry: N crates skipped, its
+locks are taken: <why>". An interrupted crate finished on its own takes them
+itself; registry indexes,
 Git checkouts and .global-cache remain owned by Cargo. Playwright keeps .links
 and only versioned browser/runtime download directories qualify.
 Hard links may reduce actual reclaimed bytes or cause a later candidate to be

@@ -27,6 +27,9 @@ pub(crate) const SHARED_CACHES: [(&str, &str); 7] = [
     (".cache/ms-playwright", "playwright"),
 ];
 pub(crate) const RQLENS_HELPERS: &str = ".cache/rqlens/helpers";
+// Cached crate archives and extracted crates, guarded together by Cargo's two
+// package-cache locks.
+pub(crate) const CARGO_REGISTRY: &str = "cargo-registry";
 pub(crate) fn uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
@@ -278,7 +281,7 @@ fn recognize(config: &Config, candidate: &Candidate, cargo: fn(&Path) -> bool) -
             (config.agent_scratch.as_deref()).is_some_and(|root| agent_session(root, path))
         }
         CARGO_UNITS | CARGO_INCREMENTAL => band(config, path, &candidate.kind),
-        "cargo-registry" => {
+        CARGO_REGISTRY => {
             parent_is(".cargo/registry/cache")
                 || path.parent().and_then(Path::parent)
                     == Some(home(".cargo/registry/src").as_path())
@@ -468,7 +471,7 @@ pub(crate) fn native_locks(kind: &str, path: &Path, home: &Path) -> Result<Vec<N
     match kind {
         "cargo" | "cargo-shared" => cargo_locks(path),
         "cargo-aux" => auxiliary_locks(path),
-        "cargo-registry" => [".package-cache", ".package-cache-mutate"]
+        CARGO_REGISTRY => [".package-cache", ".package-cache-mutate"]
             .iter()
             .map(|name| lock_file(&home.join(".cargo").join(name), "Unsafe cache lock"))
             .collect(),
