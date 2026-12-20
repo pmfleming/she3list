@@ -111,10 +111,72 @@ pub(crate) fn tracked(root: &Path) -> Result<BTreeSet<PathBuf>> {
         .map(|p| root.join(std::ffi::OsStr::from_bytes(p)))
         .collect())
 }
+// Cargo's own lock files at a profile root, in the order Cargo takes them:
+// the build directory's (exclusive), the artifact directory's (shared), then
+// the final-artifact lock (exclusive; a check-only profile may not have it).
+pub(crate) const CARGO_LOCKS: [&str; 3] =
+    [".cargo-build-lock", ".cargo-lock", ".cargo-artifact-lock"];
+// This user's regular file, never a symlink.
+fn owned_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.uid() == uid())
+}
+// This user's directory, never a symlink.
+fn owned_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.uid() == uid())
+}
 fn profile(path: &Path) -> bool {
-    path.join(".cargo-lock").is_file()
+    legacy_profile(path) || combined_profile(path)
+}
+// Cargo before 1.100: one lock beside deps/ or .fingerprint/.
+fn legacy_profile(path: &Path) -> bool {
+    owned_file(&path.join(".cargo-lock"))
         && (path.join("deps").is_dir() || path.join(".fingerprint").is_dir())
 }
+// Cargo 1.100's combined build and artifact directory: no deps/ or
+// .fingerprint/; units live in build/<pkg>/<16 hex>/. A directory holding
+// only .cargo-build-lock (a split build.build-dir) is measured, never a
+// candidate: the artifact directory and its lock are elsewhere.
+fn combined_profile(path: &Path) -> bool {
+    owned_file(&path.join(".cargo-lock"))
+        && owned_file(&path.join(".cargo-build-lock"))
+        && (owned_dir(&path.join("incremental")) || unit_found(&path.join("build")))
+}
+// A bounded probe: recognizing a profile never lists thousands of units.
+fn unit_found(build: &Path) -> bool {
+    const PROBE: usize = 64;
+    let children = |path: &Path| {
+        fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(PROBE)
+            .map(|e| e.path())
+    };
+    children(build).any(|package| {
+        children(&package).any(|unit| unit_hash(&unit) && owned_dir(&unit.join("fingerprint")))
+    })
+}
+// Cargo's unit directory name: sixteen lowercase hex digits.
+pub(crate) fn unit_hash(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        name.len() == 16
+            && name
+                .as_bytes()
+                .iter()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+    })
+}
+// Cargo's lock set alone: .cargo-lock, and .cargo-build-lock when present.
+// This is what remains of either layout once an interrupted removal has
+// emptied build/, deps/ or incremental/.
+fn cargo_lock_set(path: &Path) -> bool {
+    let build = path.join(".cargo-build-lock");
+    owned_file(&path.join(".cargo-lock"))
+        && (fs::symlink_metadata(&build).is_err() || owned_file(&build))
+}
+// Cargo doc/criterion output in a target root beside Cargo profiles. A sibling
+// counts by its lock set alone: a profile already emptied by cleanup is still
+// where Cargo takes the locks that guard this output.
 fn auxiliary(path: &Path) -> bool {
     let Some(parent) = path.parent() else {
         return false;
@@ -123,7 +185,8 @@ fn auxiliary(path: &Path) -> bool {
         path.file_name().and_then(|s| s.to_str()),
         Some("doc" | "criterion")
     ) && parent.join(".rustc_info.json").is_file()
-        && fs::read_dir(parent).is_ok_and(|entries| entries.flatten().any(|e| profile(&e.path())))
+        && fs::read_dir(parent)
+            .is_ok_and(|entries| entries.flatten().any(|e| cargo_lock_set(&e.path())))
 }
 fn node_modules(path: &Path) -> bool {
     let Some(parent) = path.parent() else {
@@ -186,6 +249,16 @@ pub(crate) fn build_output(path: &Path, category: &str) -> Option<&'static str> 
 // Whether a planned or interrupted candidate is still a cache layout this
 // daemon recognizes, at a location where it may exist.
 pub(crate) fn recognized(config: &Config, candidate: &Candidate) -> bool {
+    recognize(config, candidate, profile)
+}
+// Whether an interrupted removal may still be finished. A Cargo profile needs
+// only its lock set: the removal itself may already have emptied the build/,
+// deps/ or incremental/ that recognized it. The caller still requires the
+// marker's root identity and every other guard.
+pub(crate) fn resumable(config: &Config, candidate: &Candidate) -> bool {
+    recognize(config, candidate, cargo_lock_set)
+}
+fn recognize(config: &Config, candidate: &Candidate, cargo: fn(&Path) -> bool) -> bool {
     let path = &candidate.path;
     if has_parent_dir(path) {
         return false;
@@ -194,10 +267,10 @@ pub(crate) fn recognized(config: &Config, candidate: &Candidate) -> bool {
     let parent_is = |suffix: &str| path.parent() == Some(home(suffix).as_path());
     match candidate.kind.as_str() {
         "logs" => config.in_workspace(path) && completed_logs(path),
-        "cargo" => config.in_workspace(path) && profile(path),
+        "cargo" => config.in_workspace(path) && cargo(path),
         "cargo-aux" => config.in_workspace(path) && auxiliary(path),
         "node-modules" => config.in_workspace(path) && node_modules(path),
-        "cargo-shared" => path.starts_with(home(RQLENS_HELPERS)) && profile(path),
+        "cargo-shared" => path.starts_with(home(RQLENS_HELPERS)) && cargo(path),
         "cargo-registry" => {
             parent_is(".cargo/registry/cache")
                 || path.parent().and_then(Path::parent)
@@ -211,7 +284,23 @@ pub(crate) fn recognized(config: &Config, candidate: &Candidate) -> bool {
         }
     }
 }
-fn lock_file(path: &Path, refusal: &'static str) -> Result<File> {
+// A lock held for a removal, and the path it was opened at.
+pub(crate) struct NativeLock {
+    path: PathBuf,
+    _file: File,
+    identity: (u64, u64),
+}
+impl NativeLock {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+    // The locked inode is still the one at its path. A lock file replaced
+    // while held would let the tool lock a new inode and run beside us.
+    pub(crate) fn in_place(&self) -> bool {
+        fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == self.identity)
+    }
+}
+fn lock_file(path: &Path, refusal: &'static str) -> Result<NativeLock> {
     let file = File::from(rustix::fs::open(
         path,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
@@ -220,28 +309,48 @@ fn lock_file(path: &Path, refusal: &'static str) -> Result<File> {
     let meta = file.metadata()?;
     ensure!(meta.is_file() && meta.uid() == uid(), refusal);
     rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive)?;
-    Ok(file)
+    Ok(NativeLock {
+        path: path.into(),
+        _file: file,
+        identity: (meta.dev(), meta.ino()),
+    })
 }
-fn cargo_lock(profile: &Path) -> Result<File> {
-    lock_file(&profile.join(".cargo-lock"), "Unsafe Cargo lock")
+// Every present Cargo lock of a profile, in Cargo's order, exclusively.
+// .cargo-lock is always required. A Cargo that creates a missing lock after
+// this still needs .cargo-lock next, and waits for it.
+fn cargo_locks(profile: &Path) -> Result<Vec<NativeLock>> {
+    CARGO_LOCKS
+        .iter()
+        .map(|name| profile.join(name))
+        .filter(|path| path.ends_with(".cargo-lock") || fs::symlink_metadata(path).is_ok())
+        .map(|path| lock_file(&path, "Unsafe Cargo lock"))
+        .collect()
 }
-fn auxiliary_locks(path: &Path) -> Result<Vec<File>> {
+// Every sibling profile's lock set, and rustdoc's own lock at a doc root.
+fn auxiliary_locks(path: &Path) -> Result<Vec<NativeLock>> {
     let mut locks = vec![];
+    let mut profiles = 0;
     for entry in fs::read_dir(path.parent().context("Missing Cargo target root")?)? {
         let path = entry?.path();
-        if profile(&path) {
-            ensure!(locks.len() < 128, "Too many Cargo profile locks");
-            locks.push(cargo_lock(&path)?);
+        // Any sibling Cargo may lock; an unsafe one refuses the removal.
+        if fs::symlink_metadata(path.join(".cargo-lock")).is_ok() {
+            profiles += 1;
+            ensure!(profiles <= 128, "Too many Cargo profile locks");
+            locks.extend(cargo_locks(&path)?);
         }
     }
-    ensure!(!locks.is_empty(), "Cargo profile locks unavailable");
+    ensure!(profiles > 0, "Cargo profile locks unavailable");
+    let rustdoc = path.join(".lock");
+    if fs::symlink_metadata(&rustdoc).is_ok() {
+        locks.push(lock_file(&rustdoc, "Unsafe rustdoc lock")?);
+    }
     Ok(locks)
 }
 // The native locks a cache's own tools take. Holding them all proves no build
 // or download uses it; cleanup keeps them for the whole removal.
-pub(crate) fn native_locks(kind: &str, path: &Path, home: &Path) -> Result<Vec<File>> {
+pub(crate) fn native_locks(kind: &str, path: &Path, home: &Path) -> Result<Vec<NativeLock>> {
     match kind {
-        "cargo" | "cargo-shared" => Ok(vec![cargo_lock(path)?]),
+        "cargo" | "cargo-shared" => cargo_locks(path),
         "cargo-aux" => auxiliary_locks(path),
         "cargo-registry" => [".package-cache", ".package-cache-mutate"]
             .iter()
@@ -378,7 +487,32 @@ fn command_active(family: &str, command: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{active, active_in, command_active, fs};
+    use super::{active, active_in, command_active, fs, lock_file, unit_hash};
+    #[test]
+    fn a_held_lock_replaced_at_its_path_is_detected() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join(".cargo-lock");
+        fs::write(&path, "").unwrap();
+        let lock = lock_file(&path, "Unsafe Cargo lock").unwrap();
+        assert!(lock.in_place());
+        fs::rename(&path, path.with_file_name("old")).unwrap();
+        fs::write(&path, "").unwrap();
+        assert!(!lock.in_place());
+        fs::remove_file(&path).unwrap();
+        assert!(!lock.in_place());
+    }
+    #[test]
+    fn only_sixteen_lowercase_hex_digits_name_a_cargo_unit() {
+        for (name, unit) in [
+            ("0123456789abcdef", true),
+            ("0123456789ABCDEF", false),
+            ("0123456789abcde", false),
+            ("0123456789abcdefa", false),
+            ("0123456789abcdeg", false),
+        ] {
+            assert_eq!(unit_hash(std::path::Path::new(name)), unit, "{name}");
+        }
+    }
     #[test]
     fn real_same_user_process_is_observed_and_missing_proc_is_conservative() {
         use std::os::unix::process::CommandExt;

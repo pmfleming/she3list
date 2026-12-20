@@ -44,20 +44,40 @@ Consecutive shutdown runs that found nothing to do keep one history row.
 Inventory counts allocated blocks and deduplicates device/inode identities across
 roots. Usage can be partial (permissions, mounts, time or entry limits). Cleanup
 recognizes Cargo profiles by their lock and artifact layout, including custom
-target directories and profile names. Candidate trees reject special/foreign
+target directories and profile names. A profile is either the legacy shape
+(`.cargo-lock` beside `deps/` or `.fingerprint/`) or Cargo 1.100's combined
+shape: `.cargo-lock` and `.cargo-build-lock` as owned regular non-symlink files,
+plus an `incremental/` directory or a unit `build/<pkg>/<16 hex>/fingerprint/`
+found by a bounded probe. A directory with only `.cargo-build-lock` (a split
+`build.build-dir`) is measured, never a candidate. Candidate trees reject special/foreign
 files, mount crossings and nested repositories. Cargo output trees also reject
 source manifests; downloaded dependency caches can contain manifests. Git tracked files are
-protected; an empty `.git` is not a repository. Native Cargo locks stay held during
-deletion. Ecosystem caches are allowlisted and active tool processes block cleanup.
+protected; an empty `.git` is not a repository. Cleanup takes a nonblocking
+exclusive lock on every present `.cargo-build-lock`, `.cargo-lock` and
+`.cargo-artifact-lock`, in Cargo's order (`.cargo-lock` is required), holds them
+for the whole removal, and refuses if any locked inode is no longer the one at its
+path after the tree is measured. A shared holder (Cargo's `.cargo-lock`) blocks
+cleanup like an exclusive one.
+Ecosystem caches are allowlisted and active tool processes block cleanup.
 Observation-only roots have independent limits: 100,000 entries/five seconds per
 root, thirty seconds total. Their expected permission exclusions and truncated
 coverage appear on usage rows, separately from cleanup inventory errors.
 Files are revalidated and removed relative to open, non-symlink directory handles;
-new or changed files remain. Directory and lock inodes survive when required.
+new or changed files remain. Directory and lock inodes survive when required:
+Cargo build outputs keep only the lock files at their root (Cargo's three, or
+rustdoc's `.lock` at a doc root) and lock manifests such as `Cargo.lock`; rustc's
+`incremental/*/s-*.lock` session locks are removed with their sessions. Other
+caches, Cargo registry data included, keep every `*.lock` (held during removal)
+and Gradle's `gc.properties`.
 Cargo outputs reject symlinks. Dependency/browser caches may unlink measured
 symlink inodes but never traverse their targets. Only node_modules beside a
 package manifest and package-manager lock qualifies. Cargo doc/criterion outputs
-require a recognized target root and sibling native profile locks. Cargo registry
+require a recognized target root and a sibling Cargo lock set; cleanup holds the
+lock set of every sibling with a `.cargo-lock`, including profiles cleanup has
+already emptied, and rustdoc's `doc/.lock`. A removal that stopped mid-tree is
+finished at the next cleanup when the root is the same directory and the Cargo
+lock set alone remains recognizable, even after `build/`, `deps/` or
+`incremental/` is gone; a lock set alone is never a fresh candidate. Cargo registry
 archives/extracted crates require both package-cache locks; registry indexes,
 Git checkouts and .global-cache remain owned by Cargo. Playwright keeps .links
 and only versioned browser/runtime download directories qualify.

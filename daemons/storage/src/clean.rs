@@ -99,10 +99,31 @@ fn unchanged(a: &Stat, b: &Stat) -> bool {
         && a.st_nlink == b.st_nlink
         && a.st_mode == b.st_mode
 }
+// Lock files of download caches: every one survives and is held during removal.
 fn is_lock(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|s| s == ".cargo-lock" || s.ends_with(".lock") || s == "gc.properties")
+        .is_some_and(|s| s.ends_with(".lock") || s == "gc.properties")
+}
+// Files a removal leaves in place. Cargo build outputs keep only the lock files
+// at their root (Cargo's own three, or rustdoc's .lock at a doc root) and lock
+// manifests: Cargo's held locks already exclude rustc, so its incremental
+// session locks (incremental/*/s-*.lock) go with their sessions instead of
+// leaving dead session directories behind. Every other cache, Cargo registry
+// data included, keeps all its lock files; log batches keep their marker.
+fn kept(kind: &str, root: &Path, path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    if lock_manifest(path) || name == ".storage-completed.json" {
+        return true;
+    }
+    if matches!(kind, "cargo" | "cargo-shared" | "cargo-aux") {
+        path.parent() == Some(root) && (caches::CARGO_LOCKS.contains(&name) || name == ".lock")
+    } else {
+        is_lock(path)
+    }
 }
 fn lock_manifest(path: &Path) -> bool {
     path.file_name()
@@ -150,7 +171,8 @@ enum Expect<'a> {
 struct Verified {
     tree: tree::Tree,
     root: (u64, u64),
-    _locks: Vec<File>,
+    _locks: Vec<caches::NativeLock>,
+    _held: Vec<File>,
 }
 struct Removal {
     // Every measured file was visited and the empty directories pruned.
@@ -474,7 +496,7 @@ impl<'a> Pass<'a> {
     fn finish_interrupted(&mut self, marker: Interrupted) -> Option<Interrupted> {
         let candidate = marker.candidate();
         let shown = marker.path.display().to_string();
-        if !caches::recognized(self.config, &candidate) || self.policy.pins(&marker.path) {
+        if !caches::resumable(self.config, &candidate) || self.policy.pins(&marker.path) {
             self.run.note(format!(
                 "{shown}: no longer a recognized, unpinned cache; left as is"
             ));
@@ -549,7 +571,7 @@ impl<'a> Pass<'a> {
     }
     fn remove(&mut self, candidate: &Candidate, expect: Expect) -> Result<Removal> {
         let verified = self.verify(candidate, expect)?;
-        self.unlink(&candidate.path, &verified)
+        self.unlink(candidate, &verified)
     }
     fn verify(&self, candidate: &Candidate, expect: Expect) -> Result<Verified> {
         let (path, kind) = (&candidate.path, candidate.kind.as_str());
@@ -564,7 +586,7 @@ impl<'a> Pass<'a> {
             kind != "logs" || caches::completed_logs(path),
             "Log completion changed"
         );
-        let mut locks = caches::native_locks(kind, path, &self.config.home)?;
+        let locks = caches::native_locks(kind, path, &self.config.home)?;
         ensure!(!(self.activity)(kind), "Active ecosystem tools");
         let tree = tree::tree(path, kind, self.cancel, self.deadline)?;
         match expect {
@@ -585,15 +607,21 @@ impl<'a> Pass<'a> {
             !caches::contains_tracked(path)?,
             "Artifact now contains tracked source"
         );
+        // Measuring took time: each held lock must still be the inode at its
+        // path, or a tool could have locked a replacement and started.
+        if let Some(lock) = locks.iter().find(|lock| !lock.in_place()) {
+            anyhow::bail!("Lock file replaced: {}", lock.path().display());
+        }
         // Download caches use both POSIX and BSD locks where present. Preserve
         // every lock inode, including those not currently locked, for later
-        // users. Cargo's only synchronization inode is .cargo-lock (held above);
-        // build outputs can contain read-only Cargo.lock or other *.lock data
-        // files: preserve them without opening writable.
+        // users. Cargo's synchronization inodes are its profile locks (held
+        // above); build outputs can contain read-only Cargo.lock data files:
+        // preserve them without opening writable.
+        let mut held = vec![];
         if !kind.starts_with("cargo") {
             for (file, _) in &tree.files {
                 if is_lock(file) && !lock_manifest(file) {
-                    locks.push(hold_lock(file)?);
+                    held.push(hold_lock(file)?);
                 }
             }
         }
@@ -602,9 +630,11 @@ impl<'a> Pass<'a> {
             tree,
             root: identity,
             _locks: locks,
+            _held: held,
         })
     }
-    fn unlink(&mut self, root: &Path, verified: &Verified) -> Result<Removal> {
+    fn unlink(&mut self, candidate: &Candidate, verified: &Verified) -> Result<Removal> {
+        let (root, kind) = (candidate.path.as_path(), candidate.kind.as_str());
         let tree = &verified.tree;
         let mut parents = ParentDirectory::new(&tree.dirs);
         let mut unlinked = HashMap::new();
@@ -618,11 +648,7 @@ impl<'a> Pass<'a> {
                 removal.complete = false;
                 break;
             }
-            if is_lock(path)
-                || path
-                    .file_name()
-                    .is_some_and(|n| n == ".storage-completed.json")
-            {
+            if kept(kind, root, path) {
                 continue;
             }
             let (fd, name) = parents.entry(path)?;
@@ -1104,6 +1130,50 @@ mod tests {
             "Interrupted cleanups unavailable"
         ));
         assert_eq!(files(&modules), 3);
+    }
+
+    // Cargo 1.100's check-only profile: both locks and one unit, no
+    // incremental/. Without build/ it is no longer recognizable as a profile.
+    fn checked_profile() -> (tempfile::TempDir, Config, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let profile = home.join("Projects/p/target/debug");
+        let unit = profile.join("build/pkg/0123456789abcdef");
+        fs::create_dir_all(unit.join("fingerprint")).unwrap();
+        fs::create_dir(profile.join("examples")).unwrap();
+        for name in [".cargo-build-lock", ".cargo-lock"] {
+            fs::write(profile.join(name), "").unwrap();
+        }
+        fs::write(unit.join("fingerprint/lib-pkg"), "fingerprint").unwrap();
+        (temp, config(&home), profile)
+    }
+    #[test]
+    fn an_interrupted_cargo_profile_is_finished_after_its_units_are_gone() {
+        let (_temp, config, profile) = checked_profile();
+        // Stopped while pruning directories: build/ is gone, examples/ is not.
+        let expired = |_| !profile.join("build").exists();
+        let at = now() + 31 * DAY;
+        let snapshot = measured(&config, at, &idle);
+        let stopped = run(&config, &snapshot, "shutdown", at, &idle, &expired);
+        assert_eq!(stopped.partial, vec![profile.clone()], "{stopped:?}");
+        assert!(profile.join("examples").is_dir());
+        assert!(measured(&config, at, &idle).candidates.is_empty());
+        // Its lock set and the marker's root identity are enough to finish it.
+        let finished = manual(&config, &idle);
+        assert_eq!(finished.resumed, vec![profile.clone()], "{finished:?}");
+        assert!(!profile.join("examples").exists());
+        for name in [".cargo-build-lock", ".cargo-lock"] {
+            assert!(profile.join(name).is_file(), "{name}");
+        }
+        assert!(state::interrupted(&config).unwrap().is_empty());
+        // A lock set alone is never a fresh candidate.
+        let candidate = crate::model::Candidate {
+            path: profile.clone(),
+            kind: "cargo".into(),
+            ..Default::default()
+        };
+        assert!(!caches::recognized(&config, &candidate));
+        assert!(caches::resumable(&config, &candidate));
     }
 
     #[test]

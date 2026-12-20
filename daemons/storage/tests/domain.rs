@@ -514,3 +514,101 @@ fn a_cleanup_that_deleted_is_recorded_even_when_history_was_unreadable() {
         "{ not a history"
     );
 }
+
+// Cargo 1.100's combined build and artifact directory: three root locks, no
+// deps/ or .fingerprint/, units in build/<pkg>/<16 hex>/, incremental sessions
+// beside their own lock files, and a final binary hard-linked into its unit.
+fn combined_profile(root: &Path, name: &str) -> PathBuf {
+    let path = root.join(name).join("debug");
+    let unit = path.join("build/pkg/0123456789abcdef");
+    let session = path.join("incremental/pkg-1abc/s-h0-x1");
+    for dir in [&unit.join("fingerprint"), &unit.join("out"), &session] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::create_dir(path.join("examples")).unwrap();
+    for name in [".cargo-build-lock", ".cargo-lock", ".cargo-artifact-lock"] {
+        fs::write(path.join(name), "").unwrap();
+    }
+    fs::write(unit.join("fingerprint/lib-pkg"), "fingerprint").unwrap();
+    fs::write(unit.join("out/pkg"), vec![1u8; 8192]).unwrap();
+    fs::hard_link(unit.join("out/pkg"), path.join("pkg")).unwrap();
+    fs::write(session.join("query-cache.bin"), "session").unwrap();
+    fs::write(session.with_file_name("s-h0-x1.lock"), "").unwrap();
+    path
+}
+#[test]
+fn cargo_1_100_profiles_are_cleaned_down_to_their_root_locks() {
+    let (_temp, c) = fixture();
+    let p = combined_profile(&c.workspace_roots[0], "project/target");
+    let target = p.parent().unwrap();
+    fs::write(target.join(".rustc_info.json"), "{}").unwrap();
+    fs::create_dir(target.join("doc")).unwrap();
+    fs::write(target.join("doc/.lock"), "").unwrap();
+    fs::write(target.join("doc/index.html"), "generated").unwrap();
+    let lock_data = p.join("build/pkg/0123456789abcdef/out/Cargo.lock");
+    fs::write(&lock_data, "lock data").unwrap();
+    let s = preview(&c);
+    let mut kinds: Vec<_> = s.candidates.iter().map(|c| c.kind.as_str()).collect();
+    kinds.sort();
+    assert_eq!(kinds, ["cargo", "cargo-aux"]);
+    assert!(s.candidates.iter().all(|c| c.eligible), "{s:?}");
+    let run = execute(&c, &s);
+    // Five unit, session and binary files, and the generated doc page.
+    assert_eq!((run.removed, run.skipped), (6, 0), "{:?}", run.details);
+    assert!(run.reclaimed >= 8192);
+    for name in [".cargo-build-lock", ".cargo-lock", ".cargo-artifact-lock"] {
+        assert!(p.join(name).is_file(), "{name}");
+    }
+    assert!(target.join("doc/.lock").is_file());
+    assert!(!target.join("doc/index.html").exists());
+    // rustc's session locks went with their sessions; nothing dead remains.
+    assert!(!p.join("incremental").exists());
+    assert!(!p.join("pkg").exists() && !p.join("examples").exists());
+    assert_eq!(fs::read_to_string(lock_data).unwrap(), "lock data");
+}
+#[test]
+fn only_a_full_cargo_lock_set_beside_units_or_sessions_is_a_profile() {
+    let (_temp, c) = fixture();
+    let root = &c.workspace_roots[0];
+    // Check-only: no artifact lock, no incremental/, one unit.
+    let checked = combined_profile(root, "checked");
+    fs::remove_file(checked.join(".cargo-artifact-lock")).unwrap();
+    fs::remove_dir_all(checked.join("incremental")).unwrap();
+    // A split build.build-dir holds only the build lock: measured, not cleaned.
+    let split = combined_profile(root, "split");
+    fs::remove_file(split.join(".cargo-lock")).unwrap();
+    // Both locks, but nothing Cargo would have made.
+    let unrelated = combined_profile(root, "unrelated");
+    fs::remove_dir_all(unrelated.join("incremental")).unwrap();
+    fs::rename(
+        unrelated.join("build/pkg/0123456789abcdef"),
+        unrelated.join("build/pkg/not-a-unit"),
+    )
+    .unwrap();
+    // A symlinked lock is never Cargo's.
+    let linked = combined_profile(root, "linked");
+    fs::remove_file(linked.join(".cargo-build-lock")).unwrap();
+    symlink(linked.join(".cargo-lock"), linked.join(".cargo-build-lock")).unwrap();
+    let s = preview(&c);
+    let paths: Vec<_> = s.candidates.iter().map(|c| c.path.clone()).collect();
+    assert_eq!(paths, [checked]);
+    let split_usage = s.usage.iter().find(|u| u.path == *root).unwrap();
+    assert!(split_usage.bytes >= 3 * 8192);
+}
+#[test]
+fn every_present_cargo_lock_blocks_removal_even_when_shared() {
+    for name in [".cargo-build-lock", ".cargo-lock", ".cargo-artifact-lock"] {
+        let (_temp, c) = fixture();
+        let p = combined_profile(&c.workspace_roots[0], "target");
+        let s = preview(&c);
+        assert!(s.candidates[0].eligible, "{name}");
+        let held = fs::File::open(p.join(name)).unwrap();
+        rustix::fs::flock(&held, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+        let run = execute(&c, &s);
+        assert_eq!((run.removed, run.skipped), (0, 1), "{name}");
+        assert!(p.join("pkg").exists(), "{name}");
+        assert!(measure(&c).candidates[0].activity_blocked, "{name}");
+        drop(held);
+        assert_eq!(execute(&c, &s).removed, 5, "{name}");
+    }
+}
