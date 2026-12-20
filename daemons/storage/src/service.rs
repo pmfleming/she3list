@@ -62,6 +62,8 @@ pub struct Service {
     config: Config,
     view: Mutex<View>,
     cancel: AtomicBool,
+    // The time ages and last use are judged against: now, except in tests.
+    clock: fn() -> u64,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,6 +75,9 @@ struct Selection {
 }
 impl Service {
     pub fn new(config: Config) -> Result<Arc<Self>> {
+        Self::with_clock(config, now)
+    }
+    pub(crate) fn with_clock(config: Config, clock: fn() -> u64) -> Result<Arc<Self>> {
         config.validate()?;
         let guard = state::try_lock(&config)?;
         let access = match guard {
@@ -89,6 +94,7 @@ impl Service {
                 error: String::new(),
             }),
             cancel: AtomicBool::new(false),
+            clock,
         }))
     }
     // The view stays consistent field by field, so a panicked holder does not
@@ -157,7 +163,7 @@ impl Service {
                 let planned = replan(
                     snapshot,
                     &stored.policy,
-                    now(),
+                    (self.clock)(),
                     Trigger::Shutdown,
                     available,
                 );
@@ -185,7 +191,13 @@ impl Service {
         if let Some(snapshot) = &mut stored.snapshot {
             snapshot.revision = revision();
             let available = scan::available(&self.config.home);
-            plan(snapshot, &stored.policy, now(), Trigger::Manual, available);
+            plan(
+                snapshot,
+                &stored.policy,
+                (self.clock)(),
+                Trigger::Manual,
+                available,
+            );
             state::save(&state::file(&self.config, state::SNAPSHOT), snapshot)?;
         }
         Ok(json!({"policy": stored.policy}))
@@ -222,7 +234,7 @@ impl Service {
                     Trigger::Manual,
                     &self.cancel,
                     Trigger::Manual.seconds(),
-                    now(),
+                    (self.clock)(),
                 )
             })
             .transpose();
@@ -352,4 +364,64 @@ pub async fn serve(config: Config) -> Result<()> {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Service, Trigger, json, plan, scan, state};
+    use crate::model::{Config, DAY, Policy, Run, now};
+    use std::{fs, sync::atomic::AtomicBool};
+    // A month from now, so that a fixture written just now is past retention
+    // when cleanup measures its last use again (ctime cannot be backdated).
+    fn next_month() -> u64 {
+        now() + 31 * DAY
+    }
+    #[tokio::test]
+    async fn an_accepted_cleanup_removes_the_reviewed_selection_and_records_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let config = Config {
+            home: home.clone(),
+            workspace_roots: vec![home.join("Projects")],
+            observation_roots: vec![],
+            policy: Policy::default(),
+        };
+        let profile = home.join("Projects/p/target/debug");
+        fs::create_dir_all(profile.join("deps")).unwrap();
+        fs::write(profile.join(".cargo-lock"), "").unwrap();
+        fs::write(profile.join("deps/artifact"), "artifact").unwrap();
+        // The preview the owner reviewed, planned at the service's time.
+        let mut preview = scan::scan(&config, &config.policy, &AtomicBool::new(false)).unwrap();
+        plan(
+            &mut preview,
+            &config.policy,
+            next_month(),
+            Trigger::Manual,
+            u64::MAX,
+        );
+        assert!(preview.candidates[0].eligible);
+        state::save(&state::file(&config, state::SNAPSHOT), &preview).unwrap();
+        let service = Service::with_clock(config.clone(), next_month).unwrap();
+        let accepted = service.dispatch("storage.clean", json!({"revision": preview.revision}));
+        assert_eq!(accepted.unwrap(), json!({"accepted": true}));
+        let mut state = service.dispatch("storage.getState", json!({})).unwrap();
+        for _ in 0..1000 {
+            if state["busy"] == "" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            state = service.dispatch("storage.getState", json!({})).unwrap();
+        }
+        assert_eq!((&state["busy"], &state["error"]), (&json!(""), &json!("")));
+        let run: Run = serde_json::from_value(state["history"][0].clone()).unwrap();
+        assert_eq!(
+            (run.trigger.as_str(), run.removed),
+            ("manual", 1),
+            "{run:?}"
+        );
+        assert!(!profile.join("deps/artifact").exists());
+        assert!(profile.join(".cargo-lock").exists());
+        // The follow-up inventory replaced the reviewed preview.
+        assert_ne!(state["snapshot"]["revision"], json!(preview.revision));
+    }
 }
