@@ -33,7 +33,6 @@ pub const UNITS_STALE: &str = "Unit retention changed; scan again";
 pub const UNITS_COLD: &str = "Units unused past unit retention";
 pub const UNITS_RECENT: &str = "Units used recently";
 pub const PROFILE_SELECTED: &str = "Whole profile selected";
-pub const PROFILE_WARM: &str = "Profile used within the warm window";
 pub const PROFILE_MISSING: &str = "Profile not measured";
 
 // What a scan measured cold units against, and the identity their private
@@ -223,27 +222,23 @@ pub(crate) fn profile_of<'p>(band: &'p Path, kind: &str) -> Option<&'p Path> {
     (name == directory(kind)).then_some(band.parent()?)
 }
 
-// What a band's profile decides for it: its last use, and why it is held
-// back, if it is.
+// What a band's profile decides for it: why it is held back, if it is.
 struct Profile {
-    newest: u64,
     held: Option<String>,
 }
 // Every band is decided before the whole candidates, by the ordinary age rule
-// against unit retention, and only while its profile could be selected at all:
-// a pinned, protected, warm or busy profile holds its bands back. Bands are
-// never selected by budgets or free space. Returns the bytes the selected
+// against unit retention. A pinned, protected or busy profile holds its bands
+// back. A warm profile does not: a profile built every day is exactly where
+// units nobody uses pile up, each unit is judged by its own last use, and
+// removal holds the profile's locks. Bands are never selected by budgets or
+// free space. Returns the bytes the selected
 // bands free inside each profile, which are then no longer the profile's.
 pub(crate) fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) -> HashMap<PathBuf, u64> {
     let profiles: HashMap<PathBuf, Profile> = (snapshot.candidates.iter())
         .filter(|c| matches!(c.kind.as_str(), "cargo" | "cargo-shared"))
         .map(|c| {
             let held = (c.protected || c.activity_blocked).then(|| c.reason.clone());
-            let profile = Profile {
-                newest: c.newest,
-                held,
-            };
-            (c.path.clone(), profile)
+            (c.path.clone(), Profile { held })
         })
         .collect();
     let current = (snapshot.unit_scan.as_ref()).is_some_and(|scan| scan.current(policy));
@@ -283,9 +278,6 @@ fn decide(
     if let Some(held) = &profile.held {
         return (false, format!("Profile held back: {held}"));
     }
-    if at.saturating_sub(profile.newest) < policy.warm_hours * 3600 {
-        return reason(PROFILE_WARM);
-    }
     // Only a clock behind the scan makes cold units look recent here.
     if at.saturating_sub(band.newest) < bound(policy) {
         return reason(UNITS_RECENT);
@@ -309,8 +301,8 @@ pub(crate) fn supersede(snapshot: &mut Snapshot) {
 #[cfg(test)]
 mod tests {
     use super::{
-        CARGO_INCREMENTAL, CARGO_UNITS, Membership, PROFILE_SELECTED, PROFILE_WARM, UNITS_COLD,
-        UNITS_OFF, UNITS_STALE, UnitScan,
+        CARGO_INCREMENTAL, CARGO_UNITS, Membership, PROFILE_SELECTED, UNITS_COLD, UNITS_OFF,
+        UNITS_STALE, UnitScan,
     };
     use crate::{
         caches,
@@ -831,7 +823,7 @@ mod tests {
         for unit in COLD {
             assert!(profile.path.join(unit).exists());
         }
-        // A pinned or warm profile holds its bands back too.
+        // A pinned profile holds its bands back too; a warm one does not.
         let pinned = Policy {
             excluded_projects: vec![profile.path.clone()],
             ..armed()
@@ -848,7 +840,7 @@ mod tests {
         profile.read_at("libp.rlib", profile.at - 3600);
         let snapshot = profile.scan(&armed(), profile.at, true);
         let band = profile.band(&snapshot, CARGO_UNITS).unwrap();
-        assert_eq!((band.eligible, band.reason.as_str()), (false, PROFILE_WARM));
+        assert_eq!((band.eligible, band.reason.as_str()), (true, UNITS_COLD));
     }
 
     // A profile with a band of cold units inside it, as plans see them.

@@ -210,12 +210,14 @@ preview, per-owner cleanup, shutdown, pressure, housekeeping), and never
 `protected` or `activity_blocked` themselves. A band is `eligible` with the
 reason "Units unused past unit retention" only when `units_enabled` is on, the
 policy still has the `unit_retention_days` and `warm_hours` of `unit_scan`,
-and its profile could be selected at all; otherwise its `reason` is, first that
-applies: "Profile not measured", "Unit pruning is off", "Unit retention changed;
-scan again" (after `storage.setPolicy` changed either value, until the next
-scan), "Pinned project", "Profile held back: <the profile's reason>" (protected
-or in use; unattended triggers recheck the locks at removal instead), "Profile
-used within the warm window", "Units used recently" (a clock behind the scan).
+and its profile is neither pinned, protected nor in use; otherwise its `reason`
+is, first that applies: "Profile not measured", "Unit pruning is off", "Unit
+retention changed; scan again" (after `storage.setPolicy` changed either value,
+until the next scan), "Pinned project", "Profile held back: <the profile's
+reason>" (protected or in use; unattended triggers recheck the locks at removal
+instead), "Units used recently" (a clock behind the scan). A profile inside its
+warm window does not hold its bands back: a profile built every day is where
+unused units accumulate, and each unit is judged by its own last use.
 Bands count against no budget and are never selected by free space. The bytes
 a selected band frees no longer count as its profile's, for budgets and the
 pressure projection alike. A profile selected whole (by retention, budget or
