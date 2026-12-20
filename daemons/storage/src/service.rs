@@ -206,10 +206,18 @@ impl Service {
                 json!({"bytes": eligible.clone().map(|c| c.bytes).sum::<u64>(),
                     "candidates": eligible.count()})
             });
+        // Advice beside the snapshot, as its scan measured it: never read
+        // from the disk here.
+        let advisories = (stored.snapshot.as_ref()).map_or(vec![], |s| s.advisories.clone());
+        let mut snapshot = serde_json::to_value(&stored.snapshot)?;
+        if let Some(fields) = snapshot.as_object_mut() {
+            fields.remove("advisories");
+        }
         Ok(
-            json!({"snapshot": stored.snapshot, "policy": stored.policy, "live": live,
+            json!({"snapshot": snapshot, "policy": stored.policy, "live": live,
             "history": stored.history, "busy": busy, "error": view.error,
-            "shutdown_preview": shutdown_preview, "interrupted": stored.interrupted}),
+            "shutdown_preview": shutdown_preview, "interrupted": stored.interrupted,
+            "advisories": advisories}),
         )
     }
     fn set_policy(&self, view: &mut View, policy: Policy) -> Result<Value> {

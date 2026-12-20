@@ -425,6 +425,7 @@ mod tests {
                 proc: Path::new("/proc"),
                 at,
                 atime: &move |_| atime,
+                places: crate::advise::system(),
             };
             let cancel = AtomicBool::new(false);
             let mut snapshot = scan::scan_probed(

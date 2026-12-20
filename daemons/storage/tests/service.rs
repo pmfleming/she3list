@@ -182,6 +182,75 @@ fn state_reports_live_free_space_outside_the_cached_snapshot() {
 }
 
 #[test]
+fn state_shows_the_saved_accounting_and_advice_and_never_walks() {
+    use storage_daemon::{
+        advise::{Advisory, Detail},
+        model::{NOT_MEASURED, Usage},
+    };
+    let (_temp, mut config) = setup(false);
+    let observed = config.home.join("system");
+    fs::create_dir_all(&observed).unwrap();
+    config.observation_roots = vec![observed.clone()];
+    // Nothing measured yet: no advice, not an error.
+    let service = Service::new(config.clone()).unwrap();
+    assert_eq!(get_state(&service)["advisories"], json!([]));
+    let row = |path: &Path, category: &str, bytes: u64, remainder: bool| Usage {
+        path: path.into(),
+        category: category.into(),
+        bytes,
+        partial: false,
+        unreadable: 0,
+        measured_at: 100,
+        remainder,
+    };
+    let advisory = Advisory {
+        kind: "nix-gc-roots".into(),
+        subject: "workspace".into(),
+        count: 637,
+        bytes: None,
+        details: vec![Detail {
+            subject: "/home/u/Projects/p".into(),
+            count: 637,
+            bytes: None,
+        }],
+        partial: false,
+    };
+    let saved = Snapshot {
+        revision: "saved".into(),
+        scanned_at: 100,
+        complete: true,
+        filesystem_used: 5 * GIB,
+        usage: vec![
+            row(Path::new("/"), NOT_MEASURED, 4 * GIB, true),
+            row(&observed, "managed elsewhere", GIB, false),
+        ],
+        advisories: vec![advisory],
+        ..Default::default()
+    };
+    state::save(&snapshot_path(&config), &saved).unwrap();
+    // The disk now differs from what was measured.
+    fs::write(observed.join("data"), vec![1u8; 1 << 20]).unwrap();
+    let service = Service::new(config.clone()).unwrap();
+    for _ in 0..2 {
+        let state = get_state(&service);
+        let snapshot = &state["snapshot"];
+        assert_eq!(snapshot["revision"], "saved");
+        assert_eq!(snapshot["filesystem_used"], 5 * GIB);
+        assert_eq!(
+            snapshot["usage"],
+            serde_json::to_value(&saved.usage).unwrap()
+        );
+        assert_eq!(snapshot["usage"][0]["remainder"], true);
+        assert!(snapshot.get("advisories").is_none(), "{snapshot}");
+        let advisories = serde_json::to_value(&saved.advisories).unwrap();
+        assert_eq!(state["advisories"], advisories);
+        assert_eq!(state["busy"], "");
+    }
+    let on_disk: Snapshot = state::load(&snapshot_path(&config)).unwrap().unwrap();
+    assert_eq!(on_disk.revision, "saved");
+}
+
+#[test]
 fn shutdown_cleanup_starts_off_and_the_panel_write_path_enables_it() {
     let (_temp, config) = setup(false);
     let service = Service::new(config.clone()).unwrap();

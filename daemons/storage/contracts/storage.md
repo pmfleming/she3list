@@ -13,7 +13,7 @@ concurrent callers to 16. Methods reject unknown parameters.
 
 | Method | Parameters | Effect |
 | --- | --- | --- |
-| storage.getState | `{}` | Cached inventory, policy, history, busy/error, shutdown preview, live free space |
+| storage.getState | `{}` | Cached inventory, policy, history, busy/error, shutdown preview, live free space, advisories |
 | storage.scan | `{}` | Accept a bounded background inventory |
 | storage.clean | `{revision, owners?}` | Clean the matching preview, or only the named owners' part of it; revalidate every candidate |
 | storage.cancel | `{}` | Cooperative stop, retaining partial results |
@@ -78,6 +78,33 @@ at every `storage.getState` (null when it cannot be read). `used` is `blocks −
 bfree`, reserved blocks included; `available` is what the user can still write.
 It sits beside `snapshot`, not in it: the panel caches the snapshot by revision,
 and the snapshot's `filesystem_*` fields are from its scan.
+
+`advisories` is read-only advice about storage this daemon measures but never
+deletes, as the cached snapshot's scan found it (every scan computes it and
+saves it with the snapshot; `storage.getState` only shows it, beside
+`snapshot` rather than in it, and is an empty array before the first scan or
+when nothing could be read, never an error). Each advisory is one row with one
+figure: `{kind, subject, count, bytes, details, partial}`, where `kind` says
+what it is about, `subject` which part of it (machine-readable), `count` how
+many, `bytes` how large or null when not measured, `details` at most 8
+`{subject, count, bytes}` parts, most first (ties by subject), and `partial`
+that not everything was read. Later advisories keep this shape.
+
+Kind `nix-gc-roots`: the symlinks in `/nix/var/nix/gcroots/auto`, each naming
+a root's location (a `result` link, an `--out-link`). Only those links and an
+`lstat` of each location are read; never the store or a closure, so `bytes`
+is null. At most 100,000 links are read, the rest are left out and every
+advisory of the kind is `partial`; anything but a symlink is not a root and is
+not counted. One advisory per group that has roots, in this order, `subject`:
+- `workspace`: under a configured workspace root (the innermost one); details
+  by the project directory directly beneath that root;
+- `tmp`: under `/tmp`; details by the directory directly beneath it;
+- `home`: elsewhere in home; details by the directory directly beneath home;
+- `elsewhere`: anywhere else; details by the top-level directory;
+- `dangling`: the location no longer exists (or lies below a file); Nix
+  drops such a root at its next collection; details by where it was, as above;
+- `unreadable`: the link or its location could not be read (`EACCES`);
+  details as above, or the auto directory itself.
 
 `shutdown_preview` is `{bytes, candidates}` for what the armed shutdown cleanup
 would select now from the measured candidates, or null when shutdown cleanup is

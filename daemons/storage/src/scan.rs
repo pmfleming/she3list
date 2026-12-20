@@ -1,4 +1,5 @@
 use crate::{
+    advise::{self, Places},
     caches::{
         Processes, RQLENS_HELPERS, SHARED_CACHES, active, agent_session, build_output,
         completed_logs, enclosing_repository, native_locks, owned, owned_dirs, quality_runs,
@@ -109,6 +110,8 @@ pub(crate) struct Probes<'a> {
     pub(crate) at: u64,
     // Whether the filesystem holding a path records reads.
     pub(crate) atime: &'a dyn Fn(&Path) -> bool,
+    // Where Nix GC roots and temporary files are, for advice.
+    pub(crate) places: Places<'a>,
 }
 // `activity` tells whether an ecosystem's tools run; `proc` lists the
 // processes that may use an agent session.
@@ -125,6 +128,7 @@ pub(crate) fn scan_with_activity(
         proc,
         at: now(),
         atime: &records_reads,
+        places: advise::system(),
     };
     scan_probed(config, policy, cancel, probes, observation)
 }
@@ -213,6 +217,7 @@ fn scan_budgeted(
     scanner.observe(&config.observation_roots, observation, budget)?;
     let bands = std::mem::take(&mut scanner.units.membership);
     let mut result = scanner.finish();
+    result.advisories = advise::advisories(probes.places, config);
     result.unit_scan = Some(UnitScan::new(&revision, policy));
     result.membership = Some(Membership {
         revision,
@@ -954,6 +959,7 @@ mod tests {
             proc: std::path::Path::new("/proc"),
             at: crate::model::now(),
             atime: &|_| true,
+            places: crate::advise::system(),
         };
         let limited = scan_limited(&c, 1, probes);
         assert!(limited.complete && limited.errors.is_empty());
@@ -1045,6 +1051,7 @@ mod tests {
             proc: std::path::Path::new("/proc"),
             at,
             atime: &|_| true,
+            places: crate::advise::system(),
         }
     }
     const NEXT_MONTH: u64 = 31 * crate::model::DAY;
@@ -1188,5 +1195,33 @@ mod tests {
         other.observed.as_mut().unwrap().roots.pop();
         let other_roots = scan_at(at + 60, Observation::Quick(Some(&other)));
         assert_eq!(row(&other_roots).1, at + 60);
+    }
+    #[test]
+    fn a_scan_saves_its_advice_with_the_snapshot() {
+        let fixture = accounted();
+        let base = fixture.config.home.join("nix");
+        let auto = base.join("auto");
+        fs::create_dir_all(&auto).unwrap();
+        let location = fixture.config.workspace_roots[0].join("p/result");
+        std::os::unix::fs::symlink(&location, auto.join("root")).unwrap();
+        let places = crate::advise::Places {
+            auto: &auto,
+            tmp: &base,
+        };
+        let probes = super::Probes {
+            places,
+            ..probes(crate::model::now())
+        };
+        let cancel = AtomicBool::new(false);
+        let how = Observation::Quick(None);
+        let config = &fixture.config;
+        let snapshot = super::scan_probed(config, &config.policy, &cancel, probes, how).unwrap();
+        // The location is gone: Nix drops such a root at its next collection.
+        let advisories = &snapshot.advisories;
+        assert_eq!(advisories.len(), 1, "{advisories:?}");
+        assert_eq!(
+            (advisories[0].subject.as_str(), advisories[0].count),
+            ("dangling", 1)
+        );
     }
 }

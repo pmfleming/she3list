@@ -1,4 +1,7 @@
-use crate::units::{self, Membership, UnitScan};
+use crate::{
+    advise::Advisory,
+    units::{self, Membership, UnitScan},
+};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -234,6 +237,10 @@ pub struct Snapshot {
     // from snapshots of older versions.
     #[serde(default)]
     pub unit_scan: Option<UnitScan>,
+    // Read-only advice measured by this scan; `storage.getState` shows it
+    // beside the snapshot rather than in it.
+    #[serde(default)]
+    pub advisories: Vec<Advisory>,
     // Which units each band holds: saved privately beside the snapshot by
     // the scan that measured them, never returned with it.
     #[serde(skip)]

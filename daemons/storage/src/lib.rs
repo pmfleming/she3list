@@ -1,3 +1,4 @@
+pub mod advise;
 mod caches;
 pub mod clean;
 pub mod model;
