@@ -4,7 +4,7 @@ use crate::{
         native_locks, owned, owned_dirs, quality_runs, repository, shared_cache_entry, tracked,
     },
     model::{Candidate, Config, Policy, Snapshot, Usage, now, plan, project_kind, revision},
-    tree::{Tree, tree},
+    tree::{self, Summary},
 };
 use anyhow::Result;
 use std::{
@@ -49,6 +49,7 @@ fn scan_with_observation_budget(
             ..Default::default()
         },
         seen: HashSet::new(),
+        measured: HashSet::new(),
         usage: BTreeMap::new(),
         cancel,
         deadline: Instant::now() + Duration::from_secs(300),
@@ -76,7 +77,11 @@ fn scan_with_observation_budget(
 
 struct Scanner<'a> {
     result: Snapshot,
+    // Files with other hard links already counted. Every other entry can be
+    // reached only once, so remembering it would only cost memory.
     seen: HashSet<(u64, u64)>,
+    // Roots of trees already counted whole: candidates and walked roots.
+    measured: HashSet<(u64, u64)>,
     usage: BTreeMap<(PathBuf, String), u64>,
     cancel: &'a AtomicBool,
     deadline: Instant,
@@ -193,14 +198,24 @@ impl Scanner<'_> {
             self.error(format!("{}: {error}", path.display()));
         }
     }
-    fn bytes(&mut self, path: &Path, owner: &Path, category: &str) {
-        if let Ok(meta) = fs::symlink_metadata(path)
-            && self.seen.insert((meta.dev(), meta.ino()))
-        {
+    fn bytes(&mut self, meta: &Metadata, owner: &Path, category: &str) {
+        if self.first(meta) {
             *self
                 .usage
                 .entry((owner.into(), category.into()))
                 .or_default() += meta.blocks() * 512;
+        }
+    }
+    // Whether an entry's blocks are counted here. Only a file with other hard
+    // links can be reached twice, so only those are remembered; whole trees
+    // reached twice are skipped by their root (see `measured`).
+    fn first(&mut self, meta: &Metadata) -> bool {
+        meta.is_dir() || meta.nlink() <= 1 || self.seen.insert((meta.dev(), meta.ino()))
+    }
+    // Remember a directory whose whole tree has been counted.
+    fn counted(&mut self, path: &Path) {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            self.measured.insert((meta.dev(), meta.ino()));
         }
     }
     fn candidate(&mut self, path: &Path, project: &Path, kind: &str) {
@@ -215,9 +230,21 @@ impl Scanner<'_> {
             newest: now(),
             ..Default::default()
         };
-        match tree(path, kind, self.cancel, self.deadline) {
-            Ok(data) => {
-                self.measure(&mut candidate, &data);
+        match self.measure(path, kind) {
+            Ok(summary) => {
+                candidate.newest = summary.newest;
+                candidate.fingerprint = summary.fingerprint;
+                candidate.bytes = summary.bytes;
+                let category =
+                    if project.to_string_lossy().contains("/.cache/") || !project_kind(kind) {
+                        "shared"
+                    } else {
+                        "projects"
+                    };
+                *self
+                    .usage
+                    .entry((project.into(), category.into()))
+                    .or_default() += summary.bytes;
                 self.hold_back(&mut candidate);
             }
             Err(error) => {
@@ -227,24 +254,28 @@ impl Scanner<'_> {
                 let _ = self.walk(path, project, "preserved", false);
             }
         }
+        self.counted(path);
         self.result.candidates.push(candidate);
     }
-    fn measure(&mut self, candidate: &mut Candidate, data: &Tree) {
-        candidate.newest = data.newest;
-        candidate.fingerprint = data.fingerprint;
-        let category = if candidate.project.to_string_lossy().contains("/.cache/")
-            || !project_kind(&candidate.kind)
-        {
-            "shared"
-        } else {
-            "projects"
-        };
-        for (path, meta) in data.files.iter().chain(&data.dirs) {
-            if !self.seen.contains(&(meta.dev(), meta.ino())) {
-                candidate.bytes += meta.blocks() * 512;
+    // One streaming traversal: nothing per entry is kept. Hard links first
+    // seen by a traversal that then fails are forgotten again, so the walk
+    // that measures the refused tree instead still counts them.
+    fn measure(&mut self, path: &Path, kind: &str) -> Result<Summary> {
+        let (cancel, deadline) = (self.cancel, self.deadline);
+        let mut sighted = vec![];
+        let result = tree::measure(path, kind, cancel, deadline, &mut |meta| {
+            let first = self.first(meta);
+            if first {
+                sighted.push((meta.dev(), meta.ino()));
             }
-            self.bytes(path, &candidate.project, category);
+            first
+        });
+        if result.is_err() {
+            for inode in sighted {
+                self.seen.remove(&inode);
+            }
         }
+        result
     }
     // Activity holds a candidate back while it lasts; tracked source protects
     // it until a fresh scan.
@@ -328,7 +359,12 @@ impl Scanner<'_> {
         false
     }
     fn walk(&mut self, root: &Path, owner: &Path, category: &str, discover: bool) -> Result<()> {
-        let device = fs::symlink_metadata(root)?.dev();
+        let top = fs::symlink_metadata(root)?;
+        // Already counted, as another root or as a candidate.
+        if !self.measured.insert((top.dev(), top.ino())) {
+            return Ok(());
+        }
+        let device = top.dev();
         let mut todo = vec![(root.to_path_buf(), owner.to_path_buf(), discover)];
         while let Some((path, mut owner, discover)) = todo.pop() {
             if self.exhausted() {
@@ -339,6 +375,9 @@ impl Scanner<'_> {
             let Some(meta) = self.metadata(&path, device) else {
                 continue;
             };
+            if meta.is_dir() && path != root && self.measured.contains(&(meta.dev(), meta.ino())) {
+                continue;
+            }
             let evidence =
                 quality_runs(&owner) || (discover && meta.is_dir() && quality_runs(&path));
             let category = if evidence {
@@ -349,7 +388,7 @@ impl Scanner<'_> {
             if meta.is_dir() && discover && self.discover(&path, &mut owner, category) {
                 continue;
             }
-            self.bytes(&path, &owner, category);
+            self.bytes(&meta, &owner, category);
             if !meta.is_dir() {
                 continue;
             }
@@ -366,6 +405,47 @@ impl Scanner<'_> {
 #[cfg(test)]
 mod tests {
     use super::{AtomicBool, Config, Policy, active, fs, scan, scan_with_observation_budget};
+    #[test]
+    fn overlapping_roots_and_hard_links_are_counted_once_without_remembering_every_inode() {
+        use std::os::unix::fs::MetadataExt;
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path().canonicalize().unwrap();
+        let projects = home.join("Projects");
+        let cache = home.join(".cache");
+        let download = cache.join("pip/http-v2");
+        fs::create_dir_all(&download).unwrap();
+        fs::create_dir_all(cache.join("other")).unwrap();
+        fs::create_dir_all(&projects).unwrap();
+        fs::write(download.join("data"), vec![1u8; 64 * 1024]).unwrap();
+        // A hard link outside the candidate, measured later by observation.
+        fs::hard_link(download.join("data"), cache.join("other/alias")).unwrap();
+        fs::write(projects.join("notes"), vec![1u8; 64 * 1024]).unwrap();
+        let c = Config {
+            home: home.clone(),
+            workspace_roots: vec![projects.clone()],
+            // Both overlap what cleanup inventory measures already.
+            observation_roots: vec![cache.clone(), projects.clone()],
+            policy: Policy::default(),
+        };
+        let result = scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
+        assert_eq!(result.candidates.len(), 1);
+        let data = fs::metadata(download.join("data")).unwrap().blocks() * 512;
+        assert!(result.candidates[0].bytes >= data);
+        let row = |path: &std::path::Path, category: &str| {
+            let row = result
+                .usage
+                .iter()
+                .find(|u| u.path == path && u.category == category);
+            row.map_or(0, |u| u.bytes)
+        };
+        assert!(
+            row(&cache, "managed elsewhere") < data,
+            "{:?}",
+            result.usage
+        );
+        assert!(row(&projects, "projects") >= data);
+        assert_eq!(row(&projects, "managed elsewhere"), 0);
+    }
     #[test]
     fn private_observations_and_their_budget_do_not_obscure_cleanup_inventory() {
         use std::os::unix::fs::PermissionsExt;

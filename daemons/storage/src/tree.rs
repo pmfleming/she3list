@@ -44,10 +44,10 @@ impl Fingerprint {
         }
     }
 }
+// What one traversal establishes about a tree, whether or not its entries are
+// kept.
 #[derive(Debug, Default)]
-pub(crate) struct Tree {
-    pub files: Vec<(PathBuf, Metadata)>,
-    pub dirs: Vec<(PathBuf, Metadata)>,
+pub(crate) struct Summary {
     pub fingerprint: u64,
     // Last use: the newest mtime/ctime of any entry, or atime of a regular
     // file. Reads move atime (relatime: about daily; noatime: never) without
@@ -59,9 +59,11 @@ pub(crate) struct Tree {
     pub newest: u64,
     // The newest mtime/ctime in nanoseconds: the last write, never a read.
     pub written: u64,
+    // Allocated blocks of every directory and file. A file with other hard
+    // links counts only where the caller sees its inode first.
     pub bytes: u64,
 }
-impl Tree {
+impl Summary {
     // One measured entry: its last use (`used` is a counted atime, else 0),
     // its last write and its identity.
     fn observe(&mut self, digest: &mut Fingerprint, path: &Path, meta: &Metadata, used: i64) {
@@ -75,6 +77,13 @@ impl Tree {
         digest.entry(path, meta);
     }
 }
+// A measured tree with every entry kept, for cleanup to revalidate and remove.
+#[derive(Debug, Default)]
+pub(crate) struct Tree {
+    pub files: Vec<(PathBuf, Metadata)>,
+    pub dirs: Vec<(PathBuf, Metadata)>,
+    pub summary: Summary,
+}
 // Names a candidate of this kind may not contain.
 fn admissible(name: &str, manifests_refused: bool) -> bool {
     name != ".git"
@@ -84,21 +93,62 @@ fn admissible(name: &str, manifests_refused: bool) -> bool {
                 "Cargo.toml" | "package.json" | "CMakeLists.txt" | "pyproject.toml"
             ))
 }
+// For cleanup: the tree with every entry, hard links counted once.
 pub(crate) fn tree(
     path: &Path,
     kind: &str,
     cancel: &AtomicBool,
     deadline: Instant,
 ) -> Result<Tree> {
+    let mut seen = HashSet::new();
+    let (mut files, mut dirs) = (vec![], vec![]);
+    let summary = traverse(
+        path,
+        kind,
+        (cancel, deadline),
+        &mut |meta| seen.insert((meta.dev(), meta.ino())),
+        &mut |path, meta| match meta.is_dir() {
+            true => dirs.push((path, meta)),
+            false => files.push((path, meta)),
+        },
+    )?;
+    Ok(Tree {
+        files,
+        dirs,
+        summary,
+    })
+}
+// For inventory: the same traversal, keeping nothing per entry. `first`
+// decides whether a file with other hard links is counted here.
+pub(crate) fn measure(
+    path: &Path,
+    kind: &str,
+    cancel: &AtomicBool,
+    deadline: Instant,
+    first: &mut dyn FnMut(&Metadata) -> bool,
+) -> Result<Summary> {
+    traverse(path, kind, (cancel, deadline), first, &mut |_, _| {})
+}
+// The one sorted, validated traversal behind tree() and measure(), so a scan's
+// fingerprint is the one cleanup measures again. `visit` receives each entry
+// once checked, every directory before its contents and files grouped by
+// parent.
+fn traverse(
+    path: &Path,
+    kind: &str,
+    (cancel, deadline): (&AtomicBool, Instant),
+    first: &mut dyn FnMut(&Metadata) -> bool,
+    visit: &mut dyn FnMut(PathBuf, Metadata),
+) -> Result<Summary> {
     ensure!(
         path.is_absolute() && fs::canonicalize(path)? == path && owned(path),
         "Unsafe artifact path"
     );
     let (manifests, links) = (manifests_refused(kind), links_allowed(kind));
     let device = fs::symlink_metadata(path)?.dev();
-    let mut result = Tree::default();
+    let mut result = Summary::default();
     let mut todo = vec![path.to_owned()];
-    let mut seen = HashSet::new();
+    let mut entries = 0;
     let mut digest = Fingerprint::new();
     while let Some(directory) = todo.pop() {
         ensure!(
@@ -111,14 +161,13 @@ pub(crate) fn tree(
             "Unsafe artifact directory"
         );
         result.observe(&mut digest, &directory, &dm, 0);
-        result.dirs.push((directory.clone(), dm));
-        let mut entries: Vec<_> = fs::read_dir(&directory)?.collect::<std::io::Result<_>>()?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            ensure!(
-                result.files.len() + result.dirs.len() < MAX_FILES,
-                "Artifact entry limit exceeded"
-            );
+        result.bytes += dm.blocks() * 512;
+        let mut children: Vec<_> = fs::read_dir(&directory)?.collect::<std::io::Result<_>>()?;
+        children.sort_by_key(|e| e.file_name());
+        visit(directory, dm);
+        entries += 1;
+        for entry in children {
+            ensure!(entries < MAX_FILES, "Artifact entry limit exceeded");
             let name = entry.file_name();
             ensure!(
                 admissible(&name.to_string_lossy(), manifests),
@@ -146,10 +195,11 @@ pub(crate) fn tree(
                 &meta,
                 if counted { meta.atime() } else { 0 },
             );
-            if seen.insert((meta.dev(), meta.ino())) {
+            if meta.nlink() <= 1 || first(&meta) {
                 result.bytes += meta.blocks() * 512;
             }
-            result.files.push((path, meta));
+            visit(path, meta);
+            entries += 1;
         }
     }
     result.fingerprint = digest.0;
@@ -159,6 +209,50 @@ pub(crate) fn tree(
 #[cfg(test)]
 mod tests {
     use super::Fingerprint;
+    #[test]
+    fn inventory_and_cleanup_traversals_measure_a_tree_identically() {
+        use super::{HashSet, MetadataExt, fs, measure, tree};
+        use std::{
+            sync::atomic::AtomicBool,
+            time::{Duration, Instant},
+        };
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("node_modules");
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::create_dir_all(root.join("c")).unwrap();
+        for (name, size) in [("a/one", 100), ("a/b/two", 9000), ("c/three", 5000)] {
+            fs::write(root.join(name), vec![7u8; size]).unwrap();
+        }
+        fs::hard_link(root.join("a/b/two"), root.join("c/alias")).unwrap();
+        std::os::unix::fs::symlink("../a/one", root.join("c/link")).unwrap();
+        let (cancel, deadline) = (
+            AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(10),
+        );
+        let full = tree(&root, "node-modules", &cancel, deadline).unwrap();
+        let mut seen = HashSet::new();
+        let mut first = |m: &fs::Metadata| seen.insert((m.dev(), m.ino()));
+        let streamed = measure(&root, "node-modules", &cancel, deadline, &mut first).unwrap();
+        let summary = |s: &super::Summary| (s.fingerprint, s.newest, s.written, s.bytes);
+        assert_eq!(summary(&full.summary), summary(&streamed));
+        assert_eq!((full.files.len(), full.dirs.len()), (5, 4));
+        let blocks = |entries: &[(std::path::PathBuf, fs::Metadata)]| -> u64 {
+            entries.iter().map(|(_, m)| m.blocks() * 512).sum()
+        };
+        let linked = fs::metadata(root.join("c/alias")).unwrap().blocks() * 512;
+        assert_eq!(
+            streamed.bytes,
+            blocks(&full.files) + blocks(&full.dirs) - linked
+        );
+        // A hard link counted elsewhere first is not counted again here.
+        let elsewhere = measure(&root, "node-modules", &cancel, deadline, &mut |_| false).unwrap();
+        assert_eq!(elsewhere.fingerprint, streamed.fingerprint);
+        assert_eq!(streamed.bytes - elsewhere.bytes, linked);
+    }
     #[test]
     fn fnv1a_vectors_stay_fixed_across_toolchains() {
         let mut digest = Fingerprint::new();

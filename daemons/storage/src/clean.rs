@@ -590,18 +590,18 @@ impl<'a> Pass<'a> {
         match expect {
             Expect::Measured(fingerprint) => {
                 ensure!(
-                    tree.fingerprint == fingerprint,
+                    tree.summary.fingerprint == fingerprint,
                     "Artifact changed since scan"
                 );
                 // Reads move atime only, outside the fingerprint: only the
                 // freshly measured last use shows a cache used since the scan.
                 ensure!(
-                    !used_since(candidate, self.policy, self.at, tree.newest),
+                    !used_since(candidate, self.policy, self.at, tree.summary.newest),
                     "Used since scan"
                 );
             }
             // Its own unlinks moved ctime: never judged by last use.
-            Expect::Resume(marker) if tree.written > marker.at_ns => {
+            Expect::Resume(marker) if tree.summary.written > marker.at_ns => {
                 return Err(Stale("Cache written since the interruption").into());
             }
             Expect::Resume(_) => {}

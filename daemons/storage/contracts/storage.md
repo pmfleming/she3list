@@ -41,8 +41,15 @@ attempt is recorded when the state directory is reachable and no other operation
 holds the lock; a configuration that cannot be loaded leaves no record.
 Consecutive shutdown runs that found nothing to do keep one history row.
 
-Inventory counts allocated blocks and deduplicates device/inode identities across
-roots. Usage can be partial (permissions, mounts, time or entry limits). Cleanup
+Inventory counts allocated blocks of files and directories and counts every inode
+once across roots: a tree reached again from another root (an observation root
+over a workspace or a shared cache) is skipped by its root identity, and only
+files with other hard links are remembered by device/inode. Candidates are
+measured by a streaming walk that keeps nothing per entry and shares its sorted
+traversal and fingerprint encoder with the walk cleanup revalidates against.
+Limits: 4,096 candidates, 2,000,000 entries per candidate, 5,000,000 discovery
+entries and 300 seconds per inventory. Usage can be partial (permissions,
+mounts, time or entry limits). Cleanup
 recognizes Cargo profiles by their lock and artifact layout, including custom
 target directories and profile names. A profile is either the legacy shape
 (`.cargo-lock` beside `deps/` or `.fingerprint/`) or Cargo 1.100's combined
