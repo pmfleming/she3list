@@ -330,6 +330,9 @@ fn location_detail(location: &super::locations::Location, now: i64) -> Option<St
         return None;
     }
     let mode = location.location_mode.as_deref();
+    if mode == Some("assumed") {
+        return Some("Assumed at Home · current location not known".into());
+    }
     let mut parts = Vec::new();
     match mode {
         Some("automatic") => parts.push("Automatic".to_string()),

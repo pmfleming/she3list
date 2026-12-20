@@ -761,6 +761,8 @@ impl ActivityService {
         } else {
             state.locations = super::locations::project(&state, &local);
         }
+        // Nothing accepted and nothing logged: the user is taken to be at Home.
+        super::locations::assume_home(&mut state.locations);
         // The bar's forecast is where the user is, when that is known.
         if let Some(weather) = state
             .locations
@@ -1300,6 +1302,35 @@ mod tests {
         .await
         .unwrap();
         assert!(store.last_location().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_location_is_assumed_to_be_home() {
+        let directory = tempdir().unwrap();
+        let service = service_in(&directory).await;
+        // No accepted location, nothing logged, and the authority unreadable.
+        service
+            .state
+            .update_timezone(crate::model::TimezoneState {
+                available: true,
+                timezone: "Europe/Dublin".into(),
+                location_error: Some("Location service is not running".into()),
+                ..Default::default()
+            })
+            .await;
+        service.publish_state(None).await;
+        let current = service
+            .state
+            .read(|s| s.activity.locations.iter().find(|l| l.current).cloned())
+            .await
+            .expect("Home stands in for an unknown location");
+        assert!(current.home);
+        assert_eq!(current.location_mode.as_deref(), Some("assumed"));
+        assert_eq!(
+            current.location_detail.as_deref(),
+            Some("Assumed at Home · current location not known")
+        );
+        service.shutdown().await.unwrap();
     }
 
     #[tokio::test]

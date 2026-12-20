@@ -272,6 +272,19 @@ pub(crate) fn resolve_current(
     row.verified_unix_ms = Some((fix.verified_at * 1000.0) as i64).filter(|ms| *ms > 0);
 }
 
+/// With no accepted and no last known location there is no best guess, so
+/// the user is assumed to be at Home. Only the role moves: the system
+/// timezone is never changed on an assumption.
+pub(crate) fn assume_home(locations: &mut [Location]) {
+    if locations.iter().any(|row| row.current) {
+        return;
+    }
+    if let Some(home) = locations.iter_mut().find(|row| row.home) {
+        home.current = true;
+        home.location_mode = Some("assumed".into());
+    }
+}
+
 /// The forecast an unresolved current location needs: a saved city already
 /// has its own. Coordinates are rounded to two decimals (about a kilometre),
 /// which is all a forecast needs and all the provider is told.
