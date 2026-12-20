@@ -1,6 +1,9 @@
 //! Canonical location identity/merging belongs to the producer. Consumers own
 //! locale sorting, filtering and selection, not cross-source record synthesis.
-use super::model::{ActivityState, WeatherState, WorldClockState};
+use super::{
+    config::WeatherConfig,
+    model::{ActivityState, WeatherState, WorldClockState},
+};
 use crate::{
     location_place::{Place, TimezoneLinks},
     model::{LocationSource, TimezoneState},
@@ -267,6 +270,52 @@ pub(crate) fn resolve_current(
     row.location_source = Some(fix.source);
     row.accuracy_meters = fix.accuracy_meters;
     row.verified_unix_ms = Some((fix.verified_at * 1000.0) as i64).filter(|ms| *ms > 0);
+}
+
+/// The forecast an unresolved current location needs: a saved city already
+/// has its own. Coordinates are rounded to two decimals (about a kilometre),
+/// which is all a forecast needs and all the provider is told.
+pub(crate) fn current_forecast(locations: &[Location]) -> Option<WeatherConfig> {
+    let row = locations
+        .iter()
+        .find(|row| row.current && row.id == CURRENT)?;
+    let place = row.place.as_ref()?;
+    let round = |value: f64| (value * 100.0).round() / 100.0;
+    Some(WeatherConfig {
+        id: CURRENT.into(),
+        location: place.name.clone(),
+        home: false,
+        latitude: round(place.latitude),
+        longitude: round(place.longitude),
+        timezone: place.timezone.clone(),
+    })
+}
+
+/// Give the current row its weather: its own forecast when it is a saved
+/// city, the current-location forecast for the same rounded place otherwise.
+pub(crate) fn attach_current_weather(locations: &mut [Location], forecasts: &[WeatherState]) {
+    let Some(config) = current_forecast(locations) else {
+        return;
+    };
+    let Some(row) = locations.iter_mut().find(|row| row.id == CURRENT) else {
+        return;
+    };
+    let weather = forecasts
+        .iter()
+        .find(|w| {
+            w.id == CURRENT && w.latitude == config.latitude && w.longitude == config.longitude
+        })
+        .cloned()
+        .unwrap_or_else(|| WeatherState {
+            id: CURRENT.into(),
+            location: config.location.clone(),
+            timezone: config.timezone.clone(),
+            latitude: config.latitude,
+            longitude: config.longitude,
+            ..Default::default()
+        });
+    row.has_weather = true;
+    row.weather = Some(weather);
 }
 
 fn clock_at(timezone: &str, label: &str, instant: DateTime<Utc>) -> (WorldClockState, bool) {

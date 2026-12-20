@@ -514,3 +514,80 @@ mod tests {
         }
     }
 }
+#[cfg(test)]
+mod current_weather_tests {
+    use super::super::locations::{
+        CURRENT, attach_current_weather, current_forecast, resolve_current,
+    };
+    use super::*;
+    use crate::model::{AcceptedLocation, LocationSource, TimezoneState};
+
+    #[test]
+    fn an_unsaved_current_location_gets_its_own_rounded_forecast() {
+        let catalog = Catalog::seed(&ActivityConfig::default());
+        let instant = chrono::Utc::now();
+        let local = TimezoneState {
+            accepted_location: Some(AcceptedLocation {
+                timezone: "Europe/Dublin".into(),
+                latitude: 51.89853,
+                longitude: -8.47561,
+                verified_at: 1.0,
+                source: LocationSource::Ip,
+                accuracy_meters: Some(26_000.0),
+            }),
+            ..Default::default()
+        };
+        let mut rows = catalog.project(&[], instant);
+        resolve_current(&mut rows, &local, instant);
+        let config = current_forecast(&rows).unwrap();
+        assert_eq!(config.id, CURRENT);
+        assert_eq!((config.latitude, config.longitude), (51.9, -8.48));
+        assert_eq!(config.timezone, "Europe/Dublin");
+        assert!(!config.home);
+        // Until fetched, the row says it has weather and shows it unavailable.
+        attach_current_weather(&mut rows, &[]);
+        let row = rows.iter().find(|row| row.current).unwrap();
+        assert!(row.has_weather && !row.weather.as_ref().unwrap().available);
+        // A forecast for an earlier current place is not this one's.
+        let stale = WeatherState {
+            id: CURRENT.into(),
+            available: true,
+            latitude: 53.35,
+            longitude: -6.26,
+            ..Default::default()
+        };
+        let fresh = WeatherState {
+            latitude: 51.9,
+            longitude: -8.48,
+            temperature_c: 11.0,
+            ..stale.clone()
+        };
+        attach_current_weather(&mut rows, std::slice::from_ref(&stale));
+        assert!(
+            !rows
+                .iter()
+                .find(|r| r.current)
+                .unwrap()
+                .weather
+                .as_ref()
+                .unwrap()
+                .available
+        );
+        attach_current_weather(&mut rows, &[stale, fresh]);
+        let weather = rows
+            .iter()
+            .find(|r| r.current)
+            .unwrap()
+            .weather
+            .clone()
+            .unwrap();
+        assert_eq!(weather.temperature_c, 11.0);
+        // At home the saved row already has its forecast: nothing extra.
+        let mut rows = catalog.project(&[], instant);
+        let mut home = local.clone();
+        let fix = home.accepted_location.as_mut().unwrap();
+        (fix.timezone, fix.latitude, fix.longitude) = ("Europe/Amsterdam".into(), 52.37, 4.9);
+        resolve_current(&mut rows, &home, instant);
+        assert!(current_forecast(&rows).is_none());
+    }
+}

@@ -267,7 +267,14 @@ impl ActivityService {
             tokio::select! {
                 _ = refresh.tick() => self.refresh().await,
                 event = events.recv() => match event {
-                    Ok(event) if event.stream == crate::protocol::stream::TIMEZONE => self.publish_state(None).await,
+                    Ok(event) if event.stream == crate::protocol::stream::TIMEZONE => {
+                        self.publish_state(None).await;
+                        // A new unsaved current location needs its own forecast.
+                        if self.current_forecast_missing().await {
+                            let service = Arc::clone(&self);
+                            tokio::spawn(async move { service.refresh().await });
+                        }
+                    }
                     Ok(event) if event.stream == crate::protocol::stream::POWER_SLEEP => self.publish_clock(chrono::Utc::now()).await,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => self.publish_state(None).await,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
@@ -386,10 +393,7 @@ impl ActivityService {
     }
 
     async fn refresh_weather(&self, config: &ActivityConfig) {
-        let owned = {
-            let data = self.data.read().await;
-            data.catalog.as_ref().map(|c| c.weather_configs())
-        };
+        let owned = self.forecast_configs().await;
         let locations = owned
             .as_deref()
             .map(std::borrow::Cow::Borrowed)
@@ -409,9 +413,14 @@ impl ActivityService {
         let forecasts = futures::future::join_all(locations.iter().map(|location| {
             // Config validation guarantees unique IDs. Move each cached forecast
             // into its refresh, while readers retain the last published snapshot.
+            // A forecast for another place (a moved current location) is not one.
             let previous = cached
                 .iter()
-                .position(|weather| weather.id == location.id)
+                .position(|weather| {
+                    weather.id == location.id
+                        && weather.latitude == location.latitude
+                        && weather.longitude == location.longitude
+                })
                 .map(|index| cached.swap_remove(index));
             weather::cached_or_fetch(location, previous, now, async {
                 // Service unit fixtures never contact live forecast providers.
@@ -679,11 +688,54 @@ impl ActivityService {
                 location.lunar = state.lunar.clone();
             }
             super::locations::resolve_current(&mut state.locations, &local, chrono::Utc::now());
+            super::locations::attach_current_weather(
+                &mut state.locations,
+                &state.weather_locations,
+            );
         } else {
             state.locations = super::locations::project(&state, &local);
         }
+        // The bar's forecast is where the user is, when that is known.
+        if let Some(weather) = state
+            .locations
+            .iter()
+            .find(|row| row.current)
+            .and_then(|row| row.weather.as_ref())
+            .filter(|weather| weather.available)
+        {
+            state.weather = weather.clone();
+        }
         super::presentation::update(&mut state, chrono::Utc::now());
         self.state.update_activity(state).await;
+    }
+
+    /// The forecast set: weather-enabled saved cities, plus the current
+    /// location when it resolves to none of them.
+    async fn forecast_configs(&self) -> Option<Vec<super::config::WeatherConfig>> {
+        let local = self.state.read(|s| s.timezone.clone()).await;
+        let data = self.data.read().await;
+        let catalog = data.catalog.as_ref()?;
+        let now = chrono::Utc::now();
+        let mut rows = catalog.project(&[], now);
+        super::locations::resolve_current(&mut rows, &local, now);
+        let mut configs = catalog.weather_configs();
+        configs.extend(super::locations::current_forecast(&rows));
+        Some(configs)
+    }
+
+    /// Whether the current location needs a forecast that was never fetched.
+    async fn current_forecast_missing(&self) -> bool {
+        let Some(configs) = self.forecast_configs().await else {
+            return false;
+        };
+        let data = self.data.read().await;
+        configs.iter().any(|config| {
+            !data.weather_locations.iter().any(|weather| {
+                weather.id == config.id
+                    && weather.latitude == config.latitude
+                    && weather.longitude == config.longitude
+            })
+        })
     }
 }
 
@@ -1036,6 +1088,60 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn unsaved_current_location_is_forecast_and_leads_the_bar() {
+        use crate::activity::locations::CURRENT;
+        let directory = tempdir().unwrap();
+        let service = service_in(&directory).await;
+        service
+            .state
+            .update_timezone(crate::model::TimezoneState {
+                available: true,
+                timezone: "Europe/Dublin".into(),
+                accepted_location: Some(crate::model::AcceptedLocation {
+                    timezone: "Europe/Dublin".into(),
+                    latitude: 51.8985,
+                    longitude: -8.4756,
+                    verified_at: 1.0,
+                    source: crate::model::LocationSource::Ip,
+                    accuracy_meters: Some(5_000.0),
+                }),
+                ..Default::default()
+            })
+            .await;
+        assert!(service.current_forecast_missing().await);
+        let configs = service.forecast_configs().await.unwrap();
+        assert_eq!(configs.len(), 2, "Home and the current location");
+        service
+            .refresh_weather(&crate::activity::config::ActivityConfig::default())
+            .await;
+        assert!(!service.current_forecast_missing().await, "attempted once");
+        service.publish_state(None).await;
+        let activity = service.state.read(|s| s.activity.clone()).await;
+        let current = activity.locations.iter().find(|l| l.current).unwrap();
+        assert_eq!(current.id, CURRENT);
+        assert!(current.has_weather);
+        assert!(
+            activity.weather.home,
+            "Home while the current forecast is unavailable"
+        );
+        // Once it has a reading, the bar follows the current location.
+        {
+            let mut data = service.data.write().await;
+            let weather = data
+                .weather_locations
+                .iter_mut()
+                .find(|w| w.id == CURRENT)
+                .unwrap();
+            weather.available = true;
+            weather.temperature_c = 11.0;
+        }
+        service.publish_state(None).await;
+        let activity = service.state.read(|s| s.activity.clone()).await;
+        assert_eq!(activity.weather.id, CURRENT);
+        assert_eq!(activity.weather.temperature_c, 11.0);
     }
 
     async fn service_in(directory: &tempfile::TempDir) -> std::sync::Arc<ActivityService> {
