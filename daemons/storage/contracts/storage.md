@@ -48,7 +48,9 @@ files with other hard links are remembered by device/inode. Candidates are
 measured by a streaming walk that keeps nothing per entry and shares its sorted
 traversal and fingerprint encoder with the walk cleanup revalidates against.
 Limits: 4,096 candidates, 2,000,000 entries per candidate, 5,000,000 discovery
-entries and 300 seconds per inventory. Usage can be partial (permissions,
+entries and 300 seconds per inventory. A directory is listed only as far as the
+remaining entry budget can visit, so one huge directory (`/nix/store/.links`)
+cannot exhaust memory. Usage can be partial (permissions,
 mounts, time or entry limits). Cleanup
 recognizes Cargo profiles by their lock and artifact layout, including custom
 target directories and profile names. A profile is either the legacy shape

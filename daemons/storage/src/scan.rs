@@ -311,12 +311,18 @@ impl Scanner<'_> {
             || Instant::now() >= self.deadline
             || self.count >= self.entry_limit
     }
-    // Sorted child paths; an unreadable directory has none.
-    fn children(&mut self, path: &Path) -> Vec<PathBuf> {
-        match fs::read_dir(path) {
-            Ok(entries) => {
-                let mut children: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-                children.sort();
+    // Sorted child paths; an unreadable directory has none. Never more than
+    // `room`, what the walk can still visit: a directory larger than the
+    // remaining budget (/nix/store/.links holds millions) is listed only that
+    // far, and the inventory is incomplete as it would have been anyway.
+    fn children(&mut self, path: &Path, room: usize) -> Vec<PathBuf> {
+        match listing(path, room) {
+            Ok((children, all)) => {
+                if !all {
+                    self.error(
+                        "Inventory incomplete: cancelled, time or entry budget reached".into(),
+                    );
+                }
                 children
             }
             Err(error) => {
@@ -392,7 +398,9 @@ impl Scanner<'_> {
             if !meta.is_dir() {
                 continue;
             }
-            for child in self.children(&path).into_iter().rev() {
+            // Every pending entry will cost one unit of the budget.
+            let room = self.entry_limit.saturating_sub(self.count + todo.len());
+            for child in self.children(&path, room).into_iter().rev() {
                 let discover =
                     discover && child.file_name().is_none_or(|n| n != ".git") && owned(&child);
                 todo.push((child, owner.clone(), discover));
@@ -402,9 +410,39 @@ impl Scanner<'_> {
     }
 }
 
+// At most `room` sorted child paths of a directory, and whether that is all.
+fn listing(path: &Path, room: usize) -> std::io::Result<(Vec<PathBuf>, bool)> {
+    let mut children: Vec<_> = fs::read_dir(path)?
+        .flatten()
+        .map(|e| e.path())
+        .take(room.saturating_add(1))
+        .collect();
+    let all = children.len() <= room;
+    children.truncate(room);
+    children.sort();
+    Ok((children, all))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{AtomicBool, Config, Policy, active, fs, scan, scan_with_observation_budget};
+    #[test]
+    fn a_directory_is_listed_only_as_far_as_the_budget_can_visit() {
+        let temporary = tempfile::tempdir().unwrap();
+        for i in 0..50 {
+            fs::write(temporary.path().join(format!("{i:02}")), "").unwrap();
+        }
+        let (some, all) = super::listing(temporary.path(), 10).unwrap();
+        assert_eq!((some.len(), all), (10, false));
+        assert!(some.is_sorted());
+        let (every, all) = super::listing(temporary.path(), 50).unwrap();
+        assert_eq!((every.len(), all), (50, true));
+        assert_eq!(every[0].file_name().unwrap(), "00");
+        assert_eq!(
+            super::listing(temporary.path(), 0).unwrap(),
+            (vec![], false)
+        );
+    }
     #[test]
     fn overlapping_roots_and_hard_links_are_counted_once_without_remembering_every_inode() {
         use std::os::unix::fs::MetadataExt;
