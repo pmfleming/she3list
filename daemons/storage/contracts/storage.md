@@ -421,9 +421,17 @@ and [service stop-command](https://www.freedesktop.org/software/systemd/man/late
 
 Validation: `cargo test` includes isolated temporary filesystem fixtures and a real
 private D-Bus session (admission and unsupported-member error codes, and a clean
-exit on SIGTERM). `cargo clippy --all-targets -- -D warnings`; Shelllist's
-`tst_storage.qml` covers explicit cleanup, cancellation, bounded delegates and
-policy save/discard/acknowledgement. Tests never clean the user's real artifacts.
+exit on SIGTERM), `capabilities`, and `busy` for another lock holder that
+announces an inventory, a cleanup, or nothing readable (`tend` is shown to
+announce its removal). `cargo clippy --all-targets -- -D warnings`. Shelllist's
+`tst_storage.qml` drives the panel against a recording transport, never this
+daemon: explicit and per-owner cleanup, cancellation, bounded delegates, policy
+save/discard/acknowledgement (unit pruning and its age included), pins, agent
+session deletion through its confirmation, the free-space header with external
+inventory told from external cleanup, bands under their owner counted once,
+the Not measured row, reused rows' measurement age, advisories (an unknown kind
+included), capability gating, history and an older daemon's fallback. Tests
+never clean the user's real artifacts.
 Activity fixtures exercise the same proc-directory reader with controlled
 command lines, working directories and open files, plus a real same-user
 process. Agent session fixtures live under a temporary `claude-<uid>`
