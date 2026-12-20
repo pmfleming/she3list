@@ -140,9 +140,10 @@ impl Catalog {
             .iter()
             .find(|c| c.id == HOME)
             .context("Home missing")?;
+        // Home is whichever city holds its ID; seeding chose it, not this check.
         ensure!(
-            home.place == home_place() && home.weather && home.has_coordinates,
-            "Amsterdam Home is protected"
+            home.weather && home.has_coordinates,
+            "Home needs coordinates and weather"
         );
         Ok(())
     }
@@ -300,6 +301,59 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+    #[tokio::test]
+    async fn home_is_the_catalog_row_not_a_fixed_city() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locations.json");
+        let mut catalog = Catalog::seed(&ActivityConfig::default());
+        catalog.cities[0].place = Place {
+            name: "Dublin".into(),
+            country: "Ireland".into(),
+            region: String::new(),
+            timezone: "Europe/Dublin".into(),
+            latitude: 53.35,
+            longitude: -6.26,
+        };
+        save_json_atomic(&path, &catalog).await.unwrap();
+        let loaded = Catalog::load_or_import(&path, &ActivityConfig::default())
+            .await
+            .unwrap();
+        assert_eq!(loaded.cities[0].place.name, "Dublin");
+        for broken in ["weather", "coordinates", "missing"] {
+            let mut next = loaded.clone();
+            match broken {
+                "weather" => next.cities[0].weather = false,
+                "coordinates" => next.cities[0].has_coordinates = false,
+                _ => next.cities[0].id = "city:9".into(),
+            }
+            save_json_atomic(&path, &next).await.unwrap();
+            assert!(
+                Catalog::load_or_import(&path, &ActivityConfig::default())
+                    .await
+                    .is_err(),
+                "{broken}"
+            );
+        }
+        // Being at Home follows the catalog's Home, not Amsterdam.
+        use crate::model::{AcceptedLocation, LocationSource, TimezoneState};
+        let instant = chrono::Utc::now();
+        let local = |timezone: &str| TimezoneState {
+            accepted_location: Some(AcceptedLocation {
+                timezone: timezone.into(),
+                latitude: 52.37,
+                longitude: 4.9,
+                verified_at: 1.0,
+                source: LocationSource::Ip,
+                accuracy_meters: None,
+            }),
+            ..Default::default()
+        };
+        let mut rows = loaded.project(&[], instant);
+        super::super::locations::append_current(&mut rows, &local("Europe/Dublin"), instant);
+        assert!(rows.iter().all(|row| !row.current));
+        super::super::locations::append_current(&mut rows, &local("Europe/Amsterdam"), instant);
+        assert!(rows.iter().any(|row| row.current));
     }
     #[test]
     fn current_is_single_populated_and_replaced_not_appended() {

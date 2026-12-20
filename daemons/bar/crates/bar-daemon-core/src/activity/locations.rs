@@ -12,8 +12,8 @@ use std::{
     path::Path,
 };
 
-// Catalog identity and the fixed Home city are session presentation policy,
-// not part of the privileged authority's place validation.
+// Only the seed for a new catalog: afterwards Home is the catalog's own
+// `weather:home` row, whatever city it holds.
 pub(super) fn home_place() -> Place {
     Place {
         name: "Amsterdam".into(),
@@ -163,7 +163,10 @@ pub(crate) fn append_current(
     };
     // At home there is no separate Current presentation, including on Home.
     // Unknown location likewise has no fabricated/blank placeholder.
-    if same_zone(&fix.timezone, "Europe/Amsterdam") {
+    if locations
+        .iter()
+        .any(|row| row.home && same_zone(&fix.timezone, &row.clock.timezone))
+    {
         return;
     }
     let (mut clock, clock_unavailable) = clock_at(&fix.timezone, "Current location", instant);
