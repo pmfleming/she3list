@@ -78,6 +78,11 @@ rustdoc's `.lock` at a doc root) and lock manifests such as `Cargo.lock`; rustc'
 `incremental/*/s-*.lock` session locks are removed with their sessions. Other
 caches, Cargo registry data included, keep every `*.lock` (held during removal)
 and Gradle's `gc.properties`.
+In a Cargo profile every file under a fingerprint directory (legacy
+`.fingerprint/`, or a unit's `build/<pkg>/<16 hex>/fingerprint/`) is unlinked
+before anything else. Cargo rebuilds a unit whose fingerprint is gone but trusts
+a fingerprint whose build-script `out/` is gone, and then fails (verified with
+Cargo 1.100), so a removal stopped at any file leaves a profile Cargo can rebuild.
 Cargo outputs reject symlinks. Dependency/browser caches may unlink measured
 symlink inodes but never traverse their targets. Only node_modules beside a
 package manifest and package-manager lock qualifies. Cargo doc/criterion outputs

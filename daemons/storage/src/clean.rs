@@ -128,6 +128,34 @@ fn kept(kind: &str, root: &Path, path: &Path) -> bool {
         is_lock(path)
     }
 }
+// Cargo treats a unit whose fingerprint is gone as dirty and rebuilds it, but
+// trusts a fingerprint whose build-script output is gone and then fails
+// (verified with Cargo 1.100). Fingerprints therefore go first, so a removal
+// stopped at any file leaves a profile Cargo can rebuild.
+fn removal_order<'t>(
+    kind: &str,
+    root: &'t Path,
+    files: &'t [(PathBuf, Metadata)],
+) -> impl Iterator<Item = &'t (PathBuf, Metadata)> {
+    let cargo = matches!(kind, "cargo" | "cargo-shared");
+    let first = move |(path, _): &&(PathBuf, Metadata)| cargo && fingerprint(root, path);
+    let rest = move |entry: &&(PathBuf, Metadata)| !first(entry);
+    files.iter().filter(first).chain(files.iter().filter(rest))
+}
+// A file under a Cargo fingerprint directory: legacy `.fingerprint/**`, or a
+// unit's `build/<pkg>/<16 hex>/fingerprint/**`.
+fn fingerprint(root: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    match relative.iter().collect::<Vec<_>>().as_slice() {
+        [directory, _, ..] if *directory == ".fingerprint" => true,
+        [build, _, unit, directory, _, ..] => {
+            *build == "build" && *directory == "fingerprint" && caches::unit_hash(Path::new(unit))
+        }
+        _ => false,
+    }
+}
 fn lock_manifest(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
@@ -650,7 +678,7 @@ impl<'a> Pass<'a> {
             changed: false,
             root: verified.root,
         };
-        for (path, meta) in &tree.files {
+        for (path, meta) in removal_order(kind, root, &tree.files) {
             if self.stop() {
                 removal.complete = false;
                 break;
@@ -1218,5 +1246,102 @@ mod tests {
         assert_eq!((run.removed, run.skipped), (0, 1));
         assert!(noted(&run, "Preserved unrecognized path"));
         assert_eq!(files(&modules), 4);
+    }
+
+    // Both Cargo layouts with a build-script run unit (run output and out/),
+    // the compile units around it and a binary hard-linked at the root.
+    fn build_script_profile(legacy: bool) -> (tempfile::TempDir, Config, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let profile = home.join("Projects/p/target/debug");
+        let (locks, entries): (&[&str], &[&str]) = if legacy {
+            (
+                &[".cargo-lock"],
+                &[
+                    ".fingerprint/pkg-0a/run-build-script-build-script-build",
+                    ".fingerprint/pkg-0a/run-build-script-build-script-build.json",
+                    ".fingerprint/app-0b/bin-app",
+                    "build/pkg-0a/out/gen.rs",
+                    "build/pkg-0a/output",
+                    "build/pkg-0a/root-output",
+                    "deps/libpkg-0a.rlib",
+                    "deps/app-0b",
+                ],
+            )
+        } else {
+            (
+                &[".cargo-build-lock", ".cargo-lock", ".cargo-artifact-lock"],
+                &[
+                    "build/pkg/0123456789abcdef/fingerprint/run-build-script-build-script-build",
+                    "build/pkg/0123456789abcdef/out/gen.rs",
+                    "build/pkg/0123456789abcdef/run/output",
+                    "build/pkg/0123456789abcdef/run/root-output",
+                    "build/pkg/fedcba9876543210/fingerprint/lib-pkg",
+                    "build/pkg/fedcba9876543210/out/libpkg.rlib",
+                    "build/app/00112233445566aa/fingerprint/bin-app",
+                    "build/app/00112233445566aa/out/app-0b",
+                    "incremental/app-1abc/s-h0-x1/query-cache.bin",
+                ],
+            )
+        };
+        for name in locks {
+            fs::create_dir_all(&profile).unwrap();
+            fs::write(profile.join(name), "").unwrap();
+        }
+        for entry in entries {
+            let path = profile.join(entry);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, entry).unwrap();
+        }
+        let binary = entries.iter().find(|e| e.ends_with("app-0b")).unwrap();
+        fs::hard_link(profile.join(binary), profile.join("app")).unwrap();
+        (temp, config(&home), profile)
+    }
+    fn tree_files(path: &Path) -> std::collections::BTreeSet<PathBuf> {
+        let mut found = std::collections::BTreeSet::new();
+        for entry in fs::read_dir(path).unwrap().flatten() {
+            match entry.file_type().unwrap().is_dir() {
+                true => found.extend(tree_files(&entry.path())),
+                false => _ = found.insert(entry.path()),
+            }
+        }
+        found
+    }
+    #[test]
+    fn a_removal_stopped_at_any_file_leaves_no_fingerprint_without_its_output() {
+        for legacy in [true, false] {
+            let (_temp, _, profile) = build_script_profile(legacy);
+            let files = tree_files(&profile).len();
+            let mut stopped_at = std::collections::BTreeSet::new();
+            // The candidate loop checks once, then once per file, kept or not.
+            for checks in 2..=files {
+                let (_temp, config, profile) = build_script_profile(legacy);
+                let before = tree_files(&profile);
+                let calls = Cell::new(0);
+                let expired = |_| {
+                    calls.set(calls.get() + 1);
+                    calls.get() > checks
+                };
+                let at = now() + 31 * DAY;
+                let snapshot = measured(&config, at, &idle);
+                let run = run(&config, &snapshot, "shutdown", at, &idle, &expired);
+                stopped_at.insert(run.removed);
+                let after = tree_files(&profile);
+                let fingerprint = |path: &&PathBuf| super::fingerprint(&profile, path);
+                let left = after.iter().filter(fingerprint).count();
+                let gone: Vec<_> = before.difference(&after).collect();
+                let outputs_gone = gone.iter().filter(|p| !fingerprint(p)).count();
+                assert!(
+                    left == 0 || outputs_gone == 0,
+                    "legacy {legacy}: {left} fingerprints left, {gone:?} gone"
+                );
+            }
+            // Every point between the first and the last unlink was tried.
+            let locks = if legacy { 1 } else { 3 };
+            assert!(
+                stopped_at.is_superset(&(1..files - locks).collect()),
+                "{stopped_at:?}"
+            );
+        }
     }
 }
