@@ -245,36 +245,63 @@ pub(crate) fn update(state: &mut ActivityState, now: DateTime<Utc>) {
             weather(value, now.timestamp_millis());
         }
         location.subtitle = subtitle(location);
+        location.location_detail = location_detail(location, now.timestamp_millis());
     }
 }
+/// The short list subtitle: the row's role, then its zone.
 fn subtitle(location: &super::locations::Location) -> String {
     let zone = if location.clock_unavailable || location.clock.timezone.is_empty() {
         "Timezone unavailable"
     } else {
         &location.clock.timezone
     };
-    if !location.current || location.home {
-        return zone.into();
+    match (location.current, location.home) {
+        (true, true) => "Home · Current".into(),
+        (true, false) => format!("Current · {zone}"),
+        _ => zone.into(),
     }
+}
+/// How the current location is known: mode, source, accuracy and age.
+fn location_detail(location: &super::locations::Location, now: i64) -> Option<String> {
     use crate::model::LocationSource;
-    let automatic = location.location_mode.as_deref() == Some("automatic");
-    let mut label = match (location.location_source, automatic) {
-        (Some(LocationSource::Manual), true) => "last manual location",
-        (Some(LocationSource::Manual), false) => "Manual location",
-        (Some(LocationSource::Ip), _) => "IP estimate",
-        (Some(LocationSource::NonIp), _) => "Location estimate (non-IP)",
-        _ => "Location estimate (source unknown)",
+    if !location.current {
+        return None;
     }
-    .to_string();
+    let mode = location.location_mode.as_deref();
+    let mut parts = Vec::new();
+    match mode {
+        Some("automatic") => parts.push("Automatic".to_string()),
+        Some("manual") => parts.push("Set manually".to_string()),
+        _ => {}
+    }
+    let source = match location.location_source {
+        Some(LocationSource::Manual) if mode == Some("automatic") => {
+            Some("last manual location until a fresh estimate")
+        }
+        Some(LocationSource::Manual) => None,
+        Some(LocationSource::Ip) => Some("IP estimate"),
+        Some(LocationSource::NonIp) => Some("network estimate"),
+        _ => Some("estimate, source unknown"),
+    };
+    parts.extend(source.map(str::to_string));
     if location.location_source != Some(LocationSource::Manual)
         && let Some(distance) = location.accuracy_meters.and_then(accuracy)
     {
-        label.push_str(&format!(" · reported accuracy ~{distance}"));
+        parts.push(format!("accurate to ~{distance}"));
     }
-    format!(
-        "{}{label} · {zone}",
-        if automatic { "Automatic · " } else { "" }
-    )
+    if let Some(verified) = location.verified_unix_ms {
+        parts.push(age(now.saturating_sub(verified)));
+    }
+    Some(parts.join(" · "))
+}
+fn age(ms: i64) -> String {
+    let minutes = ms.max(0) / 60_000;
+    match minutes {
+        0 => "just now".into(),
+        1..60 => format!("{minutes} min ago"),
+        60..1440 => format!("{} h ago", minutes / 60),
+        _ => format!("{} d ago", minutes / 1440),
+    }
 }
 fn accuracy(meters: f64) -> Option<String> {
     if !meters.is_finite() || meters < 0.0 {
@@ -299,7 +326,7 @@ pub(super) fn next_minute(now: DateTime<Utc>) -> std::time::Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::{local, next_minute, palette, subtitle, update, weather};
+    use super::{local, location_detail, next_minute, palette, subtitle, update, weather};
     use crate::activity::{
         locations::Location,
         model::{ActivityState, WeatherDay, WeatherHour, WeatherState, WorldClockState},
@@ -509,7 +536,8 @@ mod tests {
         assert_eq!(state.locations[0].clock.clock_display, json!({}));
     }
     #[test]
-    fn accuracy_units_do_not_turn_missing_or_invalid_readings_into_zero() {
+    fn subtitles_stay_short_and_details_say_how_the_location_is_known() {
+        let now = 1_766_400_000_000;
         let mut city = Location {
             current: true,
             clock: WorldClockState {
@@ -517,39 +545,68 @@ mod tests {
                 ..Default::default()
             },
             location_mode: Some("automatic".into()),
-            location_source: Some(crate::model::LocationSource::Ip),
+            location_source: Some(LocationSource::Ip),
+            verified_unix_ms: Some(now - 12 * 60_000),
             ..Default::default()
         };
-        assert_eq!(subtitle(&city), "Automatic · IP estimate · Etc/UTC");
+        assert_eq!(subtitle(&city), "Current · Etc/UTC");
+        assert_eq!(
+            location_detail(&city, now).as_deref(),
+            Some("Automatic · IP estimate · 12 min ago")
+        );
         for (meters, label) in [
             (0.0, "0 m"),
             (1250.0, "1.3 km"),
             (1000.0, "1 km"),
-            (10000.0, "10 km"),
+            (26000.0, "26 km"),
         ] {
             city.accuracy_meters = Some(meters);
             assert_eq!(
-                subtitle(&city),
-                format!("Automatic · IP estimate · reported accuracy ~{label} · Etc/UTC")
+                location_detail(&city, now).unwrap(),
+                format!("Automatic · IP estimate · accurate to ~{label} · 12 min ago")
             );
         }
         for meters in [f64::NAN, -1.0, f64::INFINITY] {
             city.accuracy_meters = Some(meters);
-            assert_eq!(subtitle(&city), "Automatic · IP estimate · Etc/UTC");
+            assert_eq!(
+                location_detail(&city, now).unwrap(),
+                "Automatic · IP estimate · 12 min ago"
+            );
         }
+        city.accuracy_meters = None;
         for (source, label) in [
-            (Some(LocationSource::Manual), "last manual location"),
-            (Some(LocationSource::NonIp), "Location estimate (non-IP)"),
-            (None, "Location estimate (source unknown)"),
+            (
+                Some(LocationSource::Manual),
+                "last manual location until a fresh estimate",
+            ),
+            (Some(LocationSource::NonIp), "network estimate"),
+            (None, "estimate, source unknown"),
         ] {
             city.location_source = source;
-            assert_eq!(subtitle(&city), format!("Automatic · {label} · Etc/UTC"));
+            assert_eq!(
+                location_detail(&city, now).unwrap(),
+                format!("Automatic · {label} · 12 min ago")
+            );
         }
         city.location_source = Some(LocationSource::Manual);
-        city.location_mode = None;
+        city.location_mode = Some("manual".into());
         city.accuracy_meters = Some(5.0);
-        assert_eq!(subtitle(&city), "Manual location · Etc/UTC");
+        for (age, label) in [
+            (0, "just now"),
+            (59_999, "just now"),
+            (3 * 3_600_000, "3 h ago"),
+            (49 * 3_600_000, "2 d ago"),
+        ] {
+            city.verified_unix_ms = Some(now - age);
+            assert_eq!(
+                location_detail(&city, now).unwrap(),
+                format!("Set manually · {label}")
+            );
+        }
         city.home = true;
+        assert_eq!(subtitle(&city), "Home · Current");
+        city.current = false;
         assert_eq!(subtitle(&city), "Etc/UTC");
+        assert_eq!(location_detail(&city, now), None);
     }
 }

@@ -78,6 +78,12 @@ pub(crate) struct Location {
     pub location_source: Option<LocationSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accuracy_meters: Option<f64>,
+    /// When the authority accepted the current location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_unix_ms: Option<i64>,
+    /// Mode, source, accuracy and age of the current location, for details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_detail: Option<String>,
     pub has_weather: bool,
     pub weather: Option<WeatherState>,
     pub lunar: Option<super::astronomy::LunarPhase>,
@@ -112,7 +118,7 @@ pub(crate) fn project_at(
         represented.insert(weather.timezone.as_str());
     }
     if local.accepted_location.is_some() {
-        append_current(&mut locations, local, instant);
+        resolve_current(&mut locations, local, instant);
     }
     if local.accepted_location.is_none()
         && local.available
@@ -148,85 +154,119 @@ pub(crate) fn project_at(
     locations
 }
 
-pub(crate) fn append_current(
+/// The row id of a current location that is not a saved city.
+pub(crate) const CURRENT: &str = "current-location";
+/// Label of an automatic estimate that matches no saved city. A timezone's
+/// representative city is not where the user is (Cork is not Dublin).
+const CURRENT_LABEL: &str = "Current location";
+
+/// Great-circle distance in metres.
+pub(super) fn distance_meters(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (lat1, lat2) = (a.0.to_radians(), b.0.to_radians());
+    let (dlat, dlon) = ((b.0 - a.0).to_radians(), (b.1 - a.1).to_radians());
+    let h = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
+    2.0 * 6_371_000.0 * h.sqrt().clamp(0.0, 1.0).asin()
+}
+
+/// How far an automatic estimate may be from a saved city and still be it:
+/// the reported accuracy, at least 50 km and at most 150 km.
+fn match_radius(accuracy: Option<f64>) -> f64 {
+    accuracy
+        .filter(|meters| meters.is_finite())
+        .unwrap_or(0.0)
+        .clamp(50_000.0, 150_000.0)
+}
+
+fn saved_place(row: &Location) -> Option<&Place> {
+    row.place.as_ref().filter(|_| row.has_coordinates)
+}
+
+/// Mark the row that is the current location: a saved city (Home included)
+/// when the accepted location resolves to one, otherwise a single
+/// `current-location` row. Current is a role, not necessarily a row.
+pub(crate) fn resolve_current(
     locations: &mut Vec<Location>,
     local: &TimezoneState,
     instant: DateTime<Utc>,
 ) {
-    // Replacing the effective location never appends a second Current entry.
-    locations.retain(|row| row.id != "current-location");
+    locations.retain(|row| row.id != CURRENT);
     for row in locations.iter_mut() {
         row.current = false;
+        row.location_mode = None;
+        row.location_source = None;
+        row.accuracy_meters = None;
+        row.verified_unix_ms = None;
     }
     let Some(fix) = &local.accepted_location else {
         return;
     };
-    // At home there is no separate Current presentation, including on Home.
-    // Unknown location likewise has no fabricated/blank placeholder.
-    if locations
-        .iter()
-        .any(|row| row.home && same_zone(&fix.timezone, &row.clock.timezone))
-    {
-        return;
-    }
-    let (mut clock, clock_unavailable) = clock_at(&fix.timezone, "Current location", instant);
-    if clock_unavailable
+    if clock_at(&fix.timezone, CURRENT_LABEL, instant).1
         || !(-90.0..=90.0).contains(&fix.latitude)
         || !(-180.0..=180.0).contains(&fix.longitude)
     {
         return;
     }
-    let named_place = local
-        .location_control
-        .as_ref()
+    let control = local.location_control.as_ref();
+    let manual = control.is_some_and(|c| c.manual);
+    let named = control
         .and_then(|c| c.effective_place.as_ref())
         .filter(|place| {
-            place.validate().is_ok()
+            manual
+                && place.validate().is_ok()
                 && same_zone(&place.timezone, &fix.timezone)
                 && (place.latitude - fix.latitude).abs() < 0.000001
                 && (place.longitude - fix.longitude).abs() < 0.000001
         });
-    let place = named_place.cloned().unwrap_or_else(|| Place {
-        name: clock.city.clone(),
-        country: String::new(),
-        region: String::new(),
-        timezone: fix.timezone.clone(),
-        latitude: fix.latitude,
-        longitude: fix.longitude,
-    });
-    if named_place.is_some() {
-        clock.label = place.name.clone();
+    let index = if let Some(place) = named {
+        locations
+            .iter()
+            .position(|row| saved_place(row).is_some_and(|saved| same_place(saved, place)))
+    } else {
+        let radius = match_radius(fix.accuracy_meters);
+        locations
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                let place = saved_place(row)?;
+                let distance = distance_meters(
+                    (fix.latitude, fix.longitude),
+                    (place.latitude, place.longitude),
+                );
+                (same_zone(&place.timezone, &fix.timezone) && distance <= radius)
+                    .then_some((distance, index))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, index)| index)
+    };
+    let index = index.unwrap_or_else(|| {
+        let place = named.cloned().unwrap_or_else(|| Place {
+            name: CURRENT_LABEL.into(),
+            country: String::new(),
+            region: String::new(),
+            timezone: fix.timezone.clone(),
+            latitude: fix.latitude,
+            longitude: fix.longitude,
+        });
+        let (mut clock, clock_unavailable) = clock_at(&fix.timezone, &place.name, instant);
         clock.city = place.name.clone();
-    }
-    // Reuse a saved city's forecast when it is the same place, never another
-    // city's weather just because it shares a timezone. No new provider I/O.
-    let weather = locations
-        .iter()
-        .find(|row| {
-            row.place
-                .as_ref()
-                .is_some_and(|saved| same_place(saved, &place))
-        })
-        .and_then(|row| row.weather.clone());
-    locations.push(Location {
-        has_weather: weather.is_some(),
-        weather,
-        place: Some(place),
-        location_mode: local
-            .location_control
-            .as_ref()
-            .map(|c| if c.manual { "manual" } else { "automatic" }.into()),
-        id: "current-location".into(),
-        clock,
-        clock_unavailable,
-        latitude: fix.latitude,
-        longitude: fix.longitude,
-        has_coordinates: true,
-        current: true,
-        location_source: Some(fix.source),
-        accuracy_meters: fix.accuracy_meters,
-        ..Default::default()
+        locations.push(Location {
+            id: CURRENT.into(),
+            clock,
+            clock_unavailable,
+            latitude: fix.latitude,
+            longitude: fix.longitude,
+            has_coordinates: true,
+            place: Some(place),
+            ..Default::default()
+        });
+        locations.len() - 1
     });
+    let row = &mut locations[index];
+    row.current = true;
+    row.location_mode = control.map(|c| if c.manual { "manual" } else { "automatic" }.into());
+    row.location_source = Some(fix.source);
+    row.accuracy_meters = fix.accuracy_meters;
+    row.verified_unix_ms = Some((fix.verified_at * 1000.0) as i64).filter(|ms| *ms > 0);
 }
 
 fn clock_at(timezone: &str, label: &str, instant: DateTime<Utc>) -> (WorldClockState, bool) {
@@ -276,6 +316,15 @@ fn weather_location(
         home: weather.home,
         has_weather: true,
         weather: Some(weather.clone()),
+        // A forecast place can be the current location, like a saved city.
+        place: has_coordinates.then(|| Place {
+            name: label.into(),
+            country: String::new(),
+            region: String::new(),
+            timezone: weather.timezone.clone(),
+            latitude,
+            longitude,
+        }),
         ..Default::default()
     }
 }

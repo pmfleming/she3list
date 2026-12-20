@@ -680,6 +680,15 @@ fn generated_contract_fixture() -> Value {
                 "available": true, "timezone": "Europe/Amsterdam", "city": "Amsterdam",
                 "abbreviation": "CEST", "utc_offset_seconds": 7200,
                 "timezone_region_ids": ["Africa-Johannesburg", "Europe-Paris"],
+                "accepted_location": {
+                    "timezone": "Europe/Amsterdam", "latitude": 52.37, "longitude": 4.89,
+                    "verified_at": 1766399400.0, "source": "ip", "accuracy_meters": 26000.0
+                },
+                "location_control": {
+                    "available": true, "revision": 3, "manual": false, "paused": false,
+                    "uncertain": false, "effective_place": null, "operation_id": null,
+                    "operation_status": null
+                },
                 "location_status": "Automatic location", "error": null
             }
         }

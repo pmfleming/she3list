@@ -678,7 +678,7 @@ impl ActivityService {
             for location in &mut state.locations {
                 location.lunar = state.lunar.clone();
             }
-            super::locations::append_current(&mut state.locations, &local, chrono::Utc::now());
+            super::locations::resolve_current(&mut state.locations, &local, chrono::Utc::now());
         } else {
             state.locations = super::locations::project(&state, &local);
         }

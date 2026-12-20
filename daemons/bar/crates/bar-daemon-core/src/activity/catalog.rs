@@ -336,102 +336,161 @@ mod tests {
             );
         }
         // Being at Home follows the catalog's Home, not Amsterdam.
-        use crate::model::{AcceptedLocation, LocationSource, TimezoneState};
         let instant = chrono::Utc::now();
-        let local = |timezone: &str| TimezoneState {
+        let mut rows = loaded.project(&[], instant);
+        resolve_current(
+            &mut rows,
+            &automatic("Europe/Dublin", 53.34, -6.27, None),
+            instant,
+        );
+        assert_eq!(current(&rows).id, HOME);
+        resolve_current(
+            &mut rows,
+            &automatic("Europe/Amsterdam", 52.37, 4.9, None),
+            instant,
+        );
+        assert_eq!(current(&rows).id, CURRENT);
+    }
+    use super::super::locations::{CURRENT, resolve_current};
+    use crate::model::{AcceptedLocation, LocationControl, LocationSource, TimezoneState};
+
+    fn automatic(
+        timezone: &str,
+        latitude: f64,
+        longitude: f64,
+        accuracy: Option<f64>,
+    ) -> TimezoneState {
+        TimezoneState {
             accepted_location: Some(AcceptedLocation {
                 timezone: timezone.into(),
-                latitude: 52.37,
-                longitude: 4.9,
-                verified_at: 1.0,
+                latitude,
+                longitude,
+                verified_at: 1_766_400_000.0,
                 source: LocationSource::Ip,
-                accuracy_meters: None,
-            }),
-            ..Default::default()
-        };
-        let mut rows = loaded.project(&[], instant);
-        super::super::locations::append_current(&mut rows, &local("Europe/Dublin"), instant);
-        assert!(rows.iter().all(|row| !row.current));
-        super::super::locations::append_current(&mut rows, &local("Europe/Amsterdam"), instant);
-        assert!(rows.iter().any(|row| row.current));
-    }
-    #[test]
-    fn current_is_single_populated_and_replaced_not_appended() {
-        use crate::model::{AcceptedLocation, LocationControl, LocationSource, TimezoneState};
-        let catalog = Catalog::seed(&ActivityConfig::default());
-        let place = Place {
-            name: "Taipei".into(),
-            timezone: "Asia/Taipei".into(),
-            latitude: 25.033,
-            longitude: 121.5654,
-            country: String::new(),
-            region: String::new(),
-        };
-        let (catalog, id) = catalog.add(place.clone(), 1).unwrap();
-        let instant = chrono::Utc::now();
-        let forecast = WeatherState {
-            id: id.clone(),
-            available: true,
-            temperature_c: 26.0,
-            ..Default::default()
-        };
-        let mut rows = catalog.project(&[forecast], instant);
-        let mut local = TimezoneState {
-            accepted_location: Some(AcceptedLocation {
-                timezone: place.timezone.clone(),
-                latitude: place.latitude,
-                longitude: place.longitude,
-                verified_at: 1.0,
-                source: LocationSource::Manual,
-                accuracy_meters: None,
+                accuracy_meters: accuracy,
             }),
             location_control: Some(LocationControl {
                 available: true,
                 revision: 2,
-                manual: true,
+                manual: false,
                 paused: false,
                 uncertain: false,
-                effective_place: Some(place),
+                effective_place: None,
                 operation_id: None,
                 operation_status: None,
             }),
             ..Default::default()
+        }
+    }
+    fn manual(place: &Place) -> TimezoneState {
+        let mut local = automatic(&place.timezone, place.latitude, place.longitude, None);
+        local.accepted_location.as_mut().unwrap().source = LocationSource::Manual;
+        let control = local.location_control.as_mut().unwrap();
+        control.manual = true;
+        control.effective_place = Some(place.clone());
+        local
+    }
+    fn current(rows: &[Location]) -> &Location {
+        let mut marked = rows.iter().filter(|row| row.current);
+        let row = marked.next().expect("a current row");
+        assert!(marked.next().is_none(), "exactly one current row");
+        row
+    }
+    fn place(name: &str, timezone: &str, latitude: f64, longitude: f64) -> Place {
+        Place {
+            name: name.into(),
+            country: String::new(),
+            region: String::new(),
+            timezone: timezone.into(),
+            latitude,
+            longitude,
+        }
+    }
+
+    #[test]
+    fn current_location_resolves_to_a_saved_city_or_one_current_row() {
+        let dublin = place("Dublin", "Europe/Dublin", 53.3498, -6.2603);
+        let (catalog, dublin_id) = Catalog::seed(&ActivityConfig::default())
+            .add(dublin.clone(), 1)
+            .unwrap();
+        let (catalog, taipei_id) = catalog
+            .add(place("Taipei", "Asia/Taipei", 25.033, 121.5654), 2)
+            .unwrap();
+        let instant = chrono::Utc::now();
+        let forecast = WeatherState {
+            id: dublin_id.clone(),
+            available: true,
+            temperature_c: 9.0,
+            ..Default::default()
         };
+        let mut rows = catalog.project(&[forecast], instant);
+        let count = rows.len();
+        // A 26 km IP estimate 20 km from Dublin is Dublin, with its weather:
+        // one row, not a second unnamed "Dublin" beside the saved one.
+        let estimate = automatic("Europe/Dublin", 53.45, -6.5, Some(26_000.0));
         for _ in 0..2 {
-            super::super::locations::append_current(&mut rows, &local, instant);
-            assert_eq!(rows.iter().filter(|row| row.current).count(), 1);
-            let current = rows.iter().find(|row| row.current).unwrap();
-            assert_eq!(current.clock.label, "Taipei");
-            assert!(!current.clock_unavailable && current.has_coordinates && current.has_weather);
-            assert_eq!(current.weather.as_ref().unwrap().temperature_c, 26.0);
+            resolve_current(&mut rows, &estimate, instant);
+            let row = current(&rows);
+            assert_eq!(row.id, dublin_id);
+            assert_eq!(row.weather.as_ref().unwrap().temperature_c, 9.0);
+            assert_eq!(row.location_mode.as_deref(), Some("automatic"));
+            assert_eq!(row.location_source, Some(LocationSource::Ip));
+            assert_eq!(row.accuracy_meters, Some(26_000.0));
+            assert_eq!(row.verified_unix_ms, Some(1_766_400_000_000));
+            assert_eq!(rows.len(), count);
         }
-        // Resuming Automatic retains the last accepted city until a fresh fix.
-        local.location_control.as_mut().unwrap().manual = false;
-        super::super::locations::append_current(&mut rows, &local, instant);
-        assert_eq!(
-            rows.iter().find(|r| r.current).unwrap().clock.label,
-            "Taipei"
+        // Too far for the reported accuracy: an honest estimate, not a city
+        // name derived from the timezone (Cork is not Dublin).
+        resolve_current(
+            &mut rows,
+            &automatic("Europe/Dublin", 51.8985, -8.4756, Some(5_000.0)),
+            instant,
         );
-        // A new automatic location replaces the single row, without stale weather/name.
-        local.accepted_location.as_mut().unwrap().timezone = "Asia/Tokyo".into();
-        local.accepted_location.as_mut().unwrap().longitude = 139.65;
-        super::super::locations::append_current(&mut rows, &local, instant);
-        let current = rows.iter().find(|r| r.current).unwrap();
-        assert_eq!(current.clock.timezone, "Asia/Tokyo");
-        assert_ne!(current.clock.label, "Taipei");
-        assert!(!current.has_weather);
-        assert_eq!(rows.iter().filter(|r| r.current).count(), 1);
-        // Home has no Current entry, icon role or estimate metadata in either mode.
-        for manual in [false, true] {
-            local.location_control.as_mut().unwrap().manual = manual;
-            local.accepted_location.as_mut().unwrap().timezone = "Europe/Amsterdam".into();
-            super::super::locations::append_current(&mut rows, &local, instant);
-            assert!(
-                rows.iter()
-                    .all(|r| !r.current && r.id != "current-location")
-            );
-            assert_eq!(rows.len(), 2); // The independently saved Taipei still exists.
+        let row = current(&rows);
+        assert_eq!(row.id, CURRENT);
+        assert_eq!(row.clock.label, "Current location");
+        assert!(row.has_coordinates && !row.has_weather);
+        assert_eq!(rows.len(), count + 1);
+        // Even a huge accuracy is capped at 150 km.
+        resolve_current(
+            &mut rows,
+            &automatic("Europe/Dublin", 51.8985, -8.4756, Some(500_000.0)),
+            instant,
+        );
+        assert_eq!(current(&rows).id, CURRENT);
+        // A saved city in another zone never matches, however close.
+        resolve_current(
+            &mut rows,
+            &automatic("Europe/London", 54.6, -5.93, Some(200_000.0)),
+            instant,
+        );
+        assert_eq!(current(&rows).id, CURRENT);
+        // Manual pins mark the saved row; replacing them never appends.
+        for _ in 0..2 {
+            resolve_current(&mut rows, &manual(&dublin), instant);
+            let row = current(&rows);
+            assert_eq!(row.id, dublin_id);
+            assert_eq!(row.location_mode.as_deref(), Some("manual"));
+            assert_eq!(rows.len(), count);
         }
+        let rotterdam = place("Rotterdam", "Europe/Amsterdam", 51.9244, 4.4777);
+        resolve_current(&mut rows, &manual(&rotterdam), instant);
+        let row = current(&rows);
+        assert_eq!(row.id, CURRENT);
+        assert_eq!(row.clock.label, "Rotterdam");
+        assert_eq!(row.place.as_ref().unwrap(), &rotterdam);
+        // At home, Home is the current row.
+        resolve_current(
+            &mut rows,
+            &automatic("Europe/Amsterdam", 52.37, 4.89, None),
+            instant,
+        );
+        let row = current(&rows);
+        assert!(row.home);
+        assert_eq!(rows.len(), count);
+        // The previous role's metadata does not linger on other rows.
+        let taipei = rows.iter().find(|row| row.id == taipei_id).unwrap();
+        assert!(taipei.location_mode.is_none() && taipei.verified_unix_ms.is_none());
     }
     #[test]
     fn unknown_or_invalid_location_never_creates_a_blank_current() {
@@ -439,22 +498,17 @@ mod tests {
         let instant = chrono::Utc::now();
         for system_zone in ["", "Europe/Amsterdam", "Asia/Taipei"] {
             let mut rows = catalog.project(&[], instant);
-            let mut local = crate::model::TimezoneState {
+            let mut local = TimezoneState {
                 available: true,
                 timezone: system_zone.into(),
                 ..Default::default()
             };
-            super::super::locations::append_current(&mut rows, &local, instant);
+            resolve_current(&mut rows, &local, instant);
             assert_eq!(rows.len(), 1);
-            local.accepted_location = Some(crate::model::AcceptedLocation {
-                timezone: "Invalid/Zone".into(),
-                latitude: 0.0,
-                longitude: 0.0,
-                verified_at: 1.0,
-                source: crate::model::LocationSource::Unknown,
-                accuracy_meters: None,
-            });
-            super::super::locations::append_current(&mut rows, &local, instant);
+            local = automatic("Invalid/Zone", 0.0, 0.0, None);
+            resolve_current(&mut rows, &local, instant);
+            local = automatic("Europe/Dublin", 91.0, 0.0, None);
+            resolve_current(&mut rows, &local, instant);
             assert_eq!(rows.len(), 1);
             assert!(rows.iter().all(|r| !r.current));
         }

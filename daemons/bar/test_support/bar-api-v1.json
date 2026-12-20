@@ -6954,18 +6954,23 @@
         },
         {
           "abbreviation": "CET",
+          "accuracy_meters": 26000.0,
           "city": "Amsterdam",
           "clock_display": {
             "date": "Monday, 22 December 2025",
             "offset": "UTC+1",
             "time": "11:40"
           },
+          "current": true,
           "has_coordinates": true,
           "has_weather": true,
           "home": true,
           "id": "weather:home",
           "label": "Amsterdam",
           "latitude": 52.3676,
+          "location_detail": "Automatic \u00b7 IP estimate \u00b7 accurate to ~26 km \u00b7 10 min ago",
+          "location_mode": "automatic",
+          "location_source": "ip",
           "longitude": 4.9041,
           "lunar": {
             "age_days": 2.3657004092218976,
@@ -6977,6 +6982,14 @@
             "phase": "waxing-crescent",
             "time_basis": "utc"
           },
+          "place": {
+            "country": "",
+            "latitude": 52.3676,
+            "longitude": 4.9041,
+            "name": "Amsterdam",
+            "region": "",
+            "timezone": "Europe/Amsterdam"
+          },
           "subsolar": {
             "approximate": true,
             "evaluated_unix_ms": 1766400000000,
@@ -6984,7 +6997,7 @@
             "longitude": 19.57,
             "method": "noaa-fractional-year"
           },
-          "subtitle": "Europe/Amsterdam",
+          "subtitle": "Home \u00b7 Current",
           "timezone": "Europe/Amsterdam",
           "timezone_region_ids": [
             "Africa-Lagos",
@@ -6992,6 +7005,7 @@
             "Europe-Paris"
           ],
           "utc_offset_seconds": 3600,
+          "verified_unix_ms": 1766399400000,
           "weather": {
             "apparent_temperature_c": 16.0,
             "available": true,
@@ -7976,9 +7990,27 @@
     },
     "timezone": {
       "abbreviation": "CEST",
+      "accepted_location": {
+        "accuracy_meters": 26000.0,
+        "latitude": 52.37,
+        "longitude": 4.89,
+        "source": "ip",
+        "timezone": "Europe/Amsterdam",
+        "verified_at": 1766399400.0
+      },
       "available": true,
       "city": "Amsterdam",
       "error": null,
+      "location_control": {
+        "available": true,
+        "effective_place": null,
+        "manual": false,
+        "operation_id": null,
+        "operation_status": null,
+        "paused": false,
+        "revision": 3,
+        "uncertain": false
+      },
       "location_status": "Automatic location",
       "timezone": "Europe/Amsterdam",
       "timezone_region_ids": [
