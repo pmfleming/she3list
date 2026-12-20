@@ -96,7 +96,7 @@ struct SkySpan {
     end: i64,
     approximate: bool,
 }
-fn sky_span(weather: &WeatherState, now: i64) -> Option<SkySpan> {
+fn provider_days(weather: &WeatherState) -> Vec<(i64, i64)> {
     let mut days: Vec<(i64, i64)> = weather
         .daily
         .iter()
@@ -105,6 +105,24 @@ fn sky_span(weather: &WeatherState, now: i64) -> Option<SkySpan> {
     if days.is_empty() {
         days.push((weather.sunrise_unix_ms, weather.sunset_unix_ms));
     }
+    days
+}
+/// Sunrise and sunset computed from coordinates, yesterday to the day after
+/// tomorrow: enough for any span containing `now`.
+fn computed_days(weather: &WeatherState, zone: chrono_tz::Tz, now: i64) -> Vec<(i64, i64)> {
+    let Some(today) =
+        DateTime::from_timestamp_millis(now).map(|t| t.with_timezone(&zone).date_naive())
+    else {
+        return Vec::new();
+    };
+    (-1..=2)
+        .filter_map(|offset| {
+            let date = today.checked_add_signed(chrono::Duration::days(offset))?;
+            super::astronomy::sun_times(weather.latitude, weather.longitude, date, zone)
+        })
+        .collect()
+}
+fn sky_span(mut days: Vec<(i64, i64)>, now: i64) -> Option<SkySpan> {
     // Polar or malformed days have no sunrise/sunset pair to bound a span.
     days.retain(|(rise, set)| *rise > 0 && (1..=DAY_MS).contains(&(set - rise)));
     days.sort_unstable();
@@ -124,7 +142,12 @@ fn sky_span(weather: &WeatherState, now: i64) -> Option<SkySpan> {
         approximate: index == 0,
     })
 }
-fn sky(weather: &WeatherState, now: i64, display: &mut serde_json::Map<String, serde_json::Value>) {
+fn sky(
+    weather: &WeatherState,
+    days: Vec<(i64, i64)>,
+    now: i64,
+    display: &mut serde_json::Map<String, serde_json::Value>,
+) {
     let zone = &weather.timezone;
     let mut set = |key: &str, value: serde_json::Value| {
         display.insert(key.into(), value);
@@ -136,7 +159,7 @@ fn sky(weather: &WeatherState, now: i64, display: &mut serde_json::Map<String, s
         set("sun_altitude_degrees", rounded(altitude, 1).into());
         set("sun_peak_altitude", number(peak.max(0.0), "°").into());
     }
-    let span = sky_span(weather, now);
+    let span = sky_span(days, now);
     set("sky_available", span.is_some().into());
     let Some(span) = span else {
         return;
@@ -170,6 +193,47 @@ fn sky(weather: &WeatherState, now: i64, display: &mut serde_json::Map<String, s
     );
     set("now_clock_fraction", clock_fraction(now, zone).into());
 }
+/// Day length, sunrise, sunset and the sun's position need no provider: with
+/// the forecast unavailable they are computed from the place's coordinates.
+fn computed_sun(weather: &WeatherState, now: i64) -> serde_json::Value {
+    let Ok(zone) = weather.timezone.parse::<chrono_tz::Tz>() else {
+        return json!({});
+    };
+    if !(-90.0..=90.0).contains(&weather.latitude) || !(-180.0..=180.0).contains(&weather.longitude)
+    {
+        return json!({});
+    }
+    let days = computed_days(weather, zone, now);
+    let today = DateTime::from_timestamp_millis(now)
+        .map(|t| t.with_timezone(&zone).date_naive())
+        .and_then(|date| {
+            super::astronomy::sun_times(weather.latitude, weather.longitude, date, zone)
+        });
+    let zone_name = &weather.timezone;
+    let mut display = serde_json::Map::new();
+    display.insert("sun_estimated".into(), true.into());
+    display.insert("sun_available".into(), today.is_some().into());
+    let (sunrise, sunset, noon, daylight) = match today {
+        Some((rise, set)) => (
+            local(rise, zone_name, "%H:%M"),
+            local(set, zone_name, "%H:%M"),
+            local(rise + (set - rise) / 2, zone_name, "%H:%M"),
+            duration(set - rise),
+        ),
+        None => ("—".into(), "—".into(), "—".into(), "—".into()),
+    };
+    for (key, value) in [
+        ("sunrise", sunrise),
+        ("sunset", sunset),
+        ("solar_noon", noon),
+        ("daylight", daylight),
+        ("time", local(now, zone_name, "%H:%M")),
+    ] {
+        display.insert(key.into(), value.into());
+    }
+    sky(weather, days, now, &mut display);
+    serde_json::Value::Object(display)
+}
 fn weather(weather: &mut WeatherState, now: i64) {
     weather.solar_noon = weather
         .available
@@ -183,7 +247,7 @@ fn weather(weather: &mut WeatherState, now: i64) {
         })
         .flatten();
     if !weather.available {
-        weather.display = json!({});
+        weather.display = computed_sun(weather, now);
         return;
     }
     let indices = forecast(weather, now);
@@ -210,7 +274,7 @@ fn weather(weather: &mut WeatherState, now: i64) {
         "sun_available":sun_valid,"hour_indices":indices,"palette":palette(weather.condition_code,weather.is_day)
     });
     if let Some(fields) = display.as_object_mut() {
-        sky(weather, now, fields);
+        sky(weather, provider_days(weather), now, fields);
     }
     weather.display = display;
 }
@@ -406,6 +470,11 @@ mod tests {
         }
         projected.available = false;
         weather(&mut projected, now);
+        // No forecast: the sun is still computed, nothing else is invented.
+        assert_eq!(projected.display["sun_estimated"], true);
+        assert!(projected.display.get("temperature").is_none());
+        projected.timezone = "invalid".into();
+        weather(&mut projected, now);
         assert_eq!(projected.display, json!({}));
         assert!(projected.solar_noon.is_none());
     }
@@ -534,6 +603,44 @@ mod tests {
         assert!(state.locations[0].clock_unavailable);
         assert_eq!(state.locations[0].subtitle, "Timezone unavailable");
         assert_eq!(state.locations[0].clock.clock_display, json!({}));
+    }
+    #[test]
+    fn sun_and_sky_survive_an_unavailable_forecast() {
+        let now = Utc
+            .with_ymd_and_hms(2026, 11, 16, 11, 10, 0)
+            .unwrap()
+            .timestamp_millis();
+        let mut offline = WeatherState {
+            available: false,
+            error: Some("request Open-Meteo forecast".into()),
+            timezone: "Europe/Amsterdam".into(),
+            latitude: 52.37,
+            longitude: 4.90,
+            ..Default::default()
+        };
+        weather(&mut offline, now);
+        let display = &offline.display;
+        assert_eq!(display["sun_estimated"], true);
+        assert_eq!(display["sun_available"], true);
+        // Published almanac times for that day: 08:01 and 16:46.
+        let minutes = |text: &serde_json::Value| {
+            let (h, m) = text.as_str().unwrap().split_once(':').unwrap();
+            h.parse::<i64>().unwrap() * 60 + m.parse::<i64>().unwrap()
+        };
+        assert!((minutes(&display["sunrise"]) - (8 * 60 + 1)).abs() <= 3);
+        assert!((minutes(&display["sunset"]) - (16 * 60 + 46)).abs() <= 3);
+        assert_eq!(display["sky_phase"], "day");
+        assert_eq!(display["sky_available"], true);
+        assert!(display["daylight"].as_str().unwrap().starts_with("8 h"));
+        assert!(display["sun_altitude_degrees"].as_f64().unwrap() > 15.0);
+        // Polar night has no sunrise, but the sun's altitude is still known.
+        offline.latitude = 78.22;
+        offline.longitude = 15.65;
+        offline.timezone = "Arctic/Longyearbyen".into();
+        weather(&mut offline, now);
+        assert_eq!(offline.display["sun_available"], false);
+        assert_eq!(offline.display["sunrise"], "—");
+        assert!(offline.display["sun_altitude_degrees"].as_f64().unwrap() < 0.0);
     }
     #[test]
     fn subtitles_stay_short_and_details_say_how_the_location_is_known() {

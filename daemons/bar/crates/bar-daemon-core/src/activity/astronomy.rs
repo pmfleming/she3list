@@ -144,6 +144,44 @@ pub(crate) fn sun_altitude(latitude: f64, longitude: f64, now: i64) -> Option<(f
     Some((altitude, 90.0 - (latitude - sun.latitude).abs()))
 }
 
+/// Sunrise and sunset (Unix ms) on a local date, from coordinates alone, for
+/// when no forecast provider answers. NOAA's simplified equations, accurate
+/// to a few minutes; `None` in polar day or night.
+pub(crate) fn sun_times(
+    latitude: f64,
+    longitude: f64,
+    date: chrono::NaiveDate,
+    zone: Tz,
+) -> Option<(i64, i64)> {
+    use chrono::TimeZone;
+    if !latitude.is_finite() || !longitude.is_finite() || latitude.abs() > 90.0 {
+        return None;
+    }
+    let noon = zone
+        .from_local_datetime(&date.and_hms_opt(12, 0, 0)?)
+        .earliest()?
+        .with_timezone(&Utc);
+    let (declination, equation_of_time) = declination_and_equation_of_time(noon);
+    let (lat, decl) = (latitude.to_radians(), declination.to_radians());
+    // 90.833 degrees: the disc's upper limb, refracted, touches the horizon.
+    let cos_hour_angle =
+        90.833_f64.to_radians().cos() / (lat.cos() * decl.cos()) - lat.tan() * decl.tan();
+    if !(-1.0..=1.0).contains(&cos_hour_angle) {
+        return None;
+    }
+    let hour_angle = cos_hour_angle.acos().to_degrees();
+    let midnight = noon
+        .date_naive()
+        .and_hms_opt(0, 0, 0)?
+        .and_utc()
+        .timestamp_millis();
+    let at = |minutes: f64| midnight + (minutes * 60_000.0).round() as i64;
+    Some((
+        at(720.0 - 4.0 * (longitude + hour_angle) - equation_of_time),
+        at(720.0 - 4.0 * (longitude - hour_angle) - equation_of_time),
+    ))
+}
+
 pub(crate) fn solar_noon(sunrise: i64, sunset: i64, now: i64, timezone: &str) -> Option<SolarNoon> {
     let zone: Tz = timezone.parse().ok()?;
     let date = timestamp(now)?.with_timezone(&zone).date_naive();
