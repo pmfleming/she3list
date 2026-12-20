@@ -136,7 +136,7 @@ fn legacy_profile(path: &Path) -> bool {
 // .fingerprint/; units live in build/<pkg>/<16 hex>/. A directory holding
 // only .cargo-build-lock (a split build.build-dir) is measured, never a
 // candidate: the artifact directory and its lock are elsewhere.
-fn combined_profile(path: &Path) -> bool {
+pub(crate) fn combined_profile(path: &Path) -> bool {
     owned_file(&path.join(".cargo-lock"))
         && owned_file(&path.join(".cargo-build-lock"))
         && (owned_dir(&path.join("incremental")) || unit_found(&path.join("build")))

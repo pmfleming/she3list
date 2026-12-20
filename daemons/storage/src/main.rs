@@ -77,7 +77,7 @@ fn inventory(config: &storage_daemon::model::Config, scheduled: bool) -> Result<
     let policy = state::policy(config, state::Access::Locked);
     let snapshot = scan::scan(config, &policy, &AtomicBool::new(false))?;
     if scheduled {
-        return state::save(&state::file(config, state::SNAPSHOT), &snapshot);
+        return state::save_snapshot(config, &snapshot);
     }
     println!("{}", serde_json::to_string(&snapshot)?);
     Ok(())

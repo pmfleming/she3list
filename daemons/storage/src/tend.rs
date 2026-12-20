@@ -159,7 +159,7 @@ impl Tend<'_> {
         let proc = self.cleanup.proc;
         let snapshot = scan::scan_with_activity(config, policy, self.cancel, activity, proc)?;
         ensure!(!self.cancel.load(Ordering::Relaxed), "Stopped");
-        state::save(&state::file(config, state::SNAPSHOT), &snapshot)?;
+        state::save_snapshot(config, &snapshot)?;
         Ok(snapshot)
     }
     // The cleanup is already recorded; a failed follow-up inventory leaves

@@ -1,3 +1,4 @@
+use crate::units::{self, Membership, UnitScan};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -210,6 +211,14 @@ pub struct Snapshot {
     pub errors: Vec<String>,
     #[serde(default)]
     pub observation_notes: Vec<String>,
+    // What cold units inside Cargo profiles were measured against; absent
+    // from snapshots of older versions.
+    #[serde(default)]
+    pub unit_scan: Option<UnitScan>,
+    // Which units each band holds: saved privately beside the snapshot by
+    // the scan that measured them, never returned with it.
+    #[serde(skip)]
+    pub membership: Option<Membership>,
 }
 // The filesystem holding home, read when asked. `used` is what the filesystem
 // counts as allocated (blocks − bfree, reserved blocks included); `available`
@@ -243,6 +252,9 @@ pub struct Candidate {
     #[serde(default)]
     pub activity_blocked: bool,
     pub reason: String,
+    // A band's number of cold units; absent on every other candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<usize>,
 }
 // One agent session's temporary files, `<root>/<project slug>/<session id>`.
 // Shown with size and last use, never selected by any plan, trigger, budget
@@ -410,6 +422,7 @@ pub fn replan(
 ) -> Snapshot {
     let mut checked = Snapshot {
         candidates: snapshot.candidates.clone(),
+        unit_scan: snapshot.unit_scan.clone(),
         ..Default::default()
     };
     for c in &mut checked.candidates {
@@ -434,10 +447,12 @@ pub fn replan(
 
 const RETENTION_EXPIRED: &str = "Retention expired";
 // The aggregate budget a kind counts against: 0 shared, 1 project. Completed
-// log batches age out by their own retention and agent sessions wait for the
-// owner; they count against neither.
+// log batches age out by their own retention, agent sessions wait for the
+// owner, and a band's bytes are already its profile's; they count against
+// neither.
 fn budget(kind: &str) -> Option<usize> {
-    (kind != "logs" && !on_request(kind)).then(|| usize::from(project_kind(kind)))
+    (kind != "logs" && !on_request(kind) && !units::band(kind))
+        .then(|| usize::from(project_kind(kind)))
 }
 // Select by age and budgets, then, under pressure, by free space. `available`
 // is the live free space: a plan never reads it from a snapshot.
@@ -461,6 +476,10 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger,
             c.reason = ON_REQUEST.into();
             continue;
         }
+        if units::band(&c.kind) {
+            c.reason = held_band(snapshot.unit_scan.as_ref(), policy).into();
+            continue;
+        }
         let left = budget(&c.kind).map_or(0, |budget| remaining[budget]);
         let (eligible, reason) = decide(c, policy, at, left);
         c.eligible = eligible;
@@ -482,6 +501,16 @@ fn under_pressure(policy: &Policy, trigger: Trigger, available: u64) -> bool {
         Trigger::Shutdown | Trigger::Housekeeping => false,
     }
 }
+// Why a band of cold units is not selected.
+fn held_band(scan: Option<&UnitScan>, policy: &Policy) -> &'static str {
+    if !policy.units_enabled {
+        units::UNITS_OFF
+    } else if scan.is_none_or(|scan| !scan.current(policy)) {
+        units::UNITS_STALE
+    } else {
+        units::UNITS_OFF
+    }
+}
 pub const DISK_SPACE_LOW: &str = "Disk space low";
 // After age and budgets, select further cold candidates, oldest last use
 // first, until the space already selected and the space available reach the
@@ -501,6 +530,7 @@ fn relieve(snapshot: &mut Snapshot, policy: &Policy, at: u64, available: u64) {
             || c.activity_blocked
             || c.kind == "logs"
             || on_request(&c.kind)
+            || units::band(&c.kind)
             || warm
             || policy.pins(&c.path)
         {

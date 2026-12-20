@@ -13,6 +13,8 @@ pub const HISTORY: &str = "history.json";
 const POLICY: &str = "policy.json";
 const RUNNING: &str = "running.json";
 const RESUME: &str = "resume.json";
+// Which units each band of the saved snapshot holds; never in `getState`.
+const UNITS: &str = "units.json";
 
 pub fn directory(config: &Config) -> PathBuf {
     config.home.join(".local/state/storage-daemon")
@@ -76,6 +78,27 @@ fn read_or_none<T: serde::de::DeserializeOwned>(path: &Path, access: Access) -> 
 }
 pub fn snapshot(config: &Config, access: Access) -> Option<Snapshot> {
     read_or_none(&file(config, SNAPSHOT), access)
+}
+// A snapshot, after the unit membership of the scan that measured it. The
+// membership goes first and names its scan: a snapshot that is not saved
+// leaves the previous one, whose bands then find no membership of theirs and
+// are not removed. An unsaved membership does the same and does not stop the
+// inventory. A snapshot replanned from disk carries no membership and keeps
+// the saved one.
+pub fn save_snapshot(config: &Config, snapshot: &Snapshot) -> Result<()> {
+    if let Some(membership) = &snapshot.membership {
+        let path = file(config, UNITS);
+        let saved = if membership.bands.is_empty() {
+            remove_if_present(&path)
+        } else {
+            save(&path, membership)
+        };
+        if let Err(error) = saved {
+            eprintln!("storage-daemon: unit membership not saved: {error:#}");
+            let _ = remove_if_present(&path);
+        }
+    }
+    save(&file(config, SNAPSHOT), snapshot)
 }
 pub fn history(config: &Config, access: Access) -> Vec<Run> {
     read_or_none(&file(config, HISTORY), access).unwrap_or_default()

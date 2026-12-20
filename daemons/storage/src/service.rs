@@ -233,7 +233,7 @@ impl Service {
                 Trigger::Manual,
                 available,
             );
-            state::save(&state::file(&self.config, state::SNAPSHOT), snapshot)?;
+            state::save_snapshot(&self.config, snapshot)?;
         }
         Ok(json!({"policy": stored.policy}))
     }
@@ -288,7 +288,7 @@ impl Service {
             Err(error) => return (None, Err(error)),
         };
         let result = scan::scan(config, policy, &self.cancel).and_then(|snapshot| {
-            state::save(&state::file(config, state::SNAPSHOT), &snapshot)?;
+            state::save_snapshot(config, &snapshot)?;
             Ok(snapshot)
         });
         (finished, result)

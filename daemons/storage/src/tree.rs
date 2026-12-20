@@ -64,9 +64,9 @@ pub(crate) struct Summary {
     pub bytes: u64,
 }
 impl Summary {
-    // One measured entry: its last use (`used` is a counted atime, else 0),
-    // its last write and its identity.
-    fn observe(&mut self, digest: &mut Fingerprint, path: &Path, meta: &Metadata, used: i64) {
+    // One measured entry: its last use, its last write and its identity.
+    fn observe(&mut self, digest: &mut Fingerprint, path: &Path, meta: &Metadata) {
+        let used = read_at(path, meta);
         self.newest = self
             .newest
             .max(stamp(meta.mtime().max(meta.ctime()).max(used)));
@@ -75,6 +75,47 @@ impl Summary {
                 .max(stamp_ns(meta.ctime(), meta.ctime_nsec())),
         );
         digest.entry(path, meta);
+    }
+}
+// The atime that counts as a use: a regular file's, never a directory's (see
+// `newest`) nor a log batch's completion marker, which this daemon reads.
+fn read_at(path: &Path, meta: &Metadata) -> i64 {
+    let marker = path
+        .file_name()
+        .is_some_and(|n| n == ".storage-completed.json");
+    if meta.is_file() && !marker {
+        meta.atime()
+    } else {
+        0
+    }
+}
+// A subtree's summary, built from the entries a larger traversal visits. The
+// traversal visits a subtree contiguously and in the order it would visit it
+// alone, so this is what measuring the subtree alone finds, except `bytes`:
+// directories and files without other hard links, the blocks that removing
+// the subtree actually frees.
+pub(crate) struct Digest {
+    summary: Summary,
+    digest: Fingerprint,
+}
+impl Digest {
+    pub(crate) fn new() -> Self {
+        Self {
+            summary: Summary::default(),
+            digest: Fingerprint::new(),
+        }
+    }
+    pub(crate) fn entry(&mut self, path: &Path, meta: &Metadata) {
+        self.summary.observe(&mut self.digest, path, meta);
+        if meta.is_dir() || meta.nlink() <= 1 {
+            self.summary.bytes += meta.blocks() * 512;
+        }
+    }
+    pub(crate) fn finish(self) -> Summary {
+        Summary {
+            fingerprint: self.digest.0,
+            ..self.summary
+        }
     }
 }
 // A measured tree with every entry kept, for cleanup to revalidate and remove.
@@ -138,6 +179,17 @@ pub(crate) fn measure(
 ) -> Result<Summary> {
     traverse(path, kind, (cancel, deadline), first, &mut |_, _| {})
 }
+// The same, also showing `visit` every entry once checked, in traversal order.
+pub(crate) fn measure_visiting(
+    path: &Path,
+    kind: &str,
+    (cancel, deadline): (&AtomicBool, Instant),
+    first: &mut dyn FnMut(&Metadata) -> bool,
+    visit: &mut dyn FnMut(&Path, &Metadata),
+) -> Result<Summary> {
+    let mut visit = |path: PathBuf, meta: Metadata| visit(&path, &meta);
+    traverse(path, kind, (cancel, deadline), first, &mut visit)
+}
 // The one sorted, validated traversal behind tree() and measure(), so a scan's
 // fingerprint is the one cleanup measures again. `visit` receives each entry
 // once checked, every directory before its contents and files grouped by
@@ -169,7 +221,7 @@ fn traverse(
             dm.is_dir() && !dm.file_type().is_symlink() && dm.dev() == device && owned(&directory),
             "Unsafe artifact directory"
         );
-        result.observe(&mut digest, &directory, &dm, 0);
+        result.observe(&mut digest, &directory, &dm);
         result.bytes += dm.blocks() * 512;
         let mut children: Vec<_> = fs::read_dir(&directory)?.collect::<std::io::Result<_>>()?;
         children.sort_by_key(|e| e.file_name());
@@ -197,13 +249,7 @@ fn traverse(
                 meta.is_file() || (links && symlink) || special_allowed(kind, &meta),
                 "Special file in artifact"
             );
-            let counted = meta.is_file() && name != ".storage-completed.json";
-            result.observe(
-                &mut digest,
-                &path,
-                &meta,
-                if counted { meta.atime() } else { 0 },
-            );
+            result.observe(&mut digest, &path, &meta);
             if meta.nlink() <= 1 || first(&meta) {
                 result.bytes += meta.blocks() * 512;
             }

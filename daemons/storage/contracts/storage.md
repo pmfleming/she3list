@@ -176,6 +176,36 @@ Pinned paths are never selected. Nix store/GC, system temporary files (agent
 sessions aside, below), journals, browser profiles, SDKs and updater rollback
 generations keep their existing owners.
 
+Cold units inside Cargo profiles. One build makes a whole profile new, while
+units no build reads any more pile up inside it, so every recognized profile
+(kinds `cargo` and `cargo-shared`) gets at most two aggregate candidates, its
+bands, measured by the profile's own inventory walk:
+- `cargo-units` at `<profile>/build`, Cargo 1.100's layout only: each
+  `build/<pkg>/<16 hex>/` directory is a unit, never one holding `run/` (a
+  build-script run, whose output Cargo does not rebuild once removed while its
+  fingerprint remains); anything else in `build/` is no unit;
+- `cargo-incremental` at `<profile>/incremental`, either layout: each
+  `incremental/<name>/` directory is a unit.
+A unit is cold when its last use (as for any candidate) is at least
+`unit_retention_days`, and never less than `warm_hours`, before the scan. A band
+exists only with cold units. Its `project` is the profile's owner, `units` the
+number of cold units (absent on every other candidate), `newest` the newest last
+use among them, and `bytes` what removing them frees: directories and files
+without other hard links (a final artifact hard-linked at the profile root keeps
+its blocks). Band bytes are part of their profile's bytes and add to no usage
+row. No band is measured on a filesystem mounted `noatime` (an observation note
+says so), since reads are never recorded there; `relatime` records a read about
+once a day. Bands have their own limit of 4,096, apart from the 4,096 other
+candidates, and all bands together list at most 100,000 units, the coldest
+first (beyond that the inventory is incomplete). `snapshot.unit_scan` is
+`{revision, unit_retention_days, warm_hours}`: what the bands were measured
+against, and the scan whose membership they use. Which units a band holds
+(each unit's place in the band, fingerprint and bytes) is saved privately in
+`units.json` in the state directory before the snapshot it belongs to, keyed by
+that scan, and is never returned by `storage.getState`; a scan without bands
+removes it. Bands are measured and shown, never selected yet: `reason` "Unit
+pruning is off".
+
 Agent sessions' temporary files are shown and deleted only by hand. Under the
 built-in root `/tmp/claude-<uid>` (the daemon's own uid; the configuration's
 `agent_scratch` can only turn it off with null or name another `claude-<uid>`

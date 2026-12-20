@@ -9,10 +9,11 @@ use crate::{
         now, plan, project_kind, revision,
     },
     tree::{self, Summary},
+    units::{self, Collector, Membership, Unit, UnitScan},
 };
 use anyhow::Result;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::{self, Metadata},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -24,6 +25,19 @@ pub fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Sna
     scan_with_activity(config, policy, cancel, &active, Path::new("/proc"))
 }
 
+// What a scan consults besides the files themselves. Tests stand in for
+// each; nothing outside this crate can.
+#[derive(Clone, Copy)]
+pub(crate) struct Probes<'a> {
+    // Whether an ecosystem's tools run.
+    pub(crate) activity: &'a dyn Fn(&str) -> bool,
+    // Where the processes that may use an agent session are listed.
+    pub(crate) proc: &'a Path,
+    // The time the scan judges last use against.
+    pub(crate) at: u64,
+    // Whether the filesystem holding a path records reads.
+    pub(crate) atime: &'a dyn Fn(&Path) -> bool,
+}
 // `activity` tells whether an ecosystem's tools run; `proc` lists the
 // processes that may use an agent session.
 pub(crate) fn scan_with_activity(
@@ -33,7 +47,27 @@ pub(crate) fn scan_with_activity(
     activity: &dyn Fn(&str) -> bool,
     proc: &Path,
 ) -> Result<Snapshot> {
-    scan_with_observation_budget(config, policy, cancel, 100_000, (activity, proc))
+    let probes = Probes {
+        activity,
+        proc,
+        at: now(),
+        atime: &records_reads,
+    };
+    scan_probed(config, policy, cancel, probes)
+}
+pub(crate) fn scan_probed(
+    config: &Config,
+    policy: &Policy,
+    cancel: &AtomicBool,
+    probes: Probes,
+) -> Result<Snapshot> {
+    scan_with_observation_budget(config, policy, cancel, 100_000, probes)
+}
+// A filesystem mounted noatime never records a read, so a unit's last use
+// cannot be known there; one whose mount flags cannot be read counts as such.
+fn records_reads(path: &Path) -> bool {
+    use rustix::fs::StatVfsMountFlags;
+    rustix::fs::statvfs(path).is_ok_and(|fs| !fs.f_flag.contains(StatVfsMountFlags::NOATIME))
 }
 
 fn scan_with_observation_budget(
@@ -41,14 +75,15 @@ fn scan_with_observation_budget(
     policy: &Policy,
     cancel: &AtomicBool,
     observation_entries: usize,
-    (activity, proc): (&dyn Fn(&str) -> bool, &Path),
+    probes: Probes,
 ) -> Result<Snapshot> {
     config.validate()?;
-    let started = now();
+    let started = probes.at;
+    let revision = revision();
     let disk = space(&config.home)?;
     let mut scanner = Scanner {
         result: Snapshot {
-            revision: revision(),
+            revision: revision.clone(),
             scanned_at: started,
             complete: true,
             filesystem_total: disk.total,
@@ -67,11 +102,20 @@ fn scan_with_observation_budget(
         partial: BTreeSet::new(),
         unreadable: BTreeMap::new(),
         entry_limit: 5_000_000,
-        activity,
-        proc,
+        activity: probes.activity,
+        proc: probes.proc,
         processes: None,
         caches: 0,
         sessions: 0,
+        units: Units {
+            at: started,
+            bound: units::bound(policy),
+            atime: probes.atime,
+            recorded: HashMap::new(),
+            bands: 0,
+            room: MAX_UNITS,
+            membership: BTreeMap::new(),
+        },
     };
     scanner.workspaces(&config.workspace_roots)?;
     scanner.shared_caches();
@@ -85,7 +129,14 @@ fn scan_with_observation_budget(
         scanner.agent_scratch(root)?;
     }
     scanner.observe(&config.observation_roots, observation_entries)?;
+    let bands = std::mem::take(&mut scanner.units.membership);
     let mut result = scanner.finish();
+    result.unit_scan = Some(UnitScan::new(&revision, policy));
+    result.membership = Some(Membership {
+        revision,
+        scanned_at: started,
+        bands,
+    });
     let available = result.filesystem_available;
     plan(&mut result, policy, started, Trigger::Manual, available);
     Ok(result)
@@ -130,10 +181,31 @@ struct Scanner<'a> {
     // Candidates so far: caches, and agent sessions, each with its own limit.
     caches: usize,
     sessions: usize,
+    units: Units<'a>,
 }
-// Each limit keeps the snapshot well inside the 16 MiB reply.
+// Cold units inside Cargo profiles, gathered while their profiles are
+// measured.
+struct Units<'a> {
+    // The scan's time, and how long a unit must be unused to be cold.
+    at: u64,
+    bound: u64,
+    atime: &'a dyn Fn(&Path) -> bool,
+    // Whether each device seen so far records reads.
+    recorded: HashMap<u64, bool>,
+    // Bands so far, and units the membership can still hold.
+    bands: usize,
+    room: usize,
+    membership: BTreeMap<PathBuf, Vec<Unit>>,
+}
+// Each limit keeps the snapshot well inside the 16 MiB reply. Bands have
+// their own limit, apart from the other caches, so that a machine with many
+// profiles never loses whole caches to them: at most two per profile.
 const MAX_CACHES: usize = 4096;
 const MAX_SESSIONS: usize = 4096;
+const MAX_BANDS: usize = 4096;
+// Every band's units together, keeping the private membership file under a
+// few megabytes (about 80 bytes a unit); the coldest units are kept.
+const MAX_UNITS: usize = 100_000;
 impl Scanner<'_> {
     fn workspaces(&mut self, roots: &[PathBuf]) -> Result<()> {
         let mut roots = roots.to_vec();
@@ -296,7 +368,8 @@ impl Scanner<'_> {
             newest: now(),
             ..Default::default()
         };
-        match self.measure(path, kind) {
+        let mut collector = self.collector(path, kind);
+        match self.measure(path, kind, collector.as_mut()) {
             Ok(summary) => {
                 candidate.newest = summary.newest;
                 candidate.fingerprint = summary.fingerprint;
@@ -308,6 +381,7 @@ impl Scanner<'_> {
                 self.hold_back(&mut candidate);
             }
             Err(error) => {
+                collector = None;
                 candidate.reason = error.to_string();
                 candidate.protected = true;
                 self.error(format!("{}: {error}", path.display()));
@@ -316,20 +390,83 @@ impl Scanner<'_> {
         }
         self.counted(path);
         self.result.candidates.push(candidate);
+        if let Some(collector) = collector {
+            self.bands(collector, project);
+        }
     }
-    // One streaming traversal: nothing per entry is kept. Hard links first
-    // seen by a traversal that then fails are forgotten again, so the walk
-    // that measures the refused tree instead still counts them.
-    fn measure(&mut self, path: &Path, kind: &str) -> Result<Summary> {
-        let (cancel, deadline) = (self.cancel, self.deadline);
+    // A Cargo profile's units are measured with it, where reads are recorded.
+    fn collector(&mut self, path: &Path, kind: &str) -> Option<Collector> {
+        if !matches!(kind, "cargo" | "cargo-shared") {
+            return None;
+        }
+        let device = fs::symlink_metadata(path).ok()?.dev();
+        let atime = self.units.atime;
+        let mut fresh = false;
+        let recorded = *self.units.recorded.entry(device).or_insert_with(|| {
+            fresh = true;
+            atime(path)
+        });
+        if fresh && !recorded && self.result.observation_notes.len() < 16 {
+            let note = format!(
+                "No cold units measured on the filesystem holding {}: it does not record reads (noatime)",
+                path.display()
+            );
+            self.result.observation_notes.push(note);
+        }
+        recorded.then(|| Collector::new(path))
+    }
+    // A profile's cold bands, after the profile itself. Their bytes are the
+    // profile's: they add to no usage row.
+    fn bands(&mut self, collector: Collector, project: &Path) {
+        let (at, bound) = (self.units.at, self.units.bound);
+        let (bands, limited) = collector.bands(at, bound, &mut self.units.room);
+        if limited {
+            self.error("Unit limit reached: the coldest units are listed".into());
+        }
+        for band in bands {
+            if self.units.bands >= MAX_BANDS {
+                self.error("Band limit reached".into());
+                return;
+            }
+            self.units.bands += 1;
+            self.result.candidates.push(Candidate {
+                path: band.path.clone(),
+                project: project.into(),
+                kind: band.kind.into(),
+                bytes: band.bytes,
+                newest: band.newest,
+                units: Some(band.units.len()),
+                ..Default::default()
+            });
+            self.units.membership.insert(band.path, band.units);
+        }
+    }
+    // One streaming traversal: nothing per entry is kept but what `units`
+    // gathers. Hard links first seen by a traversal that then fails are
+    // forgotten again, so the walk that measures the refused tree instead
+    // still counts them.
+    fn measure(
+        &mut self,
+        path: &Path,
+        kind: &str,
+        units: Option<&mut Collector>,
+    ) -> Result<Summary> {
+        let bounds = (self.cancel, self.deadline);
         let mut sighted = vec![];
-        let result = tree::measure(path, kind, cancel, deadline, &mut |meta| {
+        let mut first = |meta: &Metadata| {
             let first = self.first(meta);
             if first {
                 sighted.push((meta.dev(), meta.ino()));
             }
             first
-        });
+        };
+        let result = match units {
+            Some(units) => {
+                let mut visit = |path: &Path, meta: &Metadata| units.visit(path, meta);
+                tree::measure_visiting(path, kind, bounds, &mut first, &mut visit)
+            }
+            None => tree::measure(path, kind, bounds.0, bounds.1, &mut first),
+        };
         if result.is_err() {
             for inode in sighted {
                 self.seen.remove(&inode);
@@ -606,7 +743,12 @@ mod tests {
             &c.policy,
             &AtomicBool::new(false),
             1,
-            (&active, std::path::Path::new("/proc")),
+            super::Probes {
+                activity: &active,
+                proc: std::path::Path::new("/proc"),
+                at: crate::model::now(),
+                atime: &|_| true,
+            },
         )
         .unwrap();
         assert!(limited.complete && limited.errors.is_empty());
