@@ -118,6 +118,12 @@ pub struct Policy {
     pub retention_days: u64,
     pub log_retention_days: u64,
     pub excluded_projects: Vec<PathBuf>,
+    // Removing cold units from inside Cargo profiles that are still in use,
+    // on every trigger: its own opt-in, off like the unattended ones.
+    pub units_enabled: bool,
+    // A unit is cold once unused for this long. Atime is recorded about once
+    // a day (relatime), so two days is the shortest span that can be proven.
+    pub unit_retention_days: u64,
 }
 impl Default for Policy {
     fn default() -> Self {
@@ -132,6 +138,8 @@ impl Default for Policy {
             retention_days: 14,
             log_retention_days: 30,
             excluded_projects: vec![],
+            units_enabled: false,
+            unit_retention_days: 7,
         }
     }
 }
@@ -162,7 +170,8 @@ impl Policy {
         ensure!(
             (1..=720).contains(&self.warm_hours)
                 && (1..=365).contains(&self.retention_days)
-                && (1..=365).contains(&self.log_retention_days),
+                && (1..=365).contains(&self.log_retention_days)
+                && (2..=365).contains(&self.unit_retention_days),
             "Invalid retention"
         );
         ensure!(
@@ -175,11 +184,12 @@ impl Policy {
         );
         Ok(())
     }
-    // The same limits with every unattended deletion off.
+    // The same limits with every opt-in deletion off.
     pub(crate) fn attended_only(&self) -> Self {
         Self {
             shutdown_enabled: false,
             auto_enabled: false,
+            units_enabled: false,
             ..self.clone()
         }
     }
