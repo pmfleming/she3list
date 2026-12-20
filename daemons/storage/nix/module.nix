@@ -19,6 +19,9 @@ let
     ".cargo/registry/cache"
     ".cargo/registry/src"
   ];
+  # /tmp stays read-only for the units: agent sessions' temporary files
+  # (/tmp/claude-<uid>) are measured there but removed only on the owner's
+  # request, by the session daemon.
   writable = cfg.workspaceRoots ++ shared ++ [ state ];
   environment.STORAGE_DAEMON_CONFIG = "/etc/storage-daemon.json";
   limits = {

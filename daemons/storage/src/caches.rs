@@ -1,6 +1,6 @@
 // What counts as a reclaimable cache, and whether it is safe to touch now:
 // recognized layouts, native locks, tracked source and running tools.
-use crate::model::{Candidate, Config, has_parent_dir, now};
+use crate::model::{AGENT_SCRATCH, Candidate, Config, has_parent_dir, now};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{FlockOperation, Mode, OFlags};
 use std::{
@@ -271,6 +271,9 @@ fn recognize(config: &Config, candidate: &Candidate, cargo: fn(&Path) -> bool) -
         "cargo-aux" => config.in_workspace(path) && auxiliary(path),
         "node-modules" => config.in_workspace(path) && node_modules(path),
         "cargo-shared" => path.starts_with(home(RQLENS_HELPERS)) && cargo(path),
+        AGENT_SCRATCH => {
+            (config.agent_scratch.as_deref()).is_some_and(|root| agent_session(root, path))
+        }
         "cargo-registry" => {
             parent_is(".cargo/registry/cache")
                 || path.parent().and_then(Path::parent)
@@ -282,6 +285,91 @@ fn recognize(config: &Config, candidate: &Candidate, cargo: fn(&Path) -> bool) -
                 .any(|(suffix, family)| *family == kind && parent_is(suffix))
                 && shared_cache_entry(kind, path)
         }
+    }
+}
+// An agent session's directory, `<root>/<project slug>/<session id>`: the
+// root, the slug and the session each this user's directory and never a
+// symlink, and the session named by a canonical (lowercase) UUID. Anything
+// else under the root is only measured.
+pub(crate) fn agent_session(root: &Path, path: &Path) -> bool {
+    let Some(slug) = path.parent() else {
+        return false;
+    };
+    slug.parent() == Some(root)
+        && path.file_name().is_some_and(|name| uuid(name.as_bytes()))
+        && [root, slug, path].into_iter().all(owned_dir)
+}
+fn uuid(name: &[u8]) -> bool {
+    name.len() == 36
+        && name.iter().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => *b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(b),
+        })
+}
+// What this user's processes refer to: their command lines, working
+// directories and open files, read once from a proc directory.
+#[derive(Debug, Default)]
+pub(crate) struct Processes {
+    commands: Vec<Vec<u8>>,
+    paths: Vec<PathBuf>,
+    // Something of one of this user's processes could not be read; nothing
+    // can then be shown unused.
+    unknown: bool,
+}
+impl Processes {
+    pub(crate) fn read(proc: &Path) -> Self {
+        let mut processes = Self::default();
+        let Ok(entries) = fs::read_dir(proc) else {
+            processes.unknown = true;
+            return processes;
+        };
+        let me = std::process::id().to_string();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let pid = name.to_string_lossy();
+            let path = entry.path();
+            if pid.parse::<u32>().is_err() || pid == me || !owned(&path) {
+                continue;
+            }
+            processes.unknown |= processes.add(&path).is_err();
+        }
+        processes
+    }
+    // One process. A process that exited meanwhile is simply gone; anything
+    // else that cannot be read is an error.
+    fn add(&mut self, process: &Path) -> std::io::Result<()> {
+        let gone = |error: std::io::Error| match error.kind() {
+            std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        };
+        match fs::read(process.join("cmdline")) {
+            Ok(command) => self.commands.push(command),
+            Err(error) => return gone(error),
+        }
+        match fs::read_link(process.join("cwd")) {
+            Ok(cwd) => self.paths.push(cwd),
+            Err(error) => gone(error)?,
+        }
+        let descriptors = match fs::read_dir(process.join("fd")) {
+            Ok(descriptors) => descriptors,
+            Err(error) => return gone(error),
+        };
+        for descriptor in descriptors {
+            match fs::read_link(descriptor?.path()) {
+                Ok(target) => self.paths.push(target),
+                Err(error) => gone(error)?,
+            }
+        }
+        Ok(())
+    }
+    // Whether a process names the session's id on its command line, or works
+    // or holds a file inside its directory. Unknown counts as in use.
+    pub(crate) fn using(&self, session: &Path) -> bool {
+        let id = session.file_name().map_or(&[][..], |name| name.as_bytes());
+        self.unknown
+            || id.is_empty()
+            || (self.commands.iter()).any(|command| command.windows(id.len()).any(|w| w == id))
+            || self.paths.iter().any(|path| path.starts_with(session))
     }
 }
 // A lock held for a removal, and the path it was opened at.

@@ -1,11 +1,12 @@
 use crate::{
     caches::{
-        RQLENS_HELPERS, SHARED_CACHES, active, build_output, completed_logs, enclosing_repository,
-        native_locks, owned, owned_dirs, quality_runs, repository, shared_cache_entry, tracked,
+        Processes, RQLENS_HELPERS, SHARED_CACHES, active, agent_session, build_output,
+        completed_logs, enclosing_repository, native_locks, owned, owned_dirs, quality_runs,
+        repository, shared_cache_entry, tracked,
     },
     model::{
-        Candidate, Config, Policy, Snapshot, Space, Trigger, Usage, now, plan, project_kind,
-        revision,
+        AGENT_SCRATCH, Candidate, Config, Policy, SESSION_IN_USE, Snapshot, Space, Trigger, Usage,
+        now, plan, project_kind, revision,
     },
     tree::{self, Summary},
 };
@@ -20,16 +21,19 @@ use std::{
 };
 
 pub fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
-    scan_with_activity(config, policy, cancel, &active)
+    scan_with_activity(config, policy, cancel, &active, Path::new("/proc"))
 }
 
+// `activity` tells whether an ecosystem's tools run; `proc` lists the
+// processes that may use an agent session.
 pub(crate) fn scan_with_activity(
     config: &Config,
     policy: &Policy,
     cancel: &AtomicBool,
     activity: &dyn Fn(&str) -> bool,
+    proc: &Path,
 ) -> Result<Snapshot> {
-    scan_with_observation_budget(config, policy, cancel, 100_000, activity)
+    scan_with_observation_budget(config, policy, cancel, 100_000, (activity, proc))
 }
 
 fn scan_with_observation_budget(
@@ -37,7 +41,7 @@ fn scan_with_observation_budget(
     policy: &Policy,
     cancel: &AtomicBool,
     observation_entries: usize,
-    activity: &dyn Fn(&str) -> bool,
+    (activity, proc): (&dyn Fn(&str) -> bool, &Path),
 ) -> Result<Snapshot> {
     config.validate()?;
     let started = now();
@@ -64,6 +68,10 @@ fn scan_with_observation_budget(
         unreadable: BTreeMap::new(),
         entry_limit: 5_000_000,
         activity,
+        proc,
+        processes: None,
+        caches: 0,
+        sessions: 0,
     };
     scanner.workspaces(&config.workspace_roots)?;
     scanner.shared_caches();
@@ -71,6 +79,10 @@ fn scan_with_observation_budget(
     let helpers = config.home.join(RQLENS_HELPERS);
     if helpers.exists() {
         scanner.walk(&helpers, &helpers, "shared", true)?;
+    }
+    // Before observation, which would otherwise count it as /tmp.
+    if let Some(root) = &config.agent_scratch {
+        scanner.agent_scratch(root)?;
     }
     scanner.observe(&config.observation_roots, observation_entries)?;
     let mut result = scanner.finish();
@@ -112,7 +124,16 @@ struct Scanner<'a> {
     unreadable: BTreeMap<PathBuf, usize>,
     entry_limit: usize,
     activity: &'a dyn Fn(&str) -> bool,
+    proc: &'a Path,
+    // What this user's processes use, read once for every agent session.
+    processes: Option<Processes>,
+    // Candidates so far: caches, and agent sessions, each with its own limit.
+    caches: usize,
+    sessions: usize,
 }
+// Each limit keeps the snapshot well inside the 16 MiB reply.
+const MAX_CACHES: usize = 4096;
+const MAX_SESSIONS: usize = 4096;
 impl Scanner<'_> {
     fn workspaces(&mut self, roots: &[PathBuf]) -> Result<()> {
         let mut roots = roots.to_vec();
@@ -158,6 +179,23 @@ impl Scanner<'_> {
                 self.candidate(&path, &sources, "cargo-registry");
             }
         }
+    }
+    // Agent sessions' temporary files: every session directory is a
+    // candidate, its own owner, removed only on request. Everything else
+    // under the root is measured as one usage row.
+    fn agent_scratch(&mut self, root: &Path) -> Result<()> {
+        if !owned(root) || !root.is_dir() {
+            return Ok(());
+        }
+        self.processes = Some(Processes::read(self.proc));
+        for slug in owned_dirs(root) {
+            for session in owned_dirs(&slug) {
+                if agent_session(root, &session) {
+                    self.candidate(&session, &session, AGENT_SCRATCH);
+                }
+            }
+        }
+        self.walk(root, root, AGENT_SCRATCH_USAGE, false)
     }
     // These owners retain deletion policy; this daemon supplies measurement only.
     // Their traversal cannot consume the workspace discovery budget or turn
@@ -238,10 +276,19 @@ impl Scanner<'_> {
         }
     }
     fn candidate(&mut self, path: &Path, project: &Path, kind: &str) {
-        if self.result.candidates.len() >= 4096 {
-            self.error("Candidate limit reached".into());
+        let (count, limit, refusal) = match kind {
+            AGENT_SCRATCH => (
+                &mut self.sessions,
+                MAX_SESSIONS,
+                "Agent session limit reached",
+            ),
+            _ => (&mut self.caches, MAX_CACHES, "Candidate limit reached"),
+        };
+        if *count >= limit {
+            self.error(refusal.into());
             return;
         }
+        *count += 1;
         let mut candidate = Candidate {
             path: path.into(),
             project: project.into(),
@@ -254,15 +301,9 @@ impl Scanner<'_> {
                 candidate.newest = summary.newest;
                 candidate.fingerprint = summary.fingerprint;
                 candidate.bytes = summary.bytes;
-                let category =
-                    if project.to_string_lossy().contains("/.cache/") || !project_kind(kind) {
-                        "shared"
-                    } else {
-                        "projects"
-                    };
                 *self
                     .usage
-                    .entry((project.into(), category.into()))
+                    .entry(usage_row(path, project, kind))
                     .or_default() += summary.bytes;
                 self.hold_back(&mut candidate);
             }
@@ -307,6 +348,15 @@ impl Scanner<'_> {
         if (self.activity)(&candidate.kind) {
             candidate.reason = "Active ecosystem tools".into();
             candidate.activity_blocked = true;
+        }
+        if candidate.kind == AGENT_SCRATCH {
+            let processes = self.processes.as_ref();
+            if processes.is_none_or(|p| p.using(&candidate.path)) {
+                candidate.reason = SESSION_IN_USE.into();
+                candidate.activity_blocked = true;
+            }
+            // Outside every workspace: no checkout owns it.
+            return;
         }
         if self.tracked_inside(&candidate.path) {
             candidate.reason = "Tracked source or unavailable Git inventory".into();
@@ -429,6 +479,22 @@ impl Scanner<'_> {
     }
 }
 
+// The usage row a candidate's bytes count towards. Agent sessions count
+// towards their root's one row rather than a row each.
+const AGENT_SCRATCH_USAGE: &str = "agent scratch";
+fn usage_row(path: &Path, project: &Path, kind: &str) -> (PathBuf, String) {
+    if kind == AGENT_SCRATCH {
+        let root = path.parent().and_then(Path::parent).unwrap_or(path);
+        return (root.into(), AGENT_SCRATCH_USAGE.into());
+    }
+    let category = if project.to_string_lossy().contains("/.cache/") || !project_kind(kind) {
+        "shared"
+    } else {
+        "projects"
+    };
+    (project.into(), category.into())
+}
+
 // At most `room` sorted child paths of a directory, and whether that is all.
 fn listing(path: &Path, room: usize) -> std::io::Result<(Vec<PathBuf>, bool)> {
     let mut children: Vec<_> = fs::read_dir(path)?
@@ -482,6 +548,7 @@ mod tests {
             workspace_roots: vec![projects.clone()],
             // Both overlap what cleanup inventory measures already.
             observation_roots: vec![cache.clone(), projects.clone()],
+            agent_scratch: None,
             policy: Policy::default(),
         };
         let result = scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
@@ -521,6 +588,7 @@ mod tests {
             home,
             workspace_roots: vec![projects],
             observation_roots: vec![observation.clone()],
+            agent_scratch: None,
             policy: Policy::default(),
         };
         let usage = |snapshot: &crate::model::Snapshot| {
@@ -533,9 +601,14 @@ mod tests {
         if !rustix::process::getuid().is_root() {
             assert_eq!(usage(&result).1, 1);
         }
-        let limited =
-            scan_with_observation_budget(&c, &c.policy, &AtomicBool::new(false), 1, &active)
-                .unwrap();
+        let limited = scan_with_observation_budget(
+            &c,
+            &c.policy,
+            &AtomicBool::new(false),
+            1,
+            (&active, std::path::Path::new("/proc")),
+        )
+        .unwrap();
         assert!(limited.complete && limited.errors.is_empty());
         assert_eq!(limited.candidates.len(), 1);
         assert!(!limited.observation_notes.is_empty());

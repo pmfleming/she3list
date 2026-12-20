@@ -32,7 +32,10 @@ async fn transport_child() {
     let config = home.path().join("config.json");
     std::fs::write(
         &config,
-        serde_json::to_vec(&json!({"home":home.path(),"workspace_roots":[projects]})).unwrap(),
+        serde_json::to_vec(
+            &json!({"home":home.path(),"workspace_roots":[projects],"agent_scratch":null}),
+        )
+        .unwrap(),
     )
     .unwrap();
     struct Server(std::process::Child);
@@ -163,7 +166,7 @@ async fn transport_child() {
     // Admission, unknown members and unsupported streams answer with codes.
     let code =
         |reply: String| serde_json::from_str::<Value>(&reply).unwrap()["error"]["code"].clone();
-    let oversized = " ".repeat(65537);
+    let oversized = " ".repeat(1024 * 1024 + 1);
     let reply: String = proxy
         .call("Call", &("storage.getState", oversized))
         .await

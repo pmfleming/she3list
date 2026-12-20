@@ -8,7 +8,7 @@ The session bus is `org.laufan.StorageDaemon`, path `/org/laufan/StorageDaemon`,
 interface `org.laufan.StorageDaemon1`. `Call(method, paramsJson)` returns the shared
 `storage-api` v1 envelope. The framework JSONL bridge is `storage-daemon client`.
 There are no event streams. The open panel polls cached state; polling never scans
-or deletes. Bus admission limits requests to 64 KiB, replies/state to 16 MiB and
+or deletes. Bus admission limits requests to 1 MiB, replies/state to 16 MiB and
 concurrent callers to 16. Methods reject unknown parameters.
 
 | Method | Parameters | Effect |
@@ -24,7 +24,7 @@ concurrent callers to 16. Methods reject unknown parameters.
 | Parameter | Type | Meaning |
 | --- | --- | --- |
 | `revision` | string, required | The reviewed preview's `snapshot.revision` |
-| `owners` | array of absolute paths, optional | Candidate `project` values. Only these owners' selected candidates are removed and only their interrupted removals are finished; every other owner's interrupted marker is kept exactly as it was. Absent (or null) means every owner |
+| `owners` | array of absolute paths, optional | Candidate `project` values. Only these owners' selected candidates, and their agent sessions (see below), are removed and only their interrupted removals are finished; every other owner's interrupted marker is kept exactly as it was. Absent (or null) means every owner except agent sessions |
 
 The request is checked before it is accepted, under the operation lock and
 against the persisted preview and policy, not the view the panel last polled
@@ -49,7 +49,8 @@ structural/source protection remains final until a fresh scan.
 
 Every cleanup has one trigger, recorded as its history row's `trigger`: `manual`,
 `shutdown`, `pressure` or `housekeeping`. Manual cleanup removes only what is
-still selected in the reviewed preview. The unattended triggers plan from the
+still selected in the reviewed preview, plus the agent sessions it names. The
+unattended triggers never touch an agent session. The unattended triggers plan from the
 measured candidates themselves, never from a manual selection, and recheck locks
 and tools at removal instead of honoring scan-time activity. Shutdown needs
 `shutdown_enabled`; pressure and housekeeping need `auto_enabled`. Removal time
@@ -169,8 +170,41 @@ still rejects them.
 Budgets are soft and apply across candidates, including protected candidates.
 Completed log batches count against neither budget; only their own retention
 selects them.
-Pinned paths are never selected. Nix store/GC, system temporary files, journals,
-browser profiles, SDKs and updater rollback generations keep their existing owners.
+Pinned paths are never selected. Nix store/GC, system temporary files (agent
+sessions aside, below), journals, browser profiles, SDKs and updater rollback
+generations keep their existing owners.
+
+Agent sessions' temporary files are shown and deleted only by hand. Under the
+built-in root `/tmp/claude-<uid>` (the daemon's own uid; the configuration's
+`agent_scratch` can only turn it off with null or name another `claude-<uid>`
+directory, for tests), each `<root>/<project slug>/<session id>` directory is
+one candidate of kind `agent-scratch`, at most 4,096 of them, apart from the
+4,096 other candidates. The root, slug and session must be this user's
+directories, never symlinks, and the session id a lowercase canonical UUID;
+everything else under the root (other names, other depths, files, symlinks)
+is only measured, in one usage row for the root with category
+`agent scratch`, where the sessions' bytes count too. A session candidate's
+`project` is its own `path`, so a request can name exactly one session, or
+every session not in use in one call. `bytes` and `newest` (last use) are
+measured as for any candidate. It is never `eligible`: no trigger, budget,
+age or free space selects it, it counts against no budget and towards no
+pressure projection, and it never adds to the "reclaimable now" figures
+computed from `eligible`. Its `reason` is "Removed only on request", or, with
+`activity_blocked` true, "In use by an agent session": a process of this user
+names the session id on its command line, or has its working directory or an
+open file inside the session directory (read from `/proc/<pid>/cmdline`,
+`cwd` and `fd/*`; anything unreadable of this user's own processes counts as
+in use, for every session). It is removed only by `storage.clean` naming its
+`project` in `owners`, by the session daemon (the units cannot write `/tmp`),
+and is refused with "In use by an agent session" if in use at that moment;
+there is no native lock, and the warm window does not hold an explicit request
+back, while "Artifact changed since scan" still does. Inside a session,
+symlinks, sockets, FIFOs, source manifests, lock files and nested Git
+repositories are all unlinked, never followed or traversed through a link,
+under the usual owned, same-device, no-follow directory-handle and per-file
+identity rules; tracked-source protection does not apply (no workspace
+encloses it). The session directory itself is removed once empty. An
+interrupted session removal is finished only by a request naming it again.
 
 Completed log batches require a producer-owned directory containing only `.log`,
 `.jsonl`, `.storage.lock` and `.storage-completed.json`. The producer must hold the
@@ -222,7 +256,9 @@ exit on SIGTERM). `cargo clippy --all-targets -- -D warnings`; Shelllist's
 `tst_storage.qml` covers explicit cleanup, cancellation, bounded delegates and
 policy save/discard/acknowledgement. Tests never clean the user's real artifacts.
 Activity fixtures exercise the same proc-directory reader with controlled
-command lines, plus a real same-user process. Full scan/plan/delete cases cover
+command lines, working directories and open files, plus a real same-user
+process. Agent session fixtures live under a temporary `claude-<uid>`
+directory, never the real one. Full scan/plan/delete cases cover
 npm, Gradle, pip, bun, node_modules and Playwright, including a writer appearing
 after preview, native lock contention, shutdown after writers exit and symlink
 target preservation. Activity, clock and free-space injection is internal Rust

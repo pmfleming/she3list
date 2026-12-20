@@ -27,6 +27,7 @@ fn fixture() -> (Fixture, Config) {
         home: home.clone(),
         workspace_roots: vec![home.join("Projects")],
         observation_roots: vec![],
+        agent_scratch: None,
         // Shutdown cleanup is opt-in; these fixtures exercise it armed.
         policy: Policy {
             shutdown_enabled: true,

@@ -21,6 +21,7 @@ fn setup(shutdown_enabled: bool) -> (Fixture, Config) {
         home: home.clone(),
         workspace_roots: vec![home.join("Projects")],
         observation_roots: vec![],
+        agent_scratch: None,
         policy: Policy {
             shutdown_enabled,
             ..Default::default()

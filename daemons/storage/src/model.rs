@@ -47,6 +47,18 @@ pub struct Config {
     pub observation_roots: Vec<PathBuf>,
     #[serde(default)]
     pub policy: Policy,
+    // Where agent sessions keep their temporary files. Built in: when the
+    // configuration does not name it, `/tmp/claude-<uid>` of the daemon's
+    // own user; null turns it off. Only another `claude-<uid>` directory is
+    // accepted, so that tests can measure a fixture instead.
+    #[serde(default = "agent_scratch_root")]
+    pub agent_scratch: Option<PathBuf>,
+}
+fn agent_scratch_root() -> Option<PathBuf> {
+    Some(PathBuf::from("/tmp").join(agent_scratch_name()))
+}
+fn agent_scratch_name() -> String {
+    format!("claude-{}", crate::caches::uid())
 }
 impl Config {
     pub fn validate(&self) -> Result<()> {
@@ -67,6 +79,14 @@ impl Config {
                     && root != &self.home
                     && !has_parent_dir(root)),
             "Workspace must be beneath home"
+        );
+        ensure!(
+            self.agent_scratch.as_deref().is_none_or(|root| {
+                root.is_absolute()
+                    && !has_parent_dir(root)
+                    && root.file_name() == Some(agent_scratch_name().as_ref())
+            }),
+            "Invalid agent scratch root"
         );
         self.policy.validate()
     }
@@ -214,6 +234,17 @@ pub struct Candidate {
     pub activity_blocked: bool,
     pub reason: String,
 }
+// One agent session's temporary files, `<root>/<project slug>/<session id>`.
+// Shown with size and last use, never selected by any plan, trigger, budget
+// or free space: removed only when a manual request names it.
+pub const AGENT_SCRATCH: &str = "agent-scratch";
+// The reasons an agent session carries: in use, or waiting for the owner.
+pub const SESSION_IN_USE: &str = "In use by an agent session";
+pub const ON_REQUEST: &str = "Removed only on request";
+// Kinds no plan ever selects.
+pub(crate) fn on_request(kind: &str) -> bool {
+    kind == AGENT_SCRATCH
+}
 pub(crate) fn project_kind(kind: &str) -> bool {
     matches!(kind, "cargo" | "cargo-aux" | "node-modules" | "logs")
 }
@@ -221,9 +252,10 @@ pub(crate) fn project_kind(kind: &str) -> bool {
 pub(crate) fn manifests_refused(kind: &str) -> bool {
     matches!(kind, "cargo" | "cargo-shared" | "cargo-aux" | "logs")
 }
-// Dependency and browser downloads may contain symlinks, never followed.
+// Dependency and browser downloads, and agent scratch, may contain symlinks,
+// never followed.
 pub(crate) fn links_allowed(kind: &str) -> bool {
-    matches!(kind, "node" | "node-modules" | "playwright")
+    matches!(kind, "node" | "node-modules" | "playwright" | AGENT_SCRATCH)
 }
 // A pressure run that reclaimed under 1 GiB; automatic cleanup then waits.
 pub const NOTHING_LEFT: &str = "Nothing left to clean";
@@ -392,9 +424,10 @@ pub fn replan(
 
 const RETENTION_EXPIRED: &str = "Retention expired";
 // The aggregate budget a kind counts against: 0 shared, 1 project. Completed
-// log batches age out by their own retention and count against neither.
+// log batches age out by their own retention and agent sessions wait for the
+// owner; they count against neither.
 fn budget(kind: &str) -> Option<usize> {
-    (kind != "logs").then(|| usize::from(project_kind(kind)))
+    (kind != "logs" && !on_request(kind)).then(|| usize::from(project_kind(kind)))
 }
 // Select by age and budgets, then, under pressure, by free space. `available`
 // is the live free space: a plan never reads it from a snapshot.
@@ -412,6 +445,10 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger,
     for c in &mut snapshot.candidates {
         c.eligible = false;
         if c.protected || c.activity_blocked {
+            continue;
+        }
+        if on_request(&c.kind) {
+            c.reason = ON_REQUEST.into();
             continue;
         }
         let left = budget(&c.kind).map_or(0, |budget| remaining[budget]);
@@ -453,6 +490,7 @@ fn relieve(snapshot: &mut Snapshot, policy: &Policy, at: u64, available: u64) {
             || c.protected
             || c.activity_blocked
             || c.kind == "logs"
+            || on_request(&c.kind)
             || warm
             || policy.pins(&c.path)
         {
@@ -611,6 +649,49 @@ mod tests {
         let mut chosen = selected(&replanned);
         chosen.sort();
         assert_eq!(chosen, ["cold", "cooler", "expired", "in-use", "recent"]);
+    }
+    #[test]
+    fn agent_sessions_are_never_selected_and_never_change_what_is() {
+        use super::{AGENT_SCRATCH, ON_REQUEST};
+        let at = 100 * DAY;
+        let (mut policy, without) = pressured(at);
+        policy.project_budget_gib = 64;
+        policy.shared_budget_gib = 8;
+        // Old and huge: any other kind would be selected by age, budget and
+        // space alike.
+        let mut with = without.clone();
+        for (name, gib) in [("session-a", 500), ("session-b", 2)] {
+            with.candidates
+                .push(candidate(name, AGENT_SCRATCH, gib, 60, at));
+        }
+        for trigger in [
+            Trigger::Manual,
+            Trigger::Shutdown,
+            Trigger::Pressure,
+            Trigger::Housekeeping,
+        ] {
+            for available_gib in [5, 120, 1000] {
+                let decide = |snapshot: &Snapshot| {
+                    let mut chosen = replan(snapshot, &policy, at, trigger, available_gib * GIB);
+                    chosen.candidates.retain(|c| c.kind != AGENT_SCRATCH);
+                    let mut chosen: Vec<_> =
+                        selected(&chosen).into_iter().map(String::from).collect();
+                    chosen.sort();
+                    chosen
+                };
+                let case = format!("{trigger:?} at {available_gib} GiB");
+                assert_eq!(decide(&with), decide(&without), "{case}");
+                let planned = replan(&with, &policy, at, trigger, available_gib * GIB);
+                for session in planned
+                    .candidates
+                    .iter()
+                    .filter(|c| c.kind == AGENT_SCRATCH)
+                {
+                    assert!(!session.eligible, "{case}");
+                    assert_eq!(session.reason, ON_REQUEST, "{case}");
+                }
+            }
+        }
     }
     #[test]
     fn a_cache_chosen_for_space_is_refused_at_removal_only_when_warm_again() {

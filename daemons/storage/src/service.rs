@@ -391,11 +391,14 @@ pub async fn serve(config: Config) -> Result<()> {
         .serve_at(
             ENDPOINT.object_path,
             Bus {
+                // A request may name every agent session that is not in use
+                // (thousands of paths), so requests get the framework's own
+                // 1 MiB limit.
                 boundary: shelllist_daemon_tokio::ServiceBoundary::with_limits(
                     API,
                     16,
                     4,
-                    65536,
+                    1024 * 1024,
                     16 * 1024 * 1024,
                 ),
                 service: service.clone(),
@@ -429,6 +432,7 @@ mod tests {
             home: home.clone(),
             workspace_roots: vec![home.join("Projects")],
             observation_roots: vec![],
+            agent_scratch: None,
             policy: Policy::default(),
         };
         let profile = home.join("Projects/p/target/debug");

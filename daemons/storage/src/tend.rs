@@ -156,7 +156,8 @@ impl Tend<'_> {
     fn inventory(&self, policy: &Policy) -> Result<Snapshot> {
         let config = self.cleanup.config;
         let activity = self.cleanup.activity;
-        let snapshot = scan::scan_with_activity(config, policy, self.cancel, activity)?;
+        let proc = self.cleanup.proc;
+        let snapshot = scan::scan_with_activity(config, policy, self.cancel, activity, proc)?;
         ensure!(!self.cancel.load(Ordering::Relaxed), "Stopped");
         state::save(&state::file(config, state::SNAPSHOT), &snapshot)?;
         Ok(snapshot)
@@ -205,6 +206,7 @@ mod tests {
             home: home.clone(),
             workspace_roots: vec![home.join("Projects")],
             observation_roots: vec![],
+            agent_scratch: None,
             policy: Policy::default(),
         };
         let modules = (0..count)
@@ -251,6 +253,7 @@ mod tests {
             activity: &idle,
             expired,
             available,
+            proc: Path::new("/proc"),
         };
         let cancel = AtomicBool::new(false);
         let tend = Tend {

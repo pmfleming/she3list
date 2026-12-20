@@ -1,6 +1,6 @@
 use crate::{
     caches::{owned, uid},
-    model::{links_allowed, manifests_refused, stamp, stamp_ns},
+    model::{AGENT_SCRATCH, links_allowed, manifests_refused, stamp, stamp_ns},
 };
 use anyhow::{Result, ensure};
 use std::{
@@ -84,14 +84,23 @@ pub(crate) struct Tree {
     pub dirs: Vec<(PathBuf, Metadata)>,
     pub summary: Summary,
 }
-// Names a candidate of this kind may not contain.
-fn admissible(name: &str, manifests_refused: bool) -> bool {
-    name != ".git"
-        && !(manifests_refused
-            && matches!(
-                name,
-                "Cargo.toml" | "package.json" | "CMakeLists.txt" | "pyproject.toml"
-            ))
+// Names a candidate of this kind may not contain. Agent scratch is not under
+// a workspace: what a session left there, nested repositories and source
+// manifests included, is its own, and is unlinked without being followed.
+fn admissible(name: &str, kind: &str) -> bool {
+    kind == AGENT_SCRATCH
+        || (name != ".git"
+            && !(manifests_refused(kind)
+                && matches!(
+                    name,
+                    "Cargo.toml" | "package.json" | "CMakeLists.txt" | "pyproject.toml"
+                )))
+}
+// Sockets and FIFOs an agent session left behind. Unlinking one never opens it.
+fn special_allowed(kind: &str, meta: &Metadata) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    let file_type = meta.file_type();
+    kind == AGENT_SCRATCH && (file_type.is_socket() || file_type.is_fifo())
 }
 // For cleanup: the tree with every entry, hard links counted once.
 pub(crate) fn tree(
@@ -144,7 +153,7 @@ fn traverse(
         path.is_absolute() && fs::canonicalize(path)? == path && owned(path),
         "Unsafe artifact path"
     );
-    let (manifests, links) = (manifests_refused(kind), links_allowed(kind));
+    let links = links_allowed(kind);
     let device = fs::symlink_metadata(path)?.dev();
     let mut result = Summary::default();
     let mut todo = vec![path.to_owned()];
@@ -170,7 +179,7 @@ fn traverse(
             ensure!(entries < MAX_FILES, "Artifact entry limit exceeded");
             let name = entry.file_name();
             ensure!(
-                admissible(&name.to_string_lossy(), manifests),
+                admissible(&name.to_string_lossy(), kind),
                 "Source or nested repository in artifact"
             );
             let path = entry.path();
@@ -185,7 +194,7 @@ fn traverse(
                 continue;
             }
             ensure!(
-                meta.is_file() || (links && symlink),
+                meta.is_file() || (links && symlink) || special_allowed(kind, &meta),
                 "Special file in artifact"
             );
             let counted = meta.is_file() && name != ".storage-completed.json";
