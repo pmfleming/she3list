@@ -334,6 +334,7 @@ fn location_detail(location: &super::locations::Location, now: i64) -> Option<St
     match mode {
         Some("automatic") => parts.push("Automatic".to_string()),
         Some("manual") => parts.push("Set manually".to_string()),
+        Some("last_known") => parts.push("Last known".to_string()),
         _ => {}
     }
     let source = match location.location_source {

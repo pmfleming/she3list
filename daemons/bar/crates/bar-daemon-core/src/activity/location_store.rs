@@ -21,6 +21,8 @@ use turso::{Connection, params};
 const APPLICATION_ID: i64 = 0x4c4f4354;
 const VERSION: i64 = 1;
 const LEGACY: &str = "legacy-locations-v1";
+/// Rows kept in the accepted-location log.
+pub(crate) const LOG_ROWS: i64 = 200;
 const SCHEMA: &str = "
 CREATE TABLE store_meta(
  id INTEGER PRIMARY KEY CHECK(id=1),
@@ -101,6 +103,48 @@ impl Drop for Ownership {
     fn drop(&mut self) {
         if let Err(error) = self.0.unlock() {
             tracing::warn!(%error, "location store ownership unlock failed");
+        }
+    }
+}
+
+/// One accepted location, as the log keeps it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LoggedLocation {
+    pub accepted_unix_ms: i64,
+    pub timezone: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub source: crate::model::LocationSource,
+    pub accuracy_meters: Option<f64>,
+    pub mode: Option<String>,
+}
+
+impl LoggedLocation {
+    /// The log entry for an accepted location, or `None` if it is unusable.
+    pub(crate) fn from_accepted(
+        fix: &crate::model::AcceptedLocation,
+        mode: Option<&str>,
+    ) -> Option<Self> {
+        let accepted_unix_ms = (fix.verified_at * 1000.0) as i64;
+        (accepted_unix_ms > 0).then(|| Self {
+            accepted_unix_ms,
+            timezone: fix.timezone.clone(),
+            latitude: fix.latitude,
+            longitude: fix.longitude,
+            source: fix.source,
+            accuracy_meters: fix.accuracy_meters,
+            mode: mode.map(str::to_owned),
+        })
+    }
+    /// The logged location as an accepted one, for "last known".
+    pub(crate) fn accepted(&self) -> crate::model::AcceptedLocation {
+        crate::model::AcceptedLocation {
+            timezone: self.timezone.clone(),
+            latitude: self.latitude,
+            longitude: self.longitude,
+            verified_at: self.accepted_unix_ms as f64 / 1000.0,
+            source: self.source,
+            accuracy_meters: self.accuracy_meters,
         }
     }
 }
@@ -422,6 +466,58 @@ impl Database {
         Ok(forecasts)
     }
 
+    async fn record_location(&mut self, entry: LoggedLocation) -> Result<()> {
+        let source = serde_json::to_value(entry.source)?
+            .as_str()
+            .unwrap_or("unknown")
+            .to_owned();
+        self.transaction(async |conn| {
+            conn.execute(
+                "INSERT INTO location_log(accepted_unix_ms,timezone,latitude,longitude,source,accuracy_meters,mode) VALUES(?,?,?,?,?,?,?)",
+                params![
+                    entry.accepted_unix_ms,
+                    entry.timezone.clone(),
+                    entry.latitude,
+                    entry.longitude,
+                    source,
+                    entry.accuracy_meters,
+                    entry.mode.clone()
+                ],
+            )
+            .await?;
+            conn.execute(
+                "DELETE FROM location_log WHERE id <= (SELECT max(id) FROM location_log) - ?",
+                params![LOG_ROWS],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn last_location(&self) -> Result<Option<LoggedLocation>> {
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT accepted_unix_ms,timezone,latitude,longitude,source,accuracy_meters,mode FROM location_log ORDER BY id DESC LIMIT 1",
+                (),
+            )
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
+        };
+        let source: String = row.get(4)?;
+        Ok(Some(LoggedLocation {
+            accepted_unix_ms: row.get(0)?,
+            timezone: row.get(1)?,
+            latitude: row.get(2)?,
+            longitude: row.get(3)?,
+            source: serde_json::from_value(serde_json::Value::String(source))?,
+            accuracy_meters: row.get(5)?,
+            mode: row.get(6)?,
+        }))
+    }
+
     async fn checkpoint(&self) -> Result<()> {
         let mut rows = self
             .conn
@@ -575,6 +671,16 @@ impl LocationStore {
 
     pub(crate) async fn save_forecasts(&self, forecasts: Vec<WeatherState>) -> Result<()> {
         self.call(move |db| futures::executor::block_on(db.save_forecasts(forecasts)))
+            .await
+    }
+
+    pub(crate) async fn record_location(&self, entry: LoggedLocation) -> Result<()> {
+        self.call(move |db| futures::executor::block_on(db.record_location(entry)))
+            .await
+    }
+
+    pub(crate) async fn last_location(&self) -> Result<Option<LoggedLocation>> {
+        self.call(|db| futures::executor::block_on(db.last_location()))
             .await
     }
 

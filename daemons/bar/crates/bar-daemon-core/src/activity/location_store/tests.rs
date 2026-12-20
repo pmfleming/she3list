@@ -183,3 +183,58 @@ async fn a_foreign_or_empty_database_is_preserved_not_reinitialised() {
     );
     assert_eq!(fs::read(root.join("locations.db")).unwrap(), b"");
 }
+
+#[tokio::test]
+async fn the_location_log_keeps_the_newest_two_hundred_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("locations");
+    let (store, _) = LocationStore::open(root.clone(), None, ActivityConfig::default())
+        .await
+        .unwrap();
+    assert_eq!(store.last_location().await.unwrap(), None);
+    let entry = |n: i64| LoggedLocation {
+        accepted_unix_ms: 1_766_400_000_000 + n,
+        timezone: "Europe/Dublin".into(),
+        latitude: 53.35,
+        longitude: -6.26,
+        source: crate::model::LocationSource::Ip,
+        accuracy_meters: (n % 2 == 0).then_some(26_000.0),
+        mode: Some("automatic".into()),
+    };
+    for n in 0..LOG_ROWS + 5 {
+        store.record_location(entry(n)).await.unwrap();
+    }
+    assert_eq!(
+        store.last_location().await.unwrap(),
+        Some(entry(LOG_ROWS + 4))
+    );
+    store.shutdown().await.unwrap();
+    let db = Database::open(&root, None, &ActivityConfig::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        db.integer("SELECT count(*) FROM location_log")
+            .await
+            .unwrap(),
+        LOG_ROWS
+    );
+    assert_eq!(
+        db.integer("SELECT min(accepted_unix_ms) FROM location_log")
+            .await
+            .unwrap(),
+        1_766_400_000_000 + 5
+    );
+    // The schema refuses what the log must never hold.
+    let mut db = db;
+    let invalid = db
+        .transaction(async |conn| {
+            conn.execute(
+                "INSERT INTO location_log(accepted_unix_ms,timezone,latitude,longitude,source) VALUES(1,'Europe/Dublin',91,0,'ip')",
+                (),
+            )
+            .await?;
+            Ok(())
+        })
+        .await;
+    assert!(invalid.is_err());
+}

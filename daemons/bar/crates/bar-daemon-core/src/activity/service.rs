@@ -40,6 +40,8 @@ struct ActivityData {
     weather_locations: Vec<WeatherState>,
     catalog: Option<super::catalog::Catalog>,
     catalog_error: Option<String>,
+    /// The newest accepted location in the log.
+    last_known: Option<super::location_store::LoggedLocation>,
 }
 
 impl ActivityData {
@@ -181,6 +183,13 @@ impl ActivityService {
             None => Vec::new(),
         };
         let weather_locations = weather::restored(weather_locations, unix_ms());
+        let last_known = match &location_store {
+            Some(store) => store.last_location().await.unwrap_or_else(|error| {
+                tracing::warn!(error = %format!("{error:#}"), "location log unavailable");
+                None
+            }),
+            None => None,
+        };
         let weather = weather_locations
             .iter()
             .find(|weather| weather.home)
@@ -195,6 +204,7 @@ impl ActivityService {
                 catalog_error,
                 weather,
                 weather_locations,
+                last_known,
                 ..ActivityData::default()
             }),
             state,
@@ -293,6 +303,7 @@ impl ActivityService {
                 _ = refresh.tick() => self.spawn_refresh(),
                 event = events.recv() => match event {
                     Ok(event) if event.stream == crate::protocol::stream::TIMEZONE => {
+                        self.record_accepted().await;
                         self.publish_state(None).await;
                         // A new unsaved current location needs its own forecast.
                         if self.current_forecast_missing().await {
@@ -691,6 +702,7 @@ impl ActivityService {
             .filter_map(|clock| WorldClockState::new(&clock.timezone, &clock.label).ok())
             .collect();
         let catalog = data.catalog.clone();
+        let last_logged = data.last_known.clone();
         let error = data
             .catalog_error
             .clone()
@@ -723,13 +735,25 @@ impl ActivityService {
             error,
         };
         drop(data);
-        let local = self.state.read(|s| s.timezone.clone()).await;
+        let mut local = self.state.read(|s| s.timezone.clone()).await;
+        // With the location service unreadable and nothing accepted this run,
+        // the log still knows where the user last was.
+        let last_known = local.location_error.is_some() && local.accepted_location.is_none();
+        if last_known {
+            local.accepted_location = last_logged.as_ref().map(|entry| entry.accepted());
+            local.location_control = None;
+        }
         if let Some(catalog) = catalog {
             state.locations = catalog.project(&state.weather_locations, chrono::Utc::now());
             for location in &mut state.locations {
                 location.lunar = state.lunar.clone();
             }
             super::locations::resolve_current(&mut state.locations, &local, chrono::Utc::now());
+            if local.location_error.is_some()
+                && let Some(row) = state.locations.iter_mut().find(|row| row.current)
+            {
+                row.location_mode = Some("last_known".into());
+            }
             super::locations::attach_current_weather(
                 &mut state.locations,
                 &state.weather_locations,
@@ -749,6 +773,47 @@ impl ActivityService {
         }
         super::presentation::update(&mut state, chrono::Utc::now());
         self.state.update_activity(state).await;
+    }
+
+    /// Log the accepted location when it changes. The log stays on this
+    /// machine, in the private location store.
+    async fn record_accepted(&self) {
+        let Some(store) = &self.location_store else {
+            return;
+        };
+        let local = self.state.read(|s| s.timezone.clone()).await;
+        let mode = local
+            .location_control
+            .as_ref()
+            .map(|c| if c.manual { "manual" } else { "automatic" });
+        let Some(entry) = local
+            .accepted_location
+            .as_ref()
+            .and_then(|fix| super::location_store::LoggedLocation::from_accepted(fix, mode))
+        else {
+            return;
+        };
+        let unchanged = self
+            .data
+            .read()
+            .await
+            .last_known
+            .as_ref()
+            .is_some_and(|last| {
+                last.accepted_unix_ms == entry.accepted_unix_ms
+                    && last.timezone == entry.timezone
+                    && last.latitude == entry.latitude
+                    && last.longitude == entry.longitude
+            });
+        if unchanged {
+            return;
+        }
+        match store.record_location(entry.clone()).await {
+            Ok(()) => self.data.write().await.last_known = Some(entry),
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "accepted location not logged");
+            }
+        }
     }
 
     /// The forecast set: weather-enabled saved cities, plus the current
@@ -1175,6 +1240,66 @@ mod tests {
         drop(stuck);
         monitor.abort();
         let _ = monitor.await;
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_location_service_shows_the_last_logged_location() {
+        let directory = tempdir().unwrap();
+        let service = service_in(&directory).await;
+        let accepted = crate::model::AcceptedLocation {
+            timezone: "Europe/Dublin".into(),
+            latitude: 51.8985,
+            longitude: -8.4756,
+            verified_at: (crate::time::unix_ms_i64() - 3 * 3_600_000) as f64 / 1000.0,
+            source: crate::model::LocationSource::Ip,
+            accuracy_meters: Some(5_000.0),
+        };
+        service
+            .state
+            .update_timezone(crate::model::TimezoneState {
+                available: true,
+                timezone: "Europe/Dublin".into(),
+                accepted_location: Some(accepted.clone()),
+                ..Default::default()
+            })
+            .await;
+        service.record_accepted().await;
+        service.record_accepted().await;
+        service.shutdown().await.unwrap();
+        // After a restart the authority cannot be read and has said nothing.
+        let restarted = service_in(&directory).await;
+        restarted
+            .state
+            .update_timezone(crate::model::TimezoneState {
+                available: true,
+                timezone: "Europe/Dublin".into(),
+                location_error: Some("Location service is not running".into()),
+                ..Default::default()
+            })
+            .await;
+        restarted.publish_state(None).await;
+        let current = restarted
+            .state
+            .read(|s| s.activity.locations.iter().find(|l| l.current).cloned())
+            .await
+            .expect("the last known location is shown");
+        assert_eq!(current.latitude, accepted.latitude);
+        assert_eq!(current.location_mode.as_deref(), Some("last_known"));
+        let detail = current.location_detail.unwrap();
+        assert!(detail.starts_with("Last known · IP estimate"), "{detail}");
+        assert!(detail.ends_with("3 h ago"), "{detail}");
+        let store = restarted.location_store.clone().unwrap();
+        restarted.shutdown().await.unwrap();
+        drop(store);
+        // The log itself survives restarts.
+        let (store, _) = crate::activity::location_store::LocationStore::open(
+            directory.path().join("locations"),
+            None,
+            crate::activity::config::ActivityConfig::default(),
+        )
+        .await
+        .unwrap();
+        assert!(store.last_location().await.unwrap().is_some());
     }
 
     #[tokio::test]
