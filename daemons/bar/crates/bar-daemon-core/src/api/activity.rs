@@ -48,7 +48,9 @@ impl ActivityApi {
             | "location.setManual"
             | "location.returnToAutomatic"
             | "location.detect"
-            | "location.resume" => crate::timezone::location_control(method, params).await,
+            | "location.resume" => {
+                crate::timezone::location_control(&self.state, method, params).await
+            }
             _ => return super::unsupported_method(method),
         };
         match result {

@@ -119,10 +119,10 @@ async fn cached_reader_is_lazy_retains_verified_data_and_resets_bounded_backoff(
 fn observation_projection_and_status_keep_availability_and_invalidation_distinct() {
     let mut observed = Observations {
         zone: Cached::new(Some("Europe/Dublin".into())),
-        location: Cached::new((
-            parse_accepted_location(&accepted_json("ip", 53.3)).unwrap(),
-            None,
-        )),
+        location: Cached::new(super::LocationSnapshot {
+            accepted: parse_accepted_location(&accepted_json("ip", 53.3)).unwrap(),
+            ..Default::default()
+        }),
         status: parse_location_status(br#"{"message":"Checking","accepted_revision":1}"#),
     };
     observed.zone.error = Some("timezone offline".into());
@@ -170,6 +170,9 @@ struct Fixture {
     accepted_fails: AtomicBool,
     control_revision: AtomicUsize,
     control_changes: AtomicBool,
+    control_fails: AtomicBool,
+    modern: AtomicBool,
+    state_reads: AtomicUsize,
 }
 struct TimeService(Arc<Fixture>);
 #[zbus::interface(name = "org.freedesktop.timedate1")]
@@ -187,6 +190,9 @@ struct LocationService(Arc<Fixture>);
 #[zbus::interface(name = "org.laufan.LocationTimezone")]
 impl LocationService {
     fn get_control(&self) -> zbus::fdo::Result<String> {
+        if self.0.control_fails.load(Ordering::SeqCst) {
+            return Err(zbus::fdo::Error::Failed("polkit timed out".into()));
+        }
         let revision = self.0.control_revision.fetch_add(
             usize::from(self.0.control_changes.load(Ordering::SeqCst)),
             Ordering::SeqCst,
@@ -207,6 +213,27 @@ impl LocationService {
         }
         Ok(self.0.accepted.lock().unwrap().clone())
     }
+    fn get_state(&self) -> zbus::fdo::Result<String> {
+        if !self.0.modern.load(Ordering::SeqCst) {
+            return Err(zbus::fdo::Error::UnknownMethod("legacy service".into()));
+        }
+        self.0.state_reads.fetch_add(1, Ordering::SeqCst);
+        let accepted: serde_json::Value =
+            serde_json::from_str(&self.0.accepted.lock().unwrap()).unwrap();
+        let revision = self.0.control_revision.load(Ordering::SeqCst);
+        Ok(serde_json::json!({
+            "accepted": accepted,
+            "control": {"available": true, "revision": revision, "manual": false,
+                "paused": false, "uncertain": false},
+            "status": {"message": "Checking current location…", "accepted_revision": revision},
+        })
+        .to_string())
+    }
+    #[zbus(signal)]
+    async fn changed(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        revision: u64,
+    ) -> zbus::Result<()>;
 }
 
 async fn wait_for(store: &StateStore, expected_zone: &str, latitude: f64) {
@@ -314,6 +341,7 @@ async fn private_bus_monitor_is_idle_locally_and_recovers_updates_failures_and_o
                 &path,
                 Timing {
                     status: Duration::from_millis(15),
+                    fallback: Duration::from_secs(60),
                     local: Duration::from_millis(25),
                     retry: Duration::from_millis(30),
                 },
@@ -388,9 +416,13 @@ async fn private_bus_monitor_is_idle_locally_and_recovers_updates_failures_and_o
     monitor.abort();
     let _ = monitor.await;
     fixture.control_revision.store(1, Ordering::SeqCst);
-    let (accepted, control) = read_location(&server).await.unwrap();
-    assert_eq!(accepted.unwrap().latitude, 56.0);
-    assert_eq!(control.unwrap().revision, 1);
+    let snapshot = read_location(&server).await.unwrap();
+    assert_eq!(snapshot.accepted.unwrap().latitude, 56.0);
+    assert_eq!(snapshot.control.unwrap().revision, 1);
+    assert!(
+        snapshot.status.is_none(),
+        "a legacy authority does not signal"
+    );
     fixture.control_changes.store(true, Ordering::SeqCst);
     assert_eq!(
         read_location(&server).await.unwrap_err().to_string(),
@@ -431,4 +463,190 @@ fn control_methods_name_their_intent_and_keep_older_requests_implicit() {
         .is_err(),
         "callers cannot name an intent directly"
     );
+}
+
+async fn private_bus(
+    fixture: &Arc<Fixture>,
+) -> (tokio::process::Child, zbus::Connection, zbus::Connection) {
+    use tokio::io::AsyncBufReadExt;
+    let mut daemon = tokio::process::Command::new("dbus-daemon")
+        .args([
+            concat!(
+                "--config-file=",
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../test_support/location-session.conf"
+            ),
+            "--nofork",
+            "--print-address=1",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let address = tokio::io::BufReader::new(daemon.stdout.take().unwrap())
+        .lines()
+        .next_line()
+        .await
+        .unwrap()
+        .unwrap();
+    let server = zbus::connection::Builder::address(address.as_str())
+        .name(BUS)
+        .name(LOCATION)
+        .serve_at(PATH, TimeService(fixture.clone()))
+        .serve_at(super::LOCATION_PATH, LocationService(fixture.clone()))
+        .build()
+        .await
+        .unwrap();
+    let client = zbus::connection::Builder::address(address.as_str())
+        .build()
+        .await
+        .unwrap();
+    (daemon, server, client)
+}
+
+#[tokio::test]
+async fn signalled_authority_is_read_once_per_change_and_invalidated_when_it_leaves() {
+    let fixture = Arc::new(Fixture::default());
+    *fixture.zone.lock().unwrap() = "Europe/Dublin".into();
+    *fixture.accepted.lock().unwrap() = accepted_json("ip", 53.3);
+    fixture.modern.store(true, Ordering::SeqCst);
+    fixture.control_revision.store(4, Ordering::SeqCst);
+    let (_daemon, server, connection) = private_bus(&fixture).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("status.json");
+    status(&path, 4, "").await;
+    let store = StateStore::default();
+    let monitor = {
+        let store = store.clone();
+        tokio::spawn(async move {
+            monitor_connection(
+                &connection,
+                &store,
+                &path,
+                Timing {
+                    status: Duration::from_millis(15),
+                    fallback: Duration::from_secs(60),
+                    local: Duration::from_secs(60),
+                    retry: Duration::from_millis(30),
+                },
+            )
+            .await
+        })
+    };
+    wait_for(&store, "Europe/Dublin", 53.3).await;
+    let state = store.read(|s| s.timezone.clone()).await;
+    assert_eq!(state.location_control.unwrap().revision, 4);
+    assert_eq!(
+        state.error.as_deref(),
+        Some("Checking current location…"),
+        "the authority's own status, not the file's"
+    );
+    // A signalling authority is not polled: no reads without a signal.
+    sleep(Duration::from_millis(100)).await;
+    let reads = fixture.state_reads.load(Ordering::SeqCst);
+    assert_eq!(reads, 1);
+    assert_eq!(fixture.accepted_reads.load(Ordering::SeqCst), 0);
+    *fixture.accepted.lock().unwrap() = accepted_json("ip", 54.0);
+    fixture.control_revision.store(5, Ordering::SeqCst);
+    let emitter = zbus::object_server::SignalEmitter::new(&server, super::LOCATION_PATH).unwrap();
+    LocationService::changed(&emitter, 5).await.unwrap();
+    wait_for(&store, "Europe/Dublin", 54.0).await;
+    assert_eq!(fixture.state_reads.load(Ordering::SeqCst), reads + 1);
+    // Losing the authority clears what it said instead of showing it as current.
+    server.release_name(LOCATION).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while store.read(|s| s.timezone.location_control.is_some()).await {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        store
+            .read(|s| s.timezone.accepted_location.as_ref().map(|a| a.latitude))
+            .await,
+        Some(54.0),
+        "the last accepted place is kept as last known"
+    );
+    *fixture.accepted.lock().unwrap() = accepted_json("ip", 55.0);
+    server.request_name(LOCATION).await.unwrap();
+    wait_for(&store, "Europe/Dublin", 55.0).await;
+    assert!(store.read(|s| s.timezone.location_control.is_some()).await);
+    monitor.abort();
+    let _ = monitor.await;
+}
+
+#[tokio::test]
+async fn only_a_missing_method_means_a_legacy_authority() {
+    let fixture = Arc::new(Fixture::default());
+    *fixture.accepted.lock().unwrap() = accepted_json("ip", 53.3);
+    fixture.control_revision.store(2, Ordering::SeqCst);
+    let (_daemon, server, _client) = private_bus(&fixture).await;
+    // A legacy authority without GetState still reads, fenced by GetControl.
+    let snapshot = read_location(&server).await.unwrap();
+    assert_eq!(snapshot.control.unwrap().revision, 2);
+    // A transient GetControl failure is a failed read, not a legacy service:
+    // otherwise the accepted fix would be shown without its control state.
+    fixture.control_fails.store(true, Ordering::SeqCst);
+    let error = read_location(&server).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("polkit timed out"),
+        "{error:#}"
+    );
+    fixture.control_fails.store(false, Ordering::SeqCst);
+    fixture.modern.store(true, Ordering::SeqCst);
+    let snapshot = read_location(&server).await.unwrap();
+    assert_eq!(
+        snapshot.status.unwrap().message.as_deref(),
+        Some("Checking current location…")
+    );
+    assert_eq!(fixture.accepted_reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn local_offsets_are_recomputed_on_the_minute_and_controls_are_adopted_in_order() {
+    let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+    let minute = Duration::from_secs(60);
+    assert_eq!(
+        super::until_aligned(minute, at("2026-12-20T12:00:30.250Z")),
+        Duration::from_millis(29_750)
+    );
+    assert_eq!(
+        super::until_aligned(minute, at("2026-12-20T12:00:00Z")),
+        minute
+    );
+    let control = |revision| crate::model::LocationControl {
+        available: true,
+        revision,
+        manual: false,
+        paused: false,
+        uncertain: false,
+        effective_place: None,
+        operation_id: None,
+        operation_status: None,
+    };
+    let mut observed = Observations {
+        zone: Cached::new(Some("Europe/Dublin".into())),
+        location: Cached::new(super::LocationSnapshot {
+            control: Some(control(5)),
+            ..Default::default()
+        }),
+        status: PublicStatus::default(),
+    };
+    let older = super::LocationSnapshot {
+        control: Some(control(4)),
+        ..Default::default()
+    };
+    assert!(
+        !observed.adopt(older),
+        "a late control reply never rolls back"
+    );
+    let newer = super::LocationSnapshot {
+        control: Some(control(6)),
+        ..Default::default()
+    };
+    observed.location.error = Some("offline".into());
+    assert!(observed.adopt(newer.clone()));
+    assert!(observed.location.error.is_none());
+    assert!(!observed.adopt(newer), "unchanged");
 }
