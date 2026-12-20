@@ -8,6 +8,10 @@ use super::{
 };
 
 const FORECAST_URL: &str = "https://api.open-meteo.com/v1/forecast";
+/// Hourly readings kept from each fetch.
+const HOURS_KEPT: usize = 24;
+/// A reading older than this is history, not a forecast.
+pub(super) const MAX_READING_AGE_MS: i64 = 6 * 60 * 60 * 1_000;
 
 #[derive(Debug, Deserialize)]
 struct ForecastResponse {
@@ -83,15 +87,22 @@ pub(super) async fn cached_or_fetch(
         {
             weather
         }
-        previous => fetch.await.unwrap_or_else(|error| WeatherState {
-            id: config.id.clone(),
-            location: config.location.clone(),
-            home: config.home,
-            timezone: config.timezone.clone(),
-            latitude: config.latitude,
-            longitude: config.longitude,
-            error: Some(error.to_string()),
-            ..previous.unwrap_or_default()
+        previous => fetch.await.unwrap_or_else(|error| {
+            let previous = previous.unwrap_or_default();
+            WeatherState {
+                id: config.id.clone(),
+                location: config.location.clone(),
+                home: config.home,
+                timezone: config.timezone.clone(),
+                latitude: config.latitude,
+                longitude: config.longitude,
+                // The whole chain: "request Open-Meteo forecast" alone says nothing.
+                error: Some(format!("{error:#}")),
+                // The last reading is kept, but only while it is recent.
+                available: previous.available
+                    && now.saturating_sub(previous.updated_unix_ms) <= MAX_READING_AGE_MS,
+                ..previous
+            }
         }),
     }
 }
@@ -166,7 +177,8 @@ impl HourlyWeather {
                 continue;
             }
             hours.push(self.hour(index, time_unix_ms));
-            if hours.len() == 12 {
+            // Enough that a reading kept for six hours still covers 12 ahead.
+            if hours.len() == HOURS_KEPT {
                 break;
             }
         }
@@ -239,5 +251,57 @@ fn condition(code: u16) -> &'static str {
         85 | 86 => "Snow showers",
         95..=99 => "Thunderstorm",
         _ => "Unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_READING_AGE_MS, cached_or_fetch};
+    use crate::activity::{config::WeatherConfig, model::WeatherState};
+
+    #[tokio::test]
+    async fn failures_keep_their_cause_and_old_readings_expire() {
+        let config = WeatherConfig {
+            id: "weather:home".into(),
+            ..Default::default()
+        };
+        let now = 1_766_400_000_000;
+        let reading = |age: i64| WeatherState {
+            id: config.id.clone(),
+            available: true,
+            temperature_c: 9.0,
+            updated_unix_ms: now - age,
+            ..Default::default()
+        };
+        let failed = || async {
+            Err(anyhow::anyhow!("connection refused")).context("request Open-Meteo forecast")
+        };
+        use anyhow::Context;
+        let kept = cached_or_fetch(&config, Some(reading(3_600_000)), now, failed()).await;
+        assert!(kept.available, "an hour-old reading is still shown");
+        assert_eq!(kept.temperature_c, 9.0);
+        assert_eq!(
+            kept.error.as_deref(),
+            Some("request Open-Meteo forecast: connection refused")
+        );
+        let expired = cached_or_fetch(
+            &config,
+            Some(reading(MAX_READING_AGE_MS + 1)),
+            now,
+            failed(),
+        )
+        .await;
+        assert!(
+            !expired.available,
+            "a reading over six hours old is history"
+        );
+        let none = cached_or_fetch(&config, None, now, failed()).await;
+        assert!(!none.available);
+        // A recent reading is reused without asking the provider.
+        let cached = cached_or_fetch(&config, Some(reading(60_000)), now, async {
+            panic!("fetched a fresh reading")
+        })
+        .await;
+        assert!(cached.error.is_none());
     }
 }

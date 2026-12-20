@@ -45,17 +45,15 @@ fn palette(code: u16, day: bool) -> &'static str {
     }
 }
 fn forecast(weather: &mut WeatherState, now: i64) -> Vec<usize> {
-    let mut indices: Vec<_> = weather
+    let indices: Vec<_> = weather
         .hourly
         .iter()
         .enumerate()
         .filter(|(_, h)| h.time_unix_ms >= now.saturating_sub(900_000))
         .map(|(i, _)| i)
-        .take(8)
+        // The chart is labelled "Next 12 hours"; expired hours are never shown.
+        .take(12)
         .collect();
-    if indices.is_empty() {
-        indices.extend(0..weather.hourly.len().min(8));
-    }
     let (low, high) = bounds(indices.iter().map(|i| weather.hourly[*i].temperature_c));
     for hour in &mut weather.hourly {
         hour.display = json!({"temperature":number(hour.temperature_c,"°"), "precipitation":number(f64::from(hour.precipitation_probability),"%"), "time":local(hour.time_unix_ms,&weather.timezone,"%H:%M"), "temperature_fraction":fraction(hour.temperature_c,low,high)});
@@ -442,10 +440,11 @@ mod tests {
         assert_eq!(local(now, "invalid", "%H:%M"), "—");
         assert_eq!(
             projected.display["hour_indices"],
-            json!([1, 2, 3, 4, 5, 6, 7, 8])
+            json!([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+            "the next 12 hours, as labelled"
         );
         assert_eq!(projected.hourly[1].display["temperature_fraction"], 0.0);
-        assert_eq!(projected.hourly[8].display["temperature_fraction"], 1.0);
+        assert_eq!(projected.hourly[12].display["temperature_fraction"], 1.0);
         assert_eq!(projected.hourly[4].display["temperature"], "0°");
         assert_eq!(projected.daily[0].display["span_fraction"], 0.5);
         assert_eq!(projected.daily[1].display["low_fraction"], 0.25);
@@ -456,7 +455,8 @@ mod tests {
         assert_eq!(projected.hourly[0].display["temperature_fraction"], 0.0);
         assert_eq!(
             projected.display["hour_indices"],
-            json!([0, 1, 2, 3, 4, 5, 6, 7])
+            json!([]),
+            "expired hours are never shown as a forecast"
         );
         for (code, day, expected) in [
             (0, false, "night"),
