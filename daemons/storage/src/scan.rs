@@ -3,7 +3,10 @@ use crate::{
         RQLENS_HELPERS, SHARED_CACHES, active, build_output, completed_logs, enclosing_repository,
         native_locks, owned, owned_dirs, quality_runs, repository, shared_cache_entry, tracked,
     },
-    model::{Candidate, Config, Policy, Snapshot, Space, Usage, now, plan, project_kind, revision},
+    model::{
+        Candidate, Config, Policy, Snapshot, Space, Trigger, Usage, now, plan, project_kind,
+        revision,
+    },
     tree::{self, Summary},
 };
 use anyhow::Result;
@@ -71,10 +74,15 @@ fn scan_with_observation_budget(
     }
     scanner.observe(&config.observation_roots, observation_entries)?;
     let mut result = scanner.finish();
-    plan(&mut result, policy, started);
+    let available = result.filesystem_available;
+    plan(&mut result, policy, started, Trigger::Manual, available);
     Ok(result)
 }
 
+// Live available bytes for planning. Unknown free space is never pressure.
+pub(crate) fn available(path: &Path) -> u64 {
+    space(path).map_or(u64::MAX, |space| space.available)
+}
 // Live space on the filesystem holding `path`.
 pub fn space(path: &Path) -> Result<Space> {
     let disk = rustix::fs::statvfs(path)?;

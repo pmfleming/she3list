@@ -56,7 +56,13 @@ fn measure(config: &Config) -> Snapshot {
 }
 fn preview(config: &Config) -> Snapshot {
     let mut s = measure(config);
-    plan(&mut s, &config.policy, now() + 31 * DAY);
+    plan(
+        &mut s,
+        &config.policy,
+        now() + 31 * DAY,
+        Trigger::Manual,
+        u64::MAX,
+    );
     s
 }
 fn clean_as(config: &Config, s: &Snapshot, trigger: Trigger, cancel: bool) -> anyhow::Result<Run> {
@@ -298,11 +304,23 @@ fn warm_and_pinned_data_survive_and_small_profiles_obey_one_budget() {
     for candidate in &mut s.candidates {
         candidate.bytes = GIB * 3 / 4;
     }
-    plan(&mut s, &c.policy, now() + 2 * DAY);
+    plan(
+        &mut s,
+        &c.policy,
+        now() + 2 * DAY,
+        Trigger::Manual,
+        u64::MAX,
+    );
     let eligible = || s.candidates.iter().filter(|c| c.eligible).count();
     assert_eq!(eligible(), 1);
     c.policy.excluded_projects = vec![c.workspace_roots[0].clone()];
-    plan(&mut s, &c.policy, now() + 31 * DAY);
+    plan(
+        &mut s,
+        &c.policy,
+        now() + 31 * DAY,
+        Trigger::Manual,
+        u64::MAX,
+    );
     assert!(s.candidates.iter().all(|c| !c.eligible));
 }
 #[test]

@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::{fs, path::Path, sync::atomic::AtomicBool};
 use storage_daemon::{
-    model::{Candidate, Config, GIB, Policy, Run, Snapshot, now, plan},
+    model::{Candidate, Config, GIB, Policy, Run, Snapshot, Trigger, now, plan},
     scan,
     service::Service,
     state,
@@ -367,7 +367,13 @@ async fn accepted_operations_run_in_the_background_and_publish_their_outcome() {
     // the real time, and a fixture's ctime cannot be made old.
     let mut preview = scan::scan(&config, &config.policy, &AtomicBool::new(false)).unwrap();
     preview.candidates[0].newest = 1;
-    plan(&mut preview, &config.policy, now());
+    plan(
+        &mut preview,
+        &config.policy,
+        now(),
+        Trigger::Manual,
+        u64::MAX,
+    );
     assert!(preview.candidates[0].eligible);
     state::save(&snapshot_path(&config), &preview).unwrap();
     let service = Service::new(config.clone()).unwrap();

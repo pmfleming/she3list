@@ -145,19 +145,26 @@ impl Service {
             }
         }
         let stored = &view.stored;
+        // Live, outside the snapshot: the panel caches the snapshot by revision.
+        let live = scan::space(&self.config.home).ok();
         // What the armed shutdown cleanup would select right now. It differs
         // from the manual preview: ages are current and scan-time activity is
         // rechecked at shutdown instead.
         let shutdown_preview = (stored.snapshot.as_ref())
             .filter(|_| stored.policy.shutdown_enabled)
             .map(|snapshot| {
-                let planned = replan(snapshot, &stored.policy, now(), Trigger::Shutdown);
+                let available = live.map_or(u64::MAX, |live| live.available);
+                let planned = replan(
+                    snapshot,
+                    &stored.policy,
+                    now(),
+                    Trigger::Shutdown,
+                    available,
+                );
                 let eligible = planned.candidates.iter().filter(|c| c.eligible);
                 json!({"bytes": eligible.clone().map(|c| c.bytes).sum::<u64>(),
                     "candidates": eligible.count()})
             });
-        // Live, outside the snapshot: the panel caches the snapshot by revision.
-        let live = scan::space(&self.config.home).ok();
         Ok(
             json!({"snapshot": stored.snapshot, "policy": stored.policy, "live": live,
             "history": stored.history, "busy": busy, "error": view.error,
@@ -177,7 +184,8 @@ impl Service {
         stored.snapshot = state::snapshot(&self.config, Access::Locked);
         if let Some(snapshot) = &mut stored.snapshot {
             snapshot.revision = revision();
-            plan(snapshot, &stored.policy, now());
+            let available = scan::available(&self.config.home);
+            plan(snapshot, &stored.policy, now(), Trigger::Manual, available);
             state::save(&state::file(&self.config, state::SNAPSHOT), snapshot)?;
         }
         Ok(json!({"policy": stored.policy}))

@@ -1,10 +1,10 @@
 use crate::{
     caches,
     model::{
-        Candidate, Config, Interrupted, Policy, Run, Snapshot, Trigger, now, now_ns, replan,
+        Candidate, Config, GIB, Interrupted, Policy, Run, Snapshot, Trigger, now, now_ns, replan,
         revision, used_since,
     },
-    state, tree,
+    scan, state, tree,
 };
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags, Stat};
@@ -304,6 +304,7 @@ pub(crate) fn clean_locked(
         config,
         activity: &caches::active,
         expired: &|deadline| Instant::now() >= deadline,
+        available: &|| scan::space(&config.home).map(|space| space.available),
     }
     .run(policy, snapshot, trigger, cancel, seconds, at)
 }
@@ -313,6 +314,8 @@ struct Cleanup<'a> {
     activity: &'a dyn Fn(&str) -> bool,
     // Whether the time budget is spent; tests stop a removal mid-tree.
     expired: &'a dyn Fn(Instant) -> bool,
+    // Live free space; tests stand in for the filesystem.
+    available: &'a dyn Fn() -> Result<u64>,
 }
 impl Cleanup<'_> {
     fn run(
@@ -326,7 +329,7 @@ impl Cleanup<'_> {
     ) -> Result<Run> {
         self.config.validate()?;
         policy.validate()?;
-        let run = Run {
+        let mut run = Run {
             id: revision(),
             started_at: at,
             trigger: trigger.name().into(),
@@ -338,9 +341,12 @@ impl Cleanup<'_> {
         let seconds = seconds.min(trigger.seconds());
         let deadline = Instant::now() + Duration::from_secs(seconds);
         // The persisted plan is never permission to expand the displayed selection.
-        // Recompute age/budgets, then intersect a manual cleanup with the
-        // selected eligible paths.
-        let checked = replan(snapshot, policy, at, trigger);
+        // Recompute age/budgets against live free space, then intersect a
+        // manual cleanup with the selected eligible paths. Unknown free space
+        // is never pressure.
+        let available = self.free(&mut run).unwrap_or(u64::MAX);
+        let checked = replan(snapshot, policy, at, trigger, available);
+        let target = policy.target_free_gib.saturating_mul(GIB);
         let mut pass = Pass::start(self, policy, cancel, deadline, run);
         let resuming = pass.resume();
         for candidate in &checked.candidates {
@@ -349,14 +355,36 @@ impl Cleanup<'_> {
                 break;
             }
             let selected = |c: &Candidate| c.path == candidate.path && c.eligible;
-            if candidate.eligible
-                && !resuming.contains(&candidate.path)
-                && (trigger.unattended() || snapshot.candidates.iter().any(selected))
+            if !candidate.eligible
+                || resuming.contains(&candidate.path)
+                || !(trigger.unattended() || snapshot.candidates.iter().any(selected))
             {
-                pass.clean(candidate);
+                continue;
             }
+            // Pressure stops once space is back at the target, whatever else
+            // it selected; a skipped candidate does not stop it.
+            if trigger == Trigger::Pressure && self.reached(&mut pass.run, target) {
+                break;
+            }
+            pass.clean(candidate);
         }
         Ok(pass.finish())
+    }
+    // Whether actual free space has reached `target`. Unknown counts as
+    // reached: without it, pressure has no reason to go on.
+    fn reached(&self, run: &mut Run, target: u64) -> bool {
+        self.free(run).is_none_or(|available| available >= target)
+    }
+    // Live free space, or None, noted once on the run.
+    fn free(&self, run: &mut Run) -> Option<u64> {
+        const UNAVAILABLE: &str = "Free space unavailable";
+        let read = (self.available)().map_err(|error| format!("{UNAVAILABLE}: {error:#}"));
+        if let Err(message) = &read
+            && !run.details.iter().any(|d| d.starts_with(UNAVAILABLE))
+        {
+            run.note(message.clone());
+        }
+        read.ok()
     }
 }
 
@@ -788,6 +816,10 @@ mod tests {
     fn idle(_: &str) -> bool {
         false
     }
+    // Free space far above any target: never pressure.
+    fn plenty() -> anyhow::Result<u64> {
+        Ok(u64::MAX)
+    }
     fn until_deadline(deadline: Instant) -> bool {
         Instant::now() >= deadline
     }
@@ -795,7 +827,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut snapshot =
             scan::scan_with_activity(config, &config.policy, &cancel, activity).unwrap();
-        plan(&mut snapshot, &config.policy, at);
+        plan(&mut snapshot, &config.policy, at, Trigger::Manual, u64::MAX);
         snapshot
     }
     // One cleanup under the operation lock, as clean_locked runs it.
@@ -812,6 +844,7 @@ mod tests {
             config,
             activity,
             expired,
+            available: &plenty,
         };
         let cancel = AtomicBool::new(false);
         let run = cleanup.run(&config.policy, snapshot, trigger, &cancel, 30, at);
@@ -1328,6 +1361,7 @@ mod tests {
                 config: &config,
                 activity: &idle,
                 expired: &expired,
+                available: &plenty,
             };
             let cancel = AtomicBool::new(false);
             let _operation = state::lock(&config).unwrap();
@@ -1350,6 +1384,88 @@ mod tests {
             );
             assert_eq!(files(&modules), 4);
         }
+    }
+
+    // Cold node_modules in several projects, past the warm window but inside
+    // retention at `at`: only free space selects them.
+    fn cold_projects(count: usize) -> (tempfile::TempDir, Config, Vec<PathBuf>, u64) {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let mut config = config(&home);
+        config.policy.auto_enabled = true;
+        let modules = (0..count)
+            .map(|i| {
+                let project = home.join(format!("Projects/web{i}"));
+                fs::create_dir_all(project.join("node_modules/pkg")).unwrap();
+                for manifest in ["package.json", "package-lock.json"] {
+                    fs::write(project.join(manifest), "{}").unwrap();
+                }
+                fs::write(project.join("node_modules/pkg/index.js"), "module").unwrap();
+                project.join("node_modules")
+            })
+            .collect();
+        (temp, config, modules, now() + 3 * DAY)
+    }
+    #[test]
+    fn pressure_rechecks_free_space_between_caches_and_stops_at_the_target() {
+        use crate::model::GIB;
+        let (_temp, config, _, at) = cold_projects(3);
+        let snapshot = measured(&config, at, &idle);
+        let order: Vec<_> = snapshot.candidates.iter().map(|c| c.path.clone()).collect();
+        // The first changed after the scan: refused, and pressure goes on.
+        fs::write(order[0].join("pkg/new.js"), "installed again").unwrap();
+        // Low when planned and before each of the first two; the target is
+        // reached before the third.
+        let reads = Cell::new(0);
+        let available = || {
+            reads.set(reads.get() + 1);
+            Ok(if reads.get() <= 3 {
+                10 * GIB
+            } else {
+                200 * GIB
+            })
+        };
+        let cleanup = Cleanup {
+            config: &config,
+            activity: &idle,
+            expired: &until_deadline,
+            available: &available,
+        };
+        let cancel = AtomicBool::new(false);
+        let pressure = |trigger| {
+            let _operation = state::lock(&config).unwrap();
+            let run = cleanup.run(&config.policy, &snapshot, trigger, &cancel, 600, at);
+            run.unwrap()
+        };
+        // Housekeeping finds nothing old enough.
+        assert_eq!(pressure(Trigger::Housekeeping).removed, 0);
+        reads.set(0);
+        let run = pressure(Trigger::Pressure);
+        assert_eq!((run.removed, run.skipped), (1, 1), "{:?}", run.details);
+        assert!(noted(&run, "Artifact changed since scan"));
+        assert_eq!(reads.get(), 4);
+        assert_eq!(files(&order[0]), 2);
+        assert_eq!(files(&order[1]), 0);
+        assert_eq!(files(&order[2]), 1);
+        // Unknown free space stops pressure before it removes anything.
+        let unknown = || anyhow::bail!("statvfs failed");
+        let cleanup = Cleanup {
+            available: &unknown,
+            ..cleanup
+        };
+        let _operation = state::lock(&config).unwrap();
+        let run = cleanup.run(
+            &config.policy,
+            &snapshot,
+            Trigger::Pressure,
+            &cancel,
+            600,
+            at,
+        );
+        let run = run.unwrap();
+        assert_eq!(run.removed, 0);
+        assert!(noted(&run, "Free space unavailable"));
+        assert_eq!(files(&order[2]), 1);
     }
 
     // Both Cargo layouts with a build-script run unit (run output and out/),

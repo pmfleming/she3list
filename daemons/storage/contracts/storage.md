@@ -39,6 +39,19 @@ and tools at removal instead of honoring scan-time activity. Shutdown needs
 `shutdown_enabled`; pressure and housekeeping need `auto_enabled`. Removal time
 limits: manual 300 s, shutdown 45 s, pressure and housekeeping 600 s.
 
+Plans take the live available bytes of the filesystem holding home (a scan's own
+reading for its preview, a fresh one for a policy change or a cleanup), never a
+snapshot's. Under pressure (every pressure run, and the manual preview while live
+available space is below `min_free_gib`) further cold candidates are selected
+after age and budgets, oldest last use first, until available plus selected
+bytes reaches `target_free_gib`, with the reason "Disk space low". Warm, pinned,
+protected and in-use candidates and log batches are never selected by space; such
+a selection is refused at removal only when it is warm again. A pressure run
+rechecks actual available space before each candidate, stops once it reaches the
+target and goes on past candidates it skips. Unknown free space is never
+pressure: nothing is selected by space and a pressure run stops. Shutdown and
+housekeeping never select by space.
+
 `live` is `{total, used, available}` in bytes for the filesystem holding home, read
 at every `storage.getState` (null when it cannot be read). `used` is `blocks −
 bfree`, reserved blocks included; `available` is what the user can still write.

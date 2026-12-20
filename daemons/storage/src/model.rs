@@ -355,8 +355,14 @@ impl Trigger {
 // The measured candidates re-planned for a cleanup at `at`. Unattended
 // cleanup rechecks every lock and tool while removing, so scan-time activity
 // does not hold a candidate back there; structural protection stays until a
-// fresh scan.
-pub fn replan(snapshot: &Snapshot, policy: &Policy, at: u64, trigger: Trigger) -> Snapshot {
+// fresh scan. `available` is the live free space the plan starts from.
+pub fn replan(
+    snapshot: &Snapshot,
+    policy: &Policy,
+    at: u64,
+    trigger: Trigger,
+    available: u64,
+) -> Snapshot {
     let mut checked = Snapshot {
         candidates: snapshot.candidates.clone(),
         ..Default::default()
@@ -377,7 +383,7 @@ pub fn replan(snapshot: &Snapshot, policy: &Policy, at: u64, trigger: Trigger) -
             c.reason.clear();
         }
     }
-    plan(&mut checked, policy, at);
+    plan(&mut checked, policy, at, trigger, available);
     checked
 }
 
@@ -387,7 +393,9 @@ const RETENTION_EXPIRED: &str = "Retention expired";
 fn budget(kind: &str) -> Option<usize> {
     (kind != "logs").then(|| usize::from(project_kind(kind)))
 }
-pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) {
+// Select by age and budgets, then, under pressure, by free space. `available`
+// is the live free space: a plan never reads it from a snapshot.
+pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger, available: u64) {
     // Remaining bytes per budget, protected candidates included.
     let mut remaining = [0u64; 2];
     for c in &snapshot.candidates {
@@ -410,6 +418,46 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) {
         if eligible && let Some(budget) = budget(&c.kind) {
             remaining[budget] = remaining[budget].saturating_sub(c.bytes);
         }
+    }
+    if under_pressure(policy, trigger, available) {
+        relieve(snapshot, policy, at, available);
+    }
+}
+// A pressure run always works towards the target. The manual preview does
+// only while space is below the floor; the other triggers never do.
+fn under_pressure(policy: &Policy, trigger: Trigger, available: u64) -> bool {
+    match trigger {
+        Trigger::Pressure => true,
+        Trigger::Manual => available < policy.min_free_gib.saturating_mul(GIB),
+        Trigger::Shutdown | Trigger::Housekeeping => false,
+    }
+}
+pub const DISK_SPACE_LOW: &str = "Disk space low";
+// After age and budgets, select further cold candidates, oldest last use
+// first, until the space already selected and the space available reach the
+// target. Pins, protection, activity and the warm window still hold, and log
+// batches keep their own retention. Removal rechecks the actual free space.
+fn relieve(snapshot: &mut Snapshot, policy: &Policy, at: u64, available: u64) {
+    let target = policy.target_free_gib.saturating_mul(GIB);
+    let selected = snapshot.candidates.iter().filter(|c| c.eligible);
+    let mut projected = selected.fold(available, |sum, c| sum.saturating_add(c.bytes));
+    for c in &mut snapshot.candidates {
+        if projected >= target {
+            break;
+        }
+        let warm = at.saturating_sub(c.newest) < policy.warm_hours * 3600;
+        if c.eligible
+            || c.protected
+            || c.activity_blocked
+            || c.kind == "logs"
+            || warm
+            || policy.pins(&c.path)
+        {
+            continue;
+        }
+        c.eligible = true;
+        c.reason = DISK_SPACE_LOW.into();
+        projected = projected.saturating_add(c.bytes);
     }
 }
 // Whether an unprotected candidate is selected at `at`, and why.
@@ -450,7 +498,9 @@ pub(crate) fn used_since(c: &Candidate, policy: &Policy, at: u64, newest: u64) -
 
 #[cfg(test)]
 mod tests {
-    use super::{Candidate, DAY, GIB, Policy, Snapshot, plan};
+    use super::{
+        Candidate, DAY, DISK_SPACE_LOW, GIB, Policy, Snapshot, Trigger, plan, replan, used_since,
+    };
     fn candidate(name: &str, kind: &str, gib: u64, age_days: u64, at: u64) -> Candidate {
         Candidate {
             path: format!("/home/u/Projects/{name}").into(),
@@ -484,13 +534,89 @@ mod tests {
             ],
             ..Default::default()
         };
-        plan(&mut snapshot, &policy, at);
+        plan(&mut snapshot, &policy, at, Trigger::Manual, u64::MAX);
         assert!(selected(&snapshot).is_empty(), "{snapshot:?}");
         // Over budget without them, the oldest goes first as before.
         snapshot
             .candidates
             .push(candidate("more", "node-modules", 2, 4, at));
-        plan(&mut snapshot, &policy, at);
+        plan(&mut snapshot, &policy, at, Trigger::Manual, u64::MAX);
         assert_eq!(selected(&snapshot), ["old"]);
+    }
+    // Cold, warm, pinned, protected, in use and log candidates; budgets far
+    // above them, so only retention and free space select anything.
+    fn pressured(at: u64) -> (Policy, Snapshot) {
+        let policy = Policy {
+            project_budget_gib: 4096,
+            shared_budget_gib: 1024,
+            excluded_projects: vec!["/home/u/Projects/pinned".into()],
+            ..Default::default()
+        };
+        let mut candidates = vec![
+            candidate("expired", "cargo", 30, 20, at),
+            candidate("cold", "node-modules", 30, 10, at),
+            candidate("cooler", "cargo", 30, 12, at),
+            candidate("recent", "cargo", 30, 3, at),
+            candidate("warm", "cargo", 40, 0, at),
+            candidate("logs", "logs", 50, 25, at),
+            candidate("pinned", "cargo", 30, 13, at),
+            candidate("protected", "cargo", 30, 13, at),
+            candidate("in-use", "cargo", 30, 13, at),
+        ];
+        candidates[7].protected = true;
+        candidates[8].activity_blocked = true;
+        let snapshot = Snapshot {
+            candidates,
+            ..Default::default()
+        };
+        (policy, snapshot)
+    }
+    #[test]
+    fn free_space_selects_cold_caches_oldest_first_until_the_target() {
+        let at = 100 * DAY;
+        let (policy, measured) = pressured(at);
+        let planned = |trigger: Trigger, available_gib: u64| {
+            let mut snapshot = measured.clone();
+            plan(&mut snapshot, &policy, at, trigger, available_gib * GIB);
+            snapshot
+        };
+        let reason = |snapshot: &Snapshot, name: &str| {
+            let found = snapshot.candidates.iter().find(|c| c.path.ends_with(name));
+            found.unwrap().reason.clone()
+        };
+        // Above the floor the preview selects by age alone.
+        assert_eq!(selected(&planned(Trigger::Manual, 120)), ["expired"]);
+        // Below it: oldest last use first until 90 + 30 + 30 reaches 150.
+        let low = planned(Trigger::Manual, 90);
+        assert_eq!(selected(&low), ["expired", "cooler"]);
+        assert_eq!(reason(&low, "cooler"), DISK_SPACE_LOW);
+        // Nearly full: every cold, unpinned, unprotected, idle non-log cache,
+        // and still never a warm one.
+        let full = planned(Trigger::Manual, 5);
+        assert_eq!(selected(&full), ["expired", "cooler", "cold", "recent"]);
+        // Shutdown and housekeeping never select by space.
+        for trigger in [Trigger::Shutdown, Trigger::Housekeeping] {
+            assert_eq!(selected(&planned(trigger, 5)), ["expired"], "{trigger:?}");
+        }
+        // A pressure run works towards the target even above the floor.
+        assert_eq!(selected(&planned(Trigger::Pressure, 120)), ["expired"]);
+        let pressure = planned(Trigger::Pressure, 110);
+        assert_eq!(selected(&pressure), ["expired", "cooler"]);
+        // It rechecks activity at removal, so scan-time use does not hold a
+        // candidate back; structural protection and pins still do.
+        let replanned = replan(&measured, &policy, at, Trigger::Pressure, 5 * GIB);
+        let mut chosen = selected(&replanned);
+        chosen.sort();
+        assert_eq!(chosen, ["cold", "cooler", "expired", "in-use", "recent"]);
+    }
+    #[test]
+    fn a_cache_chosen_for_space_is_refused_at_removal_only_when_warm_again() {
+        let at = 100 * DAY;
+        let policy = Policy::default();
+        let mut chosen = candidate("cold", "cargo", 30, 3, at);
+        chosen.reason = DISK_SPACE_LOW.into();
+        // Inside retention is no reason to keep it; inside the warm window is.
+        assert!(!used_since(&chosen, &policy, at, at - 2 * DAY));
+        assert!(used_since(&chosen, &policy, at, at - 3600));
     }
 }
