@@ -903,6 +903,31 @@ mod tests {
         assert!(lock_path.exists());
     }
 
+    #[test]
+    fn a_cache_with_thousands_of_lock_files_is_cleaned_within_the_units_descriptor_limit() {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+        // Cleanup holds every lock file open while removing. The units allow
+        // 65,536 descriptors (nix/module.nix); a soft limit of 1,024 failed
+        // every Gradle cleanup with EMFILE.
+        let limit = getrlimit(Resource::Nofile);
+        let units = Rlimit {
+            current: Some(65_536.min(limit.maximum.unwrap_or(u64::MAX))),
+            maximum: limit.maximum,
+        };
+        setrlimit(Resource::Nofile, units).unwrap();
+        let (_temp, config, cache, _proc) = shared_cache(".gradle/caches/9.0");
+        for i in 0..3700 {
+            let directory = cache.join((i % 37).to_string());
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(directory.join(format!("{i}.lock")), "").unwrap();
+        }
+        let at = now() + 31 * DAY;
+        let preview = measured(&config, at, &idle);
+        let run = run(&config, &preview, "manual", at, &idle, &until_deadline);
+        assert_eq!((run.removed, run.skipped), (1, 0), "{:?}", run.details);
+        assert!(!cache.join("data").exists());
+        assert_eq!(files(&cache), 3700);
+    }
     // A node_modules with several files under one package directory.
     fn node_modules() -> (tempfile::TempDir, Config, PathBuf) {
         let temp = tempfile::tempdir().unwrap();

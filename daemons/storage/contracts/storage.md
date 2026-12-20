@@ -126,6 +126,9 @@ Generated Cargo outputs inside such trees can still qualify independently.
 The system inventory timer measures every 12 hours without deleting. The shutdown
 unit arms at boot and stops after logind/user sessions and inventory, before home
 unmounts. It runs unprivileged with a 45-second engine budget/60-second hard limit.
+The session, inventory and shutdown units share a 1 GiB memory limit and a
+65,536/524,288 open-file limit: cleanup holds every lock file of a cache open
+during its removal, and a Gradle cache has thousands.
 It re-evaluates age/budgets within the existing measured candidates; it does not
 scan the disk at shutdown. Changed artifacts are skipped. NixOS switches do not
 restart the armed unit. No inventory means no shutdown deletion until measured.

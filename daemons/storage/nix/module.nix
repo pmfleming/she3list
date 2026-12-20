@@ -27,6 +27,10 @@ let
     Nice = 19;
     IOSchedulingClass = "idle";
     MemoryMax = "1G";
+    # Cleanup holds every lock file of a cache open while removing it; a
+    # Gradle cache has thousands. The default soft limit of 1024 failed
+    # every Gradle cleanup with EMFILE.
+    LimitNOFILE = "65536:524288";
     RestrictSUIDSGID = true;
     LockPersonality = true;
   };
