@@ -336,11 +336,20 @@ impl Processes {
         processes
     }
     // One process. A process that exited meanwhile is simply gone; anything
-    // else that cannot be read is an error.
+    // else that cannot be read is an error, with one exception. The kernel
+    // denies a process's working directory and descriptors to a reader with
+    // fewer privileges: one holding capabilities this daemon lacks (the user
+    // manager, a compositor) or one that made itself non-dumpable (sd-pam).
+    // Agent sessions run unprivileged, so such a process is checked by its
+    // command line alone (a root-owned one is passed over entirely).
     fn add(&mut self, process: &Path) -> std::io::Result<()> {
         let gone = |error: std::io::Error| match error.kind() {
             std::io::ErrorKind::NotFound => Ok(()),
             _ => Err(error),
+        };
+        let denied = |error: std::io::Error| match error.kind() {
+            std::io::ErrorKind::PermissionDenied => Ok(()),
+            _ => gone(error),
         };
         match fs::read(process.join("cmdline")) {
             Ok(command) => self.commands.push(command),
@@ -348,16 +357,17 @@ impl Processes {
         }
         match fs::read_link(process.join("cwd")) {
             Ok(cwd) => self.paths.push(cwd),
-            Err(error) => gone(error)?,
+            Err(error) => denied(error)?,
         }
         let descriptors = match fs::read_dir(process.join("fd")) {
             Ok(descriptors) => descriptors,
-            Err(error) => return gone(error),
+            Err(error) => return denied(error),
         };
         for descriptor in descriptors {
+            // Listing may be allowed where reading a descriptor is not.
             match fs::read_link(descriptor?.path()) {
                 Ok(target) => self.paths.push(target),
-                Err(error) => gone(error)?,
+                Err(error) => denied(error)?,
             }
         }
         Ok(())

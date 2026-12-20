@@ -1871,7 +1871,7 @@ mod tests {
     fn an_agent_session_in_use_is_marked_and_refused() {
         use crate::model::SESSION_IN_USE;
         type Uses = fn(&Path, &Path);
-        let uses: [(&str, Uses); 4] = [
+        let uses: [(&str, Uses); 5] = [
             ("its id on a command line", |process, _| {
                 let command = format!("claude\0--session-id={SESSION}\0");
                 fs::write(process.join("cmdline"), command).unwrap();
@@ -1890,7 +1890,39 @@ mod tests {
             ("a process that cannot be read", |process, _| {
                 fs::create_dir_all(process.join("cmdline")).unwrap();
             }),
+            (
+                "its id on a privileged process's command line",
+                |process, _| {
+                    let command = format!("resume\0{SESSION}\0");
+                    fs::write(process.join("cmdline"), command).unwrap();
+                    deny_descriptors(process);
+                },
+            ),
         ];
+        // What the kernel does for a process holding privileges the reader
+        // lacks: its descriptors are refused.
+        fn deny_descriptors(process: &Path) {
+            use std::os::unix::fs::PermissionsExt;
+            fs::create_dir(process.join("fd")).unwrap();
+            fs::set_permissions(process.join("fd"), fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        fn allow_descriptors(process: &Path) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(process.join("fd"), fs::Permissions::from_mode(0o700));
+        }
+        // Such a process that does not name a session uses none.
+        let scratch = Scratch::new();
+        let privileged = scratch.proc.join("789");
+        fs::create_dir(&privileged).unwrap();
+        fs::write(privileged.join("cmdline"), "Hyprland\0").unwrap();
+        deny_descriptors(&privileged);
+        let snapshot = scratch.measured(now());
+        assert!(
+            Scratch::sessions(&snapshot)
+                .iter()
+                .all(|c| !c.activity_blocked)
+        );
+        allow_descriptors(&privileged);
         for (case, uses) in uses {
             let scratch = Scratch::new();
             let process = scratch.proc.join("456");
@@ -1917,6 +1949,7 @@ mod tests {
                     .exists()
             );
             // Once that process is gone the same request removes it.
+            allow_descriptors(&process);
             fs::remove_dir_all(&process).unwrap();
             let run = scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
             assert_eq!(

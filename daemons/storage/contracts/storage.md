@@ -193,8 +193,13 @@ computed from `eligible`. Its `reason` is "Removed only on request", or, with
 `activity_blocked` true, "In use by an agent session": a process of this user
 names the session id on its command line, or has its working directory or an
 open file inside the session directory (read from `/proc/<pid>/cmdline`,
-`cwd` and `fd/*`; anything unreadable of this user's own processes counts as
-in use, for every session). It is removed only by `storage.clean` naming its
+`cwd` and `fd/*`; a missing proc directory, or anything else unreadable of
+this user's own processes, counts as in use, for every session, with one
+exception: a process whose working directory and descriptors the kernel denies
+to the daemon, because it holds capabilities the daemon lacks or made itself
+non-dumpable (the user manager, sd-pam, a compositor), is checked by its
+command line alone, as agent sessions run unprivileged; root-owned processes
+are passed over as for tool activity). It is removed only by `storage.clean` naming its
 `project` in `owners`, by the session daemon (the units cannot write `/tmp`),
 and is refused with "In use by an agent session" if in use at that moment;
 there is no native lock, and the warm window does not hold an explicit request
