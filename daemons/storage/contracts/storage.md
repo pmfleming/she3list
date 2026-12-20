@@ -89,7 +89,12 @@ bytes reaches `target_free_gib`, with the reason "Disk space low". Warm, pinned,
 protected and in-use candidates and log batches are never selected by space; such
 a selection is refused at removal only when it is warm again. A pressure run
 rechecks actual available space before each candidate, stops once it reaches the
-target and goes on past candidates it skips. Unknown free space is never
+target and goes on past candidates it skips. The projection credits a
+candidate's bytes before removal rechecks it, so once the selection is done a
+pressure run still short of the target goes on down every other candidate free
+space may select by the same rules, oldest last use first, until actual
+available space reaches the target or the candidates or its time run out (a
+profile whose band is selected is left to the band). Unknown free space is never
 pressure: nothing is selected by space and a pressure run stops. Shutdown and
 housekeeping never select by space.
 

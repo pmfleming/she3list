@@ -1,8 +1,9 @@
 use crate::{
     caches,
     model::{
-        AGENT_SCRATCH, Candidate, Config, GIB, Interrupted, NOTHING_LEFT, Policy, Run,
-        SESSION_IN_USE, Snapshot, Trigger, now, now_ns, on_request, replan, revision, used_since,
+        AGENT_SCRATCH, Candidate, Config, DISK_SPACE_LOW, GIB, Interrupted, NOTHING_LEFT, Policy,
+        Run, SESSION_IN_USE, Snapshot, Trigger, now, now_ns, on_request, replan, revision, spare,
+        used_since,
     },
     scan, state, tree,
     units::{self, Membership, Unit},
@@ -10,7 +11,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags, Stat};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     fs::{self, File, Metadata},
     os::unix::fs::MetadataExt,
@@ -405,7 +406,7 @@ impl<'a> Cleanup<'a> {
     ) -> Result<Run> {
         self.config.validate()?;
         policy.validate()?;
-        let mut run = Run {
+        let run = Run {
             id: revision(),
             started_at: at,
             trigger: trigger.name().into(),
@@ -416,38 +417,46 @@ impl<'a> Cleanup<'a> {
         }
         let seconds = seconds.min(trigger.seconds());
         let deadline = Instant::now() + Duration::from_secs(seconds);
-        // The persisted plan is never permission to expand the displayed selection.
-        // Recompute age/budgets against live free space, then intersect a
-        // manual cleanup with the selected eligible paths. Unknown free space
-        // is never pressure.
-        let available = self.free(&mut run).unwrap_or(u64::MAX);
-        let checked = replan(snapshot, policy, at, trigger, available);
-        let target = policy.target_free_gib.saturating_mul(GIB);
-        let mut pass = Pass::start(self, policy, cancel, deadline, run);
-        pass.membership = self.membership(snapshot, &checked);
+        // Pressure stops once space is back at the target, whatever else it
+        // selected; a skipped candidate does not stop it.
+        let target = trigger == Trigger::Pressure;
+        let target = target.then(|| policy.target_free_gib.saturating_mul(GIB));
+        let mut pass = Pass::start(self, policy, cancel, deadline, run, target);
         let resuming = pass.resume(self.owners);
-        for candidate in &checked.candidates {
-            if pass.stop() {
-                pass.run.cancelled = true;
-                break;
-            }
-            if !self.chosen(candidate, snapshot, trigger)
-                || resuming.iter().any(|path| candidate.path.starts_with(path))
-                || !self.owners.include(&candidate.kind, &candidate.project)
-            {
-                continue;
-            }
-            // Pressure stops once space is back at the target, whatever else
-            // it selected; a skipped candidate does not stop it.
-            if trigger == Trigger::Pressure && self.reached(&mut pass.run, target) {
-                break;
-            }
-            pass.clean(candidate);
-        }
+        self.sweep(&mut pass, snapshot, trigger, &resuming);
         if trigger == Trigger::Pressure && pass.run.reclaimed < GIB {
             pass.run.note(NOTHING_LEFT.into());
         }
         Ok(pass.finish())
+    }
+    // One plan of `snapshot`, removed in order. The persisted plan is never
+    // permission to expand the displayed selection: age and budgets are
+    // recomputed against live free space, then a manual cleanup is
+    // intersected with the selected eligible paths. Unknown free space is
+    // never pressure. A pressure run still short of its target then goes on
+    // to what free space may select beyond the plan.
+    fn sweep(&self, pass: &mut Pass, snapshot: &Snapshot, trigger: Trigger, resuming: &[PathBuf]) {
+        let available = pass.free().unwrap_or(u64::MAX);
+        let checked = replan(snapshot, pass.policy, pass.at, trigger, available);
+        pass.membership = self.membership(snapshot, &checked);
+        let reach = |c: &&Candidate| {
+            !resuming.iter().any(|path| c.path.starts_with(path))
+                && self.owners.include(&c.kind, &c.project)
+        };
+        let chosen = (checked.candidates.iter())
+            .filter(|c| self.chosen(c, snapshot, trigger))
+            .filter(reach);
+        let fallback = fallback(&checked, pass, trigger);
+        for candidate in chosen.chain(fallback.iter().filter(reach)) {
+            if pass.stop() {
+                pass.run.cancelled = true;
+                break;
+            }
+            if pass.reached() {
+                break;
+            }
+            pass.clean(candidate);
+        }
     }
     // Whether the replanned candidate is to be removed. A manual cleanup
     // removes only what is still selected in the reviewed preview, an
@@ -470,23 +479,33 @@ impl<'a> Cleanup<'a> {
         }
         state::membership(self.config, &scan.revision)
     }
-    // Whether actual free space has reached `target`. Unknown counts as
-    // reached: without it, pressure has no reason to go on.
-    fn reached(&self, run: &mut Run, target: u64) -> bool {
-        self.free(run).is_none_or(|available| available >= target)
+}
+// What a pressure run goes on to once its plan is done: the candidates free
+// space may select that the plan left, oldest last use first, as selected for
+// space. A profile whose band is selected is left to its band, which changes
+// it. Other triggers never select by space.
+fn fallback(checked: &Snapshot, pass: &Pass, trigger: Trigger) -> Vec<Candidate> {
+    if trigger != Trigger::Pressure {
+        return vec![];
     }
-    // Live free space, or None, noted once on the run.
-    fn free(&self, run: &mut Run) -> Option<u64> {
-        const UNAVAILABLE: &str = "Free space unavailable";
-        let read = (self.available)(&self.config.home)
-            .map_err(|error| format!("{UNAVAILABLE}: {error:#}"));
-        if let Err(message) = &read
-            && !run.details.iter().any(|d| d.starts_with(UNAVAILABLE))
-        {
-            run.note(message.clone());
-        }
-        read.ok()
-    }
+    let pruned: HashSet<&Path> = (checked.candidates.iter())
+        .filter(|c| c.eligible && units::band(&c.kind))
+        .filter_map(|c| units::profile_of(&c.path, &c.kind))
+        .collect();
+    let left = |c: &&Candidate| {
+        !c.eligible && spare(c, pass.policy, pass.at) && !pruned.contains(c.path.as_path())
+    };
+    let selected = |c: &Candidate| Candidate {
+        eligible: true,
+        reason: DISK_SPACE_LOW.into(),
+        ..c.clone()
+    };
+    checked
+        .candidates
+        .iter()
+        .filter(left)
+        .map(selected)
+        .collect()
 }
 
 // Progress and history are reports, never deletion instructions. Failing to
@@ -542,9 +561,12 @@ struct Pass<'a> {
     policy: &'a Policy,
     activity: &'a dyn Fn(&str) -> bool,
     expired: &'a dyn Fn(Instant) -> bool,
+    available: &'a dyn Fn(&Path) -> Result<u64>,
     proc: &'a Path,
     cancel: &'a AtomicBool,
     deadline: Instant,
+    // The free space a pressure run works towards; None for other triggers.
+    target: Option<u64>,
     // The time the cleanup plans for; ages and last use are judged against it.
     at: u64,
     run: Run,
@@ -560,6 +582,7 @@ impl<'a> Pass<'a> {
         cancel: &'a AtomicBool,
         deadline: Instant,
         run: Run,
+        target: Option<u64>,
     ) -> Self {
         let config = cleanup.config;
         let mut pass = Self {
@@ -567,9 +590,11 @@ impl<'a> Pass<'a> {
             policy,
             activity: cleanup.activity,
             expired: cleanup.expired,
+            available: cleanup.available,
             proc: cleanup.proc,
             cancel,
             deadline,
+            target,
             at: run.started_at,
             run,
             checkpoint: Checkpoint {
@@ -599,6 +624,26 @@ impl<'a> Pass<'a> {
     }
     fn stop(&self) -> bool {
         self.cancel.load(Ordering::Relaxed) || (self.expired)(self.deadline)
+    }
+    // Whether a pressure run's actual free space has reached its target.
+    // Unknown counts as reached: without it, pressure has no reason to go on.
+    fn reached(&mut self) -> bool {
+        let Some(target) = self.target else {
+            return false;
+        };
+        self.free().is_none_or(|available| available >= target)
+    }
+    // Live free space, or None, noted once on the run.
+    fn free(&mut self) -> Option<u64> {
+        const UNAVAILABLE: &str = "Free space unavailable";
+        let read = (self.available)(&self.config.home)
+            .map_err(|error| format!("{UNAVAILABLE}: {error:#}"));
+        if let Err(message) = &read
+            && !self.run.details.iter().any(|d| d.starts_with(UNAVAILABLE))
+        {
+            self.run.note(message.clone());
+        }
+        read.ok()
     }
     fn save_progress(&mut self) {
         self.checkpoint.save(&mut self.run);
@@ -1800,6 +1845,46 @@ mod tests {
         assert_eq!(run.removed, 0);
         assert!(noted(&run, "Free space unavailable"));
         assert_eq!(files(&order[2]), 1);
+    }
+
+    #[test]
+    fn a_pressure_run_goes_on_past_a_skipped_selection_to_other_cold_caches() {
+        use crate::model::{GIB, replan};
+        let (_temp, config, _, at) = cold_projects(3);
+        let mut snapshot = measured(&config, at, &idle);
+        let order: Vec<_> = snapshot.candidates.iter().map(|c| c.path.clone()).collect();
+        // The oldest looks large enough to reach the target alone, so the
+        // plan selects only it, and it changed after the scan.
+        snapshot.candidates[0].bytes = 200 * GIB;
+        let planned = replan(&snapshot, &config.policy, at, Trigger::Pressure, 10 * GIB);
+        let selected: Vec<_> = planned.candidates.iter().filter(|c| c.eligible).collect();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].path, order[0]);
+        fs::write(order[0].join("pkg/new.js"), "installed again").unwrap();
+        // Each cache removed stands in for 70 GiB: the target of 150 GiB is
+        // reached once the other two are gone.
+        let gone = || order.iter().filter(|m| files(m) == 0).count() as u64;
+        let available = |_: &Path| Ok(10 * GIB + 70 * GIB * gone());
+        let cleanup = Cleanup {
+            available: &available,
+            activity: &idle,
+            ..Cleanup::live(&config)
+        };
+        let _operation = state::lock(&config).unwrap();
+        let cancel = AtomicBool::new(false);
+        let run = cleanup.run(
+            &config.policy,
+            &snapshot,
+            Trigger::Pressure,
+            &cancel,
+            600,
+            at,
+        );
+        let run = run.unwrap();
+        assert_eq!((run.removed, run.skipped), (2, 1), "{:?}", run.details);
+        assert!(noted(&run, "Artifact changed since scan"));
+        assert_eq!(files(&order[0]), 2);
+        assert_eq!(gone(), 2);
     }
 
     // Both Cargo layouts with a build-script run unit (run output and out/),

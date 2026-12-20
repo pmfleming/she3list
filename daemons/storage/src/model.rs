@@ -586,22 +586,27 @@ fn relieve(
         if projected >= target {
             break;
         }
-        let warm = at.saturating_sub(c.newest) < policy.warm_hours * 3600;
-        if c.eligible
-            || c.protected
-            || c.activity_blocked
-            || c.kind == "logs"
-            || on_request(&c.kind)
-            || units::band(&c.kind)
-            || warm
-            || policy.pins(&c.path)
-        {
+        if c.eligible || !spare(c, policy, at) {
             continue;
         }
         c.eligible = true;
         c.reason = DISK_SPACE_LOW.into();
         projected = projected.saturating_add(size(c));
     }
+}
+// Whether free space may select a candidate at `at`: cold, unpinned,
+// unprotected, not in use, and neither a log batch, a band nor a kind removed
+// only on request. A pressure run goes on to these, oldest first, when what
+// it selected falls short at removal.
+pub(crate) fn spare(c: &Candidate, policy: &Policy, at: u64) -> bool {
+    let warm = at.saturating_sub(c.newest) < policy.warm_hours * 3600;
+    !(c.protected
+        || c.activity_blocked
+        || c.kind == "logs"
+        || on_request(&c.kind)
+        || units::band(&c.kind)
+        || warm
+        || policy.pins(&c.path))
 }
 // Whether an unprotected candidate is selected at `at`, and why.
 fn decide(c: &Candidate, policy: &Policy, at: u64, remaining: u64) -> (bool, &'static str) {
