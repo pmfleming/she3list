@@ -260,19 +260,20 @@ impl ActivityService {
             crate::protocol::stream::TIMEZONE,
             crate::protocol::stream::POWER_SLEEP,
         ]);
-        self.refresh().await;
+        // Provider I/O (calendars, forecasts) runs beside this loop: a timezone
+        // change must publish now, not after the next forecast timeout.
+        self.spawn_refresh();
         let mut refresh = tokio::time::interval(Duration::from_secs(60));
         refresh.tick().await;
         loop {
             tokio::select! {
-                _ = refresh.tick() => self.refresh().await,
+                _ = refresh.tick() => self.spawn_refresh(),
                 event = events.recv() => match event {
                     Ok(event) if event.stream == crate::protocol::stream::TIMEZONE => {
                         self.publish_state(None).await;
                         // A new unsaved current location needs its own forecast.
                         if self.current_forecast_missing().await {
-                            let service = Arc::clone(&self);
-                            tokio::spawn(async move { service.refresh().await });
+                            self.spawn_refresh();
                         }
                     }
                     Ok(event) if event.stream == crate::protocol::stream::POWER_SLEEP => self.publish_clock(chrono::Utc::now()).await,
@@ -282,6 +283,12 @@ impl ActivityService {
                 }
             }
         }
+    }
+
+    /// Overlapping refreshes are skipped by `refresh` itself.
+    fn spawn_refresh(self: &Arc<Self>) {
+        let service = Arc::clone(self);
+        tokio::spawn(async move { service.refresh().await });
     }
 
     async fn publish_syncing(&self) {
@@ -294,8 +301,7 @@ impl ActivityService {
 
     pub(crate) async fn request_refresh(self: &Arc<Self>) {
         self.publish_syncing().await;
-        let service = Arc::clone(self);
-        tokio::spawn(async move { service.refresh().await });
+        self.spawn_refresh();
     }
 
     /// Background refreshes stay silent: only a user-requested refresh
@@ -1088,6 +1094,46 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn timezone_changes_publish_while_a_provider_refresh_is_stuck() {
+        let directory = tempdir().unwrap();
+        let service = service_in(&directory).await;
+        // A refresh that cannot finish, as with a provider that never answers.
+        let stuck = service.todo_guard.lock().await;
+        let monitor = tokio::spawn(std::sync::Arc::clone(&service).monitor_sources());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        service
+            .state
+            .update_timezone(crate::model::TimezoneState {
+                available: true,
+                timezone: "Europe/Amsterdam".into(),
+                accepted_location: Some(crate::model::AcceptedLocation {
+                    timezone: "Europe/Amsterdam".into(),
+                    latitude: 52.37,
+                    longitude: 4.9,
+                    verified_at: 1.0,
+                    source: crate::model::LocationSource::Ip,
+                    accuracy_meters: None,
+                }),
+                ..Default::default()
+            })
+            .await;
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !service
+                .state
+                .read(|s| s.activity.locations.iter().any(|l| l.current))
+                .await
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the timezone event published without waiting for the refresh");
+        drop(stuck);
+        monitor.abort();
+        let _ = monitor.await;
     }
 
     #[tokio::test]
