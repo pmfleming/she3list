@@ -29,9 +29,11 @@ pub(crate) async fn monitor(store: StateStore) {
             Err(error) => Err(error.into()),
         };
         if let Err(error) = result {
+            let error = format!("{error:#}");
             store
                 .update_timezone(TimezoneState {
-                    error: Some(error.to_string()),
+                    location_error: Some(error.clone()),
+                    error: Some(error),
                     accepted_location: store.read(|s| s.timezone.accepted_location.clone()).await,
                     ..TimezoneState::default()
                 })
@@ -131,8 +133,12 @@ impl<T> Cached<T> {
                 self.error = None;
             }
             Err(error) => {
-                tracing::debug!(%error, "timezone observation unavailable; retaining verified data");
-                self.error = Some(error.to_string());
+                let message = format!("{error:#}");
+                // Once per distinct failure: a retry loop must not flood the journal.
+                if self.error.as_ref() != Some(&message) {
+                    tracing::warn!(error = %message, "timezone or location read failed; retaining verified data");
+                }
+                self.error = Some(message);
             }
         }
         true
@@ -176,11 +182,9 @@ impl Observations {
             .unwrap_or_default();
         // Cached timezone data is useful for recovery, but a failed read is not verified.
         state.available &= self.zone.error.is_none();
-        state.error = self
-            .zone
-            .error
-            .clone()
-            .or_else(|| self.status().message.clone());
+        state.error = self.zone.error.clone();
+        state.location_status = self.status().message.clone();
+        state.location_error = self.location.error.clone();
         state.accepted_location = self.location.value.accepted.clone();
         state.location_control = self.location.value.control.clone();
         state
@@ -621,6 +625,8 @@ fn state_for_timezone(timezone: &str, instant: DateTime<Utc>) -> Result<Timezone
         ),
         accepted_location: None,
         location_control: None,
+        location_status: None,
+        location_error: None,
         error: None,
     })
 }

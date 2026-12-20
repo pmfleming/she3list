@@ -7979,6 +7979,7 @@
       "available": true,
       "city": "Amsterdam",
       "error": null,
+      "location_status": "Automatic location",
       "timezone": "Europe/Amsterdam",
       "timezone_region_ids": [
         "Africa-Johannesburg",

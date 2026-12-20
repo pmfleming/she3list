@@ -131,11 +131,17 @@ fn observation_projection_and_status_keep_availability_and_invalidation_distinct
     let state = observed.project(now);
     assert!(!state.available);
     assert_eq!(state.error.as_deref(), Some("timezone offline"));
+    assert_eq!(state.location_error.as_deref(), Some("location offline"));
     assert_eq!(state.accepted_location.unwrap().latitude, 53.3);
     observed.zone.error = None;
     let state = observed.project(now);
     assert!(state.available);
-    assert_eq!(state.error.as_deref(), Some("Checking"));
+    // Status is information, not an error; a failed read keeps its reason.
+    assert_eq!(state.error, None);
+    assert_eq!(state.location_status.as_deref(), Some("Checking"));
+    assert_eq!(state.location_error.as_deref(), Some("location offline"));
+    observed.location.error = None;
+    assert_eq!(observed.project(now).location_error, None);
     for (json, pending) in [
         (r#"{"message":"","accepted_revision":1}"#, false),
         (r#"{"message":"","accepted_revision":2}"#, true),
@@ -537,7 +543,7 @@ async fn signalled_authority_is_read_once_per_change_and_invalidated_when_it_lea
     let state = store.read(|s| s.timezone.clone()).await;
     assert_eq!(state.location_control.unwrap().revision, 4);
     assert_eq!(
-        state.error.as_deref(),
+        state.location_status.as_deref(),
         Some("Checking current location…"),
         "the authority's own status, not the file's"
     );
@@ -567,6 +573,13 @@ async fn signalled_authority_is_read_once_per_change_and_invalidated_when_it_lea
             .await,
         Some(54.0),
         "the last accepted place is kept as last known"
+    );
+    assert_eq!(
+        store
+            .read(|s| s.timezone.location_error.clone())
+            .await
+            .as_deref(),
+        Some("Location service is not running")
     );
     *fixture.accepted.lock().unwrap() = accepted_json("ip", 55.0);
     server.request_name(LOCATION).await.unwrap();

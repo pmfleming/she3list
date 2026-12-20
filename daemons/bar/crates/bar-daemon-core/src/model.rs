@@ -151,6 +151,13 @@ pub(crate) struct TimezoneState {
     pub accepted_location: Option<AcceptedLocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location_control: Option<LocationControl>,
+    /// What the location authority is doing; informational, never a warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_status: Option<String>,
+    /// Why the location authority could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location_error: Option<String>,
+    /// The system timezone itself could not be read.
     pub error: Option<String>,
 }
 
