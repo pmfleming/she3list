@@ -40,6 +40,14 @@ impl State {
             .context("Location revision exhausted")?;
         Ok(())
     }
+    /// Entering a pause is a visible transition: readers must re-read control.
+    pub fn pause(&mut self) -> Result<()> {
+        if !self.paused {
+            self.paused = true;
+            self.bump_revision()?;
+        }
+        Ok(())
+    }
     pub fn ip_cooldown(&self, now: f64) -> Duration {
         Duration::from_secs_f64((self.ip_not_before - now).clamp(0.0, 365.0 * 86400.0))
     }

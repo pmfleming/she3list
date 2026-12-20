@@ -121,7 +121,7 @@ impl Authority {
         if let Some(expected) = expected {
             if zones.canonical(expected).as_deref() != Some(&canonical) {
                 tracing::info!(current_timezone = %baseline, "timezone changed while authority was stopped; pausing");
-                state.paused = true;
+                state.pause()?;
             }
         } else {
             // First installation has no evidence of a previous manual override.
@@ -217,6 +217,7 @@ impl Authority {
                     .context("invalid system timezone")?,
             );
             self.state.paused = false;
+            self.state.bump_revision()?;
             self.state.write_pending = false;
             self.state.manual = false;
             self.storage.save(&self.state).await?;
@@ -385,7 +386,7 @@ impl Authority {
             || self.zones.canonical(&current) != self.zones.canonical(&self.baseline)
         {
             tracing::info!(baseline = %self.baseline, current_timezone = %current, proposed_timezone = %zone, "manual timezone change detected");
-            self.state.paused = true;
+            self.state.pause()?;
             self.storage.save(&self.state).await?;
             return self
                 .finish(Decision::Stop(
@@ -439,7 +440,7 @@ impl Authority {
             Err(error) => {
                 tracing::warn!(error = %error, "timezone application or verification failed");
                 // Keep durable intent across process death; explicit recovery only.
-                self.state.paused = true;
+                self.state.pause()?;
                 self.storage.save(&self.state).await?;
                 self.finish(Decision::Stop(
                     "Timezone change unverified · automatic location paused",

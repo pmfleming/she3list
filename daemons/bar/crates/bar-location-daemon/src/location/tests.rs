@@ -1003,3 +1003,54 @@ async fn network_signals_replace_five_second_polling() {
         "a signalled network change is checked without waiting for the fallback"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn every_visible_transition_bumps_the_revision() {
+    // A manual timezone change and an unverified write pause the authority.
+    for scenario in ["manual", "wrong_readback"] {
+        let backend = Fake::default();
+        let (_dir, mut a) = authority(&backend).await;
+        check(&mut a, &backend).await;
+        let revision = a.state.accepted_revision;
+        *backend.zone.lock().unwrap() = "America/Edmonton".into();
+        if scenario == "wrong_readback" {
+            a.baseline = "America/Edmonton".into();
+            backend.wrong_readback.store(true, Ordering::SeqCst);
+        }
+        check(&mut a, &backend).await;
+        assert!(a.state.paused, "{scenario}");
+        assert_eq!(a.state.accepted_revision, revision + 1, "{scenario}");
+        assert_eq!(a.storage.load().unwrap().accepted_revision, revision + 1);
+    }
+    // A change found at startup pauses once, not on every restart.
+    let backend = Fake::default();
+    let (dir, mut a) = authority(&backend).await;
+    check(&mut a, &backend).await;
+    let revision = a.state.accepted_revision;
+    *backend.zone.lock().unwrap() = "America/Edmonton".into();
+    assert_eq!(
+        reopen(&dir, &backend).await.state.accepted_revision,
+        revision + 1
+    );
+    let mut restarted = reopen(&dir, &backend).await;
+    assert_eq!(restarted.state.accepted_revision, revision + 1);
+    // An administrative reload clears it visibly too.
+    run_for(
+        &mut restarted,
+        &backend,
+        1,
+        Control {
+            reload: 1,
+            ..Control::default()
+        },
+    )
+    .await;
+    let saved = restarted.storage.load().unwrap();
+    assert!(!saved.paused);
+    assert_eq!(saved.accepted_revision, revision + 2);
+    assert!(
+        std::fs::read_to_string(&restarted.storage.status_path)
+            .unwrap()
+            .contains(&format!("\"accepted_revision\":{}", revision + 2))
+    );
+}

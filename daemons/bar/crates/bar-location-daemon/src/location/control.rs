@@ -185,7 +185,7 @@ impl Authority {
                     self.baseline = actual;
                 }
                 Err(error) => {
-                    self.state.paused = true;
+                    self.state.pause()?;
                     self.state
                         .operation
                         .as_mut()
