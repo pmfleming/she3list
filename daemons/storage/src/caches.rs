@@ -1,6 +1,9 @@
 // What counts as a reclaimable cache, and whether it is safe to touch now:
 // recognized layouts, native locks, tracked source and running tools.
-use crate::model::{AGENT_SCRATCH, Candidate, Config, has_parent_dir, now};
+use crate::{
+    model::{AGENT_SCRATCH, Candidate, Config, has_parent_dir, now},
+    units::{self, CARGO_INCREMENTAL, CARGO_UNITS},
+};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{FlockOperation, Mode, OFlags};
 use std::{
@@ -274,6 +277,7 @@ fn recognize(config: &Config, candidate: &Candidate, cargo: fn(&Path) -> bool) -
         AGENT_SCRATCH => {
             (config.agent_scratch.as_deref()).is_some_and(|root| agent_session(root, path))
         }
+        CARGO_UNITS | CARGO_INCREMENTAL => band(config, path, &candidate.kind),
         "cargo-registry" => {
             parent_is(".cargo/registry/cache")
                 || path.parent().and_then(Path::parent)
@@ -286,6 +290,20 @@ fn recognize(config: &Config, candidate: &Candidate, cargo: fn(&Path) -> bool) -
                 && shared_cache_entry(kind, path)
         }
     }
+}
+// A band of cold units: the build/ or incremental/ directory of a profile
+// recognized where profiles may be, never by its lock set alone (a band is
+// never resumed), and build/ only in Cargo 1.100's layout.
+fn band(config: &Config, path: &Path, kind: &str) -> bool {
+    let Some(profile) = units::profile_of(path, kind) else {
+        return false;
+    };
+    let located =
+        config.in_workspace(profile) || profile.starts_with(config.home.join(RQLENS_HELPERS));
+    located
+        && owned_dir(path)
+        && self::profile(profile)
+        && (kind != CARGO_UNITS || combined_profile(profile))
 }
 // An agent session's directory, `<root>/<project slug>/<session id>`: the
 // root, the slug and the session each this user's directory and never a

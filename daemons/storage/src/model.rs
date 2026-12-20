@@ -455,19 +455,29 @@ fn budget(kind: &str) -> Option<usize> {
         .then(|| usize::from(project_kind(kind)))
 }
 // Select by age and budgets, then, under pressure, by free space. `available`
-// is the live free space: a plan never reads it from a snapshot.
+// is the live free space: a plan never reads it from a snapshot. Bands of
+// cold units are decided first; the bytes a selected band frees no longer
+// count as its profile's, and a profile selected whole supersedes its bands.
 pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger, available: u64) {
+    snapshot
+        .candidates
+        .sort_by(|a, b| a.newest.cmp(&b.newest).then(a.path.cmp(&b.path)));
+    let freed = units::plan(snapshot, policy, at);
+    let size = |c: &Candidate| {
+        c.bytes
+            .saturating_sub(freed.get(&c.path).copied().unwrap_or(0))
+    };
     // Remaining bytes per budget, protected candidates included.
     let mut remaining = [0u64; 2];
     for c in &snapshot.candidates {
         if let Some(budget) = budget(&c.kind) {
-            remaining[budget] = remaining[budget].saturating_add(c.bytes);
+            remaining[budget] = remaining[budget].saturating_add(size(c));
         }
     }
-    snapshot
-        .candidates
-        .sort_by(|a, b| a.newest.cmp(&b.newest).then(a.path.cmp(&b.path)));
     for c in &mut snapshot.candidates {
+        if units::band(&c.kind) {
+            continue;
+        }
         c.eligible = false;
         if c.protected || c.activity_blocked {
             continue;
@@ -476,20 +486,18 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger,
             c.reason = ON_REQUEST.into();
             continue;
         }
-        if units::band(&c.kind) {
-            c.reason = held_band(snapshot.unit_scan.as_ref(), policy).into();
-            continue;
-        }
         let left = budget(&c.kind).map_or(0, |budget| remaining[budget]);
         let (eligible, reason) = decide(c, policy, at, left);
         c.eligible = eligible;
         c.reason = reason.into();
         if eligible && let Some(budget) = budget(&c.kind) {
-            remaining[budget] = remaining[budget].saturating_sub(c.bytes);
+            remaining[budget] = remaining[budget].saturating_sub(size(c));
         }
     }
+    units::supersede(snapshot);
     if under_pressure(policy, trigger, available) {
-        relieve(snapshot, policy, at, available);
+        relieve(snapshot, policy, at, available, &size);
+        units::supersede(snapshot);
     }
 }
 // A pressure run always works towards the target. The manual preview does
@@ -501,22 +509,20 @@ fn under_pressure(policy: &Policy, trigger: Trigger, available: u64) -> bool {
         Trigger::Shutdown | Trigger::Housekeeping => false,
     }
 }
-// Why a band of cold units is not selected.
-fn held_band(scan: Option<&UnitScan>, policy: &Policy) -> &'static str {
-    if !policy.units_enabled {
-        units::UNITS_OFF
-    } else if scan.is_none_or(|scan| !scan.current(policy)) {
-        units::UNITS_STALE
-    } else {
-        units::UNITS_OFF
-    }
-}
 pub const DISK_SPACE_LOW: &str = "Disk space low";
 // After age and budgets, select further cold candidates, oldest last use
 // first, until the space already selected and the space available reach the
-// target. Pins, protection, activity and the warm window still hold, and log
-// batches keep their own retention. Removal rechecks the actual free space.
-fn relieve(snapshot: &mut Snapshot, policy: &Policy, at: u64, available: u64) {
+// target. Pins, protection, activity and the warm window still hold, log
+// batches keep their own retention and bands their unit retention. A profile
+// adds only what its selected bands do not already free. Removal rechecks the
+// actual free space.
+fn relieve(
+    snapshot: &mut Snapshot,
+    policy: &Policy,
+    at: u64,
+    available: u64,
+    size: &dyn Fn(&Candidate) -> u64,
+) {
     let target = policy.target_free_gib.saturating_mul(GIB);
     let selected = snapshot.candidates.iter().filter(|c| c.eligible);
     let mut projected = selected.fold(available, |sum, c| sum.saturating_add(c.bytes));
@@ -538,7 +544,7 @@ fn relieve(snapshot: &mut Snapshot, policy: &Policy, at: u64, available: u64) {
         }
         c.eligible = true;
         c.reason = DISK_SPACE_LOW.into();
-        projected = projected.saturating_add(c.bytes);
+        projected = projected.saturating_add(size(c));
     }
 }
 // Whether an unprotected candidate is selected at `at`, and why.

@@ -203,8 +203,44 @@ against, and the scan whose membership they use. Which units a band holds
 (each unit's place in the band, fingerprint and bytes) is saved privately in
 `units.json` in the state directory before the snapshot it belongs to, keyed by
 that scan, and is never returned by `storage.getState`; a scan without bands
-removes it. Bands are measured and shown, never selected yet: `reason` "Unit
-pruning is off".
+removes it.
+
+Bands are planned before every other candidate, on every trigger (the manual
+preview, per-owner cleanup, shutdown, pressure, housekeeping), and never
+`protected` or `activity_blocked` themselves. A band is `eligible` with the
+reason "Units unused past unit retention" only when `units_enabled` is on, the
+policy still has the `unit_retention_days` and `warm_hours` of `unit_scan`,
+and its profile could be selected at all; otherwise its `reason` is, first that
+applies: "Profile not measured", "Unit pruning is off", "Unit retention changed;
+scan again" (after `storage.setPolicy` changed either value, until the next
+scan), "Pinned project", "Profile held back: <the profile's reason>" (protected
+or in use; unattended triggers recheck the locks at removal instead), "Profile
+used within the warm window", "Units used recently" (a clock behind the scan).
+Bands count against no budget and are never selected by free space. The bytes
+a selected band frees no longer count as its profile's, for budgets and the
+pressure projection alike. A profile selected whole (by retention, budget or
+free space) wins: its bands are not selected, with the reason "Whole profile
+selected", so no byte counts twice.
+
+Removing a band holds the profile's whole Cargo lock set (as for the profile,
+with the same inode recheck before each unit), and refuses the whole band when
+the membership of its snapshot's scan is missing, unreadable (set aside) or
+another scan's ("Unit membership unavailable; scan again"), when the cleanup's
+clock is earlier than that scan ("Clock is behind the scan"), when the profile
+is no longer a recognized, unpinned profile in its place (`build/` only in
+Cargo 1.100's layout), its tools are active, it contains tracked source, or a
+lock is taken. Then each listed unit is measured again and removed only if its
+fingerprint is the scanned one, its fresh last use is still at least the
+unit bound old at the cleanup's time and it holds no `run/`: files under its
+`fingerprint/` first, then the rest (per-file identity, no-follow directory
+handles), its empty directories, the unit directory itself, and a package
+directory its last unit left empty. A unit that fails a check is skipped and the
+band goes on; a band with skipped units counts once in `skipped`, with one note
+"<band>: removed X of Y units, skipped Z; first: <unit>: <why>". The profile
+root, `build/`, `incremental/` and every lock inode stay. A band is never an
+interrupted removal: one stopped by the time limit simply has fewer units at
+the next scan, and a band inside a profile being finished is left alone.
+Reclaimed bytes count files whose last link went, as for any candidate.
 
 Agent sessions' temporary files are shown and deleted only by hand. Under the
 built-in root `/tmp/claude-<uid>` (the daemon's own uid; the configuration's
@@ -298,6 +334,11 @@ process. Agent session fixtures live under a temporary `claude-<uid>`
 directory, never the real one. Full scan/plan/delete cases cover
 npm, Gradle, pip, bun, node_modules and Playwright, including a writer appearing
 after preview, native lock contention, shutdown after writers exit and symlink
-target preservation. Activity, clock and free-space injection is internal Rust
-composition; no CLI, configuration or session API can disable live activity
-checks or supply a free-space reading.
+target preservation. Band fixtures judge a profile written just now by a clock
+a month ahead and make a unit warm through its atime (ctime cannot be set back);
+they cover cold, warm, run and non-unit entries, a hard-linked final artifact,
+changed and used units, a backward clock, missing, corrupt and foreign
+membership, a shared lock holder, the legacy layout, `noatime`, superseding
+profiles, budgets, pressure and policy changes. Activity, clock, free-space and
+mount-flag injection is internal Rust composition; no CLI, configuration or
+session API can disable live activity checks or supply a free-space reading.

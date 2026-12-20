@@ -1,4 +1,7 @@
-use crate::model::{Config, Interrupted, Policy, Run, Snapshot, now, now_ms};
+use crate::{
+    model::{Config, Interrupted, Policy, Run, Snapshot, now, now_ms},
+    units::Membership,
+};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{FlockOperation, Mode, OFlags};
 use shelllist_daemon_core::{AtomicFilePolicy, read_bytes_bounded, write_bytes_atomic};
@@ -99,6 +102,13 @@ pub fn save_snapshot(config: &Config, snapshot: &Snapshot) -> Result<()> {
         }
     }
     save(&file(config, SNAPSHOT), snapshot)
+}
+// The saved unit membership, when it belongs to the scan `revision` names.
+// Lock required; an unreadable one is set aside, and its bands wait for the
+// next scan.
+pub(crate) fn membership(config: &Config, revision: &str) -> Option<Membership> {
+    read_or_none::<Membership>(&file(config, UNITS), Access::Locked)
+        .filter(|membership| membership.revision == revision)
 }
 pub fn history(config: &Config, access: Access) -> Vec<Run> {
     read_or_none(&file(config, HISTORY), access).unwrap_or_default()

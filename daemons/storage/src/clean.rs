@@ -5,6 +5,7 @@ use crate::{
         SESSION_IN_USE, Snapshot, Trigger, now, now_ns, on_request, replan, revision, used_since,
     },
     scan, state, tree,
+    units::{self, Membership, Unit},
 };
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{AtFlags, FlockOperation, Mode, OFlags, Stat};
@@ -135,16 +136,15 @@ fn kept(kind: &str, root: &Path, path: &Path) -> bool {
 // Cargo treats a unit whose fingerprint is gone as dirty and rebuilds it, but
 // trusts a fingerprint whose build-script output is gone and then fails
 // (verified with Cargo 1.100). Fingerprints therefore go first, so a removal
-// stopped at any file leaves a profile Cargo can rebuild.
+// stopped at any file leaves a profile Cargo can rebuild. `first` tells the
+// files that go first.
 fn removal_order<'t>(
-    kind: &str,
-    root: &'t Path,
     files: &'t [(PathBuf, Metadata)],
+    first: &'t dyn Fn(&Path) -> bool,
 ) -> impl Iterator<Item = &'t (PathBuf, Metadata)> {
-    let cargo = matches!(kind, "cargo" | "cargo-shared");
-    let first = move |(path, _): &&(PathBuf, Metadata)| cargo && fingerprint(root, path);
-    let rest = move |entry: &&(PathBuf, Metadata)| !first(entry);
-    files.iter().filter(first).chain(files.iter().filter(rest))
+    let early = move |(path, _): &&(PathBuf, Metadata)| first(path);
+    let rest = move |entry: &&(PathBuf, Metadata)| !early(entry);
+    files.iter().filter(early).chain(files.iter().filter(rest))
 }
 // A file under a Cargo fingerprint directory: legacy `.fingerprint/**`, or a
 // unit's `build/<pkg>/<16 hex>/fingerprint/**`.
@@ -178,9 +178,9 @@ fn lock_manifest(path: &Path) -> bool {
             )
         })
 }
-// An agent session's directory keeps no place for a later user: once empty it
-// goes too, if it is still the measured directory. Through its parent's
-// no-follow handle; a directory that is not empty stays.
+// An agent session's directory, or a cold unit's, keeps no place for a later
+// user: once empty it goes too, if it is still the measured directory.
+// Through its parent's no-follow handle; a directory that is not empty stays.
 fn remove_empty_root(root: &Path, identity: (u64, u64)) -> bool {
     let (Some(parent), Some(name)) = (root.parent(), root.file_name()) else {
         return false;
@@ -191,6 +191,17 @@ fn remove_empty_root(root: &Path, identity: (u64, u64)) -> bool {
     rustix::fs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW)
         .is_ok_and(|actual| (actual.st_dev, actual.st_ino) == identity)
         && rustix::fs::unlinkat(&fd, name, AtFlags::REMOVEDIR).is_ok()
+}
+// A package directory its last unit left empty goes too, so that the bounded
+// probe recognizing a profile keeps finding units among the first entries of
+// build/. Removing a directory removes nothing inside it: one that is not
+// empty, or not a directory, stays.
+fn remove_empty_directory(path: &Path) {
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(fd) = directory(parent)
+    {
+        let _ = rustix::fs::unlinkat(&fd, name, AtFlags::REMOVEDIR);
+    }
 }
 // Take both BSD and POSIX locks on a cache's own lock inode.
 fn hold_lock(path: &Path) -> Result<File> {
@@ -229,6 +240,15 @@ struct Removal {
     // Something was unlinked, so the tree is no longer what it was.
     changed: bool,
     root: (u64, u64),
+}
+// What became of a band's listed units.
+#[derive(Default)]
+struct Pruned {
+    listed: usize,
+    removed: usize,
+    skipped: usize,
+    // Why the first skipped unit was skipped.
+    first: Option<String>,
 }
 // The tree is not the one interrupted: forget the resumption, delete nothing.
 #[derive(Debug)]
@@ -402,6 +422,7 @@ impl<'a> Cleanup<'a> {
         let checked = replan(snapshot, policy, at, trigger, available);
         let target = policy.target_free_gib.saturating_mul(GIB);
         let mut pass = Pass::start(self, policy, cancel, deadline, run);
+        pass.membership = self.membership(snapshot, &checked);
         let resuming = pass.resume(self.owners);
         for candidate in &checked.candidates {
             if pass.stop() {
@@ -409,7 +430,7 @@ impl<'a> Cleanup<'a> {
                 break;
             }
             if !self.chosen(candidate, snapshot, trigger)
-                || resuming.contains(&candidate.path)
+                || resuming.iter().any(|path| candidate.path.starts_with(path))
                 || !self.owners.include(&candidate.kind, &candidate.project)
             {
                 continue;
@@ -436,6 +457,16 @@ impl<'a> Cleanup<'a> {
         }
         let selected = |c: &Candidate| c.path == candidate.path && c.eligible;
         candidate.eligible && (trigger.unattended() || reviewed.candidates.iter().any(selected))
+    }
+    // The saved unit membership of the scan the snapshot's bands come from,
+    // read only when a band is selected.
+    fn membership(&self, snapshot: &Snapshot, checked: &Snapshot) -> Option<Membership> {
+        let selected = |c: &Candidate| units::band(&c.kind) && c.eligible;
+        let scan = snapshot.unit_scan.as_ref()?;
+        if !checked.candidates.iter().any(selected) {
+            return None;
+        }
+        state::membership(self.config, &scan.revision)
     }
     // Whether actual free space has reached `target`. Unknown counts as
     // reached: without it, pressure has no reason to go on.
@@ -517,6 +548,8 @@ struct Pass<'a> {
     run: Run,
     checkpoint: Checkpoint,
     pending: Vec<Interrupted>,
+    // Which units each band of the cleaned snapshot holds, when saved.
+    membership: Option<Membership>,
 }
 impl<'a> Pass<'a> {
     fn start(
@@ -543,6 +576,7 @@ impl<'a> Pass<'a> {
                 failed: false,
             },
             pending: vec![],
+            membership: None,
         };
         if let Err(error) = state::recover(config) {
             pass.checkpoint.owned = false;
@@ -684,6 +718,16 @@ impl<'a> Pass<'a> {
                 .note(format!("Preserved unrecognized path {}", path.display()));
             return;
         }
+        if units::band(&candidate.kind) {
+            self.prune(candidate);
+        } else {
+            self.clean_whole(candidate);
+        }
+        self.run.cancelled |= self.stop();
+        self.save_progress();
+    }
+    fn clean_whole(&mut self, candidate: &Candidate) {
+        let path = &candidate.path;
         let before = self.run.removed;
         match self.remove(candidate, Expect::Measured(candidate.fingerprint)) {
             Ok(removal) if removal.complete || !removal.changed => {}
@@ -709,8 +753,126 @@ impl<'a> Pass<'a> {
                 }
             }
         }
-        self.run.cancelled |= self.stop();
-        self.save_progress();
+    }
+    // A band: each cold unit its scan listed, removed alone under the
+    // profile's locks. A unit that fails a check is skipped and the band goes
+    // on. Nothing is ever resumed: the next scan lists what is left.
+    fn prune(&mut self, band: &Candidate) {
+        let shown = band.path.display().to_string();
+        match self.prune_units(band) {
+            Ok(pruned) if pruned.skipped > 0 => {
+                self.run.skipped += 1;
+                self.run.note(format!(
+                    "{shown}: removed {} of {} units, skipped {}; first: {}",
+                    pruned.removed,
+                    pruned.listed,
+                    pruned.skipped,
+                    pruned.first.unwrap_or_default()
+                ));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.run.skipped += 1;
+                self.run.note(format!("{shown}: {error}"));
+            }
+        }
+    }
+    // The checks the band's profile would pass to be removed whole, then each
+    // unit's own. A lock replaced meanwhile stops the band.
+    fn prune_units(&mut self, band: &Candidate) -> Result<Pruned> {
+        const UNAVAILABLE: &str = "Unit membership unavailable; scan again";
+        let profile = units::profile_of(&band.path, &band.kind).context("Not a band")?;
+        let membership = self.membership.as_ref().context(UNAVAILABLE)?;
+        let listed = membership.bands.get(&band.path).context(UNAVAILABLE)?;
+        // Units were judged cold by the scan's clock: a clock behind it
+        // could make a unit used since look as old as it was then.
+        ensure!(self.at >= membership.scanned_at, "Clock is behind the scan");
+        let listed = listed.clone();
+        let locks = caches::native_locks("cargo", profile, &self.config.home)?;
+        ensure!(!(self.activity)("cargo"), "Active ecosystem tools");
+        ensure!(
+            !caches::contains_tracked(profile)?,
+            "Artifact now contains tracked source"
+        );
+        let bound = units::bound(self.policy);
+        let mut pruned = Pruned {
+            listed: listed.len(),
+            ..Default::default()
+        };
+        for unit in &listed {
+            if self.stop() {
+                break;
+            }
+            match self.prune_unit(band, unit, bound, &locks) {
+                Ok(true) => pruned.removed += 1,
+                Ok(false) => break,
+                Err(error) => {
+                    pruned.skipped += 1;
+                    let first = format!("{}: {error}", unit.path.display());
+                    pruned.first.get_or_insert(first);
+                }
+            }
+            if let Some(lock) = locks.iter().find(|lock| !lock.in_place()) {
+                anyhow::bail!("Lock file replaced: {}", lock.path().display());
+            }
+        }
+        Ok(pruned)
+    }
+    // One listed unit, if it is still the unit the scan measured and still
+    // cold: fingerprint/ first, then the rest, then the unit itself. False when
+    // the cleanup stopped inside it.
+    fn prune_unit(
+        &mut self,
+        band: &Candidate,
+        unit: &Unit,
+        bound: u64,
+        locks: &[caches::NativeLock],
+    ) -> Result<bool> {
+        ensure!(unit.placed(&band.kind), "Not a unit");
+        let path = band.path.join(&unit.path);
+        let tree = tree::tree(&path, "cargo", self.cancel, self.deadline)?;
+        ensure!(
+            tree.summary.fingerprint == unit.fingerprint,
+            "Unit changed since scan"
+        );
+        ensure!(
+            self.at.saturating_sub(tree.summary.newest) >= bound,
+            "Unit used since scan"
+        );
+        let run = path.join("run");
+        ensure!(
+            band.kind != units::CARGO_UNITS || !tree.dirs.iter().any(|(dir, _)| *dir == run),
+            "Build-script run unit"
+        );
+        // Measuring took time: each held lock must still be the inode at its
+        // path. The band stops once one is not.
+        if let Some(lock) = locks.iter().find(|lock| !lock.in_place()) {
+            anyhow::bail!("Lock file replaced: {}", lock.path().display());
+        }
+        let root = tree.dirs.first().filter(|(dir, _)| *dir == path);
+        let (_, root) = root.context("Unit root unmeasured")?;
+        let identity = (root.dev(), root.ino());
+        let verified = Verified {
+            tree,
+            root: identity,
+            _locks: vec![],
+            _held: vec![],
+        };
+        let fingerprints = path.join("fingerprint");
+        let first = |file: &Path| file.starts_with(&fingerprints);
+        if !self
+            .unlink_tree("cargo", &path, &verified, &first)?
+            .complete
+        {
+            return Ok(false);
+        }
+        ensure!(remove_empty_root(&path, identity), "Unit not empty");
+        if band.kind == units::CARGO_UNITS
+            && let Some(package) = path.parent()
+        {
+            remove_empty_directory(package);
+        }
+        Ok(true)
     }
     fn remove(&mut self, candidate: &Candidate, expect: Expect) -> Result<Removal> {
         let verified = self.verify(candidate, expect)?;
@@ -797,6 +959,24 @@ impl<'a> Pass<'a> {
     }
     fn unlink(&mut self, candidate: &Candidate, verified: &Verified) -> Result<Removal> {
         let (root, kind) = (candidate.path.as_path(), candidate.kind.as_str());
+        let cargo = matches!(kind, "cargo" | "cargo-shared");
+        let first = |path: &Path| cargo && fingerprint(root, path);
+        let mut removal = self.unlink_tree(kind, root, verified, &first)?;
+        if kind == AGENT_SCRATCH && removal.complete && remove_empty_root(root, verified.root) {
+            removal.changed = true;
+        }
+        Ok(removal)
+    }
+    // Every measured file of a verified tree, `first` first, then the empty
+    // directories below its root. Kept files, and files that appeared, keep
+    // their directories.
+    fn unlink_tree(
+        &mut self,
+        kind: &str,
+        root: &Path,
+        verified: &Verified,
+        first: &dyn Fn(&Path) -> bool,
+    ) -> Result<Removal> {
         let tree = &verified.tree;
         let mut parents = ParentDirectory::new(&tree.dirs);
         let mut unlinked = HashMap::new();
@@ -805,7 +985,7 @@ impl<'a> Pass<'a> {
             changed: false,
             root: verified.root,
         };
-        for (path, meta) in removal_order(kind, root, &tree.files) {
+        for (path, meta) in removal_order(&tree.files, first) {
             if self.stop() {
                 removal.complete = false;
                 break;
@@ -834,9 +1014,6 @@ impl<'a> Pass<'a> {
             {
                 removal.changed = true;
             }
-        }
-        if kind == AGENT_SCRATCH && removal.complete && remove_empty_root(root, verified.root) {
-            removal.changed = true;
         }
         Ok(removal)
     }
