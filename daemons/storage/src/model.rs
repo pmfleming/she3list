@@ -225,6 +225,8 @@ pub(crate) fn manifests_refused(kind: &str) -> bool {
 pub(crate) fn links_allowed(kind: &str) -> bool {
     matches!(kind, "node" | "node-modules" | "playwright")
 }
+// A pressure run that reclaimed under 1 GiB; automatic cleanup then waits.
+pub const NOTHING_LEFT: &str = "Nothing left to clean";
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Run {
     pub started_at: u64,
@@ -253,9 +255,10 @@ pub struct Run {
     pub resumed: Vec<PathBuf>,
 }
 impl Run {
-    // A shutdown that found nothing to do: only its time is worth keeping.
-    pub(crate) fn idle_shutdown(&self) -> bool {
-        self.trigger == Trigger::Shutdown.name()
+    // An unattended run that found nothing to do: only its time is worth
+    // keeping. A pressure run says so in its one note.
+    pub(crate) fn idle(&self) -> bool {
+        self.trigger != Trigger::Manual.name()
             && self.reclaimed == 0
             && self.removed == 0
             && self.skipped == 0
@@ -263,7 +266,7 @@ impl Run {
             && self.error.is_empty()
             && self.partial.is_empty()
             && self.resumed.is_empty()
-            && self.details.is_empty()
+            && (self.details.is_empty() || self.details == [NOTHING_LEFT])
     }
     // Bounded details: the first notes explain a run best.
     pub(crate) fn note(&mut self, message: String) {

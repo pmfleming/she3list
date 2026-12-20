@@ -404,6 +404,47 @@ async fn accepted_operations_run_in_the_background_and_publish_their_outcome() {
 }
 
 #[test]
+fn tend_command_is_silent_unless_opted_in_and_yields_to_running_work() {
+    let (_temp, config) = setup(false);
+    let profile = profile(&config);
+    let config_path = config.home.join("config.json");
+    state::save(&config_path, &config).unwrap();
+    let tend = || {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_storage-daemon"))
+            .arg("tend")
+            .env("STORAGE_DAEMON_CONFIG", &config_path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    // Off: nothing to do, and no lock taken.
+    assert!(tend().is_empty());
+    assert!(!state::directory(&config).join("operation.lock").exists());
+    let armed = Policy {
+        auto_enabled: true,
+        ..Default::default()
+    };
+    state::save_policy(&config, &armed).unwrap();
+    // Due (housekeeping never ran), but another operation is running.
+    let lock = state::lock(&config).unwrap();
+    assert!(tend().is_empty());
+    drop(lock);
+    assert!(!snapshot_path(&config).exists());
+    // Free of it, it runs: housekeeping, or pressure on a fuller disk. The
+    // fixture was just written, so its warm protection keeps it.
+    let run: Run = serde_json::from_slice(&tend()).unwrap();
+    assert!(matches!(run.trigger.as_str(), "housekeeping" | "pressure"));
+    assert_eq!(run.removed, 0);
+    assert!(profile.join("deps/artifact").exists());
+    assert!(snapshot_path(&config).exists());
+    let history: Vec<Run> = state::load(&state::directory(&config).join("history.json"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(history[0].id, run.id);
+}
+
+#[test]
 fn timer_and_shutdown_commands_survive_unreadable_state() {
     let (_temp, config) = setup(true);
     let profile = profile(&config);

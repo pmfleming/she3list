@@ -37,7 +37,7 @@ let
 in
 {
   options.services.storage-daemon = {
-    enable = lib.mkEnableOption "Shelllist storage inventory and shutdown cleanup";
+    enable = lib.mkEnableOption "Shelllist storage inventory and unattended cleanup";
     package = lib.mkOption { type = lib.types.package; };
     user = lib.mkOption { type = lib.types.str; };
     workspaceRoots = lib.mkOption {
@@ -109,6 +109,37 @@ in
         RandomizedDelaySec = "5min";
       };
     };
+    # Cleanup while running: under free-space pressure, and housekeeping at
+    # most every 12 hours. Almost every run only reads policy and free space
+    # without the lock and exits; it yields to any operation holding the lock.
+    # A pressure run is a scan, 600 s of removal and a scan; the start limit
+    # covers that. Stopped (SIGTERM) before shutdown cleanup runs, so shutdown
+    # never finds the lock held by it.
+    systemd.services.storage-tend = {
+      description = "Clean development caches while free space is low";
+      inherit environment;
+      after = [ "local-fs.target" ];
+      conflicts = [ "shutdown.target" ];
+      before = [ "shutdown.target" ];
+      unitConfig.RequiresMountsFor = [ home ] ++ cfg.workspaceRoots;
+      serviceConfig = limits // {
+        Type = "oneshot";
+        User = cfg.user;
+        ExecStart = "${cfg.package}/bin/storage-daemon tend";
+        TimeoutStartSec = "25min";
+        TimeoutStopSec = "30s";
+        ProtectSystem = "strict";
+        ProtectHome = "read-only";
+        ReadWritePaths = map (p: "-" + p) writable;
+      };
+    };
+    systemd.timers.storage-tend = {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "10min";
+        OnUnitInactiveSec = "5min";
+      };
+    };
     systemd.tmpfiles.rules = [
       "d ${state} 0700 ${cfg.user} ${config.users.users.${cfg.user}.group} - -"
     ];
@@ -129,9 +160,11 @@ in
     systemd.services.storage-shutdown = {
       description = "Clean eligible development caches after user sessions stop";
       wantedBy = [ "multi-user.target" ];
+      # Stopping reverses this order: these stop before shutdown cleanup runs.
       before = [
         "systemd-logind.service"
         "storage-inventory.service"
+        "storage-tend.service"
       ];
       unitConfig.RequiresMountsFor = [ home ] ++ cfg.workspaceRoots;
       restartIfChanged = false;

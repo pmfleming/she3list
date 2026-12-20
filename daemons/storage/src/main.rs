@@ -1,9 +1,15 @@
 use anyhow::{Context, Result};
-use std::{path::Path, sync::atomic::AtomicBool};
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use storage_daemon::{
     clean,
     model::{Trigger, now},
-    scan, service, state,
+    scan, service, state, tend,
 };
 
 #[tokio::main]
@@ -34,8 +40,30 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        _ => anyhow::bail!("Usage: storage-daemon [daemon|client|scan|shutdown]"),
+        "tend" => tending(config).await,
+        _ => anyhow::bail!("Usage: storage-daemon [daemon|client|scan|shutdown|tend]"),
     }
+}
+
+// The timer's cleanup while running. systemd stops it before shutdown cleanup:
+// SIGTERM stops it at the next file, recording what it left half-removed so
+// that the next cleanup finishes it.
+async fn tending(config: storage_daemon::model::Config) -> Result<()> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&cancel);
+    let mut work = tokio::task::spawn_blocking(move || tend::tend(&config, now(), &stop));
+    let finished = tokio::select! {
+        finished = &mut work => finished,
+        signal = shelllist_daemon_tokio::wait_for_shutdown() => {
+            signal?;
+            cancel.store(true, Ordering::Relaxed);
+            work.await
+        }
+    };
+    if let Some(run) = finished?? {
+        println!("{}", serde_json::to_string(&run)?);
+    }
+    Ok(())
 }
 
 // `scan` prints a fresh inventory. The scheduled `inventory` saves it for the

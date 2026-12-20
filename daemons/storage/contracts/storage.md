@@ -19,8 +19,8 @@ concurrent callers to 16. Methods reject unknown parameters.
 | storage.cancel | `{}` | Cooperative stop, retaining partial results |
 | storage.setPolicy | Complete policy | Persist changed policy and replan the measured inventory with a new preview revision |
 
-One operation runs at a time. The daemon, scheduled inventory and shutdown worker
-share a nonblocking filesystem lock. Closing the panel does not abandon accepted
+One operation runs at a time. The daemon, scheduled inventory, `tend` and the
+shutdown worker share a nonblocking filesystem lock. Closing the panel does not abandon accepted
 work. Cancellation is an explicit same-user operation; it is not rollback.
 Interrupted cleanup is recovered into bounded history with a lower-bound warning.
 The session daemon starts while an external operation holds the lock, reports
@@ -62,11 +62,13 @@ and the snapshot's `filesystem_*` fields are from its scan.
 would select now from the measured candidates, or null when shutdown cleanup is
 off or nothing is measured. It can exceed the manual preview: ages are current
 and scan-time activity does not hold a candidate back. History runs carry
-`timed_out` (the shutdown budget expired, as opposed to a cancellation) and
-`error` (a shutdown attempt that could not run; nothing was deleted). Such an
-attempt is recorded when the state directory is reachable and no other operation
-holds the lock; a configuration that cannot be loaded leaves no record.
-Consecutive shutdown runs that found nothing to do keep one history row.
+`timed_out` (the time limit expired, as opposed to a cancellation) and `error` (an
+unattended attempt that could not run; nothing was deleted). A shutdown attempt
+is recorded when the state directory is reachable and no other operation holds
+the lock, a `tend` attempt when it holds the lock and was not stopped; a
+configuration that cannot be loaded leaves no record. Unattended runs that found
+nothing to do (an idle pressure run notes only "Nothing left to clean") keep one
+history row per trigger among the newest idle rows, with the latest time.
 
 Inventory counts allocated blocks of files and directories and counts every inode
 once across roots: a tree reached again from another root (an observation root
@@ -163,10 +165,30 @@ In particular quality-runs is broken out as preserved evidence: historical
 summaries, source patches and frozen review reports are not completion markers.
 Generated Cargo outputs inside such trees can still qualify independently.
 
+`storage-daemon tend` runs from a system timer (10 minutes after boot, then 5
+minutes after each run finishes), unprivileged and write-scoped like the shutdown
+unit. Without the lock it reads the policy and live free space and exits unless
+`auto_enabled` is on and either available space is below `min_free_gib` while
+pressure is not waiting, or housekeeping has not run for 12 hours. Otherwise it yields if the lock is held,
+and under the lock decides again:
+- pressure (below the floor, and not waiting): scan unless the saved inventory is
+  at most 30 minutes old, clean with trigger `pressure`, scan. A pressure run
+  that reclaims under 1 GiB (or fails, or runs out of time) notes "Nothing left
+  to clean" when it ran and waits an hour before the next pressure run;
+- housekeeping (at most every 12 hours): scan, clean what age and budgets select
+  with trigger `housekeeping`, and scan again if anything was removed.
+When housekeeping last ran and until when pressure waits persist in `tend.json`
+in the state directory; a time further ahead than its interval (the clock went
+back) has expired, and an unreadable or unsaved file means the work runs again.
+The unit conflicts with `shutdown.target`, has a 25-minute start limit (scan,
+600 s of removal, scan) and is stopped before the shutdown unit runs; on SIGTERM
+it stops at the next file, keeps what it left half-removed for the next cleanup
+and saves no partial inventory.
+
 The system inventory timer measures every 12 hours without deleting. The shutdown
 unit arms at boot and stops after logind/user sessions and inventory, before home
 unmounts. It runs unprivileged with a 45-second engine budget/60-second hard limit.
-The session, inventory and shutdown units share a 1 GiB memory limit and a
+The session, inventory, tend and shutdown units share a 1 GiB memory limit and a
 65,536/524,288 open-file limit: cleanup holds every lock file of a cache open
 during its removal, and a Gradle cache has thousands.
 It re-evaluates age/budgets within the existing measured candidates; it does not
@@ -187,5 +209,6 @@ Activity fixtures exercise the same proc-directory reader with controlled
 command lines, plus a real same-user process. Full scan/plan/delete cases cover
 npm, Gradle, pip, bun, node_modules and Playwright, including a writer appearing
 after preview, native lock contention, shutdown after writers exit and symlink
-target preservation. Activity injection is internal Rust composition; no CLI,
-configuration or session API can disable live activity checks.
+target preservation. Activity, clock and free-space injection is internal Rust
+composition; no CLI, configuration or session API can disable live activity
+checks or supply a free-space reading.

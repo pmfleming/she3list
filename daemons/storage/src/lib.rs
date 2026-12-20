@@ -4,4 +4,5 @@ pub mod model;
 pub mod scan;
 pub mod service;
 pub mod state;
+pub mod tend;
 mod tree;

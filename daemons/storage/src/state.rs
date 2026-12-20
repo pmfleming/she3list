@@ -233,10 +233,15 @@ pub fn save_policy(config: &Config, policy: &Policy) -> Result<()> {
 // and restarted, so a cleanup that already deleted is still recorded.
 pub fn record(config: &Config, run: &Run) -> Result<()> {
     let mut history = history(config, Access::Locked);
-    // Daily shutdowns with nothing to clean keep one row, with the latest time,
-    // rather than pushing real cleanups out of the bounded history.
-    if run.idle_shutdown() && history.first().is_some_and(Run::idle_shutdown) {
-        history.remove(0);
+    // Unattended runs with nothing to clean keep one row per trigger among
+    // the newest idle rows, with the latest time, rather than pushing real
+    // cleanups out of the bounded history.
+    let mut idle = history.iter().take_while(|h| h.idle());
+    let previous = idle.position(|h| h.trigger == run.trigger);
+    if run.idle()
+        && let Some(previous) = previous
+    {
+        history.remove(previous);
     }
     history.insert(0, run.clone());
     history.truncate(50);

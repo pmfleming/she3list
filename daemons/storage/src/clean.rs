@@ -1,8 +1,8 @@
 use crate::{
     caches,
     model::{
-        Candidate, Config, GIB, Interrupted, Policy, Run, Snapshot, Trigger, now, now_ns, replan,
-        revision, used_since,
+        Candidate, Config, GIB, Interrupted, NOTHING_LEFT, Policy, Run, Snapshot, Trigger, now,
+        now_ns, replan, revision, used_since,
     },
     scan, state, tree,
 };
@@ -300,25 +300,37 @@ pub(crate) fn clean_locked(
     seconds: u64,
     at: u64,
 ) -> Result<Run> {
-    Cleanup {
-        config,
-        activity: &caches::active,
-        expired: &|deadline| Instant::now() >= deadline,
-        available: &|| scan::space(&config.home).map(|space| space.available),
-    }
-    .run(policy, snapshot, trigger, cancel, seconds, at)
+    Cleanup::live(config).run(policy, snapshot, trigger, cancel, seconds, at)
 }
 
-struct Cleanup<'a> {
-    config: &'a Config,
-    activity: &'a dyn Fn(&str) -> bool,
+// What a cleanup consults besides the files themselves. Tests stand in for
+// each; nothing outside this crate can.
+#[derive(Clone, Copy)]
+pub(crate) struct Cleanup<'a> {
+    pub(crate) config: &'a Config,
+    pub(crate) activity: &'a dyn Fn(&str) -> bool,
     // Whether the time budget is spent; tests stop a removal mid-tree.
-    expired: &'a dyn Fn(Instant) -> bool,
-    // Live free space; tests stand in for the filesystem.
-    available: &'a dyn Fn() -> Result<u64>,
+    pub(crate) expired: &'a dyn Fn(Instant) -> bool,
+    // Available bytes on the filesystem holding home.
+    pub(crate) available: &'a dyn Fn(&Path) -> Result<u64>,
 }
-impl Cleanup<'_> {
-    fn run(
+fn past(deadline: Instant) -> bool {
+    Instant::now() >= deadline
+}
+fn live_available(home: &Path) -> Result<u64> {
+    Ok(scan::space(home)?.available)
+}
+impl<'a> Cleanup<'a> {
+    // The real processes, clock and filesystem.
+    pub(crate) fn live(config: &'a Config) -> Self {
+        Self {
+            config,
+            activity: &caches::active,
+            expired: &past,
+            available: &live_available,
+        }
+    }
+    pub(crate) fn run(
         &self,
         policy: &Policy,
         snapshot: &Snapshot,
@@ -368,6 +380,9 @@ impl Cleanup<'_> {
             }
             pass.clean(candidate);
         }
+        if trigger == Trigger::Pressure && pass.run.reclaimed < GIB {
+            pass.run.note(NOTHING_LEFT.into());
+        }
         Ok(pass.finish())
     }
     // Whether actual free space has reached `target`. Unknown counts as
@@ -378,7 +393,8 @@ impl Cleanup<'_> {
     // Live free space, or None, noted once on the run.
     fn free(&self, run: &mut Run) -> Option<u64> {
         const UNAVAILABLE: &str = "Free space unavailable";
-        let read = (self.available)().map_err(|error| format!("{UNAVAILABLE}: {error:#}"));
+        let read = (self.available)(&self.config.home)
+            .map_err(|error| format!("{UNAVAILABLE}: {error:#}"));
         if let Err(message) = &read
             && !run.details.iter().any(|d| d.starts_with(UNAVAILABLE))
         {
@@ -817,7 +833,7 @@ mod tests {
         false
     }
     // Free space far above any target: never pressure.
-    fn plenty() -> anyhow::Result<u64> {
+    fn plenty(_: &Path) -> anyhow::Result<u64> {
         Ok(u64::MAX)
     }
     fn until_deadline(deadline: Instant) -> bool {
@@ -1417,7 +1433,7 @@ mod tests {
         // Low when planned and before each of the first two; the target is
         // reached before the third.
         let reads = Cell::new(0);
-        let available = || {
+        let available = |_: &Path| {
             reads.set(reads.get() + 1);
             Ok(if reads.get() <= 3 {
                 10 * GIB
@@ -1448,7 +1464,7 @@ mod tests {
         assert_eq!(files(&order[1]), 0);
         assert_eq!(files(&order[2]), 1);
         // Unknown free space stops pressure before it removes anything.
-        let unknown = || anyhow::bail!("statvfs failed");
+        let unknown = |_: &Path| anyhow::bail!("statvfs failed");
         let cleanup = Cleanup {
             available: &unknown,
             ..cleanup
