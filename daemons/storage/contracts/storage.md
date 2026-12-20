@@ -415,6 +415,15 @@ a month ahead and make a unit warm through its atime (ctime cannot be set back);
 they cover cold, warm, run and non-unit entries, a hard-linked final artifact,
 changed and used units, a backward clock, missing, corrupt and foreign
 membership, a shared lock holder, the legacy layout, `noatime`, superseding
-profiles, budgets, pressure and policy changes. Activity, clock, free-space and
-mount-flag injection is internal Rust composition; no CLI, configuration or
-session API can disable live activity checks or supply a free-space reading.
+profiles, budgets, pressure and policy changes. Accounting fixtures compare
+"not measured" with a deduplicated count of the fixture's roots, across a file
+hard-linked between roots, a band inside its profile, an agent session inside
+an observation root, a nested and a partial root, a store-like `.links` larger
+than the budget and reused rows (under, at and past a day, a clock behind,
+other roots, a quick observation). GC-root fixtures cover every group,
+dangling and unsearchable locations, non-symlinks, the read limit and a
+missing or unreadable auto directory; `storage.getState` is shown to return the
+saved figures and advice while the disk differs. Activity, clock, free-space,
+mount-flag and GC-root location injection is internal Rust composition; no
+CLI, configuration or session API can disable live activity checks or supply a
+free-space reading.
