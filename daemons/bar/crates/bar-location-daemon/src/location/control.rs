@@ -10,6 +10,19 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 
+/// What a caller asks of the authority. Older callers send only `place`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Intent {
+    /// Pin the named place and write its timezone.
+    Manual,
+    /// Leave a manual pin; the last place stays until a fresh fix.
+    Automatic,
+    /// Check again now on the current network.
+    Detect,
+    /// Accept the system timezone, clear a safety pause and go automatic.
+    Resume,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
@@ -17,8 +30,23 @@ pub(super) struct Request {
     pub revision: u64,
     // None is explicitly Return to Automatic, not an unresolved city.
     pub place: Option<Place>,
+    // Absent in requests and receipts written before intents existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<Intent>,
 }
 impl Request {
+    pub(super) fn intent(&self) -> Result<Intent> {
+        let intent = self.intent.unwrap_or(if self.place.is_some() {
+            Intent::Manual
+        } else {
+            Intent::Automatic
+        });
+        ensure!(
+            (intent == Intent::Manual) == self.place.is_some(),
+            "Only a manual location takes a place"
+        );
+        Ok(intent)
+    }
     fn zone(&self, zones: &Zones) -> Result<Option<String>> {
         let Some(place) = &self.place else {
             return Ok(None);
@@ -91,10 +119,17 @@ impl Authority {
             request.revision == self.state.accepted_revision,
             "Location changed; refresh before saving"
         );
+        let intent = request.intent()?;
+        if intent == Intent::Resume {
+            return self.resume(backend, uid, request).await;
+        }
         ensure!(
             !self.state.paused && !self.state.write_pending,
-            "Location safety pause requires administrative reconciliation"
+            "Automatic location is paused; resume it first"
         );
+        if intent == Intent::Detect {
+            return self.detect(uid, request).await;
+        }
         let epoch = control.borrow().epoch;
         ensure!(
             control.borrow().active(epoch),
@@ -107,10 +142,7 @@ impl Authority {
         );
         let zone = request.zone(&self.zones)?;
         let mut next = self.state.clone();
-        next.accepted_revision = next
-            .accepted_revision
-            .checked_add(1)
-            .context("Location revision exhausted")?;
+        next.bump_revision()?;
         next.operation = Some(Operation {
             uid,
             request: request.clone(),
@@ -143,10 +175,7 @@ impl Authority {
                         accuracy_meters: None,
                     });
                     next.manual_place = Some(place);
-                    next.accepted_revision = next
-                        .accepted_revision
-                        .checked_add(1)
-                        .context("Location revision exhausted")?;
+                    next.bump_revision()?;
                     next.write_pending = false;
                     next.operation
                         .as_mut()
@@ -177,6 +206,58 @@ impl Authority {
             "Automatic location · awaiting fresh location"
         })
         .await?;
+        Ok(status(&self.state).to_string())
+    }
+    /// Re-arm a check now. Fresh evidence is required: an estimate cached
+    /// before the request cannot answer it.
+    async fn detect(&mut self, uid: u32, request: Request) -> Result<String> {
+        ensure!(
+            !self.state.manual,
+            "Location is set manually; return to automatic first"
+        );
+        let mut next = self.state.clone();
+        next.bump_revision()?;
+        next.operation = Some(Operation {
+            uid,
+            request,
+            outcome: "applied".into(),
+        });
+        self.persist_control(next).await?;
+        self.schedule.detect(wall_time());
+        self.last_result.clear();
+        self.status("Checking current location soon…").await?;
+        Ok(status(&self.state).to_string())
+    }
+    /// The authorised equivalent of an administrative reload: accept the
+    /// system timezone as the baseline, clear any pause and go automatic.
+    async fn resume(
+        &mut self,
+        backend: &impl Backend,
+        uid: u32,
+        request: Request,
+    ) -> Result<String> {
+        let baseline = backend.timezone().await?;
+        let mut next = self.state.clone();
+        next.expected_timezone = Some(
+            self.zones
+                .canonical(&baseline)
+                .context("System timezone is invalid")?,
+        );
+        next.paused = false;
+        next.write_pending = false;
+        next.manual = false;
+        next.bump_revision()?;
+        next.operation = Some(Operation {
+            uid,
+            request,
+            outcome: "applied".into(),
+        });
+        self.persist_control(next).await?;
+        self.baseline = baseline;
+        self.schedule.rearm();
+        self.last_result.clear();
+        self.status("Automatic location · awaiting fresh location")
+            .await?;
         Ok(status(&self.state).to_string())
     }
     async fn persist_control(&mut self, next: State) -> Result<()> {

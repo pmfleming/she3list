@@ -742,6 +742,22 @@
         "result": "location_control"
       },
       {
+        "name": "location.detect",
+        "params": {
+          "request_id": "string",
+          "revision": "integer"
+        },
+        "result": "location_control"
+      },
+      {
+        "name": "location.resume",
+        "params": {
+          "request_id": "string",
+          "revision": "integer"
+        },
+        "result": "location_control"
+      },
+      {
         "name": "todos.create",
         "params": {
           "due_date": "2026-01-20",

@@ -213,6 +213,13 @@ impl Schedule {
             .as_ref()
             .map(|_| Instant::now() + Duration::from_secs(10));
     }
+    /// An explicit request: check as soon as a network allows, and only with
+    /// evidence observed after `now`.
+    pub fn detect(&mut self, now: f64) {
+        self.rearm();
+        self.network_since = self.network.as_ref().map(|_| now);
+        self.due = self.network.as_ref().map(|_| Instant::now());
+    }
     pub fn ready(&self, now: Instant) -> bool {
         self.network.is_some() && self.due.is_some_and(|due| due <= now)
     }

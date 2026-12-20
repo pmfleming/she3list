@@ -305,32 +305,50 @@ pub(crate) async fn location_control(
     let value = if method == "location.status" {
         read_control(&connection).await?
     } else {
-        #[derive(serde::Deserialize, serde::Serialize)]
-        #[serde(deny_unknown_fields)]
-        struct Request {
-            request_id: String,
-            revision: u64,
-            place: Option<crate::location_place::Place>,
-        }
-        let mut request: Request = serde_json::from_value(params)?;
-        if method == "location.returnToAutomatic" {
-            anyhow::ensure!(request.place.is_none(), "Automatic does not accept a place");
-        } else {
-            request
-                .place
-                .as_mut()
-                .context("Manual location requires a place")?
-                .validate()?;
-        }
         let json = location_call(
             &connection,
             "SetLocationPolicy",
-            Some(serde_json::to_string(&request)?),
+            Some(control_request(method, params)?),
         )
         .await?;
         parse_control(&json)?
     };
     Ok(serde_json::json!({"location_control":value}))
+}
+
+/// The authority's `SetLocationPolicy` argument for one activity method.
+fn control_request(method: &str, params: serde_json::Value) -> Result<String> {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        request_id: String,
+        revision: u64,
+        place: Option<crate::location_place::Place>,
+        // Manual and automatic stay implicit so older authorities accept them.
+        #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+        intent: Option<&'static str>,
+    }
+    let mut request: Request = serde_json::from_value(params)?;
+    match method {
+        "location.setManual" => request
+            .place
+            .as_mut()
+            .context("Manual location requires a place")?
+            .validate()?,
+        "location.returnToAutomatic" | "location.detect" | "location.resume" => {
+            anyhow::ensure!(
+                request.place.is_none(),
+                "Only a manual location takes a place"
+            );
+            request.intent = match method {
+                "location.detect" => Some("detect"),
+                "location.resume" => Some("resume"),
+                _ => None,
+            };
+        }
+        _ => anyhow::bail!("Unknown location operation"),
+    }
+    Ok(serde_json::to_string(&request)?)
 }
 
 async fn accepted_location(connection: &zbus::Connection) -> Result<Option<AcceptedLocation>> {

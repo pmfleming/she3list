@@ -1,6 +1,7 @@
 use super::{
-    BUS, Cached, LOCATION, Observations, PATH, PublicStatus, Timing, monitor_connection,
-    parse_accepted_location, parse_location_status, read_location, state_for_timezone,
+    BUS, Cached, LOCATION, Observations, PATH, PublicStatus, Timing, control_request,
+    monitor_connection, parse_accepted_location, parse_location_status, read_location,
+    state_for_timezone,
 };
 use crate::{model::LocationSource, state::StateStore};
 use chrono::{DateTime, Utc};
@@ -394,5 +395,40 @@ async fn private_bus_monitor_is_idle_locally_and_recovers_updates_failures_and_o
     assert_eq!(
         read_location(&server).await.unwrap_err().to_string(),
         "Location changed during read"
+    );
+}
+
+#[test]
+fn control_methods_name_their_intent_and_keep_older_requests_implicit() {
+    let place = serde_json::json!({"name":"Dublin","country":"Ireland","region":"",
+        "timezone":"Europe/Dublin","latitude":53.35,"longitude":-6.26});
+    let request = |method: &str, place: serde_json::Value| {
+        control_request(
+            method,
+            serde_json::json!({"request_id":"r","revision":3,"place":place}),
+        )
+        .map(|json| serde_json::from_str::<serde_json::Value>(&json).unwrap())
+    };
+    let manual = request("location.setManual", place.clone()).unwrap();
+    assert_eq!(manual["place"]["name"], "Dublin");
+    assert!(manual.get("intent").is_none());
+    let automatic = request("location.returnToAutomatic", serde_json::Value::Null).unwrap();
+    assert!(automatic.get("intent").is_none());
+    for (method, intent) in [("location.detect", "detect"), ("location.resume", "resume")] {
+        assert_eq!(
+            request(method, serde_json::Value::Null).unwrap()["intent"],
+            intent
+        );
+        assert!(request(method, place.clone()).is_err());
+    }
+    assert!(request("location.setManual", serde_json::Value::Null).is_err());
+    assert!(request("location.unknown", serde_json::Value::Null).is_err());
+    assert!(
+        control_request(
+            "location.detect",
+            serde_json::json!({"request_id":"r","revision":3,"intent":"manual"})
+        )
+        .is_err(),
+        "callers cannot name an intent directly"
     );
 }

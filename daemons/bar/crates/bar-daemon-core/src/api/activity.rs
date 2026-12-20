@@ -44,9 +44,11 @@ impl ActivityApi {
             "locations.search" | "locations.add" | "locations.remove" => {
                 self.locations(method, params).await
             }
-            "location.status" | "location.setManual" | "location.returnToAutomatic" => {
-                crate::timezone::location_control(method, params).await
-            }
+            "location.status"
+            | "location.setManual"
+            | "location.returnToAutomatic"
+            | "location.detect"
+            | "location.resume" => crate::timezone::location_control(method, params).await,
             _ => return super::unsupported_method(method),
         };
         match result {

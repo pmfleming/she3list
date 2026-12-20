@@ -210,6 +210,7 @@ fn manual_request(revision: u64, id: &str) -> super::control::Request {
             latitude: 53.3498,
             longitude: -6.2603,
         }),
+        intent: None,
     }
 }
 #[tokio::test]
@@ -245,6 +246,7 @@ async fn manual_and_automatic_are_durable_and_do_not_replay() {
                 request_id: "automatic".into(),
                 revision,
                 place: None,
+                intent: None,
             },
         )
         .await
@@ -257,6 +259,150 @@ async fn manual_and_automatic_are_durable_and_do_not_replay() {
     );
     assert_eq!(backend.calls.load(Ordering::SeqCst), 1);
 }
+fn intent_request(
+    revision: u64,
+    id: &str,
+    intent: super::control::Intent,
+) -> super::control::Request {
+    super::control::Request {
+        request_id: id.into(),
+        revision,
+        place: None,
+        intent: Some(intent),
+    }
+}
+
+#[test]
+fn intents_are_optional_and_only_manual_takes_a_place() {
+    use super::control::{Intent, Request};
+    let legacy: Request =
+        serde_json::from_str(r#"{"request_id":"a","revision":1,"place":null}"#).unwrap();
+    assert_eq!(legacy.intent().unwrap(), Intent::Automatic);
+    assert_eq!(
+        serde_json::to_string(&legacy).unwrap(),
+        r#"{"request_id":"a","revision":1,"place":null}"#,
+        "receipts written without an intent keep their shape"
+    );
+    assert_eq!(manual_request(1, "m").intent().unwrap(), Intent::Manual);
+    let detect: Request =
+        serde_json::from_str(r#"{"request_id":"d","revision":1,"place":null,"intent":"detect"}"#)
+            .unwrap();
+    assert_eq!(detect.intent().unwrap(), Intent::Detect);
+    for intent in [Intent::Automatic, Intent::Detect, Intent::Resume] {
+        let mut request = manual_request(1, "x");
+        request.intent = Some(intent);
+        assert!(request.intent().is_err(), "{intent:?} with a place");
+    }
+    let mut request = intent_request(1, "x", Intent::Manual);
+    assert!(request.intent().is_err(), "manual without a place");
+    request.intent = Some(Intent::Resume);
+    assert!(request.intent().is_ok());
+}
+
+#[tokio::test]
+async fn detect_rearms_a_completed_check_with_fresh_evidence_only_in_automatic() {
+    use super::control::Intent;
+    let backend = Fake::default();
+    let (_dir, mut a) = authority(&backend).await;
+    check(&mut a, &backend).await;
+    assert!(
+        !a.schedule
+            .ready(Instant::now() + Duration::from_secs(86400))
+    );
+    let (_sender, control) = watch::channel(Control::default());
+    let revision = a.state.accepted_revision;
+    let before = wall_time();
+    a.apply_control(
+        &backend,
+        &control,
+        1000,
+        intent_request(revision, "detect", Intent::Detect),
+    )
+    .await
+    .unwrap();
+    assert_eq!(a.state.accepted_revision, revision + 1);
+    assert!(a.schedule.ready(Instant::now()), "check runs now");
+    assert!(a.schedule.network_since.unwrap() >= before.floor());
+    // A lost reply is answered from the receipt, not by detecting twice.
+    a.apply_control(
+        &backend,
+        &control,
+        1000,
+        intent_request(revision, "detect", Intent::Detect),
+    )
+    .await
+    .unwrap();
+    assert_eq!(a.state.accepted_revision, revision + 1);
+    a.apply_control(
+        &backend,
+        &control,
+        1000,
+        manual_request(revision + 1, "pin"),
+    )
+    .await
+    .unwrap();
+    let error = a
+        .apply_control(
+            &backend,
+            &control,
+            1000,
+            intent_request(a.state.accepted_revision, "again", Intent::Detect),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("manually"), "{error}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_accepts_the_system_timezone_and_clears_every_pause() {
+    use super::control::Intent;
+    for (paused, write_pending, manual) in [
+        (true, false, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
+        let backend = Fake::default();
+        let (dir, mut a) = authority(&backend).await;
+        check(&mut a, &backend).await;
+        *backend.zone.lock().unwrap() = "Asia/Tokyo".into();
+        a.state.paused = paused;
+        a.state.write_pending = write_pending;
+        a.state.manual = manual;
+        a.storage.save(&a.state).await.unwrap();
+        let (_sender, control) = watch::channel(Control::default());
+        let revision = a.state.accepted_revision;
+        for intent in [Intent::Detect, Intent::Automatic] {
+            assert!(
+                a.apply_control(
+                    &backend,
+                    &control,
+                    1000,
+                    intent_request(revision, "x", intent)
+                )
+                .await
+                .is_err(),
+                "{intent:?} while paused"
+            );
+        }
+        let calls = backend.calls.load(Ordering::SeqCst);
+        a.apply_control(
+            &backend,
+            &control,
+            1000,
+            intent_request(revision, "resume", Intent::Resume),
+        )
+        .await
+        .unwrap();
+        assert_eq!(backend.calls.load(Ordering::SeqCst), calls, "no write");
+        let saved = reopen(&dir, &backend).await.state;
+        assert!(!saved.paused && !saved.write_pending && !saved.manual);
+        assert_eq!(saved.expected_timezone.as_deref(), Some("Asia/Tokyo"));
+        assert_eq!(saved.accepted_revision, revision + 1);
+        assert_eq!(a.baseline, "Asia/Tokyo");
+        assert!(a.schedule.ready(Instant::now() + Duration::from_secs(10)));
+    }
+}
+
 #[tokio::test]
 async fn queued_manual_cancels_inflight_automatic_acquisition() {
     let backend = Fake::default();
