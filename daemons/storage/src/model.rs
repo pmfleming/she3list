@@ -326,8 +326,9 @@ pub(crate) fn manifests_refused(kind: &str) -> bool {
 pub(crate) fn links_allowed(kind: &str) -> bool {
     matches!(kind, "node" | "node-modules" | "playwright" | AGENT_SCRATCH)
 }
-// A pressure run that reclaimed under 1 GiB; automatic cleanup then waits.
+// A pressure run that found nothing it could remove; pressure then waits.
 pub const NOTHING_LEFT: &str = "Nothing left to clean";
+const MAX_DETAILS: usize = 64;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Run {
     pub started_at: u64,
@@ -354,6 +355,9 @@ pub struct Run {
     // Caches an earlier run left partially deleted that this run finished.
     #[serde(default)]
     pub resumed: Vec<PathBuf>,
+    // Notes left out of `details`, counted while the run is under way.
+    #[serde(skip)]
+    pub dropped: usize,
 }
 impl Run {
     // An unattended run that found nothing to do: only its time is worth
@@ -369,11 +373,16 @@ impl Run {
             && self.resumed.is_empty()
             && (self.details.is_empty() || self.details == [NOTHING_LEFT])
     }
-    // Bounded details: the first notes explain a run best.
+    // Bounded details: the first notes explain a run best. Past the limit the
+    // last line says how many more there were, so no skip goes unmentioned.
     pub(crate) fn note(&mut self, message: String) {
-        if self.details.len() < 64 {
+        if self.details.len() < MAX_DETAILS {
             self.details.push(message);
+            return;
         }
+        // The note the last line held is one of them.
+        self.dropped = self.dropped.max(1) + 1;
+        self.details[MAX_DETAILS - 1] = format!("{} more notes not shown", self.dropped);
     }
 }
 // A cache whose removal stopped mid-tree. The next cleanup finishes it before
@@ -830,6 +839,24 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn a_run_past_its_note_limit_says_how_many_more_it_left_out() {
+        use super::Run;
+        let noted = |count: usize| {
+            let mut run = Run::default();
+            for i in 0..count {
+                run.note(format!("note {i}"));
+            }
+            run.details
+        };
+        let all = noted(64);
+        assert_eq!((all.len(), all[63].as_str()), (64, "note 63"));
+        let more = noted(70);
+        assert_eq!(more.len(), 64);
+        assert_eq!(more[62], "note 62");
+        assert_eq!(more[63], "7 more notes not shown");
+        assert_eq!(noted(65)[63], "2 more notes not shown");
     }
     #[test]
     fn a_cache_chosen_for_space_is_refused_at_removal_only_when_warm_again() {

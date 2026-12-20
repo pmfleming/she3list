@@ -136,7 +136,10 @@ would select now from the measured candidates, or null when shutdown cleanup is
 off or nothing is measured. It can exceed the manual preview: ages are current
 and scan-time activity does not hold a candidate back. History runs carry
 `timed_out` (the time limit expired, as opposed to a cancellation) and `error` (an
-unattended attempt that could not run; nothing was deleted). A shutdown attempt
+unattended attempt that could not run; nothing was deleted). A run's `details`
+are at most 64 notes, the first ones; when it noted more, the last line is
+"N more notes not shown" in place of the N it left out, so no skip goes
+unmentioned. A shutdown attempt
 is recorded when the state directory is reachable and no other operation holds
 the lock, a `tend` attempt when it holds the lock and was not stopped; a
 configuration that cannot be loaded leaves no record. Unattended runs that found
