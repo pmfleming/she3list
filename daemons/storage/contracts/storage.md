@@ -222,6 +222,12 @@ rustdoc's `.lock` at a doc root) and lock manifests such as `Cargo.lock`; rustc'
 `incremental/*/s-*.lock` session locks are removed with their sessions. Other
 caches, Cargo registry data included, keep every `*.lock` (held during removal)
 and Gradle's `gc.properties`.
+A cache holding nothing a cleanup would remove (only the lock files, lock
+manifests and markers it keeps, and empty directories: a cache already cleaned)
+is no candidate and takes no candidate's place: an inventory measures its bytes
+into its usage row as before and offers it again once anything else is written
+to it. An agent session's own directory goes with it, so an empty session stays
+a candidate.
 In a Cargo profile every file under a fingerprint directory (legacy
 `.fingerprint/`, or a unit's `build/<pkg>/<16 hex>/fingerprint/`) is unlinked
 before anything else. Cargo rebuilds a unit whose fingerprint is gone but trusts

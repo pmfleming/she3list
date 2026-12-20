@@ -168,18 +168,9 @@ pub(crate) fn tree(
         summary,
     })
 }
-// For inventory: the same traversal, keeping nothing per entry. `first`
-// decides whether a file with other hard links is counted here.
-pub(crate) fn measure(
-    path: &Path,
-    kind: &str,
-    cancel: &AtomicBool,
-    deadline: Instant,
-    first: &mut dyn FnMut(&Metadata) -> bool,
-) -> Result<Summary> {
-    traverse(path, kind, (cancel, deadline), first, &mut |_, _| {})
-}
-// The same, also showing `visit` every entry once checked, in traversal order.
+// For inventory: the same traversal, keeping nothing per entry, showing
+// `visit` every entry once checked, in traversal order. `first` decides
+// whether a file with other hard links is counted here.
 pub(crate) fn measure_visiting(
     path: &Path,
     kind: &str,
@@ -266,10 +257,18 @@ mod tests {
     use super::Fingerprint;
     #[test]
     fn inventory_and_cleanup_traversals_measure_a_tree_identically() {
-        use super::{HashSet, MetadataExt, fs, measure, tree};
+        use super::{HashSet, Metadata, MetadataExt, Summary, fs, measure_visiting, tree};
         use std::{
             sync::atomic::AtomicBool,
             time::{Duration, Instant},
+        };
+        let measure = |root: &std::path::Path,
+                       kind: &str,
+                       cancel: &AtomicBool,
+                       deadline: Instant,
+                       first: &mut dyn FnMut(&Metadata) -> bool|
+         -> anyhow::Result<Summary> {
+            measure_visiting(root, kind, (cancel, deadline), first, &mut |_, _| {})
         };
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary

@@ -583,8 +583,6 @@ mod tests {
         arm(&config);
         // Past retention: age alone selects it.
         let at = now() + 31 * DAY;
-        let before = crate::scan::scan(&config, &config.policy, &AtomicBool::new(false));
-        let before = before.unwrap().candidates[0].bytes;
         // The removal's time check sees what the run announces meanwhile.
         let announced = Cell::new(None);
         let expired = |deadline| {
@@ -597,9 +595,9 @@ mod tests {
         assert_eq!(state::activity(&config), None);
         assert!(!present(&modules[0]));
         assert_eq!(tending(&config).housekept_at, at);
-        // Measured again after removing: the saved inventory is the emptied cache.
+        // Measured again after removing: the emptied cache is usage only.
         let saved = state::snapshot(&config, state::Access::Shared).unwrap();
-        assert!(saved.candidates[0].bytes < before, "{saved:?}");
+        assert!(saved.candidates.is_empty(), "{saved:?}");
         assert!(tend_at(&config, at + 11 * 3600, &plenty).is_none());
         let hour = |h: u64| at + h * 3600;
         for h in [13, 26] {

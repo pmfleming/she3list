@@ -5,6 +5,7 @@ use crate::{
         build_output, completed_logs, enclosing_repository, native_locks, owned, owned_dirs,
         quality_runs, repository, shared_cache_entry, tracked,
     },
+    clean,
     model::{
         AGENT_SCRATCH, Candidate, Config, DAY, NOT_MEASURED, Observed, Policy, SESSION_IN_USE,
         Snapshot, Space, Trigger, Usage, now, plan, project_kind, revision,
@@ -527,19 +528,9 @@ impl Scanner<'_> {
         }
     }
     fn candidate(&mut self, path: &Path, project: &Path, kind: &str) {
-        let (count, limit, refusal) = match kind {
-            AGENT_SCRATCH => (
-                &mut self.sessions,
-                MAX_SESSIONS,
-                "Agent session limit reached",
-            ),
-            _ => (&mut self.caches, MAX_CACHES, "Candidate limit reached"),
-        };
-        if *count >= limit {
-            self.error(refusal.into());
+        if !self.slot(kind) {
             return;
         }
-        *count += 1;
         let mut candidate = Candidate {
             path: path.into(),
             project: project.into(),
@@ -549,13 +540,22 @@ impl Scanner<'_> {
         };
         let mut collector = self.collector(path, kind);
         match self.measure(path, kind, collector.as_mut()) {
-            Ok(summary) => {
+            Ok((summary, removable)) => {
                 candidate.newest = summary.newest;
                 candidate.fingerprint = summary.fingerprint;
                 candidate.bytes = summary.bytes;
                 // A candidate's tree is on its own root's device.
                 let device = fs::symlink_metadata(path).map_or(0, |meta| meta.dev());
                 self.count_bytes(usage_row(path, project, kind), device, summary.bytes);
+                // Nothing a cleanup would remove: only the lock files and
+                // markers it keeps, and empty directories (a cache already
+                // cleaned). Measured, never offered, until written to again.
+                // An agent session's own directory goes with it.
+                if !removable && kind != AGENT_SCRATCH {
+                    self.counted(path);
+                    self.caches -= 1;
+                    return;
+                }
                 self.hold_back(&mut candidate);
             }
             Err(error) => {
@@ -571,6 +571,24 @@ impl Scanner<'_> {
         if let Some(collector) = collector {
             self.bands(collector, project);
         }
+    }
+    // Room for one more candidate of `kind`, taken; caches and agent sessions
+    // each have their own limit.
+    fn slot(&mut self, kind: &str) -> bool {
+        let (count, limit, refusal) = match kind {
+            AGENT_SCRATCH => (
+                &mut self.sessions,
+                MAX_SESSIONS,
+                "Agent session limit reached",
+            ),
+            _ => (&mut self.caches, MAX_CACHES, "Candidate limit reached"),
+        };
+        if *count >= limit {
+            self.error(refusal.into());
+            return false;
+        }
+        *count += 1;
+        true
     }
     // A Cargo profile's units are measured with it, where reads are recorded.
     fn collector(&mut self, path: &Path, kind: &str) -> Option<Collector> {
@@ -622,13 +640,14 @@ impl Scanner<'_> {
     // One streaming traversal: nothing per entry is kept but what `units`
     // gathers. Hard links first seen by a traversal that then fails are
     // forgotten again, so the walk that measures the refused tree instead
-    // still counts them.
+    // still counts them. Also whether it holds anything a cleanup would
+    // remove: a file, link or socket it does not keep.
     fn measure(
         &mut self,
-        path: &Path,
+        root: &Path,
         kind: &str,
-        units: Option<&mut Collector>,
-    ) -> Result<Summary> {
+        mut units: Option<&mut Collector>,
+    ) -> Result<(Summary, bool)> {
         let bounds = (self.cancel, self.deadline);
         let mut sighted = vec![];
         let mut first = |meta: &Metadata| {
@@ -638,19 +657,20 @@ impl Scanner<'_> {
             }
             first
         };
-        let result = match units {
-            Some(units) => {
-                let mut visit = |path: &Path, meta: &Metadata| units.visit(path, meta);
-                tree::measure_visiting(path, kind, bounds, &mut first, &mut visit)
+        let mut removable = false;
+        let mut visit = |path: &Path, meta: &Metadata| {
+            if let Some(units) = units.as_mut() {
+                units.visit(path, meta);
             }
-            None => tree::measure(path, kind, bounds.0, bounds.1, &mut first),
+            removable = removable || !(meta.is_dir() || clean::kept(kind, root, path));
         };
+        let result = tree::measure_visiting(root, kind, bounds, &mut first, &mut visit);
         if result.is_err() {
             for inode in sighted {
                 self.seen.remove(&inode);
             }
         }
-        result
+        result.map(|summary| (summary, removable))
     }
     // Activity holds a candidate back while it lasts; tracked source protects
     // it until a fresh scan.

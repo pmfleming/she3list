@@ -117,7 +117,7 @@ fn is_lock(path: &Path) -> bool {
 // leaving dead session directories behind. Every other cache, Cargo registry
 // data included, keeps all its lock files; log batches keep their marker. An
 // agent session keeps nothing: no tool shares it, and it goes as a whole.
-fn kept(kind: &str, root: &Path, path: &Path) -> bool {
+pub(crate) fn kept(kind: &str, root: &Path, path: &Path) -> bool {
     if kind == AGENT_SCRATCH {
         return false;
     }
@@ -1596,6 +1596,44 @@ mod tests {
         for lock in [".package-cache", ".package-cache-mutate"] {
             assert!(cargo.join(lock).is_file());
         }
+    }
+
+    #[test]
+    fn a_cleaned_cache_is_no_candidate_until_written_to_again() {
+        use std::os::unix::fs::MetadataExt;
+        // A Gradle cache keeps its lock files and gc.properties, and its
+        // directories while they hold them.
+        let (_temp, config, cache, _proc) = shared_cache(".gradle/caches/9.0");
+        fs::create_dir_all(cache.join("hashes/empty")).unwrap();
+        fs::write(cache.join("hashes/fileHashes.lock"), "").unwrap();
+        fs::write(cache.join("hashes/fileHashes.bin"), "hashes").unwrap();
+        fs::write(cache.join("gc.properties"), "").unwrap();
+        let at = now() + 31 * DAY;
+        let preview = measured(&config, at, &idle);
+        assert_eq!(preview.candidates.len(), 1);
+        let cleaned = run(
+            &config,
+            &preview,
+            Trigger::Manual,
+            at,
+            &idle,
+            &until_deadline,
+        );
+        assert_eq!(cleaned.removed, 2, "{:?}", cleaned.details);
+        fs::create_dir_all(cache.join("hashes/empty")).unwrap();
+        // Only kept files and an empty directory: measured, never offered.
+        let emptied = measured(&config, at, &idle);
+        assert!(emptied.candidates.is_empty(), "{:?}", emptied.candidates);
+        let root = config.home.join(".gradle/caches");
+        let row = emptied.usage.iter().find(|u| u.path == root).unwrap();
+        let own = fs::metadata(&cache).unwrap().blocks() * 512;
+        assert!(row.bytes >= own && own > 0, "{row:?}");
+        // Written to again, it is a candidate again.
+        fs::write(cache.join("hashes/fileHashes.bin"), "hashes").unwrap();
+        let again = measured(&config, at, &idle);
+        assert_eq!(again.candidates.len(), 1);
+        assert_eq!(again.candidates[0].path, cache);
+        assert!(again.candidates[0].eligible);
     }
 
     // A node_modules with several files under one package directory.
