@@ -262,7 +262,12 @@ the reason for selecting it, judged at the cleanup's own time. Finishing an
 interrupted removal is exempt: its own unlinks moved ctime.
 Unknown fields in a persisted `policy.json` are ignored; `storage.setPolicy`
 still rejects them.
-Budgets are soft and apply across candidates, including protected candidates.
+Budgets are soft and apply across the candidates this daemon may manage. A
+pinned candidate is the owner's to keep and a protected one cannot be removed
+until a fresh scan, so neither counts towards a budget nor pushes another
+candidate over it. A candidate in use at the scan still counts: it is managed
+and only held back for now (unattended triggers recheck it at removal), so what
+a budget selects does not depend on what happened to be building.
 Completed log batches count against neither budget; only their own retention
 selects them.
 Pinned paths are never selected. Nix store/GC, system temporary files (agent

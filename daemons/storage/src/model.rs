@@ -514,10 +514,15 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger,
         c.bytes
             .saturating_sub(freed.get(&c.path).copied().unwrap_or(0))
     };
-    // Remaining bytes per budget, protected candidates included.
+    // Remaining bytes per budget, over what this daemon may manage. A pinned
+    // candidate is the owner's to keep and a protected one cannot be removed
+    // until a fresh scan, so neither may push another over a budget. One in
+    // use counts: it is managed, only held back for now.
     let mut remaining = [0u64; 2];
     for c in &snapshot.candidates {
-        if let Some(budget) = budget(&c.kind) {
+        if let Some(budget) = budget(&c.kind)
+            && managed(c, policy)
+        {
             remaining[budget] = remaining[budget].saturating_add(size(c));
         }
     }
@@ -546,6 +551,10 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger,
         relieve(snapshot, policy, at, available, &size);
         units::supersede(snapshot);
     }
+}
+// Whether a candidate's bytes count towards its budget.
+fn managed(c: &Candidate, policy: &Policy) -> bool {
+    !c.protected && !policy.pins(&c.path)
 }
 // A pressure run always works towards the target. The manual preview does
 // only while space is below the floor; the other triggers never do.
@@ -676,6 +685,37 @@ mod tests {
             .push(candidate("more", "node-modules", 2, 4, at));
         plan(&mut snapshot, &policy, at, Trigger::Manual, u64::MAX);
         assert_eq!(selected(&snapshot), ["old"]);
+    }
+    #[test]
+    fn pinned_and_protected_bytes_do_not_count_against_budgets() {
+        let at = 100 * DAY;
+        // The owner's scratchpad alone is far over the 64 GiB project budget.
+        let policy = Policy {
+            excluded_projects: vec!["/home/u/Projects/scratchpad".into()],
+            ..Default::default()
+        };
+        let mut held = candidate("held", "cargo", 200, 6, at);
+        held.protected = true;
+        let mut snapshot = Snapshot {
+            candidates: vec![
+                candidate("scratchpad", "cargo", 337, 5, at),
+                held,
+                candidate("a", "cargo", 20, 5, at),
+                candidate("b", "node-modules", 10, 3, at),
+            ],
+            ..Default::default()
+        };
+        // 30 GiB the daemon may manage: inside the budget, nothing selected.
+        for trigger in [Trigger::Manual, Trigger::Housekeeping, Trigger::Shutdown] {
+            let planned = replan(&snapshot, &policy, at, trigger, u64::MAX);
+            assert!(selected(&planned).is_empty(), "{trigger:?}: {planned:?}");
+        }
+        // A cache in use counts: it is managed, only held back for now.
+        let mut busy = candidate("busy", "cargo", 40, 2, at);
+        busy.activity_blocked = true;
+        snapshot.candidates.push(busy);
+        plan(&mut snapshot, &policy, at, Trigger::Manual, u64::MAX);
+        assert_eq!(selected(&snapshot), ["a"]);
     }
     // Cold, warm, pinned, protected, in use and log candidates; budgets far
     // above them, so only retention and free space select anything.
