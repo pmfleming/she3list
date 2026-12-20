@@ -1,8 +1,8 @@
 use crate::{
     caches,
     model::{
-        Candidate, Config, Interrupted, Policy, Run, Snapshot, now, now_ns, replan, revision,
-        used_since,
+        Candidate, Config, Interrupted, Policy, Run, Snapshot, Trigger, now, now_ns, replan,
+        revision, used_since,
     },
     state, tree,
 };
@@ -229,12 +229,12 @@ impl std::error::Error for Stale {}
 pub fn shutdown(config: &Config, seconds: u64, at: u64) -> Result<Option<Run>> {
     let attempt = || -> Result<Option<Run>> {
         // Off (including an unreadable policy): nothing to do, nothing locked.
-        if !state::policy(config, state::Access::Shared).shutdown_enabled {
+        if !Trigger::Shutdown.permitted(&state::policy(config, state::Access::Shared)) {
             return Ok(None);
         }
         let _exclusive = state::lock(config)?;
         let policy = state::policy(config, state::Access::Locked);
-        if !policy.shutdown_enabled {
+        if !Trigger::Shutdown.permitted(&policy) {
             return Ok(None);
         }
         // An unreadable inventory is set aside and means no inventory: this
@@ -245,7 +245,16 @@ pub fn shutdown(config: &Config, seconds: u64, at: u64) -> Result<Option<Run>> {
             return Ok(None);
         };
         let cancel = AtomicBool::new(false);
-        clean_locked(config, &policy, &snapshot, "shutdown", &cancel, seconds, at).map(Some)
+        clean_locked(
+            config,
+            &policy,
+            &snapshot,
+            Trigger::Shutdown,
+            &cancel,
+            seconds,
+            at,
+        )
+        .map(Some)
     };
     let result = attempt();
     // Best effort, and only while no other operation owns the history.
@@ -258,7 +267,7 @@ pub fn shutdown(config: &Config, seconds: u64, at: u64) -> Result<Option<Run>> {
             &Run {
                 started_at: at,
                 finished_at: at,
-                trigger: "shutdown".into(),
+                trigger: Trigger::Shutdown.name().into(),
                 error: format!("{error:#}"),
                 ..Default::default()
             },
@@ -271,7 +280,7 @@ pub fn clean(
     config: &Config,
     policy: &Policy,
     snapshot: &Snapshot,
-    trigger: &str,
+    trigger: Trigger,
     cancel: &AtomicBool,
     seconds: u64,
     at: u64,
@@ -281,11 +290,12 @@ pub fn clean(
 }
 
 // The caller owns the operation lock through cleanup and its follow-up scan.
+// `seconds` is capped by the trigger's own limit.
 pub(crate) fn clean_locked(
     config: &Config,
     policy: &Policy,
     snapshot: &Snapshot,
-    trigger: &str,
+    trigger: Trigger,
     cancel: &AtomicBool,
     seconds: u64,
     at: u64,
@@ -309,7 +319,7 @@ impl Cleanup<'_> {
         &self,
         policy: &Policy,
         snapshot: &Snapshot,
-        trigger: &str,
+        trigger: Trigger,
         cancel: &AtomicBool,
         seconds: u64,
         at: u64,
@@ -319,17 +329,18 @@ impl Cleanup<'_> {
         let run = Run {
             id: revision(),
             started_at: at,
-            trigger: trigger.into(),
+            trigger: trigger.name().into(),
             ..Default::default()
         };
-        let shutdown = trigger == "shutdown";
-        if shutdown && !policy.shutdown_enabled {
+        if !trigger.permitted(policy) {
             return Ok(run);
         }
-        let deadline = Instant::now() + Duration::from_secs(seconds.min(300));
+        let seconds = seconds.min(trigger.seconds());
+        let deadline = Instant::now() + Duration::from_secs(seconds);
         // The persisted plan is never permission to expand the displayed selection.
-        // Recompute age/budgets, then intersect with the selected eligible paths.
-        let checked = replan(snapshot, policy, at, shutdown);
+        // Recompute age/budgets, then intersect a manual cleanup with the
+        // selected eligible paths.
+        let checked = replan(snapshot, policy, at, trigger);
         let mut pass = Pass::start(self, policy, cancel, deadline, run);
         let resuming = pass.resume();
         for candidate in &checked.candidates {
@@ -340,7 +351,7 @@ impl Cleanup<'_> {
             let selected = |c: &Candidate| c.path == candidate.path && c.eligible;
             if candidate.eligible
                 && !resuming.contains(&candidate.path)
-                && (shutdown || snapshot.candidates.iter().any(selected))
+                && (trigger.unattended() || snapshot.candidates.iter().any(selected))
             {
                 pass.clean(candidate);
             }
@@ -755,7 +766,7 @@ impl<'a> Pass<'a> {
 #[cfg(test)]
 mod tests {
     use super::{AtFlags, Cleanup, File, ParentDirectory, Path, PathBuf, caches, fs, state};
-    use crate::model::{Config, DAY, Policy, Run, Snapshot, now, plan};
+    use crate::model::{Config, DAY, Policy, Run, Snapshot, Trigger, now, plan};
     use crate::scan;
     use std::{
         cell::Cell,
@@ -791,7 +802,7 @@ mod tests {
     fn run(
         config: &Config,
         snapshot: &Snapshot,
-        trigger: &str,
+        trigger: Trigger,
         at: u64,
         activity: &dyn Fn(&str) -> bool,
         expired: &dyn Fn(Instant) -> bool,
@@ -887,7 +898,14 @@ mod tests {
             assert_eq!(preview.candidates.len(), 1, "{suffix}");
             assert!(preview.candidates[0].eligible, "{suffix}: {preview:?}");
             fs::write(proc.join("123/cmdline"), writer).unwrap();
-            let blocked = run(&config, &preview, "manual", at, &activity, &until_deadline);
+            let blocked = run(
+                &config,
+                &preview,
+                Trigger::Manual,
+                at,
+                &activity,
+                &until_deadline,
+            );
             assert_eq!((blocked.removed, blocked.skipped), (0, 1), "{suffix}");
             let active_preview = measured(&config, at, &activity);
             assert!(active_preview.candidates[0].activity_blocked);
@@ -896,7 +914,7 @@ mod tests {
             let run = run(
                 &config,
                 &active_preview,
-                "shutdown",
+                Trigger::Shutdown,
                 at,
                 &activity,
                 &until_deadline,
@@ -922,11 +940,25 @@ mod tests {
         let activity = |kind: &str| caches::active_in(kind, &proc);
         let at = now() + 31 * DAY;
         let preview = measured(&config, at, &activity);
-        let blocked = run(&config, &preview, "manual", at, &activity, &until_deadline);
+        let blocked = run(
+            &config,
+            &preview,
+            Trigger::Manual,
+            at,
+            &activity,
+            &until_deadline,
+        );
         assert_eq!(blocked.skipped, 1);
         assert!(cache.join("data").exists());
         drop(lock);
-        let run = run(&config, &preview, "manual", at, &activity, &until_deadline);
+        let run = run(
+            &config,
+            &preview,
+            Trigger::Manual,
+            at,
+            &activity,
+            &until_deadline,
+        );
         assert_eq!(run.removed, 1);
         assert!(lock_path.exists());
     }
@@ -951,7 +983,14 @@ mod tests {
         }
         let at = now() + 31 * DAY;
         let preview = measured(&config, at, &idle);
-        let run = run(&config, &preview, "manual", at, &idle, &until_deadline);
+        let run = run(
+            &config,
+            &preview,
+            Trigger::Manual,
+            at,
+            &idle,
+            &until_deadline,
+        );
         assert_eq!((run.removed, run.skipped), (1, 0), "{:?}", run.details);
         assert!(!cache.join("data").exists());
         assert_eq!(files(&cache), 3700);
@@ -1007,14 +1046,14 @@ mod tests {
         };
         let at = now() + 31 * DAY;
         let snapshot = measured(config, at, &idle);
-        run(config, &snapshot, "shutdown", at, &idle, &expired)
+        run(config, &snapshot, Trigger::Shutdown, at, &idle, &expired)
     }
     fn manual(config: &Config, activity: &dyn Fn(&str) -> bool) -> Run {
         let snapshot = measured(config, now(), &idle);
         run(
             config,
             &snapshot,
-            "manual",
+            Trigger::Manual,
             now(),
             activity,
             &until_deadline,
@@ -1029,7 +1068,14 @@ mod tests {
             let _full = Full::on(&["running.json", "history.json"]);
             let at = now() + 31 * DAY;
             let snapshot = measured(&config, at, &idle);
-            let run = run(&config, &snapshot, "shutdown", at, &idle, &until_deadline);
+            let run = run(
+                &config,
+                &snapshot,
+                Trigger::Shutdown,
+                at,
+                &idle,
+                &until_deadline,
+            );
             assert_eq!(run.removed, 4, "{:?}", run.details);
             assert_eq!(files(&modules), 0);
             assert!(run.error.is_empty() && !run.cancelled);
@@ -1214,7 +1260,7 @@ mod tests {
         let expired = |_| !profile.join("build").exists();
         let at = now() + 31 * DAY;
         let snapshot = measured(&config, at, &idle);
-        let stopped = run(&config, &snapshot, "shutdown", at, &idle, &expired);
+        let stopped = run(&config, &snapshot, Trigger::Shutdown, at, &idle, &expired);
         assert_eq!(stopped.partial, vec![profile.clone()], "{stopped:?}");
         assert!(profile.join("examples").is_dir());
         assert!(measured(&config, at, &idle).candidates.is_empty());
@@ -1242,10 +1288,68 @@ mod tests {
         let at = now() + 31 * DAY;
         let snapshot = measured(&config, at, &idle);
         fs::remove_file(modules.with_file_name("package-lock.json")).unwrap();
-        let run = run(&config, &snapshot, "manual", at, &idle, &until_deadline);
+        let run = run(
+            &config,
+            &snapshot,
+            Trigger::Manual,
+            at,
+            &idle,
+            &until_deadline,
+        );
         assert_eq!((run.removed, run.skipped), (0, 1));
         assert!(noted(&run, "Preserved unrecognized path"));
         assert_eq!(files(&modules), 4);
+    }
+
+    #[test]
+    fn each_trigger_has_its_own_time_cap_and_opt_in() {
+        let (_temp, config, modules) = node_modules();
+        let at = now() + 31 * DAY;
+        let snapshot = measured(&config, at, &idle);
+        // Unattended runs while the machine is up need their own opt-in.
+        let (off, on) = (config.policy.attended_only(), config.policy.clone());
+        let on = Policy {
+            auto_enabled: true,
+            shutdown_enabled: true,
+            ..on
+        };
+        for (trigger, seconds) in [
+            (Trigger::Manual, 300),
+            (Trigger::Shutdown, 45),
+            (Trigger::Pressure, 600),
+            (Trigger::Housekeeping, 600),
+        ] {
+            let deadline = Cell::new(None);
+            let expired = |limit: Instant| {
+                deadline.set(Some(limit));
+                true
+            };
+            let cleanup = Cleanup {
+                config: &config,
+                activity: &idle,
+                expired: &expired,
+            };
+            let cancel = AtomicBool::new(false);
+            let _operation = state::lock(&config).unwrap();
+            let started = Instant::now();
+            let run = cleanup.run(&off, &snapshot, trigger, &cancel, u64::MAX, at);
+            let run = run.unwrap();
+            assert_eq!(run.trigger, trigger.name());
+            assert_eq!(
+                deadline.get().is_none(),
+                trigger.unattended(),
+                "{trigger:?}"
+            );
+            let run = cleanup.run(&on, &snapshot, trigger, &cancel, u64::MAX, at);
+            assert!(run.unwrap().timed_out, "{trigger:?}");
+            let limit = deadline.get().unwrap() - started;
+            let cap = Duration::from_secs(seconds);
+            assert!(
+                limit >= cap && limit < cap + Duration::from_secs(5),
+                "{trigger:?}"
+            );
+            assert_eq!(files(&modules), 4);
+        }
     }
 
     // Both Cargo layouts with a build-script run unit (run output and out/),
@@ -1324,7 +1428,7 @@ mod tests {
                 };
                 let at = now() + 31 * DAY;
                 let snapshot = measured(&config, at, &idle);
-                let run = run(&config, &snapshot, "shutdown", at, &idle, &expired);
+                let run = run(&config, &snapshot, Trigger::Shutdown, at, &idle, &expired);
                 stopped_at.insert(run.removed);
                 let after = tree_files(&profile);
                 let fingerprint = |path: &&PathBuf| super::fingerprint(&profile, path);

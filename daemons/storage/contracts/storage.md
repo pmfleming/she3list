@@ -28,8 +28,16 @@ external work as busy and defers checkpoint recovery until that lock is free.
 Scheduled inventory yields successfully to existing work. Manual cleanup holds
 one lock through deletion and its refresh scan. Unchanged policy saves are no-ops;
 changed policies retain measurement identities for shutdown and reject old manual
-preview revisions. Temporary scan-time activity is rechecked at shutdown;
+preview revisions. Temporary scan-time activity is rechecked by unattended cleanup;
 structural/source protection remains final until a fresh scan.
+
+Every cleanup has one trigger, recorded as its history row's `trigger`: `manual`,
+`shutdown`, `pressure` or `housekeeping`. Manual cleanup removes only what is
+still selected in the reviewed preview. The unattended triggers plan from the
+measured candidates themselves, never from a manual selection, and recheck locks
+and tools at removal instead of honoring scan-time activity. Shutdown needs
+`shutdown_enabled`; pressure and housekeeping need `auto_enabled`. Removal time
+limits: manual 300 s, shutdown 45 s, pressure and housekeeping 600 s.
 
 `shutdown_preview` is `{bytes, candidates}` for what the armed shutdown cleanup
 would select now from the measured candidates, or null when shutdown cleanup is
@@ -112,7 +120,8 @@ supplies limits only. A `policy.json` written before a field existed reads that
 field as its default, so an opt-in added later is off. Free-space floor/target
 (`min_free_gib`/`target_free_gib`) 100/150 GiB, target at least the floor;
 project/shared budgets 64/8 GiB; warm artifacts 24 hours; inactive artifacts
-14 days, measured from the newest of mtime, ctime and atime; explicitly completed log batches 30 days.
+14 days, measured from the newest of mtime, ctime and atime; explicitly completed
+log batches 30 days.
 Reads move only atime, which stays outside the fingerprint, so every cleanup
 measures last use again before removing a candidate and refuses with "Used since
 scan" when it is inside the warm window, or inside retention when retention was

@@ -246,7 +246,7 @@ pub struct Run {
 impl Run {
     // A shutdown that found nothing to do: only its time is worth keeping.
     pub(crate) fn idle_shutdown(&self) -> bool {
-        self.trigger == "shutdown"
+        self.trigger == Trigger::Shutdown.name()
             && self.reclaimed == 0
             && self.removed == 0
             && self.skipped == 0
@@ -298,16 +298,62 @@ impl Interrupted {
     }
 }
 
-// The measured candidates re-planned for a cleanup at `at`. Shutdown rechecks
-// every lock and tool while removing, so scan-time activity does not hold a
-// candidate back there; structural protection stays until a fresh scan.
-pub fn replan(snapshot: &Snapshot, policy: &Policy, at: u64, shutdown: bool) -> Snapshot {
+// What started a cleanup. History rows carry its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    // The owner reviewed a preview and asked for it.
+    Manual,
+    // After user sessions stop.
+    Shutdown,
+    // Available space fell below the floor while running.
+    Pressure,
+    // The periodic run while space is fine.
+    Housekeeping,
+}
+impl Trigger {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Shutdown => "shutdown",
+            Self::Pressure => "pressure",
+            Self::Housekeeping => "housekeeping",
+        }
+    }
+    // Nobody reviewed what it removes: it plans from the measured candidates
+    // itself, never from a manual selection, and rechecks activity at removal.
+    pub fn unattended(self) -> bool {
+        self != Self::Manual
+    }
+    // How long it may spend removing. Shutdown must fit the unit's stop
+    // limit; runs while the machine is up stay well inside their unit's.
+    pub fn seconds(self) -> u64 {
+        match self {
+            Self::Manual => 300,
+            Self::Shutdown => 45,
+            Self::Pressure | Self::Housekeeping => 600,
+        }
+    }
+    // Whether the owner's policy lets it delete anything.
+    pub fn permitted(self, policy: &Policy) -> bool {
+        match self {
+            Self::Manual => true,
+            Self::Shutdown => policy.shutdown_enabled,
+            Self::Pressure | Self::Housekeeping => policy.auto_enabled,
+        }
+    }
+}
+
+// The measured candidates re-planned for a cleanup at `at`. Unattended
+// cleanup rechecks every lock and tool while removing, so scan-time activity
+// does not hold a candidate back there; structural protection stays until a
+// fresh scan.
+pub fn replan(snapshot: &Snapshot, policy: &Policy, at: u64, trigger: Trigger) -> Snapshot {
     let mut checked = Snapshot {
         candidates: snapshot.candidates.clone(),
         ..Default::default()
     };
     for c in &mut checked.candidates {
-        if shutdown {
+        if trigger.unattended() {
             c.activity_blocked = false;
             // Migrate snapshots written before temporary activity was separate
             // from structural/source protection. remove() rechecks every lock.

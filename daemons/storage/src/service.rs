@@ -1,6 +1,6 @@
 use crate::{
     clean,
-    model::{Config, Interrupted, Policy, Run, Snapshot, now, plan, replan, revision},
+    model::{Config, Interrupted, Policy, Run, Snapshot, Trigger, now, plan, replan, revision},
     scan,
     state::{self, Access},
 };
@@ -151,7 +151,7 @@ impl Service {
         let shutdown_preview = (stored.snapshot.as_ref())
             .filter(|_| stored.policy.shutdown_enabled)
             .map(|snapshot| {
-                let planned = replan(snapshot, &stored.policy, now(), true);
+                let planned = replan(snapshot, &stored.policy, now(), Trigger::Shutdown);
                 let eligible = planned.candidates.iter().filter(|c| c.eligible);
                 json!({"bytes": eligible.clone().map(|c| c.bytes).sum::<u64>(),
                     "candidates": eligible.count()})
@@ -203,7 +203,15 @@ impl Service {
         let config = &self.config;
         let finished = cleanup
             .map(|snapshot| {
-                clean::clean_locked(config, policy, snapshot, "manual", &self.cancel, 300, now())
+                clean::clean_locked(
+                    config,
+                    policy,
+                    snapshot,
+                    Trigger::Manual,
+                    &self.cancel,
+                    Trigger::Manual.seconds(),
+                    now(),
+                )
             })
             .transpose();
         let finished = match finished {

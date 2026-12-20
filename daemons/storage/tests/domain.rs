@@ -6,7 +6,7 @@ use std::{
 };
 use storage_daemon::{
     clean,
-    model::{Config, DAY, GIB, Policy, Run, Snapshot, now, plan},
+    model::{Config, DAY, GIB, Policy, Run, Snapshot, Trigger, now, plan},
     scan, state,
 };
 use tempfile::TempDir;
@@ -59,7 +59,7 @@ fn preview(config: &Config) -> Snapshot {
     plan(&mut s, &config.policy, now() + 31 * DAY);
     s
 }
-fn clean_as(config: &Config, s: &Snapshot, trigger: &str, cancel: bool) -> anyhow::Result<Run> {
+fn clean_as(config: &Config, s: &Snapshot, trigger: Trigger, cancel: bool) -> anyhow::Result<Run> {
     let cancel = AtomicBool::new(cancel);
     clean::clean(
         config,
@@ -72,7 +72,7 @@ fn clean_as(config: &Config, s: &Snapshot, trigger: &str, cancel: bool) -> anyho
     )
 }
 fn execute(config: &Config, s: &Snapshot) -> Run {
-    clean_as(config, s, "manual", false).unwrap()
+    clean_as(config, s, Trigger::Manual, false).unwrap()
 }
 fn history(config: &Config) -> Vec<Run> {
     state::load(&state::directory(config).join("history.json"))
@@ -146,7 +146,10 @@ fn cargo_registry_data_uses_native_locks_and_preserves_index_checkouts() {
     assert_eq!(s.candidates.len(), 2);
     assert!(s.candidates.iter().all(|p| p.activity_blocked));
     drop(lock);
-    assert_eq!(clean_as(&c, &s, "shutdown", false).unwrap().removed, 3);
+    assert_eq!(
+        clean_as(&c, &s, Trigger::Shutdown, false).unwrap().removed,
+        3
+    );
     assert!(registry.join("index/checkout/.git/HEAD").exists());
 }
 
@@ -214,7 +217,7 @@ fn shutdown_rechecks_activity_without_expanding_a_manual_preview() {
     let s = preview(&c);
     assert!(s.candidates[0].activity_blocked);
     assert!(!s.candidates[0].eligible);
-    let shutdown = |snapshot: &Snapshot| clean_as(&c, snapshot, "shutdown", false).unwrap();
+    let shutdown = |snapshot: &Snapshot| clean_as(&c, snapshot, Trigger::Shutdown, false).unwrap();
     assert_eq!(shutdown(&s).removed, 0);
     drop(lock);
     assert_eq!(execute(&c, &s).removed, 0);
@@ -307,15 +310,18 @@ fn cancellations_locks_and_shutdown_opt_out_produce_no_deletions() {
     let (_temp, mut c) = fixture();
     let p = profile(&c.workspace_roots[0], "target");
     let s = preview(&c);
-    let r = clean_as(&c, &s, "manual", true).unwrap();
+    let r = clean_as(&c, &s, Trigger::Manual, true).unwrap();
     assert!(r.cancelled);
     assert_eq!(r.removed, 0);
     assert!(!r.timed_out, "an explicit cancellation is not a time limit");
     let lock = state::lock(&c).unwrap();
-    assert!(clean_as(&c, &s, "manual", false).is_err());
+    assert!(clean_as(&c, &s, Trigger::Manual, false).is_err());
     drop(lock);
     c.policy.shutdown_enabled = false;
-    assert_eq!(clean_as(&c, &s, "shutdown", false).unwrap().removed, 0);
+    assert_eq!(
+        clean_as(&c, &s, Trigger::Shutdown, false).unwrap().removed,
+        0
+    );
     assert!(p.join("deps/artifact").exists());
 }
 #[test]
@@ -626,7 +632,7 @@ fn a_cache_used_since_the_scan_is_refused_by_its_fresh_last_use() {
     let p = profile(&c.workspace_roots[0], "target");
     let clean_at = |c: &Config, s: &Snapshot, at: u64| {
         let cancel = AtomicBool::new(false);
-        clean::clean(c, &c.policy, s, "shutdown", &cancel, 30, at).unwrap()
+        clean::clean(c, &c.policy, s, Trigger::Shutdown, &cancel, 30, at).unwrap()
     };
     let refused = |run: &Run| {
         (run.removed, run.skipped) == (0, 1)

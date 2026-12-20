@@ -1,6 +1,10 @@
 use anyhow::{Context, Result};
 use std::{path::Path, sync::atomic::AtomicBool};
-use storage_daemon::{clean, scan, service, state};
+use storage_daemon::{
+    clean,
+    model::{Trigger, now},
+    scan, service, state,
+};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -25,7 +29,7 @@ async fn main() -> Result<()> {
         "scan" => inventory(&config, false),
         "inventory" => inventory(&config, true),
         "shutdown" => {
-            if let Some(run) = clean::shutdown(&config, 45, storage_daemon::model::now())? {
+            if let Some(run) = clean::shutdown(&config, Trigger::Shutdown.seconds(), now())? {
                 println!("{}", serde_json::to_string(&run)?);
             }
             Ok(())
