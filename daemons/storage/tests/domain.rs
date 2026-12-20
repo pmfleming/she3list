@@ -370,7 +370,7 @@ fn configuration_follows_nixos_etc_symlink() {
 fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
     let (_temp, c) = fixture();
     // No inventory: nothing runs and nothing is recorded.
-    assert!(clean::shutdown(&c, 30).unwrap().is_none());
+    assert!(clean::shutdown(&c, 30, now()).unwrap().is_none());
     assert!(history(&c).is_empty());
     // Nothing eligible: repeated shutdowns keep a single row.
     let p = profile(&c.workspace_roots[0], "target");
@@ -379,27 +379,27 @@ fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
     let path = state::directory(&c).join("snapshot.json");
     state::save(&path, &fresh).unwrap();
     for _ in 0..3 {
-        assert_eq!(clean::shutdown(&c, 30).unwrap().unwrap().removed, 0);
+        assert_eq!(clean::shutdown(&c, 30, now()).unwrap().unwrap().removed, 0);
     }
     assert_eq!(history(&c).len(), 1);
     // An exhausted budget is a time limit, not a cancellation.
     let mut aged = fresh.clone();
     aged.candidates[0].newest = 1;
     state::save(&path, &aged).unwrap();
-    let run = clean::shutdown(&c, 0).unwrap().unwrap();
+    let run = clean::shutdown(&c, 0, now()).unwrap().unwrap();
     assert!(run.cancelled && run.timed_out);
     assert!(p.join("deps/artifact").exists());
     assert_eq!(history(&c).len(), 2);
     // An attempt that cannot run is recorded and deletes nothing.
     fs::write(&path, "not json").unwrap();
-    assert!(clean::shutdown(&c, 30).is_err());
+    assert!(clean::shutdown(&c, 30, now()).is_err());
     let recorded = history(&c);
     assert_eq!(recorded.len(), 3);
     assert_eq!(recorded[0].trigger, "shutdown");
     assert!(!recorded[0].error.is_empty());
     assert!(p.join("deps/artifact").exists());
     state::save(&path, &aged).unwrap();
-    let run = clean::shutdown(&c, 30).unwrap().unwrap();
+    let run = clean::shutdown(&c, 30, now() + 31 * DAY).unwrap().unwrap();
     assert_eq!(run.removed, 1);
     assert!(!run.timed_out && run.error.is_empty());
     assert!(!p.join("deps/artifact").exists());
@@ -416,7 +416,7 @@ fn shutdown_cleanup_is_opt_in_and_a_policy_without_the_field_keeps_it_off() {
     let directory = state::directory(&c);
     state::save(&directory.join("snapshot.json"), &aged).unwrap();
     // No policy saved (a fresh machine): nothing is deleted at shutdown.
-    assert!(clean::shutdown(&c, 30).unwrap().is_none());
+    assert!(clean::shutdown(&c, 30, now()).unwrap().is_none());
     assert!(p.join("deps/artifact").exists());
     // A policy written without the field means no opt-in, not the old default.
     fs::write(
@@ -427,7 +427,7 @@ fn shutdown_cleanup_is_opt_in_and_a_policy_without_the_field_keeps_it_off() {
     let policy = state::policy(&c, state::Access::Locked);
     assert_eq!(policy.project_budget_gib, 32);
     assert!(!policy.shutdown_enabled);
-    assert!(clean::shutdown(&c, 30).unwrap().is_none());
+    assert!(clean::shutdown(&c, 30, now()).unwrap().is_none());
     assert!(p.join("deps/artifact").exists());
     // An explicit opt-in still runs.
     let armed = Policy {
@@ -435,7 +435,13 @@ fn shutdown_cleanup_is_opt_in_and_a_policy_without_the_field_keeps_it_off() {
         ..Policy::default()
     };
     state::save(&directory.join("policy.json"), &armed).unwrap();
-    assert_eq!(clean::shutdown(&c, 30).unwrap().unwrap().removed, 1);
+    assert_eq!(
+        clean::shutdown(&c, 30, now() + 31 * DAY)
+            .unwrap()
+            .unwrap()
+            .removed,
+        1
+    );
     assert!(!p.join("deps/artifact").exists());
 }
 
@@ -611,4 +617,34 @@ fn every_present_cargo_lock_blocks_removal_even_when_shared() {
         drop(held);
         assert_eq!(execute(&c, &s).removed, 5, "{name}");
     }
+}
+#[test]
+fn a_cache_used_since_the_scan_is_refused_by_its_fresh_last_use() {
+    let (_temp, mut c) = fixture();
+    let p = profile(&c.workspace_roots[0], "target");
+    let clean_at = |c: &Config, s: &Snapshot, at: u64| {
+        let cancel = AtomicBool::new(false);
+        clean::clean(c, &c.policy, s, "shutdown", &cancel, 30, at).unwrap()
+    };
+    let refused = |run: &Run| {
+        (run.removed, run.skipped) == (0, 1)
+            && run.details.iter().any(|d| d.contains("Used since scan"))
+    };
+    // The scan saw it unused for long; its last use is now. A read would do
+    // the same without changing the fingerprint.
+    let mut s = measure(&c);
+    s.candidates[0].newest = 1;
+    let run = clean_at(&c, &s, now());
+    assert!(refused(&run), "warm: {run:?}");
+    // Past the warm window, but retention chose it and it is inside again.
+    let run = clean_at(&c, &s, now() + 2 * DAY);
+    assert!(refused(&run), "retention: {run:?}");
+    assert!(p.join("deps/artifact").exists());
+    // The budget chose it: being past the warm window is enough.
+    c.policy.project_budget_gib = 1;
+    s.candidates[0].newest = now() - 3 * DAY;
+    s.candidates[0].bytes = 2 * GIB;
+    let run = clean_at(&c, &s, now() + 2 * DAY);
+    assert_eq!((run.removed, run.skipped), (1, 0), "{run:?}");
+    assert!(!p.join("deps/artifact").exists());
 }

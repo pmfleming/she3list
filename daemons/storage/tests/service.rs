@@ -270,7 +270,9 @@ async fn settled(service: &std::sync::Arc<Service>) -> Value {
 async fn accepted_operations_run_in_the_background_and_publish_their_outcome() {
     let (_temp, config) = setup(false);
     let profile = profile(&config);
-    // A reviewed preview in which the profile has aged out.
+    // A reviewed preview in which the profile has aged out. The fixture was
+    // just written, so its fresh last use refuses it: the service cleans at
+    // the real time, and a fixture's ctime cannot be made old.
     let mut preview = scan::scan(&config, &config.policy, &AtomicBool::new(false)).unwrap();
     preview.candidates[0].newest = 1;
     plan(&mut preview, &config.policy, now());
@@ -281,9 +283,16 @@ async fn accepted_operations_run_in_the_background_and_publish_their_outcome() {
     assert_eq!(accepted.unwrap(), json!({"accepted": true}));
     let state = settled(&service).await;
     assert_eq!(state["error"], "", "{state}");
-    assert_eq!(state["history"][0]["removed"], 1);
-    assert_eq!(state["history"][0]["trigger"], "manual");
-    assert!(!profile.join("deps/artifact").exists());
+    let run = &state["history"][0];
+    assert_eq!((&run["removed"], &run["skipped"]), (&json!(0), &json!(1)));
+    assert!(
+        run["details"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("Used since scan")
+    );
+    assert_eq!(run["trigger"], "manual");
+    assert!(profile.join("deps/artifact").exists());
     // The follow-up inventory replaced the reviewed preview.
     let refreshed = state["snapshot"]["revision"].as_str().unwrap();
     assert_ne!(refreshed, preview.revision);

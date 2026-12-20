@@ -1,6 +1,9 @@
 use crate::{
     caches,
-    model::{Candidate, Config, Interrupted, Policy, Run, Snapshot, now, now_ns, replan, revision},
+    model::{
+        Candidate, Config, Interrupted, Policy, Run, Snapshot, now, now_ns, replan, revision,
+        used_since,
+    },
     state, tree,
 };
 use anyhow::{Context, Result, ensure};
@@ -194,7 +197,8 @@ impl std::error::Error for Stale {}
 // The shutdown worker. Uses the last measured plan: revalidation is mandatory;
 // shutdown never walks the whole disk, waits on a scan, or widens the measured
 // candidates. An attempt that cannot run is recorded so the panel can show it.
-pub fn shutdown(config: &Config, seconds: u64) -> Result<Option<Run>> {
+// `at` is the time ages and last use are judged against: now, except in tests.
+pub fn shutdown(config: &Config, seconds: u64, at: u64) -> Result<Option<Run>> {
     let attempt = || -> Result<Option<Run>> {
         // Off (including an unreadable policy): nothing to do, nothing locked.
         if !state::policy(config, state::Access::Shared).shutdown_enabled {
@@ -213,16 +217,7 @@ pub fn shutdown(config: &Config, seconds: u64) -> Result<Option<Run>> {
             return Ok(None);
         };
         let cancel = AtomicBool::new(false);
-        clean_locked(
-            config,
-            &policy,
-            &snapshot,
-            "shutdown",
-            &cancel,
-            seconds,
-            now(),
-        )
-        .map(Some)
+        clean_locked(config, &policy, &snapshot, "shutdown", &cancel, seconds, at).map(Some)
     };
     let result = attempt();
     // Best effort, and only while no other operation owns the history.
@@ -381,6 +376,8 @@ struct Pass<'a> {
     expired: &'a dyn Fn(Instant) -> bool,
     cancel: &'a AtomicBool,
     deadline: Instant,
+    // The time the cleanup plans for; ages and last use are judged against it.
+    at: u64,
     run: Run,
     checkpoint: Checkpoint,
     pending: Vec<Interrupted>,
@@ -401,6 +398,7 @@ impl<'a> Pass<'a> {
             expired: cleanup.expired,
             cancel,
             deadline,
+            at: run.started_at,
             run,
             checkpoint: Checkpoint {
                 path: state::checkpoint(config),
@@ -590,10 +588,19 @@ impl<'a> Pass<'a> {
         ensure!(!(self.activity)(kind), "Active ecosystem tools");
         let tree = tree::tree(path, kind, self.cancel, self.deadline)?;
         match expect {
-            Expect::Measured(fingerprint) => ensure!(
-                tree.fingerprint == fingerprint,
-                "Artifact changed since scan"
-            ),
+            Expect::Measured(fingerprint) => {
+                ensure!(
+                    tree.fingerprint == fingerprint,
+                    "Artifact changed since scan"
+                );
+                // Reads move atime only, outside the fingerprint: only the
+                // freshly measured last use shows a cache used since the scan.
+                ensure!(
+                    !used_since(candidate, self.policy, self.at, tree.newest),
+                    "Used since scan"
+                );
+            }
+            // Its own unlinks moved ctime: never judged by last use.
             Expect::Resume(marker) if tree.written > marker.at_ns => {
                 return Err(Stale("Cache written since the interruption").into());
             }

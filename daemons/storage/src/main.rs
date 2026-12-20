@@ -25,7 +25,7 @@ async fn main() -> Result<()> {
         "scan" => inventory(&config, false),
         "inventory" => inventory(&config, true),
         "shutdown" => {
-            if let Some(run) = clean::shutdown(&config, 45)? {
+            if let Some(run) = clean::shutdown(&config, 45, storage_daemon::model::now())? {
                 println!("{}", serde_json::to_string(&run)?);
             }
             Ok(())

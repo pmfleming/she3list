@@ -303,6 +303,7 @@ pub fn replan(snapshot: &Snapshot, policy: &Policy, at: u64, shutdown: bool) -> 
     checked
 }
 
+const RETENTION_EXPIRED: &str = "Retention expired";
 pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) {
     let total = |project: bool| -> u64 {
         snapshot
@@ -347,10 +348,22 @@ fn decide(c: &Candidate, policy: &Policy, at: u64, remaining: u64) -> (bool, &'s
         (false, false) => (policy.retention_days, policy.shared_budget_gib * GIB),
     };
     if age >= days * DAY {
-        (true, "Retention expired")
+        (true, RETENTION_EXPIRED)
     } else if !logs && remaining > budget {
         (true, "Aggregate cache budget exceeded")
     } else {
         (false, "Within retention and budget")
     }
+}
+// Whether a selected candidate's last use, measured again at removal, no
+// longer supports its selection: inside the warm window, or inside retention
+// when retention was the reason. A budget selection needs only the former.
+pub(crate) fn used_since(c: &Candidate, policy: &Policy, at: u64, newest: u64) -> bool {
+    let age = at.saturating_sub(newest);
+    let days = if c.kind == "logs" {
+        policy.log_retention_days
+    } else {
+        policy.retention_days
+    };
+    age < policy.warm_hours * 3600 || (c.reason == RETENTION_EXPIRED && age < days * DAY)
 }

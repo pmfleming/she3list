@@ -94,6 +94,11 @@ Default policy: shutdown cleanup off until the owner enables it (a missing,
 unreadable or invalid `policy.json` also means off); project/shared budgets
 64/8 GiB; warm artifacts 24 hours; inactive artifacts 14 days, measured from the
 newest of mtime, ctime and atime; explicitly completed log batches 30 days.
+Reads move only atime, which stays outside the fingerprint, so every cleanup
+measures last use again before removing a candidate and refuses with "Used since
+scan" when it is inside the warm window, or inside retention when retention was
+the reason for selecting it, judged at the cleanup's own time. Finishing an
+interrupted removal is exempt: its own unlinks moved ctime.
 Unknown fields in a persisted `policy.json` are ignored; `storage.setPolicy`
 still rejects them.
 Budgets are soft and apply across candidates, including protected candidates.
