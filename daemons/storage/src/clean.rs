@@ -1077,6 +1077,7 @@ mod tests {
             workspace_roots: vec![home.join("Projects")],
             observation_roots: vec![],
             agent_scratch: None,
+            state_directory: None,
             // Shutdown cleanup is opt-in; these fixtures exercise it armed.
             policy: Policy {
                 shutdown_enabled: true,
@@ -1102,6 +1103,7 @@ mod tests {
             &cancel,
             activity,
             Path::new("/proc"),
+            scan::Observation::Quick(None),
         )
         .unwrap();
         plan(&mut snapshot, &config.policy, at, Trigger::Manual, u64::MAX);
@@ -1935,8 +1937,10 @@ mod tests {
         fn measured(&self, at: u64) -> Snapshot {
             let cancel = AtomicBool::new(false);
             let (config, proc) = (&self.config, &self.proc);
+            let quick = scan::Observation::Quick(None);
             let mut snapshot =
-                scan::scan_with_activity(config, &config.policy, &cancel, &idle, proc).unwrap();
+                scan::scan_with_activity(config, &config.policy, &cancel, &idle, proc, quick)
+                    .unwrap();
             plan(&mut snapshot, &config.policy, at, Trigger::Manual, u64::MAX);
             snapshot
         }

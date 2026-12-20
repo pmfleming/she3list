@@ -20,7 +20,10 @@ const RESUME: &str = "resume.json";
 const UNITS: &str = "units.json";
 
 pub fn directory(config: &Config) -> PathBuf {
-    config.home.join(".local/state/storage-daemon")
+    match &config.state_directory {
+        Some(path) => path.clone(),
+        None => config.home.join(".local/state/storage-daemon"),
+    }
 }
 pub fn file(config: &Config, name: &str) -> PathBuf {
     directory(config).join(name)

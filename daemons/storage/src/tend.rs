@@ -157,7 +157,10 @@ impl Tend<'_> {
         let config = self.cleanup.config;
         let activity = self.cleanup.activity;
         let proc = self.cleanup.proc;
-        let snapshot = scan::scan_with_activity(config, policy, self.cancel, activity, proc)?;
+        let previous = state::snapshot(config, Access::Locked);
+        let quick = scan::Observation::Quick(previous.as_ref());
+        let snapshot =
+            scan::scan_with_activity(config, policy, self.cancel, activity, proc, quick)?;
         ensure!(!self.cancel.load(Ordering::Relaxed), "Stopped");
         state::save_snapshot(config, &snapshot)?;
         Ok(snapshot)
@@ -207,6 +210,7 @@ mod tests {
             workspace_roots: vec![home.join("Projects")],
             observation_roots: vec![],
             agent_scratch: None,
+            state_directory: None,
             policy: Policy::default(),
         };
         let modules = (0..count)

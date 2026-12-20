@@ -66,8 +66,9 @@ async fn tending(config: storage_daemon::model::Config) -> Result<()> {
     Ok(())
 }
 
-// `scan` prints a fresh inventory. The scheduled `inventory` saves it for the
-// panel and shutdown, and yields to an operation already running.
+// `scan` prints a fresh inventory, measured as a manual scan is. The scheduled
+// `inventory` measures observation roots thoroughly, saves it for the panel
+// and shutdown, and yields to an operation already running.
 fn inventory(config: &storage_daemon::model::Config, scheduled: bool) -> Result<()> {
     let guard = state::try_lock(config)?;
     if scheduled && guard.is_none() {
@@ -75,10 +76,13 @@ fn inventory(config: &storage_daemon::model::Config, scheduled: bool) -> Result<
     }
     let _guard = guard.context("Another storage inventory or cleanup is running")?;
     let policy = state::policy(config, state::Access::Locked);
-    let snapshot = scan::scan(config, &policy, &AtomicBool::new(false))?;
+    let cancel = AtomicBool::new(false);
     if scheduled {
+        let snapshot = scan::inventory(config, &policy, &cancel)?;
         return state::save_snapshot(config, &snapshot);
     }
+    let previous = state::snapshot(config, state::Access::Locked);
+    let snapshot = scan::rescan(config, &policy, &cancel, previous.as_ref())?;
     println!("{}", serde_json::to_string(&snapshot)?);
     Ok(())
 }

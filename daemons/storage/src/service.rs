@@ -287,7 +287,9 @@ impl Service {
             Ok(finished) => finished,
             Err(error) => return (None, Err(error)),
         };
-        let result = scan::scan(config, policy, &self.cancel).and_then(|snapshot| {
+        let previous = state::snapshot(config, Access::Locked);
+        let result = scan::rescan(config, policy, &self.cancel, previous.as_ref());
+        let result = result.and_then(|snapshot| {
             state::save_snapshot(config, &snapshot)?;
             Ok(snapshot)
         });
@@ -433,6 +435,7 @@ mod tests {
             workspace_roots: vec![home.join("Projects")],
             observation_roots: vec![],
             agent_scratch: None,
+            state_directory: None,
             policy: Policy::default(),
         };
         let profile = home.join("Projects/p/target/debug");

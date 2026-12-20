@@ -54,6 +54,12 @@ pub struct Config {
     // accepted, so that tests can measure a fixture instead.
     #[serde(default = "agent_scratch_root")]
     pub agent_scratch: Option<PathBuf>,
+    // Where state is kept. Absent: `<home>/.local/state/storage-daemon`, the
+    // only directory the units may write. Another one lets an inventory of
+    // the real roots run beside the installed daemon without touching its
+    // state.
+    #[serde(default)]
+    pub state_directory: Option<PathBuf>,
 }
 fn agent_scratch_root() -> Option<PathBuf> {
     Some(PathBuf::from("/tmp").join(agent_scratch_name()))
@@ -88,6 +94,12 @@ impl Config {
                     && root.file_name() == Some(agent_scratch_name().as_ref())
             }),
             "Invalid agent scratch root"
+        );
+        ensure!(
+            self.state_directory
+                .as_deref()
+                .is_none_or(|path| path.is_absolute() && !has_parent_dir(path)),
+            "Invalid state directory"
         );
         self.policy.validate()
     }
@@ -210,6 +222,9 @@ pub struct Snapshot {
     // started (blocks − bfree); absent from snapshots of older versions.
     #[serde(default)]
     pub filesystem_used: u64,
+    // How the observation roots' rows were measured.
+    #[serde(default)]
+    pub observed: Option<Observed>,
     pub usage: Vec<Usage>,
     pub candidates: Vec<Candidate>,
     pub errors: Vec<String>,
@@ -223,6 +238,16 @@ pub struct Snapshot {
     // the scan that measured them, never returned with it.
     #[serde(skip)]
     pub membership: Option<Membership>,
+}
+// When and how observation roots were measured, and which: thoroughly by the
+// scheduled inventory, or quickly by an inventory someone waits for. A
+// thorough observation is carried forward, unchanged, by the quick
+// inventories that reuse its rows.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Observed {
+    pub measured_at: u64,
+    pub thorough: bool,
+    pub roots: Vec<PathBuf>,
 }
 // The filesystem holding home, read when asked. `used` is what the filesystem
 // counts as allocated (blocks − bfree, reserved blocks included); `available`
@@ -242,6 +267,11 @@ pub struct Usage {
     pub partial: bool,
     #[serde(default)]
     pub unreadable: usize,
+    // When the row's bytes were measured: the scan's own time, or the time of
+    // the thorough inventory an observation row was reused from (0 in
+    // snapshots of older versions).
+    #[serde(default)]
+    pub measured_at: u64,
     // The row of the filesystem holding home that no inventory measured:
     // its used bytes less every byte measured on it. Never a tree of its own.
     #[serde(default)]

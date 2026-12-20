@@ -308,7 +308,7 @@ mod tests {
         caches,
         clean::{Cleanup, Owners},
         model::{Candidate, Config, DAY, GIB, Policy, Run, Snapshot, Trigger, now, plan, replan},
-        scan::{self, Probes},
+        scan::{self, Observation, Probes},
         service::Service,
         state, tree,
     };
@@ -397,6 +397,7 @@ mod tests {
                 workspace_roots: vec![home.join("Projects")],
                 observation_roots: vec![],
                 agent_scratch: None,
+                state_directory: None,
                 policy: Policy::default(),
             };
             Self {
@@ -426,7 +427,14 @@ mod tests {
                 atime: &move |_| atime,
             };
             let cancel = AtomicBool::new(false);
-            let mut snapshot = scan::scan_probed(&self.config, policy, &cancel, probes).unwrap();
+            let mut snapshot = scan::scan_probed(
+                &self.config,
+                policy,
+                &cancel,
+                probes,
+                Observation::Quick(None),
+            )
+            .unwrap();
             // Planned with plenty of space, whatever this disk has.
             plan(&mut snapshot, policy, at, Trigger::Manual, u64::MAX);
             snapshot

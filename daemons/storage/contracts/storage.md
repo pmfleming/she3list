@@ -46,6 +46,10 @@ one lock through deletion and its refresh scan. Unchanged policy saves are no-op
 changed policies retain measurement identities for shutdown and reject old manual
 preview revisions. Temporary scan-time activity is rechecked by unattended cleanup;
 structural/source protection remains final until a fresh scan.
+State, the operation lock included, lives in `<home>/.local/state/storage-daemon`,
+the only directory the units may write, unless the configuration names an
+absolute `state_directory` (no `..`): an inventory of the real roots can then
+run beside the installed daemon without touching its state.
 
 Every cleanup has one trigger, recorded as its history row's `trigger`: `manual`,
 `shutdown`, `pressure` or `housekeeping`. Manual cleanup removes only what is
@@ -94,9 +98,9 @@ files with other hard links are remembered by device/inode. Candidates are
 measured by a streaming walk that keeps nothing per entry and shares its sorted
 traversal and fingerprint encoder with the walk cleanup revalidates against.
 Limits: 4,096 candidates, 2,000,000 entries per candidate, 5,000,000 discovery
-entries and 300 seconds per inventory. A directory is listed only as far as the
-remaining entry budget can visit, so one huge directory (`/nix/store/.links`)
-cannot exhaust memory. Usage can be partial (permissions,
+entries and 300 seconds per inventory before observation roots (below). A
+directory is listed only as far as the remaining entry budget can visit, so one
+huge directory cannot exhaust memory. Usage can be partial (permissions,
 mounts, time or entry limits). Cleanup
 recognizes Cargo profiles by their lock and artifact layout, including custom
 target directories and profile names. A profile is either the legacy shape
@@ -114,9 +118,31 @@ for the whole removal, and refuses if any locked inode is no longer the one at i
 path after the tree is measured. A shared holder (Cargo's `.cargo-lock`) blocks
 cleanup like an exclusive one.
 Ecosystem caches are allowlisted and active tool processes block cleanup.
-Observation-only roots have independent limits: 100,000 entries/five seconds per
-root, thirty seconds total. Their expected permission exclusions and truncated
-coverage appear on usage rows, separately from cleanup inventory errors. An
+Observation-only roots are measured inside the same deduplicated walk, after
+everything else, with limits of their own. The scheduled inventory
+(`storage-daemon inventory`) measures them thoroughly: 20,000,000 entries per
+root and 30 minutes for all of them, each root after the first keeping one
+minute back for every root after it. Every other inventory (`storage.scan`,
+the scan after a manual cleanup, `tend`'s pressure and housekeeping scans and
+`storage-daemon scan`) is quick: when the saved snapshot's observation was
+thorough, is of the same roots and was measured under 24 hours before (and
+not after) this inventory's time, its observation rows are reused unchanged,
+with their own `measured_at`, `partial` and `unreadable`; otherwise each root
+is walked with 100,000 entries/five seconds, thirty seconds in total.
+`snapshot.observed` is `{measured_at, thorough, roots}` for the observation
+the rows come from (reusing carries it forward unchanged; null in snapshots of
+older versions), and every usage row has `measured_at`, the time its bytes
+were measured (0 in older snapshots). A reused row was deduplicated against
+the candidates of the inventory that measured it, which every inventory
+measures again first; what changed under a reused root since then shows only
+in "not measured" until the next thorough inventory. In an observation walk a
+directory named `.links` directly inside the root (the Nix store's
+auto-optimise directory) is counted by its own blocks and never listed: every
+file in it is a hard link reached through its store path and counted there
+once; a file linked from nowhere else is left to "not measured". Their
+expected permission exclusions and truncated coverage appear on usage rows
+(`partial`, `unreadable`), separately from cleanup inventory errors; a root
+that does not fit its budget stays `partial`. An
 observation root inside a root walked before it (a workspace root, the rqlens
 helpers, the agent scratch root or an earlier observation root) is not walked
 again; an observation note says where it is measured.
@@ -330,7 +356,8 @@ The unit conflicts with `shutdown.target`, has a 25-minute start limit (scan,
 it stops at the next file, keeps what it left half-removed for the next cleanup
 and saves no partial inventory.
 
-The system inventory timer measures every 12 hours without deleting. The shutdown
+The system inventory timer measures every 12 hours without deleting, observation
+roots thoroughly, with a 40-minute start limit. The shutdown
 unit arms at boot and stops after logind/user sessions and inventory, before home
 unmounts. It runs unprivileged with a 45-second engine budget/60-second hard limit.
 The session, inventory, tend and shutdown units share a 1 GiB memory limit and a

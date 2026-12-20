@@ -5,8 +5,8 @@ use crate::{
         repository, shared_cache_entry, tracked,
     },
     model::{
-        AGENT_SCRATCH, Candidate, Config, NOT_MEASURED, Policy, SESSION_IN_USE, Snapshot, Space,
-        Trigger, Usage, now, plan, project_kind, revision,
+        AGENT_SCRATCH, Candidate, Config, DAY, NOT_MEASURED, Observed, Policy, SESSION_IN_USE,
+        Snapshot, Space, Trigger, Usage, now, plan, project_kind, revision,
     },
     tree::{self, Summary},
     units::{self, Collector, Membership, Unit, UnitScan},
@@ -21,9 +21,81 @@ use std::{
     time::{Duration, Instant},
 };
 
+// A quick inventory with no earlier one to reuse.
 pub fn scan(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
-    scan_with_activity(config, policy, cancel, &active, Path::new("/proc"))
+    rescan(config, policy, cancel, None)
 }
+// The scheduled inventory: observation roots are measured thoroughly.
+pub fn inventory(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Result<Snapshot> {
+    let thorough = Observation::Thorough;
+    scan_with_activity(
+        config,
+        policy,
+        cancel,
+        &active,
+        Path::new("/proc"),
+        thorough,
+    )
+}
+// A manual or pressure inventory: it reuses the thorough observation of
+// `previous` while that is under a day old.
+pub fn rescan(
+    config: &Config,
+    policy: &Policy,
+    cancel: &AtomicBool,
+    previous: Option<&Snapshot>,
+) -> Result<Snapshot> {
+    let quick = Observation::Quick(previous);
+    scan_with_activity(config, policy, cancel, &active, Path::new("/proc"), quick)
+}
+
+// How observation roots, which hold millions of entries this daemon never
+// deletes (the Nix store), are measured.
+#[derive(Clone, Copy)]
+pub(crate) enum Observation<'a> {
+    // The scheduled inventory, in the background: with a far larger budget.
+    Thorough,
+    // An inventory someone waits for (manual, pressure, housekeeping): the
+    // rows of a thorough observation of the same roots under a day old are
+    // reused as they were measured; else a walk with the quick budget.
+    Quick(Option<&'a Snapshot>),
+}
+impl Observation<'_> {
+    fn budget(self) -> Budget {
+        match self {
+            Self::Thorough => THOROUGH,
+            Self::Quick(_) => QUICK,
+        }
+    }
+}
+// How far an observation walk may go: entries per root, time per root and
+// for every root together, and the time kept back for each root still to
+// come, so that the first huge root cannot leave the others unmeasured.
+#[derive(Clone, Copy)]
+pub(crate) struct Budget {
+    pub(crate) entries: usize,
+    pub(crate) per_root: Duration,
+    pub(crate) total: Duration,
+    pub(crate) reserve: Duration,
+}
+const QUICK: Budget = Budget {
+    entries: 100_000,
+    per_root: Duration::from_secs(5),
+    total: Duration::from_secs(30),
+    reserve: Duration::ZERO,
+};
+// The root filesystem holds about 6.7 million inodes and a cold `du` of it
+// took about 8 minutes. Entries bound time, not memory: only files with
+// other hard links are remembered, at most one per inode.
+const THOROUGH: Budget = Budget {
+    entries: 20_000_000,
+    per_root: Duration::from_secs(30 * 60),
+    total: Duration::from_secs(30 * 60),
+    reserve: Duration::from_secs(60),
+};
+// A thorough observation is reused for a day: the scheduled inventory runs
+// every 12 hours.
+const REUSED_FOR: u64 = DAY;
 
 // What a scan consults besides the files themselves. Tests stand in for
 // each; nothing outside this crate can.
@@ -46,6 +118,7 @@ pub(crate) fn scan_with_activity(
     cancel: &AtomicBool,
     activity: &dyn Fn(&str) -> bool,
     proc: &Path,
+    observation: Observation,
 ) -> Result<Snapshot> {
     let probes = Probes {
         activity,
@@ -53,15 +126,17 @@ pub(crate) fn scan_with_activity(
         at: now(),
         atime: &records_reads,
     };
-    scan_probed(config, policy, cancel, probes)
+    scan_probed(config, policy, cancel, probes, observation)
 }
 pub(crate) fn scan_probed(
     config: &Config,
     policy: &Policy,
     cancel: &AtomicBool,
     probes: Probes,
+    observation: Observation,
 ) -> Result<Snapshot> {
-    scan_with_observation_budget(config, policy, cancel, 100_000, probes)
+    let budget = observation.budget();
+    scan_budgeted(config, policy, cancel, probes, (observation, budget))
 }
 // A filesystem mounted noatime never records a read, so a unit's last use
 // cannot be known there; one whose mount flags cannot be read counts as such.
@@ -70,12 +145,12 @@ fn records_reads(path: &Path) -> bool {
     rustix::fs::statvfs(path).is_ok_and(|fs| !fs.f_flag.contains(StatVfsMountFlags::NOATIME))
 }
 
-fn scan_with_observation_budget(
+fn scan_budgeted(
     config: &Config,
     policy: &Policy,
     cancel: &AtomicBool,
-    observation_entries: usize,
     probes: Probes,
+    (observation, budget): (Observation, Budget),
 ) -> Result<Snapshot> {
     config.validate()?;
     let started = probes.at;
@@ -95,6 +170,7 @@ fn scan_with_observation_budget(
         device,
         on_device: 0,
         walked: vec![],
+        reused: vec![],
         seen: HashSet::new(),
         measured: HashSet::new(),
         usage: BTreeMap::new(),
@@ -134,7 +210,7 @@ fn scan_with_observation_budget(
     if let Some(root) = &config.agent_scratch {
         scanner.agent_scratch(root)?;
     }
-    scanner.observe(&config.observation_roots, observation_entries)?;
+    scanner.observe(&config.observation_roots, observation, budget)?;
     let bands = std::mem::take(&mut scanner.units.membership);
     let mut result = scanner.finish();
     result.unit_scan = Some(UnitScan::new(&revision, policy));
@@ -172,6 +248,8 @@ struct Scanner<'a> {
     // Roots walked whole so far. An observation root inside one is measured
     // there already.
     walked: Vec<PathBuf>,
+    // Observation rows taken over from an earlier thorough inventory.
+    reused: Vec<Usage>,
     // Files with other hard links already counted. Every other entry can be
     // reached only once, so remembering it would only cost memory.
     seen: HashSet<(u64, u64)>,
@@ -287,17 +365,51 @@ impl Scanner<'_> {
     // These owners retain deletion policy; this daemon supplies measurement only.
     // Their traversal cannot consume the workspace discovery budget or turn
     // expected private system directories into cleanup inventory failures.
-    fn observe(&mut self, roots: &[PathBuf], entries: usize) -> Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        for path in self.observation_roots(roots) {
+    fn observe(&mut self, roots: &[PathBuf], how: Observation, budget: Budget) -> Result<()> {
+        let roots = self.observation_roots(roots);
+        let at = self.result.scanned_at;
+        if let Observation::Quick(previous) = how
+            && let Some(previous) = reusable(previous, &roots, at)
+        {
+            self.reuse(previous, &roots);
+            self.result.observed = previous.observed.clone();
+            return Ok(());
+        }
+        self.result.observed = Some(Observed {
+            measured_at: at,
+            thorough: matches!(how, Observation::Thorough),
+            roots: roots.clone(),
+        });
+        let total = Instant::now() + budget.total;
+        for (index, path) in roots.iter().enumerate() {
+            let later = u32::try_from(roots.len() - index - 1).unwrap_or(u32::MAX);
+            let kept = budget.reserve.saturating_mul(later);
+            let started = Instant::now();
+            let share = total.checked_sub(kept).unwrap_or(started).max(started);
             self.observation = Some(path.clone());
             self.count = 0;
-            self.entry_limit = entries;
-            self.deadline = deadline.min(Instant::now() + Duration::from_secs(5));
-            self.walk(&path, &path, OBSERVED, false)?;
+            self.entry_limit = budget.entries;
+            self.deadline = share.min(started + budget.per_root);
+            self.walk(path, path, OBSERVED, false)?;
         }
         self.observation = None;
         Ok(())
+    }
+    // The rows of an earlier thorough observation, as measured then. They
+    // were deduplicated against that inventory's own candidates, which this
+    // one measures again in the same order.
+    fn reuse(&mut self, previous: &Snapshot, roots: &[PathBuf]) {
+        let rows = previous
+            .usage
+            .iter()
+            .filter(|row| row.category == OBSERVED && !row.remainder && roots.contains(&row.path));
+        for row in rows {
+            let device = fs::symlink_metadata(&row.path).map(|meta| meta.dev());
+            if device.is_ok_and(|device| device == self.device) {
+                self.on_device += row.bytes;
+            }
+            self.reused.push(row.clone());
+        }
     }
     // The observation roots that exist and that no root walked before them
     // holds: one inside another would count its tree a second time, since
@@ -327,8 +439,10 @@ impl Scanner<'_> {
             device,
             on_device,
             home,
+            reused,
             ..
         } = self;
+        let at = result.scanned_at;
         result.usage = usage
             .into_iter()
             .map(|((path, category), bytes)| Usage {
@@ -337,8 +451,10 @@ impl Scanner<'_> {
                 path,
                 category,
                 bytes,
+                measured_at: at,
                 remainder: false,
             })
+            .chain(reused)
             .collect();
         result.usage.push(Usage {
             path: mount_point(&home, device),
@@ -346,6 +462,7 @@ impl Scanner<'_> {
             bytes: result.filesystem_used.saturating_sub(on_device),
             partial: false,
             unreadable: 0,
+            measured_at: at,
             remainder: true,
         });
         result.usage.sort_by_key(|u| std::cmp::Reverse(u.bytes));
@@ -621,6 +738,15 @@ impl Scanner<'_> {
         }
         false
     }
+    // The Nix store's `.links` directly inside an observation root: with
+    // auto-optimise every store file is a hard link into it, reached again
+    // through its store path, and listing its millions of entries cost
+    // hundreds of MiB. Only its own blocks count; a file linked nowhere else
+    // (garbage Nix has yet to remove) is left to "not measured".
+    fn store_links(&self, path: &Path) -> bool {
+        self.observation.as_deref() == path.parent()
+            && path.file_name().is_some_and(|name| name == ".links")
+    }
     fn walk(&mut self, root: &Path, owner: &Path, category: &str, discover: bool) -> Result<()> {
         let top = fs::symlink_metadata(root)?;
         // Already counted, as another root or as a candidate.
@@ -652,7 +778,7 @@ impl Scanner<'_> {
                 continue;
             }
             self.bytes(&meta, &owner, category);
-            if !meta.is_dir() {
+            if !meta.is_dir() || self.store_links(&path) {
                 continue;
             }
             // Every pending entry will cost one unit of the budget.
@@ -667,6 +793,18 @@ impl Scanner<'_> {
     }
 }
 
+// The earlier inventory whose observation can stand for this one at `at`:
+// thorough, of the same roots, and under a day old. A clock behind it reuses
+// nothing.
+fn reusable<'s>(
+    previous: Option<&'s Snapshot>,
+    roots: &[PathBuf],
+    at: u64,
+) -> Option<&'s Snapshot> {
+    let observed = previous?.observed.as_ref()?;
+    let age = at.checked_sub(observed.measured_at)?;
+    (observed.thorough && observed.roots == roots && age < REUSED_FOR).then_some(previous?)
+}
 // The category of an observation root's row.
 const OBSERVED: &str = "managed elsewhere";
 // Where the filesystem holding `path` (on `device`) is mounted: its highest
@@ -707,7 +845,18 @@ fn listing(path: &Path, room: usize) -> std::io::Result<(Vec<PathBuf>, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AtomicBool, Config, Policy, active, fs, scan, scan_with_observation_budget};
+    use super::{AtomicBool, Config, Observation, Policy, QUICK, active, fs, scan};
+    // A quick scan whose observation walk may visit `entries` per root.
+    fn scan_limited(
+        config: &Config,
+        entries: usize,
+        probes: super::Probes,
+    ) -> crate::model::Snapshot {
+        let budget = super::Budget { entries, ..QUICK };
+        let how = (Observation::Quick(None), budget);
+        let cancel = AtomicBool::new(false);
+        super::scan_budgeted(config, &config.policy, &cancel, probes, how).unwrap()
+    }
     #[test]
     fn a_directory_is_listed_only_as_far_as_the_budget_can_visit() {
         let temporary = tempfile::tempdir().unwrap();
@@ -746,6 +895,7 @@ mod tests {
             // Both overlap what cleanup inventory measures already.
             observation_roots: vec![cache.clone(), projects.clone()],
             agent_scratch: None,
+            state_directory: None,
             policy: Policy::default(),
         };
         let result = scan(&c, &c.policy, &AtomicBool::new(false)).unwrap();
@@ -786,6 +936,7 @@ mod tests {
             workspace_roots: vec![projects],
             observation_roots: vec![observation.clone()],
             agent_scratch: None,
+            state_directory: None,
             policy: Policy::default(),
         };
         let usage = |snapshot: &crate::model::Snapshot| {
@@ -798,19 +949,13 @@ mod tests {
         if !rustix::process::getuid().is_root() {
             assert_eq!(usage(&result).1, 1);
         }
-        let limited = scan_with_observation_budget(
-            &c,
-            &c.policy,
-            &AtomicBool::new(false),
-            1,
-            super::Probes {
-                activity: &active,
-                proc: std::path::Path::new("/proc"),
-                at: crate::model::now(),
-                atime: &|_| true,
-            },
-        )
-        .unwrap();
+        let probes = super::Probes {
+            activity: &active,
+            proc: std::path::Path::new("/proc"),
+            at: crate::model::now(),
+            atime: &|_| true,
+        };
+        let limited = scan_limited(&c, 1, probes);
         assert!(limited.complete && limited.errors.is_empty());
         assert_eq!(limited.candidates.len(), 1);
         assert!(!limited.observation_notes.is_empty());
@@ -885,6 +1030,7 @@ mod tests {
             workspace_roots: vec![projects.clone()],
             observation_roots: vec![cache.clone(), cache.join("inner"), tmp.clone()],
             agent_scratch: Some(scratch.clone()),
+            state_directory: None,
             policy: Policy::default(),
         };
         Accounted {
@@ -908,7 +1054,9 @@ mod tests {
         let at = crate::model::now() + NEXT_MONTH;
         let cancel = AtomicBool::new(false);
         let policy = &fixture.config.policy;
-        let snapshot = super::scan_probed(&fixture.config, policy, &cancel, probes(at)).unwrap();
+        let quick = Observation::Quick(None);
+        let snapshot = super::scan_probed(&fixture.config, policy, &cancel, probes(at), quick);
+        let snapshot = snapshot.unwrap();
         let roots: Vec<_> = fixture.roots.iter().map(|p| p.as_path()).collect();
         let measured = du(&roots);
         let row = remainder(&snapshot);
@@ -933,20 +1081,112 @@ mod tests {
     #[test]
     fn a_partial_observation_root_leaves_its_shortfall_not_measured() {
         let fixture = accounted();
-        let cancel = AtomicBool::new(false);
-        let policy = &fixture.config.policy;
-        let limited = scan_with_observation_budget(
-            &fixture.config,
-            policy,
-            &cancel,
-            1,
-            probes(crate::model::now()),
-        )
-        .unwrap();
+        let limited = scan_limited(&fixture.config, 1, probes(crate::model::now()));
         let roots: Vec<_> = fixture.roots.iter().map(|p| p.as_path()).collect();
         let row = remainder(&limited);
         assert!(limited.usage.iter().any(|u| u.partial));
         assert_eq!(limited.filesystem_used - row.bytes, rows(&limited));
         assert!(rows(&limited) < du(&roots));
+    }
+    #[test]
+    fn a_store_links_directory_is_not_listed_and_its_files_count_once_through_store_paths() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = temporary.path().canonicalize().unwrap();
+        let store = home.join("store");
+        let links = store.join(".links");
+        fs::create_dir_all(&links).unwrap();
+        // More entries than the budget below can visit: listing them would
+        // leave the root partial.
+        for i in 0..40 {
+            fs::write(links.join(format!("{i:02}")), vec![1u8; 5000]).unwrap();
+        }
+        for (path, link) in [
+            ("a-pkg/lib", "00"),
+            ("b-pkg/lib", "00"),
+            ("b-pkg/bin", "01"),
+        ] {
+            fs::create_dir_all(store.join(path).parent().unwrap()).unwrap();
+            fs::hard_link(links.join(link), store.join(path)).unwrap();
+        }
+        // A `.links` deeper down (Playwright's) is an ordinary directory.
+        fs::create_dir_all(store.join("a-pkg/.links")).unwrap();
+        fs::write(store.join("a-pkg/.links/own"), vec![1u8; 5000]).unwrap();
+        let config = Config {
+            home: home.clone(),
+            workspace_roots: vec![],
+            observation_roots: vec![store.clone()],
+            agent_scratch: None,
+            state_directory: None,
+            policy: Policy::default(),
+        };
+        let snapshot = scan_limited(&config, 20, probes(crate::model::now()));
+        let row = snapshot.usage.iter().find(|u| u.path == store).unwrap();
+        assert!(!row.partial, "{:?}", snapshot.observation_notes);
+        // Everything but the 38 files linked from nowhere else, and the
+        // directory's own blocks.
+        let mut expected = du(&[&store]);
+        for i in 2..40 {
+            let meta = fs::metadata(links.join(format!("{i:02}"))).unwrap();
+            expected -= std::os::unix::fs::MetadataExt::blocks(&meta) * 512;
+        }
+        assert_eq!(row.bytes, expected);
+        assert_eq!(rows(&snapshot), expected);
+    }
+    #[test]
+    fn a_thorough_observation_is_reused_by_quick_scans_for_under_a_day() {
+        use crate::model::{DAY, Snapshot};
+        let fixture = accounted();
+        let config = &fixture.config;
+        let cancel = AtomicBool::new(false);
+        let scan_at = |at: u64, how: Observation| {
+            super::scan_probed(config, &config.policy, &cancel, probes(at), how).unwrap()
+        };
+        let observed = |snapshot: &Snapshot| {
+            let observed = snapshot.observed.clone().unwrap();
+            (observed.measured_at, observed.thorough)
+        };
+        let tmp = config.observation_roots[2].clone();
+        let row = |snapshot: &Snapshot| {
+            let row = snapshot.usage.iter().find(|u| u.path == tmp).unwrap();
+            (row.bytes, row.measured_at)
+        };
+        let at = crate::model::now();
+        let thorough = scan_at(at, Observation::Thorough);
+        assert_eq!(observed(&thorough), (at, true));
+        assert_eq!(thorough.observed.as_ref().unwrap().roots.len(), 2);
+        let (bytes, measured_at) = row(&thorough);
+        assert_eq!(measured_at, at);
+        // Written after the thorough inventory: a quick scan within the day
+        // does not see it, and "not measured" holds it.
+        let added = tmp.join("added");
+        fs::write(&added, vec![1u8; 100_000]).unwrap();
+        let added = std::os::unix::fs::MetadataExt::blocks(&fs::metadata(&added).unwrap()) * 512;
+        let roots: Vec<_> = fixture.roots.iter().map(|p| p.as_path()).collect();
+        let quick = scan_at(at + DAY - 1, Observation::Quick(Some(&thorough)));
+        assert_eq!(row(&quick), (bytes, at));
+        assert_eq!(observed(&quick), (at, true));
+        assert_eq!(rows(&quick), du(&roots) - added);
+        assert_eq!(
+            quick.filesystem_used - remainder(&quick).bytes,
+            rows(&quick)
+        );
+        // Carried forward by the quick scan, it is reused again until the day
+        // is over, then walked again quickly.
+        let again = scan_at(at + 3600, Observation::Quick(Some(&quick)));
+        assert_eq!(row(&again), (bytes, at));
+        let late = scan_at(at + DAY, Observation::Quick(Some(&quick)));
+        assert_eq!(row(&late), (bytes + added, at + DAY));
+        assert_eq!(observed(&late), (at + DAY, false));
+        assert_eq!(rows(&late), du(&roots));
+        // A quick observation is never reused, nor one from ahead of the
+        // clock, nor one of other roots.
+        let after_quick = scan_at(at + DAY + 60, Observation::Quick(Some(&late)));
+        assert_eq!(row(&after_quick).1, at + DAY + 60);
+        let behind = scan_at(at - 60, Observation::Quick(Some(&thorough)));
+        assert_eq!(row(&behind).1, at - 60);
+        let mut other = thorough.clone();
+        other.observed.as_mut().unwrap().roots.pop();
+        let other_roots = scan_at(at + 60, Observation::Quick(Some(&other)));
+        assert_eq!(row(&other_roots).1, at + 60);
     }
 }

@@ -98,7 +98,9 @@ in
         Type = "oneshot";
         User = cfg.user;
         ExecStart = "${cfg.package}/bin/storage-daemon inventory";
-        TimeoutStartSec = "6min";
+        # Up to 300 s for workspaces and caches, then up to 30 minutes for the
+        # observation roots (the Nix store holds millions of entries).
+        TimeoutStartSec = "40min";
         ProtectSystem = "strict";
         ProtectHome = "read-only";
         ReadWritePaths = [ "-${state}" ];
