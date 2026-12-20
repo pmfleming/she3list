@@ -2,7 +2,7 @@ use crate::{
     clean::{Cleanup, Owners},
     model::{Config, Interrupted, Policy, Run, Snapshot, Trigger, now, plan, replan, revision},
     scan,
-    state::{self, Access},
+    state::{self, Access, Activity},
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -26,6 +26,16 @@ pub const ENDPOINT: shelllist_daemon_core::DaemonEndpoint =
         "org.laufan.StorageDaemon1",
     );
 
+// What this daemon supports, so a client need not infer it from other keys.
+// Names are only ever added.
+const CAPABILITIES: [&str; 6] = [
+    "owners",
+    "agent-scratch",
+    "auto",
+    "units",
+    "advisories",
+    "observed",
+];
 // What the daemon shows from its persisted state.
 struct Stored {
     snapshot: Option<Snapshot>,
@@ -182,7 +192,14 @@ impl Service {
         if busy.is_empty() {
             match state::try_lock(&self.config)? {
                 Some(_lock) => view.stored = Stored::read(&self.config, Access::Locked),
-                None => busy = "external inventory or cleanup".into(),
+                None => {
+                    busy = match state::activity(&self.config) {
+                        Some(Activity::Inventory) => "external inventory",
+                        Some(Activity::Cleanup) => "external cleanup",
+                        None => "external inventory or cleanup",
+                    }
+                    .into()
+                }
             }
         }
         let stored = &view.stored;
@@ -217,7 +234,7 @@ impl Service {
             json!({"snapshot": snapshot, "policy": stored.policy, "live": live,
             "history": stored.history, "busy": busy, "error": view.error,
             "shutdown_preview": shutdown_preview, "interrupted": stored.interrupted,
-            "advisories": advisories}),
+            "advisories": advisories, "capabilities": CAPABILITIES}),
         )
     }
     fn set_policy(&self, view: &mut View, policy: Policy) -> Result<Value> {
@@ -483,5 +500,60 @@ mod tests {
         assert!(profile.join(".cargo-lock").exists());
         // The follow-up inventory replaced the reviewed preview.
         assert_ne!(state["snapshot"]["revision"], json!(preview.revision));
+    }
+    #[test]
+    fn state_names_capabilities_and_what_another_lock_holder_is_doing() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let config = Config {
+            home: home.clone(),
+            workspace_roots: vec![],
+            observation_roots: vec![],
+            agent_scratch: None,
+            state_directory: None,
+            policy: Policy::default(),
+        };
+        let service = Service::with_clock(config.clone(), now).unwrap();
+        let busy = || service.dispatch("storage.getState", json!({})).unwrap()["busy"].clone();
+        let state = service.dispatch("storage.getState", json!({})).unwrap();
+        assert_eq!(state["busy"], "");
+        for capability in [
+            "owners",
+            "agent-scratch",
+            "auto",
+            "units",
+            "advisories",
+            "observed",
+        ] {
+            assert!(
+                state["capabilities"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(capability)),
+                "{capability}"
+            );
+        }
+        // Another process holds the lock without saying what it does.
+        let held = state::lock(&config).unwrap();
+        assert_eq!(busy(), "external inventory or cleanup");
+        {
+            let announced = state::announce(&config, state::Activity::Inventory);
+            assert_eq!(busy(), "external inventory");
+            state::declare(&config, state::Activity::Cleanup);
+            assert_eq!(busy(), "external cleanup");
+            drop(announced);
+        }
+        let activity = state::directory(&config).join("activity.json");
+        assert!(!activity.exists());
+        // Unreadable or unknown: the guess, and the file is left alone.
+        fs::write(&activity, "\"defragmenting\"").unwrap();
+        assert_eq!(busy(), "external inventory or cleanup");
+        fs::write(&activity, "{").unwrap();
+        assert_eq!(busy(), "external inventory or cleanup");
+        assert!(activity.exists());
+        // A stale file is never read once the lock is free.
+        fs::write(&activity, "\"cleanup\"").unwrap();
+        drop(held);
+        assert_eq!(busy(), "");
     }
 }

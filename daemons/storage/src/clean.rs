@@ -271,6 +271,7 @@ pub fn shutdown(config: &Config, seconds: u64, at: u64) -> Result<Option<Run>> {
             return Ok(None);
         }
         let _exclusive = state::lock(config)?;
+        let _announced = state::announce(config, state::Activity::Cleanup);
         let policy = state::policy(config, state::Access::Locked);
         if !Trigger::Shutdown.permitted(&policy) {
             return Ok(None);
@@ -324,6 +325,7 @@ pub fn clean(
     at: u64,
 ) -> Result<Run> {
     let _exclusive = state::lock(config)?;
+    let _announced = state::announce(config, state::Activity::Cleanup);
     clean_locked(config, policy, snapshot, trigger, cancel, seconds, at)
 }
 

@@ -75,6 +75,7 @@ fn inventory(config: &storage_daemon::model::Config, scheduled: bool) -> Result<
         return Ok(());
     }
     let _guard = guard.context("Another storage inventory or cleanup is running")?;
+    let _announced = state::announce(config, state::Activity::Inventory);
     let policy = state::policy(config, state::Access::Locked);
     let cancel = AtomicBool::new(false);
     if scheduled {

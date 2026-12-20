@@ -189,6 +189,43 @@ pub fn try_lock(config: &Config) -> Result<Option<File>> {
         Err(error) => Err(error),
     }
 }
+// What the holder of the operation lock is doing, for a session daemon that
+// finds the lock taken: `storage.getState` then says "external inventory" or
+// "external cleanup" instead of guessing. Only a report, never a decision:
+// it is written after the lock is taken and removed before it is released, so
+// a missing, stale or unreadable file only means the guess comes back.
+const ACTIVITY: &str = "activity.json";
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Activity {
+    Inventory,
+    Cleanup,
+}
+// Removes the announced activity when dropped; bind it after the lock guard
+// so that it goes first.
+pub struct Announcement<'a>(&'a Config);
+impl Drop for Announcement<'_> {
+    fn drop(&mut self) {
+        let _ = remove_if_present(&file(self.0, ACTIVITY));
+    }
+}
+// Call only while holding the operation lock.
+pub fn announce(config: &Config, activity: Activity) -> Announcement<'_> {
+    declare(config, activity);
+    Announcement(config)
+}
+// A change of phase under an announcement. Best effort: a full disk leaves
+// the previous activity, or none.
+pub fn declare(config: &Config, activity: Activity) {
+    if let Err(error) = save(&file(config, ACTIVITY), &activity) {
+        eprintln!("storage-daemon: {ACTIVITY} not saved: {error:#}");
+    }
+}
+// What another process holding the lock announced, read without the lock and
+// never set aside.
+pub fn activity(config: &Config) -> Option<Activity> {
+    load(&file(config, ACTIVITY)).ok().flatten()
+}
 pub(crate) fn checkpoint(config: &Config) -> PathBuf {
     file(config, RUNNING)
 }

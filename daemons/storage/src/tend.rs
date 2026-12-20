@@ -60,6 +60,8 @@ impl Tend<'_> {
         let Some((trigger, policy, tending)) = self.due(Access::Locked) else {
             return Ok(None);
         };
+        // Each phase below names itself for the panel.
+        let _announced = state::announce(config, state::Activity::Inventory);
         let result = match trigger {
             Trigger::Pressure => self.pressure(&policy, tending),
             _ => self.housekeeping(&policy, tending),
@@ -149,6 +151,7 @@ impl Tend<'_> {
     }
     fn clean(&self, policy: &Policy, snapshot: &Snapshot, trigger: Trigger) -> Result<Run> {
         let seconds = trigger.seconds();
+        state::declare(self.cleanup.config, state::Activity::Cleanup);
         (self.cleanup).run(policy, snapshot, trigger, self.cancel, seconds, self.at)
     }
     // A complete or budget-limited inventory, saved for the panel and
@@ -157,6 +160,7 @@ impl Tend<'_> {
         let config = self.cleanup.config;
         let activity = self.cleanup.activity;
         let proc = self.cleanup.proc;
+        state::declare(config, state::Activity::Inventory);
         let previous = state::snapshot(config, Access::Locked);
         let quick = scan::Observation::Quick(previous.as_ref());
         let snapshot =
@@ -367,8 +371,16 @@ mod tests {
         let at = now() + 31 * DAY;
         let before = crate::scan::scan(&config, &config.policy, &AtomicBool::new(false));
         let before = before.unwrap().candidates[0].bytes;
-        let run = tend_at(&config, at, &plenty).unwrap();
+        // The removal's time check sees what the run announces meanwhile.
+        let announced = Cell::new(None);
+        let expired = |deadline| {
+            announced.set(state::activity(&config));
+            past(deadline)
+        };
+        let run = tend_with(&config, at, &plenty, &expired).unwrap();
         assert_eq!((run.trigger.as_str(), run.removed), ("housekeeping", 1));
+        assert_eq!(announced.get(), Some(state::Activity::Cleanup));
+        assert_eq!(state::activity(&config), None);
         assert!(!present(&modules[0]));
         assert_eq!(tending(&config).housekept_at, at);
         // Measured again after removing: the saved inventory is the emptied cache.

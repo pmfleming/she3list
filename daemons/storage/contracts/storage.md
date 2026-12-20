@@ -13,7 +13,7 @@ concurrent callers to 16. Methods reject unknown parameters.
 
 | Method | Parameters | Effect |
 | --- | --- | --- |
-| storage.getState | `{}` | Cached inventory, policy, history, busy/error, shutdown preview, live free space, advisories |
+| storage.getState | `{}` | Cached inventory, policy, history, busy/error, shutdown preview, live free space, advisories, capabilities |
 | storage.scan | `{}` | Accept a bounded background inventory |
 | storage.clean | `{revision, owners?}` | Clean the matching preview, or only the named owners' part of it; revalidate every candidate |
 | storage.cancel | `{}` | Cooperative stop, retaining partial results |
@@ -41,6 +41,26 @@ work. Cancellation is an explicit same-user operation; it is not rollback.
 Interrupted cleanup is recovered into bounded history with a lower-bound warning.
 The session daemon starts while an external operation holds the lock, reports
 external work as busy and defers checkpoint recovery until that lock is free.
+`busy` is empty when idle, `scan` or `cleanup` for the daemon's own operation,
+and for another process holding the lock `external inventory` (the scheduled
+inventory, `storage-daemon scan`, or `tend` measuring) or `external cleanup`
+(shutdown, or `tend` removing). The holder says which in `activity.json` in
+the state directory, written after it takes the lock, rewritten when `tend`
+moves between measuring and removing, and removed before the lock is
+released; the daemon reads it only while the lock is held elsewhere, never
+waits for it and never sets it aside. When it is missing (the moment after
+the lock is taken, a full disk, an older holder) or unreadable, `busy` is
+`external inventory or cleanup`.
+
+`capabilities` is an array of short names for what this daemon supports, so a
+client never infers a feature from an unrelated key; names are only added,
+and a daemon older than the key has none. `owners`: `storage.clean` takes
+`owners`. `agent-scratch`: agent sessions are candidates. `auto`: the policy
+has `auto_enabled`, `min_free_gib` and `target_free_gib`, and `live` is
+reported. `units`: the policy has `units_enabled` and `unit_retention_days`,
+and Cargo profiles have bands. `advisories`: `advisories` is reported.
+`observed`: usage rows have `measured_at` and `remainder`, and the snapshot
+has `observed` and `filesystem_used`.
 Scheduled inventory yields successfully to existing work. Manual cleanup holds
 one lock through deletion and its refresh scan. Unchanged policy saves are no-ops;
 changed policies retain measurement identities for shutdown and reject old manual
