@@ -362,6 +362,37 @@ impl Owners<'_> {
     }
 }
 
+// What a cleanup is given besides its plan: how long it may take (capped by
+// its trigger's limit), notes from before it started, and, for a pressure run
+// cleaning from a reused inventory, a fresh one to try once more from when it
+// falls short. The fresh inventory notes its own failures on the run.
+pub(crate) type Rescan<'a> = &'a dyn Fn(&mut Run) -> Option<Snapshot>;
+#[derive(Default)]
+pub(crate) struct Terms<'a> {
+    pub(crate) seconds: u64,
+    pub(crate) notes: Vec<String>,
+    pub(crate) rescan: Option<Rescan<'a>>,
+}
+// A finished cleanup, and what tend decides the next pressure run by.
+pub(crate) struct Outcome {
+    pub(crate) run: Run,
+    // A pressure run found nothing it could select ("Nothing left to clean").
+    pub(crate) nothing: bool,
+    // Something was removed after the inventory it last cleaned from.
+    pub(crate) changed: bool,
+}
+impl Outcome {
+    fn idle(run: Run) -> Self {
+        Self {
+            run,
+            nothing: false,
+            changed: false,
+        }
+    }
+}
+// Below its target after trying what it could: the next run tries again.
+pub const SHORT: &str = "Free space still below the target";
+
 // What a cleanup consults besides the files themselves, and whose candidates
 // it may touch. Tests stand in for each; nothing outside this crate can.
 #[derive(Clone, Copy)]
@@ -404,18 +435,38 @@ impl<'a> Cleanup<'a> {
         seconds: u64,
         at: u64,
     ) -> Result<Run> {
+        let terms = Terms {
+            seconds,
+            ..Terms::default()
+        };
+        let outcome = self.attempt(policy, snapshot, trigger, cancel, at, terms);
+        outcome.map(|outcome| outcome.run)
+    }
+    // A cleanup on `terms`, and what tend decides its next pressure run by.
+    pub(crate) fn attempt(
+        &self,
+        policy: &Policy,
+        snapshot: &Snapshot,
+        trigger: Trigger,
+        cancel: &AtomicBool,
+        at: u64,
+        terms: Terms,
+    ) -> Result<Outcome> {
         self.config.validate()?;
         policy.validate()?;
-        let run = Run {
+        let mut run = Run {
             id: revision(),
             started_at: at,
             trigger: trigger.name().into(),
             ..Default::default()
         };
-        if !trigger.permitted(policy) {
-            return Ok(run);
+        for note in terms.notes {
+            run.note(note);
         }
-        let seconds = seconds.min(trigger.seconds());
+        if !trigger.permitted(policy) {
+            return Ok(Outcome::idle(run));
+        }
+        let seconds = terms.seconds.min(trigger.seconds());
         let deadline = Instant::now() + Duration::from_secs(seconds);
         // Pressure stops once space is back at the target, whatever else it
         // selected; a skipped candidate does not stop it.
@@ -424,10 +475,22 @@ impl<'a> Cleanup<'a> {
         let mut pass = Pass::start(self, policy, cancel, deadline, run, target);
         let resuming = pass.resume(self.owners);
         self.sweep(&mut pass, snapshot, trigger, &resuming);
-        if trigger == Trigger::Pressure && pass.run.reclaimed < GIB {
-            pass.run.note(NOTHING_LEFT.into());
+        // A reused inventory may be what fell short: measured again, once.
+        if let Some(rescan) = terms.rescan
+            && pass.short()
+            && let Some(fresh) = rescan(&mut pass.run)
+        {
+            pass.measured = pass.run.removed;
+            self.sweep(&mut pass, &fresh, trigger, &resuming);
         }
-        Ok(pass.finish())
+        let nothing = pass.target.is_some() && pass.conclude();
+        let changed = pass.run.removed > pass.measured;
+        let run = pass.finish();
+        Ok(Outcome {
+            run,
+            nothing,
+            changed,
+        })
     }
     // One plan of `snapshot`, removed in order. The persisted plan is never
     // permission to expand the displayed selection: age and budgets are
@@ -469,15 +532,20 @@ impl<'a> Cleanup<'a> {
         let selected = |c: &Candidate| c.path == candidate.path && c.eligible;
         candidate.eligible && (trigger.unattended() || reviewed.candidates.iter().any(selected))
     }
-    // The saved unit membership of the scan the snapshot's bands come from,
-    // read only when a band is selected.
+    // The unit membership of the scan the snapshot's bands come from, only
+    // when a band is selected: carried by an inventory just measured, saved
+    // or not (a full disk), else the saved one.
     fn membership(&self, snapshot: &Snapshot, checked: &Snapshot) -> Option<Membership> {
         let selected = |c: &Candidate| units::band(&c.kind) && c.eligible;
         let scan = snapshot.unit_scan.as_ref()?;
         if !checked.candidates.iter().any(selected) {
             return None;
         }
-        state::membership(self.config, &scan.revision)
+        let carried = snapshot.membership.as_ref();
+        match carried.filter(|membership| membership.revision == scan.revision) {
+            Some(membership) => Some(membership.clone()),
+            None => state::membership(self.config, &scan.revision),
+        }
     }
 }
 // What a pressure run goes on to once its plan is done: the candidates free
@@ -567,6 +635,10 @@ struct Pass<'a> {
     deadline: Instant,
     // The free space a pressure run works towards; None for other triggers.
     target: Option<u64>,
+    // Whether it was found reached; unknown free space counts as reached.
+    met: bool,
+    // `run.removed` when the inventory it cleans from was measured.
+    measured: usize,
     // The time the cleanup plans for; ages and last use are judged against it.
     at: u64,
     run: Run,
@@ -595,6 +667,8 @@ impl<'a> Pass<'a> {
             cancel,
             deadline,
             target,
+            met: false,
+            measured: 0,
             at: run.started_at,
             run,
             checkpoint: Checkpoint {
@@ -631,7 +705,25 @@ impl<'a> Pass<'a> {
         let Some(target) = self.target else {
             return false;
         };
-        self.free().is_none_or(|available| available >= target)
+        self.met = self.met || self.free().is_none_or(|available| available >= target);
+        self.met
+    }
+    // A pressure run still below its target, with time left.
+    fn short(&mut self) -> bool {
+        self.target.is_some() && !self.run.cancelled && !self.stop() && !self.reached()
+    }
+    // How a pressure run ended, noted: with nothing it could remove (it
+    // removed and skipped nothing), or still short of the target. Whether it
+    // found nothing.
+    fn conclude(&mut self) -> bool {
+        let (run, met) = (&self.run, self.met);
+        let nothing = run.removed == 0 && run.skipped == 0 && !met && !run.cancelled;
+        if nothing {
+            self.run.note(NOTHING_LEFT.into());
+        } else if self.short() {
+            self.run.note(SHORT.into());
+        }
+        nothing
     }
     // Live free space, or None, noted once on the run.
     fn free(&mut self) -> Option<u64> {

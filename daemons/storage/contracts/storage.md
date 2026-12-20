@@ -330,7 +330,8 @@ selected", so no byte counts twice.
 Removing a band holds the profile's whole Cargo lock set (as for the profile,
 with the same inode recheck before each unit), and refuses the whole band when
 the membership of its snapshot's scan is missing, unreadable (set aside) or
-another scan's ("Unit membership unavailable; scan again"), when the cleanup's
+another scan's ("Unit membership unavailable; scan again"; an inventory a
+cleanup has just measured carries its own in memory, saved or not), when the cleanup's
 clock is earlier than that scan ("Clock is behind the scan"), when the profile
 is no longer a recognized, unpinned profile in its place (`build/` only in
 Cargo 1.100's layout), its tools are active, it contains tracked source, or a
@@ -399,19 +400,35 @@ unit. Without the lock it reads the policy and live free space and exits unless
 `auto_enabled` is on and either available space is below `min_free_gib` while
 pressure is not waiting, or housekeeping has not run for 12 hours. Otherwise it yields if the lock is held,
 and under the lock decides again:
-- pressure (below the floor, and not waiting): scan unless the saved inventory is
-  at most 30 minutes old, clean with trigger `pressure`, scan. A pressure run
-  that reclaims under 1 GiB (or fails, or runs out of time) notes "Nothing left
-  to clean" when it ran and waits an hour before the next pressure run;
+- pressure (below the floor, and not waiting): clean with trigger `pressure`
+  from the saved inventory while it is at most 30 minutes old, else from a
+  fresh one. When a reused inventory falls short (time left, free space still
+  below the target: candidates changed since it was measured are refused), the
+  run measures once more and goes on from the fresh inventory within the same
+  600 s and history row. Scanned again afterwards only when something was
+  removed since the inventory it last cleaned from, so a run that removed
+  nothing never scans twice in a row. A run that removed and skipped nothing
+  (nothing selectable, or only emptied caches) notes "Nothing left to clean";
+  one that tried and is still below the target notes "Free space still below
+  the target". The next pressure run waits an hour after one that found
+  nothing or failed, 15 minutes after one that reclaimed under 1 GiB from what
+  it tried (candidates skipped for locks or changes, or out of time: long
+  enough not to measure the disk at every timer run while a build holds the
+  locks), and nothing after one that reclaimed more. An inventory that cannot
+  be saved (a full disk) does not stop the run: it cleans from the validated
+  inventory in memory, whose band membership it carries, and notes
+  "Inventory not saved: <why>; cleaned from the one measured";
 - housekeeping (at most every 12 hours): scan, clean what age and budgets select
-  with trigger `housekeeping`, and scan again if anything was removed.
+  with trigger `housekeeping`, and scan again if anything was removed. It is
+  recorded as done once it has run, failed or not.
 When housekeeping last ran and until when pressure waits persist in `tend.json`
 in the state directory; a time further ahead than its interval (the clock went
 back) has expired, and an unreadable or unsaved file means the work runs again.
 The unit conflicts with `shutdown.target`, has a 25-minute start limit (scan,
 600 s of removal, scan) and is stopped before the shutdown unit runs; on SIGTERM
-it stops at the next file, keeps what it left half-removed for the next cleanup
-and saves no partial inventory.
+it stops at the next file, keeps what it left half-removed for the next cleanup,
+saves no partial inventory and leaves `tend.json` as it was: a stopped run
+neither makes pressure wait nor counts as housekeeping.
 
 The system inventory timer measures every 12 hours without deleting, observation
 roots thoroughly, with a 40-minute start limit. The shutdown

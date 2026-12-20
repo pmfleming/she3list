@@ -770,20 +770,31 @@ mod tests {
             Owners::All,
         );
         untouched(&run, "Clock is behind the scan");
+        // Read back from disk, a snapshot carries no membership of its own.
+        let mut snapshot = snapshot;
+        snapshot.membership = None;
         // Another scan's membership is not this snapshot's.
-        let other = profile.scan(&policy, profile.at, true);
-        state::save_snapshot(&profile.config, &other).unwrap();
+        let measured = profile.scan(&policy, profile.at, true);
+        state::save_snapshot(&profile.config, &measured).unwrap();
         let run = clean(&profile, &snapshot, &policy, Trigger::Shutdown);
         untouched(&run, "Unit membership unavailable");
+        let other = Snapshot {
+            membership: None,
+            ..measured.clone()
+        };
         let membership = state::directory(&profile.config).join("units.json");
         fs::write(&membership, "{").unwrap();
         let run = clean(&profile, &other, &policy, Trigger::Shutdown);
         untouched(&run, "Unit membership unavailable");
         assert!(!membership.exists(), "set aside");
+        // Missing altogether.
         state::save_snapshot(&profile.config, &other).unwrap();
-        fs::remove_file(&membership).unwrap();
+        assert!(!membership.exists());
         let run = clean(&profile, &other, &policy, Trigger::Shutdown);
         untouched(&run, "Unit membership unavailable");
+        // An inventory just measured carries its own: no file is needed.
+        let run = clean(&profile, &measured, &policy, Trigger::Shutdown);
+        assert_eq!((run.removed, run.skipped), (6, 0), "{:?}", run.details);
     }
 
     #[test]
