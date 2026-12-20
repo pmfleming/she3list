@@ -1242,7 +1242,7 @@ mod tests {
             &cancel,
             activity,
             Path::new("/proc"),
-            scan::Observation::Quick(None),
+            (scan::Observation::Quick(None), now()),
         )
         .unwrap();
         plan(&mut snapshot, &config.policy, at, Trigger::Manual, u64::MAX);
@@ -2116,7 +2116,7 @@ mod tests {
         fn measured(&self, at: u64) -> Snapshot {
             let cancel = AtomicBool::new(false);
             let (config, proc) = (&self.config, &self.proc);
-            let quick = scan::Observation::Quick(None);
+            let quick = (scan::Observation::Quick(None), now());
             let mut snapshot =
                 scan::scan_with_activity(config, &config.policy, &cancel, &idle, proc, quick)
                     .unwrap();

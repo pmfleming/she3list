@@ -35,7 +35,7 @@ pub fn inventory(config: &Config, policy: &Policy, cancel: &AtomicBool) -> Resul
         cancel,
         &active,
         Path::new("/proc"),
-        thorough,
+        (thorough, now()),
     )
 }
 // A manual or pressure inventory: it reuses the thorough observation of
@@ -47,7 +47,8 @@ pub fn rescan(
     previous: Option<&Snapshot>,
 ) -> Result<Snapshot> {
     let quick = Observation::Quick(previous);
-    scan_with_activity(config, policy, cancel, &active, Path::new("/proc"), quick)
+    let how = (quick, now());
+    scan_with_activity(config, policy, cancel, &active, Path::new("/proc"), how)
 }
 
 // How observation roots, which hold millions of entries this daemon never
@@ -114,19 +115,20 @@ pub(crate) struct Probes<'a> {
     pub(crate) places: Places<'a>,
 }
 // `activity` tells whether an ecosystem's tools run; `proc` lists the
-// processes that may use an agent session.
+// processes that may use an agent session; `at` is the time last use is
+// judged against, the clock of the run the inventory is part of.
 pub(crate) fn scan_with_activity(
     config: &Config,
     policy: &Policy,
     cancel: &AtomicBool,
     activity: &dyn Fn(&str) -> bool,
     proc: &Path,
-    observation: Observation,
+    (observation, at): (Observation, u64),
 ) -> Result<Snapshot> {
     let probes = Probes {
         activity,
         proc,
-        at: now(),
+        at,
         atime: &records_reads,
         places: advise::system(),
     };

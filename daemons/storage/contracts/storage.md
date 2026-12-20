@@ -399,7 +399,10 @@ minutes after each run finishes), unprivileged and write-scoped like the shutdow
 unit. Without the lock it reads the policy and live free space and exits unless
 `auto_enabled` is on and either available space is below `min_free_gib` while
 pressure is not waiting, or housekeeping has not run for 12 hours. Otherwise it yields if the lock is held,
-and under the lock decides again:
+and under the lock decides again. One clock serves the whole run: every
+inventory it makes judges last use and is dated (`scanned_at`) by the time the
+run started, so its cleanup is never earlier than a scan it has just made and
+band pruning never refuses that scan as "Clock is behind the scan".
 - pressure (below the floor, and not waiting): clean with trigger `pressure`
   from the saved inventory while it is at most 30 minutes old, else from a
   fresh one. When a reused inventory falls short (time left, free space still

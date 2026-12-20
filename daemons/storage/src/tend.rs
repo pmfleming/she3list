@@ -230,7 +230,9 @@ impl Tend<'_> {
         let proc = self.cleanup.proc;
         state::declare(config, state::Activity::Inventory);
         let previous = state::snapshot(config, Access::Locked);
-        let quick = scan::Observation::Quick(previous.as_ref());
+        // Judged by the run's own clock, never one read later: the cleanup
+        // that follows must not be earlier than the scan it cleans from.
+        let quick = (scan::Observation::Quick(previous.as_ref()), self.at);
         let snapshot =
             scan::scan_with_activity(config, policy, self.cancel, activity, proc, quick)?;
         ensure!(!self.cancel.load(Ordering::Relaxed), "Stopped");
@@ -514,6 +516,64 @@ mod tests {
         assert!(run.details[0].starts_with("Inventory not saved"), "{run:?}");
         assert!(!present(&modules[0]));
         assert!(state::snapshot(&config, state::Access::Shared).is_none());
+    }
+
+    // A profile built just now with one unit, unused for a month by a clock
+    // a month ahead, while the profile itself was used an hour before then;
+    // the owner's policy prunes units. The unit's directory.
+    fn cold_unit(config: &Config, at: u64) -> PathBuf {
+        let profile = config.home.join("Projects/p/target/debug");
+        let unit = profile.join("build/pkg/0123456789abcdef");
+        for file in ["fingerprint/lib-pkg", "out/libpkg.rlib"] {
+            fs::create_dir_all(unit.join(file).parent().unwrap()).unwrap();
+            fs::write(unit.join(file), "artifact").unwrap();
+        }
+        for file in [".cargo-build-lock", ".cargo-lock", "libp.rlib"] {
+            fs::write(profile.join(file), "").unwrap();
+        }
+        let used = std::time::UNIX_EPOCH + Duration::from_secs(at - 3600);
+        let file = fs::File::options()
+            .write(true)
+            .open(profile.join("libp.rlib"));
+        let times = fs::FileTimes::new().set_accessed(used);
+        file.unwrap().set_times(times).unwrap();
+        let pruning = Policy {
+            auto_enabled: true,
+            units_enabled: true,
+            ..Policy::default()
+        };
+        state::save_policy(config, &pruning).unwrap();
+        unit
+    }
+
+    #[test]
+    fn a_tend_run_measures_and_cleans_by_one_clock() {
+        let (_temp, config, _) = fixture(0);
+        let at = now() + 31 * DAY;
+        let unit = cold_unit(&config, at);
+        // Its inventory judges units at the run's time, not a time read
+        // later, so the cleanup is never earlier than the scan it made.
+        let run = tend_at(&config, at, &plenty).unwrap();
+        assert_eq!(run.trigger, "housekeeping");
+        assert_eq!((run.removed, run.skipped), (2, 0), "{run:?}");
+        assert!(!unit.exists());
+        let saved = state::snapshot(&config, state::Access::Shared).unwrap();
+        assert_eq!(saved.scanned_at, at);
+    }
+
+    #[test]
+    fn a_full_disk_does_not_keep_pressure_from_pruning_the_units_it_measured() {
+        let (_temp, config, _) = fixture(0);
+        let at = now() + 31 * DAY;
+        let unit = cold_unit(&config, at);
+        state::FULL.with_borrow_mut(|full| *full = vec!["snapshot.json", "units.json"]);
+        let run = tend_at(&config, at, &low).unwrap();
+        state::FULL.with_borrow_mut(Vec::clear);
+        assert_eq!(run.trigger, "pressure");
+        assert_eq!((run.removed, run.skipped), (2, 0), "{run:?}");
+        assert!(run.details[0].starts_with("Inventory not saved"), "{run:?}");
+        assert!(!unit.exists());
+        assert!(!state::file(&config, "units.json").exists());
     }
 
     #[test]
