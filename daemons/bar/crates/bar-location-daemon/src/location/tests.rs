@@ -1092,3 +1092,47 @@ async fn resume_from_sleep_and_a_cleared_block_rearm_a_completed_check() {
     run_for(&mut a, &backend, 120, wake).await;
     assert_eq!(backend.geo_calls.load(Ordering::SeqCst), checks + 1);
 }
+
+#[tokio::test]
+async fn a_chosen_place_near_a_border_resolves_at_its_own_point() {
+    let z = zones();
+    let at = |latitude: f64, longitude: f64| z.point(latitude, longitude);
+    // Letterkenny (Ireland) towards Derry (Northern Ireland): find a point on
+    // the Irish side within a few centimetres of the border.
+    let (mut dublin, mut london) = ((54.95, -7.73), (54.9966, -7.3086));
+    assert_eq!(at(dublin.0, dublin.1).as_deref(), Some("Europe/Dublin"));
+    assert_eq!(at(london.0, london.1).as_deref(), Some("Europe/London"));
+    for _ in 0..40 {
+        let middle = ((dublin.0 + london.0) / 2.0, (dublin.1 + london.1) / 2.0);
+        if at(middle.0, middle.1).as_deref() == Some("Europe/Dublin") {
+            dublin = middle;
+        } else {
+            london = middle;
+        }
+    }
+    let mut fix = fix(Source::Ip);
+    (fix.latitude, fix.longitude) = dublin;
+    assert!(z.at(&fix).is_none(), "automatic evidence keeps its margin");
+
+    let backend = Fake::default();
+    let (_dir, mut a) = authority(&backend).await;
+    let (_sender, control) = watch::channel(Control::default());
+    let mut request = manual_request(0, "border");
+    let place = request.place.as_mut().unwrap();
+    (place.latitude, place.longitude) = dublin;
+    a.apply_control(&backend, &control, 1000, request.clone())
+        .await
+        .unwrap();
+    assert!(a.state.manual);
+    assert_eq!(*backend.zone.lock().unwrap(), "Europe/Dublin");
+    // The place's own zone must still match its coordinates.
+    let mut wrong = request;
+    wrong.request_id = "wrong".into();
+    wrong.revision = a.state.accepted_revision;
+    wrong.place.as_mut().unwrap().timezone = "Europe/London".into();
+    let error = a
+        .apply_control(&backend, &control, 1000, wrong)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("disagree"), "{error}");
+}

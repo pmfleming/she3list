@@ -80,6 +80,10 @@ impl Zones {
         let name = self.links.resolve(name)?;
         name.parse::<chrono_tz::Tz>().ok().map(|_| name.to_owned())
     }
+    /// The zone at exactly this point, for places the user chose.
+    pub(super) fn point(&self, latitude: f64, longitude: f64) -> Option<String> {
+        self.canonical(self.finder.get_tz_name(longitude, latitude))
+    }
     pub(super) fn at(&self, fix: &Fix) -> Option<String> {
         let name = self.canonical(self.finder.get_tz_name(fix.longitude, fix.latitude))?;
         // The bundled boundaries are simplified (~111m tolerance). Ambiguity is

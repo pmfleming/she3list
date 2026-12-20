@@ -1,6 +1,6 @@
 //! Serialized, authorized UI intents. Lost replies never replay timezone writes.
 use super::{
-    Authority, Backend, Control, Fix, Source,
+    Authority, Backend, Control, Source,
     policy::Zones,
     storage::{Accepted, State},
     wall_time,
@@ -52,16 +52,11 @@ impl Request {
             return Ok(None);
         };
         place.validate()?;
-        let fix = Fix {
-            latitude: place.latitude,
-            longitude: place.longitude,
-            timestamp: wall_time(),
-            source: Source::Manual,
-            accuracy: 0.0,
-        };
+        // The user chose this place: its own coordinates decide, without the
+        // boundary margin that uncertain automatic evidence needs.
         let resolved = zones
-            .at(&fix)
-            .context("Place timezone is unresolved or near a boundary")?;
+            .point(place.latitude, place.longitude)
+            .context("Place timezone is unresolved")?;
         ensure!(
             zones.canonical(&place.timezone).as_deref() == Some(&resolved),
             "Place coordinates and timezone disagree"
