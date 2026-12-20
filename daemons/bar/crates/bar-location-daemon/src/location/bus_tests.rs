@@ -54,7 +54,7 @@ impl ControlPolicy {
 #[tokio::test]
 async fn location_control_authorizes_actual_bus_caller_and_publishes_verified_state() {
     let (_daemon, server, backend, _state) = peer(false).await;
-    let (dir, mut authority) = tests::authority(&backend).await;
+    let (_dir, mut authority) = tests::authority(&backend).await;
     let allow = Arc::new(AtomicBool::new(false));
     server
         .request_name("org.freedesktop.PolicyKit1")
@@ -75,7 +75,7 @@ async fn location_control_authorizes_actual_bus_caller_and_publishes_verified_st
         .at(
             "/org/laufan/LocationTimezone",
             reader::Reader {
-                storage: Storage::new(dir.path().join("state"), dir.path().join("run")),
+                published: authority.storage.subscribe(),
                 commands,
                 changes,
             },
@@ -94,6 +94,11 @@ async fn location_control_authorizes_actual_bus_caller_and_publishes_verified_st
     )
     .await
     .unwrap();
+    let mut signals = proxy.receive_signal("Changed").await.unwrap();
+    tokio::spawn(reader::signal_changes(
+        server.clone(),
+        authority.storage.subscribe(),
+    ));
     let request=serde_json::json!({"request_id":"private-bus-manual","revision":0,"place":{"name":"Dublin","country":"Ireland","region":"","timezone":"Europe/Dublin","latitude":53.3498,"longitude":-6.2603}}).to_string();
     assert!(
         proxy
@@ -125,6 +130,28 @@ async fn location_control_authorizes_actual_bus_caller_and_publishes_verified_st
         serde_json::from_str::<serde_json::Value>(&accepted).unwrap()["source"],
         "manual"
     );
+    // Every saved change is announced with its revision; one GetState call
+    // then answers accepted, control and status together.
+    let revision = authority.state.accepted_revision;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        use futures::StreamExt;
+        loop {
+            let signal = signals.next().await.unwrap();
+            let (announced,): (u64,) = signal.body().deserialize().unwrap();
+            if announced == revision {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let state: String = proxy.call("GetState", &()).await.unwrap();
+    let state: serde_json::Value = serde_json::from_str(&state).unwrap();
+    assert_eq!(state["accepted"]["source"], "manual");
+    assert_eq!(state["control"]["manual"], true);
+    assert_eq!(state["control"]["revision"], revision);
+    assert_eq!(state["status"]["message"], "Current location set manually");
+    assert_eq!(state["status"]["accepted_revision"], revision);
 }
 
 struct NetworkManager;

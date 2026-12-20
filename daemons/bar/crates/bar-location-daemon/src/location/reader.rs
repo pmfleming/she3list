@@ -2,16 +2,57 @@
 use super::{
     Control,
     control::{self, Command, Request},
-    storage::Storage,
+    storage::{Published, State},
 };
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
-use zbus::{Connection, message::Header};
+use zbus::{Connection, message::Header, object_server::SignalEmitter};
+
+pub(super) const PATH: &str = "/org/laufan/LocationTimezone";
 
 pub(super) struct Reader {
-    pub storage: Storage,
+    pub published: watch::Receiver<Published>,
     pub commands: mpsc::Sender<Command>,
     pub changes: watch::Sender<Control>,
+}
+impl Reader {
+    fn state(&self) -> zbus::fdo::Result<State> {
+        self.published
+            .borrow()
+            .state
+            .clone()
+            .ok_or_else(|| zbus::fdo::Error::Failed("Location state unavailable".into()))
+    }
+}
+fn encode(value: &impl serde::Serialize) -> zbus::fdo::Result<String> {
+    serde_json::to_string(value)
+        .map_err(|_| zbus::fdo::Error::Failed("Location encoding failed".into()))
+}
+/// One `GetState` reply: accepted location, control and status from a single
+/// published snapshot, so readers never combine two revisions.
+pub(super) fn state_json(published: &Published) -> Option<serde_json::Value> {
+    let state = published.state.as_ref()?;
+    Some(serde_json::json!({
+        "accepted": state.accepted,
+        "control": control::status(state),
+        "status": {"message": published.message, "accepted_revision": published.status_revision},
+    }))
+}
+/// Announce every saved state or status change. The signal carries only the
+/// revision; coordinates still need an authorized read.
+pub(super) async fn signal_changes(
+    connection: Connection,
+    mut published: watch::Receiver<Published>,
+) {
+    let Ok(emitter) = SignalEmitter::new(&connection, PATH) else {
+        return;
+    };
+    while published.changed().await.is_ok() {
+        let revision = published.borrow_and_update().revision();
+        if let Err(error) = Reader::changed(&emitter, revision).await {
+            tracing::warn!(%error, "location change signal failed");
+        }
+    }
 }
 async fn authorize(
     header: &Header<'_>,
@@ -83,12 +124,7 @@ impl Reader {
         #[zbus(connection)] connection: &Connection,
     ) -> zbus::fdo::Result<String> {
         authorize(&header, connection, "org.laufan.location-timezone.read").await?;
-        let state = self
-            .storage
-            .load()
-            .map_err(|_| zbus::fdo::Error::Failed("Location state unavailable".into()))?;
-        serde_json::to_string(&state.accepted)
-            .map_err(|_| zbus::fdo::Error::Failed("Location encoding failed".into()))
+        encode(&self.state()?.accepted)
     }
     async fn get_control(
         &self,
@@ -96,12 +132,24 @@ impl Reader {
         #[zbus(connection)] connection: &Connection,
     ) -> zbus::fdo::Result<String> {
         authorize(&header, connection, "org.laufan.location-timezone.read").await?;
-        let state = self
-            .storage
-            .load()
-            .map_err(|_| zbus::fdo::Error::Failed("Location state unavailable".into()))?;
-        Ok(control::status(&state).to_string())
+        Ok(control::status(&self.state()?).to_string())
     }
+    /// Accepted location, control and status in one consistent reply.
+    async fn get_state(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> zbus::fdo::Result<String> {
+        authorize(&header, connection, "org.laufan.location-timezone.read").await?;
+        let published = self.published.borrow().clone();
+        encode(
+            &state_json(&published)
+                .ok_or_else(|| zbus::fdo::Error::Failed("Location state unavailable".into()))?,
+        )
+    }
+    /// Emitted with the revision whenever saved state or status changes.
+    #[zbus(signal)]
+    async fn changed(emitter: &SignalEmitter<'_>, revision: u64) -> zbus::Result<()>;
     async fn set_location_policy(
         &self,
         json: &str,

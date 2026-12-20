@@ -567,14 +567,16 @@ pub async fn run(
     let zones = Zones::load(&tzdata).context("load timezone boundaries and aliases")?;
     let (sender, receiver) = watch::channel(Control::default());
     let (commands, command_receiver) = tokio::sync::mpsc::channel(1);
+    // One owner of the state: the reader answers from what the authority saved.
+    let storage = Storage::new(state_directory, runtime_directory);
     let connection = tokio::time::timeout(
         Duration::from_secs(10),
         zbus::connection::Builder::system()
             .method_timeout(Duration::from_secs(5))
             .serve_at(
-                "/org/laufan/LocationTimezone",
+                reader::PATH,
                 reader::Reader {
-                    storage: Storage::new(state_directory.clone(), runtime_directory.clone()),
+                    published: storage.subscribe(),
                     commands,
                     changes: sender.clone(),
                 },
@@ -583,16 +585,15 @@ pub async fn run(
             .build(),
     )
     .await??;
+    tokio::spawn(reader::signal_changes(
+        connection.clone(),
+        storage.subscribe(),
+    ));
     let backend = bus::Bus {
         connection,
         http: http::client()?,
     };
-    let mut authority = Authority::new(
-        Storage::new(state_directory, runtime_directory),
-        zones,
-        &backend,
-    )
-    .await?;
+    let mut authority = Authority::new(storage, zones, &backend).await?;
     authority.commands = Some(command_receiver);
     let (network_sender, network_receiver) = watch::channel(0);
     authority.network_changes = Some(network_receiver);

@@ -3,6 +3,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use shelllist_daemon_core::{AtomicFilePolicy, read_bytes_bounded};
 use std::{path::PathBuf, time::Duration};
+use tokio::sync::watch;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -55,10 +56,25 @@ impl State {
         Duration::from_secs_f64((self.wifi_not_before - now).clamp(0.0, 365.0 * 86400.0))
     }
 }
+/// What readers are told: the last durably saved state and status message.
+#[derive(Clone, Default)]
+pub(super) struct Published {
+    pub state: Option<State>,
+    pub message: String,
+    pub status_revision: u64,
+}
+impl Published {
+    pub fn revision(&self) -> u64 {
+        self.state
+            .as_ref()
+            .map_or(self.status_revision, |state| state.accepted_revision)
+    }
+}
 pub(super) struct Storage {
     pub state_path: PathBuf,
     pub status_path: PathBuf,
     last_message: Option<(String, u64)>,
+    published: watch::Sender<Published>,
 }
 impl Storage {
     pub fn new(state: PathBuf, runtime: PathBuf) -> Self {
@@ -66,7 +82,12 @@ impl Storage {
             state_path: state.join("state.json"),
             status_path: runtime.join("status.json"),
             last_message: None,
+            published: watch::channel(Published::default()).0,
         }
+    }
+    /// Readers answer from what the authority saved, never from their own load.
+    pub fn subscribe(&self) -> watch::Receiver<Published> {
+        self.published.subscribe()
     }
     pub fn load(&self) -> Result<State> {
         let state: State = match read_bytes_bounded(&self.state_path, 65536)? {
@@ -94,6 +115,8 @@ impl Storage {
             AtomicFilePolicy::PRIVATE,
         )
         .await?;
+        self.published
+            .send_modify(|published| published.state = Some(state.clone()));
         Ok(())
     }
     pub async fn status(&mut self, message: &str, revision: u64) -> Result<()> {
@@ -117,6 +140,10 @@ impl Storage {
         )
         .await?;
         self.last_message = Some((message.to_owned(), revision));
+        self.published.send_modify(|published| {
+            published.message = message.to_owned();
+            published.status_revision = revision;
+        });
         tracing::info!(message, "location status");
         Ok(())
     }
