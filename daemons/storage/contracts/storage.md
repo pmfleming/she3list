@@ -116,7 +116,27 @@ cleanup like an exclusive one.
 Ecosystem caches are allowlisted and active tool processes block cleanup.
 Observation-only roots have independent limits: 100,000 entries/five seconds per
 root, thirty seconds total. Their expected permission exclusions and truncated
-coverage appear on usage rows, separately from cleanup inventory errors.
+coverage appear on usage rows, separately from cleanup inventory errors. An
+observation root inside a root walked before it (a workspace root, the rqlens
+helpers, the agent scratch root or an earlier observation root) is not walked
+again; an observation note says where it is measured.
+
+What no inventory measured. `snapshot.filesystem_used` is the used bytes
+(`blocks − bfree`, reserved blocks included) of the filesystem holding home,
+read when the scan started (0 in snapshots of older versions). `usage` holds
+exactly one row with `remainder: true`, category `not measured`, whose `path`
+is that filesystem's mount point (home's highest ancestor on its device) and
+whose `bytes` are `filesystem_used` less every byte the scan counted on that
+device, never below 0; every other row has `remainder: false`. A byte counts
+once whichever row holds it: hard-linked files by device/inode, trees reached
+again by their root, a band's bytes only in its profile's row, agent sessions
+in the `agent scratch` row. Rows measured on other devices (a candidate root
+on another filesystem) are shown but subtract nothing. So the remainder is
+everything no root covers (system and other users' directories, anything
+outside the configured roots), the shortfall of every `partial` row (a lower
+bound), deleted files still held open and filesystem metadata counted as used.
+Writes while the scan runs move `used` without the walk seeing them, so it is
+approximate to that degree. The panel shows it as what is left, not as a tree.
 Files are revalidated and removed relative to open, non-symlink directory handles;
 new or changed files remain. Directory and lock inodes survive when required:
 Cargo build outputs keep only the lock files at their root (Cargo's three, or

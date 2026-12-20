@@ -5,8 +5,8 @@ use crate::{
         repository, shared_cache_entry, tracked,
     },
     model::{
-        AGENT_SCRATCH, Candidate, Config, Policy, SESSION_IN_USE, Snapshot, Space, Trigger, Usage,
-        now, plan, project_kind, revision,
+        AGENT_SCRATCH, Candidate, Config, NOT_MEASURED, Policy, SESSION_IN_USE, Snapshot, Space,
+        Trigger, Usage, now, plan, project_kind, revision,
     },
     tree::{self, Summary},
     units::{self, Collector, Membership, Unit, UnitScan},
@@ -81,6 +81,7 @@ fn scan_with_observation_budget(
     let started = probes.at;
     let revision = revision();
     let disk = space(&config.home)?;
+    let device = fs::metadata(&config.home)?.dev();
     let mut scanner = Scanner {
         result: Snapshot {
             revision: revision.clone(),
@@ -88,8 +89,12 @@ fn scan_with_observation_budget(
             complete: true,
             filesystem_total: disk.total,
             filesystem_available: disk.available,
+            filesystem_used: disk.used,
             ..Default::default()
         },
+        device,
+        on_device: 0,
+        walked: vec![],
         seen: HashSet::new(),
         measured: HashSet::new(),
         usage: BTreeMap::new(),
@@ -123,6 +128,7 @@ fn scan_with_observation_budget(
     let helpers = config.home.join(RQLENS_HELPERS);
     if helpers.exists() {
         scanner.walk(&helpers, &helpers, "shared", true)?;
+        scanner.walked.push(helpers);
     }
     // Before observation, which would otherwise count it as /tmp.
     if let Some(root) = &config.agent_scratch {
@@ -159,6 +165,13 @@ pub fn space(path: &Path) -> Result<Space> {
 
 struct Scanner<'a> {
     result: Snapshot,
+    // The device of the filesystem holding home, and the bytes counted on it
+    // so far: each entry once, whichever row it counts towards.
+    device: u64,
+    on_device: u64,
+    // Roots walked whole so far. An observation root inside one is measured
+    // there already.
+    walked: Vec<PathBuf>,
     // Files with other hard links already counted. Every other entry can be
     // reached only once, so remembering it would only cost memory.
     seen: HashSet<(u64, u64)>,
@@ -220,6 +233,7 @@ impl Scanner<'_> {
             if !root.exists() {
                 continue;
             }
+            self.walked.push(root.clone());
             if fs::canonicalize(&root)? != root || !owned(&root) {
                 self.error(format!("Skipped unsafe workspace {}", root.display()));
                 continue;
@@ -267,6 +281,7 @@ impl Scanner<'_> {
                 }
             }
         }
+        self.walked.push(root.into());
         self.walk(root, root, AGENT_SCRATCH_USAGE, false)
     }
     // These owners retain deletion policy; this daemon supplies measurement only.
@@ -274,14 +289,34 @@ impl Scanner<'_> {
     // expected private system directories into cleanup inventory failures.
     fn observe(&mut self, roots: &[PathBuf], entries: usize) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(30);
-        for path in roots.iter().filter(|path| path.exists()) {
+        for path in self.observation_roots(roots) {
             self.observation = Some(path.clone());
             self.count = 0;
             self.entry_limit = entries;
             self.deadline = deadline.min(Instant::now() + Duration::from_secs(5));
-            self.walk(path, path, "managed elsewhere", false)?;
+            self.walk(&path, &path, OBSERVED, false)?;
         }
+        self.observation = None;
         Ok(())
+    }
+    // The observation roots that exist and that no root walked before them
+    // holds: one inside another would count its tree a second time, since
+    // only a walk's own root is remembered as counted.
+    fn observation_roots(&mut self, roots: &[PathBuf]) -> Vec<PathBuf> {
+        let mut chosen = vec![];
+        for path in roots.iter().filter(|path| path.exists()) {
+            if let Some(outer) = self.walked.iter().find(|outer| path.starts_with(outer)) {
+                if self.result.observation_notes.len() < 16 {
+                    let (path, outer) = (path.display(), outer.display());
+                    let note = format!("{path} is measured as part of {outer}");
+                    self.result.observation_notes.push(note);
+                }
+                continue;
+            }
+            self.walked.push(path.clone());
+            chosen.push(path.clone());
+        }
+        chosen
     }
     fn finish(self) -> Snapshot {
         let Self {
@@ -289,6 +324,9 @@ impl Scanner<'_> {
             usage,
             partial,
             unreadable,
+            device,
+            on_device,
+            home,
             ..
         } = self;
         result.usage = usage
@@ -299,8 +337,17 @@ impl Scanner<'_> {
                 path,
                 category,
                 bytes,
+                remainder: false,
             })
             .collect();
+        result.usage.push(Usage {
+            path: mount_point(&home, device),
+            category: NOT_MEASURED.into(),
+            bytes: result.filesystem_used.saturating_sub(on_device),
+            partial: false,
+            unreadable: 0,
+            remainder: true,
+        });
         result.usage.sort_by_key(|u| std::cmp::Reverse(u.bytes));
         result
     }
@@ -329,10 +376,15 @@ impl Scanner<'_> {
     }
     fn bytes(&mut self, meta: &Metadata, owner: &Path, category: &str) {
         if self.first(meta) {
-            *self
-                .usage
-                .entry((owner.into(), category.into()))
-                .or_default() += meta.blocks() * 512;
+            let row = (owner.into(), category.into());
+            self.count_bytes(row, meta.dev(), meta.blocks() * 512);
+        }
+    }
+    // Bytes counted once, towards one usage row, on `device`.
+    fn count_bytes(&mut self, row: (PathBuf, String), device: u64, bytes: u64) {
+        *self.usage.entry(row).or_default() += bytes;
+        if device == self.device {
+            self.on_device += bytes;
         }
     }
     // Whether an entry's blocks are counted here. Only a file with other hard
@@ -374,10 +426,9 @@ impl Scanner<'_> {
                 candidate.newest = summary.newest;
                 candidate.fingerprint = summary.fingerprint;
                 candidate.bytes = summary.bytes;
-                *self
-                    .usage
-                    .entry(usage_row(path, project, kind))
-                    .or_default() += summary.bytes;
+                // A candidate's tree is on its own root's device.
+                let device = fs::symlink_metadata(path).map_or(0, |meta| meta.dev());
+                self.count_bytes(usage_row(path, project, kind), device, summary.bytes);
                 self.hold_back(&mut candidate);
             }
             Err(error) => {
@@ -616,6 +667,15 @@ impl Scanner<'_> {
     }
 }
 
+// The category of an observation root's row.
+const OBSERVED: &str = "managed elsewhere";
+// Where the filesystem holding `path` (on `device`) is mounted: its highest
+// ancestor on that device.
+fn mount_point(path: &Path, device: u64) -> PathBuf {
+    let on_device = |p: &&Path| fs::metadata(p).is_ok_and(|meta| meta.dev() == device);
+    let top = path.ancestors().take_while(on_device).last();
+    top.unwrap_or(path).into()
+}
 // The usage row a candidate's bytes count towards. Agent sessions count
 // towards their root's one row rather than a row each.
 const AGENT_SCRATCH_USAGE: &str = "agent scratch";
@@ -756,5 +816,137 @@ mod tests {
         assert!(!limited.observation_notes.is_empty());
         assert!(usage(&limited).0);
         fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // Allocated bytes under `roots`, each inode once: what a complete,
+    // deduplicated inventory of them finds.
+    fn du(roots: &[&std::path::Path]) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        let mut seen = std::collections::HashSet::new();
+        let mut todo: Vec<_> = roots.iter().map(|root| root.to_path_buf()).collect();
+        let mut total = 0;
+        while let Some(path) = todo.pop() {
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if !seen.insert((meta.dev(), meta.ino())) {
+                continue;
+            }
+            total += meta.blocks() * 512;
+            if meta.is_dir() {
+                todo.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            }
+        }
+        total
+    }
+    fn remainder(snapshot: &crate::model::Snapshot) -> &crate::model::Usage {
+        let mut rows = snapshot.usage.iter().filter(|u| u.remainder);
+        let row = rows.next().unwrap();
+        assert!(rows.next().is_none(), "{:?}", snapshot.usage);
+        assert_eq!(row.category, crate::model::NOT_MEASURED);
+        row
+    }
+    // Every row but the remainder: all of it is on the fixture's device.
+    fn rows(snapshot: &crate::model::Snapshot) -> u64 {
+        let rows = snapshot.usage.iter().filter(|u| !u.remainder);
+        rows.map(|u| u.bytes).sum()
+    }
+    // A workspace with a Cargo profile whose units are all cold a month from
+    // now, a file hard-linked between it and an observation root, an agent
+    // session inside another observation root, and an observation root
+    // inside another.
+    struct Accounted {
+        _temp: tempfile::TempDir,
+        config: Config,
+        roots: Vec<std::path::PathBuf>,
+    }
+    fn accounted() -> Accounted {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let projects = home.join("Projects");
+        let profile = projects.join("p/target/debug");
+        let unit = profile.join("build/pkg/0123456789abcdef");
+        fs::create_dir_all(unit.join("fingerprint")).unwrap();
+        fs::create_dir_all(unit.join("out")).unwrap();
+        for lock in [".cargo-lock", ".cargo-build-lock"] {
+            fs::write(profile.join(lock), "").unwrap();
+        }
+        fs::write(unit.join("fingerprint/lib-pkg"), vec![1u8; 9000]).unwrap();
+        fs::write(unit.join("out/libpkg.rlib"), vec![1u8; 70_000]).unwrap();
+        let cache = home.join("cache");
+        fs::create_dir_all(cache.join("inner")).unwrap();
+        fs::write(projects.join("notes"), vec![1u8; 64 * 1024]).unwrap();
+        fs::hard_link(projects.join("notes"), cache.join("inner/alias")).unwrap();
+        let tmp = home.join("tmp");
+        let scratch = tmp.join(format!("claude-{}", crate::caches::uid()));
+        let session = scratch.join("-p/0b0e7c4e-2f5a-4d1e-9a39-6f1c2d3e4f50");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(session.join("output"), vec![1u8; 40_000]).unwrap();
+        fs::write(tmp.join("other"), vec![1u8; 20_000]).unwrap();
+        let config = Config {
+            home,
+            workspace_roots: vec![projects.clone()],
+            observation_roots: vec![cache.clone(), cache.join("inner"), tmp.clone()],
+            agent_scratch: Some(scratch.clone()),
+            policy: Policy::default(),
+        };
+        Accounted {
+            _temp: temp,
+            config,
+            roots: vec![projects, scratch, cache, tmp],
+        }
+    }
+    fn probes(at: u64) -> super::Probes<'static> {
+        super::Probes {
+            activity: &|_| false,
+            proc: std::path::Path::new("/proc"),
+            at,
+            atime: &|_| true,
+        }
+    }
+    const NEXT_MONTH: u64 = 31 * crate::model::DAY;
+    #[test]
+    fn what_no_inventory_measured_is_used_less_each_measured_byte_once() {
+        let fixture = accounted();
+        let at = crate::model::now() + NEXT_MONTH;
+        let cancel = AtomicBool::new(false);
+        let policy = &fixture.config.policy;
+        let snapshot = super::scan_probed(&fixture.config, policy, &cancel, probes(at)).unwrap();
+        let roots: Vec<_> = fixture.roots.iter().map(|p| p.as_path()).collect();
+        let measured = du(&roots);
+        let row = remainder(&snapshot);
+        assert_eq!(snapshot.filesystem_used - row.bytes, measured);
+        // The band's bytes are its profile's, the hard link and the session
+        // count once, and the nested root adds nothing.
+        let band = snapshot.candidates.iter().find(|c| c.kind == "cargo-units");
+        assert!(band.unwrap().bytes >= 70_000, "{:?}", snapshot.candidates);
+        assert_eq!(rows(&snapshot), measured, "{:?}", snapshot.usage);
+        let inner = fixture.config.observation_roots[1].clone();
+        assert!(snapshot.usage.iter().all(|u| u.path != inner));
+        assert!(
+            snapshot
+                .observation_notes
+                .iter()
+                .any(|n| n.contains("measured as part of"))
+        );
+        // The filesystem's mount point names the row.
+        assert!(fixture.config.home.starts_with(&row.path));
+        assert!(!row.partial);
+    }
+    #[test]
+    fn a_partial_observation_root_leaves_its_shortfall_not_measured() {
+        let fixture = accounted();
+        let cancel = AtomicBool::new(false);
+        let policy = &fixture.config.policy;
+        let limited = scan_with_observation_budget(
+            &fixture.config,
+            policy,
+            &cancel,
+            1,
+            probes(crate::model::now()),
+        )
+        .unwrap();
+        let roots: Vec<_> = fixture.roots.iter().map(|p| p.as_path()).collect();
+        let row = remainder(&limited);
+        assert!(limited.usage.iter().any(|u| u.partial));
+        assert_eq!(limited.filesystem_used - row.bytes, rows(&limited));
+        assert!(rows(&limited) < du(&roots));
     }
 }

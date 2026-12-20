@@ -206,6 +206,10 @@ pub struct Snapshot {
     pub complete: bool,
     pub filesystem_total: u64,
     pub filesystem_available: u64,
+    // What the filesystem holding home counted as allocated when the scan
+    // started (blocks − bfree); absent from snapshots of older versions.
+    #[serde(default)]
+    pub filesystem_used: u64,
     pub usage: Vec<Usage>,
     pub candidates: Vec<Candidate>,
     pub errors: Vec<String>,
@@ -238,7 +242,13 @@ pub struct Usage {
     pub partial: bool,
     #[serde(default)]
     pub unreadable: usize,
+    // The row of the filesystem holding home that no inventory measured:
+    // its used bytes less every byte measured on it. Never a tree of its own.
+    #[serde(default)]
+    pub remainder: bool,
 }
+// The remainder row's category.
+pub const NOT_MEASURED: &str = "not measured";
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Candidate {
     pub path: PathBuf,

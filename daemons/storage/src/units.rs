@@ -486,7 +486,8 @@ mod tests {
         assert_eq!(incremental.bytes, session);
         // The bands' bytes are the profile's own: usage counts every block
         // once (the binary's two links once), as without bands.
-        let usage: u64 = snapshot.usage.iter().map(|u| u.bytes).sum();
+        let measured = snapshot.usage.iter().filter(|u| !u.remainder);
+        let usage: u64 = measured.map(|u| u.bytes).sum();
         let projects = profile.config.workspace_roots[0].clone();
         assert_eq!(usage, freed(&projects) + binary, "{:?}", snapshot.usage);
         // Membership: oldest first, never a run unit, a warm unit or
