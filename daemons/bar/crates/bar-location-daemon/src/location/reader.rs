@@ -38,10 +38,41 @@ async fn authorize(
     })
     .await;
     match authorized {
-        Ok(Ok(uid)) => Ok(uid),
-        _ => Err(zbus::fdo::Error::AccessDenied(
-            "Location access requires an active local session".into(),
-        )),
+        Ok(Ok(uid)) => return Ok(uid),
+        // An ordinary refusal is the caller's business; a check that could not
+        // run is a deployment fault the caller's generic denial would hide.
+        Ok(Err(zbus::Error::FDO(error))) if matches!(*error, zbus::fdo::Error::AccessDenied(_)) => {
+        }
+        Ok(Err(error)) => tracing::warn!(%error, action, "polkit authorization check failed"),
+        Err(_) => tracing::warn!(action, "polkit authorization check timed out"),
+    }
+    Err(zbus::fdo::Error::AccessDenied(
+        "Location access requires an active local session".into(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    // polkit only lets root or an action's declared owner check another user's
+    // subject. The authority runs as the D-Bus name owner, so both must agree.
+    #[test]
+    fn shipped_policy_lets_the_service_account_check_every_action() {
+        let policy =
+            include_str!("../../../../packaging/polkit/org.laufan.location-timezone.policy");
+        let bus = include_str!("../../../../packaging/dbus/org.laufan.LocationTimezone.conf");
+        let user = bus
+            .split_once("<policy user=\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(user, _)| user)
+            .expect("bus name owner");
+        let owner = format!(
+            "<annotate key=\"org.freedesktop.policykit.owner\">unix-user:{user}</annotate>"
+        );
+        let actions: Vec<_> = policy.split("<action id=\"").skip(1).collect();
+        assert_eq!(actions.len(), 2);
+        for action in actions {
+            assert!(action.contains(&owner), "action lacks owner: {action}");
+        }
     }
 }
 #[zbus::interface(name = "org.laufan.LocationTimezone")]

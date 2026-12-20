@@ -86,6 +86,7 @@
                 ./protocols
                 ./packaging/systemd
                 ./packaging/dbus
+                ./packaging/polkit
                 ./packaging/licenses
                 ./docs/activity.example.json
               ];

@@ -11,6 +11,9 @@
       <allow_inactive>no</allow_inactive>
       <allow_active>yes</allow_active>
     </defaults>
+    <!-- The authority is not root: without ownership polkit refuses its
+         CheckAuthorization calls for subjects of any other user. -->
+    <annotate key="org.freedesktop.policykit.owner">unix-user:automatic-timezoned</annotate>
   </action>
   <action id="org.laufan.location-timezone.control">
     <description>Choose the current location or resume automatic location</description>
@@ -20,5 +23,8 @@
       <allow_inactive>no</allow_inactive>
       <allow_active>yes</allow_active>
     </defaults>
+    <!-- The authority is not root: without ownership polkit refuses its
+         CheckAuthorization calls for subjects of any other user. -->
+    <annotate key="org.freedesktop.policykit.owner">unix-user:automatic-timezoned</annotate>
   </action>
 </policyconfig>
