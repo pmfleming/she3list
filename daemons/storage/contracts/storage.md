@@ -504,7 +504,15 @@ than the budget and reused rows (under, at and past a day, a clock behind,
 other roots, a quick observation). GC-root fixtures cover every group,
 dangling and unsearchable locations, non-symlinks, the read limit and a
 missing or unreadable auto directory; `storage.getState` is shown to return the
-saved figures and advice while the disk differs. Activity, clock, free-space,
+saved figures and advice while the disk differs. Cleanup fixtures cover
+budgets beside a pinned cache larger than them, a protected one and one in use;
+a pressure run going past a skipped selection, waiting after nothing, a
+shortfall or running out of time, measuring a reused inventory again, stopped
+by SIGTERM, and cleaning from memory on a full disk (bands included); one clock
+for a tend run's scan and cleanup; a band yielding its locks to a build waiting
+on them and stopping at the target; the registry's locks probed once and held
+across its crates; a cleaned cache leaving the candidates until written to; and
+the notes limit. Activity, clock, free-space,
 mount-flag and GC-root location injection is internal Rust composition; no
 CLI, configuration or session API can disable live activity checks or supply a
 free-space reading.
