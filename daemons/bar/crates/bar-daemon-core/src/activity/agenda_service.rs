@@ -15,6 +15,9 @@ impl ActivityService {
         if let Some(store) = store {
             store.shutdown().await?;
         }
+        if let Some(store) = &self.location_store {
+            store.shutdown().await?;
+        }
         Ok(())
     }
     #[cfg(test)]

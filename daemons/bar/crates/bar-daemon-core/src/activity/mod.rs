@@ -11,6 +11,7 @@ pub(crate) mod config;
 pub(crate) mod contract_examples;
 mod day;
 mod ics;
+mod location_store;
 pub(crate) mod locations;
 pub(crate) mod model;
 pub(crate) mod notifications;

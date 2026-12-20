@@ -4,10 +4,10 @@ use super::{
     locations::{Location, home_place, same_place},
     model::{WeatherState, WorldClockState},
 };
-use crate::{location_place::Place, paths::save_json_atomic};
+use crate::location_place::Place;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, path::Path};
+use std::collections::HashSet;
 
 pub(crate) const HOME: &str = "weather:home";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,7 +33,7 @@ impl Catalog {
     pub(crate) fn protected_home() -> Self {
         Self::seed(&ActivityConfig::default())
     }
-    fn seed(config: &ActivityConfig) -> Self {
+    pub(super) fn seed(config: &ActivityConfig) -> Self {
         let mut cities = vec![City {
             id: HOME.into(),
             place: home_place(),
@@ -109,20 +109,7 @@ impl Catalog {
             cities,
         }
     }
-    pub async fn load_or_import(path: &Path, config: &ActivityConfig) -> Result<Self> {
-        // Bounded/no-symlink native reader; missing is the only import condition.
-        let bytes = shelllist_daemon_core::read_bytes_bounded(path, 256 * 1024)?;
-        let value = match bytes {
-            Some(bytes) => serde_json::from_slice(&bytes).context("invalid city store")?,
-            None => Self::seed(config),
-        };
-        value.validate()?;
-        if !path.exists() {
-            save_json_atomic(path, &value).await?;
-        }
-        Ok(value)
-    }
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             self.version == 1 && self.revision > 0 && self.next_id > 0 && self.cities.len() <= 32,
             "unsupported or oversized city store"
@@ -266,11 +253,11 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn durable_import_mutations_and_protected_home() {
+        use super::super::location_store::LocationStore;
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("locations.json");
-        let first = Catalog::load_or_import(&path, &ActivityConfig::default())
-            .await
-            .unwrap();
+        let root = dir.path().join("locations");
+        let open = || LocationStore::open(root.clone(), None, ActivityConfig::default());
+        let (store, first) = open().await.unwrap();
         assert_eq!(first.cities.len(), 1);
         assert!(first.remove(HOME, 1).is_err());
         let mut place = home_place();
@@ -279,34 +266,25 @@ mod tests {
         place.longitude = 4.646;
         let (next, id) = first.add(place, 1).unwrap();
         assert_eq!(next.cities.len(), 2);
-        save_json_atomic(&path, &next).await.unwrap();
-        let loaded = Catalog::load_or_import(&path, &ActivityConfig::default())
-            .await
-            .unwrap();
+        store.save_catalog(next).await.unwrap();
+        store.shutdown().await.unwrap();
+        let (store, loaded) = open().await.unwrap();
         assert_eq!(loaded.revision, 2);
         assert!(loaded.remove(&id, 1).is_err());
         let removed = loaded.remove(&id, 2).unwrap();
-        save_json_atomic(&path, &removed).await.unwrap();
-        assert_eq!(
-            Catalog::load_or_import(&path, &ActivityConfig::default())
-                .await
-                .unwrap()
-                .cities
-                .len(),
-            1
-        );
-        std::fs::write(&path, b"broken").unwrap();
-        assert!(
-            Catalog::load_or_import(&path, &ActivityConfig::default())
-                .await
-                .is_err()
-        );
+        store.save_catalog(removed).await.unwrap();
+        store.shutdown().await.unwrap();
+        assert_eq!(open().await.unwrap().1.cities.len(), 1);
     }
     #[tokio::test]
     async fn home_is_the_catalog_row_not_a_fixed_city() {
+        use super::super::location_store::LocationStore;
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("locations.json");
-        let mut catalog = Catalog::seed(&ActivityConfig::default());
+        let root = dir.path().join("locations");
+        let (store, mut catalog) =
+            LocationStore::open(root.clone(), None, ActivityConfig::default())
+                .await
+                .unwrap();
         catalog.cities[0].place = Place {
             name: "Dublin".into(),
             country: "Ireland".into(),
@@ -315,8 +293,9 @@ mod tests {
             latitude: 53.35,
             longitude: -6.26,
         };
-        save_json_atomic(&path, &catalog).await.unwrap();
-        let loaded = Catalog::load_or_import(&path, &ActivityConfig::default())
+        store.save_catalog(catalog.clone()).await.unwrap();
+        store.shutdown().await.unwrap();
+        let (store, loaded) = LocationStore::open(root, None, ActivityConfig::default())
             .await
             .unwrap();
         assert_eq!(loaded.cities[0].place.name, "Dublin");
@@ -327,14 +306,9 @@ mod tests {
                 "coordinates" => next.cities[0].has_coordinates = false,
                 _ => next.cities[0].id = "city:9".into(),
             }
-            save_json_atomic(&path, &next).await.unwrap();
-            assert!(
-                Catalog::load_or_import(&path, &ActivityConfig::default())
-                    .await
-                    .is_err(),
-                "{broken}"
-            );
+            assert!(store.save_catalog(next).await.is_err(), "{broken}");
         }
+        assert_eq!(store.catalog().await.unwrap().cities, loaded.cities);
         // Being at Home follows the catalog's Home, not Amsterdam.
         let instant = chrono::Utc::now();
         let mut rows = loaded.project(&[], instant);

@@ -113,7 +113,7 @@ pub(crate) struct ActivityService {
     state: StateStore,
     config_path: PathBuf,
     todo_path: PathBuf,
-    catalog_path: PathBuf,
+    location_store: Option<super::location_store::LocationStore>,
     providers: ProviderRegistry,
     refresh_guard: Mutex<()>,
     publication_guard: Mutex<()>,
@@ -147,20 +147,26 @@ impl ActivityService {
             Ok((store, snapshot)) => (Some(store), Some(snapshot), None),
             Err(error) => (None, None, Some(super::agenda::store_unavailable(&error))),
         };
-        let catalog_path = todo_path.with_file_name("locations.json");
+        let catalog_root = todo_path.with_file_name("locations");
+        let legacy_catalog = todo_path.with_file_name("locations.json");
         let catalog_result = async {
-            // Once imported, a malformed calendar config cannot replace saved cities.
-            let config = if tokio::fs::try_exists(&catalog_path).await? {
-                ActivityConfig::default()
-            } else {
+            // The calendar config only seeds a first catalog: once imported, a
+            // malformed config cannot replace saved cities.
+            let seeded = !tokio::fs::try_exists(catalog_root.join("locations.db")).await?
+                && !tokio::fs::try_exists(&legacy_catalog).await?;
+            let config = if seeded {
                 config::load(&config_path).await?
+            } else {
+                ActivityConfig::default()
             };
-            super::catalog::Catalog::load_or_import(&catalog_path, &config).await
+            super::location_store::LocationStore::open(catalog_root, Some(legacy_catalog), config)
+                .await
         }
         .await;
-        let (catalog, catalog_error) = match catalog_result {
-            Ok(catalog) => (Some(catalog), None),
+        let (location_store, catalog, catalog_error) = match catalog_result {
+            Ok((store, catalog)) => (Some(store), Some(catalog), None),
             Err(error) => (
+                None,
                 Some(super::catalog::Catalog::protected_home()),
                 Some(format!("City store unavailable: {error:#}")),
             ),
@@ -177,7 +183,7 @@ impl ActivityService {
             state,
             config_path,
             todo_path,
-            catalog_path,
+            location_store,
             providers: ProviderRegistry::builtins(),
             refresh_guard: Mutex::new(()),
             publication_guard: Mutex::new(()),
@@ -486,9 +492,13 @@ impl ActivityService {
         Ok(())
     }
     async fn save_catalog(&self, catalog: super::catalog::Catalog) -> Result<()> {
-        // A failed durability barrier may have replaced the file. Fence writes
-        // until restart/reload rather than publishing an unconfirmed revision.
-        if let Err(error) = crate::paths::save_json_atomic(&self.catalog_path, &catalog).await {
+        // A failed commit may still have landed. Fence writes until restart
+        // rather than publishing an unconfirmed revision.
+        let saved = match &self.location_store {
+            Some(store) => store.save_catalog(catalog.clone()).await,
+            None => Err(anyhow::anyhow!("City store unavailable")),
+        };
+        if let Err(error) = saved {
             let mut data = self.data.write().await;
             data.catalog_error = Some(format!("City save unconfirmed: {error:#}"));
             return Err(error);
@@ -1069,9 +1079,11 @@ mod tests {
         place.latitude = 52.38;
         place.longitude = 4.64;
         let id = service.add_city(place, 1).await.unwrap();
+        // The store has one owner: release it as a restart would.
         {
             let _guard = service.refresh_guard.lock().await;
         }
+        service.shutdown().await.unwrap();
         std::fs::write(directory.path().join("activity.json"), b"bad-calendar-json").unwrap();
         let reopened = service_in(&directory).await;
         assert!(
@@ -1081,7 +1093,10 @@ mod tests {
                 .await
         );
         reopened.remove_city(&id, 2).await.unwrap();
-        std::fs::write(directory.path().join("locations.json"), b"broken").unwrap();
+        reopened.shutdown().await.unwrap();
+        let database = directory.path().join("locations/locations.db");
+        std::fs::write(&database, b"broken").unwrap();
+        let _ = std::fs::remove_file(database.with_extension("db-wal"));
         let broken = service_in(&directory).await;
         let snapshot = broken.state.read(|s| s.activity.clone()).await;
         let home = snapshot.locations.iter().find(|c| c.home).unwrap();

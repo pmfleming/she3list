@@ -1,0 +1,544 @@
+//! Private Turso store for saved cities, their last forecasts and the
+//! accepted-location log. One worker thread owns the only connection.
+use super::{
+    catalog::{Catalog, City, HOME},
+    config::ActivityConfig,
+};
+use crate::location_place::Place;
+use anyhow::{Context, Result, anyhow, ensure};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::Write,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tokio::sync::{mpsc, oneshot};
+use turso::{Connection, params};
+
+const APPLICATION_ID: i64 = 0x4c4f4354;
+const VERSION: i64 = 1;
+const LEGACY: &str = "legacy-locations-v1";
+const SCHEMA: &str = "
+CREATE TABLE store_meta(
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ revision INTEGER NOT NULL CHECK(revision>0),
+ next_id INTEGER NOT NULL CHECK(next_id>0)
+) STRICT;
+CREATE TABLE cities(
+ id TEXT PRIMARY KEY CHECK(length(id) BETWEEN 1 AND 240 AND id<>'current-location'),
+ name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 240),
+ country TEXT NOT NULL CHECK(length(country)<=240),
+ region TEXT NOT NULL CHECK(length(region)<=240),
+ timezone TEXT NOT NULL CHECK(length(timezone) BETWEEN 1 AND 64),
+ latitude REAL NOT NULL CHECK(latitude BETWEEN -90 AND 90),
+ longitude REAL NOT NULL CHECK(longitude BETWEEN -180 AND 180),
+ has_coordinates INTEGER NOT NULL CHECK(has_coordinates IN (0,1)),
+ weather INTEGER NOT NULL CHECK(weather IN (0,1)),
+ home INTEGER NOT NULL CHECK(home IN (0,1)),
+ position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 31),
+ CHECK(home=0 OR (has_coordinates=1 AND weather=1))
+) STRICT;
+CREATE UNIQUE INDEX cities_one_home ON cities(home) WHERE home=1;
+CREATE UNIQUE INDEX cities_position ON cities(position);
+CREATE TABLE forecasts(
+ city_id TEXT PRIMARY KEY CHECK(length(city_id) BETWEEN 1 AND 240),
+ fetched_unix_ms INTEGER NOT NULL CHECK(fetched_unix_ms>=0),
+ payload BLOB NOT NULL CHECK(length(payload)<=1048576)
+) STRICT;
+CREATE TABLE location_log(
+ id INTEGER PRIMARY KEY,
+ accepted_unix_ms INTEGER NOT NULL CHECK(accepted_unix_ms>0),
+ timezone TEXT NOT NULL CHECK(length(timezone) BETWEEN 1 AND 64),
+ latitude REAL NOT NULL CHECK(latitude BETWEEN -90 AND 90),
+ longitude REAL NOT NULL CHECK(longitude BETWEEN -180 AND 180),
+ source TEXT NOT NULL CHECK(source IN ('ip','non_ip','manual','unknown')),
+ accuracy_meters REAL CHECK(accuracy_meters IS NULL OR accuracy_meters>=0),
+ mode TEXT CHECK(mode IS NULL OR mode IN ('automatic','manual'))
+) STRICT;
+CREATE INDEX location_log_accepted ON location_log(accepted_unix_ms);
+CREATE TABLE migrations(
+ name TEXT PRIMARY KEY,
+ fingerprint TEXT NOT NULL,
+ payload BLOB NOT NULL CHECK(length(payload)<=262144)
+) STRICT;
+";
+
+fn fingerprint(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn private_file(path: &Path, create: bool, exclusive: bool) -> Result<File> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        ensure!(
+            meta.is_file() && !meta.file_type().is_symlink(),
+            "unsafe location store file {}",
+            path.display()
+        );
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(create)
+        .create_new(exclusive)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.uid() == rustix::process::geteuid().as_raw() && meta.nlink() == 1,
+        "unsafe location store file ownership or hardlinks"
+    );
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
+// Released after the connection and database fields have closed.
+struct Ownership(File);
+impl Drop for Ownership {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!(%error, "location store ownership unlock failed");
+        }
+    }
+}
+
+pub(super) struct Database {
+    conn: Connection,
+    _database: turso::Database,
+    _file: File,
+    _ownership: Ownership,
+    root: PathBuf,
+    /// A commit whose outcome is unknown fences every later write.
+    blocked: bool,
+}
+
+impl Database {
+    async fn open(root: &Path, legacy: Option<&Path>, seed: &ActivityConfig) -> Result<Self> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root)?;
+        let meta = fs::symlink_metadata(root)?;
+        ensure!(
+            meta.is_dir()
+                && !meta.file_type().is_symlink()
+                && meta.uid() == rustix::process::geteuid().as_raw(),
+            "unsafe location store directory"
+        );
+        fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
+        let lock = private_file(&root.join("locations.db.lock"), true, false)?;
+        lock.try_lock().context("location store already owned")?;
+        let ownership = Ownership(lock);
+        let path = root.join("locations.db");
+        let (file, fresh) = match fs::symlink_metadata(&path) {
+            Ok(_) => (private_file(&path, false, false)?, false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (private_file(&path, false, true)?, true)
+            }
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            fresh || file.metadata()?.len() > 0 || root.join("locations.db-wal").try_exists()?,
+            "preexisting empty location store; preserve for recovery"
+        );
+        for suffix in ["locations.db-wal", "locations.db-shm"] {
+            if root.join(suffix).try_exists()? {
+                drop(private_file(&root.join(suffix), false, false)?);
+            }
+        }
+        let database = turso::Builder::new_local(
+            path.to_str()
+                .ok_or_else(|| anyhow!("non-UTF8 location store path"))?,
+        )
+        .with_io(turso::IoBackend::Syscall)
+        .experimental_multiprocess_wal(true)
+        .build()
+        .await?;
+        let opened = fs::symlink_metadata(&path)?;
+        let held = file.metadata()?;
+        ensure!(
+            opened.is_file() && opened.ino() == held.ino() && opened.dev() == held.dev(),
+            "location store changed while opening"
+        );
+        let conn = database.connect()?;
+        conn.execute_batch("PRAGMA synchronous=FULL; PRAGMA cache_size=-2048;")
+            .await?;
+        let mut db = Self {
+            conn,
+            _database: database,
+            _file: file,
+            _ownership: ownership,
+            root: root.to_owned(),
+            blocked: false,
+        };
+        if fresh {
+            db.conn
+                .transactional_batch(
+                    format!(
+                        "{SCHEMA} PRAGMA application_id={APPLICATION_ID}; PRAGMA user_version={VERSION};"
+                    )
+                    .split(';')
+                    .filter(|s| !s.trim().is_empty()),
+                    turso::transaction::TransactionBehavior::Immediate,
+                )
+                .await?;
+        } else {
+            ensure!(
+                db.integer("PRAGMA application_id").await? == APPLICATION_ID
+                    && db.integer("PRAGMA user_version").await? == VERSION,
+                "unsupported location store identity or schema; preserve for recovery"
+            );
+        }
+        db.adopt(legacy, seed).await?;
+        db.catalog().await?.validate()?;
+        db.harden_sidecars()?;
+        tracing::info!(path = %path.display(), engine = "turso", engine_version = "0.8.3",
+            schema_version = VERSION, created = fresh, "location store opened");
+        Ok(db)
+    }
+
+    async fn integer(&self, sql: &str) -> Result<i64> {
+        Ok(self
+            .conn
+            .query(sql, ())
+            .await?
+            .next()
+            .await?
+            .context("missing scalar")?
+            .get(0)?)
+    }
+
+    fn harden_sidecars(&self) -> Result<()> {
+        for suffix in ["locations.db-wal", "locations.db-shm"] {
+            let path = self.root.join(suffix);
+            match fs::symlink_metadata(&path) {
+                Ok(_) => drop(private_file(&path, false, false)?),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Run `work` in one immediate transaction. A failed commit's outcome is
+    /// unknown: it is never replayed, and later writes are refused.
+    async fn transaction<T>(
+        &mut self,
+        work: impl AsyncFnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        ensure!(
+            !self.blocked,
+            "location store fenced after an unconfirmed write; restart required"
+        );
+        self.conn.execute("BEGIN IMMEDIATE", ()).await?;
+        let result = work(&self.conn).await;
+        let result = match result {
+            Ok(value) => match self.conn.execute("COMMIT", ()).await {
+                Ok(_) => Ok(value),
+                Err(error) => {
+                    self.blocked = true;
+                    Err(error.into())
+                }
+            },
+            Err(error) => Err(error),
+        };
+        if result.is_err()
+            && !self.conn.is_autocommit().unwrap_or(false)
+            && self.conn.execute("ROLLBACK", ()).await.is_err()
+        {
+            self.blocked = true;
+        }
+        if let Err(error) = self.harden_sidecars() {
+            self.blocked = true;
+            return Err(error).context("location store sidecar protection failed");
+        }
+        result
+    }
+
+    /// Import the legacy JSON catalog once, or seed a new one. The legacy file
+    /// is kept, with a private copy named by its hash beside the database.
+    async fn adopt(&mut self, legacy: Option<&Path>, seed: &ActivityConfig) -> Result<()> {
+        let bytes = match legacy.map(fs::read) {
+            Some(Ok(bytes)) => Some(bytes),
+            Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Some(Err(error)) => return Err(error).context("read legacy city store"),
+            None => None,
+        };
+        let hash = bytes
+            .as_deref()
+            .map(fingerprint)
+            .unwrap_or_else(|| "missing".into());
+        let previous = self
+            .conn
+            .query("SELECT fingerprint FROM migrations WHERE name=?", [LEGACY])
+            .await?
+            .next()
+            .await?;
+        if let Some(row) = previous {
+            let previous: String = row.get(0)?;
+            // Moving the original away is fine; changed content is not a second import.
+            ensure!(
+                bytes.is_none() || previous == hash,
+                "legacy city store changed after import; explicit reconciliation required"
+            );
+            return Ok(());
+        }
+        let catalog = match &bytes {
+            Some(bytes) => {
+                ensure!(bytes.len() <= 256 * 1024, "legacy city store too large");
+                let catalog: Catalog = serde_json::from_slice(bytes)
+                    .context("invalid legacy city store; original preserved")?;
+                catalog.validate()?;
+                catalog
+            }
+            None => Catalog::seed(seed),
+        };
+        if let Some(bytes) = &bytes {
+            let backup = self.root.join(format!("legacy-locations-{hash}.json"));
+            if backup.try_exists()? {
+                ensure!(fs::read(&backup)? == *bytes, "legacy city backup mismatch");
+                drop(private_file(&backup, false, false)?);
+            } else {
+                let mut file = private_file(&backup, false, true)?;
+                file.write_all(bytes)?;
+                file.sync_all()?;
+                File::open(&self.root)?.sync_all()?;
+            }
+        }
+        let payload = bytes.unwrap_or_default();
+        self.transaction(async |conn| {
+            write_catalog(conn, &catalog).await?;
+            conn.execute(
+                "INSERT INTO migrations VALUES(?,?,?)",
+                params![LEGACY, hash, payload],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn catalog(&self) -> Result<Catalog> {
+        let mut meta = self
+            .conn
+            .query("SELECT revision,next_id FROM store_meta WHERE id=1", ())
+            .await?;
+        let row = meta
+            .next()
+            .await?
+            .context("location store metadata missing")?;
+        let (revision, next_id): (i64, i64) = (row.get(0)?, row.get(1)?);
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT id,name,country,region,timezone,latitude,longitude,has_coordinates,weather,home FROM cities ORDER BY position",
+                (),
+            )
+            .await?;
+        let mut cities = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let id: String = row.get(0)?;
+            let home = row.get::<i64>(9)? == 1;
+            ensure!(home == (id == HOME), "Home row and Home identity disagree");
+            cities.push(City {
+                id,
+                place: Place {
+                    name: row.get(1)?,
+                    country: row.get(2)?,
+                    region: row.get(3)?,
+                    timezone: row.get(4)?,
+                    latitude: row.get(5)?,
+                    longitude: row.get(6)?,
+                },
+                has_coordinates: row.get::<i64>(7)? == 1,
+                weather: row.get::<i64>(8)? == 1,
+            });
+        }
+        let catalog = Catalog {
+            version: 1,
+            revision: u64::try_from(revision)?,
+            next_id: u64::try_from(next_id)?,
+            cities,
+        };
+        catalog.validate()?;
+        Ok(catalog)
+    }
+
+    async fn save_catalog(&mut self, catalog: Catalog) -> Result<()> {
+        catalog.validate()?;
+        self.transaction(async |conn| write_catalog(conn, &catalog).await)
+            .await
+    }
+
+    async fn checkpoint(&self) -> Result<()> {
+        let mut rows = self
+            .conn
+            .query("PRAGMA wal_checkpoint(TRUNCATE)", ())
+            .await?;
+        let row = rows.next().await?.context("missing checkpoint result")?;
+        ensure!(row.get::<i64>(0)? == 0, "location store checkpoint busy");
+        self.harden_sidecars()
+    }
+}
+
+/// Replace the catalog rows and metadata; the caller owns the transaction.
+async fn write_catalog(conn: &Connection, catalog: &Catalog) -> Result<()> {
+    conn.execute("DELETE FROM cities", ()).await?;
+    conn.execute("DELETE FROM store_meta", ()).await?;
+    conn.execute(
+        "INSERT INTO store_meta VALUES(1,?,?)",
+        params![
+            i64::try_from(catalog.revision)?,
+            i64::try_from(catalog.next_id)?
+        ],
+    )
+    .await?;
+    for (position, city) in catalog.cities.iter().enumerate() {
+        let place = &city.place;
+        conn.execute(
+            "INSERT INTO cities VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                city.id.clone(),
+                place.name.clone(),
+                place.country.clone(),
+                place.region.clone(),
+                place.timezone.clone(),
+                place.latitude,
+                place.longitude,
+                i64::from(city.has_coordinates),
+                i64::from(city.weather),
+                i64::from(city.id == HOME),
+                i64::try_from(position)?
+            ],
+        )
+        .await?;
+    }
+    // Forecasts of removed cities go with them; the current location's stays.
+    conn.execute(
+        "DELETE FROM forecasts WHERE city_id<>'current-location' AND city_id NOT IN (SELECT id FROM cities)",
+        (),
+    )
+    .await?;
+    let homes = conn
+        .query("SELECT count(*) FROM cities WHERE home=1", ())
+        .await?
+        .next()
+        .await?
+        .context("missing Home count")?
+        .get::<i64>(0)?;
+    ensure!(homes == 1, "exactly one Home is required");
+    Ok(())
+}
+
+type Job = Box<dyn FnOnce(&mut Database) + Send>;
+enum Command {
+    Job(Job),
+    Shutdown(oneshot::Sender<Result<()>>),
+}
+
+/// The session's handle on the location store; cheap to clone.
+#[derive(Clone)]
+pub(crate) struct LocationStore {
+    sender: Arc<mpsc::Sender<Command>>,
+}
+
+impl LocationStore {
+    /// Open (creating if needed) the store under `root`, importing `legacy`
+    /// once, and return it with the saved catalog.
+    pub(crate) async fn open(
+        root: PathBuf,
+        legacy: Option<PathBuf>,
+        seed: ActivityConfig,
+    ) -> Result<(Self, Catalog)> {
+        let (sender, mut receiver) = mpsc::channel::<Command>(16);
+        let (ready_tx, ready_rx) = oneshot::channel();
+        std::thread::Builder::new()
+            .name("location-database".into())
+            .spawn(move || {
+                let opened = futures::executor::block_on(async {
+                    let db = Database::open(&root, legacy.as_deref(), &seed).await?;
+                    let catalog = db.catalog().await?;
+                    Ok::<_, anyhow::Error>((db, catalog))
+                });
+                let mut db = match opened {
+                    Ok((db, catalog)) => {
+                        let _ = ready_tx.send(Ok(catalog));
+                        db
+                    }
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(error));
+                        return;
+                    }
+                };
+                let mut shutdowns = Vec::new();
+                while let Some(command) = receiver.blocking_recv() {
+                    match command {
+                        Command::Job(job) => job(&mut db),
+                        Command::Shutdown(reply) => {
+                            receiver.close();
+                            shutdowns.push(reply);
+                        }
+                    }
+                }
+                let result = futures::executor::block_on(db.checkpoint());
+                let message = result.as_ref().err().map(ToString::to_string);
+                drop(db);
+                for reply in shutdowns {
+                    let _ = reply.send(match &message {
+                        Some(error) => Err(anyhow!(error.clone())),
+                        None => Ok(()),
+                    });
+                }
+            })?;
+        let catalog = ready_rx
+            .await
+            .map_err(|_| anyhow!("location store worker startup failed"))??;
+        Ok((
+            Self {
+                sender: Arc::new(sender),
+            },
+            catalog,
+        ))
+    }
+
+    async fn call<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(Command::Job(Box::new(move |db| {
+                let _ = tx.send(operation(db));
+            })))
+            .await
+            .map_err(|_| anyhow!("location store worker closed"))?;
+        rx.await
+            .map_err(|_| anyhow!("location store worker failed; outcome unknown"))?
+    }
+
+    pub(crate) async fn save_catalog(&self, catalog: Catalog) -> Result<()> {
+        self.call(move |db| futures::executor::block_on(db.save_catalog(catalog)))
+            .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn catalog(&self) -> Result<Catalog> {
+        self.call(|db| futures::executor::block_on(db.catalog()))
+            .await
+    }
+
+    pub(crate) async fn shutdown(&self) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        self.sender
+            .send(Command::Shutdown(tx))
+            .await
+            .map_err(|_| anyhow!("location store worker closed"))?;
+        rx.await
+            .map_err(|_| anyhow!("location store worker shutdown failed"))?
+    }
+}
+
+#[cfg(test)]
+mod tests;
