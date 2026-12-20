@@ -171,6 +171,21 @@ impl ActivityService {
                 Some(format!("City store unavailable: {error:#}")),
             ),
         };
+        // The last readings survive a restart, so a cold start with the provider
+        // unreachable still shows them (with their age) until they expire.
+        let weather_locations = match &location_store {
+            Some(store) => store.forecasts().await.unwrap_or_else(|error| {
+                tracing::warn!(error = %format!("{error:#}"), "stored forecasts unavailable");
+                Vec::new()
+            }),
+            None => Vec::new(),
+        };
+        let weather_locations = weather::restored(weather_locations, unix_ms());
+        let weather = weather_locations
+            .iter()
+            .find(|weather| weather.home)
+            .cloned()
+            .unwrap_or_default();
         let service = Arc::new(Self {
             data: RwLock::new(ActivityData {
                 agenda_store,
@@ -178,6 +193,8 @@ impl ActivityService {
                 todo_error,
                 catalog,
                 catalog_error,
+                weather,
+                weather_locations,
                 ..ActivityData::default()
             }),
             state,
@@ -421,6 +438,7 @@ impl ActivityService {
             return;
         }
         let mut cached = self.data.read().await.weather_locations.clone();
+        let before = cached.clone();
         let now = unix_ms();
         let forecasts = futures::future::join_all(locations.iter().map(|location| {
             // Config validation guarantees unique IDs. Move each cached forecast
@@ -452,9 +470,17 @@ impl ActivityService {
             .or_else(|| forecasts.first())
             .cloned()
             .unwrap_or_default();
-        let mut data = self.data.write().await;
-        data.weather = primary;
-        data.weather_locations = forecasts;
+        let fetched = weather::fetched(&before, &forecasts);
+        {
+            let mut data = self.data.write().await;
+            data.weather = primary;
+            data.weather_locations = forecasts;
+        }
+        if let (Some(store), false) = (&self.location_store, fetched.is_empty())
+            && let Err(error) = store.save_forecasts(fetched).await
+        {
+            tracing::warn!(error = %format!("{error:#}"), "forecast not saved");
+        }
     }
 
     pub(crate) async fn add_city(
@@ -1149,6 +1175,51 @@ mod tests {
         drop(stuck);
         monitor.abort();
         let _ = monitor.await;
+    }
+
+    #[tokio::test]
+    async fn the_last_forecast_survives_a_restart_until_it_expires() {
+        let directory = tempdir().unwrap();
+        let service = service_in(&directory).await;
+        let store = service.location_store.clone().unwrap();
+        let now = crate::time::unix_ms_i64();
+        let reading = |updated: i64| crate::activity::model::WeatherState {
+            id: crate::activity::catalog::HOME.into(),
+            home: true,
+            available: true,
+            timezone: "Europe/Amsterdam".into(),
+            latitude: 52.3676,
+            longitude: 4.9041,
+            temperature_c: 7.5,
+            updated_unix_ms: updated,
+            ..Default::default()
+        };
+        store
+            .save_forecasts(vec![reading(now - 600_000)])
+            .await
+            .unwrap();
+        service.shutdown().await.unwrap();
+        // The provider is unreachable in unit fixtures: this is a cold start.
+        let restarted = service_in(&directory).await;
+        let weather = restarted.state.read(|s| s.activity.weather.clone()).await;
+        assert!(weather.available);
+        assert_eq!(weather.temperature_c, 7.5);
+        assert_eq!(weather.updated_unix_ms, now - 600_000);
+        let home = restarted
+            .state
+            .read(|s| s.activity.locations.iter().find(|l| l.home).cloned())
+            .await
+            .unwrap();
+        assert_eq!(home.weather.unwrap().temperature_c, 7.5);
+        let store = restarted.location_store.clone().unwrap();
+        store
+            .save_forecasts(vec![reading(now - 7 * 3_600_000)])
+            .await
+            .unwrap();
+        restarted.shutdown().await.unwrap();
+        let expired = service_in(&directory).await;
+        assert!(!expired.state.read(|s| s.activity.weather.available).await);
+        expired.shutdown().await.unwrap();
     }
 
     #[tokio::test]

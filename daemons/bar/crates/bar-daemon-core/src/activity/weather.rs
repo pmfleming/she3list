@@ -107,6 +107,30 @@ pub(super) async fn cached_or_fetch(
     }
 }
 
+/// Readings loaded from the store: those past the age limit are history.
+pub(super) fn restored(mut forecasts: Vec<WeatherState>, now: i64) -> Vec<WeatherState> {
+    for forecast in &mut forecasts {
+        forecast.available &= now.saturating_sub(forecast.updated_unix_ms) <= MAX_READING_AGE_MS;
+    }
+    forecasts
+}
+
+/// Readings a refresh fetched (rather than kept), which are worth saving.
+pub(super) fn fetched(before: &[WeatherState], after: &[WeatherState]) -> Vec<WeatherState> {
+    after
+        .iter()
+        .filter(|forecast| {
+            forecast.available
+                && forecast.error.is_none()
+                && !before.iter().any(|previous| {
+                    previous.id == forecast.id
+                        && previous.updated_unix_ms == forecast.updated_unix_ms
+                })
+        })
+        .cloned()
+        .collect()
+}
+
 pub(crate) async fn fetch(config: &WeatherConfig) -> Result<WeatherState> {
     forecast_request(&reqwest::Client::new(), config)
         .send()
@@ -256,7 +280,7 @@ fn condition(code: u16) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_READING_AGE_MS, cached_or_fetch};
+    use super::{MAX_READING_AGE_MS, cached_or_fetch, fetched, restored};
     use crate::activity::{config::WeatherConfig, model::WeatherState};
 
     #[tokio::test]
@@ -303,5 +327,40 @@ mod tests {
         })
         .await;
         assert!(cached.error.is_none());
+    }
+
+    #[test]
+    fn only_fetched_readings_are_saved_and_old_restored_ones_expire() {
+        let now = 1_766_400_000_000;
+        let reading = |id: &str, updated: i64| WeatherState {
+            id: id.into(),
+            available: true,
+            updated_unix_ms: updated,
+            ..Default::default()
+        };
+        let before = vec![reading("a", now - 60_000), reading("b", now - 3_600_000)];
+        let mut failed = reading("c", now);
+        failed.error = Some("timed out".into());
+        let after = vec![
+            reading("a", now - 60_000),
+            reading("b", now),
+            failed,
+            reading("d", now),
+        ];
+        let ids: Vec<_> = fetched(&before, &after).into_iter().map(|w| w.id).collect();
+        assert_eq!(
+            ids,
+            ["b", "d"],
+            "kept readings and failures are not rewritten"
+        );
+        let restored = restored(
+            vec![
+                reading("a", now - 60_000),
+                reading("b", now - MAX_READING_AGE_MS - 1),
+            ],
+            now,
+        );
+        assert!(restored[0].available);
+        assert!(!restored[1].available);
     }
 }

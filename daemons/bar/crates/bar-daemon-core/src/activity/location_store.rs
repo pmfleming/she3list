@@ -3,6 +3,7 @@
 use super::{
     catalog::{Catalog, City, HOME},
     config::ActivityConfig,
+    model::WeatherState,
 };
 use crate::location_place::Place;
 use anyhow::{Context, Result, anyhow, ensure};
@@ -372,6 +373,55 @@ impl Database {
             .await
     }
 
+    /// Replace each city's stored forecast with a fresh reading, together.
+    async fn save_forecasts(&mut self, forecasts: Vec<WeatherState>) -> Result<()> {
+        let mut rows = Vec::new();
+        for mut forecast in forecasts {
+            // Presentation is recomputed on load; only the reading is kept.
+            forecast.display = serde_json::Value::Null;
+            for hour in &mut forecast.hourly {
+                hour.display = serde_json::Value::Null;
+            }
+            for day in &mut forecast.daily {
+                day.display = serde_json::Value::Null;
+            }
+            rows.push((
+                forecast.id.clone(),
+                forecast.updated_unix_ms.max(0),
+                serde_json::to_vec(&forecast)?,
+            ));
+        }
+        self.transaction(async |conn| {
+            for (id, fetched, payload) in rows {
+                conn.execute(
+                    "INSERT INTO forecasts VALUES(?,?,?) ON CONFLICT(city_id) DO UPDATE SET fetched_unix_ms=excluded.fetched_unix_ms, payload=excluded.payload",
+                    params![id, fetched, payload],
+                )
+                .await?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn forecasts(&self) -> Result<Vec<WeatherState>> {
+        let mut rows = self
+            .conn
+            .query("SELECT city_id,payload FROM forecasts ORDER BY city_id", ())
+            .await?;
+        let mut forecasts = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let id: String = row.get(0)?;
+            let payload: Vec<u8> = row.get(1)?;
+            // One unreadable row must not hide the others.
+            match serde_json::from_slice::<WeatherState>(&payload) {
+                Ok(forecast) if forecast.id == id => forecasts.push(forecast),
+                Ok(_) | Err(_) => tracing::warn!(city = %id, "stored forecast unreadable; skipped"),
+            }
+        }
+        Ok(forecasts)
+    }
+
     async fn checkpoint(&self) -> Result<()> {
         let mut rows = self
             .conn
@@ -520,6 +570,16 @@ impl LocationStore {
 
     pub(crate) async fn save_catalog(&self, catalog: Catalog) -> Result<()> {
         self.call(move |db| futures::executor::block_on(db.save_catalog(catalog)))
+            .await
+    }
+
+    pub(crate) async fn save_forecasts(&self, forecasts: Vec<WeatherState>) -> Result<()> {
+        self.call(move |db| futures::executor::block_on(db.save_forecasts(forecasts)))
+            .await
+    }
+
+    pub(crate) async fn forecasts(&self) -> Result<Vec<WeatherState>> {
+        self.call(|db| futures::executor::block_on(db.forecasts()))
             .await
     }
 
