@@ -825,6 +825,107 @@ mod tests {
     }
 
     #[test]
+    fn a_band_lets_a_waiting_build_in_between_slices_and_stops_there() {
+        use std::sync::mpsc;
+        let profile = Profile::modern();
+        let policy = armed();
+        let snapshot = inventory(&profile, &policy);
+        // Once the first unit is gone a build starts and waits for the
+        // profile's first lock, as Cargo does when it finds it taken.
+        let first = profile.path.join("build/app/0000000000000002");
+        let lock = profile.path.join(".cargo-build-lock");
+        let (got, locked) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(Some(held));
+        let build = std::cell::RefCell::new(None);
+        let expired = |_| {
+            if !first.exists()
+                && let Some(held) = held.lock().unwrap().take()
+            {
+                let (lock, got) = (lock.clone(), got.clone());
+                build.replace(Some(std::thread::spawn(move || {
+                    let file = fs::File::open(lock).unwrap();
+                    rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive).unwrap();
+                    got.send(()).unwrap();
+                    held.recv().unwrap();
+                })));
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            false
+        };
+        // Every unit is a slice of its own here.
+        let run = {
+            let _operation = state::lock(&profile.config).unwrap();
+            let cleanup = Cleanup {
+                activity: &|_| false,
+                available: &|_| Ok(u64::MAX),
+                expired: &expired,
+                slice: Duration::ZERO,
+                ..Cleanup::live(&profile.config)
+            };
+            let cancel = AtomicBool::new(false);
+            let run = cleanup.run(
+                &policy,
+                &snapshot,
+                Trigger::Shutdown,
+                &cancel,
+                60,
+                profile.at,
+            );
+            run.unwrap()
+        };
+        locked.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!first.exists());
+        for unit in [COLD[0], COLD[2]] {
+            assert!(profile.path.join(unit).exists(), "{unit}");
+        }
+        assert!(
+            noted(
+                &run,
+                "removed 1 of 3 units; then yielded the profile to a build"
+            ),
+            "{:?}",
+            run.details
+        );
+        release.send(()).unwrap();
+        build.take().unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn a_pressure_run_stops_inside_a_band_once_the_target_is_reached() {
+        let profile = Profile::modern();
+        // The profile itself was used an hour ago: free space never selects
+        // it whole, so only its bands free space here.
+        profile.write("libp.rlib");
+        profile.read_at("libp.rlib", profile.at - 3600);
+        let policy = armed();
+        let snapshot = inventory(&profile, &policy);
+        let first = profile.path.join("build/app/0000000000000002");
+        let available = |_: &Path| Ok(if first.exists() { GIB } else { 1000 * GIB });
+        let _operation = state::lock(&profile.config).unwrap();
+        let cleanup = Cleanup {
+            activity: &|_| false,
+            available: &available,
+            ..Cleanup::live(&profile.config)
+        };
+        let cancel = AtomicBool::new(false);
+        let run = cleanup.run(
+            &policy,
+            &snapshot,
+            Trigger::Pressure,
+            &cancel,
+            60,
+            profile.at,
+        );
+        let run = run.unwrap();
+        assert_eq!(run.skipped, 0, "{:?}", run.details);
+        assert!(!first.exists());
+        for unit in [COLD[0], COLD[2]] {
+            assert!(profile.path.join(unit).exists(), "{unit}");
+        }
+    }
+
+    #[test]
     fn with_unit_pruning_off_bands_are_shown_and_never_selected() {
         let profile = Profile::modern();
         let policy = Policy {

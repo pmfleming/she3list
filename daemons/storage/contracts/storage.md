@@ -342,7 +342,15 @@ unit bound old at the cleanup's time and it holds no `run/`: files under its
 handles), its empty directories, the unit directory itself, and a package
 directory its last unit left empty. A unit that fails a check is skipped and the
 band goes on; a band with skipped units counts once in `skipped`, with one note
-"<band>: removed X of Y units, skipped Z; first: <unit>: <why>". The profile
+"<band>: removed X of Y units, skipped Z; first: <unit>: <why>". Between units
+the band stops for the time limit, cancellation and, on a pressure run, actual
+free space at the target. It holds the profile's locks at most 2 seconds in one
+go, so thousands of units never keep a build out for minutes: then it lets go
+of every lock for 100 ms, which wakes a Cargo waiting on one, and takes them
+again, every unit check unchanged. When they cannot be taken again the band
+stops there, counts once in `skipped` and notes "<band>: removed X of Y units;
+then yielded the profile to a build: <why>"; the rest wait for the next
+cleanup. The profile
 root, `build/`, `incremental/` and every lock inode stay. A band is never an
 interrupted removal: one stopped by the time limit simply has fewer units at
 the next scan, and a band inside a profile being finished is left alone.

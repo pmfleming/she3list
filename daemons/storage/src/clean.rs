@@ -250,7 +250,14 @@ struct Pruned {
     skipped: usize,
     // Why the first skipped unit was skipped.
     first: Option<String>,
+    // Why the profile's locks could not be taken again after a slice.
+    yielded: Option<String>,
 }
+// How long a band holds its profile's locks in one go, and how long it lets
+// go of them between slices: Cargo waits on a lock it finds taken, and a
+// waiting build is woken when it is released.
+const SLICE: Duration = Duration::from_secs(2);
+const PAUSE: Duration = Duration::from_millis(100);
 // The tree is not the one interrupted: forget the resumption, delete nothing.
 #[derive(Debug)]
 struct Stale(&'static str);
@@ -407,6 +414,8 @@ pub(crate) struct Cleanup<'a> {
     // Where this user's processes are listed; an agent session one of them
     // uses is refused.
     pub(crate) proc: &'a Path,
+    // How long a band holds its profile's locks in one go.
+    pub(crate) slice: Duration,
 }
 fn past(deadline: Instant) -> bool {
     Instant::now() >= deadline
@@ -424,6 +433,7 @@ impl<'a> Cleanup<'a> {
             expired: &past,
             available: &live_available,
             proc: Path::new("/proc"),
+            slice: SLICE,
         }
     }
     pub(crate) fn run(
@@ -631,6 +641,7 @@ struct Pass<'a> {
     expired: &'a dyn Fn(Instant) -> bool,
     available: &'a dyn Fn(&Path) -> Result<u64>,
     proc: &'a Path,
+    slice: Duration,
     cancel: &'a AtomicBool,
     deadline: Instant,
     // The free space a pressure run works towards; None for other triggers.
@@ -664,6 +675,7 @@ impl<'a> Pass<'a> {
             expired: cleanup.expired,
             available: cleanup.available,
             proc: cleanup.proc,
+            slice: cleanup.slice,
             cancel,
             deadline,
             target,
@@ -899,15 +911,19 @@ impl<'a> Pass<'a> {
     fn prune(&mut self, band: &Candidate) {
         let shown = band.path.display().to_string();
         match self.prune_units(band) {
-            Ok(pruned) if pruned.skipped > 0 => {
+            Ok(pruned) if pruned.skipped > 0 || pruned.yielded.is_some() => {
                 self.run.skipped += 1;
-                self.run.note(format!(
-                    "{shown}: removed {} of {} units, skipped {}; first: {}",
-                    pruned.removed,
-                    pruned.listed,
-                    pruned.skipped,
-                    pruned.first.unwrap_or_default()
-                ));
+                let mut note = format!(
+                    "{shown}: removed {} of {} units",
+                    pruned.removed, pruned.listed
+                );
+                if let Some(first) = &pruned.first {
+                    note.push_str(&format!(", skipped {}; first: {first}", pruned.skipped));
+                }
+                if let Some(why) = &pruned.yielded {
+                    note.push_str(&format!("; then yielded the profile to a build: {why}"));
+                }
+                self.run.note(note);
             }
             Ok(_) => {}
             Err(error) => {
@@ -917,7 +933,11 @@ impl<'a> Pass<'a> {
         }
     }
     // The checks the band's profile would pass to be removed whole, then each
-    // unit's own. A lock replaced meanwhile stops the band.
+    // unit's own. Between units the band stops for time, cancellation and a
+    // pressure run's target, and after each slice it lets go of the profile's
+    // locks so that a waiting build gets in: if they cannot be taken again,
+    // the rest of the band waits for the next cleanup. A lock replaced
+    // meanwhile stops the band.
     fn prune_units(&mut self, band: &Candidate) -> Result<Pruned> {
         const UNAVAILABLE: &str = "Unit membership unavailable; scan again";
         let profile = units::profile_of(&band.path, &band.kind).context("Not a band")?;
@@ -927,7 +947,7 @@ impl<'a> Pass<'a> {
         // could make a unit used since look as old as it was then.
         ensure!(self.at >= membership.scanned_at, "Clock is behind the scan");
         let listed = listed.clone();
-        let locks = caches::native_locks("cargo", profile, &self.config.home)?;
+        let mut locks = caches::native_locks("cargo", profile, &self.config.home)?;
         ensure!(!(self.activity)("cargo"), "Active ecosystem tools");
         ensure!(
             !caches::contains_tracked(profile)?,
@@ -938,9 +958,22 @@ impl<'a> Pass<'a> {
             listed: listed.len(),
             ..Default::default()
         };
-        for unit in &listed {
-            if self.stop() {
+        let mut held = Instant::now();
+        for (index, unit) in listed.iter().enumerate() {
+            if self.stop() || self.reached() {
                 break;
+            }
+            if index > 0 && held.elapsed() >= self.slice {
+                drop(locks);
+                std::thread::sleep(PAUSE);
+                locks = match caches::native_locks("cargo", profile, &self.config.home) {
+                    Ok(locks) => locks,
+                    Err(error) => {
+                        pruned.yielded = Some(error.to_string());
+                        break;
+                    }
+                };
+                held = Instant::now();
             }
             match self.prune_unit(band, unit, bound, &locks) {
                 Ok(true) => pruned.removed += 1,
@@ -1265,6 +1298,7 @@ mod tests {
             expired,
             available: &plenty,
             proc: Path::new("/proc"),
+            slice: super::SLICE,
         };
         let cancel = AtomicBool::new(false);
         let run = cleanup.run(&config.policy, snapshot, trigger, &cancel, 30, at);
@@ -1831,6 +1865,7 @@ mod tests {
                 expired: &expired,
                 available: &plenty,
                 proc: Path::new("/proc"),
+                slice: super::SLICE,
             };
             let cancel = AtomicBool::new(false);
             let _operation = state::lock(&config).unwrap();
@@ -1901,6 +1936,7 @@ mod tests {
             expired: &until_deadline,
             available: &available,
             proc: Path::new("/proc"),
+            slice: super::SLICE,
         };
         let cancel = AtomicBool::new(false);
         let pressure = |trigger| {

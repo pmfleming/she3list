@@ -351,6 +351,7 @@ mod tests {
             expired,
             available,
             proc: Path::new("/proc"),
+            slice: Duration::from_secs(2),
         };
         let tend = Tend {
             cleanup,
