@@ -184,6 +184,7 @@ impl Tend<'_> {
 #[cfg(test)]
 mod tests {
     use super::{Cleanup, TENDING, Tend, Tending};
+    use crate::clean::Owners;
     use crate::{
         model::{Config, DAY, GIB, NOTHING_LEFT, Policy, Run, now},
         state,
@@ -246,6 +247,7 @@ mod tests {
     ) -> Option<Run> {
         let cleanup = Cleanup {
             config,
+            owners: Owners::All,
             activity: &idle,
             expired,
             available,

@@ -303,11 +303,28 @@ pub(crate) fn clean_locked(
     Cleanup::live(config).run(policy, snapshot, trigger, cancel, seconds, at)
 }
 
-// What a cleanup consults besides the files themselves. Tests stand in for
-// each; nothing outside this crate can.
+// Whose candidates a cleanup may touch: everyone's, or only the owners a
+// manual request names (candidate `project` paths).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Owners<'a> {
+    All,
+    Only(&'a [PathBuf]),
+}
+impl Owners<'_> {
+    fn include(self, project: &Path) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(owners) => owners.iter().any(|owner| owner == project),
+        }
+    }
+}
+
+// What a cleanup consults besides the files themselves, and whose candidates
+// it may touch. Tests stand in for each; nothing outside this crate can.
 #[derive(Clone, Copy)]
 pub(crate) struct Cleanup<'a> {
     pub(crate) config: &'a Config,
+    pub(crate) owners: Owners<'a>,
     pub(crate) activity: &'a dyn Fn(&str) -> bool,
     // Whether the time budget is spent; tests stop a removal mid-tree.
     pub(crate) expired: &'a dyn Fn(Instant) -> bool,
@@ -325,6 +342,7 @@ impl<'a> Cleanup<'a> {
     pub(crate) fn live(config: &'a Config) -> Self {
         Self {
             config,
+            owners: Owners::All,
             activity: &caches::active,
             expired: &past,
             available: &live_available,
@@ -360,7 +378,7 @@ impl<'a> Cleanup<'a> {
         let checked = replan(snapshot, policy, at, trigger, available);
         let target = policy.target_free_gib.saturating_mul(GIB);
         let mut pass = Pass::start(self, policy, cancel, deadline, run);
-        let resuming = pass.resume();
+        let resuming = pass.resume(self.owners);
         for candidate in &checked.candidates {
             if pass.stop() {
                 pass.run.cancelled = true;
@@ -369,6 +387,7 @@ impl<'a> Cleanup<'a> {
             let selected = |c: &Candidate| c.path == candidate.path && c.eligible;
             if !candidate.eligible
                 || resuming.contains(&candidate.path)
+                || !self.owners.include(&candidate.project)
                 || !(trigger.unattended() || snapshot.candidates.iter().any(selected))
             {
                 continue;
@@ -551,12 +570,19 @@ impl<'a> Pass<'a> {
     }
     // Finish what an earlier run left half-deleted before anything else: a
     // partial node_modules or Gradle cache is broken, and the unlinks made it
-    // look freshly written, so a scan would protect it as warm. Returns the
-    // paths this pass owns, whatever their outcome.
-    fn resume(&mut self) -> Vec<PathBuf> {
+    // look freshly written, so a scan would protect it as warm. Only the
+    // named owners' markers are touched; every other one is kept exactly as
+    // it was. Returns every marked path, so that none is cleaned afresh.
+    fn resume(&mut self, owners: Owners) -> Vec<PathBuf> {
         let markers = std::mem::take(&mut self.pending);
         let resuming: Vec<PathBuf> = markers.iter().map(|m| m.path.clone()).collect();
+        let mut touched = false;
         for marker in markers {
+            if !owners.include(&marker.project) {
+                self.pending.push(marker);
+                continue;
+            }
+            touched = true;
             if self.stop() {
                 self.run.cancelled = true;
                 self.pending.push(marker);
@@ -567,7 +593,7 @@ impl<'a> Pass<'a> {
             }
             self.run.cancelled |= self.stop();
         }
-        if !resuming.is_empty() {
+        if touched {
             self.persist();
             self.save_progress();
         }
@@ -809,7 +835,9 @@ impl<'a> Pass<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AtFlags, Cleanup, File, ParentDirectory, Path, PathBuf, caches, fs, state};
+    use super::{
+        AtFlags, Cleanup, File, Owners, ParentDirectory, Path, PathBuf, caches, fs, state,
+    };
     use crate::model::{Config, DAY, Policy, Run, Snapshot, Trigger, now, plan};
     use crate::scan;
     use std::{
@@ -857,6 +885,7 @@ mod tests {
     ) -> Run {
         let _operation = state::lock(config).unwrap();
         let cleanup = Cleanup {
+            owners: Owners::All,
             config,
             activity,
             expired,
@@ -1287,6 +1316,53 @@ mod tests {
         assert_eq!(files(&modules), 3);
     }
 
+    #[test]
+    fn an_owner_scoped_cleanup_touches_only_the_named_owners_caches_and_markers() {
+        // Two owners (workspace roots), each with a node_modules of four files.
+        let (_temp, mut config, projects) = node_modules();
+        let work = config.home.join("Work/web/node_modules");
+        fs::create_dir_all(work.join("pkg")).unwrap();
+        for manifest in ["package.json", "package-lock.json"] {
+            fs::write(work.with_file_name(manifest), "{}").unwrap();
+        }
+        for name in ["a.js", "b.js", "c.js", "d.js"] {
+            fs::write(work.join("pkg").join(name), name).unwrap();
+        }
+        config.workspace_roots.push(config.home.join("Work"));
+        let owner = |root: &str| vec![config.home.join(root)];
+        // The first in plan order, Projects', is left half-removed.
+        interrupt(&config);
+        let marked = state::interrupted(&config).unwrap();
+        assert_eq!(marked.len(), 1);
+        assert_eq!(marked[0].project, owner("Projects")[0]);
+        let at = now() + 31 * DAY;
+        let snapshot = measured(&config, at, &idle);
+        assert!(snapshot.candidates.iter().all(|c| c.eligible));
+        let only = |owners: &[PathBuf]| {
+            let _operation = state::lock(&config).unwrap();
+            let cleanup = Cleanup {
+                owners: Owners::Only(owners),
+                activity: &idle,
+                available: &plenty,
+                ..Cleanup::live(&config)
+            };
+            let cancel = AtomicBool::new(false);
+            let run = cleanup.run(&config.policy, &snapshot, Trigger::Manual, &cancel, 30, at);
+            run.unwrap()
+        };
+        // Work alone: Projects' selected cache and its marker stay as they were.
+        let run = only(&owner("Work"));
+        assert_eq!((run.removed, run.skipped), (4, 0), "{:?}", run.details);
+        assert!(run.resumed.is_empty());
+        assert_eq!((files(&work), files(&projects)), (0, 3));
+        assert_eq!(state::interrupted(&config).unwrap(), marked);
+        // Projects: its marker is finished, and nothing else is left.
+        let run = only(&owner("Projects"));
+        assert_eq!(run.resumed, vec![projects.clone()], "{:?}", run.details);
+        assert_eq!(files(&projects), 0);
+        assert!(state::interrupted(&config).unwrap().is_empty());
+    }
+
     // Cargo 1.100's check-only profile: both locks and one unit, no
     // incremental/. Without build/ it is no longer recognizable as a profile.
     fn checked_profile() -> (tempfile::TempDir, Config, PathBuf) {
@@ -1375,6 +1451,7 @@ mod tests {
             };
             let cleanup = Cleanup {
                 config: &config,
+                owners: Owners::All,
                 activity: &idle,
                 expired: &expired,
                 available: &plenty,
@@ -1443,6 +1520,7 @@ mod tests {
         };
         let cleanup = Cleanup {
             config: &config,
+            owners: Owners::All,
             activity: &idle,
             expired: &until_deadline,
             available: &available,

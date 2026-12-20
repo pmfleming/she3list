@@ -1,5 +1,5 @@
 use crate::{
-    clean,
+    clean::{Cleanup, Owners},
     model::{Config, Interrupted, Policy, Run, Snapshot, Trigger, now, plan, replan, revision},
     scan,
     state::{self, Access},
@@ -8,9 +8,12 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use shelllist_daemon_core::{ApiError, ExecutionMode, MethodPolicy, Sensitivity};
-use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 pub const API: shelllist_daemon_core::ApiIdentity =
@@ -68,10 +71,45 @@ pub struct Service {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
+// A manual cleanup request: the reviewed preview's revision and, optionally,
+// the owners (candidate `project` paths) whose candidates alone it removes.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Selection {
     revision: String,
+    #[serde(default)]
+    owners: Option<Vec<PathBuf>>,
+}
+// No more owners than a snapshot can hold candidates.
+const MAX_OWNERS: usize = 8192;
+impl Selection {
+    // What can be checked without the persisted state.
+    fn validate(&self) -> Result<()> {
+        if let Some(owners) = &self.owners {
+            ensure!(!owners.is_empty(), "No owners named");
+            ensure!(owners.len() <= MAX_OWNERS, "Too many owners");
+        }
+        Ok(())
+    }
+    // The persisted preview this request reviewed, read under the operation
+    // lock: an external inventory may have replaced the one the view shows.
+    // Every named owner must own a candidate in it.
+    fn reviewed(self, config: &Config) -> Result<Reviewed> {
+        let snapshot = state::snapshot(config, Access::Locked)
+            .filter(|s| s.revision == self.revision)
+            .context("Preview changed; scan and review again")?;
+        let owners = self.owners.unwrap_or_default();
+        let known = |owner: &&PathBuf| snapshot.candidates.iter().any(|c| &c.project == *owner);
+        if let Some(unknown) = owners.iter().find(|owner| !known(owner)) {
+            anyhow::bail!("Unknown owner {}", unknown.display());
+        }
+        Ok(Reviewed { snapshot, owners })
+    }
+}
+// A manual cleanup accepted under the lock. No owners means all of them.
+struct Reviewed {
+    snapshot: Snapshot,
+    owners: Vec<PathBuf>,
 }
 impl Service {
     pub fn new(config: Config) -> Result<Arc<Self>> {
@@ -133,11 +171,8 @@ impl Service {
             "storage.clean" => {
                 ensure!(idle, "Storage operation is running");
                 let selection: Selection = serde_json::from_value(params)?;
-                let snapshot = (view.stored.snapshot.as_ref())
-                    .filter(|s| s.revision == selection.revision)
-                    .context("Preview changed; scan and review again")?
-                    .clone();
-                self.start(&mut view, Some(snapshot))
+                selection.validate()?;
+                self.start(&mut view, Some(selection))
             }
             _ => anyhow::bail!("Unsupported method: {method}"),
         }
@@ -203,14 +238,17 @@ impl Service {
         Ok(json!({"policy": stored.policy}))
     }
     // Accept a scan, or a cleanup of the reviewed snapshot followed by a scan.
-    // The lock is held until the view shows the outcome.
-    fn start(self: &Arc<Self>, view: &mut View, cleanup: Option<Snapshot>) -> Result<Value> {
+    // The lock is held until the view shows the outcome. Revision and policy
+    // come from the persisted state under that lock, never from the view.
+    fn start(self: &Arc<Self>, view: &mut View, request: Option<Selection>) -> Result<Value> {
         let guard = state::try_lock(&self.config)?
             .context("Another storage inventory or cleanup is running")?;
+        let cleanup = request.map(|r| r.reviewed(&self.config)).transpose()?;
+        let policy = state::policy(&self.config, Access::Locked);
         self.cancel.store(false, Ordering::Relaxed);
         view.busy = if cleanup.is_some() { "cleanup" } else { "scan" }.into();
         view.error.clear();
-        let policy = view.stored.policy.clone();
+        view.stored.policy = policy.clone();
         let service = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
@@ -221,16 +259,23 @@ impl Service {
     }
     fn operate(
         &self,
-        cleanup: Option<&Snapshot>,
+        cleanup: Option<&Reviewed>,
         policy: &Policy,
     ) -> (Option<Run>, Result<Snapshot>) {
         let config = &self.config;
         let finished = cleanup
-            .map(|snapshot| {
-                clean::clean_locked(
-                    config,
+            .map(|reviewed| {
+                let owners = match reviewed.owners.as_slice() {
+                    [] => Owners::All,
+                    named => Owners::Only(named),
+                };
+                let cleanup = Cleanup {
+                    owners,
+                    ..Cleanup::live(config)
+                };
+                cleanup.run(
                     policy,
-                    snapshot,
+                    &reviewed.snapshot,
                     Trigger::Manual,
                     &self.cancel,
                     Trigger::Manual.seconds(),

@@ -337,11 +337,54 @@ fn requests_reject_unknown_methods_and_parameters() {
         ("storage.cancel", json!({"now": true})),
         ("storage.scan", json!({"path": "/"})),
         ("storage.clean", json!({})),
+        ("storage.clean", json!({"revision": "r", "owner": "/"})),
     ] {
         assert!(service.dispatch(method, params).is_err(), "{method}");
     }
     let cancel = service.dispatch("storage.cancel", json!({})).unwrap();
     assert_eq!(cancel["cancelling"], false);
+}
+
+#[tokio::test]
+async fn a_cleanup_request_is_checked_against_the_persisted_preview_and_its_owners() {
+    let (_temp, config) = setup(false);
+    let profile = profile(&config);
+    let project = config.workspace_roots[0].clone();
+    let shown = scan::scan(&config, &config.policy, &AtomicBool::new(false)).unwrap();
+    assert_eq!(shown.candidates[0].project, project);
+    state::save(&snapshot_path(&config), &shown).unwrap();
+    let service = Service::new(config.clone()).unwrap();
+    assert_eq!(get_state(&service)["snapshot"]["revision"], shown.revision);
+    let clean = |params: Value| service.dispatch("storage.clean", params);
+    let refusal = |params: Value| format!("{:#}", clean(params).unwrap_err());
+    // Owners, when given, are a non-empty list of candidate owners.
+    let reviewed = shown.revision.as_str();
+    assert_eq!(
+        refusal(json!({"revision": reviewed, "owners": []})),
+        "No owners named"
+    );
+    let stranger = config.home.join("elsewhere");
+    assert_eq!(
+        refusal(json!({"revision": reviewed, "owners": [project, stranger]})),
+        format!("Unknown owner {}", stranger.display())
+    );
+    // An external inventory replaces the preview between two polls: the
+    // revision the view still shows is refused under the lock.
+    let mut external = shown.clone();
+    external.revision = "external".into();
+    state::save(&snapshot_path(&config), &external).unwrap();
+    assert_eq!(
+        refusal(json!({"revision": reviewed, "owners": [project]})),
+        "Preview changed; scan and review again"
+    );
+    assert_eq!(get_state(&service)["busy"], "");
+    assert!(profile.join("deps/artifact").exists());
+    // The persisted one, for one owner, is accepted.
+    let accepted = clean(json!({"revision": "external", "owners": [project]}));
+    assert_eq!(accepted.unwrap(), json!({"accepted": true}));
+    let state = settled(&service).await;
+    assert_eq!(state["error"], "", "{state}");
+    assert_eq!(state["history"][0]["trigger"], "manual");
 }
 
 // Poll as the panel does until the accepted operation has published.

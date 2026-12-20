@@ -15,9 +15,25 @@ concurrent callers to 16. Methods reject unknown parameters.
 | --- | --- | --- |
 | storage.getState | `{}` | Cached inventory, policy, history, busy/error, shutdown preview, live free space |
 | storage.scan | `{}` | Accept a bounded background inventory |
-| storage.clean | `{revision}` | Clean the matching preview; revalidate every candidate |
+| storage.clean | `{revision, owners?}` | Clean the matching preview, or only the named owners' part of it; revalidate every candidate |
 | storage.cancel | `{}` | Cooperative stop, retaining partial results |
 | storage.setPolicy | Complete policy | Persist changed policy and replan the measured inventory with a new preview revision |
+
+`storage.clean` parameters:
+
+| Parameter | Type | Meaning |
+| --- | --- | --- |
+| `revision` | string, required | The reviewed preview's `snapshot.revision` |
+| `owners` | array of absolute paths, optional | Candidate `project` values. Only these owners' selected candidates are removed and only their interrupted removals are finished; every other owner's interrupted marker is kept exactly as it was. Absent (or null) means every owner |
+
+The request is checked before it is accepted, under the operation lock and
+against the persisted preview and policy, not the view the panel last polled
+(an external inventory can replace the preview between polls). Refusals:
+"Preview changed; scan and review again" (the revision is not the persisted
+one), "No owners named" (an empty list), "Too many owners" (more than 8,192),
+"Unknown owner <path>" (no candidate in that preview has this `project`),
+"Storage operation is running" / "Another storage inventory or cleanup is
+running", and unknown parameters.
 
 One operation runs at a time. The daemon, scheduled inventory, `tend` and the
 shutdown worker share a nonblocking filesystem lock. Closing the panel does not abandon accepted
