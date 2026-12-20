@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::{fs, path::Path, sync::atomic::AtomicBool};
 use storage_daemon::{
-    model::{Candidate, Config, Policy, Run, Snapshot, now, plan},
+    model::{Candidate, Config, GIB, Policy, Run, Snapshot, now, plan},
     scan,
     service::Service,
     state,
@@ -152,6 +152,31 @@ fn state_previews_what_shutdown_would_select_beyond_the_manual_plan() {
     policy.shutdown_enabled = false;
     set_policy(&service, &policy);
     assert!(get_state(&service)["shutdown_preview"].is_null());
+}
+
+#[test]
+fn state_reports_live_free_space_outside_the_cached_snapshot() {
+    let (_temp, config) = setup(false);
+    let service = Service::new(config.clone()).unwrap();
+    let state = get_state(&service);
+    assert!(state["snapshot"].is_null());
+    let live = &state["live"];
+    let disk = rustix::fs::statvfs(&config.home).unwrap();
+    let field = |name: &str| live[name].as_u64().unwrap();
+    assert_eq!(field("total"), disk.f_blocks * disk.f_frsize);
+    // Used counts reserved blocks; available excludes them. Others may
+    // write meanwhile, so compare within a margin.
+    let near = |a: u64, b: u64| a.abs_diff(b) < GIB;
+    let used = (disk.f_blocks - disk.f_bfree) * disk.f_frsize;
+    assert!(near(field("used"), used), "{live}");
+    assert!(
+        near(field("available"), disk.f_bavail * disk.f_frsize),
+        "{live}"
+    );
+    assert!(
+        field("used") + field("available") <= field("total"),
+        "{live}"
+    );
 }
 
 #[test]

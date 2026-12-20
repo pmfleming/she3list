@@ -181,6 +181,15 @@ pub struct Snapshot {
     #[serde(default)]
     pub observation_notes: Vec<String>,
 }
+// The filesystem holding home, read when asked. `used` is what the filesystem
+// counts as allocated (blocks − bfree, reserved blocks included); `available`
+// is what an unprivileged user can still write.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Space {
+    pub total: u64,
+    pub used: u64,
+    pub available: u64,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Usage {
     pub path: PathBuf,

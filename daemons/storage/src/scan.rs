@@ -3,7 +3,7 @@ use crate::{
         RQLENS_HELPERS, SHARED_CACHES, active, build_output, completed_logs, enclosing_repository,
         native_locks, owned, owned_dirs, quality_runs, repository, shared_cache_entry, tracked,
     },
-    model::{Candidate, Config, Policy, Snapshot, Usage, now, plan, project_kind, revision},
+    model::{Candidate, Config, Policy, Snapshot, Space, Usage, now, plan, project_kind, revision},
     tree::{self, Summary},
 };
 use anyhow::Result;
@@ -38,14 +38,14 @@ fn scan_with_observation_budget(
 ) -> Result<Snapshot> {
     config.validate()?;
     let started = now();
-    let disk = rustix::fs::statvfs(&config.home)?;
+    let disk = space(&config.home)?;
     let mut scanner = Scanner {
         result: Snapshot {
             revision: revision(),
             scanned_at: started,
             complete: true,
-            filesystem_total: disk.f_blocks * disk.f_frsize,
-            filesystem_available: disk.f_bavail * disk.f_frsize,
+            filesystem_total: disk.total,
+            filesystem_available: disk.available,
             ..Default::default()
         },
         seen: HashSet::new(),
@@ -73,6 +73,17 @@ fn scan_with_observation_budget(
     let mut result = scanner.finish();
     plan(&mut result, policy, started);
     Ok(result)
+}
+
+// Live space on the filesystem holding `path`.
+pub fn space(path: &Path) -> Result<Space> {
+    let disk = rustix::fs::statvfs(path)?;
+    let blocks = |count: u64| count.saturating_mul(disk.f_frsize);
+    Ok(Space {
+        total: blocks(disk.f_blocks),
+        used: blocks(disk.f_blocks.saturating_sub(disk.f_bfree)),
+        available: blocks(disk.f_bavail),
+    })
 }
 
 struct Scanner<'a> {

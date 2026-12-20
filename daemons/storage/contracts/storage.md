@@ -13,7 +13,7 @@ concurrent callers to 16. Methods reject unknown parameters.
 
 | Method | Parameters | Effect |
 | --- | --- | --- |
-| storage.getState | `{}` | Cached inventory, policy, history, busy/error, shutdown preview |
+| storage.getState | `{}` | Cached inventory, policy, history, busy/error, shutdown preview, live free space |
 | storage.scan | `{}` | Accept a bounded background inventory |
 | storage.clean | `{revision}` | Clean the matching preview; revalidate every candidate |
 | storage.cancel | `{}` | Cooperative stop, retaining partial results |
@@ -38,6 +38,12 @@ measured candidates themselves, never from a manual selection, and recheck locks
 and tools at removal instead of honoring scan-time activity. Shutdown needs
 `shutdown_enabled`; pressure and housekeeping need `auto_enabled`. Removal time
 limits: manual 300 s, shutdown 45 s, pressure and housekeeping 600 s.
+
+`live` is `{total, used, available}` in bytes for the filesystem holding home, read
+at every `storage.getState` (null when it cannot be read). `used` is `blocks −
+bfree`, reserved blocks included; `available` is what the user can still write.
+It sits beside `snapshot`, not in it: the panel caches the snapshot by revision,
+and the snapshot's `filesystem_*` fields are from its scan.
 
 `shutdown_preview` is `{bytes, candidates}` for what the armed shutdown cleanup
 would select now from the measured candidates, or null when shutdown cleanup is

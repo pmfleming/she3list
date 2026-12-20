@@ -156,9 +156,13 @@ impl Service {
                 json!({"bytes": eligible.clone().map(|c| c.bytes).sum::<u64>(),
                     "candidates": eligible.count()})
             });
-        Ok(json!({"snapshot": stored.snapshot, "policy": stored.policy,
+        // Live, outside the snapshot: the panel caches the snapshot by revision.
+        let live = scan::space(&self.config.home).ok();
+        Ok(
+            json!({"snapshot": stored.snapshot, "policy": stored.policy, "live": live,
             "history": stored.history, "busy": busy, "error": view.error,
-            "shutdown_preview": shutdown_preview, "interrupted": stored.interrupted}))
+            "shutdown_preview": shutdown_preview, "interrupted": stored.interrupted}),
+        )
     }
     fn set_policy(&self, view: &mut View, policy: Policy) -> Result<Value> {
         let _lock = state::lock(&self.config)?;
