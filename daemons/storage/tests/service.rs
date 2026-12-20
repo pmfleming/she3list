@@ -26,6 +26,10 @@ fn setup(shutdown_enabled: bool) -> (Fixture, Config) {
             ..Default::default()
         },
     };
+    // Only the owner's saved policy arms unattended cleanup.
+    if shutdown_enabled {
+        state::save_policy(&config, &config.policy).unwrap();
+    }
     ((temp, guard), config)
 }
 fn snapshot_path(config: &Config) -> std::path::PathBuf {
@@ -233,6 +237,69 @@ fn saved_policy_tolerates_unknown_fields_but_not_bad_values_and_requests_stay_st
     assert!(request("warm_hours", json!(0)).is_err());
     request("shutdown_enabled", json!(true)).unwrap();
     assert!(shutdown_enabled(&config));
+}
+
+#[test]
+fn a_missing_corrupt_invalid_or_rolled_back_policy_leaves_every_opt_in_off() {
+    let (_temp, mut config) = setup(false);
+    // An administrator opt-in in the configuration permits nothing.
+    config.policy.shutdown_enabled = true;
+    config.policy.auto_enabled = true;
+    let directory = state::directory(&config);
+    fs::create_dir_all(&directory).unwrap();
+    let opt_ins = |config: &Config| {
+        let policy = state::policy(config, state::Access::Locked);
+        (policy.shutdown_enabled, policy.auto_enabled)
+    };
+    assert_eq!(opt_ins(&config), (false, false));
+    let armed = Policy {
+        shutdown_enabled: true,
+        auto_enabled: true,
+        min_free_gib: 20,
+        target_free_gib: 40,
+        ..Default::default()
+    };
+    let written = |policy: &Value| {
+        fs::write(directory.join("policy.json"), policy.to_string()).unwrap();
+    };
+    let armed_json = serde_json::to_value(&armed).unwrap();
+    for (case, policy) in [
+        ("corrupt", json!("{")),
+        (
+            "target below floor",
+            json!({"auto_enabled": true, "min_free_gib": 50, "target_free_gib": 40}),
+        ),
+        ("no floor", json!({"auto_enabled": true, "min_free_gib": 0})),
+    ] {
+        written(&armed_json);
+        assert_eq!(opt_ins(&config), (true, true), "{case}");
+        if case == "corrupt" {
+            fs::write(directory.join("policy.json"), "{").unwrap();
+        } else {
+            written(&policy);
+        }
+        assert_eq!(opt_ins(&config), (false, false), "{case}");
+        // The off state replaced it: the next read cannot fall back either.
+        assert_eq!(opt_ins(&config), (false, false), "{case}");
+    }
+    assert_eq!(set_aside(&directory, "policy.json").len(), 3);
+    // Saved by a version that predates automatic cleanup (a rollback, then
+    // the owner saved again): the field is absent, so it is off.
+    let mut older = armed_json.clone();
+    for field in ["auto_enabled", "min_free_gib", "target_free_gib"] {
+        older.as_object_mut().unwrap().remove(field);
+    }
+    written(&older);
+    let policy = state::policy(&config, state::Access::Locked);
+    assert!(policy.shutdown_enabled && !policy.auto_enabled);
+    assert_eq!((policy.min_free_gib, policy.target_free_gib), (100, 150));
+    // The daemon itself starts with both off when nothing usable is saved.
+    fs::remove_file(directory.join("policy.json")).unwrap();
+    let service = Service::new(config.clone()).unwrap();
+    let state = get_state(&service);
+    assert_eq!(state["policy"]["shutdown_enabled"], false);
+    assert_eq!(state["policy"]["auto_enabled"], false);
+    assert!(state["shutdown_preview"].is_null());
 }
 
 #[test]

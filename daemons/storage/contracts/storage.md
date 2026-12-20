@@ -104,10 +104,15 @@ u64 values. They detect changes and are not authenticity proofs. Changing from
 the original Rust DefaultHasher requires one fresh inventory; future compiler
 upgrades do not change this encoding.
 
-Default policy: shutdown cleanup off until the owner enables it (a missing,
-unreadable or invalid `policy.json` also means off); project/shared budgets
-64/8 GiB; warm artifacts 24 hours; inactive artifacts 14 days, measured from the
-newest of mtime, ctime and atime; explicitly completed log batches 30 days.
+Default policy: shutdown cleanup (`shutdown_enabled`) and automatic cleanup while
+running (`auto_enabled`) are separate opt-ins, both off until the owner enables
+them in the saved `policy.json`. A missing, unreadable or invalid `policy.json`
+means both off, whatever the configuration file says; the configured policy
+supplies limits only. A `policy.json` written before a field existed reads that
+field as its default, so an opt-in added later is off. Free-space floor/target
+(`min_free_gib`/`target_free_gib`) 100/150 GiB, target at least the floor;
+project/shared budgets 64/8 GiB; warm artifacts 24 hours; inactive artifacts
+14 days, measured from the newest of mtime, ctime and atime; explicitly completed log batches 30 days.
 Reads move only atime, which stays outside the fingerprint, so every cleanup
 measures last use again before removing a candidate and refuses with "Used since
 scan" when it is inside the warm window, or inside retention when retention was
@@ -116,6 +121,8 @@ interrupted removal is exempt: its own unlinks moved ctime.
 Unknown fields in a persisted `policy.json` are ignored; `storage.setPolicy`
 still rejects them.
 Budgets are soft and apply across candidates, including protected candidates.
+Completed log batches count against neither budget; only their own retention
+selects them.
 Pinned paths are never selected. Nix store/GC, system temporary files, journals,
 browser profiles, SDKs and updater rollback generations keep their existing owners.
 

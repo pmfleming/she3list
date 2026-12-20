@@ -369,6 +369,8 @@ fn configuration_follows_nixos_etc_symlink() {
 #[test]
 fn shutdown_outcomes_are_distinguishable_and_idle_runs_do_not_flood_history() {
     let (_temp, c) = fixture();
+    // Only the owner's saved policy arms shutdown cleanup.
+    state::save_policy(&c, &c.policy).unwrap();
     // No inventory: nothing runs and nothing is recorded.
     assert!(clean::shutdown(&c, 30, now()).unwrap().is_none());
     assert!(history(&c).is_empty());

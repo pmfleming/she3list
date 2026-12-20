@@ -198,10 +198,11 @@ pub(crate) fn save_interrupted(config: &Config, pending: &[Interrupted]) -> Resu
         save(&path, &pending)
     }
 }
-// The saved policy, else the configured one. A policy that cannot be read or
-// fails validation (corrupt, or values from a newer version) is set aside and
-// never becomes permission to delete at shutdown: the fallback has it off.
-// Unknown fields are tolerated; values are not.
+// The saved policy, else the configured limits. Only the owner's saved policy
+// can permit unattended deletion: when it is missing, cannot be read or fails
+// validation (corrupt, or values from a newer version) every opt-in is off,
+// whatever the configuration says. An unusable one is set aside. Unknown
+// fields are tolerated; values are not.
 pub fn policy(config: &Config, access: Access) -> Policy {
     let path = file(config, POLICY);
     let saved = read::<Policy>(&path, access).and_then(|saved| {
@@ -210,13 +211,10 @@ pub fn policy(config: &Config, access: Access) -> Policy {
             .transpose()
             .map_err(|error| quarantine(&path, &error, access))
     });
+    let fallback = config.policy.attended_only();
     if let Ok(saved) = saved {
-        return saved.unwrap_or_else(|| config.policy.clone());
+        return saved.unwrap_or(fallback);
     }
-    let fallback = Policy {
-        shutdown_enabled: false,
-        ..config.policy.clone()
-    };
     // Persist the off state in its place (once the original is kept aside), so
     // the next read cannot fall through to a configured opt-in the user may
     // have revoked.

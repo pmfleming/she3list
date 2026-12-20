@@ -82,11 +82,18 @@ impl Config {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Policy {
-    // Unattended deletion is an explicit opt-in. Absent (no policy saved, or a
-    // policy without this field) means off; the daemon always writes it.
+    // Each kind of unattended deletion is its own explicit opt-in, taken only
+    // from the owner's saved policy. Absent (no policy saved, or a policy
+    // without the field) means off; the daemon always writes every field.
     pub shutdown_enabled: bool,
+    // Cleanup while the machine runs: under pressure and as housekeeping.
+    pub auto_enabled: bool,
     pub project_budget_gib: u64,
     pub shared_budget_gib: u64,
+    // Available space below the floor is pressure; pressure cleanup stops
+    // once available space reaches the target.
+    pub min_free_gib: u64,
+    pub target_free_gib: u64,
     pub warm_hours: u64,
     pub retention_days: u64,
     pub log_retention_days: u64,
@@ -96,8 +103,11 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             shutdown_enabled: false,
+            auto_enabled: false,
             project_budget_gib: 64,
             shared_budget_gib: 8,
+            min_free_gib: 100,
+            target_free_gib: 150,
             warm_hours: 24,
             retention_days: 14,
             log_retention_days: 30,
@@ -125,6 +135,11 @@ impl Policy {
             "Invalid cache budget"
         );
         ensure!(
+            (1..=65536).contains(&self.min_free_gib)
+                && (self.min_free_gib..=65536).contains(&self.target_free_gib),
+            "Invalid free space floor or target"
+        );
+        ensure!(
             (1..=720).contains(&self.warm_hours)
                 && (1..=365).contains(&self.retention_days)
                 && (1..=365).contains(&self.log_retention_days),
@@ -139,6 +154,14 @@ impl Policy {
             "Invalid exclusions"
         );
         Ok(())
+    }
+    // The same limits with every unattended deletion off.
+    pub(crate) fn attended_only(&self) -> Self {
+        Self {
+            shutdown_enabled: false,
+            auto_enabled: false,
+            ..self.clone()
+        }
     }
     // Pinned by the owner: never selected, never resumed.
     pub(crate) fn pins(&self, path: &Path) -> bool {
@@ -304,17 +327,19 @@ pub fn replan(snapshot: &Snapshot, policy: &Policy, at: u64, shutdown: bool) -> 
 }
 
 const RETENTION_EXPIRED: &str = "Retention expired";
+// The aggregate budget a kind counts against: 0 shared, 1 project. Completed
+// log batches age out by their own retention and count against neither.
+fn budget(kind: &str) -> Option<usize> {
+    (kind != "logs").then(|| usize::from(project_kind(kind)))
+}
 pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) {
-    let total = |project: bool| -> u64 {
-        snapshot
-            .candidates
-            .iter()
-            .filter(|c| project_kind(&c.kind) == project)
-            .map(|c| c.bytes)
-            .sum()
-    };
-    // Remaining bytes per budget: [shared, project].
-    let mut remaining = [total(false), total(true)];
+    // Remaining bytes per budget, protected candidates included.
+    let mut remaining = [0u64; 2];
+    for c in &snapshot.candidates {
+        if let Some(budget) = budget(&c.kind) {
+            remaining[budget] = remaining[budget].saturating_add(c.bytes);
+        }
+    }
     snapshot
         .candidates
         .sort_by(|a, b| a.newest.cmp(&b.newest).then(a.path.cmp(&b.path)));
@@ -323,12 +348,12 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64) {
         if c.protected || c.activity_blocked {
             continue;
         }
-        let remaining = &mut remaining[usize::from(project_kind(&c.kind))];
-        let (eligible, reason) = decide(c, policy, at, *remaining);
+        let left = budget(&c.kind).map_or(0, |budget| remaining[budget]);
+        let (eligible, reason) = decide(c, policy, at, left);
         c.eligible = eligible;
         c.reason = reason.into();
-        if eligible {
-            *remaining = remaining.saturating_sub(c.bytes);
+        if eligible && let Some(budget) = budget(&c.kind) {
+            remaining[budget] = remaining[budget].saturating_sub(c.bytes);
         }
     }
 }
@@ -366,4 +391,51 @@ pub(crate) fn used_since(c: &Candidate, policy: &Policy, at: u64, newest: u64) -
         policy.retention_days
     };
     age < policy.warm_hours * 3600 || (c.reason == RETENTION_EXPIRED && age < days * DAY)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Candidate, DAY, GIB, Policy, Snapshot, plan};
+    fn candidate(name: &str, kind: &str, gib: u64, age_days: u64, at: u64) -> Candidate {
+        Candidate {
+            path: format!("/home/u/Projects/{name}").into(),
+            project: format!("/home/u/Projects/{name}").into(),
+            kind: kind.into(),
+            bytes: gib * GIB,
+            newest: at - age_days * DAY,
+            ..Default::default()
+        }
+    }
+    fn selected(snapshot: &Snapshot) -> Vec<&str> {
+        let eligible = snapshot.candidates.iter().filter(|c| c.eligible);
+        eligible
+            .map(|c| c.path.file_name().unwrap().to_str().unwrap())
+            .collect()
+    }
+    #[test]
+    fn completed_logs_count_against_no_budget() {
+        let at = 100 * DAY;
+        let policy = Policy {
+            project_budget_gib: 10,
+            ..Default::default()
+        };
+        // Within the project budget on their own; a large log batch beside
+        // them used to push them over it.
+        let mut snapshot = Snapshot {
+            candidates: vec![
+                candidate("logs", "logs", 40, 3, at),
+                candidate("old", "cargo", 6, 5, at),
+                candidate("new", "cargo", 3, 2, at),
+            ],
+            ..Default::default()
+        };
+        plan(&mut snapshot, &policy, at);
+        assert!(selected(&snapshot).is_empty(), "{snapshot:?}");
+        // Over budget without them, the oldest goes first as before.
+        snapshot
+            .candidates
+            .push(candidate("more", "node-modules", 2, 4, at));
+        plan(&mut snapshot, &policy, at);
+        assert_eq!(selected(&snapshot), ["old"]);
+    }
 }
