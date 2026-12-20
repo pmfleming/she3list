@@ -25,6 +25,8 @@ struct Control {
     epoch: u64,
     reload: u64,
     sleeping: bool,
+    /// Counts resumes from sleep; a completed check is stale after one.
+    wake: u64,
     shutdown: bool,
 }
 impl Control {
@@ -102,6 +104,9 @@ struct Authority {
     last_result: String,
     reload: u64,
     control_epoch: u64,
+    wake: u64,
+    /// The last observation was blocked (VPN): clearing it re-arms a check.
+    blocked: bool,
     network_status: Option<NetworkStatus>,
     commands: Option<tokio::sync::mpsc::Receiver<control::Command>>,
     /// Bumped on NetworkManager property or ownership changes; `None` polls.
@@ -137,6 +142,8 @@ impl Authority {
             last_result: String::new(),
             reload: 0,
             control_epoch: 0,
+            wake: 0,
+            blocked: false,
             network_status: None,
             commands: None,
             network_changes: None,
@@ -209,6 +216,15 @@ impl Authority {
             self.schedule.network_since = self.schedule.network.as_ref().map(|_| wall_time());
         }
         self.control_epoch = current.epoch;
+        if current.wake != self.wake {
+            self.wake = current.wake;
+            // A trip can end on the same network identity (a hotspot or a
+            // travel router); a completed check must not outlive the trip.
+            // Manual pins stay exempt.
+            if !self.state.manual {
+                self.schedule.rearm();
+            }
+        }
         if current.reload != self.reload {
             self.baseline = backend.timezone().await?;
             self.state.expected_timezone = Some(
@@ -267,6 +283,13 @@ impl Authority {
         } else {
             observation.network
         };
+        let unblocked = self.blocked && status.blocked.is_none() && !status.sleeping;
+        self.blocked = status.blocked.is_some();
+        if unblocked {
+            // The underlying network may be the one already checked, but the
+            // estimate it gave was masked or followed by the tunnel.
+            self.schedule.rearm();
+        }
         let changed = self.schedule.observe(network, Instant::now());
         let message = if self.schedule.network.is_none() {
             status

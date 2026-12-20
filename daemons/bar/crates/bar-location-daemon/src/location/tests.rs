@@ -1054,3 +1054,41 @@ async fn every_visible_transition_bumps_the_revision() {
             .contains(&format!("\"accepted_revision\":{}", revision + 2))
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn resume_from_sleep_and_a_cleared_block_rearm_a_completed_check() {
+    let backend = Fake::default();
+    backend.geo.lock().unwrap().source = Source::Ip;
+    let (_dir, mut a) = authority(&backend).await;
+    check(&mut a, &backend).await;
+    let idle = Instant::now() + Duration::from_secs(86400);
+    assert!(!a.schedule.ready(idle));
+    let woken = Control {
+        epoch: 2,
+        wake: 1,
+        ..Control::default()
+    };
+    a.reconcile_control(&backend, woken).await.unwrap();
+    assert!(a.schedule.ready(Instant::now() + Duration::from_secs(10)));
+    // A manual pin is not re-checked after resume.
+    a.schedule.complete();
+    a.state.manual = true;
+    a.reconcile_control(&backend, Control { wake: 2, ..woken })
+        .await
+        .unwrap();
+    assert!(!a.schedule.ready(idle));
+    a.state.manual = false;
+
+    // The same network identity before and after a VPN is checked again.
+    let checks = backend.geo_calls.load(Ordering::SeqCst);
+    let wake = Control { wake: 2, ..woken };
+    backend.vpn.store(true, Ordering::SeqCst);
+    run_for(&mut a, &backend, 6, wake).await;
+    assert_eq!(backend.geo_calls.load(Ordering::SeqCst), checks);
+    backend.vpn.store(false, Ordering::SeqCst);
+    run_for(&mut a, &backend, 20, wake).await;
+    assert_eq!(backend.geo_calls.load(Ordering::SeqCst), checks + 1);
+    // Without a wake or a block, the completed check stays idle.
+    run_for(&mut a, &backend, 120, wake).await;
+    assert_eq!(backend.geo_calls.load(Ordering::SeqCst), checks + 1);
+}

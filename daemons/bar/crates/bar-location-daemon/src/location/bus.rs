@@ -212,7 +212,13 @@ pub(super) async fn events(
             signal = sleeps.next() => {
                 let message = signal.context("logind signal connection ended")?;
                 let (sleeping,): (bool,) = message.body().deserialize()?;
-                changes.send_modify(|s| { s.sleeping = sleeping; s.epoch = s.epoch.wrapping_add(1); });
+                changes.send_modify(|s| {
+                    s.sleeping = sleeping;
+                    s.epoch = s.epoch.wrapping_add(1);
+                    if !sleeping {
+                        s.wake = s.wake.wrapping_add(1);
+                    }
+                });
             }
             _ = reload.recv() => changes.send_modify(|s| { s.reload = s.reload.wrapping_add(1); s.epoch = s.epoch.wrapping_add(1); }),
             _ = term.recv() => { changes.send_modify(|s| s.shutdown = true); return Ok(()); }
