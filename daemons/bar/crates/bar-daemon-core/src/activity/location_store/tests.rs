@@ -54,6 +54,30 @@ async fn a_fresh_store_is_private_owned_and_seeded_with_home() {
 }
 
 #[tokio::test]
+async fn every_sidecar_is_private_after_a_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("locations");
+    let (store, catalog) = LocationStore::open(root.clone(), None, ActivityConfig::default())
+        .await
+        .unwrap();
+    let (next, _) = catalog
+        .add(legacy_catalog().cities[1].place.clone(), catalog.revision)
+        .unwrap();
+    store.save_catalog(next).await.unwrap();
+    // Turso 0.8.3 with multiprocess WAL creates `-tshm`, not `-shm`.
+    assert!(root.join("locations.db-tshm").exists());
+    for entry in fs::read_dir(&root).unwrap() {
+        let entry = entry.unwrap();
+        assert_eq!(
+            entry.metadata().unwrap().permissions().mode() & 0o777,
+            0o600,
+            "{}",
+            entry.file_name().to_string_lossy()
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_json_catalog_is_imported_once_and_kept_as_a_hashed_backup() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("locations");

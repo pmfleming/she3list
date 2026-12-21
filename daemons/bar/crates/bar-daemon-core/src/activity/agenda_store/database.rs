@@ -167,7 +167,7 @@ impl Database {
                 || root.join("agenda.db-wal").try_exists()?,
             "preexisting empty agenda database; preserve for recovery"
         );
-        for suffix in ["agenda.db-wal", "agenda.db-shm"] {
+        for suffix in ["agenda.db-wal", "agenda.db-shm", "agenda.db-tshm"] {
             if root.join(suffix).try_exists()? {
                 drop(existing_private_file(&root.join(suffix))?);
             }
@@ -267,7 +267,7 @@ impl Database {
     fn harden_sidecars(&self) -> Result<()> {
         // Turso creates WAL with the process umask, not the main DB's mode.
         // The containing directory is already 0700; never change process-global umask.
-        for name in ["agenda.db-wal", "agenda.db-shm"] {
+        for name in ["agenda.db-wal", "agenda.db-shm", "agenda.db-tshm"] {
             let path = self.root.join(name);
             match fs::symlink_metadata(&path) {
                 Ok(_) => {

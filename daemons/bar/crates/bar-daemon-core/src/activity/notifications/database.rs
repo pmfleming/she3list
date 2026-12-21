@@ -111,7 +111,7 @@ impl NotificationStore {
             fresh || file.metadata()?.len() > 0 || sidecar(path, "-wal").try_exists()?,
             "preexisting empty notification database; choose a fresh path"
         );
-        for suffix in ["-wal", "-shm"] {
+        for suffix in ["-wal", "-shm", "-tshm"] {
             let side = sidecar(path, suffix);
             match fs::symlink_metadata(&side) {
                 Ok(_) => {
@@ -196,7 +196,7 @@ impl NotificationStore {
     }
 
     fn harden_sidecars(&self) -> Result<()> {
-        for suffix in ["-wal", "-shm"] {
+        for suffix in ["-wal", "-shm", "-tshm"] {
             let path = sidecar(&self.path, suffix);
             match fs::symlink_metadata(&path) {
                 Ok(_) => {

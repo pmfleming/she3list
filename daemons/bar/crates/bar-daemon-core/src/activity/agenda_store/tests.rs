@@ -34,7 +34,12 @@ async fn crud_children_revisions_receipts_restart_export_restore() {
     let store = Store::open(root.clone(), None).await.unwrap();
     let original = store.create("create-1".into(), item()).await.unwrap();
     assert_eq!(original.catalog_revision, 1);
-    for name in ["agenda.db", "agenda.db-wal", "agenda.db.lock"] {
+    for name in [
+        "agenda.db",
+        "agenda.db-wal",
+        "agenda.db-tshm",
+        "agenda.db.lock",
+    ] {
         assert_eq!(
             fs::metadata(root.join(name)).unwrap().permissions().mode() & 0o777,
             0o600

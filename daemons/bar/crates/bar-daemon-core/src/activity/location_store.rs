@@ -188,7 +188,7 @@ impl Database {
             fresh || file.metadata()?.len() > 0 || root.join("locations.db-wal").try_exists()?,
             "preexisting empty location store; preserve for recovery"
         );
-        for suffix in ["locations.db-wal", "locations.db-shm"] {
+        for suffix in ["locations.db-wal", "locations.db-shm", "locations.db-tshm"] {
             if root.join(suffix).try_exists()? {
                 drop(private_file(&root.join(suffix), false, false)?);
             }
@@ -256,7 +256,7 @@ impl Database {
     }
 
     fn harden_sidecars(&self) -> Result<()> {
-        for suffix in ["locations.db-wal", "locations.db-shm"] {
+        for suffix in ["locations.db-wal", "locations.db-shm", "locations.db-tshm"] {
             let path = self.root.join(suffix);
             match fs::symlink_metadata(&path) {
                 Ok(_) => drop(private_file(&path, false, false)?),
