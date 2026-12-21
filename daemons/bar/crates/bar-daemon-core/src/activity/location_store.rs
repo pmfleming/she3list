@@ -14,7 +14,7 @@ use std::{
     io::Write,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot};
@@ -664,6 +664,15 @@ async fn write_catalog(conn: &Connection, catalog: &Catalog) -> Result<()> {
 /// How long an unavailable store waits between reopen attempts.
 const REOPEN_INTERVAL: Duration = Duration::from_secs(10);
 
+/// Why the store is unavailable; `None` while it is open.
+type Availability = Arc<Mutex<Option<Failure>>>;
+
+fn availability(shared: &Availability) -> std::sync::MutexGuard<'_, Option<Failure>> {
+    shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// The worker's hold on the store. Fields drop in order: the database (its
 /// connection and Turso's handle) closes before the lock is released.
 struct Worker {
@@ -671,8 +680,10 @@ struct Worker {
     db: Option<Database>,
     _ownership: Ownership,
     root: PathBuf,
-    /// Why the store is unavailable, and when it may next be reopened.
-    failure: Option<(Failure, Instant)>,
+    /// When an unavailable store may next be reopened.
+    retry_at: Instant,
+    /// Shared with every handle.
+    failure: Availability,
 }
 
 impl Worker {
@@ -680,12 +691,15 @@ impl Worker {
     /// most once per `REOPEN_INTERVAL`; otherwise fail at once.
     async fn database(&mut self) -> Result<&mut Database, Failure> {
         if self.db.is_none() {
-            match &self.failure {
-                Some((failure, retry_at)) if Instant::now() < *retry_at => {
-                    return Err(failure.clone());
-                }
-                _ => self.reopen().await?,
+            if Instant::now() < self.retry_at {
+                return Err(availability(&self.failure)
+                    .clone()
+                    .unwrap_or_else(|| Failure {
+                        disk_full: false,
+                        cause: "location store closed".into(),
+                    }));
             }
+            self.reopen().await?;
         }
         Ok(self.db.as_mut().expect("reopened"))
     }
@@ -698,7 +712,7 @@ impl Worker {
         self.db = None;
         match Database::open(&self.root, None).await {
             Ok(db) => {
-                if self.failure.take().is_some() {
+                if availability(&self.failure).take().is_some() {
                     tracing::info!("location store reopened");
                 }
                 self.db = Some(db);
@@ -711,15 +725,13 @@ impl Worker {
     /// Mark the store unavailable until a reopen succeeds.
     fn unavailable(&mut self, error: &anyhow::Error) -> Failure {
         self.db = None;
+        self.retry_at = Instant::now() + REOPEN_INTERVAL;
         let failure = Failure::new(error);
-        if self
-            .failure
-            .as_ref()
-            .is_none_or(|(last, _)| last != &failure)
-        {
+        let mut shared = availability(&self.failure);
+        if shared.as_ref() != Some(&failure) {
             tracing::warn!(cause = %failure.cause, "location store unavailable");
         }
-        self.failure = Some((failure.clone(), Instant::now() + REOPEN_INTERVAL));
+        *shared = Some(failure.clone());
         failure
     }
 
@@ -776,6 +788,7 @@ enum Command {
 #[derive(Clone)]
 pub(crate) struct LocationStore {
     sender: Arc<mpsc::Sender<Command>>,
+    failure: Availability,
 }
 
 impl LocationStore {
@@ -788,6 +801,8 @@ impl LocationStore {
     ) -> Result<(Self, Catalog)> {
         let (sender, mut receiver) = mpsc::channel::<Command>(16);
         let (ready_tx, ready_rx) = oneshot::channel();
+        let failure = Availability::default();
+        let shared = Arc::clone(&failure);
         let seed = Seed {
             legacy,
             config: seed,
@@ -808,7 +823,8 @@ impl LocationStore {
                             db: Some(db),
                             _ownership: ownership,
                             root,
-                            failure: None,
+                            retry_at: Instant::now(),
+                            failure: shared,
                         }
                     }
                     Err(error) => {
@@ -845,6 +861,7 @@ impl LocationStore {
         Ok((
             Self {
                 sender: Arc::new(sender),
+                failure,
             },
             catalog,
         ))
@@ -863,6 +880,19 @@ impl LocationStore {
             .map_err(|_| anyhow!("location store worker closed"))?;
         rx.await
             .map_err(|_| anyhow!("location store worker failed; outcome unknown"))
+    }
+
+    /// Why the store cannot be used right now, if it cannot.
+    pub(crate) fn unavailable(&self) -> Option<Failure> {
+        availability(&self.failure).clone()
+    }
+
+    /// Reopen an unavailable store, at most once per `REOPEN_INTERVAL`, and
+    /// return the catalog it holds. Nothing else is done.
+    pub(crate) async fn recover(&self) -> Result<Catalog, Failure> {
+        self.call(|worker| block_on(worker.durable()))
+            .await
+            .unwrap_or_else(|error| Err(Failure::new(&error)))
     }
 
     async fn write(

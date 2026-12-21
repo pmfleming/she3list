@@ -15,8 +15,9 @@ use crate::{state::StateStore, time::unix_ms_i64 as unix_ms};
 mod agenda_service;
 
 use super::{
+    catalog::Catalog,
     config::{self, ActivityConfig},
-    location_store::Outcome,
+    location_store::{Failure, Outcome},
     model::{
         ActivityEvent, ActivityRange, ActivitySourceState, ActivityState, WeatherState,
         WorldClockState,
@@ -40,7 +41,9 @@ struct ActivityData {
     weather: WeatherState,
     weather_locations: Vec<WeatherState>,
     catalog: Option<super::catalog::Catalog>,
-    catalog_error: Option<String>,
+    /// Set while `catalog` may not be what the store holds (it failed to open,
+    /// or a save's outcome is unknown); cleared once the store's is read again.
+    catalog_failure: Option<Failure>,
     /// The newest accepted location in the log.
     last_known: Option<super::location_store::LoggedLocation>,
 }
@@ -101,14 +104,19 @@ impl ActivityData {
         snapshot.catalog_revision = result.catalog_revision;
         Ok(true)
     }
+}
 
-    fn writable_catalog(&self) -> Result<&super::catalog::Catalog> {
-        anyhow::ensure!(
-            self.catalog_error.is_none(),
-            "City store unavailable; restart after resolving storage failure"
-        );
-        self.catalog.as_ref().context("City store unavailable")
-    }
+/// The status-bar line while saved cities cannot be changed.
+const CITIES_UNAVAILABLE: &str = "Saved cities can't be changed right now. Retrying.";
+
+/// What the user is told when a city is not saved; the cause goes to the journal.
+fn city_not_saved(failure: &Failure) -> anyhow::Error {
+    tracing::warn!(cause = %failure.cause, "city not saved");
+    anyhow::anyhow!(if failure.disk_full {
+        "City not saved: the disk is full. Free some space and try again."
+    } else {
+        "City not saved: storage error. Try again."
+    })
 }
 
 pub(crate) struct ActivityService {
@@ -166,13 +174,13 @@ impl ActivityService {
                 .await
         }
         .await;
-        let (location_store, catalog, catalog_error) = match catalog_result {
+        let (location_store, catalog, catalog_failure) = match catalog_result {
             Ok((store, catalog)) => (Some(store), Some(catalog), None),
-            Err(error) => (
-                None,
-                Some(super::catalog::Catalog::protected_home()),
-                Some(format!("City store unavailable: {error:#}")),
-            ),
+            Err(error) => {
+                let failure = Failure::new(&error);
+                tracing::warn!(cause = %failure.cause, "city store unavailable");
+                (None, Some(Catalog::protected_home()), Some(failure))
+            }
         };
         // The last readings survive a restart, so a cold start with the provider
         // unreachable still shows them (with their age) until they expire.
@@ -202,7 +210,7 @@ impl ActivityService {
                 agenda_snapshot,
                 todo_error,
                 catalog,
-                catalog_error,
+                catalog_failure,
                 weather,
                 weather_locations,
                 last_known,
@@ -353,6 +361,9 @@ impl ActivityService {
                 tracing::warn!(%error, "local todo store recovery failed");
             }
         }
+        if self.recover_catalog().await {
+            self.publish_state(None).await;
+        }
 
         let config = match config::load(&self.config_path).await {
             Ok(config) => config,
@@ -501,54 +512,95 @@ impl ActivityService {
         place: crate::location_place::Place,
         revision: u64,
     ) -> Result<String> {
-        let guard = self.refresh_guard.lock().await;
-        let data = self.data.read().await;
-        let catalog = data.writable_catalog()?;
-        let (next, id) = catalog.add(place, revision)?;
-        let changed = next.revision != catalog.revision;
-        drop(data);
-        if changed {
-            self.save_catalog(next).await?;
-        }
-        drop(guard);
+        let added = self
+            .change_catalog(|catalog| catalog.add(place, revision))
+            .await;
         self.publish_state(None).await;
+        let id = added?;
         self.request_refresh().await;
         Ok(id)
     }
     pub(crate) async fn remove_city(&self, id: &str, revision: u64) -> Result<()> {
-        let _guard = self.refresh_guard.lock().await;
-        let next = {
-            let data = self.data.read().await;
-            data.writable_catalog()?.remove(id, revision)?
-        };
-        self.save_catalog(next).await?;
-        self.data
-            .write()
-            .await
-            .weather_locations
-            .retain(|w| w.id != id);
-        self.publish_state(None).await;
-        Ok(())
-    }
-    async fn save_catalog(&self, catalog: super::catalog::Catalog) -> Result<()> {
-        // A failed commit may still have landed. Fence writes until restart
-        // rather than publishing an unconfirmed revision.
-        let saved = match &self.location_store {
-            Some(store) => match store.save_catalog(catalog.clone()).await {
-                Outcome::Saved => Ok(()),
-                Outcome::NotSaved(failure, _) | Outcome::Unavailable(failure) => {
-                    Err(anyhow::anyhow!(failure.cause))
-                }
-            },
-            None => Err(anyhow::anyhow!("City store unavailable")),
-        };
-        if let Err(error) = saved {
-            let mut data = self.data.write().await;
-            data.catalog_error = Some(format!("City save unconfirmed: {error:#}"));
-            return Err(error);
+        let removed = self
+            .change_catalog(|catalog| Ok((catalog.remove(id, revision)?, ())))
+            .await;
+        if removed.is_ok() {
+            self.data
+                .write()
+                .await
+                .weather_locations
+                .retain(|w| w.id != id);
         }
-        self.data.write().await.catalog = Some(catalog);
-        Ok(())
+        self.publish_state(None).await;
+        removed
+    }
+
+    /// Why saved cities cannot be changed right now, if they cannot.
+    fn catalog_unavailable(&self, data: &ActivityData) -> Option<Failure> {
+        data.catalog_failure
+            .clone()
+            .or_else(|| self.location_store.as_ref()?.unavailable())
+    }
+
+    /// While saved cities cannot be changed, try to bring the store back (it
+    /// limits how often) and take its catalog. True if it came back.
+    async fn recover_catalog(&self) -> bool {
+        let Some(store) = &self.location_store else {
+            return false;
+        };
+        if self.catalog_unavailable(&*self.data.read().await).is_none() {
+            return false;
+        }
+        let Ok(catalog) = store.recover().await else {
+            return false;
+        };
+        let mut data = self.data.write().await;
+        data.catalog = Some(catalog);
+        data.catalog_failure = None;
+        true
+    }
+
+    /// Change the saved cities and save the result. Whatever happens, the
+    /// catalog kept is what the store holds; the caller publishes it.
+    async fn change_catalog<T>(
+        &self,
+        change: impl FnOnce(&Catalog) -> Result<(Catalog, T)>,
+    ) -> Result<T> {
+        let _guard = self.refresh_guard.lock().await;
+        self.recover_catalog().await;
+        let (next, value) = {
+            let data = self.data.read().await;
+            if let Some(failure) = self.catalog_unavailable(&data) {
+                return Err(city_not_saved(&failure));
+            }
+            let catalog = data.catalog.as_ref().context("City store unavailable")?;
+            let (next, value) = change(catalog)?;
+            if next == *catalog {
+                return Ok(value);
+            }
+            (next, value)
+        };
+        let Some(store) = &self.location_store else {
+            bail!("City store unavailable");
+        };
+        let outcome = store.save_catalog(next.clone()).await;
+        let mut data = self.data.write().await;
+        let failure = match outcome {
+            Outcome::Saved => {
+                data.catalog = Some(next);
+                return Ok(value);
+            }
+            Outcome::NotSaved(failure, durable) => {
+                data.catalog = Some(durable);
+                failure
+            }
+            // Whether it landed is unknown until the store is back.
+            Outcome::Unavailable(failure) => {
+                data.catalog_failure = Some(failure.clone());
+                failure
+            }
+        };
+        Err(city_not_saved(&failure))
     }
 
     pub(crate) async fn query_range(
@@ -710,16 +762,12 @@ impl ActivityService {
             .collect();
         let catalog = data.catalog.clone();
         let last_logged = data.last_known.clone();
-        let error = data
-            .catalog_error
-            .clone()
-            .or_else(|| data.todo_error.clone())
-            .or(error)
-            .or_else(|| {
-                sources
-                    .iter()
-                    .find_map(|source: &ActivitySourceState| source.error.clone())
-            });
+        let cities_unavailable = self.catalog_unavailable(&data).is_some();
+        let error = data.todo_error.clone().or(error).or_else(|| {
+            sources
+                .iter()
+                .find_map(|source: &ActivitySourceState| source.error.clone())
+        });
         let mut state = ActivityState {
             available: true,
             syncing: false,
@@ -732,7 +780,8 @@ impl ActivityService {
             locations: Vec::new(),
             location_catalog: catalog.as_ref().map(|c| super::catalog::CatalogInfo {
                 revision: c.revision,
-                writable: data.catalog_error.is_none(),
+                writable: !cities_unavailable,
+                status: cities_unavailable.then(|| CITIES_UNAVAILABLE.into()),
             }),
             lunar: super::astronomy::lunar(now),
             subsolar: None,

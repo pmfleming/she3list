@@ -28,6 +28,9 @@ pub(crate) struct Catalog {
 pub(crate) struct CatalogInfo {
     pub revision: u64,
     pub writable: bool,
+    /// The status-bar line while saved cities cannot be changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 impl Catalog {
     pub(crate) fn protected_home() -> Self {
