@@ -678,8 +678,12 @@ fn availability(shared: &Availability) -> std::sync::MutexGuard<'_, Option<Failu
 struct Worker {
     /// `None` while the store is unavailable.
     db: Option<Database>,
-    _ownership: Ownership,
+    /// Taken by the first open and held from then on, across every reopen.
+    ownership: Option<Ownership>,
     root: PathBuf,
+    /// Until the first open succeeds, a retry may still create and seed the
+    /// store from what was decided at startup.
+    seed: Option<Seed>,
     /// When an unavailable store may next be reopened.
     retry_at: Instant,
     /// Shared with every handle.
@@ -704,14 +708,21 @@ impl Worker {
         Ok(self.db.as_mut().expect("reopened"))
     }
 
-    /// Reopen the existing store through the normal open path, never creating
-    /// or seeding it. The ownership lock stays held throughout.
+    /// Open the store through the normal open path. Once it has opened, a
+    /// reopen never creates or seeds it, and the ownership lock stays held.
     async fn reopen(&mut self) -> Result<(), Failure> {
         // Both Turso handles go first: while either lives, Turso's registry
         // hands back the same in-memory instance instead of reading the disk.
         self.db = None;
-        match Database::open(&self.root, None).await {
+        let opened = async {
+            if self.ownership.is_none() {
+                self.ownership = Some(own(&self.root)?);
+            }
+            Database::open(&self.root, self.seed.as_ref()).await
+        };
+        match opened.await {
             Ok(db) => {
+                self.seed = None;
                 if availability(&self.failure).take().is_some() {
                     tracing::info!("location store reopened");
                 }
@@ -792,46 +803,30 @@ pub(crate) struct LocationStore {
 }
 
 impl LocationStore {
-    /// Open (creating if needed) the store under `root`, importing `legacy`
-    /// once, and return it with the saved catalog.
-    pub(crate) async fn open(
+    /// Start the store's worker and open (creating if needed) the store under
+    /// `root`, importing `legacy` once or seeding from `config`. If that open
+    /// fails, the store is unavailable and later calls retry it, with the
+    /// same seed, like any reopen.
+    pub(crate) async fn start(
         root: PathBuf,
         legacy: Option<PathBuf>,
-        seed: ActivityConfig,
-    ) -> Result<(Self, Catalog)> {
+        config: ActivityConfig,
+    ) -> Result<(Self, Result<Catalog, Failure>)> {
         let (sender, mut receiver) = mpsc::channel::<Command>(16);
         let (ready_tx, ready_rx) = oneshot::channel();
         let failure = Availability::default();
-        let shared = Arc::clone(&failure);
-        let seed = Seed {
-            legacy,
-            config: seed,
+        let mut worker = Worker {
+            db: None,
+            ownership: None,
+            root,
+            seed: Some(Seed { legacy, config }),
+            retry_at: Instant::now(),
+            failure: Arc::clone(&failure),
         };
         std::thread::Builder::new()
             .name("location-database".into())
             .spawn(move || {
-                let opened = block_on(async {
-                    let ownership = own(&root)?;
-                    let db = Database::open(&root, Some(&seed)).await?;
-                    let catalog = db.catalog().await?;
-                    Ok::<_, anyhow::Error>((ownership, db, catalog))
-                });
-                let mut worker = match opened {
-                    Ok((ownership, db, catalog)) => {
-                        let _ = ready_tx.send(Ok(catalog));
-                        Worker {
-                            db: Some(db),
-                            _ownership: ownership,
-                            root,
-                            retry_at: Instant::now(),
-                            failure: shared,
-                        }
-                    }
-                    Err(error) => {
-                        let _ = ready_tx.send(Err(error));
-                        return;
-                    }
-                };
+                let _ = ready_tx.send(block_on(worker.durable()));
                 let mut shutdowns = Vec::new();
                 while let Some(command) = receiver.blocking_recv() {
                     match command {
@@ -855,16 +850,31 @@ impl LocationStore {
                     });
                 }
             })?;
-        let catalog = ready_rx
+        let opened = ready_rx
             .await
-            .map_err(|_| anyhow!("location store worker startup failed"))??;
-        Ok((
-            Self {
-                sender: Arc::new(sender),
-                failure,
-            },
-            catalog,
-        ))
+            .map_err(|_| anyhow!("location store worker startup failed"))?;
+        let store = Self {
+            sender: Arc::new(sender),
+            failure,
+        };
+        Ok((store, opened))
+    }
+
+    /// Start the store, or fail (releasing it) if it does not open.
+    #[cfg(test)]
+    pub(crate) async fn open(
+        root: PathBuf,
+        legacy: Option<PathBuf>,
+        config: ActivityConfig,
+    ) -> Result<(Self, Catalog)> {
+        let (store, opened) = Self::start(root, legacy, config).await?;
+        match opened {
+            Ok(catalog) => Ok((store, catalog)),
+            Err(failure) => {
+                store.shutdown().await?;
+                Err(anyhow!(failure.cause))
+            }
+        }
     }
 
     async fn call<T: Send + 'static>(

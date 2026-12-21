@@ -160,7 +160,7 @@ impl ActivityService {
         };
         let catalog_root = todo_path.with_file_name("locations");
         let legacy_catalog = todo_path.with_file_name("locations.json");
-        let catalog_result = async {
+        let started = async {
             // The calendar config only seeds a first catalog: once imported, a
             // malformed config cannot replace saved cities.
             let seeded = !tokio::fs::try_exists(catalog_root.join("locations.db")).await?
@@ -170,21 +170,30 @@ impl ActivityService {
             } else {
                 ActivityConfig::default()
             };
-            super::location_store::LocationStore::open(catalog_root, Some(legacy_catalog), config)
+            super::location_store::LocationStore::start(catalog_root, Some(legacy_catalog), config)
                 .await
         }
         .await;
-        let (location_store, catalog, catalog_failure) = match catalog_result {
-            Ok((store, catalog)) => (Some(store), Some(catalog), None),
-            Err(error) => {
-                let failure = Failure::new(&error);
+        // Until the store opens, the catalog shown is the protected Home. A store
+        // that failed to open keeps retrying; only an unreadable seed config
+        // (or no worker at all) leaves no store.
+        let (location_store, opened) = match started {
+            Ok((store, opened)) => (Some(store), opened),
+            Err(error) => (None, Err(Failure::new(&error))),
+        };
+        let (catalog, catalog_failure) = match opened {
+            Ok(catalog) => (catalog, None),
+            Err(failure) => {
                 tracing::warn!(cause = %failure.cause, "city store unavailable");
-                (None, Some(Catalog::protected_home()), Some(failure))
+                (Catalog::protected_home(), Some(failure))
             }
         };
+        let readable = location_store
+            .as_ref()
+            .filter(|_| catalog_failure.is_none());
         // The last readings survive a restart, so a cold start with the provider
         // unreachable still shows them (with their age) until they expire.
-        let weather_locations = match &location_store {
+        let weather_locations = match readable {
             Some(store) => store.forecasts().await.unwrap_or_else(|error| {
                 tracing::warn!(error = %format!("{error:#}"), "stored forecasts unavailable");
                 Vec::new()
@@ -192,7 +201,7 @@ impl ActivityService {
             None => Vec::new(),
         };
         let weather_locations = weather::restored(weather_locations, unix_ms());
-        let last_known = match &location_store {
+        let last_known = match readable {
             Some(store) => store.last_location().await.unwrap_or_else(|error| {
                 tracing::warn!(error = %format!("{error:#}"), "location log unavailable");
                 None
@@ -209,7 +218,7 @@ impl ActivityService {
                 agenda_store,
                 agenda_snapshot,
                 todo_error,
-                catalog,
+                catalog: Some(catalog),
                 catalog_failure,
                 weather,
                 weather_locations,
