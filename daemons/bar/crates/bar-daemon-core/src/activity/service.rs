@@ -1885,3 +1885,302 @@ mod tests {
         assert!(recovered.error.is_none());
     }
 }
+
+/// Saved cities when the store fails a write. `Disk` tests fail Turso's real
+/// WAL I/O (its syscall backend with the next write or fsync failing);
+/// `faults::arm` tests use the store's hook points.
+#[cfg(test)]
+mod store_recovery_tests {
+    use super::{ActivityService, CITIES_UNAVAILABLE};
+    use crate::{
+        activity::{
+            catalog::{CatalogInfo, HOME},
+            location_store::{
+                LocationStore, Outcome,
+                faults::{self, Disk, Fault, Wal},
+            },
+            model::WeatherState,
+        },
+        location_place::Place,
+        state::StateStore,
+    };
+    use std::{path::PathBuf, sync::Arc};
+    use tempfile::{TempDir, tempdir};
+
+    const DISK_FULL: &str = "City not saved: the disk is full. Free some space and try again.";
+    const STORAGE_ERROR: &str = "City not saved: storage error. Try again.";
+
+    async fn service_in(directory: &TempDir) -> Arc<ActivityService> {
+        ActivityService::in_dir(StateStore::default(), directory.path()).await
+    }
+
+    fn root(directory: &TempDir) -> PathBuf {
+        directory.path().join("locations")
+    }
+
+    fn place(name: &str, latitude: f64, longitude: f64) -> Place {
+        Place {
+            name: name.into(),
+            latitude,
+            longitude,
+            ..crate::activity::locations::home_place()
+        }
+    }
+
+    fn haarlem() -> Place {
+        place("Haarlem", 52.38, 4.64)
+    }
+
+    fn utrecht() -> Place {
+        place("Utrecht", 52.09, 5.12)
+    }
+
+    async fn published(service: &ActivityService) -> CatalogInfo {
+        service
+            .state
+            .read(|s| s.activity.location_catalog.clone())
+            .await
+            .unwrap()
+    }
+
+    fn writable(revision: u64) -> CatalogInfo {
+        CatalogInfo {
+            revision,
+            writable: true,
+            status: None,
+        }
+    }
+
+    fn unavailable(revision: u64) -> CatalogInfo {
+        CatalogInfo {
+            revision,
+            writable: false,
+            status: Some(CITIES_UNAVAILABLE.into()),
+        }
+    }
+
+    async fn city_ids(service: &ActivityService) -> Vec<String> {
+        let catalog = service.data.read().await.catalog.clone().unwrap();
+        catalog.cities.into_iter().map(|city| city.id).collect()
+    }
+
+    fn store(service: &ActivityService) -> LocationStore {
+        service.location_store.clone().unwrap()
+    }
+
+    /// The service's catalog is the one the store holds.
+    async fn assert_durable(service: &ActivityService) {
+        assert_eq!(
+            Some(store(service).catalog().await.unwrap()),
+            service.data.read().await.catalog.clone()
+        );
+    }
+
+    async fn forecast_lost_to_a_full_disk(service: &ActivityService) {
+        let reading = WeatherState {
+            id: HOME.into(),
+            home: true,
+            updated_unix_ms: crate::time::unix_ms_i64(),
+            ..Default::default()
+        };
+        match store(service).save_forecasts(vec![reading]).await {
+            Outcome::NotSaved(failure, _) => assert!(failure.disk_full, "{}", failure.cause),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_forecast_save_lost_to_a_full_disk_leaves_add_city_working() {
+        // Real, as on 2026-12-21: the forecast's WAL write fails with ENOSPC.
+        let directory = tempdir().unwrap();
+        let disk = Disk::install(&root(&directory));
+        let service = service_in(&directory).await;
+        disk.fail_next(Wal::NoSpace);
+        forecast_lost_to_a_full_disk(&service).await;
+        assert!(!disk.pending(), "the forecast reached the WAL");
+        // Unit fixtures never fetch forecasts, so the forecast above went to the
+        // store directly; the location log is written by the service itself.
+        service
+            .state
+            .update_timezone(crate::model::TimezoneState {
+                available: true,
+                timezone: "Europe/Dublin".into(),
+                accepted_location: Some(crate::model::AcceptedLocation {
+                    timezone: "Europe/Dublin".into(),
+                    latitude: 53.35,
+                    longitude: -6.26,
+                    verified_at: 1.0,
+                    source: crate::model::LocationSource::Ip,
+                    accuracy_meters: None,
+                }),
+                ..Default::default()
+            })
+            .await;
+        disk.fail_next(Wal::NoSpace);
+        service.record_accepted().await;
+        assert!(!disk.pending(), "the location log reached the WAL");
+        assert_eq!(service.data.read().await.last_known, None, "not logged");
+        service.publish_state(None).await;
+        assert_eq!(published(&service).await, writable(1));
+        let id = service.add_city(haarlem(), 1).await.unwrap();
+        assert_eq!(published(&service).await, writable(2));
+        assert!(city_ids(&service).await.contains(&id));
+        assert_durable(&service).await;
+
+        // Hook: the forecast's COMMIT never runs.
+        let directory = tempdir().unwrap();
+        let service = service_in(&directory).await;
+        faults::arm(&root(&directory), Fault::LostCommit);
+        forecast_lost_to_a_full_disk(&service).await;
+        let id = service.add_city(haarlem(), 1).await.unwrap();
+        assert_eq!(published(&service).await, writable(2));
+        assert!(city_ids(&service).await.contains(&id));
+    }
+
+    #[tokio::test]
+    async fn a_lost_city_commit_is_not_saved_and_the_next_add_takes_the_next_revision() {
+        for real in [true, false] {
+            let directory = tempdir().unwrap();
+            let disk = real.then(|| Disk::install(&root(&directory)));
+            let service = service_in(&directory).await;
+            match &disk {
+                Some(disk) => disk.fail_next(Wal::NoSpace),
+                None => faults::arm(&root(&directory), Fault::LostCommit),
+            }
+            let error = service.add_city(haarlem(), 1).await.unwrap_err();
+            assert_eq!(error.to_string(), DISK_FULL);
+            assert!(disk.is_none_or(|disk| !disk.pending()));
+            assert_eq!(published(&service).await, writable(1), "real: {real}");
+            assert_eq!(city_ids(&service).await, [HOME]);
+            assert_durable(&service).await;
+            let id = service.add_city(haarlem(), 1).await.unwrap();
+            assert_eq!(id, "city:1");
+            assert_eq!(published(&service).await, writable(2));
+            assert_eq!(city_ids(&service).await, [HOME, "city:1"]);
+            assert_durable(&service).await;
+            // Validation and stale-revision messages are as they were.
+            assert_eq!(
+                service
+                    .add_city(utrecht(), 1)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "City list changed; refresh before saving"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_city_commit_that_landed_but_reported_failure_is_saved() {
+        for real in [true, false] {
+            let directory = tempdir().unwrap();
+            let disk = real.then(|| Disk::install(&root(&directory)));
+            let service = service_in(&directory).await;
+            match &disk {
+                Some(disk) => disk.fail_next(Wal::SyncFails),
+                None => faults::arm(&root(&directory), Fault::LandedCommit),
+            }
+            let id = service.add_city(haarlem(), 1).await.unwrap();
+            assert!(disk.is_none_or(|disk| !disk.pending()));
+            assert_eq!(published(&service).await, writable(2), "real: {real}");
+            assert!(city_ids(&service).await.contains(&id));
+            assert_durable(&service).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_that_cannot_reopen_says_so_and_comes_back_on_the_refresh_tick() {
+        let directory = tempdir().unwrap();
+        let service = service_in(&directory).await;
+        faults::arm(&root(&directory), Fault::LostCommit);
+        faults::arm(&root(&directory), Fault::Reopen);
+        let error = service.add_city(haarlem(), 1).await.unwrap_err();
+        assert_eq!(error.to_string(), STORAGE_ERROR);
+        assert_eq!(published(&service).await, unavailable(1));
+        let activity = service.state.read(|s| s.activity.clone()).await;
+        assert_eq!(
+            serde_json::to_value(&activity).unwrap()["location_catalog"]["status"],
+            CITIES_UNAVAILABLE
+        );
+        assert_eq!(activity.error, None, "the cause is not shown");
+        // A reopen would succeed now: these show that none is tried within
+        // ten seconds of the last.
+        assert_eq!(
+            service
+                .add_city(haarlem(), 1)
+                .await
+                .unwrap_err()
+                .to_string(),
+            STORAGE_ERROR
+        );
+        service.refresh().await;
+        assert_eq!(published(&service).await, unavailable(1));
+        store(&service).expire_retry().await;
+        service.refresh().await;
+        assert_eq!(published(&service).await, writable(1));
+        let activity = service.state.read(|s| s.activity.clone()).await;
+        assert!(
+            serde_json::to_value(&activity).unwrap()["location_catalog"]
+                .get("status")
+                .is_none(),
+            "omitted when absent"
+        );
+        service.add_city(haarlem(), 1).await.unwrap();
+        assert_eq!(published(&service).await, writable(2));
+    }
+
+    #[tokio::test]
+    async fn a_resync_shows_a_save_that_landed_and_still_refuses_a_stale_revision() {
+        let directory = tempdir().unwrap();
+        let service = service_in(&directory).await;
+        faults::arm(&root(&directory), Fault::LandedCommit);
+        faults::arm(&root(&directory), Fault::Reopen);
+        let error = service.add_city(haarlem(), 1).await.unwrap_err();
+        assert_eq!(error.to_string(), STORAGE_ERROR);
+        // Whether it landed is unknown, so nothing may change meanwhile.
+        assert_eq!(published(&service).await, unavailable(1));
+        store(&service).expire_retry().await;
+        service.refresh().await;
+        assert_eq!(published(&service).await, writable(2), "it had landed");
+        assert_eq!(city_ids(&service).await, [HOME, "city:1"]);
+        assert_eq!(
+            service
+                .add_city(utrecht(), 1)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "City list changed; refresh before saving"
+        );
+        assert_eq!(service.add_city(utrecht(), 2).await.unwrap(), "city:2");
+        assert_eq!(published(&service).await, writable(3));
+    }
+
+    #[tokio::test]
+    async fn a_store_that_fails_to_open_at_startup_recovers() {
+        let directory = tempdir().unwrap();
+        // Real: the previous owner still holds the store when this one starts.
+        let (previous, home) = LocationStore::open(root(&directory), None, Default::default())
+            .await
+            .unwrap();
+        let service = service_in(&directory).await;
+        assert_eq!(published(&service).await, unavailable(1));
+        assert_eq!(city_ids(&service).await, [HOME], "the protected Home");
+        assert_eq!(
+            service
+                .add_city(haarlem(), 1)
+                .await
+                .unwrap_err()
+                .to_string(),
+            STORAGE_ERROR
+        );
+        let (saved, _) = home.add(utrecht(), 1).unwrap();
+        assert_eq!(previous.save_catalog(saved).await, Outcome::Saved);
+        previous.shutdown().await.unwrap();
+        store(&service).expire_retry().await;
+        service.refresh().await;
+        assert_eq!(published(&service).await, writable(2));
+        assert_eq!(city_ids(&service).await, [HOME, "city:1"]);
+        assert_eq!(service.add_city(haarlem(), 2).await.unwrap(), "city:2");
+        assert_durable(&service).await;
+    }
+}

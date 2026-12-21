@@ -276,14 +276,18 @@ impl Database {
                 drop(private_file(&root.join(suffix), false, false)?);
             }
         }
-        let database = turso::Builder::new_local(
+        let builder = turso::Builder::new_local(
             path.to_str()
                 .ok_or_else(|| anyhow!("non-UTF8 location store path"))?,
         )
         .with_io(turso::IoBackend::Syscall)
-        .experimental_multiprocess_wal(true)
-        .build()
-        .await?;
+        .experimental_multiprocess_wal(true);
+        #[cfg(test)]
+        let builder = match faults::io(root) {
+            Some(io) => builder.with_io_impl(io),
+            None => builder,
+        };
+        let database = builder.build().await?;
         let opened = fs::symlink_metadata(&path)?;
         let held = file.metadata()?;
         ensure!(
@@ -362,25 +366,50 @@ impl Database {
             .await
             .map_err(anyhow::Error::from)?;
         let result = match work(&self.conn).await {
-            Ok(value) => match self.conn.execute("COMMIT", ()).await {
-                Ok(_) => Ok(value),
-                Err(error) => Err(Failed::unknown(error.into())),
+            Ok(value) => match self.commit().await {
+                Ok(()) => Ok(value),
+                Err(error) => Err(Failed::unknown(error)),
             },
             // Turso has already rolled the transaction back, or ROLLBACK does.
             Err(error) if self.conn.is_autocommit().unwrap_or(false) => Err(error.into()),
-            Err(error) => match self.conn.execute("ROLLBACK", ()).await {
-                Ok(_) => Err(error.into()),
+            Err(error) => match self.rollback().await {
+                Ok(()) => Err(error.into()),
                 Err(rollback) => Err(Failed::unknown(
                     error.context(format!("location store rollback failed: {rollback}")),
                 )),
             },
         };
-        if let Err(error) = self.harden_sidecars() {
+        let hardened = self.harden_sidecars();
+        #[cfg(test)]
+        let hardened = faults::injected(&self.root, Fault::Sidecar).map_or(hardened, Err);
+        if let Err(error) = hardened {
             return Err(Failed::unknown(
                 error.context("location store sidecar protection failed"),
             ));
         }
         result
+    }
+
+    async fn commit(&self) -> Result<()> {
+        #[cfg(test)]
+        if let Some(error) = faults::injected(&self.root, Fault::LostCommit) {
+            return Err(error);
+        }
+        self.conn.execute("COMMIT", ()).await?;
+        #[cfg(test)]
+        if let Some(error) = faults::injected(&self.root, Fault::LandedCommit) {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    async fn rollback(&self) -> Result<()> {
+        #[cfg(test)]
+        if let Some(error) = faults::injected(&self.root, Fault::Rollback) {
+            return Err(error);
+        }
+        self.conn.execute("ROLLBACK", ()).await?;
+        Ok(())
     }
 
     /// Import the legacy JSON catalog once, or seed a new one. The legacy file
@@ -715,6 +744,10 @@ impl Worker {
         // hands back the same in-memory instance instead of reading the disk.
         self.db = None;
         let opened = async {
+            #[cfg(test)]
+            if let Some(error) = faults::injected(&self.root, Fault::Reopen) {
+                return Err(error);
+            }
             if self.ownership.is_none() {
                 self.ownership = Some(own(&self.root)?);
             }
@@ -964,5 +997,9 @@ impl LocationStore {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod faults;
+#[cfg(test)]
+use faults::Fault;
 #[cfg(test)]
 mod tests;
