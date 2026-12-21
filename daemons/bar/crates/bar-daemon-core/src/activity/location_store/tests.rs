@@ -63,7 +63,7 @@ async fn every_sidecar_is_private_after_a_write() {
     let (next, _) = catalog
         .add(legacy_catalog().cities[1].place.clone(), catalog.revision)
         .unwrap();
-    store.save_catalog(next).await.unwrap();
+    assert_eq!(store.save_catalog(next).await, Outcome::Saved);
     // Turso 0.8.3 with multiprocess WAL creates `-tshm`, not `-shm`.
     assert!(root.join("locations.db-tshm").exists());
     for entry in fs::read_dir(&root).unwrap() {
@@ -117,7 +117,7 @@ async fn the_json_catalog_is_imported_once_and_kept_as_a_hashed_backup() {
             imported.revision,
         )
         .unwrap();
-    store.save_catalog(next.clone()).await.unwrap();
+    assert_eq!(store.save_catalog(next.clone()).await, Outcome::Saved);
     store.shutdown().await.unwrap();
     let (store, reopened) = open().await.unwrap();
     assert_eq!(reopened.cities, next.cities);
@@ -158,9 +158,12 @@ async fn a_broken_legacy_catalog_is_refused_and_preserved() {
 async fn the_schema_itself_allows_exactly_one_home() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("locations");
-    let mut db = Database::open(&root, None, &ActivityConfig::default())
-        .await
-        .unwrap();
+    let _owner = own(&root).unwrap();
+    let seed = Seed {
+        legacy: None,
+        config: ActivityConfig::default(),
+    };
+    let mut db = Database::open(&root, Some(&seed)).await.unwrap();
     let insert =
         "INSERT INTO cities VALUES('city:1','Dublin','','','Europe/Dublin',53.3,-6.2,1,1,1,1)";
     let second_home = db
@@ -169,7 +172,11 @@ async fn the_schema_itself_allows_exactly_one_home() {
             Ok(())
         })
         .await;
-    assert!(second_home.is_err(), "a second Home violates the index");
+    // Turso rolled these back cleanly: no reopen is needed.
+    assert!(
+        second_home.is_err_and(|failed| !failed.unknown),
+        "a second Home violates the index"
+    );
     let unforecast_home = db
         .transaction(async |conn| {
             conn.execute("UPDATE cities SET weather=0 WHERE home=1", ())
@@ -178,16 +185,20 @@ async fn the_schema_itself_allows_exactly_one_home() {
         })
         .await;
     assert!(
-        unforecast_home.is_err(),
+        unforecast_home.is_err_and(|failed| !failed.unknown),
         "Home needs coordinates and weather"
     );
     // A rejected write rolls back and leaves the store usable.
     let mut catalog = db.catalog().await.unwrap();
     assert_eq!(catalog.cities.len(), 1);
     catalog.cities.clear();
-    assert!(db.save_catalog(catalog).await.is_err(), "Home is required");
+    assert!(
+        db.save_catalog(catalog)
+            .await
+            .is_err_and(|failed| !failed.unknown),
+        "Home is required"
+    );
     assert_eq!(db.catalog().await.unwrap().cities.len(), 1);
-    assert!(!db.blocked);
     assert_eq!(
         db.integer("PRAGMA application_id").await.unwrap(),
         APPLICATION_ID
@@ -226,16 +237,14 @@ async fn the_location_log_keeps_the_newest_two_hundred_entries() {
         mode: Some("automatic".into()),
     };
     for n in 0..LOG_ROWS + 5 {
-        store.record_location(entry(n)).await.unwrap();
+        assert_eq!(store.record_location(entry(n)).await, Outcome::Saved);
     }
     assert_eq!(
         store.last_location().await.unwrap(),
         Some(entry(LOG_ROWS + 4))
     );
     store.shutdown().await.unwrap();
-    let db = Database::open(&root, None, &ActivityConfig::default())
-        .await
-        .unwrap();
+    let db = Database::open(&root, None).await.unwrap();
     assert_eq!(
         db.integer("SELECT count(*) FROM location_log")
             .await
@@ -260,5 +269,5 @@ async fn the_location_log_keeps_the_newest_two_hundred_entries() {
             Ok(())
         })
         .await;
-    assert!(invalid.is_err());
+    assert!(invalid.is_err_and(|failed| !failed.unknown));
 }

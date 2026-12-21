@@ -7,6 +7,7 @@ use super::{
 };
 use crate::location_place::Place;
 use anyhow::{Context, Result, anyhow, ensure};
+use futures::executor::block_on;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
@@ -14,6 +15,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot};
 use turso::{Connection, params};
@@ -97,12 +99,105 @@ fn private_file(path: &Path, create: bool, exclusive: bool) -> Result<File> {
     Ok(file)
 }
 
-// Released after the connection and database fields have closed.
+// Held by the worker across reopens; released after the database has closed.
 struct Ownership(File);
 impl Drop for Ownership {
     fn drop(&mut self) {
         if let Err(error) = self.0.unlock() {
             tracing::warn!(%error, "location store ownership unlock failed");
+        }
+    }
+}
+
+/// Create the private store directory and take its ownership lock.
+fn own(root: &Path) -> Result<Ownership> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(root)?;
+    let meta = fs::symlink_metadata(root)?;
+    ensure!(
+        meta.is_dir()
+            && !meta.file_type().is_symlink()
+            && meta.uid() == rustix::process::geteuid().as_raw(),
+        "unsafe location store directory"
+    );
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
+    let lock = private_file(&root.join("locations.db.lock"), true, false)?;
+    lock.try_lock().context("location store already owned")?;
+    Ok(Ownership(lock))
+}
+
+/// What a first open may create the store from. A reopen has none: it never
+/// creates or seeds.
+pub(crate) struct Seed {
+    pub legacy: Option<PathBuf>,
+    pub config: ActivityConfig,
+}
+
+/// Why a write did not land, or why the store cannot be used.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Failure {
+    /// The disk (or the database) is full; freeing space is the remedy.
+    pub disk_full: bool,
+    /// The whole error, for the journal.
+    pub cause: String,
+}
+
+impl Failure {
+    pub(crate) fn new(error: &anyhow::Error) -> Self {
+        // Turso types a full disk: the syscall backend reports ENOSPC as
+        // `IoError(StorageFull, op)` and the engine its own limit as `DatabaseFull`.
+        let disk_full = error.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<turso::Error>(),
+                Some(
+                    turso::Error::DatabaseFull(_)
+                        | turso::Error::IoError(std::io::ErrorKind::StorageFull, _)
+                )
+            ) || cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::StorageFull)
+        });
+        Self {
+            disk_full,
+            cause: format!("{error:#}"),
+        }
+    }
+}
+
+/// What a write came to. What the store holds durably is the truth.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Outcome {
+    Saved,
+    /// Nothing changed; the catalog is the one the store now holds.
+    NotSaved(Failure, Catalog),
+    /// The store could not be reopened, so nothing is known until it is.
+    Unavailable(Failure),
+}
+
+/// A failed write. `unknown` when the commit's outcome or the connection's
+/// state cannot be known without reopening.
+#[derive(Debug)]
+struct Failed {
+    error: anyhow::Error,
+    unknown: bool,
+}
+
+impl From<anyhow::Error> for Failed {
+    fn from(error: anyhow::Error) -> Self {
+        Self {
+            error,
+            unknown: false,
+        }
+    }
+}
+
+impl Failed {
+    fn unknown(error: anyhow::Error) -> Self {
+        Self {
+            error,
+            unknown: true,
         }
     }
 }
@@ -149,38 +244,26 @@ impl LoggedLocation {
     }
 }
 
+// Fields drop in order: the connection, then Turso's handle, then the file.
 pub(super) struct Database {
     conn: Connection,
     _database: turso::Database,
     _file: File,
-    _ownership: Ownership,
     root: PathBuf,
-    /// A commit whose outcome is unknown fences every later write.
-    blocked: bool,
 }
 
 impl Database {
-    async fn open(root: &Path, legacy: Option<&Path>, seed: &ActivityConfig) -> Result<Self> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(root)?;
-        let meta = fs::symlink_metadata(root)?;
-        ensure!(
-            meta.is_dir()
-                && !meta.file_type().is_symlink()
-                && meta.uid() == rustix::process::geteuid().as_raw(),
-            "unsafe location store directory"
-        );
-        fs::set_permissions(root, fs::Permissions::from_mode(0o700))?;
-        let lock = private_file(&root.join("locations.db.lock"), true, false)?;
-        lock.try_lock().context("location store already owned")?;
-        let ownership = Ownership(lock);
+    /// Open the store under `root`, whose ownership the caller holds. Only a
+    /// first open (`seed`) may create, import or seed it.
+    async fn open(root: &Path, seed: Option<&Seed>) -> Result<Self> {
         let path = root.join("locations.db");
         let (file, fresh) = match fs::symlink_metadata(&path) {
             Ok(_) => (private_file(&path, false, false)?, false),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && seed.is_some() => {
                 (private_file(&path, false, true)?, true)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                anyhow::bail!("location store missing on reopen; not recreated")
             }
             Err(error) => return Err(error.into()),
         };
@@ -214,9 +297,7 @@ impl Database {
             conn,
             _database: database,
             _file: file,
-            _ownership: ownership,
             root: root.to_owned(),
-            blocked: false,
         };
         if fresh {
             db.conn
@@ -236,7 +317,9 @@ impl Database {
                 "unsupported location store identity or schema; preserve for recovery"
             );
         }
-        db.adopt(legacy, seed).await?;
+        if let Some(seed) = seed {
+            db.adopt(seed.legacy.as_deref(), &seed.config).await?;
+        }
         db.catalog().await?.validate()?;
         db.harden_sidecars()?;
         tracing::info!(path = %path.display(), engine = "turso", engine_version = "0.8.3",
@@ -267,37 +350,35 @@ impl Database {
         Ok(())
     }
 
-    /// Run `work` in one immediate transaction. A failed commit's outcome is
-    /// unknown: it is never replayed, and later writes are refused.
+    /// Run `work` in one immediate transaction. A failed COMMIT or ROLLBACK,
+    /// or sidecars left unprotected, make the outcome unknown: only a reopen
+    /// can say what is durable. A failed write is never replayed.
     async fn transaction<T>(
         &mut self,
         work: impl AsyncFnOnce(&Connection) -> Result<T>,
-    ) -> Result<T> {
-        ensure!(
-            !self.blocked,
-            "location store fenced after an unconfirmed write; restart required"
-        );
-        self.conn.execute("BEGIN IMMEDIATE", ()).await?;
-        let result = work(&self.conn).await;
-        let result = match result {
+    ) -> Result<T, Failed> {
+        self.conn
+            .execute("BEGIN IMMEDIATE", ())
+            .await
+            .map_err(anyhow::Error::from)?;
+        let result = match work(&self.conn).await {
             Ok(value) => match self.conn.execute("COMMIT", ()).await {
                 Ok(_) => Ok(value),
-                Err(error) => {
-                    self.blocked = true;
-                    Err(error.into())
-                }
+                Err(error) => Err(Failed::unknown(error.into())),
             },
-            Err(error) => Err(error),
+            // Turso has already rolled the transaction back, or ROLLBACK does.
+            Err(error) if self.conn.is_autocommit().unwrap_or(false) => Err(error.into()),
+            Err(error) => match self.conn.execute("ROLLBACK", ()).await {
+                Ok(_) => Err(error.into()),
+                Err(rollback) => Err(Failed::unknown(
+                    error.context(format!("location store rollback failed: {rollback}")),
+                )),
+            },
         };
-        if result.is_err()
-            && !self.conn.is_autocommit().unwrap_or(false)
-            && self.conn.execute("ROLLBACK", ()).await.is_err()
-        {
-            self.blocked = true;
-        }
         if let Err(error) = self.harden_sidecars() {
-            self.blocked = true;
-            return Err(error).context("location store sidecar protection failed");
+            return Err(Failed::unknown(
+                error.context("location store sidecar protection failed"),
+            ));
         }
         result
     }
@@ -363,6 +444,7 @@ impl Database {
             Ok(())
         })
         .await
+        .map_err(|failed| failed.error)
     }
 
     async fn catalog(&self) -> Result<Catalog> {
@@ -411,14 +493,14 @@ impl Database {
         Ok(catalog)
     }
 
-    async fn save_catalog(&mut self, catalog: Catalog) -> Result<()> {
+    async fn save_catalog(&mut self, catalog: Catalog) -> Result<(), Failed> {
         catalog.validate()?;
         self.transaction(async |conn| write_catalog(conn, &catalog).await)
             .await
     }
 
     /// Replace each city's stored forecast with a fresh reading, together.
-    async fn save_forecasts(&mut self, forecasts: Vec<WeatherState>) -> Result<()> {
+    async fn save_forecasts(&mut self, forecasts: Vec<WeatherState>) -> Result<(), Failed> {
         let mut rows = Vec::new();
         for mut forecast in forecasts {
             // Presentation is recomputed on load; only the reading is kept.
@@ -432,7 +514,7 @@ impl Database {
             rows.push((
                 forecast.id.clone(),
                 forecast.updated_unix_ms.max(0),
-                serde_json::to_vec(&forecast)?,
+                serde_json::to_vec(&forecast).map_err(anyhow::Error::from)?,
             ));
         }
         self.transaction(async |conn| {
@@ -466,8 +548,9 @@ impl Database {
         Ok(forecasts)
     }
 
-    async fn record_location(&mut self, entry: LoggedLocation) -> Result<()> {
-        let source = serde_json::to_value(entry.source)?
+    async fn record_location(&mut self, entry: LoggedLocation) -> Result<(), Failed> {
+        let source = serde_json::to_value(entry.source)
+            .map_err(anyhow::Error::from)?
             .as_str()
             .unwrap_or("unknown")
             .to_owned();
@@ -578,7 +661,112 @@ async fn write_catalog(conn: &Connection, catalog: &Catalog) -> Result<()> {
     Ok(())
 }
 
-type Job = Box<dyn FnOnce(&mut Database) + Send>;
+/// How long an unavailable store waits between reopen attempts.
+const REOPEN_INTERVAL: Duration = Duration::from_secs(10);
+
+/// The worker's hold on the store. Fields drop in order: the database (its
+/// connection and Turso's handle) closes before the lock is released.
+struct Worker {
+    /// `None` while the store is unavailable.
+    db: Option<Database>,
+    _ownership: Ownership,
+    root: PathBuf,
+    /// Why the store is unavailable, and when it may next be reopened.
+    failure: Option<(Failure, Instant)>,
+}
+
+impl Worker {
+    /// The open database. While the store is unavailable, first reopen it, at
+    /// most once per `REOPEN_INTERVAL`; otherwise fail at once.
+    async fn database(&mut self) -> Result<&mut Database, Failure> {
+        if self.db.is_none() {
+            match &self.failure {
+                Some((failure, retry_at)) if Instant::now() < *retry_at => {
+                    return Err(failure.clone());
+                }
+                _ => self.reopen().await?,
+            }
+        }
+        Ok(self.db.as_mut().expect("reopened"))
+    }
+
+    /// Reopen the existing store through the normal open path, never creating
+    /// or seeding it. The ownership lock stays held throughout.
+    async fn reopen(&mut self) -> Result<(), Failure> {
+        // Both Turso handles go first: while either lives, Turso's registry
+        // hands back the same in-memory instance instead of reading the disk.
+        self.db = None;
+        match Database::open(&self.root, None).await {
+            Ok(db) => {
+                if self.failure.take().is_some() {
+                    tracing::info!("location store reopened");
+                }
+                self.db = Some(db);
+                Ok(())
+            }
+            Err(error) => Err(self.unavailable(&error)),
+        }
+    }
+
+    /// Mark the store unavailable until a reopen succeeds.
+    fn unavailable(&mut self, error: &anyhow::Error) -> Failure {
+        self.db = None;
+        let failure = Failure::new(error);
+        if self
+            .failure
+            .as_ref()
+            .is_none_or(|(last, _)| last != &failure)
+        {
+            tracing::warn!(cause = %failure.cause, "location store unavailable");
+        }
+        self.failure = Some((failure.clone(), Instant::now() + REOPEN_INTERVAL));
+        failure
+    }
+
+    /// The catalog the store holds.
+    async fn durable(&mut self) -> Result<Catalog, Failure> {
+        let read = self.database().await?.catalog().await;
+        read.map_err(|error| self.unavailable(&error))
+    }
+
+    /// Run one write. When its outcome is unknown, reopen and read what is
+    /// durable: `attempted` counts as saved only if that is what the store holds.
+    async fn write(
+        &mut self,
+        attempted: Option<&Catalog>,
+        work: impl AsyncFnOnce(&mut Database) -> Result<(), Failed>,
+    ) -> Outcome {
+        let db = match self.database().await {
+            Ok(db) => db,
+            Err(failure) => return Outcome::Unavailable(failure),
+        };
+        let Err(failed) = work(db).await else {
+            return Outcome::Saved;
+        };
+        let cause = Failure::new(&failed.error);
+        tracing::warn!(cause = %cause.cause, unknown = failed.unknown, "location store write failed");
+        if failed.unknown
+            && let Err(failure) = self.reopen().await
+        {
+            return Outcome::Unavailable(failure);
+        }
+        match self.durable().await {
+            Ok(durable) if attempted == Some(&durable) => Outcome::Saved,
+            Ok(durable) => Outcome::NotSaved(cause, durable),
+            Err(failure) => Outcome::Unavailable(failure),
+        }
+    }
+
+    async fn read<T>(&mut self, read: impl AsyncFnOnce(&Database) -> Result<T>) -> Result<T> {
+        let db = self
+            .database()
+            .await
+            .map_err(|failure| anyhow!(failure.cause))?;
+        read(db).await
+    }
+}
+
+type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 enum Command {
     Job(Job),
     Shutdown(oneshot::Sender<Result<()>>),
@@ -600,18 +788,28 @@ impl LocationStore {
     ) -> Result<(Self, Catalog)> {
         let (sender, mut receiver) = mpsc::channel::<Command>(16);
         let (ready_tx, ready_rx) = oneshot::channel();
+        let seed = Seed {
+            legacy,
+            config: seed,
+        };
         std::thread::Builder::new()
             .name("location-database".into())
             .spawn(move || {
-                let opened = futures::executor::block_on(async {
-                    let db = Database::open(&root, legacy.as_deref(), &seed).await?;
+                let opened = block_on(async {
+                    let ownership = own(&root)?;
+                    let db = Database::open(&root, Some(&seed)).await?;
                     let catalog = db.catalog().await?;
-                    Ok::<_, anyhow::Error>((db, catalog))
+                    Ok::<_, anyhow::Error>((ownership, db, catalog))
                 });
-                let mut db = match opened {
-                    Ok((db, catalog)) => {
+                let mut worker = match opened {
+                    Ok((ownership, db, catalog)) => {
                         let _ = ready_tx.send(Ok(catalog));
-                        db
+                        Worker {
+                            db: Some(db),
+                            _ownership: ownership,
+                            root,
+                            failure: None,
+                        }
                     }
                     Err(error) => {
                         let _ = ready_tx.send(Err(error));
@@ -621,16 +819,19 @@ impl LocationStore {
                 let mut shutdowns = Vec::new();
                 while let Some(command) = receiver.blocking_recv() {
                     match command {
-                        Command::Job(job) => job(&mut db),
+                        Command::Job(job) => job(&mut worker),
                         Command::Shutdown(reply) => {
                             receiver.close();
                             shutdowns.push(reply);
                         }
                     }
                 }
-                let result = futures::executor::block_on(db.checkpoint());
+                let result = match &worker.db {
+                    Some(db) => block_on(db.checkpoint()),
+                    None => Ok(()),
+                };
                 let message = result.as_ref().err().map(ToString::to_string);
-                drop(db);
+                drop(worker);
                 for reply in shutdowns {
                     let _ = reply.send(match &message {
                         Some(error) => Err(anyhow!(error.clone())),
@@ -651,48 +852,65 @@ impl LocationStore {
 
     async fn call<T: Send + 'static>(
         &self,
-        operation: impl FnOnce(&mut Database) -> Result<T> + Send + 'static,
+        operation: impl FnOnce(&mut Worker) -> T + Send + 'static,
     ) -> Result<T> {
         let (tx, rx) = oneshot::channel();
         self.sender
-            .send(Command::Job(Box::new(move |db| {
-                let _ = tx.send(operation(db));
+            .send(Command::Job(Box::new(move |worker| {
+                let _ = tx.send(operation(worker));
             })))
             .await
             .map_err(|_| anyhow!("location store worker closed"))?;
         rx.await
-            .map_err(|_| anyhow!("location store worker failed; outcome unknown"))?
+            .map_err(|_| anyhow!("location store worker failed; outcome unknown"))
     }
 
-    pub(crate) async fn save_catalog(&self, catalog: Catalog) -> Result<()> {
-        self.call(move |db| futures::executor::block_on(db.save_catalog(catalog)))
+    async fn write(
+        &self,
+        operation: impl FnOnce(&mut Worker) -> Outcome + Send + 'static,
+    ) -> Outcome {
+        self.call(operation)
             .await
+            .unwrap_or_else(|error| Outcome::Unavailable(Failure::new(&error)))
     }
 
-    pub(crate) async fn save_forecasts(&self, forecasts: Vec<WeatherState>) -> Result<()> {
-        self.call(move |db| futures::executor::block_on(db.save_forecasts(forecasts)))
-            .await
+    pub(crate) async fn save_catalog(&self, catalog: Catalog) -> Outcome {
+        self.write(move |worker| {
+            block_on(worker.write(Some(&catalog), async |db| {
+                db.save_catalog(catalog.clone()).await
+            }))
+        })
+        .await
     }
 
-    pub(crate) async fn record_location(&self, entry: LoggedLocation) -> Result<()> {
-        self.call(move |db| futures::executor::block_on(db.record_location(entry)))
-            .await
+    pub(crate) async fn save_forecasts(&self, forecasts: Vec<WeatherState>) -> Outcome {
+        self.write(move |worker| {
+            block_on(worker.write(None, async |db| db.save_forecasts(forecasts).await))
+        })
+        .await
+    }
+
+    pub(crate) async fn record_location(&self, entry: LoggedLocation) -> Outcome {
+        self.write(move |worker| {
+            block_on(worker.write(None, async |db| db.record_location(entry).await))
+        })
+        .await
     }
 
     pub(crate) async fn last_location(&self) -> Result<Option<LoggedLocation>> {
-        self.call(|db| futures::executor::block_on(db.last_location()))
-            .await
+        self.call(|worker| block_on(worker.read(async |db| db.last_location().await)))
+            .await?
     }
 
     pub(crate) async fn forecasts(&self) -> Result<Vec<WeatherState>> {
-        self.call(|db| futures::executor::block_on(db.forecasts()))
-            .await
+        self.call(|worker| block_on(worker.read(async |db| db.forecasts().await)))
+            .await?
     }
 
     #[cfg(test)]
     pub(crate) async fn catalog(&self) -> Result<Catalog> {
-        self.call(|db| futures::executor::block_on(db.catalog()))
-            .await
+        self.call(|worker| block_on(worker.read(async |db| db.catalog().await)))
+            .await?
     }
 
     pub(crate) async fn shutdown(&self) -> Result<()> {

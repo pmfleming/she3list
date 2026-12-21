@@ -17,7 +17,7 @@ pub(crate) struct City {
     pub has_coordinates: bool,
     pub weather: bool,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Catalog {
     pub version: u32,
     pub revision: u64,
@@ -253,7 +253,7 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn durable_import_mutations_and_protected_home() {
-        use super::super::location_store::LocationStore;
+        use super::super::location_store::{LocationStore, Outcome};
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("locations");
         let open = || LocationStore::open(root.clone(), None, ActivityConfig::default());
@@ -266,19 +266,19 @@ mod tests {
         place.longitude = 4.646;
         let (next, id) = first.add(place, 1).unwrap();
         assert_eq!(next.cities.len(), 2);
-        store.save_catalog(next).await.unwrap();
+        assert_eq!(store.save_catalog(next).await, Outcome::Saved);
         store.shutdown().await.unwrap();
         let (store, loaded) = open().await.unwrap();
         assert_eq!(loaded.revision, 2);
         assert!(loaded.remove(&id, 1).is_err());
         let removed = loaded.remove(&id, 2).unwrap();
-        store.save_catalog(removed).await.unwrap();
+        assert_eq!(store.save_catalog(removed).await, Outcome::Saved);
         store.shutdown().await.unwrap();
         assert_eq!(open().await.unwrap().1.cities.len(), 1);
     }
     #[tokio::test]
     async fn home_is_the_catalog_row_not_a_fixed_city() {
-        use super::super::location_store::LocationStore;
+        use super::super::location_store::{LocationStore, Outcome};
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("locations");
         let (store, mut catalog) =
@@ -293,7 +293,7 @@ mod tests {
             latitude: 53.35,
             longitude: -6.26,
         };
-        store.save_catalog(catalog.clone()).await.unwrap();
+        assert_eq!(store.save_catalog(catalog.clone()).await, Outcome::Saved);
         store.shutdown().await.unwrap();
         let (store, loaded) = LocationStore::open(root, None, ActivityConfig::default())
             .await
@@ -306,7 +306,10 @@ mod tests {
                 "coordinates" => next.cities[0].has_coordinates = false,
                 _ => next.cities[0].id = "city:9".into(),
             }
-            assert!(store.save_catalog(next).await.is_err(), "{broken}");
+            assert!(
+                matches!(store.save_catalog(next).await, Outcome::NotSaved(..)),
+                "{broken}"
+            );
         }
         assert_eq!(store.catalog().await.unwrap().cities, loaded.cities);
         // Being at Home follows the catalog's Home, not Amsterdam.

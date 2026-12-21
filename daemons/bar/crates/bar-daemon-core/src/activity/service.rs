@@ -16,6 +16,7 @@ mod agenda_service;
 
 use super::{
     config::{self, ActivityConfig},
+    location_store::Outcome,
     model::{
         ActivityEvent, ActivityRange, ActivitySourceState, ActivityState, WeatherState,
         WorldClockState,
@@ -488,9 +489,10 @@ impl ActivityService {
             data.weather_locations = forecasts;
         }
         if let (Some(store), false) = (&self.location_store, fetched.is_empty())
-            && let Err(error) = store.save_forecasts(fetched).await
+            && let Outcome::NotSaved(failure, _) | Outcome::Unavailable(failure) =
+                store.save_forecasts(fetched).await
         {
-            tracing::warn!(error = %format!("{error:#}"), "forecast not saved");
+            tracing::warn!(cause = %failure.cause, "forecast not saved");
         }
     }
 
@@ -532,7 +534,12 @@ impl ActivityService {
         // A failed commit may still have landed. Fence writes until restart
         // rather than publishing an unconfirmed revision.
         let saved = match &self.location_store {
-            Some(store) => store.save_catalog(catalog.clone()).await,
+            Some(store) => match store.save_catalog(catalog.clone()).await {
+                Outcome::Saved => Ok(()),
+                Outcome::NotSaved(failure, _) | Outcome::Unavailable(failure) => {
+                    Err(anyhow::anyhow!(failure.cause))
+                }
+            },
             None => Err(anyhow::anyhow!("City store unavailable")),
         };
         if let Err(error) = saved {
@@ -811,9 +818,9 @@ impl ActivityService {
             return;
         }
         match store.record_location(entry.clone()).await {
-            Ok(()) => self.data.write().await.last_known = Some(entry),
-            Err(error) => {
-                tracing::warn!(error = %format!("{error:#}"), "accepted location not logged");
+            Outcome::Saved => self.data.write().await.last_known = Some(entry),
+            Outcome::NotSaved(failure, _) | Outcome::Unavailable(failure) => {
+                tracing::warn!(cause = %failure.cause, "accepted location not logged");
             }
         }
     }
@@ -1350,10 +1357,10 @@ mod tests {
             updated_unix_ms: updated,
             ..Default::default()
         };
-        store
-            .save_forecasts(vec![reading(now - 600_000)])
-            .await
-            .unwrap();
+        assert_eq!(
+            store.save_forecasts(vec![reading(now - 600_000)]).await,
+            crate::activity::location_store::Outcome::Saved
+        );
         service.shutdown().await.unwrap();
         // The provider is unreachable in unit fixtures: this is a cold start.
         let restarted = service_in(&directory).await;
@@ -1368,10 +1375,12 @@ mod tests {
             .unwrap();
         assert_eq!(home.weather.unwrap().temperature_c, 7.5);
         let store = restarted.location_store.clone().unwrap();
-        store
-            .save_forecasts(vec![reading(now - 7 * 3_600_000)])
-            .await
-            .unwrap();
+        assert_eq!(
+            store
+                .save_forecasts(vec![reading(now - 7 * 3_600_000)])
+                .await,
+            crate::activity::location_store::Outcome::Saved
+        );
         restarted.shutdown().await.unwrap();
         let expired = service_in(&directory).await;
         assert!(!expired.state.read(|s| s.activity.weather.available).await);
