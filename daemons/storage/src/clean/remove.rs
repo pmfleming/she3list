@@ -340,15 +340,8 @@ impl Pass<'_> {
             if self.stop() || self.reached() {
                 break;
             }
-            if index > 0 && held.elapsed() >= self.slice {
-                match self.retake(profile, locks) {
-                    Ok(taken) => locks = taken,
-                    Err(error) => {
-                        pruned.yielded = Some(error.to_string());
-                        break;
-                    }
-                }
-                held = Instant::now();
+            if index > 0 && !self.yielded(profile, &mut locks, &mut held, &mut pruned) {
+                break;
             }
             if !pruned.count(unit, self.prune_unit(band, unit, bound, &locks)) {
                 break;
@@ -367,16 +360,32 @@ impl Pass<'_> {
         ensure!(self.at >= membership.scanned_at, "Clock is behind the scan");
         Ok(listed.clone())
     }
-    // Lets go of a profile's locks so that a waiting build gets in, then
-    // takes them again.
-    fn retake(
+    // Once a slice has passed, lets go of a profile's locks so that a
+    // waiting build gets in, then takes them again. False, with the reason
+    // noted, when they cannot be taken: the rest of the band waits.
+    fn yielded(
         &self,
         profile: &Path,
-        locks: Vec<caches::NativeLock>,
-    ) -> Result<Vec<caches::NativeLock>> {
-        drop(locks);
+        locks: &mut Vec<caches::NativeLock>,
+        held: &mut Instant,
+        pruned: &mut Pruned,
+    ) -> bool {
+        if held.elapsed() < self.slice {
+            return true;
+        }
+        locks.clear();
         std::thread::sleep(PAUSE);
-        caches::native_locks("cargo", profile, &self.config.home)
+        match caches::native_locks("cargo", profile, &self.config.home) {
+            Ok(taken) => {
+                *locks = taken;
+                *held = Instant::now();
+                true
+            }
+            Err(error) => {
+                pruned.yielded = Some(error.to_string());
+                false
+            }
+        }
     }
     // One listed unit, if it is still the unit the scan measured and still
     // cold: fingerprint/ first, then the rest, then the unit itself. False when

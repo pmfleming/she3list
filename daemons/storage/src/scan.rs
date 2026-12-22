@@ -826,7 +826,7 @@ impl Scanner<'_> {
             return vec![];
         };
         let dir = meta.is_dir();
-        if dir && path != walk.root && self.measured.contains(&(meta.dev(), meta.ino())) {
+        if dir && self.counted_before(walk, &path, &meta) {
             return vec![];
         }
         let category = row_category(&owner, &path, discover && dir, walk.category);
@@ -837,19 +837,24 @@ impl Scanner<'_> {
         if !dir || self.store_links(&path) {
             return vec![];
         }
-        let pending = |child: PathBuf| {
-            let discover =
-                discover && child.file_name().is_none_or(|n| n != ".git") && owned(&child);
-            (child, owner.clone(), discover)
-        };
-        self.children(&path, room)
-            .into_iter()
-            .rev()
-            .map(pending)
+        let children = self.children(&path, room).into_iter().rev();
+        children
+            .map(|child| pending(child, &owner, discover))
             .collect()
+    }
+    // A directory below the walk's root that an earlier root or candidate
+    // already counted.
+    fn counted_before(&self, walk: &Walk, path: &Path, meta: &Metadata) -> bool {
+        path != walk.root && self.measured.contains(&(meta.dev(), meta.ino()))
     }
 }
 
+// A child still to visit. Discovery stops at a repository's own data and at
+// anything this user does not own.
+fn pending(child: PathBuf, owner: &Path, discover: bool) -> (PathBuf, PathBuf, bool) {
+    let discover = discover && child.file_name().is_none_or(|n| n != ".git") && owned(&child);
+    (child, owner.into(), discover)
+}
 // What stays the same for every entry of one walk.
 struct Walk<'w> {
     root: &'w Path,
