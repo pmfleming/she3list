@@ -253,6 +253,54 @@ struct Pruned {
     // Why the profile's locks could not be taken again after a slice.
     yielded: Option<String>,
 }
+impl Pruned {
+    // One unit's outcome. False when the cleanup stopped inside it.
+    fn count(&mut self, unit: &Unit, outcome: Result<bool>) -> bool {
+        match outcome {
+            Ok(true) => self.removed += 1,
+            Ok(false) => return false,
+            Err(error) => {
+                self.skipped += 1;
+                let first = format!("{}: {error}", unit.path.display());
+                self.first.get_or_insert(first);
+            }
+        }
+        true
+    }
+}
+impl Expect<'_> {
+    // An interrupted removal is finished only in the directory it began in.
+    fn root(self, identity: (u64, u64)) -> Result<()> {
+        if let Expect::Resume(marker) = self
+            && identity != (marker.dev, marker.ino)
+        {
+            return Err(Stale("Cache directory replaced since the interruption").into());
+        }
+        Ok(())
+    }
+}
+// Measuring took time: each held lock must still be the inode at its path, or
+// a tool could have locked a replacement and started.
+fn still_in_place<'l>(locks: impl IntoIterator<Item = &'l caches::NativeLock>) -> Result<()> {
+    if let Some(lock) = locks.into_iter().find(|lock| !lock.in_place()) {
+        anyhow::bail!("Lock file replaced: {}", lock.path().display());
+    }
+    Ok(())
+}
+// Download caches use both POSIX and BSD locks where present. Preserve every
+// lock inode, including those not currently locked, for later users. Cargo's
+// synchronization inodes are its profile locks (held by the caller); build
+// outputs can contain read-only Cargo.lock data files: preserve them without
+// opening writable. Agent scratch has no native lock: a session's processes,
+// checked last, are its only guard.
+fn hold_locks(kind: &str, tree: &tree::Tree) -> Result<Vec<File>> {
+    if kind.starts_with("cargo") || kind == AGENT_SCRATCH {
+        return Ok(vec![]);
+    }
+    let files = tree.files.iter().map(|(file, _)| file.as_path());
+    let locks = files.filter(|file| is_lock(file) && !lock_manifest(file));
+    locks.map(hold_lock).collect()
+}
 // How long a band holds its profile's locks in one go, and how long it lets
 // go of them between slices: Cargo waits on a lock it finds taken, and a
 // waiting build is woken when it is released.
@@ -986,14 +1034,8 @@ impl<'a> Pass<'a> {
     // the rest of the band waits for the next cleanup. A lock replaced
     // meanwhile stops the band.
     fn prune_units(&mut self, band: &Candidate) -> Result<Pruned> {
-        const UNAVAILABLE: &str = "Unit membership unavailable; scan again";
         let profile = units::profile_of(&band.path, &band.kind).context("Not a band")?;
-        let membership = self.membership.as_ref().context(UNAVAILABLE)?;
-        let listed = membership.bands.get(&band.path).context(UNAVAILABLE)?;
-        // Units were judged cold by the scan's clock: a clock behind it
-        // could make a unit used since look as old as it was then.
-        ensure!(self.at >= membership.scanned_at, "Clock is behind the scan");
-        let listed = listed.clone();
+        let listed = self.listed(band)?;
         let mut locks = caches::native_locks("cargo", profile, &self.config.home)?;
         ensure!(!(self.activity)("cargo"), "Active ecosystem tools");
         ensure!(
@@ -1011,31 +1053,42 @@ impl<'a> Pass<'a> {
                 break;
             }
             if index > 0 && held.elapsed() >= self.slice {
-                drop(locks);
-                std::thread::sleep(PAUSE);
-                locks = match caches::native_locks("cargo", profile, &self.config.home) {
-                    Ok(locks) => locks,
+                match self.retake(profile, locks) {
+                    Ok(taken) => locks = taken,
                     Err(error) => {
                         pruned.yielded = Some(error.to_string());
                         break;
                     }
-                };
+                }
                 held = Instant::now();
             }
-            match self.prune_unit(band, unit, bound, &locks) {
-                Ok(true) => pruned.removed += 1,
-                Ok(false) => break,
-                Err(error) => {
-                    pruned.skipped += 1;
-                    let first = format!("{}: {error}", unit.path.display());
-                    pruned.first.get_or_insert(first);
-                }
+            if !pruned.count(unit, self.prune_unit(band, unit, bound, &locks)) {
+                break;
             }
-            if let Some(lock) = locks.iter().find(|lock| !lock.in_place()) {
-                anyhow::bail!("Lock file replaced: {}", lock.path().display());
-            }
+            still_in_place(&locks)?;
         }
         Ok(pruned)
+    }
+    // The units the scan listed in a band. They were judged cold by the
+    // scan's clock: a clock behind it could make a unit used since look as
+    // old as it was then.
+    fn listed(&self, band: &Candidate) -> Result<Vec<Unit>> {
+        const UNAVAILABLE: &str = "Unit membership unavailable; scan again";
+        let membership = self.membership.as_ref().context(UNAVAILABLE)?;
+        let listed = membership.bands.get(&band.path).context(UNAVAILABLE)?;
+        ensure!(self.at >= membership.scanned_at, "Clock is behind the scan");
+        Ok(listed.clone())
+    }
+    // Lets go of a profile's locks so that a waiting build gets in, then
+    // takes them again.
+    fn retake(
+        &self,
+        profile: &Path,
+        locks: Vec<caches::NativeLock>,
+    ) -> Result<Vec<caches::NativeLock>> {
+        drop(locks);
+        std::thread::sleep(PAUSE);
+        caches::native_locks("cargo", profile, &self.config.home)
     }
     // One listed unit, if it is still the unit the scan measured and still
     // cold: fingerprint/ first, then the rest, then the unit itself. False when
@@ -1063,11 +1116,8 @@ impl<'a> Pass<'a> {
             band.kind != units::CARGO_UNITS || !tree.dirs.iter().any(|(dir, _)| *dir == run),
             "Build-script run unit"
         );
-        // Measuring took time: each held lock must still be the inode at its
-        // path. The band stops once one is not.
-        if let Some(lock) = locks.iter().find(|lock| !lock.in_place()) {
-            anyhow::bail!("Lock file replaced: {}", lock.path().display());
-        }
+        // The band stops once a lock is no longer the one taken.
+        still_in_place(locks)?;
         let root = tree.dirs.first().filter(|(dir, _)| *dir == path);
         let (_, root) = root.context("Unit root unmeasured")?;
         let identity = (root.dev(), root.ino());
@@ -1101,11 +1151,7 @@ impl<'a> Pass<'a> {
         let (path, kind) = (&candidate.path, candidate.kind.as_str());
         let root = directory(path)?.metadata()?;
         let identity = (root.dev(), root.ino());
-        if let Expect::Resume(marker) = expect
-            && identity != (marker.dev, marker.ino)
-        {
-            return Err(Stale("Cache directory replaced since the interruption").into());
-        }
+        expect.root(identity)?;
         ensure!(
             kind != "logs" || caches::completed_logs(path),
             "Log completion changed"
@@ -1119,28 +1165,7 @@ impl<'a> Pass<'a> {
         };
         ensure!(!(self.activity)(kind), "Active ecosystem tools");
         let tree = tree::tree(path, kind, self.cancel, self.deadline)?;
-        match expect {
-            Expect::Measured(fingerprint) => {
-                ensure!(
-                    tree.summary.fingerprint == fingerprint,
-                    "Artifact changed since scan"
-                );
-                // Reads move atime only, outside the fingerprint: only the
-                // freshly measured last use shows a cache used since the scan.
-                // An explicit request for a kind removed only on request is
-                // not held back by the warm window.
-                ensure!(
-                    on_request(kind)
-                        || !used_since(candidate, self.policy, self.at, tree.summary.newest),
-                    "Used since scan"
-                );
-            }
-            // Its own unlinks moved ctime: never judged by last use.
-            Expect::Resume(marker) if tree.summary.written > marker.at_ns => {
-                return Err(Stale("Cache written since the interruption").into());
-            }
-            Expect::Resume(_) => {}
-        }
+        self.expected(candidate, expect, &tree)?;
         ensure!(
             root.ino() == fs::metadata(path)?.ino(),
             "Artifact root replaced"
@@ -1150,27 +1175,8 @@ impl<'a> Pass<'a> {
             kind == AGENT_SCRATCH || !caches::contains_tracked(path)?,
             "Artifact now contains tracked source"
         );
-        // Measuring took time: each held lock must still be the inode at its
-        // path, or a tool could have locked a replacement and started.
-        let mut taken = locks.iter().chain(batch.unwrap_or_default());
-        if let Some(lock) = taken.find(|lock| !lock.in_place()) {
-            anyhow::bail!("Lock file replaced: {}", lock.path().display());
-        }
-        // Download caches use both POSIX and BSD locks where present. Preserve
-        // every lock inode, including those not currently locked, for later
-        // users. Cargo's synchronization inodes are its profile locks (held
-        // above); build outputs can contain read-only Cargo.lock data files:
-        // preserve them without opening writable.
-        // Agent scratch has no native lock: a session's processes, checked
-        // last, are its only guard.
-        let mut held = vec![];
-        if !kind.starts_with("cargo") && kind != AGENT_SCRATCH {
-            for (file, _) in &tree.files {
-                if is_lock(file) && !lock_manifest(file) {
-                    held.push(hold_lock(file)?);
-                }
-            }
-        }
+        still_in_place(locks.iter().chain(batch.unwrap_or_default()))?;
+        let held = hold_locks(kind, &tree)?;
         ensure!(!(self.activity)(kind), "Cache became active");
         ensure!(
             kind != AGENT_SCRATCH || !caches::Processes::read(self.proc).using(path),
@@ -1182,6 +1188,32 @@ impl<'a> Pass<'a> {
             _locks: locks,
             _held: held,
         })
+    }
+    // The freshly measured tree is the one the plan or the interruption left.
+    fn expected(&self, candidate: &Candidate, expect: Expect, tree: &tree::Tree) -> Result<()> {
+        match expect {
+            Expect::Measured(fingerprint) => {
+                ensure!(
+                    tree.summary.fingerprint == fingerprint,
+                    "Artifact changed since scan"
+                );
+                // Reads move atime only, outside the fingerprint: only the
+                // freshly measured last use shows a cache used since the scan.
+                // An explicit request for a kind removed only on request is
+                // not held back by the warm window.
+                ensure!(
+                    on_request(&candidate.kind)
+                        || !used_since(candidate, self.policy, self.at, tree.summary.newest),
+                    "Used since scan"
+                );
+            }
+            // Its own unlinks moved ctime: never judged by last use.
+            Expect::Resume(marker) if tree.summary.written > marker.at_ns => {
+                return Err(Stale("Cache written since the interruption").into());
+            }
+            Expect::Resume(_) => {}
+        }
+        Ok(())
     }
     fn unlink(&mut self, candidate: &Candidate, verified: &Verified) -> Result<Removal> {
         let (root, kind) = (candidate.path.as_path(), candidate.kind.as_str());
@@ -1205,29 +1237,51 @@ impl<'a> Pass<'a> {
     ) -> Result<Removal> {
         let tree = &verified.tree;
         let mut parents = ParentDirectory::new(&tree.dirs);
-        let mut unlinked = HashMap::new();
         let mut removal = Removal {
             complete: true,
             changed: false,
             root: verified.root,
         };
-        for (path, meta) in removal_order(&tree.files, first) {
+        let files = removal_order(&tree.files, first);
+        let keep = |path: &Path| kept(kind, root, path);
+        self.unlink_files(files, &keep, &mut parents, &mut removal)?;
+        if removal.complete {
+            self.remove_directories(root, tree, &mut parents, &mut removal)?;
+        }
+        Ok(removal)
+    }
+    // Each file in turn that is not kept, until the cleanup has to stop.
+    fn unlink_files<'t>(
+        &mut self,
+        files: impl Iterator<Item = &'t (PathBuf, Metadata)>,
+        keep: &dyn Fn(&Path) -> bool,
+        parents: &mut ParentDirectory,
+        removal: &mut Removal,
+    ) -> Result<()> {
+        let mut unlinked = HashMap::new();
+        for (path, meta) in files {
             if self.stop() {
                 removal.complete = false;
                 break;
             }
-            if kept(kind, root, path) {
+            if keep(path) {
                 continue;
             }
             let (fd, name) = parents.entry(path)?;
             self.unlink_file(fd, name, meta, &mut unlinked)?;
             removal.changed = true;
         }
-        if !removal.complete {
-            return Ok(removal);
-        }
-        // Keep the profile root and all lock-bearing ancestors. Removing empty
-        // directories cannot erase newly created files: ENOTEMPTY leaves them intact.
+        Ok(())
+    }
+    // Keep the profile root and all lock-bearing ancestors. Removing empty
+    // directories cannot erase newly created files: ENOTEMPTY leaves them intact.
+    fn remove_directories(
+        &self,
+        root: &Path,
+        tree: &tree::Tree,
+        parents: &mut ParentDirectory,
+        removal: &mut Removal,
+    ) -> Result<()> {
         for (path, meta) in tree.dirs.iter().rev().filter(|(path, _)| path != root) {
             if self.stop() {
                 removal.complete = false;
@@ -1241,7 +1295,7 @@ impl<'a> Pass<'a> {
                 removal.changed = true;
             }
         }
-        Ok(removal)
+        Ok(())
     }
     fn unlink_file(
         &mut self,
