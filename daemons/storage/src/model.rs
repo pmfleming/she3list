@@ -523,42 +523,61 @@ pub fn plan(snapshot: &mut Snapshot, policy: &Policy, at: u64, trigger: Trigger,
         c.bytes
             .saturating_sub(freed.get(&c.path).copied().unwrap_or(0))
     };
-    // Remaining bytes per budget, over what this daemon may manage. A pinned
-    // candidate is the owner's to keep and a protected one cannot be removed
-    // until a fresh scan, so neither may push another over a budget. One in
-    // use counts: it is managed, only held back for now.
+    let mut remaining = budgets(&snapshot.candidates, policy, &size);
+    for c in &mut snapshot.candidates {
+        select(c, policy, at, &mut remaining, &size);
+    }
+    units::supersede(snapshot);
+    if under_pressure(policy, trigger, available) {
+        relieve(snapshot, policy, at, available, &size);
+        units::supersede(snapshot);
+    }
+}
+// Remaining bytes per budget, over what this daemon may manage. A pinned
+// candidate is the owner's to keep and a protected one cannot be removed
+// until a fresh scan, so neither may push another over a budget. One in
+// use counts: it is managed, only held back for now.
+fn budgets(
+    candidates: &[Candidate],
+    policy: &Policy,
+    size: &dyn Fn(&Candidate) -> u64,
+) -> [u64; 2] {
     let mut remaining = [0u64; 2];
-    for c in &snapshot.candidates {
+    for c in candidates {
         if let Some(budget) = budget(&c.kind)
             && managed(c, policy)
         {
             remaining[budget] = remaining[budget].saturating_add(size(c));
         }
     }
-    for c in &mut snapshot.candidates {
-        if units::band(&c.kind) {
-            continue;
-        }
-        c.eligible = false;
-        if c.protected || c.activity_blocked {
-            continue;
-        }
-        if on_request(&c.kind) {
-            c.reason = ON_REQUEST.into();
-            continue;
-        }
-        let left = budget(&c.kind).map_or(0, |budget| remaining[budget]);
-        let (eligible, reason) = decide(c, policy, at, left);
-        c.eligible = eligible;
-        c.reason = reason.into();
-        if eligible && let Some(budget) = budget(&c.kind) {
-            remaining[budget] = remaining[budget].saturating_sub(size(c));
-        }
+    remaining
+}
+// One candidate's place in the plan by age and budgets. A band was decided
+// before; what is selected no longer counts against its budget.
+fn select(
+    c: &mut Candidate,
+    policy: &Policy,
+    at: u64,
+    remaining: &mut [u64; 2],
+    size: &dyn Fn(&Candidate) -> u64,
+) {
+    if units::band(&c.kind) {
+        return;
     }
-    units::supersede(snapshot);
-    if under_pressure(policy, trigger, available) {
-        relieve(snapshot, policy, at, available, &size);
-        units::supersede(snapshot);
+    c.eligible = false;
+    if c.protected || c.activity_blocked {
+        return;
+    }
+    if on_request(&c.kind) {
+        c.reason = ON_REQUEST.into();
+        return;
+    }
+    let left = budget(&c.kind).map_or(0, |budget| remaining[budget]);
+    let (eligible, reason) = decide(c, policy, at, left);
+    c.eligible = eligible;
+    c.reason = reason.into();
+    if eligible && let Some(budget) = budget(&c.kind) {
+        remaining[budget] = remaining[budget].saturating_sub(size(c));
     }
 }
 // Whether a candidate's bytes count towards its budget.
