@@ -196,60 +196,101 @@ fn traverse(
         path.is_absolute() && fs::canonicalize(path)? == path && owned(path),
         "Unsafe artifact path"
     );
-    let links = links_allowed(kind);
-    let device = fs::symlink_metadata(path)?.dev();
-    let mut result = Summary::default();
+    let mut walk = Traversal {
+        kind,
+        links: links_allowed(kind),
+        device: fs::symlink_metadata(path)?.dev(),
+        result: Summary::default(),
+        digest: Fingerprint::new(),
+    };
     let mut todo = vec![path.to_owned()];
     let mut entries = 0;
-    let mut digest = Fingerprint::new();
     while let Some(directory) = todo.pop() {
         ensure!(
             !cancel.load(Ordering::Relaxed) && Instant::now() < deadline,
             "Scan interrupted"
         );
-        let dm = fs::symlink_metadata(&directory)?;
-        ensure!(
-            dm.is_dir() && !dm.file_type().is_symlink() && dm.dev() == device && owned(&directory),
-            "Unsafe artifact directory"
-        );
-        result.observe(&mut digest, &directory, &dm);
-        result.bytes += dm.blocks() * 512;
-        let mut children: Vec<_> = fs::read_dir(&directory)?.collect::<std::io::Result<_>>()?;
-        children.sort_by_key(|e| e.file_name());
+        let (dm, children) = walk.directory(&directory)?;
         visit(directory, dm);
         entries += 1;
         for entry in children {
             ensure!(entries < MAX_FILES, "Artifact entry limit exceeded");
-            let name = entry.file_name();
-            ensure!(
-                admissible(&name.to_string_lossy(), kind),
-                "Source or nested repository in artifact"
-            );
-            let path = entry.path();
-            let meta = fs::symlink_metadata(&path)?;
-            let symlink = meta.file_type().is_symlink();
-            ensure!(
-                (!symlink || links) && meta.dev() == device && meta.uid() == uid(),
-                "Foreign, mounted or symlinked artifact"
-            );
+            let (path, meta) = walk.child(&entry)?;
             if meta.is_dir() {
                 todo.push(path);
                 continue;
             }
-            ensure!(
-                meta.is_file() || (links && symlink) || special_allowed(kind, &meta),
-                "Special file in artifact"
-            );
-            result.observe(&mut digest, &path, &meta);
-            if meta.nlink() <= 1 || first(&meta) {
-                result.bytes += meta.blocks() * 512;
-            }
+            walk.file(&path, &meta, first)?;
             visit(path, meta);
             entries += 1;
         }
     }
-    result.fingerprint = digest.0;
-    Ok(result)
+    walk.result.fingerprint = walk.digest.0;
+    Ok(walk.result)
+}
+// One traversal's checks and running totals. Every entry is observed in the
+// order it is met, which is what makes the fingerprint.
+struct Traversal<'k> {
+    kind: &'k str,
+    links: bool,
+    device: u64,
+    result: Summary,
+    digest: Fingerprint,
+}
+impl Traversal<'_> {
+    // A directory once checked and counted, with its children in name order.
+    fn directory(&mut self, directory: &Path) -> Result<(Metadata, Vec<fs::DirEntry>)> {
+        let dm = fs::symlink_metadata(directory)?;
+        ensure!(
+            dm.is_dir()
+                && !dm.file_type().is_symlink()
+                && dm.dev() == self.device
+                && owned(directory),
+            "Unsafe artifact directory"
+        );
+        self.result.observe(&mut self.digest, directory, &dm);
+        self.result.bytes += dm.blocks() * 512;
+        let mut children: Vec<_> = fs::read_dir(directory)?.collect::<std::io::Result<_>>()?;
+        children.sort_by_key(fs::DirEntry::file_name);
+        Ok((dm, children))
+    }
+    // A directory's entry that may be in this kind of artifact: this user's,
+    // on the artifact's device, and a symlink only where the kind has them.
+    fn child(&self, entry: &fs::DirEntry) -> Result<(PathBuf, Metadata)> {
+        let name = entry.file_name();
+        ensure!(
+            admissible(&name.to_string_lossy(), self.kind),
+            "Source or nested repository in artifact"
+        );
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        ensure!(
+            (!meta.file_type().is_symlink() || self.links)
+                && meta.dev() == self.device
+                && meta.uid() == uid(),
+            "Foreign, mounted or symlinked artifact"
+        );
+        Ok((path, meta))
+    }
+    // A checked entry that is not a directory, observed and counted. `first`
+    // decides whether a file with other hard links is counted here.
+    fn file(
+        &mut self,
+        path: &Path,
+        meta: &Metadata,
+        first: &mut dyn FnMut(&Metadata) -> bool,
+    ) -> Result<()> {
+        let symlink = meta.file_type().is_symlink();
+        ensure!(
+            meta.is_file() || (self.links && symlink) || special_allowed(self.kind, meta),
+            "Special file in artifact"
+        );
+        self.result.observe(&mut self.digest, path, meta);
+        if meta.nlink() <= 1 || first(meta) {
+            self.result.bytes += meta.blocks() * 512;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

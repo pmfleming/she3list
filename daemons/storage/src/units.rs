@@ -134,27 +134,14 @@ impl Collector {
             return;
         };
         let names: Vec<&OsStr> = relative.iter().collect();
-        let (kind, depth) = match names.first() {
-            Some(name) if *name == "build" && self.modern => (CARGO_UNITS, 3),
-            Some(name) if *name == "incremental" => (CARGO_INCREMENTAL, 2),
-            _ => return,
-        };
-        if names.len() < depth {
+        let Some((kind, depth)) = self.placed(&names) else {
             return;
-        }
+        };
         let unit: PathBuf = self
             .profile
             .join(names[..depth].iter().collect::<PathBuf>());
-        if names.len() == depth {
-            if !meta.is_dir() || (kind == CARGO_UNITS && !caches::unit_hash(path)) {
-                return;
-            }
-            let measured = Measured {
-                kind,
-                digest: Digest::new(),
-                run: false,
-            };
-            self.units.insert(unit.clone(), measured);
+        if names.len() == depth && !self.start(kind, &unit, path, meta) {
+            return;
         }
         let Some(measured) = self.units.get_mut(&unit) else {
             return;
@@ -163,6 +150,29 @@ impl Collector {
         if kind == CARGO_UNITS && names.len() == depth + 1 && names[depth] == "run" {
             measured.run = true;
         }
+    }
+    // The kind of unit an entry belongs to and how deep below the profile a
+    // unit's own directory is, when the entry is at least that deep.
+    fn placed(&self, names: &[&OsStr]) -> Option<(&'static str, usize)> {
+        let (kind, depth) = match names.first() {
+            Some(name) if *name == "build" && self.modern => (CARGO_UNITS, 3),
+            Some(name) if *name == "incremental" => (CARGO_INCREMENTAL, 2),
+            _ => return None,
+        };
+        (names.len() >= depth).then_some((kind, depth))
+    }
+    // A unit's own directory starts it. False when it is no unit.
+    fn start(&mut self, kind: &'static str, unit: &Path, path: &Path, meta: &Metadata) -> bool {
+        if !meta.is_dir() || (kind == CARGO_UNITS && !caches::unit_hash(path)) {
+            return false;
+        }
+        let measured = Measured {
+            kind,
+            digest: Digest::new(),
+            run: false,
+        };
+        self.units.insert(unit.into(), measured);
+        true
     }
     // The bands of units unused for at least `bound` at `at`, never a
     // build-script run unit, and at most `room` units in all, the oldest
