@@ -64,24 +64,7 @@ pub(crate) fn contains_tracked(path: &Path) -> Result<bool> {
     Ok(tracked(repo)?.iter().any(|p| p.starts_with(path)))
 }
 pub(crate) fn tracked(root: &Path) -> Result<BTreeSet<PathBuf>> {
-    let mut command = Command::new("git");
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
-            command.env_remove(name);
-        }
-    }
-    let mut child = command
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-C",
-        ])
-        .arg(root)
-        .args(["ls-files", "-z"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+    let mut child = ls_files(root)
         .spawn()
         .context("Read tracked source paths")?;
     let stdout = child.stdout.take().context("Git output missing")?;
@@ -93,17 +76,7 @@ pub(crate) fn tracked(root: &Path) -> Result<BTreeSet<PathBuf>> {
             .read_to_end(&mut bytes)
             .map(|_| bytes)
     });
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            break child.wait()?;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
+    let status = finished(&mut child, Duration::from_secs(5))?;
     let bytes = reader
         .join()
         .map_err(|_| anyhow::anyhow!("Git reader stopped"))??;
@@ -116,6 +89,43 @@ pub(crate) fn tracked(root: &Path) -> Result<BTreeSet<PathBuf>> {
         .filter(|p| !p.is_empty())
         .map(|p| root.join(std::ffi::OsStr::from_bytes(p)))
         .collect())
+}
+// `git ls-files -z` for a checkout, with none of the caller's Git
+// environment and neither its hooks nor its file monitor.
+fn ls_files(root: &Path) -> Command {
+    let mut command = Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-C",
+        ])
+        .arg(root)
+        .args(["ls-files", "-z"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    command
+}
+// A child's exit status, killing it once `limit` has passed.
+fn finished(child: &mut std::process::Child, limit: Duration) -> Result<std::process::ExitStatus> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            return Ok(child.wait()?);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 // Cargo's own lock files at a profile root, in the order Cargo takes them:
 // the build directory's (exclusive), the artifact directory's (shared), then
@@ -269,18 +279,24 @@ fn recognize(config: &Config, candidate: &Candidate, cargo: fn(&Path) -> bool) -
     if has_parent_dir(path) {
         return false;
     }
-    let home = |suffix: &str| config.home.join(suffix);
-    let parent_is = |suffix: &str| path.parent() == Some(home(suffix).as_path());
     match candidate.kind.as_str() {
         "logs" => config.in_workspace(path) && completed_logs(path),
         "cargo" => config.in_workspace(path) && cargo(path),
         "cargo-aux" => config.in_workspace(path) && auxiliary(path),
         "node-modules" => config.in_workspace(path) && node_modules(path),
+        CARGO_UNITS | CARGO_INCREMENTAL => band(config, path, &candidate.kind),
+        kind => recognize_at_home(config, kind, path, cargo),
+    }
+}
+// The kinds that live under home rather than in a workspace.
+fn recognize_at_home(config: &Config, kind: &str, path: &Path, cargo: fn(&Path) -> bool) -> bool {
+    let home = |suffix: &str| config.home.join(suffix);
+    let parent_is = |suffix: &str| path.parent() == Some(home(suffix).as_path());
+    match kind {
         "cargo-shared" => path.starts_with(home(RQLENS_HELPERS)) && cargo(path),
         AGENT_SCRATCH => {
             (config.agent_scratch.as_deref()).is_some_and(|root| agent_session(root, path))
         }
-        CARGO_UNITS | CARGO_INCREMENTAL => band(config, path, &candidate.kind),
         CARGO_REGISTRY => {
             parent_is(".cargo/registry/cache")
                 || path.parent().and_then(Path::parent)
@@ -548,60 +564,58 @@ fn command_active(family: &str, command: &[u8]) -> bool {
         .filter(|s| !s.is_empty())
         .map(|s| String::from_utf8_lossy(s).to_lowercase())
         .collect();
-    let name = |s: &str| {
-        let basename = s
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .trim_start_matches('.');
-        basename
-            .strip_suffix("-wrapped")
-            .unwrap_or(basename)
-            .to_owned()
-    };
-    let Some(executable) = args.first().map(|s| name(s)) else {
+    let Some(executable) = args.first().map(|s| tool_name(s)) else {
         return false;
     };
-    let script = args.get(1).map(|s| name(s)).unwrap_or_default();
+    let script = args.get(1).map(|s| tool_name(s)).unwrap_or_default();
+    match family {
+        "playwright" => {
+            node_tool(&executable, &script) || args[0].contains("/.cache/ms-playwright/")
+        }
+        "node" | "node-modules" => node_tool(&executable, &script),
+        "gradle" => gradle_tool(&executable, &args),
+        "python" => python_tool(&executable, &script, &args),
+        _ => false,
+    }
+}
+// A command's name without its directory, a leading dot or Nix's wrapper
+// suffix.
+fn tool_name(argument: &str) -> String {
+    let basename = argument
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .trim_start_matches('.');
+    basename
+        .strip_suffix("-wrapped")
+        .unwrap_or(basename)
+        .to_owned()
+}
+fn node_tool(executable: &str, script: &str) -> bool {
+    matches!(executable, "node" | "nodejs" | "npm" | "npx" | "bun")
+        || matches!(script, "npm" | "npx" | "npm-cli.js" | "npx-cli.js")
+}
+fn gradle_tool(executable: &str, args: &[String]) -> bool {
+    let launcher = |s: &String| {
+        s.starts_with("org.gradle.")
+            || s.contains("/gradle-launcher-")
+            || s.contains("/gradle-wrapper.jar")
+            || s.starts_with("-didea.platform.prefix=androidstudio")
+    };
+    matches!(executable, "gradle" | "gradlew" | "studio" | "studio.sh")
+        || (executable == "java" && args.iter().skip(1).any(launcher))
+}
+fn python_tool(executable: &str, script: &str, args: &[String]) -> bool {
     let pip = |s: &str| {
         s == "pip"
             || s.strip_prefix("pip").is_some_and(|v| {
                 !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
             })
     };
-    match family {
-        "playwright" => {
-            command_active("node", command)
-                || args
-                    .first()
-                    .is_some_and(|s| s.contains("/.cache/ms-playwright/"))
-        }
-        "node" | "node-modules" => {
-            matches!(
-                executable.as_str(),
-                "node" | "nodejs" | "npm" | "npx" | "bun"
-            ) || matches!(script.as_str(), "npm" | "npx" | "npm-cli.js" | "npx-cli.js")
-        }
-        "gradle" => {
-            matches!(
-                executable.as_str(),
-                "gradle" | "gradlew" | "studio" | "studio.sh"
-            ) || (executable == "java"
-                && args.iter().skip(1).any(|s| {
-                    s.starts_with("org.gradle.")
-                        || s.contains("/gradle-launcher-")
-                        || s.contains("/gradle-wrapper.jar")
-                        || s.starts_with("-didea.platform.prefix=androidstudio")
-                }))
-        }
-        "python" => {
-            pip(&executable)
-                || pip(&script)
-                || (executable.starts_with("python")
-                    && args.windows(2).any(|p| p[0] == "-m" && p[1] == "pip"))
-        }
-        _ => false,
-    }
+    pip(executable)
+        || pip(script)
+        || (executable.starts_with("python")
+            && args.windows(2).any(|p| p[0] == "-m" && p[1] == "pip"))
 }
 
 #[cfg(test)]
