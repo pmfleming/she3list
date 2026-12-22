@@ -1,0 +1,279 @@
+// Agent sessions: listed, and removed only when a request names one.
+use super::*;
+
+#[test]
+fn agent_sessions_are_listed_and_removed_only_when_a_request_names_one() {
+    use crate::model::{AGENT_SCRATCH, ON_REQUEST};
+    let scratch = Scratch::new();
+    let (root, slug) = (&scratch.root, scratch.root.join("-p"));
+    // Measured as usage only: other layouts, other names, symlinks.
+    fs::create_dir_all(root.join("bundled-skills/2.1.331")).unwrap();
+    fs::write(
+        root.join("bundled-skills/2.1.331/SKILL.md"),
+        vec![b's'; 9000],
+    )
+    .unwrap();
+    fs::write(root.join(format!("cache-break-state-{SESSION}.json")), "{}").unwrap();
+    let upper = SESSION.to_uppercase();
+    for name in ["not-a-session", upper.as_str(), &SESSION[..35]] {
+        fs::create_dir_all(slug.join(name)).unwrap();
+        fs::write(slug.join(name).join("file"), "kept").unwrap();
+    }
+    let nested = scratch.session(SESSION).join("scratchpad").join(OTHER);
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir_all(root.join(OTHER)).unwrap();
+    let elsewhere = scratch.config.home.join("elsewhere");
+    fs::create_dir_all(elsewhere.join(OTHER)).unwrap();
+    let linked = "11111111-2222-4333-8444-555555555555";
+    std::os::unix::fs::symlink(elsewhere.join(OTHER), slug.join(linked)).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("-linked")).unwrap();
+    let at = now() + 31 * DAY;
+    let snapshot = scratch.measured(at);
+    let sessions = Scratch::sessions(&snapshot);
+    let paths: Vec<_> = sessions.iter().map(|c| c.path.clone()).collect();
+    assert_eq!(paths, [scratch.session(SESSION), scratch.session(OTHER)]);
+    for session in &sessions {
+        // Its own owner, with size and last use, never reclaimable now.
+        assert_eq!(session.project, session.path);
+        assert!(session.bytes >= 9000 && session.newest > 0, "{session:?}");
+        assert!(!session.eligible && !session.protected && !session.activity_blocked);
+        assert_eq!(session.reason, ON_REQUEST);
+    }
+    let usage = snapshot.usage.iter().find(|u| &u.path == root).unwrap();
+    assert_eq!(usage.category, "agent scratch");
+    let listed: u64 = sessions.iter().map(|c| c.bytes).sum();
+    assert!(usage.bytes >= listed + 9000, "{usage:?}");
+    assert!(snapshot.candidates.iter().any(|c| c.eligible));
+    // No unattended trigger, and no manual cleanup that names no owner,
+    // touches a session, under pressure or not.
+    for trigger in [
+        Trigger::Shutdown,
+        Trigger::Housekeeping,
+        Trigger::Pressure,
+        Trigger::Manual,
+    ] {
+        scratch.run(&snapshot, trigger, &[]);
+        for id in [SESSION, OTHER] {
+            assert!(scratch.session(id).join("scratchpad/notes.md").exists());
+        }
+    }
+    // Named, it goes, written just now or not; the other stays.
+    let snapshot = scratch.measured(now());
+    let run = scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
+    assert_eq!((run.removed, run.skipped), (1, 0), "{:?}", run.details);
+    assert!(!scratch.session(SESSION).exists());
+    assert!(scratch.session(OTHER).join("scratchpad/notes.md").exists());
+    assert!(slug.join("not-a-session/file").exists());
+    assert!(caches::recognized(
+        &scratch.config,
+        &crate::model::Candidate {
+            path: scratch.session(OTHER),
+            kind: AGENT_SCRATCH.into(),
+            ..Default::default()
+        }
+    ));
+    // Changed since the scan: refused like any other candidate.
+    fs::write(scratch.session(OTHER).join("tasks/new"), "new").unwrap();
+    let run = scratch.run(&snapshot, Trigger::Manual, &[OTHER]);
+    assert_eq!((run.removed, run.skipped), (0, 1));
+    assert!(noted(&run, "Artifact changed since scan"));
+}
+
+#[test]
+fn an_agent_session_in_use_is_marked_and_refused() {
+    use crate::model::SESSION_IN_USE;
+    type Uses = fn(&Path, &Path);
+    let uses: [(&str, Uses); 5] = [
+        ("its id on a command line", |process, _| {
+            let command = format!("claude\0--session-id={SESSION}\0");
+            fs::write(process.join("cmdline"), command).unwrap();
+        }),
+        ("its working directory", |process, session| {
+            fs::write(process.join("cmdline"), "bash\0").unwrap();
+            let cwd = session.join("scratchpad");
+            std::os::unix::fs::symlink(cwd, process.join("cwd")).unwrap();
+        }),
+        ("an open file", |process, session| {
+            fs::write(process.join("cmdline"), "bash\0").unwrap();
+            fs::create_dir(process.join("fd")).unwrap();
+            let file = session.join("scratchpad/notes.md");
+            std::os::unix::fs::symlink(file, process.join("fd/3")).unwrap();
+        }),
+        ("a process that cannot be read", |process, _| {
+            fs::create_dir_all(process.join("cmdline")).unwrap();
+        }),
+        (
+            "its id on a privileged process's command line",
+            |process, _| {
+                let command = format!("resume\0{SESSION}\0");
+                fs::write(process.join("cmdline"), command).unwrap();
+                deny_descriptors(process);
+            },
+        ),
+    ];
+    // What the kernel does for a process holding privileges the reader
+    // lacks: its descriptors are refused.
+    fn deny_descriptors(process: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir(process.join("fd")).unwrap();
+        fs::set_permissions(process.join("fd"), fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    fn allow_descriptors(process: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(process.join("fd"), fs::Permissions::from_mode(0o700));
+    }
+    // Such a process that does not name a session uses none.
+    let scratch = Scratch::new();
+    let privileged = scratch.proc.join("789");
+    fs::create_dir(&privileged).unwrap();
+    fs::write(privileged.join("cmdline"), "Hyprland\0").unwrap();
+    deny_descriptors(&privileged);
+    let snapshot = scratch.measured(now());
+    assert!(
+        Scratch::sessions(&snapshot)
+            .iter()
+            .all(|c| !c.activity_blocked)
+    );
+    allow_descriptors(&privileged);
+    for (case, uses) in uses {
+        let scratch = Scratch::new();
+        let process = scratch.proc.join("456");
+        fs::create_dir(&process).unwrap();
+        uses(&process, &scratch.session(SESSION));
+        let snapshot = scratch.measured(now());
+        let sessions = Scratch::sessions(&snapshot);
+        let in_use = |id: &str| {
+            let session = sessions.iter().find(|c| c.path == scratch.session(id));
+            let session = session.unwrap();
+            assert!(!session.eligible, "{case}");
+            (session.activity_blocked, session.reason == SESSION_IN_USE)
+        };
+        assert_eq!(in_use(SESSION), (true, true), "{case}");
+        let everything = case.contains("cannot be read");
+        assert_eq!(in_use(OTHER), (everything, everything), "{case}");
+        let run = scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
+        assert_eq!((run.removed, run.skipped), (0, 1), "{case}");
+        assert!(noted(&run, SESSION_IN_USE), "{case}: {:?}", run.details);
+        assert!(
+            scratch
+                .session(SESSION)
+                .join("scratchpad/notes.md")
+                .exists()
+        );
+        // Once that process is gone the same request removes it.
+        allow_descriptors(&process);
+        fs::remove_dir_all(&process).unwrap();
+        let run = scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
+        assert_eq!(
+            (run.removed, run.skipped),
+            (1, 0),
+            "{case}: {:?}",
+            run.details
+        );
+        assert!(!scratch.session(SESSION).exists(), "{case}");
+    }
+}
+
+#[test]
+fn a_named_session_is_unlinked_without_following_anything_out_of_it() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::new();
+    let session = scratch.session(SESSION);
+    let outside = scratch.config.home.join("outside");
+    fs::create_dir_all(outside.join("dir")).unwrap();
+    fs::create_dir_all(outside.join("repo.git/objects")).unwrap();
+    for (name, contents) in [
+        ("keep.txt", "kept"),
+        ("dir/inner.txt", "inner"),
+        ("hard.txt", "linked"),
+        ("repo.git/HEAD", "ref: refs/heads/main"),
+        ("repo.git/objects/blob", "object"),
+    ] {
+        fs::write(outside.join(name), contents).unwrap();
+    }
+    symlink(outside.join("keep.txt"), session.join("tasks/a.output")).unwrap();
+    symlink(outside.join("dir"), session.join("dir-link")).unwrap();
+    fs::hard_link(outside.join("hard.txt"), session.join("hard")).unwrap();
+    // A nested repository, a worktree and a link pointing at a repository
+    // outside, and source manifests and lock files beside them.
+    let repo = session.join("scratchpad/repo");
+    fs::create_dir_all(repo.join(".git/objects/ab")).unwrap();
+    for name in [
+        ".git/HEAD",
+        ".git/objects/ab/cd",
+        "Cargo.toml",
+        "package.json",
+    ] {
+        fs::write(repo.join(name), name).unwrap();
+    }
+    for name in ["Cargo.lock", "index.lock"] {
+        fs::write(repo.join(name), name).unwrap();
+    }
+    fs::create_dir_all(session.join("scratchpad/worktree")).unwrap();
+    let gitdir = format!("gitdir: {}", outside.join("repo.git").display());
+    fs::write(session.join("scratchpad/worktree/.git"), gitdir).unwrap();
+    fs::create_dir_all(session.join("scratchpad/linked")).unwrap();
+    symlink(
+        outside.join("repo.git"),
+        session.join("scratchpad/linked/.git"),
+    )
+    .unwrap();
+    // A socket and a FIFO a session left behind.
+    let socket = std::os::unix::net::UnixListener::bind(session.join("s")).unwrap();
+    drop(socket);
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        session.join("fifo"),
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        0,
+    )
+    .unwrap();
+    let snapshot = scratch.measured(now());
+    let listed = Scratch::sessions(&snapshot);
+    let candidate = listed.iter().find(|c| c.path == session).unwrap();
+    assert!(!candidate.protected, "{candidate:?}");
+    // Stopped after one unlink: kept for a request that names it again.
+    let before = files(&session);
+    let expired = |_| files(&session) < before;
+    let named = [session.clone()];
+    let stopped = {
+        let _operation = state::lock(&scratch.config).unwrap();
+        let cleanup = Cleanup {
+            owners: Owners::Only(&named),
+            activity: &idle,
+            expired: &expired,
+            available: &plenty,
+            proc: &scratch.proc,
+            ..Cleanup::live(&scratch.config)
+        };
+        let cancel = AtomicBool::new(false);
+        let policy = &scratch.config.policy;
+        let run = cleanup.run(policy, &snapshot, Trigger::Manual, &cancel, 60, now());
+        run.unwrap()
+    };
+    assert_eq!(stopped.partial, vec![session.clone()], "{stopped:?}");
+    let marked = state::interrupted(&scratch.config).unwrap();
+    assert_eq!(marked[0].kind, crate::model::AGENT_SCRATCH);
+    assert!(caches::resumable(&scratch.config, &marked[0].candidate()));
+    // Neither an unattended run nor a request for everything finishes it.
+    for trigger in [Trigger::Shutdown, Trigger::Pressure, Trigger::Manual] {
+        let run = scratch.run(&snapshot, trigger, &[]);
+        assert!(run.resumed.is_empty(), "{trigger:?}");
+        assert_eq!(state::interrupted(&scratch.config).unwrap(), marked);
+    }
+    let run = scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
+    assert_eq!(run.resumed, vec![session.clone()], "{:?}", run.details);
+    assert!(!session.exists());
+    assert!(state::interrupted(&scratch.config).unwrap().is_empty());
+    assert!(scratch.session(OTHER).exists());
+    for (name, contents) in [
+        ("keep.txt", "kept"),
+        ("dir/inner.txt", "inner"),
+        ("hard.txt", "linked"),
+        ("repo.git/HEAD", "ref: refs/heads/main"),
+        ("repo.git/objects/blob", "object"),
+    ] {
+        assert_eq!(fs::read_to_string(outside.join(name)).unwrap(), contents);
+    }
+}

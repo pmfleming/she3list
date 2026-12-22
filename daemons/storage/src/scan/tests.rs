@@ -1,4 +1,3 @@
-
 use super::{AtomicBool, Config, Observation, Policy, QUICK, active, fs, scan};
 // A quick scan whose observation walk may visit `entries` per root.
 fn scan_limited(config: &Config, entries: usize, probes: super::Probes) -> crate::model::Snapshot {
