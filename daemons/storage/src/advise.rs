@@ -178,7 +178,10 @@ fn beneath(base: &Path, location: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{Advisory, Config, Detail, Places, fs, gc_roots};
-    use std::{os::unix::fs::symlink, path::Path};
+    use std::{
+        os::unix::fs::symlink,
+        path::{Path, PathBuf},
+    };
     fn config(home: &Path) -> Config {
         Config {
             home: home.into(),
@@ -203,9 +206,18 @@ mod tests {
             .map(|d: &Detail| (d.subject.clone(), d.count));
         (found.count, details.collect())
     }
-    #[test]
-    fn gc_roots_are_grouped_by_where_they_live_without_following_them() {
-        use std::os::unix::fs::PermissionsExt;
+    // Roots in a workspace, under tmp, elsewhere in home and outside it, two
+    // dangling ones, and one whose directory can be made unsearchable.
+    struct Roots {
+        _temporary: tempfile::TempDir,
+        base: PathBuf,
+        home: PathBuf,
+        tmp: PathBuf,
+        auto: PathBuf,
+        big: PathBuf,
+        locked: PathBuf,
+    }
+    fn roots() -> Roots {
         let temporary = tempfile::tempdir().unwrap();
         let base = temporary.path().canonicalize().unwrap();
         let (home, tmp, auto) = (base.join("home"), base.join("tmp"), base.join("auto"));
@@ -238,72 +250,90 @@ mod tests {
         // Not a root: Nix only puts symlinks there.
         fs::write(auto.join("stray"), "").unwrap();
         fs::create_dir(auto.join("directory")).unwrap();
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        Roots {
+            _temporary: temporary,
+            base,
+            home,
+            tmp,
+            auto,
+            big,
+            locked,
+        }
+    }
+    fn searchable(path: &Path, yes: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if yes { 0o700 } else { 0o000 };
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fn shown(path: &Path) -> String {
+        path.display().to_string()
+    }
+    #[test]
+    fn gc_roots_are_grouped_by_where_they_live_without_following_them() {
+        let r = roots();
         let places = Places {
-            auto: &auto,
-            tmp: &tmp,
+            auto: &r.auto,
+            tmp: &r.tmp,
         };
-        let advisories = gc_roots(places, &config(&home), 1000);
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
-        let shown = |path: &Path| path.display().to_string();
+        searchable(&r.locked, false);
+        let advisories = gc_roots(places, &config(&r.home), 1000);
+        searchable(&r.locked, true);
         let subjects: Vec<_> = advisories.iter().map(|a| a.subject.as_str()).collect();
         let root = rustix::process::getuid().is_root();
-        let expected = if root {
-            vec!["workspace", "tmp", "home", "elsewhere", "dangling"]
-        } else {
-            vec![
-                "workspace",
-                "tmp",
-                "home",
-                "elsewhere",
-                "dangling",
-                "unreadable",
-            ]
-        };
+        let mut expected = vec!["workspace", "tmp", "home", "elsewhere", "dangling"];
+        if !root {
+            expected.push("unreadable");
+        }
         assert_eq!(subjects, expected);
+        let small = r.home.join("Projects/small");
         assert_eq!(
             row(&advisories, "workspace"),
-            (
-                3,
-                vec![(shown(&big), 2), (shown(&projects.join("small")), 1)]
-            )
+            (3, vec![(shown(&r.big), 2), (shown(&small), 1)])
         );
-        let run = shown(&tmp.join("run1"));
+        let run = shown(&r.tmp.join("run1"));
         assert_eq!(row(&advisories, "tmp"), (1, vec![(run.clone(), 1)]));
-        let cache = (shown(&home.join(".cache")), 1);
-        let locked_home = (shown(&locked), 1);
+        let cache = (shown(&r.home.join(".cache")), 1);
+        let locked_home = (shown(&r.locked), 1);
         let home_rows = if root {
             (2, vec![cache.clone(), locked_home.clone()])
         } else {
             (1, vec![cache])
         };
         assert_eq!(row(&advisories, "home"), home_rows);
-        let top = base.components().nth(1).unwrap();
+        let top = r.base.components().nth(1).unwrap();
         let top = shown(&Path::new("/").join(top));
         assert_eq!(row(&advisories, "elsewhere"), (1, vec![(top, 1)]));
         assert_eq!(
             row(&advisories, "dangling"),
-            (2, vec![(shown(&big), 1), (run, 1)])
+            (2, vec![(shown(&r.big), 1), (run, 1)])
         );
         if !root {
             assert_eq!(row(&advisories, "unreadable"), (1, vec![locked_home]));
         }
         assert!(advisories.iter().all(|a| a.kind == "nix-gc-roots"));
         assert!(advisories.iter().all(|a| !a.partial && a.bytes.is_none()));
+    }
+    #[test]
+    fn gc_roots_stop_at_their_limit_and_need_a_readable_auto_directory() {
+        let r = roots();
+        let places = Places {
+            auto: &r.auto,
+            tmp: &r.tmp,
+        };
         // Bounded: beyond the limit nothing more is read, and they say so.
-        let bounded = gc_roots(places, &config(&home), 4);
+        let bounded = gc_roots(places, &config(&r.home), 4);
         assert_eq!(bounded.iter().map(|a| a.count).sum::<u64>(), 4);
         assert!(bounded.iter().all(|a| a.partial));
         // No auto directory, or one that cannot be read: no advice.
         let missing = Places {
-            auto: &base.join("none"),
-            tmp: &tmp,
+            auto: &r.base.join("none"),
+            tmp: &r.tmp,
         };
-        assert!(gc_roots(missing, &config(&home), 1000).is_empty());
-        if !root {
-            fs::set_permissions(&auto, fs::Permissions::from_mode(0o000)).unwrap();
-            assert!(gc_roots(places, &config(&home), 1000).is_empty());
-            fs::set_permissions(&auto, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(gc_roots(missing, &config(&r.home), 1000).is_empty());
+        if !rustix::process::getuid().is_root() {
+            searchable(&r.auto, false);
+            assert!(gc_roots(places, &config(&r.home), 1000).is_empty());
+            searchable(&r.auto, true);
         }
     }
 }

@@ -160,7 +160,7 @@ fn listed(membership: &Membership, band: &Path) -> Vec<String> {
 }
 
 #[test]
-fn a_scan_shows_each_profiles_cold_units_as_two_bands_and_keeps_their_membership_private() {
+fn a_scan_shows_each_profiles_cold_units_as_two_bands() {
     let profile = Profile::modern();
     let snapshot = profile.scan(&Policy::default(), profile.at, true);
     let parent = snapshot
@@ -197,6 +197,14 @@ fn a_scan_shows_each_profiles_cold_units_as_two_bands_and_keeps_their_membership
     let usage: u64 = measured.map(|u| u.bytes).sum();
     let projects = profile.config.workspace_roots[0].clone();
     assert_eq!(usage, freed(&projects) + binary, "{:?}", snapshot.usage);
+}
+
+#[test]
+fn a_scans_unit_membership_is_exact_and_kept_beside_the_snapshot() {
+    let profile = Profile::modern();
+    let snapshot = profile.scan(&Policy::default(), profile.at, true);
+    let units = profile.band(&snapshot, CARGO_UNITS).unwrap();
+    let incremental = profile.band(&snapshot, CARGO_INCREMENTAL).unwrap();
     // Membership: oldest first, never a run unit, a warm unit or
     // anything that is not <pkg>/<16 hex>; each fingerprint is the one a
     // fresh walk of the unit alone finds.
@@ -234,6 +242,11 @@ fn a_scan_shows_each_profiles_cold_units_as_two_bands_and_keeps_their_membership
     let shown = fs::read_to_string(state::directory(&profile.config).join("snapshot.json"));
     let shown = shown.unwrap();
     assert!(!shown.contains("0000000000000001") && !shown.contains("membership"));
+    let parent = snapshot
+        .candidates
+        .iter()
+        .find(|c| c.kind == "cargo")
+        .unwrap();
     let parent_json = serde_json::to_value(parent).unwrap();
     assert!(parent_json.get("units").is_none());
     // A scan without cold units removes the stale membership.

@@ -1,12 +1,11 @@
 // Agent sessions: listed, and removed only when a request names one.
 use super::*;
 
-#[test]
-fn agent_sessions_are_listed_and_removed_only_when_a_request_names_one() {
-    use crate::model::{AGENT_SCRATCH, ON_REQUEST};
+// Beside the two sessions, what is measured as usage only: other layouts,
+// other names, symlinks.
+fn with_decoys() -> Scratch {
     let scratch = Scratch::new();
     let (root, slug) = (&scratch.root, scratch.root.join("-p"));
-    // Measured as usage only: other layouts, other names, symlinks.
     fs::create_dir_all(root.join("bundled-skills/2.1.331")).unwrap();
     fs::write(
         root.join("bundled-skills/2.1.331/SKILL.md"),
@@ -27,6 +26,14 @@ fn agent_sessions_are_listed_and_removed_only_when_a_request_names_one() {
     let linked = "11111111-2222-4333-8444-555555555555";
     std::os::unix::fs::symlink(elsewhere.join(OTHER), slug.join(linked)).unwrap();
     std::os::unix::fs::symlink(&elsewhere, root.join("-linked")).unwrap();
+    scratch
+}
+
+#[test]
+fn agent_sessions_are_listed_and_left_alone_by_every_run_that_names_none() {
+    use crate::model::ON_REQUEST;
+    let scratch = with_decoys();
+    let root = &scratch.root;
     let at = now() + 31 * DAY;
     let snapshot = scratch.measured(at);
     let sessions = Scratch::sessions(&snapshot);
@@ -57,6 +64,13 @@ fn agent_sessions_are_listed_and_removed_only_when_a_request_names_one() {
             assert!(scratch.session(id).join("scratchpad/notes.md").exists());
         }
     }
+}
+
+#[test]
+fn a_named_agent_session_is_removed_and_a_changed_one_is_refused() {
+    use crate::model::AGENT_SCRATCH;
+    let scratch = with_decoys();
+    let slug = scratch.root.join("-p");
     // Named, it goes, written just now or not; the other stays.
     let snapshot = scratch.measured(now());
     let run = scratch.run(&snapshot, Trigger::Manual, &[SESSION]);
@@ -174,21 +188,24 @@ fn an_agent_session_in_use_is_marked_and_refused() {
     }
 }
 
-#[test]
-fn a_named_session_is_unlinked_without_following_anything_out_of_it() {
+// What a session may point at outside itself, and must leave as it was.
+const OUTSIDE: [(&str, &str); 5] = [
+    ("keep.txt", "kept"),
+    ("dir/inner.txt", "inner"),
+    ("hard.txt", "linked"),
+    ("repo.git/HEAD", "ref: refs/heads/main"),
+    ("repo.git/objects/blob", "object"),
+];
+// A session entangled with what lies outside it: symlinks and a hard link out,
+// a nested repository, a worktree and a link to a repository outside, lock
+// files, a socket and a FIFO. The directory outside.
+fn entangled(scratch: &Scratch) -> PathBuf {
     use std::os::unix::fs::symlink;
-    let scratch = Scratch::new();
     let session = scratch.session(SESSION);
     let outside = scratch.config.home.join("outside");
     fs::create_dir_all(outside.join("dir")).unwrap();
     fs::create_dir_all(outside.join("repo.git/objects")).unwrap();
-    for (name, contents) in [
-        ("keep.txt", "kept"),
-        ("dir/inner.txt", "inner"),
-        ("hard.txt", "linked"),
-        ("repo.git/HEAD", "ref: refs/heads/main"),
-        ("repo.git/objects/blob", "object"),
-    ] {
+    for (name, contents) in OUTSIDE {
         fs::write(outside.join(name), contents).unwrap();
     }
     symlink(outside.join("keep.txt"), session.join("tasks/a.output")).unwrap();
@@ -229,6 +246,14 @@ fn a_named_session_is_unlinked_without_following_anything_out_of_it() {
         0,
     )
     .unwrap();
+    outside
+}
+
+#[test]
+fn a_named_session_is_unlinked_without_following_anything_out_of_it() {
+    let scratch = Scratch::new();
+    let session = scratch.session(SESSION);
+    let outside = entangled(&scratch);
     let snapshot = scratch.measured(now());
     let listed = Scratch::sessions(&snapshot);
     let candidate = listed.iter().find(|c| c.path == session).unwrap();
@@ -267,13 +292,7 @@ fn a_named_session_is_unlinked_without_following_anything_out_of_it() {
     assert!(!session.exists());
     assert!(state::interrupted(&scratch.config).unwrap().is_empty());
     assert!(scratch.session(OTHER).exists());
-    for (name, contents) in [
-        ("keep.txt", "kept"),
-        ("dir/inner.txt", "inner"),
-        ("hard.txt", "linked"),
-        ("repo.git/HEAD", "ref: refs/heads/main"),
-        ("repo.git/objects/blob", "object"),
-    ] {
+    for (name, contents) in OUTSIDE {
         assert_eq!(fs::read_to_string(outside.join(name)).unwrap(), contents);
     }
 }
