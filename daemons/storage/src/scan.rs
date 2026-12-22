@@ -794,43 +794,75 @@ impl Scanner<'_> {
         if !self.measured.insert((top.dev(), top.ino())) {
             return Ok(());
         }
-        let device = top.dev();
+        let walk = Walk {
+            root,
+            device: top.dev(),
+            category,
+        };
         let mut todo = vec![(root.to_path_buf(), owner.to_path_buf(), discover)];
-        while let Some((path, mut owner, discover)) = todo.pop() {
+        while let Some((path, owner, discover)) = todo.pop() {
             if self.exhausted() {
                 self.error("Inventory incomplete: cancelled, time or entry budget reached".into());
                 return Ok(());
             }
             self.count += 1;
-            let Some(meta) = self.metadata(&path, device) else {
-                continue;
-            };
-            if meta.is_dir() && path != root && self.measured.contains(&(meta.dev(), meta.ino())) {
-                continue;
-            }
-            let evidence =
-                quality_runs(&owner) || (discover && meta.is_dir() && quality_runs(&path));
-            let category = if evidence {
-                "quality-run evidence (preserved)"
-            } else {
-                category
-            };
-            if meta.is_dir() && discover && self.discover(&path, &mut owner, category) {
-                continue;
-            }
-            self.bytes(&meta, &owner, category);
-            if !meta.is_dir() || self.store_links(&path) {
-                continue;
-            }
             // Every pending entry will cost one unit of the budget.
             let room = self.entry_limit.saturating_sub(self.count + todo.len());
-            for child in self.children(&path, room).into_iter().rev() {
-                let discover =
-                    discover && child.file_name().is_none_or(|n| n != ".git") && owned(&child);
-                todo.push((child, owner.clone(), discover));
-            }
+            todo.extend(self.visit(&walk, path, owner, discover, room));
         }
         Ok(())
+    }
+    // One entry of a walk: counted towards its owner's row, and for a listed
+    // directory its children still to visit, last first.
+    fn visit(
+        &mut self,
+        walk: &Walk,
+        path: PathBuf,
+        mut owner: PathBuf,
+        discover: bool,
+        room: usize,
+    ) -> Vec<(PathBuf, PathBuf, bool)> {
+        let Some(meta) = self.metadata(&path, walk.device) else {
+            return vec![];
+        };
+        let dir = meta.is_dir();
+        if dir && path != walk.root && self.measured.contains(&(meta.dev(), meta.ino())) {
+            return vec![];
+        }
+        let category = row_category(&owner, &path, discover && dir, walk.category);
+        if dir && discover && self.discover(&path, &mut owner, category) {
+            return vec![];
+        }
+        self.bytes(&meta, &owner, category);
+        if !dir || self.store_links(&path) {
+            return vec![];
+        }
+        let pending = |child: PathBuf| {
+            let discover =
+                discover && child.file_name().is_none_or(|n| n != ".git") && owned(&child);
+            (child, owner.clone(), discover)
+        };
+        self.children(&path, room)
+            .into_iter()
+            .rev()
+            .map(pending)
+            .collect()
+    }
+}
+
+// What stays the same for every entry of one walk.
+struct Walk<'w> {
+    root: &'w Path,
+    device: u64,
+    category: &'w str,
+}
+// The category an entry counts under: a quality-run tree's evidence is kept
+// apart from its project's own bytes.
+fn row_category<'c>(owner: &Path, path: &Path, discovering: bool, category: &'c str) -> &'c str {
+    if quality_runs(owner) || (discovering && quality_runs(path)) {
+        "quality-run evidence (preserved)"
+    } else {
+        category
     }
 }
 
