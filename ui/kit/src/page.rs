@@ -2,8 +2,8 @@
 //! a shelf of buttons, and the shapes that stand for what is not there.
 
 use gpui::{
-    App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div, px,
-    relative,
+    AnyElement, App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
+    Window, div, px, relative,
 };
 
 use crate::button::{Button, ButtonData, Place};
@@ -178,6 +178,23 @@ impl RenderOnce for Nothing {
                 big: true,
             })
             .children(self.text.map(|words| div().text(text::ROW).child(words)))
+    }
+}
+
+/// A picture that is all there is on a page: it has all the room under the head.
+#[derive(IntoElement)]
+pub struct PagePicture(pub AnyElement);
+
+impl RenderOnce for PagePicture {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .pt(space::HAIR)
+            .px(space::PAGE)
+            .pb(space::GAP)
+            .child(self.0)
     }
 }
 

@@ -11,7 +11,9 @@ use gpui::{
     Focusable, KeyDownEvent, Pixels, Point, ScrollHandle, Subscription, Task, Window, WindowId, px,
 };
 use kit::scroll::reveal;
-use kit::seam::{Event, Hand, Key as KitKey, KeyAnswer, KeyPress, Part, Spot as KitSpot, Track};
+use kit::seam::{
+    Event, Grip as KitGrip, Hand, Key as KitKey, KeyAnswer, KeyPress, Part, Spot as KitSpot, Track,
+};
 use kit::text_field::{TextField, TextFieldEvent};
 use kit::tokens::{space, text as steps};
 use kit_core::core::engine::{Engine, Focus};
@@ -88,6 +90,8 @@ pub struct PanelView<P: Looks> {
     /// Where the pointer was seen last.
     pointer: Option<Point<Pixels>>,
     held: Option<Held>,
+    /// The picture under the pointer, and where on it.
+    over: Option<(FieldId, KitGrip)>,
     pub(crate) list: ScrollHandle,
     pub(crate) page: ScrollHandle,
     reels: HashMap<u32, ScrollHandle>,
@@ -196,6 +200,7 @@ impl<P: Looks> PanelView<P> {
             pointed_is_old: false,
             pointer: None,
             held: None,
+            over: None,
             list: ScrollHandle::new(),
             page: ScrollHandle::new(),
             reels: HashMap::new(),
@@ -300,6 +305,7 @@ impl<P: Looks> PanelView<P> {
         cx: &mut Context<Self>,
     ) -> KeyAnswer {
         let key = KeyPress::from(event);
+        self.over(None, cx);
         let handled = self.input(Input::Key(press(key)), cx);
         let to_shell = match handled {
             Handled::Used | Handled::NotNow => return KeyAnswer::Used,
@@ -437,7 +443,11 @@ impl<P: Looks> PanelView<P> {
             Event::Point(part) => {
                 self.under.get_or_insert(part);
             }
+            Event::Over(id, track, at) => {
+                self.over.get_or_insert((FieldId(id), track.grip(at)));
+            }
             Event::Grab(id, track, at) => {
+                self.over(None, cx);
                 let last = grip(&track, at);
                 self.held = Some(Held { track, last });
                 self.input(Input::DragStart(FieldId(id), last), cx);
@@ -463,11 +473,13 @@ impl<P: Looks> PanelView<P> {
                 if self.pointer.replace(at) != Some(at) {
                     // What is here speaks after this.
                     self.under = None;
+                    self.over = None;
                     self.point_soon(cx);
                 }
             }
             (Hand::Left, _) => {
                 self.under = None;
+                self.over = None;
                 self.pointer = None;
                 self.point_soon(cx);
             }
@@ -489,7 +501,16 @@ impl<P: Looks> PanelView<P> {
         });
     }
 
+    fn over(&mut self, over: Option<(FieldId, KitGrip)>, cx: &mut Context<Self>) {
+        if self.panel.over(over) {
+            cx.notify();
+        }
+    }
+
     fn point(&mut self, cx: &mut Context<Self>) {
+        if self.held.is_none() {
+            self.over(self.over, cx);
+        }
         let part = match self.under {
             // Every part of a field speaks for the field.
             Some(Part::Field(id, _)) => Some(Part::Field(id, KitSpot::Whole)),

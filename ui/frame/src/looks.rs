@@ -13,7 +13,7 @@ use kit::page::{Gauge, Stand};
 use kit::picture::Cover;
 use kit::question::Piece;
 use kit::row::RowData;
-use kit::seam::Reporter;
+use kit::seam::{Grip, Reporter};
 use kit::status::Tone;
 use kit::tiles::Strip;
 use kit::tokens::{Hue, size};
@@ -51,6 +51,8 @@ pub struct FieldLook {
     /// Its own picture reaches further out than the lines around it, with room for
     /// the ring.
     pub wide: bool,
+    /// Its own picture has all the room of the page, see [`Block::Picture`].
+    pub page: bool,
     /// Its options are tiles with a small bar in each, see [`Looks::strip`].
     pub tiles: bool,
     /// The key that sets it from anywhere, shown beside a switch.
@@ -70,6 +72,7 @@ impl Default for FieldLook {
             several: Vec::new(),
             height: 46.,
             wide: false,
+            page: false,
             tiles: false,
             key: SharedString::default(),
         }
@@ -136,6 +139,10 @@ pub struct HeadingLook {
     pub count: Option<SharedString>,
     /// It stays when nothing is under it.
     pub keep: bool,
+    /// What belongs under it is still being looked for.
+    pub busy: bool,
+    /// So many grey rows stand under it, for those that are not there yet.
+    pub bones: u8,
 }
 
 /// What the list shows.
@@ -241,6 +248,10 @@ pub enum Block {
     Nothing(Vec<Piece>, Option<SharedString>),
     /// Grey shapes: it is not known yet.
     Bones,
+    /// The page is this field, a picture with [`FieldLook::page`]. Nothing is scrolled.
+    Picture(FieldId),
+    /// The page is a picture that nothing can be done with, see [`Looks::still`].
+    Still,
 }
 
 /// What a page shows. The fields and the commands on it are the engine's.
@@ -337,6 +348,18 @@ pub trait Looks: Host + Texts + 'static {
             _ => String::new(),
         };
         SharedString::from(value).into_any_element()
+    }
+
+    /// The picture of a page with [`Block::Still`].
+    fn still(&self, _: &Engine, _: &App) -> AnyElement {
+        gpui::Empty.into_any_element()
+    }
+
+    /// The pointer is over a picture that is a field, there, or over none any more. It
+    /// does not come while the hand holds something. `true` if the panel looks different
+    /// now. A key ends it too.
+    fn over(&mut self, _: Option<(FieldId, Grip)>) -> bool {
+        false
     }
 
     /// What Enter does, in a word. The name of the command, unless there is a

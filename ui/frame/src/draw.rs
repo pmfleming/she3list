@@ -15,7 +15,7 @@ use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead};
 use kit::lines::{ClockLine, KeysLine, KnownLine, LogLine, Note, ReadLine};
 use kit::list::{Item, List, show_row};
-use kit::page::{Gauges, Nothing, PageBones, Picked, Shelf, StandIn};
+use kit::page::{Gauges, Nothing, PageBones, PagePicture, Picked, Shelf, StandIn};
 use kit::picture::Artwork;
 use kit::question::{Piece, Question};
 use kit::scroll::ScrollArea;
@@ -175,7 +175,11 @@ impl<P: Looks> PanelView<P> {
         let view = self.engine.view();
         let row = |row: &kit_core::core::find::Row| {
             let mut data = self.panel.row(row);
-            let own = |command: &&Command| command.place == Place::Row(row.id);
+            // The tile of the row is this one.
+            let tile = data.adds;
+            let own = |command: &&Command| {
+                command.place == Place::Row(row.id) && tile != Some(command.id.0)
+            };
             data.actions = self
                 .commands()
                 .filter(own)
@@ -195,12 +199,16 @@ impl<P: Looks> PanelView<P> {
                 Some(number) => Some(number.to_string().into()),
                 None => look.count.clone(),
             };
-            items.push(Item::Heading(look.name.clone(), count));
+            items.push(match look.busy {
+                true => Item::Looking(look.name.clone()),
+                false => Item::Heading(look.name.clone(), count),
+            });
             let under = |row: &&&_| {
                 let row: &kit_core::core::find::Row = row;
                 row.heading == at as u32
             };
             items.extend(rows.iter().filter(under).map(|it| row(it)));
+            items.extend((0..look.bones).map(Item::Bones));
         }
         if items.is_empty() {
             items.extend(rows.into_iter().map(row));
@@ -268,7 +276,10 @@ impl<P: Looks> PanelView<P> {
             }
         }
         // It has all the room under the head, and nothing to scroll.
-        let in_the_middle = matches!(look.blocks[..], [Block::Nothing(..)]);
+        let fills = matches!(
+            look.blocks[..],
+            [Block::Nothing(..) | Block::Picture(_) | Block::Still]
+        );
         let pick = |ids: Vec<CommandId>| ids.into_iter().filter_map(|id| self.button_of(id));
         for block in look.blocks {
             body.push(match block {
@@ -299,6 +310,13 @@ impl<P: Looks> PanelView<P> {
                 .into_any_element(),
                 Block::Nothing(pieces, text) => Nothing { pieces, text }.into_any_element(),
                 Block::Bones => PageBones.into_any_element(),
+                Block::Picture(id) => {
+                    let Some(place) = self.engine.view().field_place(id, false) else {
+                        continue;
+                    };
+                    PagePicture(self.field(place, reporter, cx)).into_any_element()
+                }
+                Block::Still => PagePicture(self.panel.still(&self.engine, cx)).into_any_element(),
             });
         }
         // What the open tab offers and no part of the page has claimed.
@@ -317,7 +335,7 @@ impl<P: Looks> PanelView<P> {
             body.push(shelf(rest, lit, reporter));
         }
         let page = div().flex().flex_col().size_full().children(head);
-        if in_the_middle {
+        if fills {
             return page.children(body).into_any_element();
         }
         page.child(ScrollArea::new(
@@ -474,10 +492,12 @@ impl<P: Looks> PanelView<P> {
             return row.into_any_element();
         }
         let (places, id) = (self.places.clone(), field.id.0);
-        div()
-            .relative()
-            .flex_none()
-            .w_full()
+        let around = div().relative().w_full();
+        let around = match self.panel.field(field.id).page {
+            true => around.h_full(),
+            false => around.flex_none(),
+        };
+        around
             .child(row)
             .child(
                 canvas(
@@ -736,7 +756,9 @@ impl<P: Looks> PanelView<P> {
                     .size_full()
                     .child(picture);
                 let height = px(look.height);
-                let whole = if look.wide {
+                let whole = if look.page {
+                    FieldShape::Page
+                } else if look.wide {
                     FieldShape::Wide(height)
                 } else {
                     FieldShape::Whole(height)
