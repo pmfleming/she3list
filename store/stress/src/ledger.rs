@@ -92,7 +92,9 @@ pub struct Claims {
     pub refused: BTreeMap<String, usize>,
     pub uncertain: usize,
     /// Times between the snapshot that was restored and the recovery that did
-    /// so. What was committed in between is lost, and the store said so.
+    /// so. What was committed in between is lost, and the store said so. A
+    /// snapshot gets its time just before it looks, so what was committed in that
+    /// same millisecond may be in it or not.
     pub windows: Vec<(i64, i64)>,
     /// Of the commits with an unknown outcome, seen at the next start.
     pub kept: usize,
@@ -106,7 +108,7 @@ impl Claims {
         let at = self.committed_at.get(&tx).copied().unwrap_or(0);
         self.windows
             .iter()
-            .any(|(from, to)| *from < at && at <= *to)
+            .any(|(from, to)| *from <= at && at <= *to)
     }
 }
 

@@ -283,7 +283,7 @@ fn judge_worker(
             .map_or(i64::MIN, |tx| tx - keep);
         for tx in known.iter().filter(|tx| **tx >= cut && !found.contains(tx)) {
             let at = claims.committed_at.get(tx).copied().unwrap_or(0);
-            if lost.is_some_and(|(from, to)| from < at && at <= to) || claims.given_up(*tx) {
+            if lost.is_some_and(|(from, to)| from <= at && at <= to) || claims.given_up(*tx) {
                 totals.lost_by_recovery += 1;
             } else {
                 problem(format!(
