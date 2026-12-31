@@ -51,7 +51,7 @@ impl FromStr for Digest {
             return Err(ParseHashError);
         }
         let mut bytes = [0; 32];
-        for (byte, pair) in bytes.iter_mut().zip(digits.chunks_exact(2)) {
+        for (byte, pair) in bytes.iter_mut().zip(digits.as_chunks::<2>().0) {
             match (nibble(pair[0]), nibble(pair[1])) {
                 (Some(high), Some(low)) => *byte = high * 16 + low,
                 _ => return Err(ParseHashError),
