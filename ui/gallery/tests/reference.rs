@@ -27,7 +27,7 @@ mod headless;
 
 use std::path::{Path, PathBuf};
 
-use gallery::{Scene, media_state, state};
+use gallery::{Scene, media_state, state, time_state};
 use image::{Rgba, RgbaImage};
 use sample::Instead;
 
@@ -190,5 +190,18 @@ fn media_looks_like_the_design() {
         &media::SCENES,
         &undrawn,
         media_state,
+    );
+}
+
+/// The folder of the Time and weather panel is named by `SHE3LIST_REFERENCE_TIME`. The
+/// design has no drawing of its messages.
+#[test]
+fn time_and_weather_looks_like_the_design() {
+    let undrawn = ["messages"];
+    all(
+        "SHE3LIST_REFERENCE_TIME",
+        &time_weather::SCENES,
+        &undrawn,
+        time_state,
     );
 }

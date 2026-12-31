@@ -10,4 +10,4 @@ mod parts;
 mod playing;
 mod scenes;
 
-pub use scenes::{Scene, Step, media_state, scenes, state};
+pub use scenes::{Scene, Step, media_state, scenes, state, time_state};

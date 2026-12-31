@@ -120,7 +120,22 @@ pub fn scenes() -> Vec<Scene> {
     let media = media::SCENES
         .into_iter()
         .map(|name| media_state(name, Instead::new()));
-    parts.into_iter().chain(states).chain(media).collect()
+    let time = time_weather::SCENES
+        .into_iter()
+        .map(|name| time_state(name, Instead::new()));
+    let panels = states.chain(media).chain(time);
+    parts.into_iter().chain(panels).collect()
+}
+
+/// A state of the Time and weather panel, as a scene.
+pub fn time_state(name: &'static str, instead: Instead) -> Scene {
+    let narrow = matches!(name, "collapsed" | "found");
+    Scene {
+        name: format!("state-time-{name}").into(),
+        size: panel_size(narrow),
+        build: Rc::new(move |_, cx| time_weather::open(name, instead.clone(), cx).into()),
+        steps: Vec::new(),
+    }
 }
 
 /// A state of the Media panel, as a scene.

@@ -31,7 +31,14 @@ fn has_tokio(tree: &str) -> bool {
 #[test]
 fn no_crate_of_the_shell_has_tokio() {
     let packages = [
-        "platform", "kit", "frame", "sample", "media", "gallery", "shell",
+        "platform",
+        "kit",
+        "frame",
+        "sample",
+        "media",
+        "time-weather",
+        "gallery",
+        "shell",
     ];
     for package in packages {
         let tree = tree(&["--edges=all", "-p", package]);
@@ -47,7 +54,7 @@ fn no_crate_of_the_shell_has_tokio() {
 /// be proved. The same goes for what a panel knows and decides.
 #[test]
 fn the_cores_stand_alone() {
-    for package in ["kit-core", "media-core"] {
+    for package in ["kit-core", "media-core", "time-weather-core"] {
         let tree = tree(&["--edges=normal,build", "-p", package]);
         assert_eq!(tree.lines().count(), 1, "{tree}");
     }
