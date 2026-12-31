@@ -284,7 +284,12 @@ impl Model {
     /// The limits of the shown pack as they were asked for. [`Limits::holds`] says what the
     /// battery keeps to as long as it has not taken them.
     pub fn limits(&self) -> Option<Limits> {
-        let Some(pack) = self.this() else {
+        self.limits_of(self.pack)
+    }
+
+    /// The same of any pack.
+    pub fn limits_of(&self, id: PackId) -> Option<Limits> {
+        let Some(pack) = self.pack_of(id) else {
             return None;
         };
         let Some(told) = pack.limits else {
@@ -318,7 +323,12 @@ impl Model {
 
     /// What the battery keeps to now: resume and stop.
     pub fn keeps(&self) -> Option<(u32, u32)> {
-        match self.limits() {
+        self.keeps_of(self.pack)
+    }
+
+    /// The same of any pack.
+    pub fn keeps_of(&self, id: PackId) -> Option<(u32, u32)> {
+        match self.limits_of(id) {
             Some(limits) => match limits.holds {
                 Some(holds) => Some(holds),
                 None => Some((limits.resume, limits.stop)),

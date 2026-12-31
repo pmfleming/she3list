@@ -212,7 +212,7 @@ impl Model {
                         if let Some(limits) = pack.limits {
                             if limits.resume == resume && limits.stop == stop {
                                 if let Some((resume, stop)) = limits.holds {
-                                    turn.says = Some(Word::Took(resume, stop));
+                                    turn.says = Some(Word::Took(id, resume, stop));
                                     return;
                                 }
                             }

@@ -9,8 +9,8 @@ use battery_core::model::{Model, Page, Row};
 use battery_core::news::Turn;
 use battery_core::past::Spot;
 use battery_core::seam::{
-    Battery, Can, Cause, Does, Idle, Lid, Mode, Outlook, Pack, Period, Phase, Rest, Sure, Tune,
-    Want,
+    Battery, Can, Cause, Does, Idle, Lid, Mode, Outlook, Pack, PackId, Period, Phase, Rest, Sure,
+    Tune, Want,
 };
 use battery_core::show::{BatteryEnd, Bottom, ByCharge, ModeEnd, RestEnd, Why, Wish, Word, health};
 use battery_core::used::{Line as Usage, Sums, Who, percent_of};
@@ -211,7 +211,12 @@ impl Voice<'_> {
 
     /// The name of the shown pack, if there are several.
     pub fn pack(&self) -> String {
-        match self.model.this() {
+        self.name_of(self.model.pack)
+    }
+
+    /// The name of any pack, if there are several.
+    fn name_of(&self, id: PackId) -> String {
+        match self.model.pack_of(id) {
             Some(pack) if self.model.has_several() => string(&pack.key),
             _ => String::new(),
         }
@@ -219,7 +224,12 @@ impl Voice<'_> {
 
     /// A sentence about the shown pack: with its name, or else without.
     fn of_pack(&self, one: &str, several: &str, parts: &[&str]) -> String {
-        let pack = self.pack();
+        self.of(self.model.pack, one, several, parts)
+    }
+
+    /// The same about any pack.
+    fn of(&self, id: PackId, one: &str, several: &str, parts: &[&str]) -> String {
+        let pack = self.name_of(id);
         if pack.is_empty() {
             return self.fill(one, parts);
         }
@@ -311,8 +321,8 @@ impl Voice<'_> {
         format!("{resume}–{stop}%")
     }
 
-    fn limits(&self) -> (u32, u32) {
-        let limits = self.model.limits();
+    fn limits_of(&self, id: PackId) -> (u32, u32) {
+        let limits = self.model.limits_of(id);
         limits.map_or((0, 100), |it| (it.resume, it.stop))
     }
 
@@ -515,30 +525,34 @@ impl Voice<'_> {
     /// The battery takes this.
     fn setting(&self, want: Want) -> String {
         match want {
-            Want::Protect(_, true) => {
-                let to = self.between(self.limits());
-                self.of_pack("Setting {}", "Setting {} to {}", &[&to])
+            Want::Protect(id, true) => {
+                let to = self.between(self.limits_of(id));
+                self.of(id, "Setting {}", "Setting {} to {}", &[&to])
             }
-            Want::Protect(..) => {
-                self.of_pack("Taking the limits off", "Taking the limits off: {}", &[])
-            }
-            Want::Limits(_, resume, stop) => {
+            Want::Protect(id, _) => self.of(
+                id,
+                "Taking the limits off",
+                "Taking the limits off: {}",
+                &[],
+            ),
+            Want::Limits(id, resume, stop) => {
                 let to = self.between((resume, stop));
-                let now = self.model.holds().map(|holds| self.between(holds));
+                let now = self.model.holds_of(id).map(|holds| self.between(holds));
                 match now {
-                    Some(now) => self.of_pack(
+                    Some(now) => self.of(
+                        id,
                         "Setting {} · {} now",
                         "{}: setting {} · {} now",
                         &[&to, &now],
                     ),
-                    None => self.of_pack("Setting {}", "{}: setting {}", &[&to]),
+                    None => self.of(id, "Setting {}", "{}: setting {}", &[&to]),
                 }
             }
             Want::Once(_) => self.say("Asking for 100% once"),
-            Want::Pause(_, true) => {
-                self.of_pack("Pausing the charging", "Pausing the charging: {}", &[])
+            Want::Pause(id, true) => {
+                self.of(id, "Pausing the charging", "Pausing the charging: {}", &[])
             }
-            Want::Pause(..) => self.of_pack("Letting it charge", "Letting it charge: {}", &[]),
+            Want::Pause(id, _) => self.of(id, "Letting it charge", "Letting it charge: {}", &[]),
             Want::Calibrate(_, true) => self.say("Starting the calibration"),
             _ => self.say("Stopping the calibration"),
         }
@@ -572,8 +586,8 @@ impl Voice<'_> {
     /// What was not done, and what holds instead.
     fn not_done(&self, want: Want) -> String {
         match want {
-            Want::Limits(..) => {
-                let keeps = self.model.keeps().unwrap_or((0, 100));
+            Want::Limits(id, ..) => {
+                let keeps = self.model.keeps_of(id).unwrap_or((0, 100));
                 let still = self.fill("still {}", &[&self.between(keeps)]);
                 self.both(self.say("Not set"), still)
             }
@@ -1388,16 +1402,18 @@ impl Voice<'_> {
         let model = self.model;
         let good = |text: &str| (self.say(text), Tone::Ok);
         let text = match want {
-            Want::Protect(_, true) => {
-                let to = self.between(self.limits());
-                self.of_pack("Protected: {}", "{} protected: {}", &[&to])
+            Want::Protect(id, true) => {
+                let to = self.between(self.limits_of(id));
+                self.of(id, "Protected: {}", "{} protected: {}", &[&to])
             }
-            Want::Protect(..) => self.of_pack("Charges to 100% now", "{} charges to 100% now", &[]),
-            Want::Limits(_, resume, stop) => {
+            Want::Protect(id, _) => {
+                self.of(id, "Charges to 100% now", "{} charges to 100% now", &[])
+            }
+            Want::Limits(id, resume, stop) => {
                 let to = self.between((resume, stop));
-                self.of_pack("Limits are {}", "{} limits are {}", &[&to])
+                self.of(id, "Limits are {}", "{} limits are {}", &[&to])
             }
-            Want::Once(_) => self.of_pack("Charges to 100% once", "{} charges to 100% once", &[]),
+            Want::Once(id) => self.of(id, "Charges to 100% once", "{} charges to 100% once", &[]),
             Want::Pause(_, true) => return good("Charging is paused"),
             Want::Pause(..) => return good("May charge again"),
             Want::Calibrate(_, true) => return good("Calibrating: draining to 1%"),
@@ -1456,8 +1472,8 @@ impl Voice<'_> {
                 self.fill("{} left as it is", &[&self.thing(want)]),
                 Tone::Plain,
             ),
-            Word::Dropped(Want::Limits(..), _) => {
-                let keeps = self.model.keeps().unwrap_or((0, 100));
+            Word::Dropped(Want::Limits(id, ..), _) => {
+                let keeps = self.model.keeps_of(id).unwrap_or((0, 100));
                 let left = self.fill("Limits left at {}", &[&self.between(keeps)]);
                 (left, Tone::Plain)
             }
@@ -1465,9 +1481,12 @@ impl Voice<'_> {
                 (self.fill("Still {}", &[&self.times(&idle)]), Tone::Plain)
             }
             Word::Dropped(..) => (self.say("Dropped"), Tone::Plain),
-            Word::Took(resume, stop) => {
+            Word::Took(id, resume, stop) => {
                 let took = self.between((resume, stop));
-                (self.fill("Battery took {}", &[&took]), Tone::Warn)
+                (
+                    self.of(id, "Battery took {}", "{} took {}", &[&took]),
+                    Tone::Warn,
+                )
             }
             Word::Reached(zone) => {
                 let which = self.say(match zone {

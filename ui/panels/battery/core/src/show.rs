@@ -3,8 +3,8 @@
 use crate::charge::{Guard, Zone, done_at};
 use crate::model::{Kind, Model, Page, Row, Trouble};
 use crate::seam::{
-    Battery, Can, Cause, Does, Idle, Levels, Lid, Limits, Mode, Outlook, Pack, Phase, Reserve,
-    Rest, Span, Tune, Used, Want,
+    Battery, Can, Cause, Does, Idle, Levels, Lid, Limits, Mode, Outlook, Pack, PackId, Phase,
+    Reserve, Rest, Span, Tune, Used, Want,
 };
 use crate::used::percent_of;
 
@@ -139,7 +139,7 @@ pub enum Word {
     /// It is left as it is.
     Dropped(Want, bool),
     /// The battery took other limits.
-    Took(u32, u32),
+    Took(PackId, u32, u32),
     /// The charge has reached a level.
     Reached(Zone),
     /// A countdown has begun.
@@ -367,7 +367,12 @@ impl Model {
 
     /// The limits the battery still keeps to while others are asked for.
     pub fn holds(&self) -> Option<(u32, u32)> {
-        match self.limits() {
+        self.holds_of(self.pack)
+    }
+
+    /// The same of any pack.
+    pub fn holds_of(&self, id: PackId) -> Option<(u32, u32)> {
+        match self.limits_of(id) {
             Some(limits) if limits.on => limits.holds,
             _ => None,
         }

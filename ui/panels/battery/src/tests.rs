@@ -825,6 +825,42 @@ fn with_two_packs_a_limit_goes_to_the_one_that_is_shown() {
     assert_eq!(desk.asked(), [Want::Limits(PackId(1), 60, 85)]);
 }
 
+/// What is said of a request is about its pack, also when the other one is shown by then.
+#[test]
+fn what_is_said_is_about_the_pack_that_was_asked() {
+    for reply in [Reply::Done, Reply::Refused, Reply::Unknown] {
+        let mut desk = Desk::with("plugged flow=0 limits=70-80 two=24100/26000/19800/26000");
+        desk.keys("f7").click(&format!("option-{}-1", PACK.0));
+        desk.pull(&grip(LIMITS, 0), (0., -54.));
+        assert_eq!(desk.asked(), [Want::Limits(PackId(1), 60, 85)]);
+        desk.click(&format!("option-{}-0", PACK.0));
+        assert_eq!(desk.says(), "BAT1: setting 60 to 85% · 60 to 75% now");
+        if reply == Reply::Done {
+            desk.wait(1_300);
+            assert_eq!(desk.says(), "BAT1 limits are 60 to 85%");
+        } else {
+            desk.daemon.borrow_mut().mute = true;
+            desk.answer(reply);
+            let says = ["Not set · still 60 to 75%", "The limits: no answer"];
+            assert_eq!(desk.says(), says[usize::from(reply == Reply::Unknown)]);
+        }
+    }
+    // The same with the switch for the limits, and with a battery that took others.
+    let mut desk = Desk::with("plugged flow=0 limits=70-80 two=24100/26000/19800/26000");
+    desk.keys("f7").click(&format!("option-{}-1", PACK.0));
+    desk.keys("alt-b").click(&format!("option-{}-0", PACK.0));
+    assert_eq!(desk.says(), "Taking the limits off: BAT1");
+    desk.wait(1_300);
+    assert_eq!(desk.says(), "BAT1 charges to 100% now");
+    desk.daemon.borrow_mut().mute = true;
+    desk.click(&format!("option-{}-1", PACK.0)).keys("alt-b");
+    desk.click(&format!("option-{}-0", PACK.0));
+    desk.answer(Reply::Done).change(|it| {
+        it.battery().packs[1].limits.as_mut().unwrap().on = true;
+    });
+    assert_eq!(desk.says(), "BAT1 protected: 60 to 75%");
+}
+
 /// On a low screen the pictures are smaller, and every control is in sight.
 #[test]
 fn a_low_screen_shows_every_control() {

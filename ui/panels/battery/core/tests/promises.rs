@@ -366,7 +366,7 @@ fn the_old_limits_hold_until_the_battery_has_taken_the_new() {
     let turn = m.hear(after(20), News::Told(now));
     assert_eq!(turn.says, None, "not done");
     let turn = m.pass(after(10 + SHOW_MS));
-    assert_eq!(turn.says, Some(Word::Took(45, 60)));
+    assert_eq!(turn.says, Some(Word::Took(PackId(0), 45, 60)));
     assert_eq!(m.battery_end(), BatteryEnd::Holds(45, 60));
 }
 
