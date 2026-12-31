@@ -1036,6 +1036,15 @@ async fn gaps(fixture: &Fixture, daemon: &mut Recorder) {
         .await
         .unwrap();
     let changes = interface.get().await.history_events.clone();
+    // The daemon looks at the history now and then by itself and may have sent one more event.
+    // Nothing waits between the last look here and the 40 events, of which the channel keeps 32.
+    timeout(DEADLINE, async {
+        while !changes.is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
     for _ in 0..40 {
         let _ = changes.send(HistoryUpdate::Changed(
             clip_api::events::HistoryChange::lagged(0),
