@@ -107,8 +107,10 @@ Search is a **literal piece of text** in either case, not fuzzy matching or a qu
 language. There is no index: the texts are read, newest first, on a thread of their own,
 and in a full history of 100,000 entries a text that many of them have shows its first page
 after 10 to 60 ms. The whole search, and so a text that hardly any entry has, takes about a
-second. A newer search of the same caller ends the one before. Eight can run at once; one
-more is refused as `busy`.
+second. A caller has one search at a time: another text ends the one before, which is then
+answered with `superseded`, and nobody waits for it any more. A further page of the text
+before ends nothing. So a window with two views needs a connection for each. Eight searches
+can run at once; one more is refused as `busy`, and may be asked again.
 Pinned entries come first, then ordinary history; each group is ordered by
 recency. This ordering applies before pagination to both browsing and matching
 search results. Quotes, wildcards and punctuation are literal input.

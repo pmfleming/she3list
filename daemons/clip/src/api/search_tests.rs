@@ -156,7 +156,7 @@ async fn a_newer_question_ends_the_one_that_waits_and_no_other() {
     let second = start(Some(":1.1"), 2);
     let ended = tokio::time::timeout(Duration::from_secs(30), first).await;
     let ended = ended.expect("the older question goes on").unwrap();
-    assert_eq!(ended["error"]["code"], "busy", "{ended}");
+    assert_eq!(ended["error"]["code"], "superseded", "{ended}");
     gate.release.add_permits(3);
     for answer in [other, third, second] {
         let answer = answer.await.unwrap();
@@ -186,13 +186,60 @@ async fn the_question_asked_last_wins_whatever_its_number_is() {
     for ended in [first, same] {
         let ended = tokio::time::timeout(Duration::from_secs(30), ended).await;
         let ended = ended.expect("the older question goes on").unwrap();
-        assert_eq!(ended["error"]["code"], "busy", "{ended}");
+        assert_eq!(ended["error"]["code"], "superseded", "{ended}");
     }
     gate.release.add_permits(2);
     for answer in [newest, second] {
         let answer = answer.await.unwrap();
         assert_eq!(answer["ok"], true, "{answer}");
     }
+}
+
+/// A page that comes late, or for another view on the same connection, is no new question.
+#[tokio::test]
+async fn a_further_page_ends_no_other_question() {
+    let gate = DetailsGate::new(0);
+    let mut backend = FakeBackend::default();
+    backend.hooks.query_gate = Some(gate.clone());
+    let api = Arc::new(ApiService::new(Arc::new(backend)));
+    let start = |params: Value| {
+        let api = api.clone();
+        tokio::spawn(async move { ask(&api, QUERY, params, ":1.1").await })
+    };
+    let asked = start(json!({"query":"meadow"}));
+    gate.entered.notified().await;
+    let page = start(json!({"query":"orchard", "offset":10}));
+    gate.entered.notified().await;
+    let cursor = json!({"query":"orchard", "cursor_mode":true, "cursor":"of an earlier daemon"});
+    let cursor = start(cursor);
+    gate.release.add_permits(2);
+    for answer in [asked, page] {
+        let answer = answer.await.unwrap();
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
+    assert_eq!(cursor.await.unwrap()["error"]["code"], "stale-cursor");
+}
+
+/// The same for the search in the background: the one that runs goes on.
+#[tokio::test]
+async fn a_further_page_of_another_text_does_not_take_the_place_of_a_search() {
+    let (_directory, store, backend) = history(9);
+    let api = ApiService::new(backend.clone());
+    let kept = |text: &str| {
+        let kept = backend.kept_search(":1.1");
+        kept.is_some_and(|it| it.is(&store.search(text, true).unwrap()))
+    };
+    ask(&api, SEARCH, json!({"query":"meadow"}), ":1.1").await;
+    assert!(kept("meadow"));
+    let page = json!({"query":"orchard", "offset":1});
+    let page = ask(&api, SEARCH, page, ":1.1").await;
+    assert_eq!(page["data"]["search"]["found"], 3, "{page}");
+    assert!(kept("meadow"));
+    // Of the same text it is the same search, also in a history that has changed.
+    store.insert("text/plain", b"made-up meadow 9").unwrap();
+    ask(&api, SEARCH, json!({"query":"meadow", "offset":1}), ":1.1").await;
+    assert!(kept("meadow"));
+    store.shutdown().unwrap();
 }
 
 /// Whoever copies all the time does not keep the others from an answer.

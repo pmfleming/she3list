@@ -297,7 +297,10 @@ pub enum ErrorCode {
     StaleTarget,
     StaleEntry,
     StaleCursor,
+    /// Too much is going on at once, and nothing was begun. Ask again in a moment.
     Busy,
+    /// The caller asked for another text meanwhile, so nobody waits for this answer.
+    Superseded,
     SearchFailed,
     HistoryUnavailable,
     OperationUnknown,
@@ -323,6 +326,7 @@ impl ErrorCode {
         Self::StaleEntry,
         Self::StaleCursor,
         Self::Busy,
+        Self::Superseded,
         Self::SearchFailed,
         Self::HistoryUnavailable,
         Self::OperationUnknown,
@@ -348,6 +352,7 @@ impl ErrorCode {
             Self::StaleEntry => "stale-entry",
             Self::StaleCursor => "stale-cursor",
             Self::Busy => "busy",
+            Self::Superseded => "superseded",
             Self::SearchFailed => "search-failed",
             Self::HistoryUnavailable => "history-unavailable",
             Self::OperationUnknown => "operation-unknown",

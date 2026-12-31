@@ -65,31 +65,44 @@ macro_rules! run_backend {
 #[derive(Default)]
 struct Searches {
     turns: u64,
-    last: HashMap<String, (u64, Option<Search>)>,
+    last: HashMap<String, LastSearch>,
+}
+#[derive(Default)]
+struct LastSearch {
+    turn: u64,
+    text: String,
+    search: Option<Search>,
 }
 
 impl Searches {
     /// `owner` asks for something. Until there is a search for it, the one before is kept, as
-    /// it may be the same.
-    fn arrived(&mut self, owner: &str) -> u64 {
+    /// it may be the same. A page that is not the first of its text may come late, when the
+    /// owner wants another text already. That gets no turn and ends nothing.
+    fn arrived(&mut self, owner: &str, query: &HistoryQuery) -> Option<u64> {
+        let text = query.query.trim();
+        let last = self.last.entry(owner.to_owned()).or_default();
+        if query.offset > 0 && last.turn > 0 && last.text != text {
+            return None;
+        }
         self.turns += 1;
-        self.last.entry(owner.to_owned()).or_default().0 = self.turns;
-        self.turns
+        last.turn = self.turns;
+        text.clone_into(&mut last.text);
+        Some(self.turns)
     }
 
     /// Keep the search of that request, unless another one has arrived since, or the owner is
     /// gone.
     fn keep(&mut self, owner: &str, turn: u64, search: Search) {
         if let Some(last) = self.last.get_mut(owner)
-            && last.0 == turn
+            && last.turn == turn
         {
-            last.1 = Some(search);
+            last.search = Some(search);
         }
     }
 
     #[cfg(test)]
     fn of(&self, owner: &str) -> Option<Search> {
-        self.last.get(owner)?.1.clone()
+        self.last.get(owner)?.search.clone()
     }
 }
 
@@ -213,6 +226,11 @@ impl HistoryBackend {
         query: &HistoryQuery,
     ) -> BackendResult<Option<SearchPage>> {
         self.store()?.search_page(search, query.offset, query.limit)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kept_search(&self, owner: &str) -> Option<Search> {
+        self.searches().of(owner)
     }
 
     fn searches(&self) -> std::sync::MutexGuard<'_, Searches> {
@@ -431,9 +449,9 @@ impl ClipboardBackend for HistoryBackend {
         }
         // Nobody can end the search of a caller without a name, so it ends with the answer.
         // What it has found out is remembered for the next question.
-        let owner = owner.map(|owner| {
-            let turn = self.searches().arrived(&owner);
-            (owner, turn)
+        let owner = owner.and_then(|owner| {
+            let turn = self.searches().arrived(&owner, &query)?;
+            Some((owner, turn))
         });
         let keep = |search| {
             if let Some((owner, turn)) = &owner {
@@ -764,7 +782,14 @@ mod tests {
         assert!(kept(":1.1").is_some());
         assert_eq!(backend.searches().last.len(), 1);
         // What was asked before the caller left is not kept after that.
-        let turn = backend.searches().arrived(":1.1");
+        let query = HistoryQuery {
+            query: "meadow".into(),
+            generation: 0,
+            offset: 0,
+            limit: 10,
+            collapse_self_echoes: false,
+        };
+        let turn = backend.searches().arrived(":1.1", &query).unwrap();
         backend.end_search(":1.1");
         let late = store.search("meadow", false).unwrap();
         backend.searches().keep(":1.1", turn, late);

@@ -134,10 +134,14 @@ impl HistorySearch {
     /// Run a query until the caller asks another question, which it does with every letter
     /// it types. A search through a large history takes a while, and only the last one is
     /// wanted: the ones before are given up, or the new one would have to wait for them.
+    ///
+    /// A `further` page is no new question. It may come late, when another text is wanted
+    /// already, so it ends nothing; the next question ends it like any other.
     pub(crate) async fn newest<T>(
         &self,
         owner: Option<&str>,
         question: Question,
+        further: bool,
         query: impl Future<Output = Result<T, ApiError>>,
     ) -> Result<T, ApiError> {
         let admitted = async {
@@ -152,9 +156,12 @@ impl HistorySearch {
             callers.retain(|_, it| it.receiver_count() > 0);
             let caller = callers.entry(owner.to_owned()).or_default();
             caller.send_if_modified(|it| {
-                let another = it.question != question;
-                it.turn += u64::from(another);
-                it.question = question;
+                let waits = it.question != Question::default();
+                let another = it.question != question && !(further && waits);
+                if another {
+                    it.turn += 1;
+                    it.question = question;
+                }
                 another
             });
             let turn = caller.borrow().turn;
@@ -163,7 +170,7 @@ impl HistorySearch {
         tokio::select! {
             biased;
             Ok(_) = newest.wait_for(|it| it.turn != turn) => {
-                Err(ApiError::new(ErrorCode::Busy, "A newer clipboard search took the place of this one"))
+                Err(ApiError::new(ErrorCode::Superseded, "A newer clipboard search took the place of this one"))
             }
             answer = admitted => answer,
         }

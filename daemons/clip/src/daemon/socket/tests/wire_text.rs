@@ -1062,7 +1062,7 @@ async fn rare_refusals(fixture: &Fixture, daemon: &mut Recorder) {
     daemon.keep("error owner-unavailable", &gone.to_string());
     let lost = crate::daemon::outcome_unknown();
     daemon.keep("error outcome-unknown", &lost.to_string());
-    for code in ["search-failed", "history-unavailable"] {
+    for code in ["search-failed", "history-unavailable", "superseded"] {
         let error = clip_api::replies::error(
             clip_api::replies::ErrorCode::parse(code).unwrap(),
             format!("Example {code}"),

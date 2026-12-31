@@ -123,6 +123,7 @@ impl ClipboardService {
         let question = self
             .history_search
             .question(&params.query, params.generation);
+        let further = params.offset > 0 || params.cursor.is_some();
         if params.cursor_mode {
             if params.offset != 0 {
                 return Err(ApiError::validation(
@@ -132,7 +133,10 @@ impl ClipboardService {
             let page =
                 self.history_search
                     .query(&self.backend, params, owner, collapse_self_echoes);
-            return self.history_search.newest(owner, question, page).await;
+            return self
+                .history_search
+                .newest(owner, question, further, page)
+                .await;
         }
         if params.cursor.is_some() {
             return Err(ApiError::validation("A cursor requires cursor mode"));
@@ -145,7 +149,10 @@ impl ClipboardService {
             collapse_self_echoes,
         });
         let page = async { Ok(page.await?) };
-        let page = self.history_search.newest(owner, question, page).await?;
+        let page = self
+            .history_search
+            .newest(owner, question, further, page)
+            .await?;
         Ok(History {
             total: page.total,
             revision: page.revision,
