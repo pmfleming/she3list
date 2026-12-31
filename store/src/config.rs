@@ -50,7 +50,7 @@ impl StoreConfig {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
-            files: Files::Shared,
+            files: Files::PerNamespace,
             busy_wait: Duration::from_secs(5),
             open_wait: Duration::from_secs(30),
             retry: Duration::from_secs(2),

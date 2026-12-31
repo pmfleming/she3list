@@ -38,7 +38,7 @@ pub fn quick_config(directory: impl Into<PathBuf>) -> StoreConfig {
 impl TestStore {
     /// A working store in a temporary directory of its own.
     pub fn new(namespaces: Vec<Registration>) -> Self {
-        Self::laid_out(Files::Shared, namespaces)
+        Self::laid_out(Files::PerNamespace, namespaces)
     }
 
     /// The same with a layout of choice.
@@ -50,7 +50,7 @@ impl TestStore {
     pub fn unavailable(namespaces: Vec<Registration>) -> Self {
         let faults = Faults::default();
         faults.always(Fault::Open);
-        Self::with(Files::Shared, namespaces, faults)
+        Self::with(Files::PerNamespace, namespaces, faults)
     }
 
     pub fn with(files: Files, namespaces: Vec<Registration>, faults: Faults) -> Self {

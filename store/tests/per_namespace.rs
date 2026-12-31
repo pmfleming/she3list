@@ -52,6 +52,22 @@ fn bare(path: &Path, multiprocess: bool) -> Result<Arc<Database>, String> {
     Database::open(io, path.to_str().unwrap(), options).map_err(|error| error.to_string())
 }
 
+/// Whoever sets nothing gets a file for each namespace.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_for_each_namespace_is_the_default() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::start(store::StoreConfig::new(root.path()), both());
+    for name in ["alpha", "beta"] {
+        add(&ready(&store, name).await, name, "one").await.unwrap();
+        assert!(root.path().join(format!("she3list.{name}.db")).exists());
+    }
+    assert!(!root.path().join("she3list.db").exists());
+    let test = store::testing::TestStore::new(alpha());
+    ready(&test.store, "alpha").await;
+    let path = test.store.health().files[0].path.clone();
+    assert!(path.ends_with("she3list.alpha.db"), "{path:?}");
+}
+
 /// Two copies of a service: one has the file, the other is told who, touches
 /// nothing, and takes over when the first ends.
 #[tokio::test(flavor = "multi_thread")]
@@ -367,7 +383,9 @@ async fn the_two_layouts_do_not_mix() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copy_of_the_shared_file_serves_one_namespace() {
     let old = tempfile::tempdir().unwrap();
-    let store = Store::start(quick_config(old.path()), both());
+    let mut shared = quick_config(old.path());
+    shared.files = Files::Shared;
+    let store = Store::start(shared, both());
     add(&ready(&store, "alpha").await, "alpha", "a")
         .await
         .unwrap();
