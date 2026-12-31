@@ -1240,8 +1240,9 @@ proptest! {
                 let points = points.iter().filter(|it| (used - it.used) / HOUR == hour);
                 let points: Vec<_> = points.copied().collect();
                 let charge = points.iter().map(|it| it.percent);
-                let flow = points.iter().map(|it| it.flow);
-                (charge.clone().min(), charge.max(), flow.clone().min(), flow.max())
+                let flow = points.iter().filter_map(|it| it.flow);
+                let (into, out) = (flow.clone().filter(|it| *it > 0).max(), flow.filter(|it| *it < 0).min());
+                (charge.clone().min(), charge.max(), into, out)
             };
             prop_assert_eq!(of(all), of(&kept), "{} hours ago", hour);
         }
