@@ -47,8 +47,7 @@ pub fn scale(width: u32, room: u32) -> (u32, u32) {
 }
 
 /// A scroll mark: where it begins and how long it is, in pixels.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub struct ScrollMark {
     /// From the top of the window.
     pub top: u32,

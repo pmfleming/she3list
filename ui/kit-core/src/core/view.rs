@@ -231,8 +231,7 @@ pub struct Homes {
 }
 
 /// One drawing of a state.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct View {
     /// Its shape.
     pub shape: Shape,
@@ -281,8 +280,8 @@ pub struct Service {
 }
 
 /// What is fixed about a state.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct StateFacts {
     /// Which state.
     pub id: StateId,
@@ -303,8 +302,7 @@ pub struct StateFacts {
 }
 
 /// What is fixed about a panel.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Panel {
     /// Its states. The first one is home.
     pub states: Vec<StateFacts>,

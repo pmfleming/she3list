@@ -17,6 +17,11 @@ fn with_alt(key: Key) -> Chord {
     }
 }
 
+/// Is it ↑ or ↓?
+fn is_up_or_down(key: Key) -> bool {
+    matches!(key, Key::Up | Key::Down)
+}
+
 impl Engine {
     /// A key was pressed.
     pub(super) fn key(&mut self, p: Press) -> Handled {
@@ -290,8 +295,7 @@ impl Engine {
             return Handled::Used;
         };
         if f.control.is_words() {
-            let up_down = matches!(p.key, Key::Up | Key::Down);
-            if !in_question || !up_down || f.control.is_note() {
+            if !in_question || !is_up_or_down(p.key) || f.control.is_note() {
                 return Handled::ToText;
             }
             return Handled::Used;

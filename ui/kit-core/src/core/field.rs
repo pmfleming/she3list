@@ -226,8 +226,8 @@ pub fn copied(value: &Option<Value>) -> Option<Value> {
 }
 
 /// The keys a field can answer to.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug, Clone, Copy))]
 pub enum FieldKey {
     /// ←
     Left,
@@ -252,8 +252,7 @@ pub enum FieldKey {
 }
 
 /// What became of a key inside a field.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub enum Took {
     /// The field used it and holds this value now.
     Changed,

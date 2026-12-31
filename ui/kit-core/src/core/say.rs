@@ -60,8 +60,7 @@ impl Clone for Spoken {
 }
 
 /// One sentence.
-#[derive(PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub enum Say {
     /// A sentence or a name of the panel.
     Own(Label),
@@ -193,8 +192,8 @@ impl Clone for Say {
 }
 
 /// A field that was left unchanged although it had been changed.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Left {
     /// The field.
     pub field: FieldId,
@@ -203,8 +202,7 @@ pub struct Left {
 }
 
 /// A sentence that stands for a while.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Word {
     /// What is said.
     pub say: Say,
@@ -232,8 +230,7 @@ pub enum EnterDoes {
 }
 
 /// A key shown at the right end of the bar.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub enum Hint {
     /// ↑ ↓
     UpDown,
@@ -250,8 +247,7 @@ pub enum Hint {
 }
 
 /// The way out of a failed save.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub enum Offer {
     /// Try again, or drop it.
     RetryOrDrop,
@@ -261,8 +257,7 @@ pub enum Offer {
 
 /// Where a sentence comes from. The order is the order of the rule "the bar
 /// speaks in this order".
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub enum Source {
     /// Why something was refused.
     Refusal,
@@ -285,8 +280,7 @@ pub enum Source {
 }
 
 /// The whole status bar at one moment.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Line {
     /// Where the sentence comes from.
     pub source: Source,

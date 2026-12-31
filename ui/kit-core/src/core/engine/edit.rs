@@ -302,14 +302,8 @@ impl Engine {
             begun: queued == 0,
             number: self.memory.saves,
         };
-        match self.memory.busy_place(owner, id) {
-            Some(i) => {
-                if let Some(b) = self.memory.busy.get_mut(i) {
-                    *b = entry;
-                }
-            }
-            None => self.memory.busy.push(entry),
-        }
+        let at = self.memory.busy_place(owner, id);
+        put_on_its_way(&mut self.memory.busy, at, entry);
         if let Some(f) = self.view.fields.get_mut(place) {
             f.saving = true;
             f.waits = queued > 0;
@@ -503,5 +497,17 @@ fn says_saved(f: &crate::core::field::Field, after: Option<Label>) -> Say {
             name: f.name,
             value: spoken(f),
         }
+    }
+}
+
+/// Puts a save into the place of an earlier one of the same field, or at the
+/// end.
+fn put_on_its_way(busy: &mut Vec<OnItsWay>, place: Option<usize>, entry: OnItsWay) {
+    let Some(i) = place else {
+        busy.push(entry);
+        return;
+    };
+    if let Some(b) = busy.get_mut(i) {
+        *b = entry;
     }
 }

@@ -188,14 +188,18 @@ impl Engine {
         });
     }
 
+    /// Is the field at this place being edited?
+    fn is_open(&self, place: usize) -> bool {
+        self.edit.is_some() && is(self.field, place)
+    }
+
     /// Refused values that are still shown. A drawing makes them disappear.
     fn refused_values(&self) -> Vec<FieldId> {
         let mut out = Vec::new();
         let mut i = 0;
         while i < self.view.fields.len() {
             if let Some(f) = self.view.fields.get(i) {
-                let open = self.edit.is_some() && is(self.field, i);
-                if f.good.is_some() && f.zone != Zone::Question && !open {
+                if f.good.is_some() && f.zone != Zone::Question && !self.is_open(i) {
                     out.push(f.id);
                 }
             }

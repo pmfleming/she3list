@@ -37,8 +37,7 @@ impl PartialEq for Owner {
 impl Eq for Owner {}
 
 /// A saved value.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Kept {
     /// Whose.
     pub owner: Owner,
@@ -49,8 +48,7 @@ pub struct Kept {
 }
 
 /// A command that holds, and how it stands.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub struct Pressed {
     /// Whose.
     pub owner: Owner,
@@ -61,8 +59,7 @@ pub struct Pressed {
 }
 
 /// The tab that was last open.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub struct LastTab {
     /// Whose.
     pub owner: Owner,
@@ -71,8 +68,7 @@ pub struct LastTab {
 }
 
 /// A save that is on its way.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct OnItsWay {
     /// Whose.
     pub owner: Owner,
@@ -148,8 +144,7 @@ pub enum WasAt {
 }
 
 /// What a question gives back when it closes.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Behind {
     /// Where the marker was.
     pub at: WasAt,
@@ -162,8 +157,7 @@ pub struct Behind {
 }
 
 /// What the settings give back when they close.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct BehindSettings {
     /// The state they were opened from.
     pub from: Option<StateId>,
@@ -176,8 +170,7 @@ pub struct BehindSettings {
 }
 
 /// What the log of a stand-alone panel gives back when it closes.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct BehindLog {
     /// The open edit.
     pub open: Option<Carried>,
@@ -186,8 +179,7 @@ pub struct BehindLog {
 }
 
 /// The memory of a panel.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Memory {
     /// Saved values.
     pub values: Vec<Kept>,

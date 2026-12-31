@@ -50,8 +50,7 @@ pub enum Key {
 }
 
 /// A key with what is held down beside it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub struct Press {
     /// The key.
     pub key: Key,
@@ -82,8 +81,7 @@ pub enum Spot {
 }
 
 /// What the hand has pressed.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub enum Target {
     /// A button.
     Command(CommandId),
@@ -102,8 +100,7 @@ pub enum Target {
 }
 
 /// What the pointer is on.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub enum Pointed {
     /// A button.
     Command(CommandId),
@@ -116,8 +113,7 @@ pub enum Pointed {
 }
 
 /// The hand on a line, a row of bits or a picture.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub struct Grip {
     /// Along the line.
     pub point: Point,
@@ -130,8 +126,7 @@ pub struct Grip {
 }
 
 /// What a panel can ask of the engine, at any time but during a drawing.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub enum Act {
     /// Go to a state, as a command would.
     Go(Goto),
@@ -193,8 +188,7 @@ pub enum Act {
 }
 
 /// Everything that can happen to the engine.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub enum Input {
     /// A key was pressed.
     Key(Press),
@@ -243,8 +237,7 @@ pub enum Input {
 }
 
 /// Everything the engine tells the panel.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub enum Effect {
     /// Draw this state and answer with [`Input::Drawn`].
     Show(StateId),
@@ -343,8 +336,8 @@ impl Effect {
 }
 
 /// What became of a key.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug, Clone, Copy))]
 pub enum Handled {
     /// The engine has used it.
     Used,
@@ -357,8 +350,7 @@ pub enum Handled {
 }
 
 /// What the engine waits for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub enum Awaits {
     /// Anything.
     Nothing,

@@ -9,8 +9,8 @@ use super::text::{
 };
 
 /// The size of the letters.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Size {
     /// Height, in tenths of a pixel.
     pub height: u32,
@@ -52,8 +52,7 @@ const SMALL: usize = 3;
 const SMALLEST: usize = 5;
 
 /// A part of the sentence. The parts stand with " · " between them.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Part {
     /// Its words.
     pub text: Text,
@@ -62,8 +61,7 @@ pub struct Part {
 }
 
 /// One way to write the sentence.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Way {
     /// The words.
     pub text: Text,

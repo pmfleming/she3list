@@ -68,8 +68,8 @@ pub fn place(stops: &[Stop], v: i64) -> i128 {
 }
 
 /// A point on a line: `x` pixels from its start, on a line `width` long.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Point {
     /// Pixels from the start of the line. May lie outside it.
     pub x: i32,

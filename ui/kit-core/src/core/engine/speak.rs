@@ -8,8 +8,7 @@ use crate::core::say::{EnterDoes, Hint, Line, Offer, Source, Spoken, spoken};
 use crate::core::view::Place;
 
 /// How F5 looks.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub struct LookNow {
     /// It cannot be used now.
     pub asleep: bool,
@@ -20,8 +19,7 @@ pub struct LookNow {
 }
 
 /// How a heading looks.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
 pub struct Heading {
     /// It is not shown.
     pub hidden: bool,

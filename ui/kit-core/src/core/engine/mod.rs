@@ -54,8 +54,7 @@ pub enum Focus {
 }
 
 /// An open edit. The draft itself is in the field.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Edit {
     /// What Esc gives back.
     pub before: Value,
@@ -65,8 +64,8 @@ pub struct Edit {
 }
 
 /// A gesture of the hand on one field.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Gesture {
     /// The field.
     pub field: usize,
@@ -83,8 +82,8 @@ pub struct Gesture {
 }
 
 /// A countdown that runs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
 pub struct Counting {
     /// Seconds left.
     pub left: u32,
@@ -95,8 +94,7 @@ pub struct Counting {
 }
 
 /// What remains to be done, once the engine has got its answer.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 enum Then {
     /// An empty place in the list.
     Nothing,
@@ -183,8 +181,7 @@ enum Then {
 }
 
 /// The keyboard and field engine of one panel.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Engine {
     panel: Panel,
     state: StateId,
@@ -230,8 +227,7 @@ pub struct Engine {
 }
 
 /// What one input has led to.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Outcome {
     /// What the panel has to do, in this order.
     pub effects: Vec<Effect>,

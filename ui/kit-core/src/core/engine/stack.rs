@@ -6,8 +6,7 @@
 use super::Then;
 
 /// The stack. Entries from `count` on are empty.
-#[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub(super) struct Todo {
     slots: Vec<Then>,
     count: usize,
