@@ -18,13 +18,12 @@ historical archive, not a build input. Future changes belong in this workspace.
 
 Treat the framework, app/bar consumers and downstream Shelllist/desktop input
 updates as one coordinated release. The framework addition must be available
-before consumer CI can use the new path; current-branch cross-repository CI will
-only be green once all participating updates have landed. The local-build tool
+before consumers can use the new path. The local-build tool
 validates all current worktrees together before publication. No service restart
 or desktop rebuild is needed to validate this migration.
 
-Run `cargo test -p shelllist-hyprland --locked` from the framework root. The
-workspace CI and Shelllist's `frameworkWorkspace` check include these tests.
+Run `cargo test -p shelllist-hyprland --locked` from the repository root. The
+flake's `framework` check includes these tests; there is no hosted CI.
 
 ## API and ownership
 
@@ -153,7 +152,7 @@ new pin is admitted; loading a journal does not require mutation capabilities.
 
 The complete [Hyprland IPC contract](../../contracts/hyprland-ipc.md) describes
 targeting, errors, acknowledgement, guards, decoding and event loss. Unit tests
-run in default CI. Before each coordinated release, run the private renderer
+run in the flake's `framework` check. Before each coordinated release, run the private renderer
 acceptance from the repository root:
 
 ```sh

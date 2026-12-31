@@ -104,7 +104,7 @@ Geometry resolves special rules and occupancy by name when a number is absent.
 Empty special-workspace monitor entries are absent, and two missing numbers
 never establish workspace identity by themselves.
 
-Default CI runs transport/parser/guard unit tests and redacted 0.57.1 captures.
+The flake check `framework` runs transport/parser/guard unit tests and redacted 0.57.1 captures.
 Before each coordinated release, run `tests/run-hyprland-acceptance.sh` using the
 `hyprlandAcceptance` Nix app. It requires a renderer, starts only private compositor
 and application processes, compiles every builder without executing it, constructs
