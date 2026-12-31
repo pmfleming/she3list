@@ -131,6 +131,8 @@ Aeneas commit and follow its files; never move Lean or Charon on their own.
 1. The contracts are copied from the Rust doc comments into `Spec.lean`. The
    parser refuses a contract that carries a proof, contains a second command,
    reuses an ID, or never mentions the function it is attached to.
+   Contracts may be in any source file; one in `src/clamp.rs` names its function
+   `clamp.clamp_selection`.
 2. Charon and Aeneas regenerate `Model.lean`. Hand edits to either file are
    overwritten.
 3. A quick text guard refuses words such as `sorry`, `axiom` and `native_decide`.
