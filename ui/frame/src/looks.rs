@@ -415,9 +415,18 @@ pub trait Looks: Host + Texts + 'static {
         false
     }
 
-    /// This is not there any more, and it was not the owner who took it away. A key was
-    /// pressed that was meant for it. A panel that gives an answer keeps the key: nothing is
-    /// done with it, and the answer says why. The engine gets it otherwise.
+    /// What acting on this would ask for, in any words: they are only compared. When they
+    /// become others and it was not the owner who did that, then what the owner looks at is
+    /// gone, even if it has the same place and name, and [`Self::lost`] comes. They must not
+    /// change with the time alone.
+    fn asks(&self, _: &Engine, _: Meant) -> String {
+        String::new()
+    }
+
+    /// This is not there any more, or would do something else, and it was not the owner who
+    /// changed that. A key was pressed that was meant for it. A panel that gives an answer
+    /// keeps the key: nothing is done with it, and the answer says why. The engine gets it
+    /// otherwise.
     ///
     /// An F key and a letter with Alt or Ctrl do not come here: they name what they are for.
     /// Every other key does, Tab and Ctrl+Enter too, for as long as [`Meant`] says.

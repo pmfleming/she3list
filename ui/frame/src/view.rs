@@ -27,7 +27,7 @@ use kit_core::desk::words::{letters, string};
 use kit_core::desk::{Host, begin, drive};
 
 use crate::looks::Looks;
-use crate::meant::{Aim, By, Late, Meant};
+use crate::meant::{Aim, By, Late, Marked, Meant};
 use crate::text;
 
 /// What the frame tells the window it is in.
@@ -295,7 +295,9 @@ impl<P: Looks> PanelView<P> {
         };
         let handled = drive(&mut self.engine, &mut heard, now, input);
         let effects = heard.effects;
-        self.aim.after(by, now, Meant::of(&self.engine));
+        let meant = Meant::of(&self.engine);
+        let asks = self.panel.asks(&self.engine, meant);
+        self.aim.after(by, now, Marked { meant, asks });
         self.follow(effects, cx);
         handled
     }

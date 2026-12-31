@@ -785,6 +785,10 @@ impl Looks for Battery {
         self.at(now);
     }
 
+    fn asks(&self, engine: &Engine, meant: Meant) -> String {
+        self.would_ask(engine, meant)
+    }
+
     fn lost(&mut self, meant: Meant) -> Option<Vec<Act>> {
         Some(vec![self.says_lost(meant)])
     }

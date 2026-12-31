@@ -1773,6 +1773,58 @@ fn an_enter_after_another_key_is_meant_for_what_is_gone_too() {
     }
 }
 
+/// The question stays, but Enter would ask for something else.
+#[test]
+fn an_enter_for_a_question_that_news_has_rewritten_asks_nothing() {
+    for enter in ["enter", "ctrl-enter"] {
+        let mut desk = Desk::with("charge=18 reserve=4:60:off");
+        desk.keys("f7").mark(RESERVE_ON).keys("enter");
+        assert_eq!(desk.state(), RESERVE);
+        desk.change(|it| it.told.sleep.reserve.as_mut().unwrap().at = 20);
+        desk.keys(enter);
+        assert_eq!((desk.state(), desk.asked()), (RESERVE, vec![]));
+        assert_eq!(desk.says(), "It has changed · nothing done");
+        // It has been read by now.
+        desk.wait(2_100).keys(enter);
+        let reserve = Reserve {
+            on: true,
+            at: 20,
+            warn: 60,
+        };
+        assert_eq!(desk.asked(), [Want::Reserve(reserve)]);
+
+        // The other pack.
+        let mut desk = Desk::with("charge=74 plugged flow=0 two=24100/26000/19800/26000");
+        desk.keys("f7").mark(PACK).keys("enter right enter alt-c");
+        assert_eq!((desk.state(), desk.asked()), (CALIBRATE, vec![]));
+        desk.change(|it| it.battery().packs.truncate(1));
+        desk.keys(enter);
+        assert_eq!((desk.state(), desk.asked()), (CALIBRATE, vec![]));
+        assert_eq!(desk.says(), "It has changed · nothing done");
+        // Escape does what it says.
+        desk.keys("escape");
+        assert_eq!((desk.state(), desk.asked()), (MAIN, vec![]));
+    }
+}
+
+/// The marker stays where it is, but the key would do the contrary by now.
+#[test]
+fn a_key_for_a_switch_or_a_button_that_news_has_turned_asks_nothing() {
+    for key in ["space", "enter"] {
+        let mut desk = Desk::with("reserve=4:60:off");
+        desk.keys("f7").mark(RESERVE_ON);
+        desk.change(|it| it.told.sleep.reserve.as_mut().unwrap().on = true);
+        desk.keys(key);
+        assert_eq!((desk.asked(), desk.state()), (vec![], MAIN));
+        assert_eq!(desk.says(), "It has changed · nothing saved");
+    }
+    let mut desk = Desk::with("limits=60-80:on");
+    desk.change(|it| it.battery().packs[0].limits.as_mut().unwrap().on = false);
+    desk.keys("enter");
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.says(), "It has changed · nothing done");
+}
+
 // ---- At random ----
 
 struct Chance(u64);

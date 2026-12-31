@@ -1501,6 +1501,10 @@ impl Battery {
     pub(crate) fn says_lost(&mut self, meant: Meant) -> Act {
         let text = match meant {
             Meant::Field(id) => self.lost_field(id),
+            // It is asked still, but another thing.
+            Meant::Question(state) if state == self.state && self.is_asking() => {
+                self.words.fill("{} · nothing done", &[&self.is_over()])
+            }
             Meant::Question(state) => {
                 let why = self.model.why(match state {
                     RESERVE => Wish::Rest(Rest::Hibernate),
@@ -1512,12 +1516,58 @@ impl Battery {
                     &[&why.unwrap_or_else(|| self.is_over())],
                 )
             }
+            // The same row, but its button does something else.
+            Meant::Row(row) if row == row_id(self.model.row) => {
+                self.words.fill("{} · nothing done", &[&self.is_over()])
+            }
             Meant::Row(_) | Meant::Nothing => {
                 let row = self.voice().row(self.model.row);
                 self.words.fill("{} is chosen now · nothing done", &[&row])
             }
         };
         self.say(text, Tone::Why)
+    }
+
+    /// What a key would ask of the daemon that acts on this, whether that can be done now or
+    /// not: a request that is under way, or a film that blocks sleeping, comes and goes, and
+    /// the key means the same after it.
+    pub(crate) fn would_ask(&self, engine: &Engine, meant: Meant) -> String {
+        let model = &self.model;
+        let want = |wish: Wish| format!("{:?}", model.want_of(wish));
+        match meant {
+            _ if self.home() != MAIN => want(Wish::Read),
+            Meant::Nothing => String::new(),
+            Meant::Row(row) => want(Self::act_of(row_of(row))),
+            Meant::Question(CALIBRATE) => want(Wish::Calibrate),
+            Meant::Question(_) => {
+                let reserve = model.reserve();
+                let at_once = reserve.is_some_and(|it| self.voice().is_below(it.at));
+                format!("{reserve:?}, at once {at_once}")
+            }
+            Meant::Field(id) => self.field_would_ask(engine, id),
+        }
+    }
+
+    /// The same for a field that has the marker.
+    fn field_would_ask(&self, engine: &Engine, id: FieldId) -> String {
+        let view = engine.view();
+        let Some(field) = view.any_field(id).and_then(|at| view.fields.get(at)) else {
+            return String::new();
+        };
+        let open = engine.edit().is_some();
+        let asked = match (&field.control, open) {
+            (Control::Switch { on }, _) => self.asked_by(id, &Value::Switch(!on)),
+            // It is only opened. Of the limits it is told whose they are.
+            (_, false) if id == LIMITS => return format!("opens {:?}", self.model.pack),
+            (_, false) => return "opens".into(),
+            (_, true) if is_own(id) => return format!("{:?}", self.model.draft_want()),
+            (control, true) => self.asked_by(id, &control.value()),
+        };
+        match asked {
+            Some(Asked::Wish(wish)) => format!("{:?}", self.model.want_of(wish)),
+            Some(Asked::First) => "asks first".into(),
+            Some(Asked::View) | None => "nothing".into(),
+        }
     }
 
     /// Why a field is gone, and that nothing was saved.
@@ -1701,7 +1751,37 @@ impl Battery {
 
     /// What a value asks for. What only changes the view is changed at once.
     fn wanted(&mut self, id: FieldId, value: &Value) -> Option<Asked> {
-        let model = &mut self.model;
+        match (id, value) {
+            (RANGE | FIRST_RANGE, Value::Pick(Some(to))) => {
+                let range = RANGES.get(to.0 as usize)?.0;
+                if id == FIRST_RANGE {
+                    self.first.0 = range;
+                }
+                self.pointed = None;
+                self.model.look_back(range);
+                Some(Asked::View)
+            }
+            (PERIOD | FIRST_PERIOD, Value::Pick(Some(to))) => {
+                let period = PERIODS.get(to.0 as usize)?.0;
+                if id == FIRST_PERIOD {
+                    self.first.1 = period;
+                }
+                self.pointed = None;
+                self.model.since(period);
+                Some(Asked::View)
+            }
+            (PACK, Value::Pick(Some(to))) => {
+                let pack = self.pack_at(*to)?;
+                self.model.show_pack(pack);
+                Some(Asked::View)
+            }
+            _ => self.asked_by(id, value),
+        }
+    }
+
+    /// The same for what the daemon is asked. Nothing is changed.
+    fn asked_by(&self, id: FieldId, value: &Value) -> Option<Asked> {
+        let model = &self.model;
         let levels = model.levels();
         let reserve = model.reserve();
         let level = |change: &dyn Fn(&mut Levels)| {
@@ -1739,29 +1819,6 @@ impl Battery {
             (LID, Value::Pick(Some(to))) => {
                 let lid = LIDS.get(to.0 as usize)?.0;
                 idle(&|it| it.lid = lid)
-            }
-            (RANGE | FIRST_RANGE, Value::Pick(Some(to))) => {
-                let range = RANGES.get(to.0 as usize)?.0;
-                if id == FIRST_RANGE {
-                    self.first.0 = range;
-                }
-                self.pointed = None;
-                self.model.look_back(range);
-                Some(Asked::View)
-            }
-            (PERIOD | FIRST_PERIOD, Value::Pick(Some(to))) => {
-                let period = PERIODS.get(to.0 as usize)?.0;
-                if id == FIRST_PERIOD {
-                    self.first.1 = period;
-                }
-                self.pointed = None;
-                self.model.since(period);
-                Some(Asked::View)
-            }
-            (PACK, Value::Pick(Some(to))) => {
-                let pack = self.pack_at(*to)?;
-                self.model.show_pack(pack);
-                Some(Asked::View)
             }
             (_, Value::Switch(on)) => {
                 let (_, tune, _) = TUNES.iter().find(|it| it.0 == id)?;

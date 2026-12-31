@@ -85,8 +85,9 @@ impl Model {
         }
     }
 
-    /// What a wish asks for. `None` if there is nothing to ask.
-    fn want_of(&self, wish: Wish) -> Option<Want> {
+    /// What a wish asks for, also while it cannot be asked for: [`Self::why`] tells that.
+    /// `None` if there is nothing to ask.
+    pub fn want_of(&self, wish: Wish) -> Option<Want> {
         let pack = self.pack;
         match wish {
             Wish::Protect => Some(Want::Protect(pack, !self.is_protected())),

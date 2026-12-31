@@ -1234,11 +1234,17 @@ impl Voice<'_> {
         self.both(starts, self.say(if on { "0 to 100" } else { "off" }))
     }
 
+    /// Would hibernating at this charge count down as soon as it is on?
+    pub fn is_below(&self, at: u32) -> bool {
+        let battery = self.model.battery.as_ref();
+        battery.is_some_and(|it| it.percent <= at && !it.plugged)
+    }
+
     /// What the question before hibernating by itself says.
     pub fn before_hibernating(&self, at: u32, warn: u32) -> String {
         let model = self.model;
         match &model.battery {
-            Some(it) if it.percent <= at && !it.plugged && !model.is_old() => {
+            Some(it) if self.is_below(at) && !model.is_old() => {
                 let now = it.percent.to_string();
                 self.fill("Counts down at once: {}% now", &[&now])
             }

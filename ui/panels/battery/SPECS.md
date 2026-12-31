@@ -251,6 +251,14 @@ or a Tab or an arrow and then Enter. It does nothing but say why, "Automatic sle
 available · nothing saved". Only a key that names its own target acts: an F key, and a letter
 with Alt or Ctrl. For an open field and a question the line says it as soon as they are gone.
 
+What has the marker is known by its name **and by what acting on it would ask of the daemon**
+(`Battery::would_ask`). A question that news rewrites, a button that is for another pack by now
+and a switch that has turned under the marker are still there, but the key would do something
+else than it was meant to. So they count as gone, and the line says "It has changed · nothing
+done". It makes no difference whether the thing can be done at the moment: a film that blocks
+sleeping comes and goes, and the key means the same after it. A question counts as another one,
+too, when hibernating would count down at once and did not before.
+
 The guard ends
 
 - when what was gone is there again within two seconds;
@@ -477,7 +485,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.clock.back` | A clock that is set, back or forward, breaks nothing. | P |
 | `battery.down.moment` | A daemon that is back within a second was never missed: what it told stays, and nothing is asked in between. | P |
 | `battery.down.quiet` | While the daemon does not answer nothing is asked but to read again. | P |
-| `battery.key.meant` | After news has taken away the field, the question or the row with the marker, no key asks the daemon for anything until the guard ends (section 1), but one that names its own target; and the line says why. | V |
+| `battery.key.meant` | After news has taken away the field, the question or the row with the marker, or has changed what acting on it would ask for, no key asks the daemon for anything until the guard ends (section 1), but one that names its own target; and the line says why. | V |
 | `battery.page.same` | The record, the engine and the screen show the same after everything that can happen. A field that is open and not changed by hand follows what the daemon tells; one that is left shows what holds now, not what held when it was opened. | V |
 | `slider.value.back` | A value on a line leads to a place, and that place back to the value. | D P |
 | `slider.grips.apart` | No place on a slider with several handles belongs to two of them, and every handle can be taken. | D P |

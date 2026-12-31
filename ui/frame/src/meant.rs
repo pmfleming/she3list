@@ -3,7 +3,9 @@
 //! Whoever types looks at one thing: the field, the question or the row with the marker.
 //! When something else than the owner takes that away, the engine puts the marker
 //! elsewhere, and a key that was on its way already would do something else than it was
-//! meant to. An Enter for a number would then press the large button of a row.
+//! meant to. An Enter for a number would then press the large button of a row. The same holds
+//! for a question that is rewritten and for a switch that turns: they are still there, but the
+//! key would ask for something else, see [`Looks::asks`](crate::Looks::asks).
 //!
 //! So a guard holds from then on. While it does, no key leads to anything, whatever key it
 //! is, but one that names its own target: an F key, and a letter with Alt or Ctrl. A panel in
@@ -54,11 +56,23 @@ impl Meant {
         }
         engine.selected().map_or(Self::Nothing, Self::Row)
     }
+}
 
-    /// Would a key go to something else now? Where a row was and none is, no key does
-    /// anything to one.
-    fn is_gone(self, now: Self) -> bool {
-        self != now && !(matches!(self, Self::Row(_) | Self::Nothing) && now == Self::Nothing)
+/// What has the marker, and what acting on it would ask for, as
+/// [`Looks::asks`](crate::Looks::asks) says it. If news changes the latter, the former is as
+/// good as gone: a key would do something else than it was meant to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Marked {
+    pub meant: Meant,
+    pub asks: String,
+}
+
+impl Marked {
+    /// Would a key go to something else now, or do something else? Where a row was and none
+    /// is, no key does anything to one.
+    fn is_gone(&self, now: &Self) -> bool {
+        let row = matches!(self.meant, Meant::Row(_) | Meant::Nothing);
+        self != now && !(row && now.meant == Meant::Nothing)
     }
 }
 
@@ -66,9 +80,9 @@ impl Meant {
 #[derive(Default)]
 pub(crate) struct Aim {
     /// What the next key is meant for. Nothing is known before there was anything.
-    meant: Option<Meant>,
+    meant: Option<Marked>,
     /// What has the marker, and since when.
-    last: Meant,
+    last: Marked,
     since: u64,
     /// Something else has the marker than what is meant, since then.
     lost: Option<u64>,
@@ -91,7 +105,7 @@ pub(crate) enum Late {
 
 impl Aim {
     /// Something came in, and this is there now.
-    pub fn after(&mut self, by: By, now: u64, is: Meant) {
+    pub fn after(&mut self, by: By, now: u64, is: Marked) {
         let moved = is != self.last;
         match by {
             By::Opening => {
@@ -101,17 +115,18 @@ impl Aim {
                 };
                 return;
             }
-            By::Hand => self.sees(is),
-            By::Name | By::Key if !self.holds(now) => self.sees(is),
-            // The owner has put the marker there.
-            By::Name if moved => self.sees(is),
-            By::Key if moved && !self.is_soon(now) => self.sees(is),
+            By::Hand => self.sees(&is),
+            By::Name | By::Key if !self.holds(now) => self.sees(&is),
+            // The owner has put the marker there. A command that only changes what a key
+            // would ask for does not.
+            By::Name if is.meant != self.last.meant => self.sees(&is),
+            By::Key if moved && !self.is_soon(now) => self.sees(&is),
             By::Name | By::Key => {
                 if self.lost.is_none() {
-                    self.meant = Some(is);
+                    self.meant = Some(is.clone());
                 }
             }
-            By::Others => self.compares(moved, now, is),
+            By::Others => self.compares(moved, now, &is),
         }
         if moved {
             (self.last, self.since) = (is, now);
@@ -119,27 +134,27 @@ impl Aim {
     }
 
     /// The owner knows what is there. Nothing else is meant any more.
-    fn sees(&mut self, is: Meant) {
-        self.meant = Some(is);
+    fn sees(&mut self, is: &Marked) {
+        self.meant = Some(is.clone());
         (self.lost, self.kept) = (None, None);
     }
 
     /// Something else than the owner may have changed it.
-    fn compares(&mut self, moved: bool, now: u64, is: Meant) {
+    fn compares(&mut self, moved: bool, now: u64, is: &Marked) {
         let read = now >= self.since.saturating_add(STILL_MS);
         if moved && read {
             // What was there for so long has been seen.
-            self.meant = Some(self.last);
+            self.meant = Some(self.last.clone());
         }
-        let Some(meant) = self.meant else {
-            self.meant = Some(is).filter(|_| is != Meant::Nothing);
+        let Some(meant) = &self.meant else {
+            self.meant = Some(is.clone()).filter(|it| it.meant != Meant::Nothing);
             return;
         };
         if !meant.is_gone(is) {
             self.lost = None;
         } else if moved || self.lost.is_none() {
             self.lost = Some(now);
-            self.gone = meant;
+            self.gone = meant.meant;
         }
     }
 
@@ -195,7 +210,7 @@ impl Aim {
         self.kept = Some(now);
         if matches!(late, Late::Last(_)) {
             self.lost = None;
-            self.meant = Some(self.last);
+            self.meant = Some(self.last.clone());
         }
     }
 }
