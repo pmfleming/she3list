@@ -494,6 +494,7 @@ mod tests {
     }
 
     /// What the types say of a reply without a field of its own, and lists of daemons.
+    #[allow(dead_code)] // Only the entries of these methods are looked at.
     mod whole_body {
         use super::{ApiIdentity, Target, TestDaemon, json};
         use serde_json::Value;
