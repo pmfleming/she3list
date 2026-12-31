@@ -21,7 +21,12 @@ struct Bus {
 impl Bus {
     fn start() -> Self {
         let mut daemon = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address"])
+            .arg(concat!(
+                "--config-file=",
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/bus.conf"
+            ))
+            .args(["--nofork", "--print-address"])
             .stdout(Stdio::piped())
             .spawn()
             .expect("dbus-daemon, which the development shell has");
