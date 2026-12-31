@@ -132,7 +132,7 @@ pub fn scan_source(file: &str, source: &str) -> Vec<Lock> {
             continue;
         };
         let window = &source[at..(at + 600).min(source.len())];
-        let window = &window[..window.find("});").map_or(window.len(), |end| end)];
+        let window = &window[..window.find("});").unwrap_or(window.len())];
         let (kind, detail) = if window.contains("patches") {
             ("local-patch", "Patch applied on top of its package set")
         } else {

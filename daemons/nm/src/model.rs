@@ -1671,12 +1671,12 @@ pub(crate) fn ssid_for_network_key(key: &str) -> Result<Ssid> {
         .strip_prefix("ssid-hex:")
         .and_then(|value| value.split('|').next())
         .ok_or_else(|| anyhow::anyhow!("invalid Wi-Fi network key"))?;
-    if encoded.len() % 2 != 0 {
+    let (pairs, odd_digit) = encoded.as_bytes().as_chunks::<2>();
+    if !odd_digit.is_empty() {
         bail!("invalid Wi-Fi network key");
     }
-    let bytes = encoded
-        .as_bytes()
-        .chunks_exact(2)
+    let bytes = pairs
+        .iter()
         .map(|pair| {
             let octet = std::str::from_utf8(pair)
                 .map_err(|_| anyhow::anyhow!("invalid Wi-Fi network key"))?;

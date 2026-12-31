@@ -49,28 +49,6 @@ impl Drop for OwnershipLock {
     }
 }
 
-#[cfg(test)]
-mod ownership_tests {
-    use super::*;
-
-    #[test]
-    fn release_does_not_wait_for_inherited_descriptors() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("agenda.db.lock");
-        let owner = OwnershipLock::acquire(&path).unwrap();
-        // dup shares the same open file description as an fd inherited by fork.
-        let inherited = owner.0.try_clone().unwrap();
-        assert!(OwnershipLock::acquire(&path).is_err());
-        assert!(OwnershipLock::acquire(&path).is_err());
-        drop(owner);
-        let next = OwnershipLock::acquire(&path).unwrap();
-        drop(inherited);
-        assert!(OwnershipLock::acquire(&path).is_err());
-        drop(next);
-        assert!(OwnershipLock::acquire(&path).is_ok());
-    }
-}
-
 #[derive(Serialize)]
 #[serde(tag = "operation")]
 pub(super) enum Mutation {
@@ -784,5 +762,27 @@ impl Database {
         }
         .await;
         self.finish(result).await
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+
+    #[test]
+    fn release_does_not_wait_for_inherited_descriptors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agenda.db.lock");
+        let owner = OwnershipLock::acquire(&path).unwrap();
+        // dup shares the same open file description as an fd inherited by fork.
+        let inherited = owner.0.try_clone().unwrap();
+        assert!(OwnershipLock::acquire(&path).is_err());
+        assert!(OwnershipLock::acquire(&path).is_err());
+        drop(owner);
+        let next = OwnershipLock::acquire(&path).unwrap();
+        drop(inherited);
+        assert!(OwnershipLock::acquire(&path).is_err());
+        drop(next);
+        assert!(OwnershipLock::acquire(&path).is_ok());
     }
 }
