@@ -966,6 +966,18 @@ fn what_others_mute_stays_muted_for_a_moment() {
     assert!(m.wish(at(1100), Wish::Louder).asks.is_empty());
     let turn = m.wish(at(1200), Wish::Louder);
     assert_eq!(level_of(&turn), 65);
+
+    // A mute that Escape has brought back is no one else's.
+    let mut m = panel_of(muted());
+    m.take(at(0));
+    let turn = key(&mut m, down());
+    done(&mut m, 1, &turn);
+    tell(&mut m, 2, with(room(), "Box", |it| it.level = Some(55)));
+    give_back(&mut m);
+    tell(&mut m, 3, muted());
+    m.take(at(4));
+    assert_eq!(said(&m.level_key(at(5), up())), None);
+    assert_eq!(m.hand.unwrap().level, 65);
 }
 
 /// `audio.calls.first`

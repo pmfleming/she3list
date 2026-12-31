@@ -405,6 +405,11 @@ impl Model {
                     if let Some(old) = before.things.get(at) {
                         let changed = new.told.muted != old.told.muted;
                         let silent = new.told.muted == Some(true);
+                        // What Escape brings back was asked for here.
+                        let own = match self.wait(new.id) {
+                            Some(wait) => wait.muted == Some(true),
+                            None => false,
+                        };
                         if changed && new.told.kind == Kind::Microphone {
                             if silent && holds(&before.open, new.id) {
                                 self.shut = until;
@@ -417,7 +422,7 @@ impl Model {
                                     None => {}
                                 }
                             }
-                        } else if changed && silent && !is(muting, new.id) {
+                        } else if changed && silent && !is(muting, new.id) && !own {
                             self.hush = Some(Hush { id: new.id, until });
                         }
                     }
