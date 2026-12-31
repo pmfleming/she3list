@@ -71,6 +71,8 @@ pub fn method_schemas<P: JsonSchema, R: JsonSchema>() -> Value {
 pub trait Call {
     const NAME: &'static str;
     const RESPONSE_KEY: &'static str;
+    /// `Result` is all of `data`, not only that field: the reply says more beside it.
+    const WHOLE_BODY: bool = false;
     type Params;
     type Result;
 }
@@ -133,6 +135,9 @@ macro_rules! declare_method_table {
 ///
 /// A handler also gets the identity of the connection that asks, given by the
 /// server and never read from the message.
+///
+/// `whole_body: true` after `response_key` is for a reply with more than one field:
+/// `result` is then the type of the whole body, see [`Call::WHOLE_BODY`].
 #[macro_export]
 macro_rules! declare_api {
     (
@@ -144,6 +149,7 @@ macro_rules! declare_api {
             handler: $handler:ident,
             reply: $build:expr,
             response_key: $key:literal,
+            $(whole_body: $whole:literal,)?
             policy: $policy:expr,
             stream: $stream:expr,
             example: $example:expr,
@@ -193,6 +199,7 @@ macro_rules! declare_api {
         impl $crate::Call for $variant {
             const NAME: &'static str = $name;
             const RESPONSE_KEY: &'static str = $key;
+            $(const WHOLE_BODY: bool = $whole;)?
             type Params = $params;
             type Result = $result;
         })+

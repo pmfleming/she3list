@@ -208,6 +208,9 @@ pub fn read_result<C: Call>(api: ApiIdentity, reply: &str) -> Result<C::Result, 
 where
     C::Result: DeserializeOwned,
 {
+    if C::WHOLE_BODY {
+        return read_body(api, reply);
+    }
     let mut body: HashMap<String, Box<RawValue>> = read_body(api, reply)?;
     let result = body
         .remove(C::RESPONSE_KEY)
@@ -253,6 +256,30 @@ mod tests {
             let message: ClientMessage = serde_json::from_str(text)?;
             assert_eq!(serde_json::to_string(&message)?, text);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_result_is_one_field_or_the_whole_body() -> Result<(), WireError> {
+        struct Field;
+        impl Call for Field {
+            const NAME: &'static str = "n";
+            const RESPONSE_KEY: &'static str = "n";
+            type Params = ();
+            type Result = u8;
+        }
+        struct Whole;
+        impl Call for Whole {
+            const NAME: &'static str = "n";
+            const RESPONSE_KEY: &'static str = "n";
+            const WHOLE_BODY: bool = true;
+            type Params = ();
+            type Result = HashMap<String, u8>;
+        }
+        let api = ApiIdentity::new("x", 1);
+        let reply = r#"{"protocol":"x","version":1,"ok":true,"data":{"n":1,"beside":2}}"#;
+        assert_eq!(read_result::<Field>(api, reply)?, 1);
+        assert_eq!(read_result::<Whole>(api, reply)?["beside"], 2);
         Ok(())
     }
 
