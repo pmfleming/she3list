@@ -46,7 +46,11 @@ fn hash(worker: usize, tx: i64, part: i64) -> u64 {
 /// bytes to several pages.
 pub fn payload(worker: usize, tx: i64, part: i64) -> String {
     let hash = hash(worker, tx, part);
-    let length = if hash.is_multiple_of(37) { 9000 } else { (hash % 400) as usize };
+    let length = if hash.is_multiple_of(37) {
+        9000
+    } else {
+        (hash % 400) as usize
+    };
     let word = format!("{hash:016x}.");
     word.repeat(length / word.len() + 1)
 }
@@ -128,7 +132,11 @@ impl Ledger {
             for wait in self.waits.drain(..) {
                 lines.push_str(&format!("{wait}\n"));
             }
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&self.waits_path) {
+            if let Ok(mut file) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.waits_path)
+            {
                 let _ = file.write_all(lines.as_bytes());
             }
         }
@@ -176,8 +184,14 @@ pub fn read(directory: &Path, worker: usize) -> Claims {
 
 pub fn waits(directory: &Path, workers: usize) -> Vec<u64> {
     let mut waits: Vec<u64> = (0..workers)
-        .filter_map(|worker| std::fs::read_to_string(directory.join(format!("waits-{worker}"))).ok())
-        .flat_map(|text| text.lines().filter_map(|line| line.parse().ok()).collect::<Vec<_>>())
+        .filter_map(|worker| {
+            std::fs::read_to_string(directory.join(format!("waits-{worker}"))).ok()
+        })
+        .flat_map(|text| {
+            text.lines()
+                .filter_map(|line| line.parse().ok())
+                .collect::<Vec<_>>()
+        })
         .collect();
     waits.sort_unstable();
     waits

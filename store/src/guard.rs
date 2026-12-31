@@ -189,9 +189,19 @@ mod tests {
     fn nobody_else_ends_the_transaction() {
         for allowed in [Allowed::Read, Allowed::Write, Allowed::Migrate] {
             for sql in [
-                "COMMIT", "END", "ROLLBACK", "BEGIN", "SAVEPOINT a", "RELEASE a",
-                "PRAGMA synchronous=OFF", "ATTACH 'x' AS y", "DETACH y", "VACUUM", "EXPLAIN SELECT 1",
-                "/* x */ COMMIT", ";COMMIT",
+                "COMMIT",
+                "END",
+                "ROLLBACK",
+                "BEGIN",
+                "SAVEPOINT a",
+                "RELEASE a",
+                "PRAGMA synchronous=OFF",
+                "ATTACH 'x' AS y",
+                "DETACH y",
+                "VACUUM",
+                "EXPLAIN SELECT 1",
+                "/* x */ COMMIT",
+                ";COMMIT",
             ] {
                 assert!(check(sql, "app", allowed).is_err(), "{sql}");
             }
@@ -203,7 +213,14 @@ mod tests {
     fn migrations_may_define_triggers_but_not_reach_out() {
         let trigger = "CREATE TRIGGER app__t AFTER INSERT ON app__a BEGIN DELETE FROM app__b; END;";
         assert_eq!(check(trigger, "app", Allowed::Migrate), Ok(()));
-        assert!(check(&trigger.replace("app__b", "bar__b"), "app", Allowed::Migrate).is_err());
+        assert!(
+            check(
+                &trigger.replace("app__b", "bar__b"),
+                "app",
+                Allowed::Migrate
+            )
+            .is_err()
+        );
         assert!(check(trigger, "app", Allowed::Write).is_err());
         let deferred = "CREATE TABLE app__c(a REFERENCES app__a DEFERRABLE INITIALLY DEFERRED)";
         assert!(check(deferred, "app", Allowed::Migrate).is_err());

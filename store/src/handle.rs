@@ -1,17 +1,13 @@
 //! What a service holds.
 use crate::{
     config::ReadOnly,
-    error::{ImportError, ReadError, Unavailable, WriteError},
+    error::{ReadError, Unavailable, WriteError},
     guard::{self, Allowed},
-    import::{self, Import, Imported},
     live::Expected,
     shared::{Begun, Command, Job, Shared, Work, Written},
     statement::{Row, Statement},
 };
-use std::{
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 use store_logic::lifecycle::{self, Event, State};
 use tokio::sync::{Semaphore, oneshot};
 
@@ -88,8 +84,11 @@ impl Namespace {
     /// service must then read its data again: the write may be there or not.
     pub fn reopen(&self) {
         if let Some(index) = self.index {
-            self.shared
-                .event(index, Event::ReopenRequested, "the service asked for a reopen");
+            self.shared.event(
+                index,
+                Event::ReopenRequested,
+                "the service asked for a reopen",
+            );
             self.shared.attend(|_| {});
         }
     }
@@ -167,26 +166,6 @@ impl Ready {
             (slot.registration.name, Arc::clone(&slot.reads))
         };
         read(&self.shared, permits, name, None, statements).await
-    }
-
-    /// Take over an old database file, once. The old file is not changed.
-    /// Other writes wait while the rows are copied.
-    pub async fn import(&self, import: Import) -> Result<Imported, ImportError> {
-        let name = self.shared.inner().slots[self.index].registration.name;
-        let layout = self.shared.layout.clone();
-        let prepared =
-            tokio::task::spawn_blocking(move || import::prepare(&layout, name, import))
-                .await
-                .map_err(|error| ImportError::Source(error.to_string()))??;
-        let (reply, answer) = oneshot::channel();
-        let work = Work::Import {
-            prepared: Box::new(prepared),
-            reply,
-        };
-        self.shared.submit(self.index, Job { work, bytes: 0 })?;
-        answer
-            .await
-            .unwrap_or_else(|_| Err(writer_died().into()))
     }
 }
 
@@ -312,4 +291,3 @@ async fn read(
     task.await
         .unwrap_or_else(|error| Err(ReadError::Failed(error.to_string())))
 }
-

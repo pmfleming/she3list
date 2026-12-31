@@ -3,7 +3,7 @@ use crate::error::EngineError;
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write as _},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -14,24 +14,40 @@ pub(crate) struct Layout {
     pub(crate) directory: PathBuf,
 }
 
-/// What Turso puts beside a database: the log, and the memory it shares
-/// between processes.
 /// Part of the name of every file that was rejected and kept.
 pub(crate) const SET_ASIDE: &str = ".unreadable-";
 
+/// What Turso puts beside a database: the log, and the memory it shares
+/// between processes.
 pub(crate) const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-tshm"];
 
 impl Layout {
     pub(crate) fn main(&self) -> PathBuf {
         self.directory.join("she3list.db")
     }
+    pub(crate) fn log(&self) -> PathBuf {
+        beside(&self.main(), "-wal")
+    }
     /// Exclusive, held only while opening or recovering.
     pub(crate) fn gate(&self) -> PathBuf {
         self.directory.join("she3list.gate.lock")
     }
+    /// Exclusive, for one write transaction or one opening of the database.
+    pub(crate) fn turn(&self) -> PathBuf {
+        self.directory.join("she3list.write.lock")
+    }
+    /// Shared by readers, exclusive for whoever empties the log.
+    pub(crate) fn readers(&self) -> PathBuf {
+        self.directory.join("she3list.read.lock")
+    }
     /// Shared by every process that has the database open.
     pub(crate) fn session(&self) -> PathBuf {
         self.directory.join("she3list.session.lock")
+    }
+    /// Which engine version has the database open, or had it last. Written by
+    /// whoever opens it while nobody else has.
+    pub(crate) fn engine(&self) -> PathBuf {
+        self.directory.join("she3list.engine")
     }
     /// Exists while the database needs to be checked.
     pub(crate) fn marker(&self) -> PathBuf {
@@ -71,6 +87,10 @@ pub(crate) fn now_ms() -> i64 {
 pub(crate) fn modified_ms(path: &Path) -> Option<i64> {
     let modified = fs::symlink_metadata(path).ok()?.modified().ok()?;
     i64::try_from(modified.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
+}
+
+pub(crate) fn length(path: &Path) -> u64 {
+    fs::symlink_metadata(path).map_or(0, |meta| meta.len())
 }
 
 fn unsafe_file(path: &Path, why: &str) -> io::Error {
@@ -207,16 +227,50 @@ impl Lock {
         limit: Duration,
         cancelled: impl Fn() -> bool,
     ) -> io::Result<Option<Self>> {
-        let deadline = Instant::now() + limit;
+        Self::within(path, limit, cancelled, File::try_lock)
+    }
+
+    pub(crate) fn shared_within(path: &Path, limit: Duration) -> io::Result<Option<Self>> {
+        Self::within(path, limit, || false, File::try_lock_shared)
+    }
+
+    /// The pauses are short and uneven, so that a process that takes the lock
+    /// again and again cannot win every time.
+    fn within(
+        path: &Path,
+        limit: Duration,
+        cancelled: impl Fn() -> bool,
+        attempt: fn(&File) -> Result<(), TryLockError>,
+    ) -> io::Result<Option<Self>> {
+        let started = Instant::now();
+        let file = private_file(path, Create::IfMissing)?;
+        let mut spread = u64::from(std::process::id()) | 1;
         loop {
-            if let Some(lock) = Self::exclusive(path)? {
-                return Ok(Some(lock));
+            match attempt(&file) {
+                Ok(()) => return Ok(Some(Self(file))),
+                Err(TryLockError::Error(error)) => return Err(error),
+                Err(TryLockError::WouldBlock) => {}
             }
-            if Instant::now() >= deadline || cancelled() {
+            if started.elapsed() >= limit || cancelled() {
                 return Ok(None);
             }
-            std::thread::sleep(Duration::from_millis(10));
+            // A xorshift generator; the numbers only have to differ.
+            spread ^= spread << 13;
+            spread ^= spread >> 7;
+            spread ^= spread << 17;
+            std::thread::sleep(Duration::from_micros(200 + spread % 1000));
         }
+    }
+
+    /// A note in the lock's file. It outlives the process, but need not outlive
+    /// the computer: after a restart the log is read from the start anyway.
+    pub(crate) fn note(&self, set: bool) -> io::Result<()> {
+        self.0.write_all_at(&[u8::from(set)], 0)
+    }
+
+    pub(crate) fn noted(&self) -> io::Result<bool> {
+        let mut byte = [0];
+        Ok(self.0.read_at(&mut byte, 0)? == 1 && byte[0] != 0)
     }
 
     /// Hold it together with others. Called on an exclusive lock this turns it

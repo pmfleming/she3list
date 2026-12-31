@@ -14,6 +14,8 @@ pub enum Waiting {
     Recovery,
     /// Another process is this namespace's writer.
     OwnedElsewhere,
+    /// Processes with another version of the database engine have it open.
+    OtherEngine,
     /// The file cannot be opened; the store keeps trying.
     Unavailable,
 }
@@ -67,7 +69,9 @@ pub enum Event {
     /// The file is closed, for the reason given.
     FileClosed(Waiting),
     /// A transaction committed; `drained` when the queue is now empty.
-    Committed { drained: bool },
+    Committed {
+        drained: bool,
+    },
     Trouble(Trouble),
     UncertainWrite,
     ReopenRequested,

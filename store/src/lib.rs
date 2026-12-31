@@ -15,7 +15,6 @@ mod files;
 mod guard;
 mod handle;
 mod health;
-mod import;
 mod live;
 mod namespaces;
 mod session;
@@ -24,13 +23,13 @@ mod snapshots;
 mod statement;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod turns;
 mod writer;
 
 pub use config::{Migration, ReadOnly, Registration, StoreConfig, TableLimit};
-pub use error::{ImportError, ReadError, Unavailable, Why, WriteError};
+pub use error::{ReadError, Unavailable, Why, WriteError};
 pub use handle::{Namespace, Reader, Ready, Transaction};
 pub use health::{NamespaceHealth, StoreHealth};
-pub use import::{Import, ImportTable, Imported};
 pub use session::RecoveryRecord;
 pub use shared::{Counts, Written};
 pub use snapshots::SnapshotRecord;
@@ -43,7 +42,10 @@ pub use turso::Value;
 
 use shared::Shared;
 use std::{
-    sync::{Arc, atomic::{AtomicUsize, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::{Semaphore, oneshot};

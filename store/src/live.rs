@@ -4,9 +4,11 @@ use crate::{
     engine::{self, Connection},
     error::{EngineError, ReadError, Unavailable, Why},
     faults::Fault,
+    files::Layout,
     guard::{self, Allowed},
     session::Opened,
     statement::{Row, Statement},
+    turns,
 };
 use std::{
     sync::{
@@ -23,6 +25,7 @@ pub(crate) struct Live {
     active: Mutex<Vec<Connection>>,
     closing: AtomicBool,
     config: StoreConfig,
+    layout: Layout,
     pub(crate) opened: Opened,
 }
 
@@ -68,12 +71,13 @@ impl From<EngineError> for Unread {
 }
 
 impl Live {
-    pub(crate) fn new(opened: Opened, config: StoreConfig) -> Self {
+    pub(crate) fn new(opened: Opened, config: StoreConfig, layout: Layout) -> Self {
         Self {
             idle: Mutex::default(),
             active: Mutex::default(),
             closing: AtomicBool::new(false),
             config,
+            layout,
             opened,
         }
     }
@@ -97,10 +101,13 @@ impl Live {
         statements: &[Statement],
     ) -> Result<Vec<Vec<Row>>, Unread> {
         for statement in statements {
-            guard::check(&statement.sql, namespace, Allowed::Read).map_err(ReadError::NotAllowed)?;
+            guard::check(&statement.sql, namespace, Allowed::Read)
+                .map_err(ReadError::NotAllowed)?;
         }
         self.check_open()?;
         self.config.faults.fail(Fault::Read)?;
+        // Until the connection is idle again or gone.
+        let _reading = turns::reading(&self.layout, self.config.read_limit)?;
         let connection = match locked(&self.idle).pop() {
             Some(connection) => connection,
             None => {
@@ -144,8 +151,12 @@ impl Live {
             }
             for statement in statements {
                 self.check_open()?;
-                let output =
-                    engine::run(connection, &statement.sql, &statement.values, Some(deadline))?;
+                let output = engine::run(
+                    connection,
+                    &statement.sql,
+                    &statement.values,
+                    Some(deadline),
+                )?;
                 results.push(output.rows.into_iter().map(Row).collect());
             }
             Ok(())
@@ -168,7 +179,10 @@ impl Live {
             std::thread::sleep(Duration::from_millis(5));
             waited += Duration::from_millis(5);
             if waited.as_millis().is_multiple_of(5000) {
-                tracing::warn!(?waited, "waiting for reads to stop before closing the database");
+                tracing::warn!(
+                    ?waited,
+                    "waiting for reads to stop before closing the database"
+                );
             }
         }
     }
@@ -178,6 +192,7 @@ impl Live {
         &self,
         body: impl FnOnce(&Connection) -> T,
     ) -> Result<T, EngineError> {
+        let _reading = turns::reading(&self.layout, self.config.busy_wait)?;
         let connection = self.opened.database.connect()?;
         connection.set_busy_timeout(self.config.busy_wait);
         locked(&self.active).push(connection.clone());
@@ -195,7 +210,9 @@ fn recognise(connection: &Connection, expected: &Expected<'_>) -> Result<(), Unr
         None,
     )?;
     let row = output.rows.into_iter().next().map(Row);
-    let found = row.as_ref().and_then(|row| Some((row.text(0)?, row.integer(1)?)));
+    let found = row
+        .as_ref()
+        .and_then(|row| Some((row.text(0)?, row.integer(1)?)));
     match found {
         Some((identity, version)) if identity == expected.identity => {
             match u32::try_from(version) {

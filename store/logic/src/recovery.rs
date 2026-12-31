@@ -57,7 +57,9 @@ pub fn open_action(session: Session, marker: bool, file: MainFile, check: Check)
             if marker || file != MainFile::Present {
                 Action::StandBack
             } else {
-                Action::Open { clear_marker: false }
+                Action::Open {
+                    clear_marker: false,
+                }
             }
         }
         Session::Exclusive => match (file, check) {
@@ -88,6 +90,28 @@ pub fn must_leave(marker: bool, file_replaced: bool) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineRule {
+    /// The processes that have the file open run another engine version. Stay
+    /// out until they have ended.
+    Refuse,
+    /// Alone with a file another version wrote: copy and verify it first.
+    SnapshotFirst,
+    Go,
+}
+
+/// Whether this process may open the file with its engine. `same_version` says
+/// that the recorded version, which the last process to have the file alone
+/// wrote down, is this process's own.
+pub fn engine_rule(session: Session, file: MainFile, same_version: bool) -> EngineRule {
+    match (session, file, same_version) {
+        (_, _, true) => EngineRule::Go,
+        (Session::Shared, _, false) => EngineRule::Refuse,
+        (Session::Exclusive, MainFile::Present, false) => EngineRule::SnapshotFirst,
+        (Session::Exclusive, MainFile::Absent | MainFile::Remains, false) => EngineRule::Go,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Suspicion {
     /// Write the marker, close the file and let recovery judge it.
     AskForRecovery,
@@ -112,7 +136,12 @@ mod tests {
     use alloc::{collections::BTreeSet, vec::Vec};
 
     const FILES: [MainFile; 3] = [MainFile::Absent, MainFile::Remains, MainFile::Present];
-    const CHECKS: [Check; 4] = [Check::NotDone, Check::Sound, Check::Unreadable, Check::Newer];
+    const CHECKS: [Check; 4] = [
+        Check::NotDone,
+        Check::Sound,
+        Check::Unreadable,
+        Check::Newer,
+    ];
 
     #[test]
     fn only_an_exclusive_session_replaces_the_file() {
@@ -127,7 +156,12 @@ mod tests {
                             assert!(check != Check::Newer || file != MainFile::Present);
                         }
                         // A marked file is opened only after a check proved it.
-                        if marker && action == (Action::Open { clear_marker: false }) {
+                        if marker
+                            && action
+                                == (Action::Open {
+                                    clear_marker: false,
+                                })
+                        {
                             panic!("{session:?} {file:?} {check:?}");
                         }
                     }
@@ -161,7 +195,11 @@ mod tests {
         let mut result = Vec::new();
         for me in 0..3 {
             let others = |state: &[At]| {
-                world.at.iter().enumerate().any(|(index, at)| index != me && state.contains(at))
+                world
+                    .at
+                    .iter()
+                    .enumerate()
+                    .any(|(index, at)| index != me && state.contains(at))
             };
             let mut go = |at: At, marker: bool, damaged: bool| {
                 let mut next = world.clone();
@@ -192,12 +230,18 @@ mod tests {
                     }
                 }
                 At::Alone => {
-                    let check = if world.damaged { Check::Unreadable } else { Check::Sound };
+                    let check = if world.damaged {
+                        Check::Unreadable
+                    } else {
+                        Check::Sound
+                    };
                     match open_action(Session::Exclusive, world.marker, MainFile::Present, check) {
                         Action::Open { clear_marker } => {
                             go(At::Using, world.marker && !clear_marker, world.damaged);
                         }
-                        action if replaces_file(action) => go(At::Replacing, world.marker, world.damaged),
+                        action if replaces_file(action) => {
+                            go(At::Replacing, world.marker, world.damaged)
+                        }
                         other => panic!("{other:?}"),
                     }
                 }
@@ -231,7 +275,10 @@ mod tests {
         while let Some(world) = queue.pop() {
             let count = |at: At| world.at.iter().filter(|other| **other == at).count();
             let alone = count(At::Alone) + count(At::Replacing);
-            assert!(alone == 0 || (alone == 1 && count(At::Using) == 0), "{world:?}");
+            assert!(
+                alone == 0 || (alone == 1 && count(At::Using) == 0),
+                "{world:?}"
+            );
             for next in successors(&world) {
                 if seen.insert(next.clone()) {
                     queue.push(next);
@@ -258,6 +305,25 @@ mod tests {
                 }
             }
             assert!(healed, "stuck: {world:?}");
+        }
+    }
+
+    /// Two engine versions never have the file open together, and a file is
+    /// never opened by a version that did not write it without a copy first.
+    #[test]
+    fn engine_versions_do_not_mix() {
+        for file in FILES {
+            assert_eq!(
+                engine_rule(Session::Shared, file, false),
+                EngineRule::Refuse
+            );
+            for session in [Session::Shared, Session::Exclusive] {
+                assert_eq!(engine_rule(session, file, true), EngineRule::Go);
+            }
+            assert_eq!(
+                engine_rule(Session::Exclusive, file, false) == EngineRule::SnapshotFirst,
+                file == MainFile::Present
+            );
         }
     }
 

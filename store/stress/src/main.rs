@@ -39,11 +39,13 @@ struct Options {
     rows: i64,
     keep: i64,
     worker: usize,
+    sync: String,
+    guard: bool,
 }
 
 const USAGE: &str = "usage: store-stress run [--layer engine|store] [--seconds N] [--workers N] \
 [--kill-every-ms N] [--stall-every-ms N] [--stall-ms N] [--damage-at SECONDS] [--seed N] \
-[--rows N] [--keep N] [--dir PATH]";
+[--rows N] [--keep N] [--sync FULL|NORMAL|OFF] [--guard 1] [--dir PATH]";
 
 impl Options {
     fn parse(arguments: &[String]) -> Self {
@@ -52,7 +54,9 @@ impl Options {
             arguments.get(index + 1)
         };
         let value = |name: &str, default: u64| {
-            given(name).and_then(|value| value.parse().ok()).unwrap_or(default)
+            given(name)
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(default)
         };
         let unique = format!("store-stress-{}", std::process::id());
         Self {
@@ -72,6 +76,8 @@ impl Options {
             rows: value("--rows", 6) as i64,
             keep: value("--keep", 2000) as i64,
             worker: value("--worker", 0) as usize,
+            sync: given("--sync").map_or("FULL", String::as_str).to_owned(),
+            guard: value("--guard", 0) > 0,
         }
     }
 
@@ -103,10 +109,15 @@ impl Options {
             ("--keep", self.keep.to_string()),
             ("--damage-at", self.damage_at.to_string()),
             ("--seed", seed.to_string()),
+            ("--sync", self.sync.clone()),
+            ("--guard", u8::from(self.guard).to_string()),
         ] {
             command.args([name, &value]);
         }
-        command.stderr(Stdio::from(log)).spawn().expect("spawn worker")
+        command
+            .stderr(Stdio::from(log))
+            .spawn()
+            .expect("spawn worker")
     }
 }
 
@@ -126,18 +137,24 @@ fn main() -> ExitCode {
 }
 
 fn worker(options: &Options) -> ExitCode {
-    let mut ledger = Ledger::open(&options.directory, options.worker, options.keep).expect("ledger");
+    let mut ledger =
+        Ledger::open(&options.directory, options.worker, options.keep).expect("ledger");
     let settings = Settings {
         worker: options.worker,
         workers: options.workers,
         seed: options.seed,
         rows: options.rows,
+        sync: options.sync.clone(),
+        guard: options.guard,
     };
     let work = || match options.layer {
         Layer::Engine => engine_layer::work(&options.database(), &mut ledger, &settings),
-        Layer::Store => {
-            store_layer::work(&options.data(), &mut ledger, &settings, options.damage_at > 0)
-        }
+        Layer::Store => store_layer::work(
+            &options.data(),
+            &mut ledger,
+            &settings,
+            options.damage_at > 0,
+        ),
     };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
     match result.unwrap_or_else(|_| Err("panic".into())) {
@@ -151,12 +168,7 @@ fn worker(options: &Options) -> ExitCode {
 
 /// Take the write lock and sit on it until killed. For the tests.
 fn hold(options: &Options) -> ExitCode {
-    let database = engine_layer::open(&options.database(), true).expect("open");
-    let connection = database.connect().expect("connect");
-    connection.set_busy_timeout(Duration::from_secs(10));
-    engine_layer::run(&connection, "BEGIN IMMEDIATE", &[]).expect("begin");
-    println!("ready");
-    std::thread::sleep(Duration::from_secs(600));
+    store_layer::hold(&options.data());
     ExitCode::SUCCESS
 }
 
@@ -186,7 +198,8 @@ fn damage(options: &Options) {
         .expect("open for damage");
     let pages = file.metadata().expect("metadata").len() / 4096;
     let garbage = vec![0xa5; (pages as usize / 10 + 1) * 4096];
-    file.write_all_at(&garbage, pages * 45 / 100 * 4096).expect("damage");
+    file.write_all_at(&garbage, pages * 45 / 100 * 4096)
+        .expect("damage");
     println!("damaged {} of {pages} pages", garbage.len() / 4096);
 }
 
@@ -205,7 +218,8 @@ fn drive(options: &Options) -> ExitCode {
     let (mut kills, mut stalls, mut failures) = (0_u32, 0_u32, 0_u32);
     let mut wal_peak = 0;
     let wal = options.data().join("she3list.db-wal");
-    let mut damaged_at = None;
+    // When the first damage was done, and when the last.
+    let mut damaged: Option<(i64, Instant)> = None;
     let mut asked = false;
     let mut stalled: Option<(usize, Instant)> = None;
     let after = |every: u64, rng: &mut Rng| match every {
@@ -244,24 +258,32 @@ fn drive(options: &Options) -> ExitCode {
             stalled = None;
             next_stall = after(options.stall_every_ms, &mut rng);
         }
-        if options.damage_at > 0 {
-            match damaged_at {
-                None if start.elapsed() >= Duration::from_secs(options.damage_at) => {
-                    damage(options);
-                    damaged_at = Some((Instant::now(), now_ms()));
-                }
+        // The engine may still replace a damaged page, unread, by a newer copy
+        // from its log. So damage it again until a recovery has happened.
+        if options.damage_at > 0
+            && start.elapsed() >= Duration::from_secs(options.damage_at)
+            && !options.data().join("last-recovery").exists()
+        {
+            match damaged {
+                Some((_, last)) if last.elapsed() < Duration::from_secs(1) => {}
                 // Whoever reads a bad page raises the alarm. If nobody has
-                // after two seconds, do what a user would do.
-                Some((since, _)) if !asked && since.elapsed() > Duration::from_secs(2) => {
+                // after a second, do what a user would do.
+                Some((_, last)) if !asked && last.elapsed() < Duration::from_secs(3) => {
                     asked = true;
-                    if !options.data().join("last-recovery").exists() {
-                        println!("nobody met the damage; recovery is requested");
-                        Store::start(store_layer::config(&options.data()), Vec::new())
+                    println!("nobody met the damage; recovery is requested");
+                    store_layer::with_store(&options.data(), |store| {
+                        store
                             .request_recovery("asked for by the stress test")
                             .expect("request");
-                    }
+                    });
                 }
-                _ => {}
+                Some((_, last)) if last.elapsed() < Duration::from_secs(3) => {}
+                _ => {
+                    damage(options);
+                    asked = false;
+                    let first = damaged.map_or_else(now_ms, |(first, _)| first);
+                    damaged = Some((first, Instant::now()));
+                }
             }
         }
     }
@@ -292,7 +314,7 @@ fn drive(options: &Options) -> ExitCode {
         "workers={} seconds={} kills={kills} stalls={stalls} worker_failures={failures} hung={hung} wal_peak_bytes={wal_peak} seed={}",
         options.workers, options.seconds, options.seed
     );
-    let mut problems = judge::judge(options, damaged_at.map(|(_, at)| at));
+    let mut problems = judge::judge(options, damaged.map(|(at, _)| at));
     if hung > 0 {
         problems.push(format!("{hung} workers hung"));
     }

@@ -122,7 +122,9 @@ mod tests {
                     code /= 6;
                     let before = queue.clone();
                     let (admission, dropped) = enqueue(rule, &mut queue, incoming);
-                    assert!(queue.len() <= LIMITS.jobs && queue.iter().sum::<u64>() <= LIMITS.bytes);
+                    assert!(
+                        queue.len() <= LIMITS.jobs && queue.iter().sum::<u64>() <= LIMITS.bytes
+                    );
                     match rule {
                         Overflow::Refuse => assert_eq!(dropped, 0),
                         Overflow::DropOldest => {
@@ -161,7 +163,10 @@ mod tests {
                         }
                     }
                     for (index, has_work) in work.iter().enumerate() {
-                        assert!(!has_work || served.contains(&index), "{work:?} after {last}");
+                        assert!(
+                            !has_work || served.contains(&index),
+                            "{work:?} after {last}"
+                        );
                     }
                 }
             }
@@ -170,7 +175,10 @@ mod tests {
 
     #[test]
     fn only_droppable_data_waits_for_a_busy_file() {
-        assert_eq!(after_busy(Overflow::DropOldest, true), AfterBusy::KeepQueued);
+        assert_eq!(
+            after_busy(Overflow::DropOldest, true),
+            AfterBusy::KeepQueued
+        );
         assert_eq!(after_busy(Overflow::DropOldest, false), AfterBusy::Report);
         assert_eq!(after_busy(Overflow::Refuse, true), AfterBusy::Report);
     }

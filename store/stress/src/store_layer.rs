@@ -48,7 +48,10 @@ fn registration(worker: usize) -> Registration {
         .limit(cap(head))
         .limit(cap(body));
     registration.transaction_limit = TRANSACTION_LIMIT;
-    registration.queue = Limits { jobs: 64, bytes: 16 << 20 };
+    registration.queue = Limits {
+        jobs: 64,
+        bytes: 16 << 20,
+    };
     registration
 }
 
@@ -70,7 +73,11 @@ pub fn work(
         let result = write(&store, ledger, settings, damaged).await;
         let ended = store.shutdown(Duration::from_secs(20)).await;
         result?;
-        if ended { Ok(()) } else { Err("the store did not shut down".into()) }
+        if ended {
+            Ok(())
+        } else {
+            Err("the store did not shut down".into())
+        }
     })
 }
 
@@ -85,7 +92,11 @@ async fn write(
     let readers: Vec<Reader> = (0..settings.workers)
         .map(|other| {
             let name = forever(format!("w{other}"));
-            store.reader(ReadOnly { name, identity: name, versions: 1..=1 })
+            store.reader(ReadOnly {
+                name,
+                identity: name,
+                versions: 1..=1,
+            })
         })
         .collect();
     let mut seen = vec![0_i64; settings.workers];
@@ -120,6 +131,8 @@ async fn write(
                     WriteError::FileBusy => "busy",
                     WriteError::TimedOut => "timedout",
                     WriteError::Unavailable(_) => "unavailable",
+                    // Whoever writes to a damaged page is told so.
+                    WriteError::Failed(_) if damaged => "failed",
                     other => return Err(format!("write: {other}")),
                 };
                 ledger.note(kind, next);
@@ -149,7 +162,11 @@ fn statements(worker: usize, tx: i64, parts: i64, keep: i64) -> Vec<Statement> {
             )
         })
         .collect();
-    all.push(sql!(format!("INSERT INTO {head}(tx,rows) VALUES (?1,?2)"), tx, parts));
+    all.push(sql!(
+        format!("INSERT INTO {head}(tx,rows) VALUES (?1,?2)"),
+        tx,
+        parts
+    ));
     if tx % 16 == 0 {
         all.push(sql!(format!("DELETE FROM {body} WHERE tx < ?1"), tx - keep));
         all.push(sql!(format!("DELETE FROM {head} WHERE tx < ?1"), tx - keep));
@@ -204,10 +221,14 @@ async fn check_other(
         };
         let part = |row: &Row| Some((row.integer(2)?, row.text(3)?.to_owned()));
         let Some((part, found)) = part(row) else {
-            return Err(format!("read of worker {other}: transaction {tx} has no body"));
+            return Err(format!(
+                "read of worker {other}: transaction {tx} has no body"
+            ));
         };
         if !payload_ok(other, tx, part, &found) {
-            return Err(format!("read of worker {other}: transaction {tx} part {part} damaged"));
+            return Err(format!(
+                "read of worker {other}: transaction {tx} part {part} damaged"
+            ));
         }
         match counts.last_mut() {
             Some(last) if last.0 == tx => last.2 += 1,
@@ -215,13 +236,52 @@ async fn check_other(
         }
     }
     if let Some((tx, wanted, found)) = counts.iter().find(|(_, wanted, found)| wanted != found) {
-        return Err(format!("read of worker {other}: transaction {tx} torn, {found} of {wanted}"));
+        return Err(format!(
+            "read of worker {other}: transaction {tx} torn, {found} of {wanted}"
+        ));
     }
     if let Some((newest, _, _)) = counts.last() {
         if newest < seen {
-            return Err(format!("read of worker {other}: went back from {seen} to {newest}"));
+            return Err(format!(
+                "read of worker {other}: went back from {seen} to {newest}"
+            ));
         }
         *seen = *newest;
     }
     Ok(())
+}
+
+/// Begin a write transaction and stay in it until killed.
+pub fn hold(directory: &Path) {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let mut registration = registration(0);
+        registration.transaction_limit = Duration::from_secs(600);
+        let store = Store::start(config(directory), vec![registration]);
+        let ready = store
+            .namespace("w0")
+            .ready_within(Duration::from_secs(30))
+            .await;
+        let mut open = ready.expect("ready").transaction().await.expect("begin");
+        for statement in statements(0, 1, 3, 1) {
+            open.execute(statement).await.expect("write");
+        }
+        println!("ready");
+        tokio::time::sleep(Duration::from_secs(600)).await;
+    });
+}
+
+/// Start the store without namespaces, use it, and end it completely.
+pub fn with_store<T>(directory: &Path, body: impl FnOnce(&Store) -> T) -> T {
+    let store = Store::start(config(directory), Vec::new());
+    let result = body(&store);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("runtime");
+    assert!(
+        runtime.block_on(store.shutdown(Duration::from_secs(30))),
+        "the store did not end"
+    );
+    result
 }

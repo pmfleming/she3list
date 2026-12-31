@@ -11,12 +11,12 @@ use crate::{
     faults::Fault,
     files::{self, Lock},
     guard::{self, Allowed},
-    import,
     live::Live,
     namespaces::{self, NotPrepared},
     session,
     shared::{Begun, Command, Job, Next, Shared, Work, Written},
     snapshots::{self, SnapshotRecord},
+    turns,
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -32,6 +32,11 @@ use store_logic::{
 };
 use tokio::sync::oneshot;
 
+/// Past about a gigabyte the engine's shared index of the log is full, and one
+/// failed write then locks every reader out (turso#12321). The log is emptied
+/// when it starts over, which needs a moment without readers; if that has not
+/// come by itself for so long, everyone closes the file once.
+const LOG_LIMIT: u64 = 256 << 20;
 /// How many false alarms this process may raise before it gives up its store.
 const FALSE_ALARMS: u32 = 3;
 /// Rows deleted by one sweep, at least.
@@ -166,7 +171,8 @@ impl Writer {
         }
         let index = self.shared.inner().last_turn;
         if index < self.upkeep.len() {
-            self.shared.event(index, Event::UncertainWrite, "the writer failed");
+            self.shared
+                .event(index, Event::UncertainWrite, "the writer failed");
         }
         Err(session::NotOpened {
             waiting: Waiting::Unavailable,
@@ -193,10 +199,14 @@ impl Writer {
                 0
             };
         }
-        let connection = opened.database.connect()?;
-        engine::configure_writer(&connection, config.busy_wait, config.cache_kib)?;
+        let connection = {
+            let _reading = turns::reading(&shared.layout, config.busy_wait)?;
+            let connection = opened.database.connect()?;
+            engine::configure_writer(&connection, config.busy_wait, config.cache_kib)?;
+            connection
+        };
         let file = opened.file;
-        let live = Arc::new(Live::new(opened, config.clone()));
+        let live = Arc::new(Live::new(opened, config.clone(), shared.layout.clone()));
         shared.set_live(Some(Arc::clone(&live)));
         shared.attend(|inner| {
             inner.open = true;
@@ -228,7 +238,9 @@ impl Writer {
             let leave = match self.shared.next(until) {
                 Next::Stop => Some(Leave::Stop),
                 Next::Damage(reason) => Some(Leave::Recover(reason)),
-                Next::Job(index, job) => self.perform(connection, index, job),
+                Next::Job(index, job) => self
+                    .perform(connection, index, job)
+                    .or_else(|| self.tidy(connection)),
                 Next::Tick => {
                     let leave = self.tick(connection, live);
                     next_tick = Instant::now() + self.shared.config.poll;
@@ -238,6 +250,21 @@ impl Writer {
             if let Some(leave) = leave {
                 return leave;
             }
+        }
+    }
+
+    /// Empty the log when it is time to.
+    fn tidy(&self, connection: &Connection) -> Option<Leave> {
+        match turns::tidy(
+            connection,
+            &self.shared.layout,
+            self.shared.config.busy_wait,
+        ) {
+            Ok(()) | Err(EngineError::Busy) => None,
+            Err(EngineError::Unreadable(message)) => Some(Leave::Recover(message)),
+            Err(error) => Some(Leave::Reopen(format!(
+                "the log could not be emptied: {error}"
+            ))),
         }
     }
 
@@ -257,6 +284,14 @@ impl Writer {
                 "recovery was asked for".into()
             }));
         }
+        if files::length(&self.shared.layout.log()) > LOG_LIMIT {
+            let reason = "the log has grown too long";
+            // Raised here, so that a sound file does not count as a false alarm.
+            return Some(match session::raise_marker(&self.shared.layout, reason) {
+                Ok(()) => Leave::Recover(reason.into()),
+                Err(error) => Leave::Reopen(error.to_string()),
+            });
+        }
         for index in 0..self.upkeep.len() {
             let (registration, core) = self.registration(index);
             if lifecycle::wants_preparing(core)
@@ -272,7 +307,7 @@ impl Writer {
             }
         }
         self.start_snapshot(live);
-        None
+        self.tidy(connection)
     }
 
     fn prepare(
@@ -291,14 +326,27 @@ impl Writer {
                     return None;
                 }
                 Err(error) => {
-                    shared.event(index, Event::FileClosed(Waiting::Unavailable), &error.to_string());
+                    shared.event(
+                        index,
+                        Event::FileClosed(Waiting::Unavailable),
+                        &error.to_string(),
+                    );
                     return None;
                 }
             }
         }
-        shared.event(index, Event::OwnershipTaken, "the namespace is being prepared");
+        shared.event(
+            index,
+            Event::OwnershipTaken,
+            "the namespace is being prepared",
+        );
         let deadline = Instant::now() + shared.config.migration_limit;
-        match namespaces::prepare(connection, registration, shared.config.busy_wait, deadline) {
+        match namespaces::prepare(
+            connection,
+            registration,
+            (&shared.layout, shared.config.busy_wait),
+            deadline,
+        ) {
             Ok(()) => shared.event(index, Event::Prepared, ""),
             Err(NotPrepared::Rejected(refusal, detail)) => {
                 shared.event(index, Event::Rejected(refusal), &detail);
@@ -327,9 +375,13 @@ impl Writer {
                 let ended = self.transact(connection, registration.transaction_limit, |deadline| {
                     for statement in &statements {
                         self.shared.config.faults.fail(Fault::Damage)?;
-                        changed +=
-                            engine::run(connection, &statement.sql, &statement.values, Some(deadline))?
-                                .changed;
+                        changed += engine::run(
+                            connection,
+                            &statement.sql,
+                            &statement.values,
+                            Some(deadline),
+                        )?
+                        .changed;
                     }
                     self.close_body(connection, &registration, changed)
                 });
@@ -337,38 +389,28 @@ impl Writer {
                     && after_busy(registration.overflow, reply.is_none()) == AfterBusy::KeepQueued
                 {
                     let work = Work::Batch { statements, reply };
-                    self.shared.requeue(index, Job { work, bytes: job.bytes });
+                    self.shared.requeue(
+                        index,
+                        Job {
+                            work,
+                            bytes: job.bytes,
+                        },
+                    );
                     let event = Event::Trouble(Trouble::FileBusy);
-                    self.shared.event(index, event, "another process holds the file");
+                    self.shared
+                        .event(index, event, "another process holds the file");
                     return None;
                 }
                 let result = self.settled(index, &ended.end, changed);
                 if let Some(reply) = reply {
-                    let _ = reply.send(result.map(|()| Written { rows_changed: changed }));
+                    let _ = reply.send(result.map(|()| Written {
+                        rows_changed: changed,
+                    }));
                 }
                 ended.leave
             }
             Work::Transaction { granted } => {
                 self.interact(connection, index, &registration, granted)
-            }
-            Work::Import { prepared, reply } => {
-                let limit = import::limit(&self.shared.config);
-                let ended = self.transact(connection, limit, |deadline| {
-                    let imported = import::run(connection, registration.name, &prepared, deadline)?;
-                    self.close_body(connection, &registration, imported.rows)?;
-                    Ok(imported)
-                });
-                let changed = ended
-                    .value
-                    .filter(|imported| !imported.already_done)
-                    .map_or(0, |imported| imported.rows);
-                let result = self.settled(index, &ended.end, changed);
-                let _ = reply.send(match (result, ended.value) {
-                    (Ok(()), Some(imported)) => Ok(imported),
-                    (Ok(()), None) => Err(WriteError::Failed("no import result".into()).into()),
-                    (Err(error), _) => Err(error.into()),
-                });
-                ended.leave
             }
         };
         if leave.is_none() && self.upkeep[index].changed_since_sweep > 0 {
@@ -401,18 +443,25 @@ impl Writer {
         let faults = &self.shared.config.faults;
         // The wait for other processes is bounded by the busy timeout. The
         // time limit starts once the lock is ours.
-        if let Err(error) = engine::begin(connection, self.shared.config.busy_wait) {
-            let leave = match &error {
-                EngineError::Busy => None,
-                EngineError::Unreadable(message) => Some(Leave::Recover(message.clone())),
-                other => Some(Leave::Reopen(other.to_string())),
-            };
-            return Ended {
-                end: End::NotBegun(error),
-                value: None,
-                leave,
-            };
-        }
+        let turn = match turns::begin(
+            connection,
+            &self.shared.layout,
+            self.shared.config.busy_wait,
+        ) {
+            Ok(turn) => turn,
+            Err(error) => {
+                let leave = match &error {
+                    EngineError::Busy => None,
+                    EngineError::Unreadable(message) => Some(Leave::Recover(message.clone())),
+                    other => Some(Leave::Reopen(other.to_string())),
+                };
+                return Ended {
+                    end: End::NotBegun(error),
+                    value: None,
+                    leave,
+                };
+            }
+        };
         let (value, undo) = match body(Instant::now() + limit) {
             Ok(value) => (Some(value), None),
             Err(undo) => (None, Some(undo)),
@@ -444,7 +493,11 @@ impl Writer {
             // The engine has already rolled back, and no COMMIT was sent.
             rollback = Step::Succeeded;
         }
-        match settle(commit, rollback) {
+        let settled = settle(commit, rollback);
+        if settled != Settled::Uncertain {
+            turn.finish();
+        }
+        match settled {
             Settled::Committed => {
                 // A log that others may read is not worth keeping open.
                 match files::protect(&self.shared.layout.main()) {
@@ -471,7 +524,9 @@ impl Writer {
             Settled::Uncertain => Ended {
                 end: End::Uncertain(detail.clone()),
                 value,
-                leave: Some(Leave::Reopen(format!("a write had an unknown outcome: {detail}"))),
+                leave: Some(Leave::Reopen(format!(
+                    "a write had an unknown outcome: {detail}"
+                ))),
             },
         }
     }
@@ -563,7 +618,12 @@ impl Writer {
                         .faults
                         .fail(Fault::Damage)
                         .and_then(|()| {
-                            engine::run(connection, &statement.sql, &statement.values, Some(deadline))
+                            engine::run(
+                                connection,
+                                &statement.sql,
+                                &statement.values,
+                                Some(deadline),
+                            )
                         })
                         .map_err(Undo::from)
                 };
@@ -620,7 +680,9 @@ impl Writer {
             let _ = reply.send(result.clone());
         }
         if let Some(reply) = ended.value {
-            let _ = reply.send(result.map(|()| Written { rows_changed: changed }));
+            let _ = reply.send(result.map(|()| Written {
+                rows_changed: changed,
+            }));
         }
         ended.leave
     }
@@ -636,7 +698,11 @@ impl Writer {
         let now = files::now_ms();
         let interval =
             i64::try_from(self.shared.config.sweep_interval.as_millis()).unwrap_or(i64::MAX);
-        let smallest = registration.limits.iter().map(|limit| limit.max_rows()).min();
+        let smallest = registration
+            .limits
+            .iter()
+            .map(|limit| limit.max_rows())
+            .min();
         let upkeep = &mut self.upkeep[index];
         let due = store_logic::due(upkeep.last_sweep_ms, now, interval);
         let slack = retention::slack(smallest.unwrap_or(0));
@@ -662,7 +728,8 @@ impl Writer {
                 upkeep.last_sweep_ms = None;
                 if let End::RolledBack(error) = ended.end {
                     let event = Event::Trouble(Trouble::WritesFail);
-                    self.shared.event(index, event, &format!("deleting old rows: {error}"));
+                    self.shared
+                        .event(index, event, &format!("deleting old rows: {error}"));
                 }
             }
         }

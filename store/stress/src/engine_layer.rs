@@ -2,6 +2,7 @@
 //! be blamed on the right layer.
 use crate::ledger::{Ledger, Rng, payload, payload_ok, tables};
 use std::{
+    fs::File,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -10,6 +11,36 @@ use turso::core::{
     Connection, Database, DatabaseOpts, LimboError, OpenFlags, OpenOptions, SqliteDialect,
     StepResult, UnixIO, Value,
 };
+
+/// A write lock outside the engine, polled like the store's own locks.
+struct Guard(Option<File>);
+
+struct Held<'a>(Option<&'a File>);
+
+impl Guard {
+    fn new(path: &Path, wanted: bool) -> Outcome<Self> {
+        if !wanted {
+            return Ok(Self(None));
+        }
+        File::create(path.with_extension("guard"))
+            .map(|file| Self(Some(file)))
+            .map_err(text)
+    }
+    fn lock(&self) -> Outcome<Held<'_>> {
+        if let Some(file) = &self.0 {
+            file.lock().map_err(text)?;
+        }
+        Ok(Held(self.0.as_ref()))
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Some(file) = self.0 {
+            let _ = file.unlock();
+        }
+    }
+}
 
 pub type Outcome<T> = Result<T, String>;
 
@@ -62,13 +93,22 @@ pub fn run(connection: &Arc<Connection>, sql: &str, values: &[Value]) -> Outcome
 }
 
 pub fn integer(connection: &Arc<Connection>, sql: &str) -> Outcome<i64> {
-    match run(connection, sql, &[])?.first().and_then(|row| row.first()) {
-        Some(value) => value.as_int().ok_or_else(|| format!("not an integer: {value:?}")),
+    match run(connection, sql, &[])?
+        .first()
+        .and_then(|row| row.first())
+    {
+        Some(value) => value
+            .as_int()
+            .ok_or_else(|| format!("not an integer: {value:?}")),
         None => Err("no row".into()),
     }
 }
 
 pub struct Settings {
+    /// `PRAGMA synchronous`.
+    pub sync: String,
+    /// Take a lock of our own around every write transaction and every open.
+    pub guard: bool,
     pub worker: usize,
     pub workers: usize,
     pub seed: u64,
@@ -79,23 +119,35 @@ pub struct Settings {
 pub fn work(path: &Path, ledger: &mut Ledger, settings: &Settings) -> Outcome<()> {
     let mut rng = Rng::new(settings.seed);
     let (head, body) = tables(settings.worker);
+    let guard = Guard::new(path, settings.guard)?;
+    let held = guard.lock()?;
     let database = open(path, true)?;
     let connection = database.connect().map_err(text)?;
     connection.set_busy_timeout(Duration::from_secs(10));
-    run(&connection, "PRAGMA synchronous=FULL", &[])?;
+    run(
+        &connection,
+        &format!("PRAGMA synchronous={}", settings.sync),
+        &[],
+    )?;
     let reader = database.connect().map_err(text)?;
     reader.set_busy_timeout(Duration::from_secs(10));
     for sql in [
-        format!("CREATE TABLE IF NOT EXISTS {head}(tx INTEGER PRIMARY KEY, rows INTEGER NOT NULL) STRICT"),
-        format!("CREATE TABLE IF NOT EXISTS {body}(id INTEGER PRIMARY KEY, tx INTEGER NOT NULL, part INTEGER NOT NULL, payload TEXT NOT NULL) STRICT"),
+        format!(
+            "CREATE TABLE IF NOT EXISTS {head}(tx INTEGER PRIMARY KEY, rows INTEGER NOT NULL) STRICT"
+        ),
+        format!(
+            "CREATE TABLE IF NOT EXISTS {body}(id INTEGER PRIMARY KEY, tx INTEGER NOT NULL, part INTEGER NOT NULL, payload TEXT NOT NULL) STRICT"
+        ),
         format!("CREATE INDEX IF NOT EXISTS {body}_tx ON {body}(tx)"),
     ] {
         run(&connection, &sql, &[])?;
     }
+    drop(held);
     let mut next = ledger.next_transaction();
     let mut seen = vec![0_i64; settings.workers];
     while !ledger.stop_requested() {
         let started = Instant::now();
+        let held = guard.lock()?;
         match run(&connection, "BEGIN IMMEDIATE", &[]) {
             Ok(_) => {}
             Err(error) if error == "BUSY" => {
@@ -127,8 +179,16 @@ pub fn work(path: &Path, ledger: &mut Ledger, settings: &Settings) -> Outcome<()
         // Old transactions are deleted whole, so pages are freed and reused.
         if next % 16 == 0 {
             let cut = Value::from_i64(next - ledger.keep());
-            run(&connection, &format!("DELETE FROM {body} WHERE tx < ?1"), std::slice::from_ref(&cut))?;
-            run(&connection, &format!("DELETE FROM {head} WHERE tx < ?1"), &[cut])?;
+            run(
+                &connection,
+                &format!("DELETE FROM {body} WHERE tx < ?1"),
+                std::slice::from_ref(&cut),
+            )?;
+            run(
+                &connection,
+                &format!("DELETE FROM {head} WHERE tx < ?1"),
+                &[cut],
+            )?;
         }
         if rng.below(8) == 0 {
             run(&connection, "ROLLBACK", &[]).map_err(|error| format!("rollback: {error}"))?;
@@ -138,6 +198,7 @@ pub fn work(path: &Path, ledger: &mut Ledger, settings: &Settings) -> Outcome<()
             run(&connection, "COMMIT", &[]).map_err(|error| format!("commit: {error}"))?;
             ledger.committed(next);
         }
+        drop(held);
         next += 1;
         if next % 3 == 0 {
             let other = rng.below(settings.workers as u64) as usize;
@@ -178,10 +239,14 @@ fn check_other(
             return Err(format!("read of worker {other}: malformed head {row:?}"));
         };
         let (Some(part), Value::Text(found)) = (row[2].as_int(), &row[3]) else {
-            return Err(format!("read of worker {other}: transaction {tx} has no body"));
+            return Err(format!(
+                "read of worker {other}: transaction {tx} has no body"
+            ));
         };
         if !payload_ok(other, tx, part, found.as_str()) {
-            return Err(format!("read of worker {other}: transaction {tx} part {part} damaged"));
+            return Err(format!(
+                "read of worker {other}: transaction {tx} part {part} damaged"
+            ));
         }
         match counts.last_mut() {
             Some(last) if last.0 == tx => last.2 += 1,
@@ -189,11 +254,15 @@ fn check_other(
         }
     }
     if let Some((tx, wanted, found)) = counts.iter().find(|(_, wanted, found)| wanted != found) {
-        return Err(format!("read of worker {other}: transaction {tx} torn, {found} of {wanted}"));
+        return Err(format!(
+            "read of worker {other}: transaction {tx} torn, {found} of {wanted}"
+        ));
     }
     if let Some((newest, _, _)) = counts.last() {
         if newest < seen {
-            return Err(format!("read of worker {other}: went back from {seen} to {newest}"));
+            return Err(format!(
+                "read of worker {other}: went back from {seen} to {newest}"
+            ));
         }
         *seen = *newest;
     }

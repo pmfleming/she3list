@@ -16,6 +16,9 @@ use std::{
 };
 use store_logic::snapshot as logic;
 
+/// In the name of a copy made before another engine version took over.
+const BEFORE_UPGRADE: &str = "-before-turso-";
+
 /// What became of the latest attempt, whichever process made it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnapshotRecord {
@@ -28,6 +31,8 @@ pub struct SnapshotRecord {
 pub(crate) struct Found {
     pub(crate) path: PathBuf,
     pub(crate) taken_ms: i64,
+    /// Taken before the engine changed; kept apart from the periodic ones.
+    pub(crate) before_upgrade: bool,
 }
 
 /// Finished snapshots, in no particular order. Everything here was verified
@@ -41,13 +46,21 @@ pub(crate) fn list(layout: &Layout) -> io::Result<Vec<Found>> {
     let mut found = Vec::new();
     for entry in entries {
         let path = entry?.path();
-        let taken_ms = path
+        let stem = path
             .file_name()
             .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix("she3list-")?.strip_suffix(".db"))
-            .and_then(|stamp| stamp.parse().ok());
-        if let Some(taken_ms) = taken_ms {
-            found.push(Found { path, taken_ms });
+            .and_then(|name| name.strip_prefix("she3list-")?.strip_suffix(".db"));
+        let Some(stem) = stem else { continue };
+        let (stamp, before_upgrade) = match stem.split_once(BEFORE_UPGRADE) {
+            Some((stamp, _)) => (stamp, true),
+            None => (stem, false),
+        };
+        if let Ok(taken_ms) = stamp.parse() {
+            found.push(Found {
+                path,
+                taken_ms,
+                before_upgrade,
+            });
         }
     }
     Ok(found)
@@ -71,7 +84,8 @@ pub(crate) struct Taken {
     pub(crate) damaged: Option<String>,
 }
 
-/// Take a snapshot on a connection that has no transaction open. `None` when
+/// Take a snapshot. `connection` has no transaction open, and the read
+/// lock is held. `None` when
 /// another process has the lock or, for a periodic one, has just taken one.
 pub(crate) fn take(
     layout: &Layout,
@@ -134,35 +148,93 @@ fn make(
             EngineError::Other("VACUUM INTO cannot take a path with quotation marks".into())
         })?;
     faults.fail(Fault::Snapshot)?;
+    let taken_ms = files::now_ms();
+    // `VACUUM INTO` does not take a read snapshot of its own: it copies the
+    // state its connection saw last (fixed upstream in 1565c512ca, after
+    // 0.8.4). So look first. The read lock keeps that state in the log.
+    engine::run(connection, "SELECT count(*) FROM sqlite_schema", &[], None)?;
     engine::run(connection, &format!("VACUUM INTO '{target}'"), &[], None)?;
     faults.damage(Fault::DamageSnapshot, &partial)?;
     verify(&partial)?;
     files::private_file(&partial, Create::Never)?.sync_all()?;
+    let finished = publish(layout, &partial, taken_ms, "")?;
+    expire(layout, false, keep)?;
+    Ok(finished)
+}
+
+/// Give a verified copy its name, which says when its contents were current.
+fn publish(
+    layout: &Layout,
+    partial: &Path,
+    taken_ms: i64,
+    kind: &str,
+) -> Result<PathBuf, EngineError> {
+    let mut stamp = taken_ms;
     let finished = loop {
         let path = layout
             .snapshots()
-            .join(format!("she3list-{:013}.db", files::now_ms()));
-        match files::rename_new(&partial, &path) {
+            .join(format!("she3list-{stamp:013}{kind}.db"));
+        match files::rename_new(partial, &path) {
             Ok(()) => break path,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => stamp += 1,
             Err(error) => return Err(error.into()),
         }
     };
-    discard(&partial)?;
+    discard(partial)?;
     files::sync_directory(&layout.snapshots())?;
-    let found = list(layout)?;
+    Ok(finished)
+}
+
+fn expire(layout: &Layout, before_upgrade: bool, keep: usize) -> io::Result<()> {
+    let mut found = list(layout)?;
+    found.retain(|snapshot| snapshot.before_upgrade == before_upgrade);
     let times: Vec<i64> = found.iter().map(|snapshot| snapshot.taken_ms).collect();
     for index in logic::expired(&times, keep) {
         fs::remove_file(&found[index].path)?;
     }
+    Ok(())
+}
+
+/// Copy the files of a database that nobody has open, byte for byte, and
+/// verify the copy. The original is not opened by this engine at all.
+pub(crate) fn before_upgrade(layout: &Layout, version: &str) -> Result<PathBuf, EngineError> {
+    files::private_directory(&layout.snapshots())?;
+    let _lock = Lock::exclusive(&layout.snapshot_lock())?
+        .ok_or_else(|| EngineError::Other("a snapshot is being taken".into()))?;
+    let main = layout.main();
+    let partial = layout.snapshots().join("partial.db");
+    discard(&partial)?;
+    let taken_ms = files::now_ms();
+    for suffix in ["", "-wal"] {
+        let source = beside(&main, suffix);
+        if files::present(&source)? {
+            let mut from = files::private_file(&source, Create::Never)?;
+            let mut to = files::private_file(&beside(&partial, suffix), Create::New)?;
+            io::copy(&mut from, &mut to)?;
+            to.sync_all()?;
+        }
+    }
+    {
+        let database = Database::open(&partial, Mode::Private)?;
+        let connection = database.connect()?;
+        container::identify(&connection)?;
+        engine::empty_log(&connection)?;
+    }
+    if fs::metadata(beside(&partial, "-wal")).is_ok_and(|log| log.len() > 0) {
+        return Err(EngineError::Other("the copy kept a log".into()));
+    }
+    verify(&partial)?;
+    files::private_file(&partial, Create::Never)?.sync_all()?;
+    let kind = format!("{BEFORE_UPGRADE}{version}");
+    let finished = publish(layout, &partial, taken_ms, &kind)?;
+    expire(layout, true, 1)?;
     Ok(finished)
 }
 
 /// Remove an unfinished copy of our own. Never called on anything else.
 pub(crate) fn discard(copy: &Path) -> io::Result<()> {
-    for path in std::iter::once(copy.to_owned()).chain(SIDE_FILES.map(|suffix| beside(copy, suffix)))
+    for path in
+        std::iter::once(copy.to_owned()).chain(SIDE_FILES.map(|suffix| beside(copy, suffix)))
     {
         match fs::remove_file(&path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),

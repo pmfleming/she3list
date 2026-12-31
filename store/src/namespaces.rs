@@ -3,14 +3,15 @@ use crate::{
     config::{Registration, TableLimit},
     engine::{self, Connection},
     error::{EngineError, WriteError},
-    files,
+    files::{self, Layout},
     guard::{self, Allowed},
     statement::Row,
+    turns,
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use store_logic::{
-    migration::{Plan, plan},
     lifecycle::Refusal,
+    migration::{Plan, plan},
     retention,
 };
 use turso::Value;
@@ -38,17 +39,18 @@ fn recorded(connection: &Connection, name: &str) -> Result<Option<(String, u32)>
     let Some(row) = output.rows.into_iter().next().map(Row) else {
         return Ok(None);
     };
-    let version = row.integer(1).and_then(|version| u32::try_from(version).ok());
+    let version = row
+        .integer(1)
+        .and_then(|version| u32::try_from(version).ok());
     match (row.text(0), version) {
         (Some(identity), Some(version)) => Ok(Some((identity.to_owned(), version))),
-        _ => Err(EngineError::Unreadable("a namespace record is malformed".into())),
+        _ => Err(EngineError::Unreadable(
+            "a namespace record is malformed".into(),
+        )),
     }
 }
 
-fn missing(
-    connection: &Connection,
-    registration: &Registration,
-) -> Result<usize, NotPrepared> {
+fn missing(connection: &Connection, registration: &Registration) -> Result<usize, NotPrepared> {
     let version = match recorded(connection, registration.name)? {
         None => 0,
         Some((identity, _)) if identity != registration.identity => {
@@ -59,12 +61,19 @@ fn missing(
         }
         Some((_, version)) => version,
     };
-    let known: Vec<u32> = registration.migrations.iter().map(|next| next.version).collect();
+    let known: Vec<u32> = registration
+        .migrations
+        .iter()
+        .map(|next| next.version)
+        .collect();
     match plan(version, &known) {
         Plan::RunFrom(index) => Ok(index),
         Plan::Newer => Err(NotPrepared::Rejected(
             Refusal::SchemaNewer,
-            format!("the file has schema version {version}, this program knows {}", known.len()),
+            format!(
+                "the file has schema version {version}, this program knows {}",
+                known.len()
+            ),
         )),
         Plan::Malformed => Err(NotPrepared::Rejected(
             Refusal::RegistrationInvalid,
@@ -112,20 +121,35 @@ fn check_tables(connection: &Connection, registration: &Registration) -> Result<
         .filter(|name| name.starts_with(&prefix))
         .collect();
     for table in &tables {
-        if !registration.limits.iter().any(|limit| limit.table() == table.as_str()) {
+        if !registration
+            .limits
+            .iter()
+            .any(|limit| limit.table() == table.as_str())
+        {
             return Err(rejected(format!("table `{table}` has no size limit")));
         }
     }
     for limit in &registration.limits {
         if !tables.iter().any(|table| table.as_str() == limit.table()) {
-            return Err(rejected(format!("there is no table `{}` to limit", limit.table())));
+            return Err(rejected(format!(
+                "there is no table `{}` to limit",
+                limit.table()
+            )));
         }
-        if let TableLimit::KeepNewest { table, order_by, .. } = limit {
-            engine::run(connection, &format!("SELECT {order_by} FROM {table} LIMIT 0"), &[], None)
-                .map_err(|error| match error {
-                    EngineError::Other(message) => rejected(message),
-                    other => other.into(),
-                })?;
+        if let TableLimit::KeepNewest {
+            table, order_by, ..
+        } = limit
+        {
+            engine::run(
+                connection,
+                &format!("SELECT {order_by} FROM {table} LIMIT 0"),
+                &[],
+                None,
+            )
+            .map_err(|error| match error {
+                EngineError::Other(message) => rejected(message),
+                other => other.into(),
+            })?;
         }
     }
     Ok(())
@@ -136,26 +160,26 @@ fn check_tables(connection: &Connection, registration: &Registration) -> Result<
 pub(crate) fn prepare(
     connection: &Connection,
     registration: &Registration,
-    busy_wait: std::time::Duration,
+    (layout, busy_wait): (&Layout, Duration),
     deadline: Instant,
 ) -> Result<(), NotPrepared> {
-    if missing(connection, registration)? == registration.migrations.len() {
-        return check_tables(connection, registration);
+    {
+        let _reading = turns::reading(layout, busy_wait)?;
+        if missing(connection, registration)? == registration.migrations.len() {
+            return check_tables(connection, registration);
+        }
     }
-    engine::begin(connection, busy_wait)?;
+    let turn = turns::begin(connection, layout, busy_wait)?;
     let result = migrate(connection, registration, deadline);
     if result.is_ok() {
         // If the outcome is unknown the file is reopened, and the recorded
         // version then says whether the migration happened.
-        engine::run(connection, "COMMIT", &[], None)
-            .map(drop)
-            .map_err(NotPrepared::Later)
-    } else {
-        if engine::in_transaction(connection) {
-            engine::run(connection, "ROLLBACK", &[], None)?;
-        }
-        result
+        engine::run(connection, "COMMIT", &[], None).map_err(NotPrepared::Later)?;
+    } else if engine::in_transaction(connection) {
+        engine::run(connection, "ROLLBACK", &[], None)?;
     }
+    turn.finish();
+    result
 }
 
 fn migrate(
@@ -182,7 +206,11 @@ fn migrate(
         engine::run(
             connection,
             "INSERT INTO store__migrations(namespace,version,applied_ms) VALUES (?1,?2,?3)",
-            &[registration.name.into(), migration.version.into(), now.into()],
+            &[
+                registration.name.into(),
+                migration.version.into(),
+                now.into(),
+            ],
             None,
         )?;
     }
@@ -193,7 +221,10 @@ fn migrate(
         ));
     }
     check_tables(connection, registration)?;
-    let version = registration.migrations.last().map_or(0, |last| last.version);
+    let version = registration
+        .migrations
+        .last()
+        .map_or(0, |last| last.version);
     engine::run(
         connection,
         "INSERT INTO store__namespaces(name,identity,version,updated_ms) VALUES (?1,?2,?3,?4) \
@@ -243,7 +274,13 @@ pub(crate) fn sweep(
     let mut more = false;
     let most_rows = i64::try_from(most).unwrap_or(i64::MAX);
     for limit in &registration.limits {
-        let TableLimit::KeepNewest { table, order_by, max_rows, max_age } = limit else {
+        let TableLimit::KeepNewest {
+            table,
+            order_by,
+            max_rows,
+            max_age,
+        } = limit
+        else {
             continue;
         };
         if let Some(age) = max_age {

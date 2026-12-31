@@ -25,8 +25,6 @@ pub struct StoreConfig {
     pub read_limit: Duration,
     /// Limit of one namespace's migrations.
     pub migration_limit: Duration,
-    /// Limit of one import.
-    pub import_limit: Duration,
     /// `None`: only on request.
     pub snapshot_interval: Option<Duration>,
     pub snapshots_kept: usize,
@@ -46,7 +44,6 @@ impl StoreConfig {
             poll: Duration::from_secs(5),
             read_limit: Duration::from_secs(5),
             migration_limit: Duration::from_secs(30),
-            import_limit: Duration::from_secs(120),
             snapshot_interval: Some(Duration::from_secs(6 * 60 * 60)),
             snapshots_kept: 5,
             sweep_interval: Duration::from_secs(60 * 60),
@@ -169,7 +166,10 @@ impl Registration {
             {
                 return Some(format!("`{order_by}` cannot be a column"));
             }
-            if self.limits[..index].iter().any(|other| other.table() == table) {
+            if self.limits[..index]
+                .iter()
+                .any(|other| other.table() == table)
+            {
                 return Some(format!("`{table}` has two limits"));
             }
         }

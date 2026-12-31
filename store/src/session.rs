@@ -19,7 +19,7 @@ use std::{
 };
 use store_logic::{
     lifecycle::Waiting,
-    recovery::{Action, Check, MainFile, Session, open_action},
+    recovery::{Action, Check, EngineRule, MainFile, Session, engine_rule, open_action},
     snapshot::{Choice, Snapshot, Verdict, choose},
 };
 
@@ -46,8 +46,14 @@ impl RecoveryRecord {
             ("at_ms", self.at_ms.to_string()),
             ("reason", self.reason.clone()),
         ];
-        lines.extend(self.restored_from_ms.map(|ms| ("restored_from_ms", ms.to_string())));
-        lines.extend(self.last_write_ms.map(|ms| ("last_write_ms", ms.to_string())));
+        lines.extend(
+            self.restored_from_ms
+                .map(|ms| ("restored_from_ms", ms.to_string())),
+        );
+        lines.extend(
+            self.last_write_ms
+                .map(|ms| ("last_write_ms", ms.to_string())),
+        );
         for path in &self.moved_aside {
             lines.push(("moved_aside", path.display().to_string()));
         }
@@ -158,13 +164,16 @@ pub(crate) fn open(
 ) -> Result<Opened, NotOpened> {
     config.faults.fail(Fault::Open)?;
     files::private_directory(&layout.directory)?;
+    let version = engine::version()?;
     let busy = || NotOpened {
         waiting: Waiting::Unavailable,
         detail: "another process has been opening or recovering the database for too long".into(),
     };
-    let _gate = Lock::exclusive_within(&layout.gate(), config.open_wait, stopping)?
-        .ok_or_else(busy)?;
+    let _gate =
+        Lock::exclusive_within(&layout.gate(), config.open_wait, &stopping)?.ok_or_else(busy)?;
     // All of this happens under the gate, so the two attempts cannot race.
+    let _turn =
+        Lock::exclusive_within(&layout.turn(), config.open_wait, &stopping)?.ok_or_else(busy)?;
     let mut exclusive = Lock::exclusive(&layout.session())?;
     let session = if exclusive.is_some() {
         Session::Exclusive
@@ -172,6 +181,7 @@ pub(crate) fn open(
         Session::Shared
     };
     let main = layout.main();
+    meet_engine(layout, session, version)?;
     let (mut check, mut why) = (Check::NotDone, String::new());
     // One round to check, one to recover, one to check the result, one to open.
     for _ in 0..6 {
@@ -194,7 +204,13 @@ pub(crate) fn open(
                 tracing::info!(?check, took = ?started.elapsed(), "database checked");
             }
             Action::Open { clear_marker } => {
-                match open_main(&main) {
+                let opened = open_main(&main).and_then(|database| {
+                    if session == Session::Exclusive {
+                        settle_in(layout, &database, version)?;
+                    }
+                    Ok(database)
+                });
+                match opened {
                     Ok(database) => {
                         if clear_marker {
                             fs::remove_file(layout.marker())?;
@@ -248,6 +264,57 @@ pub(crate) fn open(
     })
 }
 
+/// Keep engine versions apart. Everyone who shares the file runs the same one,
+/// and a file another version wrote is copied, and the copy verified, before
+/// this one touches it.
+fn meet_engine(layout: &Layout, session: Session, version: &str) -> Result<(), NotOpened> {
+    let recorded = files::read_record(&layout.engine())
+        .into_iter()
+        .find(|(name, _)| name == "version")
+        .map_or_else(|| "of unknown version".into(), |(_, value)| value);
+    let refuse = |detail| NotOpened {
+        waiting: Waiting::OtherEngine,
+        detail,
+    };
+    match engine_rule(session, look(&layout.main())?, recorded == version) {
+        EngineRule::Go => Ok(()),
+        EngineRule::Refuse => Err(refuse(format!(
+            "the processes that have the database open use Turso {recorded} and this one uses \
+             Turso {version}; restart them with the same version"
+        ))),
+        EngineRule::SnapshotFirst => match snapshots::before_upgrade(layout, version) {
+            Ok(path) => {
+                tracing::info!(from = recorded, to = version, copy = %path.display(), "new engine");
+                Ok(())
+            }
+            // Asked to recover, so this version may judge the file after all.
+            Err(EngineError::Unreadable(_)) if marked(layout) => Ok(()),
+            // Damage, or a version that cannot read what the other wrote?
+            // Nobody knows, so nothing is moved or replaced.
+            Err(EngineError::Unreadable(message)) => Err(refuse(format!(
+                "Turso {version} cannot read the database that Turso {recorded} wrote \
+                 ({message}); go back to that version, or ask for a recovery"
+            ))),
+            Err(EngineError::Other(message)) if message == container::NEWER => Ok(()),
+            Err(error) => Err(NotOpened {
+                waiting: Waiting::Unavailable,
+                detail: format!("no snapshot before the change to Turso {version}: {error}"),
+            }),
+        },
+    }
+}
+
+/// What the first process to have the file does for those that follow, while
+/// it is still alone: empty the log and say which engine is in use.
+fn settle_in(layout: &Layout, database: &Database, version: &str) -> Result<(), EngineError> {
+    let connection = database.connect()?;
+    engine::run(&connection, "PRAGMA synchronous=FULL", &[], None)?;
+    container::note_engine(&connection, version)?;
+    engine::empty_log(&connection)?;
+    files::write_record(&layout.engine(), &[("version", version.to_owned())])?;
+    Ok(())
+}
+
 fn stand_back(detail: &str) -> NotOpened {
     NotOpened {
         waiting: Waiting::Recovery,
@@ -263,7 +330,15 @@ fn open_main(main: &Path) -> Result<Database, EngineError> {
     Ok(database)
 }
 
+/// The whole check, by a process that is alone with the file.
 fn check_main(main: &Path) -> Result<(), EngineError> {
+    // Turso believes what its shared index says about the log even when nobody
+    // is left who kept it up to date (tursodatabase/turso#12615). Without the
+    // index it reads the log itself and verifies every frame.
+    match fs::remove_file(beside(main, "-tshm")) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
     let database = open_main(main)?;
     engine::integrity(&database.connect()?, None)
 }
@@ -320,7 +395,9 @@ fn recover(layout: &Layout, reason: &str) -> Result<(), EngineError> {
         bad_snapshots,
     };
     // A first start is not a recovery.
-    if last_write_ms.is_some() || restored.is_some() || !record.bad_snapshots.is_empty()
+    if last_write_ms.is_some()
+        || restored.is_some()
+        || !record.bad_snapshots.is_empty()
         || !record.moved_aside.is_empty()
     {
         tracing::error!(?record, "the database was recovered");

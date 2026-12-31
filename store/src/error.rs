@@ -101,17 +101,6 @@ pub enum ReadError {
     Failed(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ImportError {
-    /// The daemon that wrote the old file is still running.
-    #[error("the old database is still in use")]
-    SourceInUse,
-    #[error("the old database cannot be used: {0}")]
-    Source(String),
-    #[error(transparent)]
-    Write(#[from] WriteError),
-}
-
 /// What the engine said, sorted by what the store must do about it.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum EngineError {

@@ -21,13 +21,16 @@ fn refusal(store: &Store, name: &str) -> Option<Refusal> {
 #[tokio::test]
 async fn each_namespace_migrates_alone_and_a_failure_stays_inside_it() {
     let root = tempfile::tempdir().unwrap();
-    let cap = |table| TableLimit::RefuseBeyond { table, max_rows: 10 };
+    let cap = |table| TableLimit::RefuseBeyond {
+        table,
+        max_rows: 10,
+    };
     let failing = Registration::new("bad", "bad", Overflow::Refuse)
         .migration("CREATE TABLE bad__a(x INTEGER) STRICT;")
         .migration("CREATE TABLE bad__b(x INTEGER) STRICT; INSERT INTO bad__missing VALUES (1);")
         .limit(cap("bad__a"));
-    let reaching = Registration::new("reach", "reach", Overflow::Refuse)
-        .migration("DROP TABLE alpha__notes;");
+    let reaching =
+        Registration::new("reach", "reach", Overflow::Refuse).migration("DROP TABLE alpha__notes;");
     let unnamed = Registration::new("unnamed", "unnamed", Overflow::Refuse)
         .migration("CREATE TABLE notes(x INTEGER) STRICT;");
     let unlimited = Registration::new("unlimited", "unlimited", Overflow::Refuse)
@@ -54,7 +57,10 @@ async fn each_namespace_migrates_alone_and_a_failure_stays_inside_it() {
     assert_eq!(refusal(&store, "unnamed"), Some(Refusal::SchemaRejected));
     assert_eq!(refusal(&store, "unlimited"), Some(Refusal::SchemaRejected));
     assert_eq!(refusal(&store, "ending"), Some(Refusal::MigrationFailed));
-    assert_eq!(refusal(&store, "not_valid"), Some(Refusal::RegistrationInvalid));
+    assert_eq!(
+        refusal(&store, "not_valid"),
+        Some(Refusal::RegistrationInvalid)
+    );
     // The first of the two migrations was undone together with the second.
     assert!(store.shutdown(SOON).await);
     let fixed = Registration::new("bad", "bad", Overflow::Refuse)
@@ -72,7 +78,9 @@ async fn migrations_continue_from_the_recorded_version_and_a_newer_file_is_left_
         .clone()
         .migration("ALTER TABLE alpha__notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;");
     let store = start(root.path(), vec![first.clone()]);
-    add(&ready(&store, "alpha").await, "alpha", "old").await.unwrap();
+    add(&ready(&store, "alpha").await, "alpha", "old")
+        .await
+        .unwrap();
     assert!(store.shutdown(SOON).await);
 
     let store = start(root.path(), vec![second]);
@@ -81,7 +89,10 @@ async fn migrations_continue_from_the_recorded_version_and_a_newer_file_is_left_
         .query(sql!("SELECT body, pinned FROM alpha__notes"))
         .await
         .unwrap();
-    assert_eq!((rows[0].text(0), rows[0].integer(1)), (Some("old"), Some(0)));
+    assert_eq!(
+        (rows[0].text(0), rows[0].integer(1)),
+        (Some("old"), Some(0))
+    );
     assert!(store.shutdown(SOON).await);
 
     // Yesterday's program meets today's file, beside a namespace that works.
@@ -112,7 +123,12 @@ async fn a_service_starts_without_its_store_and_gets_it_later() {
         test.store.health().detail.contains("injected fault: Open")
     })
     .await;
-    assert!(handle.ready_within(Duration::from_millis(100)).await.is_err());
+    assert!(
+        handle
+            .ready_within(Duration::from_millis(100))
+            .await
+            .is_err()
+    );
     test.faults.clear();
     let alpha = handle.ready_within(SOON).await.expect("available");
     add(&alpha, "alpha", "late").await.unwrap();
@@ -126,7 +142,11 @@ async fn a_service_starts_without_its_store_and_gets_it_later() {
     assert!(matches!(read, Err(ReadError::Failed(_))));
     assert_eq!(bodies(&alpha, "alpha").await, ["late"]);
     assert!(matches!(
-        test.store.namespace("nobody").ready().err().map(|error| error.why),
+        test.store
+            .namespace("nobody")
+            .ready()
+            .err()
+            .map(|error| error.why),
         Some(Why::NotRegistered)
     ));
 }
@@ -139,8 +159,14 @@ async fn an_unsafe_directory_is_refused() {
     std::fs::create_dir(&elsewhere).unwrap();
     let linked = root.path().join("linked");
     std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
-    let store = Store::start(quick_config(&linked), vec![notes("alpha", Overflow::Refuse)]);
-    until("the reason is shown", || store.health().detail.contains("symlink")).await;
+    let store = Store::start(
+        quick_config(&linked),
+        vec![notes("alpha", Overflow::Refuse)],
+    );
+    until("the reason is shown", || {
+        store.health().detail.contains("symlink")
+    })
+    .await;
     assert!(store.namespace("alpha").ready().is_err());
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
@@ -149,17 +175,26 @@ async fn an_unsafe_directory_is_refused() {
 async fn one_writing_owner_and_any_number_of_readers() {
     let root = tempfile::tempdir().unwrap();
     let owner = start(root.path(), vec![notes("alpha", Overflow::Refuse)]);
-    add(&ready(&owner, "alpha").await, "alpha", "one").await.unwrap();
+    add(&ready(&owner, "alpha").await, "alpha", "one")
+        .await
+        .unwrap();
     let other = start(
         root.path(),
-        vec![notes("alpha", Overflow::Refuse), notes("beta", Overflow::Refuse)],
+        vec![
+            notes("alpha", Overflow::Refuse),
+            notes("beta", Overflow::Refuse),
+        ],
     );
     ready(&other, "beta").await;
     assert_eq!(
         other.namespace("alpha").state(),
         Some(State::Waiting(store::Waiting::OwnedElsewhere))
     );
-    let wanted = |identity, versions| ReadOnly { name: "alpha", identity, versions };
+    let wanted = |identity, versions| ReadOnly {
+        name: "alpha",
+        identity,
+        versions,
+    };
     let reader = other.reader(wanted("alpha", 1..=1));
     let all = || sql!("SELECT body FROM alpha__notes");
     assert_eq!(reader.query(all()).await.unwrap()[0].text(0), Some("one"));

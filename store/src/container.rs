@@ -1,4 +1,4 @@
-//! The store's own three tables, and the identity of the file.
+//! The store's own tables, and the identity of the file.
 use crate::{
     engine::{self, Connection, Database, Mode},
     error::EngineError,
@@ -6,6 +6,7 @@ use crate::{
     snapshots,
 };
 use std::fs;
+use turso::Value;
 
 /// "sh3l"
 pub(crate) const APPLICATION_ID: i64 = 0x7368_336c;
@@ -18,9 +19,8 @@ CREATE TABLE store__namespaces (
 CREATE TABLE store__migrations (
   namespace TEXT NOT NULL, version INTEGER NOT NULL, applied_ms INTEGER NOT NULL,
   PRIMARY KEY(namespace, version)) STRICT;
-CREATE TABLE store__imports (
-  namespace TEXT NOT NULL, name TEXT NOT NULL, rows INTEGER NOT NULL,
-  imported_ms INTEGER NOT NULL, PRIMARY KEY(namespace, name)) STRICT;
+CREATE TABLE store__engines (
+  id INTEGER PRIMARY KEY, version TEXT NOT NULL, since_ms INTEGER NOT NULL) STRICT;
 ";
 
 /// The file is ours but was written by a newer version of this crate.
@@ -30,18 +30,22 @@ pub(crate) fn identify(connection: &Connection) -> Result<(), EngineError> {
     let application = engine::integer(connection, "PRAGMA application_id", &[])?;
     let version = engine::integer(connection, "PRAGMA user_version", &[])?;
     if application != Some(APPLICATION_ID) {
-        return Err(EngineError::Unreadable("this is not a she3list database".into()));
+        return Err(EngineError::Unreadable(
+            "this is not a she3list database".into(),
+        ));
     }
     if version.is_some_and(|version| version > VERSION) {
         return Err(EngineError::Other(NEWER.into()));
     }
     if version != Some(VERSION) {
-        return Err(EngineError::Unreadable("the store version is missing".into()));
+        return Err(EngineError::Unreadable(
+            "the store version is missing".into(),
+        ));
     }
     for probe in [
         "SELECT name,identity,version,updated_ms FROM store__namespaces LIMIT 0",
         "SELECT namespace,version,applied_ms FROM store__migrations LIMIT 0",
-        "SELECT namespace,name,rows,imported_ms FROM store__imports LIMIT 0",
+        "SELECT id,version,since_ms FROM store__engines LIMIT 0",
     ] {
         engine::run(connection, probe, &[], None).map_err(|error| match error {
             EngineError::Other(message) => EngineError::Unreadable(message),
@@ -68,9 +72,14 @@ pub(crate) fn create(layout: &Layout) -> Result<(), EngineError> {
             &[],
             None,
         )?;
-        engine::run(&connection, &format!("PRAGMA user_version={VERSION}"), &[], None)?;
+        engine::run(
+            &connection,
+            &format!("PRAGMA user_version={VERSION}"),
+            &[],
+            None,
+        )?;
         engine::run(&connection, "COMMIT", &[], None)?;
-        engine::run(&connection, "PRAGMA wal_checkpoint(TRUNCATE)", &[], None)?;
+        engine::empty_log(&connection)?;
     }
     if fs::metadata(beside(&draft, "-wal")).is_ok_and(|log| log.len() > 0) {
         return Err(EngineError::Other("the new database kept a log".into()));
@@ -80,4 +89,28 @@ pub(crate) fn create(layout: &Layout) -> Result<(), EngineError> {
     snapshots::discard(&draft)?;
     files::sync_directory(&layout.directory)?;
     Ok(())
+}
+
+/// Keep a history of the engine versions that wrote this file.
+pub(crate) fn note_engine(connection: &Connection, version: &str) -> Result<(), EngineError> {
+    let last = engine::run(
+        connection,
+        "SELECT version FROM store__engines ORDER BY id DESC LIMIT 1",
+        &[],
+        None,
+    )?;
+    let known = last.rows.first().and_then(|row| row.first());
+    if matches!(known, Some(Value::Text(known)) if known == version) {
+        return Ok(());
+    }
+    engine::run(
+        connection,
+        "INSERT INTO store__engines(version, since_ms) VALUES (?1, ?2)",
+        &[
+            Value::Text(version.to_owned()),
+            Value::Integer(files::now_ms()),
+        ],
+        None,
+    )
+    .map(drop)
 }

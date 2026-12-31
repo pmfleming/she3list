@@ -37,7 +37,10 @@ mod tests {
             for limit in 0..40 {
                 let left = rows - excess_rows(rows, limit);
                 assert!(left <= limit);
-                assert!(rows > limit || left == rows, "nothing is deleted under the limit");
+                assert!(
+                    rows > limit || left == rows,
+                    "nothing is deleted under the limit"
+                );
             }
         }
     }

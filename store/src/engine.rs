@@ -8,13 +8,14 @@ use crate::error::EngineError;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use turso::{
     Value,
     core::{
-        self, DatabaseOpts, LimboError, OpenFlags, OpenOptions, SqliteDialect, StepResult, UnixIO,
+        self, DatabaseOpts, LimboError, MemoryIO, OpenFlags, OpenOptions, SqliteDialect,
+        StepResult, UnixIO,
     },
 };
 
@@ -86,8 +87,36 @@ impl Database {
         })
     }
 
+    /// A connection that never touches the log on its own account: when the
+    /// log is emptied is decided in `turns`.
     pub(crate) fn connect(&self) -> Result<Connection, EngineError> {
-        contained(|| self.0.connect().map_err(classify))
+        contained(|| {
+            let connection = self.0.connect().map_err(classify)?;
+            connection.wal_auto_actions_disable();
+            Ok(connection)
+        })
+    }
+}
+
+/// The version of the engine this program was built with. Turso exports no
+/// constant for it, but an empty database answers with it.
+pub(crate) fn version() -> Result<&'static str, EngineError> {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    if let Some(version) = VERSION.get() {
+        return Ok(version);
+    }
+    let options = OpenOptions::new(Arc::new(SqliteDialect));
+    let database = contained(|| {
+        core::Database::open(Arc::new(MemoryIO::new()), ":memory:", options)
+            .map(Database)
+            .map_err(classify)
+    })?;
+    let output = run(&database.connect()?, "SELECT turso_version()", &[], None)?;
+    match output.rows.first().and_then(|row| row.first()) {
+        Some(Value::Text(version)) => Ok(VERSION.get_or_init(|| version.clone())),
+        other => Err(EngineError::Other(format!(
+            "the engine has no version: {other:?}"
+        ))),
     }
 }
 
@@ -102,6 +131,10 @@ pub(crate) fn configure_writer(
     for sql in [
         "PRAGMA synchronous=FULL",
         "PRAGMA foreign_keys=ON",
+        // Uncommitted pages stay out of the shared log. A transaction is small
+        // enough for memory, and a writer killed after spilling would leave
+        // frames there that stop every other writer (turso#9005).
+        "PRAGMA cache_spill=OFF",
         &format!("PRAGMA cache_size=-{cache_kib}"),
     ] {
         run(connection, sql, &[], None)?;
@@ -109,7 +142,9 @@ pub(crate) fn configure_writer(
     if integer(connection, "PRAGMA synchronous", &[])? != Some(2)
         || integer(connection, "PRAGMA foreign_keys", &[])? != Some(1)
     {
-        return Err(EngineError::Other("durability settings were not applied".into()));
+        return Err(EngineError::Other(
+            "durability settings were not applied".into(),
+        ));
     }
     Ok(())
 }
@@ -120,7 +155,12 @@ pub(crate) fn configure_reader(
     cache_kib: u32,
 ) -> Result<(), EngineError> {
     connection.set_busy_timeout(busy_wait);
-    run(connection, &format!("PRAGMA cache_size=-{cache_kib}"), &[], None)?;
+    run(
+        connection,
+        &format!("PRAGMA cache_size=-{cache_kib}"),
+        &[],
+        None,
+    )?;
     run(connection, "PRAGMA query_only=1", &[], None).map(drop)
 }
 
@@ -175,7 +215,11 @@ impl Prepared {
                 StepResult::Interrupt => return Err(EngineError::TimedOut),
                 StepResult::Busy => {
                     let late = deadline.is_some_and(|deadline| Instant::now() >= deadline);
-                    return Err(if late { EngineError::TimedOut } else { EngineError::Busy });
+                    return Err(if late {
+                        EngineError::TimedOut
+                    } else {
+                        EngineError::Busy
+                    });
                 }
                 StepResult::Sleep { duration } => {
                     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -282,32 +326,15 @@ pub(crate) fn integrity(
     }
 }
 
-/// Close every open transaction of this connection, whatever its state.
-pub(crate) fn in_transaction(connection: &Connection) -> bool {
-    !connection.get_auto_commit()
+/// Move the whole log into the database file and cut it to nothing.
+pub(crate) fn empty_log(connection: &Connection) -> Result<(), EngineError> {
+    match integer(connection, "PRAGMA wal_checkpoint(TRUNCATE)", &[])? {
+        Some(0) => Ok(()),
+        _ => Err(EngineError::Busy),
+    }
 }
 
-/// Take the file's write lock, waiting at most `limit` for other processes.
-///
-/// Turso's own busy wait sleeps up to 100 ms between attempts, and a process
-/// that writes without pause then wins every time; in the stress test some
-/// waits exceeded ten seconds. Short, uneven pauses give everyone a chance.
-pub(crate) fn begin(connection: &Connection, limit: Duration) -> Result<(), EngineError> {
-    let started = Instant::now();
-    let before = connection.get_busy_timeout();
-    connection.set_busy_timeout(Duration::ZERO);
-    let mut spread = u64::from(std::process::id()) | 1;
-    let result = loop {
-        match run(connection, "BEGIN IMMEDIATE", &[], None) {
-            Err(EngineError::Busy) if started.elapsed() < limit => {
-                spread ^= spread << 13;
-                spread ^= spread >> 7;
-                spread ^= spread << 17;
-                std::thread::sleep(Duration::from_micros(300 + spread % 1700));
-            }
-            other => break other.map(drop),
-        }
-    };
-    connection.set_busy_timeout(before);
-    result
+/// Whether this connection has a transaction open.
+pub(crate) fn in_transaction(connection: &Connection) -> bool {
+    !connection.get_auto_commit()
 }

@@ -2,9 +2,8 @@
 use crate::{
     config::{Registration, StoreConfig},
     engine::Output,
-    error::{ImportError, Unavailable, WriteError},
+    error::{Unavailable, WriteError},
     files::Layout,
-    import::{Imported, Prepared},
     live::{Live, locked},
     snapshots::SnapshotRecord,
     statement::Statement,
@@ -48,10 +47,6 @@ pub(crate) enum Work {
     Transaction {
         granted: oneshot::Sender<Result<Begun, WriteError>>,
     },
-    Import {
-        prepared: Box<Prepared>,
-        reply: oneshot::Sender<Result<Imported, ImportError>>,
-    },
 }
 
 impl Work {
@@ -66,9 +61,6 @@ impl Work {
             }
             Self::Transaction { granted } => {
                 let _ = granted.send(Err(error));
-            }
-            Self::Import { reply, .. } => {
-                let _ = reply.send(Err(error.into()));
             }
         }
     }
@@ -147,14 +139,18 @@ impl Shared {
         let mut slots: Vec<Slot> = Vec::with_capacity(registrations.len());
         for registration in registrations {
             let mut fault = registration.fault();
-            if slots.iter().any(|slot| slot.registration.name == registration.name) {
+            if slots
+                .iter()
+                .any(|slot| slot.registration.name == registration.name)
+            {
                 fault = Some("the namespace is registered twice".into());
             }
             let core = match &fault {
                 None => lifecycle::NEW,
-                Some(_) => {
-                    lifecycle::apply(lifecycle::NEW, Event::Rejected(Refusal::RegistrationInvalid))
-                }
+                Some(_) => lifecycle::apply(
+                    lifecycle::NEW,
+                    Event::Rejected(Refusal::RegistrationInvalid),
+                ),
             };
             slots.push(Slot {
                 registration: Arc::new(registration),
@@ -202,7 +198,8 @@ impl Shared {
     }
 
     fn changed(&self) {
-        self.changes.send_modify(|version| *version = version.wrapping_add(1));
+        self.changes
+            .send_modify(|version| *version = version.wrapping_add(1));
     }
 
     /// Change `Inner`, then wake the writer.
@@ -263,7 +260,7 @@ impl Shared {
             for slot in &mut inner.slots {
                 let before = slot.core;
                 slot.core = lifecycle::apply(before, Event::FileClosed(reason));
-                if slot.core != before {
+                if slot.core != before || matches!(slot.core.state, State::Waiting(_)) {
                     detail.clone_into(&mut slot.detail);
                 }
                 if reason != Waiting::Reopening || slot.core.state == State::Fenced {

@@ -1,6 +1,6 @@
 //! What an operator, or a panel, can see.
 use crate::{
-    files,
+    engine, files,
     session::RecoveryRecord,
     shared::{Counts, Shared},
     snapshots::{self, SnapshotRecord},
@@ -25,6 +25,9 @@ pub struct StoreHealth {
     /// This process has the database open.
     pub open: bool,
     pub detail: String,
+    /// The engine version this process uses. Everyone who shares the file must
+    /// use the same.
+    pub engine: &'static str,
     /// The namespaces this process writes.
     pub namespaces: Vec<NamespaceHealth>,
     /// The latest attempt of any process.
@@ -67,6 +70,7 @@ pub(crate) fn of(shared: &Shared) -> StoreHealth {
         open,
         detail,
         namespaces,
+        engine: engine::version().unwrap_or("unknown"),
         last_snapshot: snapshots::last(&shared.layout),
         last_recovery: RecoveryRecord::read(&shared.layout),
         set_aside,

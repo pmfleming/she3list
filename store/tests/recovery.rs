@@ -50,7 +50,12 @@ fn fold(path: &Path) {
         .unwrap()
         .run_collect_rows()
         .unwrap();
-    assert_eq!(std::fs::metadata(format!("{}-wal", path.display())).unwrap().len(), 0);
+    assert_eq!(
+        std::fs::metadata(format!("{}-wal", path.display()))
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -70,7 +75,10 @@ async fn a_damaged_database_is_set_aside_and_the_snapshot_restored() {
 
     let store = start(root.path(), alpha());
     let handle = ready(&store, "alpha").await;
-    assert_eq!((count(&handle, "kept").await, count(&handle, "later").await), (400, 0));
+    assert_eq!(
+        (count(&handle, "kept").await, count(&handle, "later").await),
+        (400, 0)
+    );
     let record = store.health().last_recovery.expect("a report");
     let taken: i64 = {
         let name = snapshot_path.file_stem().unwrap().to_str().unwrap();
@@ -103,7 +111,13 @@ async fn a_damaged_newest_snapshot_is_passed_over() {
 
     let store = start(root.path(), alpha());
     let handle = ready(&store, "alpha").await;
-    assert_eq!((count(&handle, "first").await, count(&handle, "second").await), (400, 0));
+    assert_eq!(
+        (
+            count(&handle, "first").await,
+            count(&handle, "second").await
+        ),
+        (400, 0)
+    );
     let record = store.health().last_recovery.unwrap();
     assert_eq!(record.bad_snapshots.len(), 1);
     assert!(record.bad_snapshots[0].exists() && !newest.exists());
@@ -141,12 +155,21 @@ async fn a_missing_empty_or_foreign_file_is_replaced_from_the_snapshot() {
 async fn without_a_snapshot_the_database_starts_empty_and_says_so() {
     let root = tempfile::tempdir().unwrap();
     let store = start(root.path(), alpha());
-    add(&ready(&store, "alpha").await, "alpha", "one").await.unwrap();
-    assert!(store.health().last_recovery.is_none(), "a first start is no recovery");
+    add(&ready(&store, "alpha").await, "alpha", "one")
+        .await
+        .unwrap();
+    assert!(
+        store.health().last_recovery.is_none(),
+        "a first start is no recovery"
+    );
     assert!(store.shutdown(SOON).await);
     std::fs::write(main_file(root.path()), "not a database".repeat(1000)).unwrap();
     let store = start(root.path(), alpha());
-    assert!(bodies(&ready(&store, "alpha").await, "alpha").await.is_empty());
+    assert!(
+        bodies(&ready(&store, "alpha").await, "alpha")
+            .await
+            .is_empty()
+    );
     let record = store.health().last_recovery.unwrap();
     assert_eq!(record.restored_from_ms, None);
     assert!(!record.moved_aside.is_empty());
@@ -169,7 +192,10 @@ async fn a_database_of_a_newer_store_is_left_alone() {
     }
     let before = std::fs::read(&main).unwrap();
     let store = start(root.path(), alpha());
-    until("it is reported", || store.health().detail.contains("newer version")).await;
+    until("it is reported", || {
+        store.health().detail.contains("newer version")
+    })
+    .await;
     assert!(store.namespace("alpha").ready().is_err());
     assert!(store.shutdown(SOON).await);
     assert_eq!(std::fs::read(&main).unwrap(), before);
@@ -196,7 +222,10 @@ async fn damage_at_run_time_is_judged_by_a_check() {
     store.snapshot().await.result.unwrap();
     std::fs::remove_file(main_file(root.path())).unwrap();
     until("a recovery", || {
-        store.health().last_recovery.is_some_and(|record| record.restored_from_ms.is_some())
+        store
+            .health()
+            .last_recovery
+            .is_some_and(|record| record.restored_from_ms.is_some())
     })
     .await;
     assert_eq!(bodies(&ready_again(&store).await, "alpha").await, ["one"]);
@@ -225,9 +254,15 @@ async fn endless_false_alarms_end() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(store.health().detail.contains("does not confirm"), "{:?}", store.health());
+    assert!(
+        store.health().detail.contains("does not confirm"),
+        "{:?}",
+        store.health()
+    );
     let other = start(root.path(), vec![notes("beta", Overflow::Refuse)]);
-    add(&ready(&other, "beta").await, "beta", "unaffected").await.unwrap();
+    add(&ready(&other, "beta").await, "beta", "unaffected")
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -242,7 +277,9 @@ async fn snapshots_are_periodic_limited_and_verified() {
         Store::start(config.clone(), alpha()),
         Store::start(config, vec![notes("beta", Overflow::Refuse)]),
     ];
-    add(&ready(&stores[0], "alpha").await, "alpha", "one").await.unwrap();
+    add(&ready(&stores[0], "alpha").await, "alpha", "one")
+        .await
+        .unwrap();
     let list = || -> Vec<PathBuf> {
         std::fs::read_dir(root.path().join("snapshots"))
             .into_iter()
@@ -267,14 +304,20 @@ async fn snapshots_are_periodic_limited_and_verified() {
             name.strip_prefix("she3list-").unwrap().parse().unwrap()
         })
         .collect();
-    assert!(stamps.windows(2).all(|pair| pair[1] - pair[0] >= 200), "{stamps:?}");
+    assert!(
+        stamps.windows(2).all(|pair| pair[1] - pair[0] >= 200),
+        "{stamps:?}"
+    );
 
     // A snapshot that fails its check never gets a name, and is reported.
     faults.always(Fault::DamageSnapshot);
     let record = stores[0].snapshot().await;
     assert!(record.result.is_err(), "{record:?}");
     until("the failure is visible to every process", || {
-        stores[1].health().last_snapshot.is_some_and(|last| last.result.is_err())
+        stores[1]
+            .health()
+            .last_snapshot
+            .is_some_and(|last| last.result.is_err())
     })
     .await;
     faults.clear();
@@ -287,11 +330,17 @@ async fn snapshots_are_periodic_limited_and_verified() {
 async fn files_are_private_and_links_are_refused() {
     let root = tempfile::tempdir().unwrap();
     let store = start(root.path(), alpha());
-    add(&ready(&store, "alpha").await, "alpha", "one").await.unwrap();
+    add(&ready(&store, "alpha").await, "alpha", "one")
+        .await
+        .unwrap();
     for entry in std::fs::read_dir(root.path()).unwrap() {
         let entry = entry.unwrap();
         let mode = entry.metadata().unwrap().mode() & 0o777;
-        assert!(mode == 0o600 || mode == 0o700, "{:?} {mode:o}", entry.file_name());
+        assert!(
+            mode == 0o600 || mode == 0o700,
+            "{:?} {mode:o}",
+            entry.file_name()
+        );
     }
     assert!(store.shutdown(SOON).await);
     let main = main_file(root.path());
@@ -300,9 +349,19 @@ async fn files_are_private_and_links_are_refused() {
     std::os::unix::fs::symlink(&real, &main).unwrap();
     let before = std::fs::read(&real).unwrap();
     let store = start(root.path(), alpha());
-    until("it is refused", || !store.health().detail.is_empty() && !store.health().open).await;
+    until("it is refused", || {
+        !store.health().detail.is_empty() && !store.health().open
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(store.namespace("alpha").ready().is_err());
-    assert_eq!(std::fs::read(&real).unwrap(), before, "never written through a link");
-    assert!(std::fs::symlink_metadata(&main).unwrap().is_symlink(), "left in place");
+    assert_eq!(
+        std::fs::read(&real).unwrap(),
+        before,
+        "never written through a link"
+    );
+    assert!(
+        std::fs::symlink_metadata(&main).unwrap().is_symlink(),
+        "left in place"
+    );
 }

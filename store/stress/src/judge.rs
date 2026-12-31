@@ -10,7 +10,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use store::Store;
 use turso::core::{Connection, Value};
 
 /// What a file must contain.
@@ -38,9 +37,10 @@ pub fn judge(options: &Options, damaged_at: Option<i64>) -> Vec<String> {
     }
     let mut lost = None;
     if options.layer == Layer::Store {
-        let recovery = Store::start(store_layer::config(&options.data()), Vec::new())
-            .health()
-            .last_recovery;
+        // The store must be gone before the bare engine opens the file: that
+        // one knows nothing of the store's locks.
+        let recovery =
+            store_layer::with_store(&options.data(), |store| store.health().last_recovery);
         match (damaged_at, recovery) {
             (None, None) => {}
             (None, Some(record)) => problems.push(format!("a recovery without damage: {record:?}")),
@@ -72,7 +72,14 @@ pub fn judge(options: &Options, damaged_at: Option<i64>) -> Vec<String> {
     snapshots.sort();
     for path in snapshots {
         let name = format!("{:?}", path.file_name().unwrap_or_default());
-        judge_file(options, &path, false, &name, Expect::Snapshot, &mut problems);
+        judge_file(
+            options,
+            &path,
+            false,
+            &name,
+            Expect::Snapshot,
+            &mut problems,
+        );
     }
     problems
 }
@@ -92,19 +99,31 @@ fn judge_file(
         Err(error) => return problems.push(format!("{name}: open: {error}")),
     };
     match run(&connection, "PRAGMA integrity_check", &[]) {
-        Ok(rows) if rows.len() == 1 && matches!(&rows[0][0], Value::Text(text) if text.as_str() == "ok") => {}
+        Ok(rows)
+            if rows.len() == 1
+                && matches!(&rows[0][0], Value::Text(text) if text.as_str() == "ok") => {}
         other => problems.push(format!("{name}: integrity_check: {other:?}")),
     }
     let mut totals = Totals::default();
     for worker in 0..options.workers {
-        judge_worker(options, &connection, worker, expect, &mut totals, |problem| {
-            problems.push(format!("{name}: worker {worker}: {problem}"));
-        });
+        judge_worker(
+            options,
+            &connection,
+            worker,
+            expect,
+            &mut totals,
+            |problem| {
+                problems.push(format!("{name}: worker {worker}: {problem}"));
+            },
+        );
     }
     let pages = integer(&connection, "PRAGMA page_count").unwrap_or(-1);
     match expect {
         Expect::Everything { .. } => println!("judged {name}: {totals:?} pages={pages}"),
-        Expect::Snapshot => println!("judged snapshot {name}: present={} pages={pages}", totals.present),
+        Expect::Snapshot => println!(
+            "judged snapshot {name}: present={} pages={pages}",
+            totals.present
+        ),
     }
 }
 
@@ -147,7 +166,11 @@ fn judge_worker(
         *totals.refused.entry(kind).or_default() += count;
     }
     let (head, body) = tables(worker);
-    let heads = match run(connection, &format!("SELECT tx, rows FROM {head} ORDER BY tx"), &[]) {
+    let heads = match run(
+        connection,
+        &format!("SELECT tx, rows FROM {head} ORDER BY tx"),
+        &[],
+    ) {
         Ok(rows) => rows,
         Err(error) => {
             if let Expect::Everything { lost: None } = expect
@@ -179,20 +202,31 @@ fn judge_worker(
             if lost.is_some_and(|(from, to)| from < at && at <= to) {
                 totals.lost_by_recovery += 1;
             } else {
-                problem(format!("committed transaction {tx} LOST (committed at {at}, window {lost:?})"));
+                problem(format!(
+                    "committed transaction {tx} LOST (committed at {at}, window {lost:?})"
+                ));
             }
         }
         totals.unsure_kept += unsure.intersection(&found).count();
         totals.unsure_absent += unsure.difference(&found).count();
     }
-    for tx in found.iter().filter(|tx| !known.contains(tx) && !unsure.contains(tx)) {
+    for tx in found
+        .iter()
+        .filter(|tx| !known.contains(tx) && !unsure.contains(tx))
+    {
         problem(format!("transaction {tx} present but never committed"));
     }
     let mut parts = BTreeMap::<i64, i64>::new();
-    match run(connection, &format!("SELECT tx, part, payload FROM {body}"), &[]) {
+    match run(
+        connection,
+        &format!("SELECT tx, part, payload FROM {body}"),
+        &[],
+    ) {
         Ok(rows) => {
             for row in rows {
-                let (Some(tx), Some(part), Value::Text(text)) = (row[0].as_int(), row[1].as_int(), &row[2]) else {
+                let (Some(tx), Some(part), Value::Text(text)) =
+                    (row[0].as_int(), row[1].as_int(), &row[2])
+                else {
                     problem(format!("malformed body {row:?}"));
                     continue;
                 };

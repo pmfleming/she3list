@@ -32,17 +32,19 @@ rustix = { version = "1.1.4", features = ["fs", "process"] }
 thiserror = "2.0.18"
 tokio = { version = "=1.54.1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1.44"
-# `turso = "=0.8.3"` alone lets Cargo put engine 0.8.4 underneath it, so the
-# engine crates are pinned too. Code only names `turso` (`turso::core`).
-turso = { version = "=0.8.3", default-features = false, features = ["mimalloc"] }
-turso_core = "=0.8.3"
-turso_ext = "=0.8.3"
-turso_macros = "=0.8.3"
-turso_parser = "=0.8.3"
-turso_sdk_kit = "=0.8.3"
-turso_sdk_kit_macros = "=0.8.3"
-turso_sync_engine = "=0.8.3"
-turso_sync_sdk_kit = "=0.8.3"
+# One engine version for everything that opens the file. `turso = "=0.8.4"`
+# alone lets Cargo put a newer engine underneath it, so the engine crates are
+# pinned too. Code only names `turso` (`turso::core`). To move on, change every
+# line and run the tests, the canaries in `tests/turso_facts.rs` among them.
+turso = { version = "=0.8.4", default-features = false, features = ["mimalloc"] }
+turso_core = "=0.8.4"
+turso_ext = "=0.8.4"
+turso_macros = "=0.8.4"
+turso_parser = "=0.8.4"
+turso_sdk_kit = "=0.8.4"
+turso_sdk_kit_macros = "=0.8.4"
+turso_sync_engine = "=0.8.4"
+turso_sync_sdk_kit = "=0.8.4"
 
 [dev-dependencies]
 # Enables the fault-injecting double for this crate's own tests.

@@ -13,7 +13,10 @@ pub enum Plan {
 
 /// `recorded` is the version the file holds (0 for a new namespace) and
 /// `known` the versions this program can apply, in the order it lists them.
-#[allow(clippy::len_zero, reason = "`is_empty` on a slice has no model in Aeneas")]
+#[allow(
+    clippy::len_zero,
+    reason = "`is_empty` on a slice has no model in Aeneas"
+)]
 pub fn plan(recorded: u32, known: &[u32]) -> Plan {
     if known.len() == 0 {
         return Plan::Malformed;
