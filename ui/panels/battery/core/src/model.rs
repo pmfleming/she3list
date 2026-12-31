@@ -104,7 +104,8 @@ pub fn kind(want: &Want) -> Kind {
 pub struct Errand {
     /// The request.
     pub ask: Ask,
-    /// It was answered, and a message has to show it.
+    /// It was answered, and a message has to show it, or that the daemon is not at it any
+    /// more.
     pub said: bool,
     /// The wait ends here. `None` while the daemon says that it is at it.
     pub until: Option<u64>,

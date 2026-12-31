@@ -369,7 +369,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.used.none` | "Nothing used", "being added up" and "not available" are not the same. | |
 | `battery.ask.one` | Of each kind one change is under way at a time. | P |
 | `battery.ask.offered` | A command that is offered does something, and one that is not offered asks for nothing. | P |
-| `battery.ask.truth` | A change is said to be done only when the daemon has told it. | P |
+| `battery.ask.truth` | A change is said to be done only when the daemon has told it. Locking and sleeping are done when it has answered so and is not at it any more; the one without the other says nothing. | P |
 | `battery.ask.end` | Everything that is under way comes to an end, also when no answer comes. | P |
 | `battery.ask.unknown` | When no answer comes, that is what the panel says, and it does not ask again by itself. | P |
 | `battery.ask.again` | Trying again asks for the same thing, and leaving it changes nothing. | P |

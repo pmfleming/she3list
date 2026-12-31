@@ -183,10 +183,10 @@ fn some_told() -> impl Strategy<Value = Told> {
         proptest::option::weighted(0.15, some_rest()),
         (any::<bool>(), 0..25u32, 0..400u32),
         proptest::option::weighted(0.25, prop_oneof![9 => 0..90u32, 1 => Just(u32::MAX)]),
-        any::<bool>(),
+        (any::<bool>(), any::<bool>()),
     )
         .prop_map(
-            |(can, awake, blocked, doing, reserve, counts, spared)| Sleep {
+            |(can, awake, blocked, doing, reserve, counts, (spared, password))| Sleep {
                 suspend: can.0,
                 hibernate: can.1,
                 awake,
@@ -195,7 +195,7 @@ fn some_told() -> impl Strategy<Value = Told> {
                     why: text("Copying"),
                 }),
                 doing,
-                password: false,
+                password: password && doing.is_some(),
                 reserve: Reserve {
                     on: reserve.0,
                     at: reserve.1,
@@ -768,6 +768,13 @@ proptest! {
                 prop_assert!(matches!(event, Event::News(_) | Event::Does(_)
                     | Event::Answer(..) | Event::Serves(_)));
                 prop_assert!(!m.is_busy(kind(&want)));
+                // Of these no message tells what became of them.
+                let answered = matches!(event, Event::Answer(_, Reply::Done) | Event::Serves(_))
+                    || before.errand(Kind::Rest).is_some_and(|it| it.said);
+                if let Want::Rest(rest) = want {
+                    let doing = m.sleep.as_ref().and_then(|it| it.doing);
+                    prop_assert!(answered && doing != Some(rest));
+                }
             }
             // battery.draft.leaves
             if matches!(event, Event::PutBack) {

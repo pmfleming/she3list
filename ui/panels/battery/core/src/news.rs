@@ -270,9 +270,9 @@ impl Model {
             if let Some(errand) = self.errands.get(i) {
                 match errand.ask.want {
                     Want::Read | Want::Past | Want::Used(_) => {}
-                    _ => left.push(Errand {
+                    want => left.push(Errand {
                         ask: errand.ask,
-                        said: true,
+                        said: errand.said || kind(&want) != Kind::Rest,
                         until: Some(match errand.until {
                             Some(until) if until < shown => until,
                             _ => shown,
@@ -398,7 +398,7 @@ impl Model {
             return;
         };
         let want = errand.ask.want;
-        // Nobody tells by a message that this was done.
+        // No message tells what became of these.
         let ends = match want {
             Want::Read | Want::Past | Want::Used(_) | Want::Rest(_) => true,
             _ => false,
@@ -411,6 +411,16 @@ impl Model {
             }
             self.look_at_errands(turn);
             return;
+        }
+        if let (Want::Rest(rest), Reply::Done, Some(sleep)) = (want, reply, &self.sleep) {
+            if sleep.doing == Some(rest) {
+                // It is done when a message shows that the daemon is not at it any more.
+                if let Some(errand) = self.errands.get_mut(place) {
+                    errand.said = true;
+                    errand.until = None;
+                }
+                return;
+            }
         }
         self.take_errand(place);
         match (want, reply) {
@@ -502,7 +512,9 @@ impl Model {
         }
     }
 
-    /// Ends what a message shows as done, and what the daemon was at and is not any more.
+    /// Ends what a message shows as done. What the daemon was at and is not any more may as
+    /// well have been refused, by itself or by a question for a password: its answer says
+    /// so, and has a moment to come.
     fn look_at_errands(&mut self, turn: &mut Turn) {
         let mut doing = None;
         if let Some(sleep) = &self.sleep {
@@ -511,12 +523,18 @@ impl Model {
         let mut i = 0;
         while i < self.errands.len() {
             let mut done = false;
-            let mut runs = false;
+            // What is new about the end of the wait.
+            let mut until = None;
             if let Some(errand) = self.errands.get(i) {
                 match errand.ask.want {
                     Want::Rest(rest) => {
-                        runs = doing == Some(rest);
-                        done = !runs && errand.until.is_none();
+                        if doing == Some(rest) {
+                            until = Some(None);
+                        } else if errand.until.is_none() && errand.said {
+                            done = true;
+                        } else if errand.until.is_none() {
+                            until = Some(Some(self.now.ms.saturating_add(SHOW_MS)));
+                        }
                     }
                     want => done = self.is_shown_done(&want),
                 }
@@ -526,10 +544,8 @@ impl Model {
                     turn.says = Some(Word::Done(errand.ask.want));
                 }
             } else {
-                if runs {
-                    if let Some(errand) = self.errands.get_mut(i) {
-                        errand.until = None;
-                    }
+                if let (Some(until), Some(errand)) = (until, self.errands.get_mut(i)) {
+                    errand.until = until;
                 }
                 i = i.saturating_add(1);
             }

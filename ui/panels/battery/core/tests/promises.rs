@@ -697,7 +697,7 @@ fn no_answer_is_not_a_no() {
     assert_eq!(m.resting(), Some(Rest::Suspend));
     told.sleep.doing = None;
     let turn = m.hear(after(ANSWER_MS * 11), News::Told(told));
-    assert_eq!(turn.says, Some(Word::Done(suspend)));
+    assert_eq!((turn.says, m.due()), (None, Some(m.now.ms + SHOW_MS)));
 }
 
 /// `battery.ask.again`
@@ -990,4 +990,38 @@ fn nothing_is_opened_that_is_not_there() {
     assert_eq!(m.page, Page::First);
     m.turn_to(start(), Row::Battery, Page::First);
     assert_eq!(m.row, Row::Rest(Rest::Lock));
+}
+
+/// `battery.ask.truth`: that the daemon was at it does not say what became of it.
+#[test]
+fn what_was_begun_is_not_done_before_the_answer() {
+    let mut told = told();
+    told.sleep.hibernate = Can::Asks;
+    let mut m = panel_of(told.clone());
+    let turn = m.wish(start(), Wish::Rest(Rest::Hibernate));
+    let (ask, hibernate) = (number(&turn), want(&turn));
+    (told.sleep.doing, told.sleep.password) = (Some(Rest::Hibernate), true);
+    m.hear(after(10), News::Told(told.clone()));
+    // The question for the password was closed.
+    (told.sleep.doing, told.sleep.password) = (None, false);
+    let turn = m.hear(after(60_000), News::Told(told));
+    assert_eq!(turn.says, None);
+    let hears = |reply| m.clone().hear(after(60_010), answer(ask, reply)).says;
+    assert_eq!(hears(Reply::Done), Some(Word::Done(hibernate)));
+    let refused = Some(Word::Failed(hibernate, false));
+    assert_eq!(hears(Reply::Refused), refused);
+    let turn = m.pass(after(60_000 + SHOW_MS));
+    assert_eq!(turn.says, Some(Word::Failed(hibernate, true)));
+    // It has answered, but is still at it.
+    let mut m = panel();
+    let turn = m.wish(start(), Wish::Rest(Rest::Lock));
+    let (ask, lock) = (number(&turn), want(&turn));
+    let mut told = common::told();
+    told.sleep.doing = Some(Rest::Lock);
+    m.hear(after(10), News::Told(told.clone()));
+    assert_eq!(m.hear(after(20), answer(ask, Reply::Done)).says, None);
+    assert_eq!(m.pass(after(ANSWER_MS * 10)).says, None);
+    told.sleep.doing = None;
+    let turn = m.hear(after(ANSWER_MS * 11), News::Told(told));
+    assert_eq!(turn.says, Some(Word::Done(lock)));
 }
