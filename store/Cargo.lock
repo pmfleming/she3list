@@ -1690,6 +1690,9 @@ dependencies = [
 [[package]]
 name = "store-logic"
 version = "0.1.0"
+dependencies = [
+ "tv-contract",
+]
 
 [[package]]
 name = "store-stress"
@@ -2147,6 +2150,27 @@ dependencies = [
  "turso_sdk_kit_macros",
  "turso_sync_engine",
 ]
+
+[[package]]
+name = "tv-contract"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "tv-contract-syntax",
+]
+
+[[package]]
+name = "tv-contract-syntax"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+ "tv-policy",
+]
+
+[[package]]
+name = "tv-policy"
+version = "0.1.0"
 
 [[package]]
 name = "twox-hash"

@@ -1,5 +1,7 @@
 //! When the shared log is moved into the database file.
 
+use tv_contract::contract;
+
 /// Four megabytes: a few seconds of heavy writing, weeks of quiet use.
 pub const WORTH_IT: u64 = 4 << 20;
 pub const OVERDUE: u64 = 32 << 20;
@@ -19,6 +21,16 @@ pub enum Emptying {
     CloseEverywhere,
 }
 
+#[contract(
+    id = "store.log.thresholds",
+    promise = "A log shorter than four megabytes is left alone, and only one of 256 megabytes or more makes the processes close the file.",
+    statement = r#"
+        ∀ (n : Std.U64),
+          (log.emptying n = .ok .Leave ↔ n.val < 4194304) ∧
+            (log.emptying n = .ok .CloseEverywhere ↔ 268435456 ≤ n.val)
+    "#,
+    tier = T4,
+)]
 pub fn emptying(log_bytes: u64) -> Emptying {
     if log_bytes < WORTH_IT {
         Emptying::Leave

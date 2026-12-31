@@ -59,7 +59,8 @@ workspace = true
 [profile.dev.package."*"]
 opt-level = 2
 
-# Proofs about the pure core hold only for builds that check for overflow. A
-# profile counts only in the workspace root, so she3list's must repeat this.
+# The proofs are about code that stops at an overflow. A profile counts only in
+# the workspace root, so she3list's must repeat this; `store-logic` refuses to
+# compile without it (`require_overflow_checks!`).
 [profile.release.package.store-logic]
 overflow-checks = true

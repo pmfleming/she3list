@@ -1,5 +1,7 @@
 //! Which migrations a namespace still needs.
 
+use tv_contract::contract;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Plan {
     /// Run the migrations from this index to the end of the list, in order.
@@ -16,6 +18,27 @@ pub enum Plan {
 #[allow(
     clippy::len_zero,
     reason = "`is_empty` on a slice has no model in Aeneas"
+)]
+#[contract(
+    id = "store.migration.runs_what_is_missing",
+    promise = "There is always an answer, and migrations start with the first one the file has not had, and only from a list numbered 1, 2, 3, and so on.",
+    statement = r#"
+        ∀ (recorded : Std.U32) (known : Aeneas.Std.Slice Std.U32),
+          ∃ p, migration.plan recorded known = .ok p ∧
+            ∀ i, p = .RunFrom i →
+              i.val = recorded.val ∧ i.val ≤ known.val.length ∧
+                ∀ k v, known.val[k]? = some v → v.val = k + 1
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.migration.newer_is_left_alone",
+    promise = "A file with a version this program does not know is left alone.",
+    statement = r#"
+        ∀ (recorded : Std.U32) (known : Aeneas.Std.Slice Std.U32) (i : Std.Usize),
+          known.val.length < recorded.val → migration.plan recorded known ≠ .ok (.RunFrom i)
+    "#,
+    tier = T4,
 )]
 pub fn plan(recorded: u32, known: &[u32]) -> Plan {
     if known.len() == 0 {

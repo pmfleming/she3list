@@ -4,6 +4,8 @@
 //! `apply` takes one of them, so nothing that happens to one namespace can
 //! change another.
 
+use tv_contract::contract;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Waiting {
     /// The file has not been opened yet.
@@ -82,6 +84,43 @@ pub const NEW: Namespace = Namespace {
     state: State::Waiting(Waiting::Opening),
 };
 
+#[contract(
+    id = "store.life.fenced_stays",
+    promise = "A namespace fenced by an uncertain write stays fenced, whatever happens, until its service asks for a reopen.",
+    statement = r#"
+        ∀ (o : Bool) (e : lifecycle.Event), e ≠ .ReopenRequested →
+          ∃ n, lifecycle.apply ⟨o, .Fenced⟩ e = .ok n ∧ n.state = .Fenced
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.life.disabled_stays",
+    promise = "A disabled namespace stays disabled, with the same reason, until its service asks for a reopen.",
+    statement = r#"
+        ∀ (o : Bool) (r : lifecycle.Refusal) (e : lifecycle.Event), e ≠ .ReopenRequested →
+          ∃ n, lifecycle.apply ⟨o, .Disabled r⟩ e = .ok n ∧ n.state = .Disabled r
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.life.usable_only_when_prepared",
+    promise = "A namespace becomes usable in one way only: its owner has prepared its tables.",
+    statement = r#"
+        ∀ (n m : lifecycle.Namespace) (e : lifecycle.Event),
+          lifecycle.usable n = .ok false → lifecycle.apply n e = .ok m →
+            lifecycle.usable m = .ok true → e = .Prepared ∧ n.owned = true
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.life.uncertain_is_unusable",
+    promise = "After an uncertain write the namespace cannot be used.",
+    statement = r#"
+        ∀ (n m : lifecycle.Namespace),
+          lifecycle.apply n .UncertainWrite = .ok m → lifecycle.usable m = .ok false
+    "#,
+    tier = T4,
+)]
 pub fn apply(current: Namespace, event: Event) -> Namespace {
     let Namespace { owned, state } = current;
     match event {
@@ -152,6 +191,14 @@ pub fn apply(current: Namespace, event: Event) -> Namespace {
 }
 
 /// Whether the service may read and write now.
+#[contract(
+    id = "store.life.usable_needs_ownership",
+    promise = "A namespace can be used only by the process that holds its ownership lock.",
+    statement = r#"
+        ∀ (n : lifecycle.Namespace), lifecycle.usable n = .ok true → n.owned = true
+    "#,
+    tier = T4,
+)]
 pub fn usable(current: Namespace) -> bool {
     match current.state {
         State::Ok | State::Degraded(_) => current.owned,

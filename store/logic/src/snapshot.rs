@@ -1,5 +1,6 @@
 //! Which snapshot to restore, and which to delete.
 use alloc::vec::Vec;
+use tv_contract::contract;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -36,6 +37,27 @@ fn better(snapshots: &[Snapshot], best: Option<usize>, index: usize) -> bool {
 /// The newest snapshot not known to be bad: restore it if it was checked and
 /// is good, otherwise check it. An unchecked snapshot is never restored, and an
 /// older one never while a newer one might still do.
+#[contract(
+    id = "store.snapshot.restores_newest_good",
+    promise = "There is always an answer, and a snapshot is restored only if it was checked and is good, and only if every newer one is bad.",
+    statement = r#"
+        ∀ (s : Aeneas.Std.Slice snapshot.Snapshot),
+          ∃ c, snapshot.choose s = .ok c ∧
+            ∀ i, c = .Restore i →
+              ∃ x, s.val[i.val]? = some x ∧ x.verdict = .Good ∧
+                ∀ y ∈ s.val, x.taken_ms.val < y.taken_ms.val → y.verdict = .Bad
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.snapshot.empty_only_when_all_bad",
+    promise = "The store starts empty only if every snapshot is known to be bad.",
+    statement = r#"
+        ∀ (s : Aeneas.Std.Slice snapshot.Snapshot),
+          snapshot.choose s = .ok .NoneUsable ↔ ∀ y ∈ s.val, y.verdict = .Bad
+    "#,
+    tier = T4,
+)]
 pub fn choose(snapshots: &[Snapshot]) -> Choice {
     let mut best: Option<usize> = None;
     let mut index = 0;
@@ -72,6 +94,19 @@ fn newer_than(taken_ms: &[i64], index: usize) -> usize {
 
 /// The snapshots to delete so that the newest `keep` stay (at least one does).
 /// Called only after a new snapshot has been verified and published.
+#[contract(
+    id = "store.snapshot.newest_stay",
+    promise = "Exactly the configured number of snapshots stays, at least one, and none that is deleted is newer than one that stays.",
+    statement = r#"
+        ∀ (t : Aeneas.Std.Slice Std.I64) (keep : Std.Usize),
+          ∃ v, snapshot.expired t keep = .ok v ∧
+            v.val.Nodup ∧ (∀ i ∈ v.val, i.val < t.val.length) ∧
+            v.val.length = t.val.length - max 1 keep.val ∧
+            ∀ i ∈ v.val, ∀ j < t.val.length, (∀ k ∈ v.val, k.val ≠ j) →
+              ∀ x y, t.val[i.val]? = some x → t.val[j]? = some y → x.val ≤ y.val
+    "#,
+    tier = T4,
+)]
 pub fn expired(taken_ms: &[i64], keep: usize) -> Vec<usize> {
     let keep = if keep == 0 { 1 } else { keep };
     let mut result = Vec::new();

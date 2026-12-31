@@ -1,12 +1,32 @@
 //! How much of a table may stay.
 
+use tv_contract::contract;
+
 /// How many of the oldest rows must go so that at most `limit` remain.
+#[contract(
+    id = "store.retention.excess_rows",
+    promise = "A sweep deletes as many rows as exceed the limit, and none if none do.",
+    statement = r#"
+        ∀ (rows limit : Std.U64),
+          ∃ n, retention.excess_rows rows limit = .ok n ∧ n.val = rows.val - limit.val
+    "#,
+    tier = T4,
+)]
 pub fn excess_rows(rows: u64, limit: u64) -> u64 {
     rows.saturating_sub(limit)
 }
 
 /// Rows stamped before the result are too old. Never later than `now_ms`, so a
 /// row stamped now or in the future is never too old.
+#[contract(
+    id = "store.retention.fresh_rows_stay",
+    promise = "A row stamped now or later is never too old.",
+    statement = r#"
+        ∀ (now : Std.I64) (age : Std.U64),
+          ∃ t, retention.oldest_kept now age = .ok t ∧ t.val ≤ now.val
+    "#,
+    tier = T4,
+)]
 pub fn oldest_kept(now_ms: i64, max_age_ms: u64) -> i64 {
     if max_age_ms > i64::MAX as u64 {
         i64::MIN

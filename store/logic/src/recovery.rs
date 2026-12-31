@@ -6,6 +6,8 @@
 //! exclusively proves that nobody else does. The *marker* is a small file that
 //! says recovery is needed.
 
+use tv_contract::contract;
+
 /// How the opener, who holds the gate, got the session lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Session {
@@ -51,6 +53,44 @@ pub enum Action {
     LeaveAlone,
 }
 
+#[contract(
+    id = "store.recovery.only_alone_replaces",
+    promise = "The database file is moved or replaced only by a process that has proved that nobody else has it open.",
+    statement = r#"
+        ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
+            (a : recovery.Action),
+          recovery.open_action s m f c = .ok a → recovery.replaces_file a = .ok true → s = .Exclusive
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.recovery.only_unreadable_is_replaced",
+    promise = "A database that is there is replaced only after a check has found it unreadable.",
+    statement = r#"
+        ∀ (s : recovery.Session) (m : Bool) (c : recovery.Check) (a : recovery.Action),
+          recovery.open_action s m .Present c = .ok a → recovery.replaces_file a = .ok true →
+            c = .Unreadable
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.recovery.nobody_joins",
+    promise = "Once recovery was asked for, nobody joins the processes that still have the file open.",
+    statement = r#"
+        ∀ (f : recovery.MainFile) (c : recovery.Check),
+          recovery.open_action .Shared true f c = .ok .StandBack
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.recovery.first_opens_checked",
+    promise = "The first process to open the file does so only after a complete check.",
+    statement = r#"
+        ∀ (m b : Bool) (f : recovery.MainFile) (c : recovery.Check),
+          recovery.open_action .Exclusive m f c = .ok (.Open b) → f = .Present ∧ c = .Sound ∧ b = m
+    "#,
+    tier = T4,
+)]
 pub fn open_action(session: Session, marker: bool, file: MainFile, check: Check) -> Action {
     match session {
         Session::Shared => match (marker, file) {
@@ -99,6 +139,23 @@ pub enum EngineRule {
 /// Whether this process may open the file with its engine. `same_version` says
 /// that the recorded version, which the last process to have the file alone
 /// wrote down, is this process's own.
+#[contract(
+    id = "store.engine.same_or_out",
+    promise = "A process joins others on the file only with the engine version they use.",
+    statement = r#"
+        ∀ (f : recovery.MainFile) (same : Bool),
+          recovery.engine_rule .Shared f same = .ok .Go ↔ same = true
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.engine.copy_before_upgrade",
+    promise = "A database written by another engine version is copied and verified before this one opens it.",
+    statement = r#"
+        recovery.engine_rule .Exclusive .Present false = .ok .SnapshotFirst
+    "#,
+    tier = T4,
+)]
 pub fn engine_rule(session: Session, file: MainFile, same_version: bool) -> EngineRule {
     match (session, file, same_version) {
         (_, _, true) => EngineRule::Go,
@@ -119,6 +176,14 @@ pub enum Suspicion {
 
 /// This process met corruption, and `unconfirmed` earlier alarms of its own
 /// ended with a sound file.
+#[contract(
+    id = "store.recovery.alarms_are_bounded",
+    promise = "A process may raise only a fixed number of false alarms.",
+    statement = r#"
+        ∀ (u l : Std.U32), recovery.suspect u l = .ok .AskForRecovery ↔ u.val < l.val
+    "#,
+    tier = T4,
+)]
 pub fn suspect(unconfirmed: u32, limit: u32) -> Suspicion {
     if unconfirmed < limit {
         Suspicion::AskForRecovery

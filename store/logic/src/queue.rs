@@ -1,5 +1,7 @@
 //! Admission to a namespace's write queue, and whose turn it is.
 
+use tv_contract::contract;
+
 /// What a full queue does. Chosen once, when the namespace is registered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
@@ -26,6 +28,34 @@ pub enum Admission {
 }
 
 /// Decide about one incoming job, given what is queued now.
+#[contract(
+    id = "store.queue.accepted_fits",
+    promise = "An accepted job never takes the queue past its limits.",
+    statement = r#"
+        ∀ (rule : queue.Overflow) (l : queue.Limits) (jobs : Std.Usize) (bytes incoming : Std.U64),
+          queue.admit rule l jobs bytes incoming = .ok .Accept →
+            jobs.val < l.jobs.val ∧ bytes.val + incoming.val ≤ l.bytes.val
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.queue.refuse_never_drops",
+    promise = "A namespace that chose to be told of failures never loses a queued write to make room.",
+    statement = r#"
+        ∀ (l : queue.Limits) (jobs : Std.Usize) (bytes incoming : Std.U64),
+          queue.admit .Refuse l jobs bytes incoming ≠ .ok .DropOldest
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.queue.admit_answers",
+    promise = "Every job gets an answer; the arithmetic cannot overflow.",
+    statement = r#"
+        ∀ (rule : queue.Overflow) (l : queue.Limits) (jobs : Std.Usize) (bytes incoming : Std.U64),
+          ∃ a, queue.admit rule l jobs bytes incoming = .ok a
+    "#,
+    tier = T4,
+)]
 pub fn admit(rule: Overflow, limits: Limits, jobs: usize, bytes: u64, incoming: u64) -> Admission {
     if incoming > limits.bytes || limits.jobs == 0 {
         return Admission::RefuseTooLarge;
@@ -57,6 +87,28 @@ fn first_with_work(has_work: &[bool], from: usize, to: usize) -> Option<usize> {
 /// The next namespace to serve: the first one with work after `last`, going
 /// round. A namespace with work therefore waits for at most one turn of each
 /// of the others.
+#[contract(
+    id = "store.queue.turn_has_work",
+    promise = "If any namespace has work, one that has work is served.",
+    statement = r#"
+        ∀ (w : Aeneas.Std.Slice Bool) (last : Std.Usize),
+          ∃ t, queue.next_turn w last = .ok t ∧
+            (∀ i, t = some i → w.val[i.val]? = some true) ∧
+            (t = none → ∀ b ∈ w.val, b = false)
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.queue.turns_go_round",
+    promise = "Turns go round: no namespace with work stands between the last one served and the next, so none waits for more than one turn of each other.",
+    statement = r#"
+        ∀ (w : Aeneas.Std.Slice Bool) (last i : Std.Usize) (j : Nat),
+          queue.next_turn w last = .ok (some i) → last.val < w.val.length → w.val[j]? = some true →
+            (i.val + w.val.length - last.val - 1) % w.val.length ≤
+              (j + w.val.length - last.val - 1) % w.val.length
+    "#,
+    tier = T4,
+)]
 pub fn next_turn(has_work: &[bool], last: usize) -> Option<usize> {
     let count = has_work.len();
     let after = if last < count { last + 1 } else { 0 };
@@ -77,6 +129,14 @@ pub enum AfterBusy {
 /// Another process held the write lock for the whole bounded wait, so the
 /// transaction never began. Data that may be dropped may also wait in its
 /// bounded queue; data that may not be lost silently is reported at once.
+#[contract(
+    id = "store.queue.busy_is_reported",
+    promise = "When another process keeps the file busy, a write that must not be lost silently is reported to its caller.",
+    statement = r#"
+        ∀ (resumable : Bool), queue.after_busy .Refuse resumable = .ok .Report
+    "#,
+    tier = T4,
+)]
 pub fn after_busy(rule: Overflow, resumable: bool) -> AfterBusy {
     match rule {
         Overflow::DropOldest if resumable => AfterBusy::KeepQueued,

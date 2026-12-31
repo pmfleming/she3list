@@ -1,5 +1,7 @@
 //! What may be said about a transaction once its last statement has run.
 
+use tv_contract::contract;
+
 /// What happened to one closing statement (`COMMIT` or `ROLLBACK`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -18,6 +20,25 @@ pub enum Settled {
 
 /// `Committed` only for a successful `COMMIT`; `RolledBack` only when no
 /// `COMMIT` was ever sent and `ROLLBACK` succeeded; otherwise `Uncertain`.
+#[contract(
+    id = "store.commit.committed",
+    promise = "A transaction is reported as stored if and only if its COMMIT succeeded.",
+    statement = r#"
+        ∀ (c r : commit.Step), commit.settle c r = .ok .Committed ↔ c = .Succeeded
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.commit.rolled_back",
+    promise = "A transaction is reported as not stored only if no COMMIT was sent and the ROLLBACK succeeded; everything else is uncertain.",
+    statement = r#"
+        ∀ (c r : commit.Step),
+          (commit.settle c r = .ok .RolledBack ↔ c = .NotTried ∧ r = .Succeeded) ∧
+            (commit.settle c r = .ok .Uncertain ↔
+              c ≠ .Succeeded ∧ ¬(c = .NotTried ∧ r = .Succeeded))
+    "#,
+    tier = T4,
+)]
 pub fn settle(committing: Step, undoing: Step) -> Settled {
     match (committing, undoing) {
         (Step::Succeeded, _) => Settled::Committed,
