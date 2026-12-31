@@ -3,9 +3,8 @@ mod common;
 use common::*;
 use std::time::{Duration, Instant};
 use store::{
-    Overflow, ReadError, ReadOnly, Refusal, Registration, State, Store, TableLimit, Why,
-    WriteError, sql,
-    testing::{Fault, TestStore, quick_config},
+    Overflow, ReadError, Refusal, Registration, Store, TableLimit, Why, WriteError, sql,
+    testing::{Fault, Faults, TestStore},
 };
 
 fn refusal(store: &Store, name: &str) -> Option<Refusal> {
@@ -52,15 +51,17 @@ async fn each_namespace_migrates_alone_and_a_failure_stays_inside_it() {
     let alpha = ready(&store, "alpha").await;
     add(&alpha, "alpha", "works").await.unwrap();
     assert_eq!(bodies(&alpha, "alpha").await, ["works"]);
-    assert_eq!(refusal(&store, "bad"), Some(Refusal::MigrationFailed));
-    assert_eq!(refusal(&store, "reach"), Some(Refusal::MigrationFailed));
-    assert_eq!(refusal(&store, "unnamed"), Some(Refusal::SchemaRejected));
-    assert_eq!(refusal(&store, "unlimited"), Some(Refusal::SchemaRejected));
-    assert_eq!(refusal(&store, "ending"), Some(Refusal::MigrationFailed));
-    assert_eq!(
-        refusal(&store, "not_valid"),
-        Some(Refusal::RegistrationInvalid)
-    );
+    for (name, why) in [
+        ("bad", Refusal::MigrationFailed),
+        ("reach", Refusal::MigrationFailed),
+        ("unnamed", Refusal::SchemaRejected),
+        ("unlimited", Refusal::SchemaRejected),
+        ("ending", Refusal::MigrationFailed),
+        ("not_valid", Refusal::RegistrationInvalid),
+    ] {
+        until(name, || refusal(&store, name).is_some()).await;
+        assert_eq!(refusal(&store, name), Some(why), "{name}");
+    }
     // The first of the two migrations was undone together with the second.
     assert!(store.shutdown(SOON).await);
     let fixed = Registration::new("bad", "bad", Overflow::Refuse)
@@ -99,7 +100,10 @@ async fn migrations_continue_from_the_recorded_version_and_a_newer_file_is_left_
     let mut impostor = notes("beta", Overflow::Refuse);
     let store = start(root.path(), vec![first, impostor.clone()]);
     ready(&store, "beta").await;
-    assert_eq!(refusal(&store, "alpha"), Some(Refusal::SchemaNewer));
+    until("the newer schema is refused", || {
+        refusal(&store, "alpha") == Some(Refusal::SchemaNewer)
+    })
+    .await;
     assert!(store.shutdown(SOON).await);
 
     impostor.identity = "somebody else";
@@ -114,7 +118,11 @@ async fn migrations_continue_from_the_recorded_version_and_a_newer_file_is_left_
 #[tokio::test]
 async fn a_service_starts_without_its_store_and_gets_it_later() {
     let started = Instant::now();
-    let test = TestStore::unavailable(vec![notes("alpha", Overflow::Refuse)]);
+    let test = {
+        let faults = Faults::default();
+        faults.always(Fault::Open);
+        TestStore::with(files(), vec![notes("alpha", Overflow::Refuse)], faults)
+    };
     let handle = test.store.namespace("alpha");
     let error = handle.ready().err().expect("unavailable");
     assert!(started.elapsed() < Duration::from_millis(500));
@@ -159,10 +167,7 @@ async fn an_unsafe_directory_is_refused() {
     std::fs::create_dir(&elsewhere).unwrap();
     let linked = root.path().join("linked");
     std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
-    let store = Store::start(
-        quick_config(&linked),
-        vec![notes("alpha", Overflow::Refuse)],
-    );
+    let store = Store::start(config(&linked), vec![notes("alpha", Overflow::Refuse)]);
     until("the reason is shown", || {
         store.health().detail.contains("symlink")
     })
@@ -171,52 +176,24 @@ async fn an_unsafe_directory_is_refused() {
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
 
+/// Asking for a reopen does not get an impossible namespace past its check.
 #[tokio::test]
-async fn one_writing_owner_and_any_number_of_readers() {
+async fn an_invalid_registration_stays_off() {
     let root = tempfile::tempdir().unwrap();
-    let owner = start(root.path(), vec![notes("alpha", Overflow::Refuse)]);
-    add(&ready(&owner, "alpha").await, "alpha", "one")
+    let invalid = Registration::new("../reach", "x", Overflow::Refuse);
+    let twice = || notes("alpha", Overflow::Refuse);
+    let store = start(root.path(), vec![invalid, twice(), twice()]);
+    ready(&store, "alpha").await;
+    for _ in 0..2 {
+        until("it is refused", || {
+            refusal(&store, "../reach") == Some(Refusal::RegistrationInvalid)
+        })
+        .await;
+        store.namespace("../reach").reopen();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(!root.path().join("../reach.owner.lock").exists());
+    add(&ready(&store, "alpha").await, "alpha", "works")
         .await
         .unwrap();
-    let other = start(
-        root.path(),
-        vec![
-            notes("alpha", Overflow::Refuse),
-            notes("beta", Overflow::Refuse),
-        ],
-    );
-    ready(&other, "beta").await;
-    assert_eq!(
-        other.namespace("alpha").state(),
-        Some(State::Waiting(store::Waiting::OwnedElsewhere))
-    );
-    let wanted = |identity, versions| ReadOnly {
-        name: "alpha",
-        identity,
-        versions,
-    };
-    let reader = other.reader(wanted("alpha", 1..=1));
-    let all = || sql!("SELECT body FROM alpha__notes");
-    assert_eq!(reader.query(all()).await.unwrap()[0].text(0), Some("one"));
-    assert!(matches!(
-        reader.query(sql!("DELETE FROM alpha__notes")).await,
-        Err(ReadError::NotAllowed(_))
-    ));
-    assert!(matches!(
-        reader.query(sql!("SELECT body FROM beta__notes")).await,
-        Err(ReadError::NotAllowed(_))
-    ));
-    assert_eq!(
-        other.reader(wanted("alpha", 2..=3)).query(all()).await,
-        Err(ReadError::SchemaVersion { found: 1 })
-    );
-    assert_eq!(
-        other.reader(wanted("someone", 1..=1)).query(all()).await,
-        Err(ReadError::NoSuchNamespace("alpha".into()))
-    );
-    // When the owner goes, the other takes over by itself.
-    assert!(owner.shutdown(SOON).await);
-    let alpha = ready(&other, "alpha").await;
-    add(&alpha, "alpha", "two").await.unwrap();
-    assert_eq!(bodies(&alpha, "alpha").await, ["one", "two"]);
 }

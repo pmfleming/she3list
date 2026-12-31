@@ -1,6 +1,6 @@
 [package]
 name = "store-stress"
-description = "Multi-process stress test: several OS processes, one database file, random SIGKILL"
+description = "Multi-process stress test: several OS processes, one database file or one for each namespace, random SIGKILL"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

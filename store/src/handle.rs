@@ -17,9 +17,8 @@ use tokio::sync::{Semaphore, oneshot};
 /// is where a service has to say what it does without its store.
 #[derive(Clone)]
 pub struct Namespace {
-    pub(crate) shared: Arc<Shared>,
     /// `None` when the store was never told about it.
-    pub(crate) index: Option<usize>,
+    pub(crate) place: Option<(Arc<Shared>, usize)>,
 }
 
 /// Queued work is always answered, unless the writer panicked while doing it.
@@ -45,8 +44,9 @@ fn unregistered() -> Unavailable {
 impl Namespace {
     /// The usable namespace, or the reason why there is none. Never waits.
     pub fn ready(&self) -> Result<Ready, Unavailable> {
-        let index = self.index.ok_or_else(unregistered)?;
-        let inner = self.shared.inner();
+        let (shared, index) = self.place.as_ref().ok_or_else(unregistered)?;
+        let index = *index;
+        let inner = shared.inner();
         if inner.stopped || inner.stop_by.is_some() {
             return Err(Unavailable::stopped());
         }
@@ -55,7 +55,7 @@ impl Namespace {
             return Err(slot.unavailable());
         }
         Ok(Ready {
-            shared: Arc::clone(&self.shared),
+            shared: Arc::clone(shared),
             index,
         })
     }
@@ -63,7 +63,8 @@ impl Namespace {
     /// Wait until it can be used, but no longer than `limit`. For work that
     /// can wait; never for a service's start.
     pub async fn ready_within(&self, limit: Duration) -> Result<Ready, Unavailable> {
-        let mut changes = self.shared.changes.subscribe();
+        let (shared, _) = self.place.as_ref().ok_or_else(unregistered)?;
+        let mut changes = shared.changes.subscribe();
         let wait = async {
             loop {
                 changes.borrow_and_update();
@@ -83,19 +84,19 @@ impl Namespace {
     /// Bring a fenced or disabled namespace back. After an uncertain write the
     /// service must then read its data again: the write may be there or not.
     pub fn reopen(&self) {
-        if let Some(index) = self.index {
-            self.shared.event(
-                index,
+        if let Some((shared, index)) = &self.place {
+            shared.event(
+                *index,
                 Event::ReopenRequested,
                 "the service asked for a reopen",
             );
-            self.shared.attend(|_| {});
+            shared.attend(|_| {});
         }
     }
 
     pub fn state(&self) -> Option<State> {
-        let index = self.index?;
-        Some(self.shared.inner().slots[index].core.state)
+        let (shared, index) = self.place.as_ref()?;
+        Some(shared.inner().slots[*index].core.state)
     }
 }
 
@@ -139,8 +140,9 @@ impl Ready {
     }
 
     /// Begin a transaction that reads before it writes. Its time limit runs
-    /// from the moment this returns, and nothing else in this process or any
-    /// other can write until it ends: do not wait for anything else inside.
+    /// from the moment this returns, and nobody else can write to the same file
+    /// until it ends, in this process or any other: do not wait for anything
+    /// else inside.
     pub async fn transaction(&self) -> Result<Transaction, WriteError> {
         let (granted, grant) = oneshot::channel();
         let work = Work::Transaction { granted };
@@ -217,10 +219,13 @@ impl Transaction {
     }
 }
 
-/// Reads a namespace, which may belong to another process.
+/// Reads a namespace. If all of them share one file, it may belong to another
+/// process. Otherwise only this process's own can be read, and every read of
+/// another ends with [`ReadError::OwnedElsewhere`].
 #[derive(Clone)]
 pub struct Reader {
-    pub(crate) shared: Arc<Shared>,
+    /// The file it is in, if this process may open that.
+    pub(crate) shared: Option<Arc<Shared>>,
     pub(crate) wanted: Arc<ReadOnly>,
     pub(crate) reads: Arc<Semaphore>,
 }
@@ -235,8 +240,17 @@ impl Reader {
     /// schema version are checked in the same state, every time, because its
     /// owner may be updated while this process runs.
     pub async fn query_all(&self, statements: Vec<Statement>) -> Result<Vec<Vec<Row>>, ReadError> {
+        let theirs = || ReadError::OwnedElsewhere(self.wanted.name.to_owned());
+        let shared = self.shared.as_ref().ok_or_else(theirs)?;
+        if shared.layout.only.is_some() {
+            // Registered here, but another process was first.
+            let elsewhere = State::Waiting(lifecycle::Waiting::OwnedElsewhere);
+            if shared.inner().slots[0].core.state == elsewhere {
+                return Err(theirs());
+            }
+        }
         read(
-            &self.shared,
+            shared,
             Arc::clone(&self.reads),
             self.wanted.name,
             Some(Arc::clone(&self.wanted)),

@@ -1,8 +1,8 @@
 //! Verified copies of the whole database.
 //!
-//! Any process may take one. The lock lets one do it at a time, and the names
-//! of the finished snapshots say when the last one was taken, so no process has
-//! to be in charge.
+//! Any process that has the file open may take one. The lock lets one do it at
+//! a time, and the names of the finished snapshots say when the last one was
+//! taken, so no process has to be in charge.
 use crate::{
     container,
     engine::{self, Connection, Database, Mode},
@@ -43,13 +43,14 @@ pub(crate) fn list(layout: &Layout) -> io::Result<Vec<Found>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
+    let prefix = layout.snapshot_prefix();
     let mut found = Vec::new();
     for entry in entries {
         let path = entry?.path();
         let stem = path
             .file_name()
             .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix("she3list-")?.strip_suffix(".db"));
+            .and_then(|name| name.strip_prefix(&prefix)?.strip_suffix(".db"));
         let Some(stem) = stem else { continue };
         let (stamp, before_upgrade) = match stem.split_once(BEFORE_UPGRADE) {
             Some((stamp, _)) => (stamp, true),
@@ -85,13 +86,14 @@ pub(crate) struct Taken {
 }
 
 /// Take a snapshot. `connection` has no transaction open, and the read
-/// lock is held. `None` when
-/// another process has the lock or, for a periodic one, has just taken one.
+/// lock is held. `None` when another process has the lock or, for a periodic
+/// one, has just taken one, and when the database is closed in the middle.
 pub(crate) fn take(
     layout: &Layout,
     connection: &Connection,
     keep: usize,
     only_if_due: Option<i64>,
+    closing: impl Fn() -> bool,
     faults: &Faults,
 ) -> Option<Taken> {
     let attempted_ms = files::now_ms();
@@ -118,6 +120,11 @@ pub(crate) fn take(
     let made = make(layout, connection, keep, faults);
     drop(lock);
     let damaged = made.as_ref().err().and_then(EngineError::alarm);
+    // Interrupted, and not failed. What the engine says about it is misleading:
+    // 0.8.4 begins again and then finds the file that it has made itself.
+    if made.is_err() && damaged.is_none() && closing() {
+        return None;
+    }
     let record = SnapshotRecord {
         attempted_ms,
         result: made.map_err(|error| error.to_string()),
@@ -136,8 +143,7 @@ fn make(
     keep: usize,
     faults: &Faults,
 ) -> Result<PathBuf, EngineError> {
-    let partial = layout.snapshots().join("partial.db");
-    discard(&partial)?;
+    let partial = layout.partial_snapshot();
     let target = partial
         .to_str()
         .filter(|path| !path.contains(['\'', '"']))
@@ -145,6 +151,7 @@ fn make(
             EngineError::Other("VACUUM INTO cannot take a path with quotation marks".into())
         })?;
     faults.fail(Fault::Snapshot)?;
+    discard(&partial)?;
     let taken_ms = files::now_ms();
     // `VACUUM INTO` does not take a read snapshot of its own: it copies the
     // state its connection saw last (fixed upstream in 1565c512ca, after
@@ -170,7 +177,7 @@ fn publish(
     let finished = loop {
         let path = layout
             .snapshots()
-            .join(format!("she3list-{stamp:013}{kind}.db"));
+            .join(format!("{}{stamp:013}{kind}.db", layout.snapshot_prefix()));
         match files::rename_new(partial, &path) {
             Ok(()) => break path,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => stamp += 1,
@@ -199,7 +206,7 @@ pub(crate) fn before_upgrade(layout: &Layout, version: &str) -> Result<PathBuf, 
     let _lock = Lock::exclusive(&layout.snapshot_lock())?
         .ok_or_else(|| EngineError::Other("a snapshot is being taken".into()))?;
     let main = layout.main();
-    let partial = layout.snapshots().join("partial.db");
+    let partial = layout.partial_snapshot();
     discard(&partial)?;
     let taken_ms = files::now_ms();
     for suffix in ["", "-wal"] {

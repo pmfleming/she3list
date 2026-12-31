@@ -628,3 +628,82 @@ fn canary_a_timeout_around_the_wrapper_interrupts_nothing() {
         "the fault is gone: {elapsed:?}"
     );
 }
+
+/// In the normal mode, which a file for one namespace uses, there is no shared
+/// index of the log. What a killed writer leaves, half a large transaction or a
+/// whole one, does not stop the next one, and nothing that was committed is
+/// missing.
+#[test]
+fn in_the_normal_mode_a_killed_large_write_is_no_trouble() {
+    for (spill, committed) in [("ON", false), ("ON", true), ("OFF", false), ("OFF", true)] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("a.db");
+        let (_database, connection) = filled(&path, 100, false);
+        connection.execute("PRAGMA cache_size=-1024").unwrap();
+        connection
+            .execute(format!("PRAGMA cache_spill={spill}"))
+            .unwrap();
+        let log = || {
+            std::fs::metadata(root.path().join("a.db-wal"))
+                .unwrap()
+                .len()
+        };
+        let before = log();
+        connection.execute("BEGIN IMMEDIATE").unwrap();
+        let body = "y".repeat(16 << 10);
+        for index in 1000..1256 {
+            let sql = format!("INSERT INTO a__t VALUES({index},'{body}',0)");
+            connection.execute(sql).unwrap();
+        }
+        if committed {
+            connection.execute("COMMIT").unwrap();
+        } else {
+            assert_eq!(log() > before, spill == "ON", "what was to be tried");
+        }
+        let image = root.path().join("b.db");
+        crash(&path, &image);
+        for id in 5000..5003 {
+            let database = open(&image, OpenFlags::default(), false).unwrap();
+            let connection = database.connect().unwrap();
+            connection
+                .execute(format!("INSERT INTO a__t VALUES({id},'next',0)"))
+                .unwrap();
+            assert_eq!(cell(&connection, "PRAGMA integrity_check"), "ok");
+            let count = |which: &str| {
+                let sql = format!("SELECT count(*) FROM a__t WHERE id {which}");
+                cell(&connection, &sql)
+            };
+            assert_eq!(count("< 100"), "100");
+            let expected = if committed { "256" } else { "0" };
+            assert_eq!(count("BETWEEN 1000 AND 1255"), expected);
+            assert_eq!(count(">= 5000"), (id - 4999).to_string());
+        }
+    }
+}
+
+/// The lock of the normal mode belongs to the process and not to the handle: it
+/// is gone as soon as the process closes any handle of the same file. So
+/// `Layout::protect` in `src/files.rs` does not open a file that the engine has
+/// open.
+#[test]
+fn closing_any_handle_drops_the_engines_lock() {
+    use std::os::unix::fs::MetadataExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("a.db");
+    let (_database, _connection) = filled(&path, 1, false);
+    // `1: POSIX ADVISORY WRITE <process> <device>:<inode> 0 EOF`
+    let inode = format!(":{}", std::fs::metadata(&path).unwrap().ino());
+    let own = std::process::id().to_string();
+    let locked = || {
+        let locks = std::fs::read_to_string("/proc/locks").unwrap();
+        locks.lines().any(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            parts[1] == "POSIX" && parts[4] == own && parts[5].ends_with(&inode)
+        })
+    };
+    assert!(locked());
+    std::fs::metadata(&path).unwrap();
+    assert!(locked(), "looking is harmless");
+    drop(std::fs::File::open(&path).unwrap());
+    assert!(!locked(), "opening and closing is not");
+}

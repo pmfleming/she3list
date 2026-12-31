@@ -1,8 +1,9 @@
 # store
 
-The project database: one Turso 0.8.4 file that several processes open through
-this crate. Each service writes its own namespace, may read the others, and keeps
-working when the database does not.
+The project database, on Turso 0.8.4. Each service writes its own namespace and keeps
+working when the database does not. There are two layouts: one file that several
+processes open through this crate, which is the default, or a file for each namespace,
+which only its owner opens.
 
 ```no_run
 use store::{Overflow, Registration, Store, StoreConfig, TableLimit, WriteError, sql};
@@ -54,29 +55,57 @@ match namespace.ready() {
   `ATTACH` and transaction control.
 - **Every table has a limit**: `KeepNewest` deletes old rows in the background,
   `RefuseBeyond` refuses the write that would exceed it.
-- **Writing.** `write` stores a list of statements together and answers when they
-  are on disk. `submit` queues them and returns; use it for logs, with
+- **Writing.** `write` stores a list of statements together and answers when they are
+  on disk. `submit` queues them and returns; use it for logs, with
   `Overflow::DropOldest`. `transaction` is for reading before writing. While it is
-  open **nobody else can write, in any process**, so do not wait for anything else
-  inside it; after `transaction_limit` it is rolled back.
+  open **nobody else can write, in any process** (with a file for each namespace:
+  nobody in the same namespace), so do not wait for anything else inside it; after
+  `transaction_limit` it is rolled back.
 - **Reading another service's data.** `store.reader(ReadOnly { .. })` checks the
-  other namespace's identity and schema version at every read.
+  other namespace's identity and schema version at every read. With a file for each
+  namespace it answers `ReadError::OwnedElsewhere`: ask that service over its socket.
 - **States.** `Waiting` comes back by itself. `Disabled` (a failed or unknown
   newer migration, a foreign namespace) and `Fenced` (an uncertain write) wait for
   `reopen()`. One namespace's state never affects another's.
-- **Same settings, same version.** All processes use the same directory and the
-  same Turso version. A process with another version is kept out with a message.
-  `busy_wait` must be longer than every `transaction_limit`.
+- **Same settings, same version.** All processes use the same directory, the same
+  layout and, on one file, the same Turso version. A process with another one is kept
+  out with a message. `busy_wait` must be longer than every `transaction_limit`.
 - **Health.** `store.health()` has each namespace's state and reason, queue depth
   and counts, the last snapshot, the last recovery and what it lost.
 - **Tests.** The `testing` feature has `TestStore::unavailable` and faults to
   switch on. Test that the service starts and works without its store.
 
+## Two layouts
+
+```no_run
+# use store::{Files, StoreConfig};
+let mut config = StoreConfig::new("/home/me/.local/state/she3list");
+config.files = Files::PerNamespace; // the default is Files::Shared
+```
+
+This one setting is the only difference in a service, except where it reads another
+service's namespace. All processes must have the same.
+
+| | `Files::Shared` | `Files::PerNamespace` |
+|---|---|---|
+| Files | `she3list.db` | `she3list.<namespace>.db` |
+| Reads another service's namespace | yes | no: ask that service |
+| One damaged file concerns | everybody | one service |
+| A service that hangs holds up | everybody's writes and recovery | nobody |
+| Relies on | Turso's experimental mode for several processes, and many rules of ours | Turso's normal mode and one lock |
+| Snapshots | all namespaces at one moment | each namespace by itself |
+| Handles and memory, 3 namespaces in one process | 9, 19 MiB | 15, 36 MiB |
+
+What each protects against and costs, what the tests found, how to move from one to the
+other and a recommendation are in [DECISIONS.md](DECISIONS.md#two-layouts).
+
 ## What the store does by itself
 
 It takes a verified snapshot every six hours and keeps five. If the database
-cannot be read, all processes close it, one moves it aside, puts back the newest
-snapshot that passes its check, and records what was lost. Before a new Turso
+cannot be read, all processes that have it open close it, one moves it aside, puts back
+the newest snapshot that passes its check, and records what was lost. With a file for
+each namespace this happens to each file by itself, and the names below begin with
+`she3list.<namespace>` instead of `she3list`. Before a new Turso
 version first opens the file, it is copied and the copy is verified.
 
 It never repairs, resets or deletes a database. Rejected files stay beside the
@@ -119,6 +148,10 @@ The same with large transactions, killed at the worst moment; the cases are
 ```text
 cargo run --release -p store-stress -- large --case joiner --large-mib 16 --rounds 25
 ```
+
+For a file per namespace, add `--files per-namespace --restarts mixed` to `run`, and use
+`alone` instead of `large`, with the cases `cold`, `overlap`, `twins`, `snapshot`, `restore`
+and `survivor`. `store-stress measure --case writes|starts|idle` compares the costs.
 
 `--layer engine` does the same without this crate, and shows why it has locks of
 its own.

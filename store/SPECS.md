@@ -41,6 +41,8 @@ tv explain <id>      one contract, its evidence and its history
 | `store.migration.runs_what_is_missing` | `migration::plan` | STORE-MIGRATION-1, stronger |
 | `store.migration.newer_is_left_alone` | `migration::plan` | STORE-MIGRATION-2 |
 | `store.due.after_clock_change` | `due` | STORE-DUE-1 |
+| `store.directory.one_layout` | `directory::enter` | new, **not proved yet** |
+| `store.directory.nothing_is_hidden` | `directory::enter` | new, **not proved yet** |
 
 ## Statements that differ from the draft
 
@@ -56,7 +58,8 @@ tv explain <id>      one contract, its evidence and its history
 - **`store.commit.rolled_back`** promised that everything else is uncertain without
   stating it. It now does.
 
-The other 25 say the same as the draft, as one proposition each.
+The other 25 say the same as the draft, as one proposition each. The two about
+`directory::enter` came later, with the second storage layout, and wait for a proof.
 
 ## What no contract covers
 

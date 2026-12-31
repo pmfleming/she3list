@@ -7,8 +7,8 @@ use std::{
     time::Duration,
 };
 use store::{
-    Overflow, Store, WriteError, sql,
-    testing::{Fault, Faults, damage_file, quick_config},
+    Files, Overflow, Store, WriteError, sql,
+    testing::{Fault, Faults, damage_file},
 };
 
 fn alpha() -> Vec<store::Registration> {
@@ -16,7 +16,7 @@ fn alpha() -> Vec<store::Registration> {
 }
 
 fn main_file(root: &Path) -> PathBuf {
-    root.join("she3list.db")
+    common::main_file(root, "alpha")
 }
 
 /// Fill the database so that its middle page belongs to a table.
@@ -41,7 +41,7 @@ async fn count(ready: &store::Ready, tag: &str) -> i64 {
 fn fold(path: &Path) {
     use turso::core::{Database, DatabaseOpts, OpenOptions, SqliteDialect, UnixIO};
     let options = OpenOptions::new(std::sync::Arc::new(SqliteDialect))
-        .db_opts(DatabaseOpts::new().with_multiprocess_wal(true));
+        .db_opts(DatabaseOpts::new().with_multiprocess_wal(files() == Files::Shared));
     let io = std::sync::Arc::new(UnixIO::new().unwrap());
     let database = Database::open(io, path.to_str().unwrap(), options).unwrap();
     let connection = database.connect().unwrap();
@@ -80,10 +80,7 @@ async fn a_damaged_database_is_set_aside_and_the_snapshot_restored() {
         (400, 0)
     );
     let record = store.health().last_recovery.expect("a report");
-    let taken: i64 = {
-        let name = snapshot_path.file_stem().unwrap().to_str().unwrap();
-        name.strip_prefix("she3list-").unwrap().parse().unwrap()
-    };
+    let taken = taken(&snapshot_path, "alpha");
     // What was lost: everything between the snapshot and the last write.
     assert_eq!(record.restored_from_ms, Some(taken));
     assert!(record.last_write_ms > record.restored_from_ms, "{record:?}");
@@ -207,7 +204,7 @@ async fn a_database_of_a_newer_store_is_left_alone() {
 async fn damage_at_run_time_is_judged_by_a_check() {
     let root = tempfile::tempdir().unwrap();
     let faults = Faults::default();
-    let store = Store::start(quick_config(root.path()).with_faults(&faults), alpha());
+    let store = Store::start(config(root.path()).with_faults(&faults), alpha());
     let handle = ready(&store, "alpha").await;
     add(&handle, "alpha", "one").await.unwrap();
     faults.once(Fault::Damage);
@@ -218,7 +215,12 @@ async fn damage_at_run_time_is_judged_by_a_check() {
     let handle = ready(&store, "alpha").await;
     assert_eq!(bodies(&handle, "alpha").await, ["one"]);
     assert!(store.health().set_aside.is_empty(), "the file was sound");
-    assert!(!root.path().join("she3list.recover").exists());
+    assert!(
+        !root
+            .path()
+            .join(format!("{}.recover", stem("alpha")))
+            .exists()
+    );
 
     // Deleted under the running process: restored without a restart.
     store.snapshot().await.result.unwrap();
@@ -242,7 +244,7 @@ async fn damage_at_run_time_is_judged_by_a_check() {
 async fn endless_false_alarms_end() {
     let root = tempfile::tempdir().unwrap();
     let faults = Faults::default();
-    let store = Store::start(quick_config(root.path()).with_faults(&faults), alpha());
+    let store = Store::start(config(root.path()).with_faults(&faults), alpha());
     faults.always(Fault::Damage);
     // Three times the file is checked, found sound and opened again.
     for alarm in 1..=4 {
@@ -259,67 +261,6 @@ async fn endless_false_alarms_end() {
     add(&ready(&other, "beta").await, "beta", "unaffected")
         .await
         .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn snapshots_are_periodic_limited_and_verified() {
-    let root = tempfile::tempdir().unwrap();
-    let faults = Faults::default();
-    let mut config = quick_config(root.path()).with_faults(&faults);
-    config.snapshot_interval = Some(Duration::from_millis(200));
-    config.snapshots_kept = 2;
-    // Two processes' worth of stores: together they keep the interval.
-    let stores = [
-        Store::start(config.clone(), alpha()),
-        Store::start(config, vec![notes("beta", Overflow::Refuse)]),
-    ];
-    add(&ready(&stores[0], "alpha").await, "alpha", "one")
-        .await
-        .unwrap();
-    let list = || -> Vec<PathBuf> {
-        std::fs::read_dir(root.path().join("snapshots"))
-            .into_iter()
-            .flatten()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|end| end == "db"))
-            .filter(|path| !path.ends_with("partial.db"))
-            .collect()
-    };
-    let mut seen = std::collections::BTreeSet::new();
-    until("several rounds", || {
-        let now = list();
-        assert!(now.len() <= 3, "{now:?}");
-        seen.extend(now);
-        seen.len() >= 5
-    })
-    .await;
-    let stamps: Vec<i64> = seen
-        .iter()
-        .map(|path| {
-            let name = path.file_stem().unwrap().to_str().unwrap();
-            name.strip_prefix("she3list-").unwrap().parse().unwrap()
-        })
-        .collect();
-    assert!(
-        stamps.windows(2).all(|pair| pair[1] - pair[0] >= 200),
-        "{stamps:?}"
-    );
-
-    // A snapshot that fails its check never gets a name, and is reported.
-    faults.always(Fault::DamageSnapshot);
-    let record = stores[0].snapshot().await;
-    assert!(record.result.is_err(), "{record:?}");
-    until("the failure is visible to every process", || {
-        stores[1]
-            .health()
-            .last_snapshot
-            .is_some_and(|last| last.result.is_err())
-    })
-    .await;
-    faults.clear();
-    let record = stores[1].snapshot().await;
-    let path = record.result.unwrap();
-    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -398,7 +339,7 @@ async fn a_fault_that_goes_away_costs_nothing() {
         for _ in 0..times {
             faults.once(fault);
         }
-        let store = Store::start(quick_config(root.path()).with_faults(&faults), alpha());
+        let store = Store::start(config(root.path()).with_faults(&faults), alpha());
         let handle = ready(&store, "alpha").await;
         assert_eq!(bodies(&handle, "alpha").await, KEPT, "{fault:?}");
         add(&handle, "alpha", "and on it goes").await.unwrap();
@@ -419,7 +360,7 @@ async fn while_the_engine_panics_the_file_is_left_alone() {
         let before = worth_keeping(root.path()).await;
         let faults = Faults::default();
         faults.always(fault);
-        let store = Store::start(quick_config(root.path()).with_faults(&faults), alpha());
+        let store = Store::start(config(root.path()).with_faults(&faults), alpha());
         until("it is reported", || {
             store.health().detail.contains("the engine panicked")
         })
@@ -437,46 +378,6 @@ async fn while_the_engine_panics_the_file_is_left_alone() {
     }
 }
 
-/// A process that cannot join the others asks for a check a few times. After
-/// that it gives up, and the others keep their database.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_process_that_cannot_join_does_not_disturb_for_ever() {
-    let root = tempfile::tempdir().unwrap();
-    let first = start(root.path(), alpha());
-    add(&ready(&first, "alpha").await, "alpha", "one")
-        .await
-        .unwrap();
-    let faults = Faults::default();
-    faults.once(Fault::OpenPanics);
-    let beta = || vec![notes("beta", Overflow::Refuse)];
-    let second = Store::start(quick_config(root.path()).with_faults(&faults), beta());
-    add(&ready(&second, "beta").await, "beta", "joined")
-        .await
-        .unwrap();
-    assert!(first.health().open, "nobody was disturbed");
-    assert!(second.shutdown(SOON).await);
-
-    faults.always(Fault::OpenPanics);
-    let second = Store::start(quick_config(root.path()).with_faults(&faults), beta());
-    // When the first process closes the file, the second may be the one that
-    // opens it alone; that attempt fails as well and disturbs nobody.
-    until("it gives up", || {
-        second.health().detail.contains("does not confirm")
-    })
-    .await;
-    // Nobody raises an alarm any more. The first process takes the last one
-    // back when it has the file again.
-    let marker = root.path().join("she3list.recover");
-    until("the first has the file again", || {
-        !marker.exists() && first.health().open
-    })
-    .await;
-    let handle = ready(&first, "alpha").await;
-    assert_eq!(bodies(&handle, "alpha").await, ["one"]);
-    assert!(first.health().last_recovery.is_none());
-    assert!(first.health().set_aside.is_empty());
-}
-
 /// A set that was moved aside opens as it was, with the rows that are only in
 /// its log.
 #[tokio::test(flavor = "multi_thread")]
@@ -487,7 +388,7 @@ async fn a_database_set_aside_still_has_its_log() {
     let faults = Faults::default();
     faults.once(Fault::CheckErrs);
     faults.once(Fault::CheckErrs);
-    let store = Store::start(quick_config(root.path()).with_faults(&faults), alpha());
+    let store = Store::start(config(root.path()).with_faults(&faults), alpha());
     let handle = ready(&store, "alpha").await;
     assert_eq!(bodies(&handle, "alpha").await, KEPT[..1]);
     let moved = store.health().last_recovery.unwrap().moved_aside;
@@ -560,4 +461,108 @@ async fn reads_writes_and_snapshots_overlap() {
         read.await.unwrap();
     }
     assert!(store.health().open);
+}
+
+/// The process may die in the middle of a recovery. The next one finishes it,
+/// and its report still says what was lost and where the rejected files are.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupted_recovery_is_finished_and_reported() {
+    for fault in [Fault::RecoveryPanicsHalfway, Fault::RecoveryPanicsAtTheEnd] {
+        for deaths in [1, 3] {
+            let root = tempfile::tempdir().unwrap();
+            worth_keeping(root.path()).await;
+            let main = main_file(root.path());
+            let written = std::fs::metadata(&main).unwrap().modified().unwrap();
+            std::fs::write(&main, "damaged".repeat(2000)).unwrap();
+            let faults = Faults::default();
+            for _ in 0..deaths {
+                faults.once(fault);
+            }
+            let store = Store::start(config(root.path()).with_faults(&faults), alpha());
+            let handle = ready(&store, "alpha").await;
+            assert_eq!(bodies(&handle, "alpha").await, KEPT[..1], "{fault:?}");
+            let record = store.health().last_recovery.expect("a report");
+            assert!(record.restored_from_ms.is_some(), "{fault:?} {record:?}");
+            let written = written.duration_since(std::time::UNIX_EPOCH).unwrap();
+            assert!(record.last_write_ms >= Some(written.as_millis() as i64));
+            assert!(!record.reason.contains("missing"), "{record:?}");
+            let set_aside = store.health().set_aside;
+            assert!(set_aside.contains(&record.moved_aside[0]), "{record:?}");
+            assert_eq!(
+                std::fs::read(&record.moved_aside[0]).unwrap(),
+                "damaged".repeat(2000).as_bytes()
+            );
+            let begun = root.path().join(format!("{}.recovering", stem("alpha")));
+            assert!(!begun.exists());
+        }
+    }
+}
+
+/// A snapshot is of one moment, although transactions are committed and the log
+/// is emptied while it is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_snapshot_is_of_one_moment() {
+    let root = tempfile::tempdir().unwrap();
+    let tables = "CREATE TABLE pair__first(id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;
+                  CREATE TABLE pair__second(id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;";
+    let mut pair = store::Registration::new("pair", "pair", Overflow::Refuse).migration(tables);
+    for table in ["pair__first", "pair__second"] {
+        pair = pair.limit(store::TableLimit::RefuseBeyond {
+            table,
+            max_rows: 100_000,
+        });
+    }
+    let mut config = config(root.path());
+    config.snapshots_kept = 100;
+    let store = Store::start(config, vec![pair]);
+    let handle = ready(&store, "pair").await;
+    let both = |count: usize| -> Vec<store::Statement> {
+        let text = "x".repeat(3000);
+        ["pair__first", "pair__second"]
+            .iter()
+            .flat_map(|table| {
+                let insert = format!("INSERT INTO {table}(body) VALUES (?1)");
+                std::iter::repeat_n(sql!(insert, text.clone()), count)
+            })
+            .collect()
+    };
+    handle.write(both(1500)).await.unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writing = tokio::spawn({
+        let (stop, handle, one) = (stop.clone(), handle.clone(), both(20));
+        async move {
+            let mut count = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                handle.write(one.clone()).await.unwrap();
+                count += 1;
+            }
+            count
+        }
+    });
+    for _ in 0..12 {
+        store.snapshot().await.result.unwrap();
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(writing.await.unwrap() > 20);
+    assert!(store.shutdown(SOON).await);
+    let taken = snapshots(root.path(), "pair");
+    assert_eq!(taken.len(), 12);
+    for path in taken {
+        let counts = counts(&path, ["pair__first", "pair__second"]);
+        assert_eq!(counts[0], counts[1], "{}", path.display());
+    }
+}
+
+/// How many rows the tables of a finished snapshot have, by the bare engine.
+fn counts(path: &std::path::Path, tables: [&str; 2]) -> [i64; 2] {
+    use turso::core::{Database, OpenOptions, SqliteDialect, UnixIO};
+    let options = OpenOptions::new(std::sync::Arc::new(SqliteDialect));
+    let io = std::sync::Arc::new(UnixIO::new().unwrap());
+    let database = Database::open(io, path.to_str().unwrap(), options).unwrap();
+    let connection = database.connect().unwrap();
+    tables.map(|table| {
+        let count = connection.prepare(format!("SELECT count(*) FROM {table}"));
+        let rows = count.unwrap().run_collect_rows().unwrap();
+        rows[0][0].as_int().unwrap()
+    })
 }

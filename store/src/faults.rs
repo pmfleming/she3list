@@ -13,6 +13,10 @@ pub enum Fault {
     CheckErrs,
     /// The engine panics while the file is opened for use.
     OpenPanics,
+    /// The process dies in a recovery, after the old files were moved aside.
+    RecoveryPanicsHalfway,
+    /// The process dies in a recovery, after the new file was put in place.
+    RecoveryPanicsAtTheEnd,
     /// The next transaction fails before it commits.
     Write,
     /// The next commit is stored, but the store hears an error.
@@ -95,7 +99,10 @@ impl Faults {
         }
         let message = format!("injected fault: {fault:?}");
         Err(match fault {
-            Fault::CheckPanics | Fault::OpenPanics => panic!("{message}"),
+            Fault::CheckPanics
+            | Fault::OpenPanics
+            | Fault::RecoveryPanicsHalfway
+            | Fault::RecoveryPanicsAtTheEnd => panic!("{message}"),
             Fault::Damage | Fault::CheckErrs => EngineError::Unreadable(message),
             _ => EngineError::Other(message),
         })

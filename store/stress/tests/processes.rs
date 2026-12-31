@@ -358,3 +358,182 @@ fn a_killed_large_write_is_whole_or_absent_after_a_cold_start() {
 fn cleaning_up_after_a_killed_large_write_may_be_killed_too() {
     large("cleanup");
 }
+
+/// `commit` in a layout with a file for each namespace. It prints `ready` once
+/// its transaction is confirmed; until then, `started` does not wait for it.
+fn committer(root: &Path, number: i64) -> Child {
+    Command::new(PROGRAM)
+        .args(["commit", "--files", "per-namespace", "--seed"])
+        .arg(number.to_string())
+        .arg("--dir")
+        .arg(root)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Read what a process prints, without waiting for it.
+fn listen(child: &mut Child) -> std::sync::mpsc::Receiver<String> {
+    let output = child.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            let _ = send.send(line);
+        }
+    });
+    receive
+}
+
+/// What is in the file of `w0`, once nobody has it any more.
+async fn numbers(root: &Path) -> Vec<i64> {
+    let mut config = StoreConfig::new(root.join("data"));
+    config.files = store::Files::PerNamespace;
+    config.snapshot_interval = None;
+    let same = Registration::new("w0", "w0", Overflow::Refuse)
+        .migration(
+            "CREATE TABLE w0__head(tx INTEGER PRIMARY KEY, rows INTEGER NOT NULL) STRICT;
+         CREATE TABLE w0__body(id INTEGER PRIMARY KEY, tx INTEGER NOT NULL, part INTEGER NOT NULL, payload TEXT NOT NULL) STRICT;
+         CREATE INDEX w0__body_tx ON w0__body(tx);",
+        )
+        .limit(TableLimit::RefuseBeyond {
+            table: "w0__head",
+            max_rows: 1_000_000,
+        })
+        .limit(TableLimit::RefuseBeyond {
+            table: "w0__body",
+            max_rows: 1_000_000,
+        });
+    let store = Store::start(config, vec![same]);
+    let ready = store.namespace("w0").ready_within(SOON).await.unwrap();
+    let rows = ready.query(sql!("SELECT tx FROM w0__head ORDER BY tx"));
+    let found = rows.await.unwrap();
+    assert!(store.health().last_recovery.is_none());
+    let found = found.iter().map(|row| row.integer(0).unwrap()).collect();
+    assert!(store.shutdown(SOON).await);
+    found
+}
+
+/// A service manager starts the next process at once. It gets the file as soon
+/// as the old one is really gone, with everything that one had confirmed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quick_restart_takes_the_file_over() {
+    let root = tempfile::tempdir().unwrap();
+    let mut old: Option<Child> = None;
+    for number in 1..=20 {
+        if let Some(old) = &mut old {
+            old.kill().unwrap(); // and nobody waits for it
+        }
+        let started = Instant::now();
+        let mut new = committer(root.path(), number);
+        let said = listen(&mut new).recv_timeout(SOON);
+        assert_eq!(said.as_deref(), Ok("ready"), "{number}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        if let Some(mut old) = old.replace(new) {
+            old.wait().unwrap();
+        }
+    }
+    let mut last = old.unwrap();
+    last.kill().unwrap();
+    last.wait().unwrap();
+    assert_eq!(numbers(root.path()).await, Vec::from_iter(1..=20));
+}
+
+/// Of two copies that start at once, one has the file. The other one gets it
+/// when that one ends, and not before.
+#[tokio::test(flavor = "multi_thread")]
+async fn of_two_copies_one_has_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    for round in 0..6 {
+        let mut pair = [1, 2].map(|number| committer(root.path(), round * 2 + number));
+        let heard = pair.each_mut().map(listen);
+        let begun = Instant::now();
+        let first = loop {
+            assert!(begun.elapsed() < SOON);
+            match heard.iter().position(|heard| heard.try_recv().is_ok()) {
+                Some(first) => break first,
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        let second = 1 - first;
+        let early = heard[second].recv_timeout(Duration::from_millis(400));
+        assert!(early.is_err(), "both have it");
+        pair[first].kill().unwrap();
+        let said = heard[second].recv_timeout(SOON);
+        assert_eq!(said.as_deref(), Ok("ready"));
+        for child in &mut pair {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
+    assert_eq!(numbers(root.path()).await, Vec::from_iter(1..=12));
+}
+
+/// Somebody deletes the lock file of a running service and starts a second one.
+/// The engine's own lock is still there, so the second one touches nothing
+/// until the first has noticed and let go.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_lock_does_not_let_two_processes_write() {
+    let root = tempfile::tempdir().unwrap();
+    for round in 0..5 {
+        let mut first = committer(root.path(), round * 2 + 1);
+        let heard = listen(&mut first);
+        assert_eq!(heard.recv_timeout(SOON).as_deref(), Ok("ready"));
+        std::fs::remove_file(root.path().join("data/w0.owner.lock")).unwrap();
+        let mut second = committer(root.path(), round * 2 + 2);
+        // The first may be quicker and keep the file; then it ends.
+        let said = listen(&mut second);
+        let early = said.recv_timeout(Duration::from_secs(1));
+        first.kill().unwrap();
+        first.wait().unwrap();
+        if early.is_err() {
+            assert_eq!(said.recv_timeout(SOON).as_deref(), Ok("ready"));
+        }
+        second.kill().unwrap();
+        second.wait().unwrap();
+    }
+    assert_eq!(numbers(root.path()).await, Vec::from_iter(1..=10));
+}
+
+/// Everything at once: kills while others are dying, waiting or starting twice.
+#[test]
+fn processes_with_files_of_their_own_lose_nothing() {
+    let mut arguments = vec!["--layer", "store", "--files", "per-namespace"];
+    arguments.extend(["--seconds", "8", "--workers", "5"]);
+    arguments.extend(["--kill-every-ms", "300", "--restarts", "mixed"]);
+    stress(&arguments);
+}
+
+/// One file is damaged, its owner is killed again and again while it restores
+/// it, and the others go on.
+#[test]
+fn damage_to_one_file_costs_the_others_nothing() {
+    let mut arguments = vec!["--layer", "store", "--files", "per-namespace"];
+    arguments.extend(["--seconds", "12", "--workers", "4"]);
+    arguments.extend(["--kill-every-ms", "300", "--damage-at", "4"]);
+    stress(&arguments);
+}
+
+fn alone(case: &str) {
+    let size = ["--large-mib", "2", "--rounds", "15", "--limit", "10"];
+    let mut arguments = vec!["--case", case];
+    arguments.extend(size);
+    judged("alone", &arguments);
+}
+
+#[test]
+fn a_killed_large_write_in_an_own_file_is_whole_or_absent() {
+    alone("cold");
+    alone("survivor");
+}
+
+#[test]
+fn a_large_write_may_be_followed_by_a_quick_restart() {
+    alone("overlap");
+    alone("twins");
+}
+
+#[test]
+fn a_process_may_be_killed_during_its_own_snapshot_or_restore() {
+    alone("snapshot");
+    alone("restore");
+}

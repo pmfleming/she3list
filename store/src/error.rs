@@ -95,6 +95,12 @@ pub enum ReadError {
     /// Another process's namespace that does not exist yet.
     #[error("the namespace {0} does not exist in the database")]
     NoSuchNamespace(String),
+    /// Every namespace has a file of its own, and only its owner may open it.
+    #[error(
+        "the namespace {0} belongs to another process, which has its database to itself; ask that \
+         process for the data, over its socket"
+    )]
+    OwnedElsewhere(String),
     #[error("the namespace has schema version {found}, which this reader does not know")]
     SchemaVersion { found: u32 },
     #[error("the read failed: {0}")]

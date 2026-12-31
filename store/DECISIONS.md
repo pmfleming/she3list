@@ -5,6 +5,9 @@ version 0.8.4 throughout. Numbers were measured on 30 and 31 December 2026.
 
 ## Several processes on one file
 
+This section is about the shared file, which is the default. For the other layout see
+"Two layouts".
+
 **Turso's multi-process mode alone is not safe enough.** `store-stress` starts
 real processes that each write their own tables and read the others', kills them
 with SIGKILL at random and starts them again. Afterwards it compares the file with
@@ -45,7 +48,8 @@ happened, no other process joins; see "Killed in a large transaction".
 these locks, snapshots and services that work without a database. The evidence is
 testing, not proof, and the multi-process mode is marked experimental by its
 authors. The tests kill processes; they do not cut the power. If it ever fails in
-use, go to one file per namespace, below, where Turso runs in its normal mode.
+use, go to one file per namespace, where Turso runs in its normal mode (see "Two
+layouts").
 
 That trust was once misplaced: 4,668 random kills had found nothing, and then aimed
 ones found three ways to lose or mix up committed data without a message (below).
@@ -119,6 +123,9 @@ with SIGSTOP; the two in the middle follow from the design:
 
 ## Who recovers the file
 
+The locks and the marker are how it works in the shared file. In a file for one
+namespace the owner is always alone, and the rest is the same.
+
 - Every process holds a shared *session* lock while it has the file open.
 - Opening and recovering happen under an exclusive *gate* lock.
 - Whoever meets damage writes a *marker* file. Everybody sees it within `poll`
@@ -129,12 +136,14 @@ with SIGSTOP; the two in the middle follow from the design:
 - `logic/src/recovery.rs` has a test that explores every interleaving of three
   processes following these steps.
 
-Three smaller choices:
+Smaller choices:
 
 - A process whose alarms prove false three times gives up its own store instead of
   stopping the others again.
 - A missing database is restored if there is a snapshot, not replaced by an empty
   one.
+- A recovery writes its report before it moves anything (`she3list.recovering`), and the
+  report gets its final name at the end. So a kill in between loses neither.
 - The main file is moved aside before its log, so an interruption cannot leave a
   database that opens without its last writes. All files of a set get one name plus
   their suffix, `she3list.db.unreadable-<time>-wal` for the log, because the engine
@@ -147,14 +156,204 @@ open). So a process that is alone deletes `-tshm` first, and Turso then reads an
 verifies the log itself. If the end of the log is damaged, the transactions in it
 are lost without a message; that is how SQLite logs work too.
 
-## One file, or one per namespace
+## Two layouts
 
-One file now, as the owner decided. To change to one file per namespace:
-`Layout` in `src/files.rs` gives each namespace its own names; `session`, `turns`
-and `snapshots` run once per file; the engine opens in normal mode; reading another
-service's data opens a second file. The public interface already hides where a
-namespace lives, so services would not change. Lost by it: reading two namespaces
-in one consistent state, which nothing offers today.
+`StoreConfig::files` says how namespaces are spread over files. The shared file is
+the default. The owner decides; this section is for that decision. Services use the
+same interface either way, except where they read another service's namespace.
+
+| | `Shared`: one file | `PerNamespace`: a file for each |
+|---|---|---|
+| Files | `she3list.db` | `she3list.<namespace>.db` |
+| Opened by | every process, Turso's experimental multi-process mode | the owner alone, Turso's normal mode |
+| Kept apart by | five kinds of lock of ours, a note in one, a marker file, and rules for joining | the owner's lock, held as long as the owner lives, and behind it the engine's own; the read lock, for snapshots |
+| Second copy of a service | runs, waits for the namespace, reads the others | the same, but has nothing to read; the message has the owner's process number |
+| Reading another service's data | yes, in the same file | refused at once with `ReadError::OwnedElsewhere`: ask the owner over its socket |
+| A damaged, deleted or replaced file | stops everybody until the last process has let go; all go back to one snapshot | stops one service; only that one goes back |
+| A service that hangs | can hold up everybody's writes, and any recovery | holds up nobody |
+| One slow or large write | everybody waits for it, up to `transaction_limit` | only the same namespace waits |
+| Snapshots | one, with all namespaces at one moment | one for each file, at different moments |
+| Turso upgrade | all services at once | one service at a time |
+| Faults of 0.8.4 that lost data without a message | three found, all closed by rules of ours | the three cannot happen: they are in the index that processes share |
+
+Both layouts have the same checks, snapshots, recovery, retention, queues,
+migrations, version rule and behaviour without a store, by the same code. A
+directory has one layout, written down in `she3list.layout`. A process with the
+other setting is kept out; otherwise it would start with an empty database and
+nobody would be told.
+
+**What a file for each namespace does not solve.** The engine is the same, with the
+same checks: a changed letter inside a value is not noticed, a panic is no proof of
+damage, and a power cut was not tried. Everything runs as one user, so a service can
+still open another one's file on purpose.
+
+**A trap that is closed.** `VACUUM INTO` reads without telling the engine (0.8.4). At
+first the read lock was left out in the new layout, because the normal mode protects
+its readers. The log was then emptied in the middle of a snapshot, which mixed several
+moments and passed its check. The stress test found it. So the read lock is there in
+both layouts, and `a_snapshot_is_of_one_moment` fails every time without it.
+
+**Consistency across namespaces.** With one file, a snapshot has all namespaces at
+one moment, and after a recovery they fit together. With several files one of them can
+go back by hours while the others do not. Nothing in this crate relies on that: a
+statement that names two namespaces is refused, a transaction has one, and `Reader`
+reads one. A service that stores the key of another service's row must already
+expect that it is gone, because the other one deletes old rows.
+
+### The owner's lock
+
+`<namespace>.owner.lock` was there before. In the new layout it is taken before
+anything else is touched, and kept while the file is closed and opened again.
+
+- **An old process that is still dying.** The kernel releases the lock when the last
+  thread is gone, so no write of the old process can follow. The next one waits a
+  second for that and then looks again every `retry`.
+- **Two copies.** One gets the lock. The other says who has it, tries again, and
+  takes over when that one ends.
+- **Somebody deletes the lock file.** The owner notices within `poll` and closes the
+  file. Until then the engine's own lock keeps a second process out.
+- That second lock is easily lost: it belongs to the process, and closing any handle
+  of the same file drops it (`closing_any_handle_drops_the_engines_lock`). So nothing
+  here opens a file that the engine has open.
+
+### What was tested
+
+The tests about behaviour run against both layouts (`tests/per_namespace.rs` includes
+the four files). `store-stress` kills real processes and compares every file and every
+snapshot with what each worker was told. In the new layout the next process also
+starts while the old one is dying, before it is killed, and as two copies; the kills
+are aimed at the moment in which a commit is in the log and nobody has been told, at a
+snapshot being made, and at a restore. The transactions have 1 to 31 MiB.
+
+| 31 December 2026, 5 workers or fewer | One file | A file for each |
+|---|---|---|
+| Large transactions: runs, kills of the writer | 24 runs, 298 | 36 runs, 1,014 |
+| ... of those with a commit in progress | 297 | not counted in all cases; 551 of 574 where it was |
+| ... with the next process started while the old one still existed | not tried | 428 |
+| Kills of whoever cleans up, joins or restores | 238 + 85 | 97 while restoring |
+| Kills that left half a snapshot | not counted | 350 |
+| Random kills, with five ways to start again: runs, kills | 4 runs, 829 | 4 runs, 798 |
+| ... transactions confirmed meanwhile | 43,330 | 152,224 |
+| Damage to the live file: runs, kills, confirmed | 4 runs, 0, 7,186 | 4 runs, 293, 35,835 |
+| ... transactions given up, all in the window the store reported | 866 | 809 |
+| Finished snapshots compared as well | 68 | 208 |
+| **Confirmed but missing, torn, or never committed** | **0** | **0** |
+| Engine panics, workers that hung or failed | 0 | 0 |
+
+These runs were made after the faults described here were closed. Half a transaction
+in the log was rare in the new layout (5 kills), because uncommitted pages stay in
+memory; `in_the_normal_mode_a_killed_large_write_is_no_trouble` makes that case on
+purpose. What the dead writer had left was given to the bare engine 147 times in the
+new layout and 72 times in the old one. It could be read each time.
+
+Can the test fail? Without the report that outlives a kill, it finds "lost" data in
+the first round. Without the owner's lock it still finds nothing in 62 kills with two
+copies, because the engine's own lock holds.
+
+Both layouts had a fault in the recovery that this found or would have found: a
+process killed between putting the snapshot in place and writing its report took the
+report of the loss with it. The report is now begun before anything is moved
+(`she3list.recovering`), and whoever finishes the recovery finishes the report.
+
+### What they cost
+
+Measured with `store-stress measure`, both layouts in turns, on a computer with other
+work to do. Only the first three rows differ by more than the noise.
+
+| | One file | A file for each |
+|---|---|---|
+| File handles of a process with 1 / 3 namespaces | 7 / 9 | 5 / 15 |
+| Threads of its own, 1 / 3 namespaces | 1 / 1 | 1 / 3 |
+| Memory at rest, 1 / 3 namespaces | 19 / 19 MiB | 19 / 36 MiB |
+| Start of a process that is alone, file of 14 / 58 / 233 MiB | 27 / 154 / 377 ms | 27 / 108 / 401 ms |
+| Snapshot, file of 14 / 58 / 233 MiB | 0.1 / 0.9 / 2.8 s | 0.1 / 1.0 / 2.9 s |
+
+The start contains the complete integrity check. With one file only the first process
+pays for it, for all data together; with a file for each, every process pays at every
+start, for its own data. Extra locks held while reading add a handle for each read.
+
+**Large writes take the same time in both layouts.** What matters is the page cache.
+Ten writes each, replacing rows; median and longest in milliseconds:
+
+| Transaction | Rows | 1 MiB cache, one file | 1 MiB cache, a file each | 64 MiB cache, one file | 64 MiB cache, a file each |
+|---|---|---|---|---|---|
+| 1 MiB | 1,000 B | 27, 52 | 17, 54 | 13, 58 | 13, 40 |
+| 4 MiB | 1,000 B | 107, 302 | 113, 631 | 60, 319 | 68, 294 |
+| 8 MiB | 1,000 B | 426, 499 | 429, 528 | 237, 355 | 252, 342 |
+| 16 MiB | 1,000 B | 1,180, 1,383 | 1,113, 1,286 | 333, 471 | 353, 592 |
+| 31 MiB | 1,000 B | 4,265, 5,616 | 4,354, 4,823 | 375, 743 | 388, 708 |
+| 1 MiB | 64 KiB | 4, 50 | 4, 6 | 3, 4 | 3, 4 |
+| 4 MiB | 64 KiB | 97, 375 | 100, 201 | 20, 114 | 17, 33 |
+| 8 MiB | 64 KiB | 351, 535 | 339, 420 | 33, 162 | 49, 228 |
+| 16 MiB | 64 KiB | 1,193, 1,714 | 1,293, 1,683 | 117, 180 | 101, 243 |
+| 31 MiB | 64 KiB | 5,631, 6,648 | 5,280, 5,918 | 96, 132 | 110, 350 |
+
+These are several times shorter than the numbers of the round before (see "What works
+in Turso"), when the computer was busier; expect both. A write of 31 MiB needs about
+210 MiB of memory at its peak with either cache, because uncommitted pages stay in
+memory anyway.
+
+**What to set**, in either layout; the defaults are unchanged:
+
+- For services with large writes (`clip`, `bar`'s agenda, `app`, `update`): a cache of
+  64 MiB and a `transaction_limit` of 4 s. That is five times the longest time measured,
+  and still below the default `busy_wait` of 5 s. Everybody else keeps 1 MiB and 1 s.
+- `cache_kib` holds for the five reading connections too, so a service that reads a lot
+  could come to use 6 x 64 MiB. A setting of its own for the writer would be better, and is
+  a small change.
+- In the shared file those 4 s are how long everybody else may have to wait. With a file
+  for each they concern nobody else, and could be longer.
+- With the defaults, 8 MiB is the most that fits into 1 s, and only while the computer
+  is not busy.
+- `update` may replace 1,024 observations of up to 512 KiB at once. That is far above the
+  32 MiB allowance, which no cache changes. It has to be split or bounded.
+
+### Who would have to change
+
+- **`nm`**: `nm-daemon debug logs` opens the log database beside the daemon, also with
+  `--follow` and after the daemon has ended. It would have to ask the daemon, and with
+  the daemon stopped there would be no logs to see, unless the command registers the
+  namespace itself while nobody else has it.
+- **`update`**: the server behind `/run/nixos-update-observations.sock` reads the
+  database beside short-lived commands that write it. Either that server does the
+  writing too, or it waits its turn for the file.
+- **`bar`** has several processes, but none was found that reads another one's store.
+  `app` and `clip` have one process.
+
+### Moving a store from one layout to the other
+
+Nothing is deployed yet, so today the choice costs nothing. Later:
+
+- **Shared to a file for each**: stop all services; take a snapshot; copy it into an
+  empty directory once for each namespace, as `she3list.<namespace>.db`; change the
+  setting. Each owner finds its tables (`a_copy_of_the_shared_file_serves_one_namespace`).
+  The tables of the others stay in each copy, unused; removing them needs a small tool
+  that does not exist.
+- **Back**: there is no such trick, because rows of several files have to go into one.
+  It needs a program that copies every table. None exists.
+
+### Which one
+
+**Recommendation: a file for each namespace.** The three faults that lost or mixed up
+committed data were all in one part of the engine, which its authors call
+experimental, and all of them were silent, past the integrity check. They were found
+after the crate had seemed safe. The new layout does not use that part. It also limits
+what one bad file, one hanging service or one slow write can do. What it takes away is
+used in two places, and `update` already has a socket for one of them.
+
+The weakest point: **the evidence for the new layout is younger and smaller.** It was
+written and tested in a day, its first version had a silent fault too, and the shared
+layout has been attacked for longer. The normal mode is Turso's default and the shared
+one is experimental, but that is an argument, not a measurement. And if services later
+need to join their data, the shared file is the one that could offer it.
+
+If the decision is for a file each, about 290 of the 5,480 lines of code (without
+comments and tests) can go: the write turn and its note, the joining rules, the
+session and gate locks, the taking of turns between namespaces, the rule against a
+second store in one process. With them go six canary tests, the cases of the stress
+program for several processes on one file, and the choice itself (150 lines). That is
+8 % of the code, but the part that is hardest to get right. If the decision is for the
+shared file, about 250 lines go, including the choice.
 
 ## Engine versions
 
@@ -181,8 +380,9 @@ that makes ATTACH across files atomic was found.
 
 - **`VACUUM INTO` works**, in both modes, also while others write, and it refuses to
   replace a file. Two faults: it copies the state its connection saw last, so the
-  crate reads something first; and it cannot take a path with a quotation mark, so
-  such a directory gets no snapshots and a clear error.
+  crate reads something first and keeps the log from being emptied meanwhile; and it
+  cannot take a path with a quotation mark, so such a directory gets no snapshots and
+  a clear error.
 - **The integrity check works**: every page overwritten in the tests was found. It
   does not find a changed character inside a value, because the file has no
   checksums. Nothing in this crate finds that either.
@@ -213,7 +413,8 @@ log is emptied.
 
 ## Writing
 
-- One thread per process writes. Namespaces take turns, one job each.
+- One thread per process and file writes. In the shared file, namespaces take turns, one
+  job each.
 - A time limit runs from `BEGIN`, not from queueing. `busy_wait` limits the wait for
   other processes.
 - `COMMIT` failed or was not heard: **uncertain**. The namespace is fenced until the
@@ -236,7 +437,8 @@ log is emptied.
 
 ## Proofs
 
-- **What is proved is `logic/` alone**, 29 contracts on its functions. They hold for
+- **What is proved is `logic/` alone**, 29 contracts on its functions. Two more, about
+  the choice of the layout, are stated and not proved yet. They hold for
   every input, in the Lean model that Charon and Aeneas make of the code. The locks,
   the engine and the code around `logic/` are tested.
 - **The contracts are attributes on the functions.** `tv-contract` is a macro crate

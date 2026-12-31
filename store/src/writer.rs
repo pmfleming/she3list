@@ -1,5 +1,6 @@
-//! The one thread per process that writes. It also opens, prepares, sweeps and
-//! closes, so nothing else in the process ever has to coordinate with it.
+//! The one thread per process and file that writes. It also opens, prepares,
+//! sweeps and closes, so nothing else in the process ever has to coordinate with
+//! it.
 //!
 //! No code of a service runs here. A batch is data, and an interactive
 //! transaction sends its statements one by one, so a service that hangs loses
@@ -25,7 +26,7 @@ use std::{
 };
 use store_logic::{
     commit::{Settled, Step, settle},
-    lifecycle::{self, Event, State, Trouble, Waiting},
+    lifecycle::{self, Event, Refusal, State, Trouble, Waiting},
     log::{Emptying, emptying},
     queue::{AfterBusy, after_busy},
     recovery::{Suspicion, must_leave, suspect},
@@ -37,6 +38,9 @@ use tokio::sync::oneshot;
 const FALSE_ALARMS: u32 = 3;
 /// Rows deleted by one sweep, at least.
 const SWEEP_ROWS: u64 = 2000;
+/// How long the first attempt to get a namespace's file waits for its owner. A
+/// process that was just killed is gone in a moment.
+const DYING: Duration = Duration::from_secs(1);
 
 /// Why the open database must be closed.
 enum Leave {
@@ -115,6 +119,8 @@ pub(crate) struct Writer {
     /// out to be wrong.
     suspected: Option<(u64, u64)>,
     false_alarms: u32,
+    /// How long to wait for the owner's lock of a file of its own.
+    patience: Duration,
 }
 
 impl Writer {
@@ -136,6 +142,7 @@ impl Writer {
             upkeep,
             suspected: None,
             false_alarms: 0,
+            patience: DYING,
         }
     }
 
@@ -188,6 +195,45 @@ impl Writer {
         ))
     }
 
+    /// Become the only process that opens this namespace's file. The lock stays
+    /// until the writer ends, also while the file is closed and opened again.
+    fn own_file(&mut self, name: &str) -> Result<(), session::NotOpened> {
+        let fault = self.shared.inner().slots[0].fault.clone();
+        if let Some(fault) = fault {
+            // Its name is in the name of every file, so nothing is touched.
+            let event = Event::Rejected(Refusal::RegistrationInvalid);
+            self.shared.event(0, event, &fault);
+            return Err(session::NotOpened::new(Waiting::Unavailable, fault));
+        }
+        session::enter(&self.shared.config, &self.shared.layout)?;
+        let path = self.shared.layout.ownership(name);
+        let ownership = &mut self.upkeep[0].ownership;
+        if ownership.as_ref().is_some_and(|lock| lock.is_at(&path)) {
+            return Ok(());
+        }
+        *ownership = None;
+        let patience = std::mem::take(&mut self.patience);
+        let shared = &self.shared;
+        match Lock::exclusive_within(&path, patience, || shared.stopping())? {
+            Some(lock) => {
+                lock.sign()?;
+                *ownership = Some(lock);
+                Ok(())
+            }
+            None => {
+                let owner = std::fs::read_to_string(&path).unwrap_or_default();
+                Err(session::NotOpened::new(
+                    Waiting::OwnedElsewhere,
+                    format!(
+                        "another process (number {owner}) writes this namespace and has {} to \
+                         itself; waiting until it ends",
+                        shared.layout.main().display()
+                    ),
+                ))
+            }
+        }
+    }
+
     /// From opening the database to closing it.
     fn session(&mut self) -> Result<Leave, session::NotOpened> {
         let shared = Arc::clone(&self.shared);
@@ -197,6 +243,10 @@ impl Writer {
                 Waiting::Unavailable,
                 "this process keeps finding damage that a check does not confirm",
             ));
+        }
+        match shared.layout.only {
+            None => session::enter(config, &shared.layout)?,
+            Some(name) => self.own_file(name)?,
         }
         let opened = session::open(config, &shared.layout, || shared.stopping());
         if opened.as_ref().is_err_and(|refused| refused.alarmed) {
@@ -336,6 +386,13 @@ impl Writer {
         if let Some(leave) = self.maintain(connection, turns::relieve) {
             return Some(leave);
         }
+        let owned = self.upkeep.first().and_then(|own| own.ownership.as_ref());
+        if let (Some(name), Some(lock)) = (self.shared.layout.only, owned)
+            && !lock.is_at(&self.shared.layout.ownership(name))
+        {
+            let reason = "the owner's lock file was deleted or replaced";
+            return Some(Leave::Reopen(reason.into()));
+        }
         for index in 0..self.upkeep.len() {
             let (registration, core) = self.registration(index);
             if lifecycle::wants_preparing(core)
@@ -361,6 +418,12 @@ impl Writer {
         registration: &Registration,
     ) -> Option<Leave> {
         let shared = Arc::clone(&self.shared);
+        let fault = shared.inner().slots[index].fault.clone();
+        if let Some(fault) = fault {
+            let event = Event::Rejected(Refusal::RegistrationInvalid);
+            shared.event(index, event, &fault);
+            return None;
+        }
         if self.upkeep[index].ownership.is_none() {
             match Lock::exclusive(&shared.layout.ownership(registration.name)) {
                 Ok(Some(lock)) => self.upkeep[index].ownership = Some(lock),
@@ -548,7 +611,7 @@ impl Writer {
         match settled {
             Settled::Committed => {
                 // A log that others may read is not worth keeping open.
-                match files::protect(&self.shared.layout.main()) {
+                match self.shared.layout.protect() {
                     Ok(()) => Ended {
                         end: End::Committed,
                         value,
@@ -792,6 +855,9 @@ impl Writer {
             .snapshot_interval
             .map(|interval| i64::try_from(interval.as_millis()).unwrap_or(i64::MAX));
         let mut inner = self.shared.inner();
+        inner
+            .snapshot_requests
+            .retain(|request| !request.is_closed());
         let asked = !inner.snapshot_requests.is_empty();
         if inner.snapshot_running || inner.stop_by.is_some() {
             return;
@@ -847,9 +913,16 @@ fn take_snapshot(
                 connection,
                 config.snapshots_kept,
                 only_if_due,
+                || live.is_closing(),
                 &config.faults,
             )
         });
+        if live.is_closing() && !matches!(taken, Ok(Some(_))) {
+            // The file will be opened again. Whoever asked can wait for that.
+            drop(live);
+            shared.attend(|inner| inner.snapshot_requests.extend(requests));
+            return;
+        }
         match taken {
             // Another process is at it. Whoever asked wants one from now.
             Ok(None) if !requests.is_empty() && Instant::now() < deadline => {

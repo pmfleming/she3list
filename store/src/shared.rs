@@ -1,4 +1,5 @@
 //! What the handles and the writer thread share: queues, states and counts.
+//! There is one of these for each database file that the process uses.
 use crate::{
     config::{Registration, StoreConfig},
     engine::Output,
@@ -14,6 +15,7 @@ use std::{
     time::Instant,
 };
 use store_logic::{
+    directory::Files,
     lifecycle::{self, Event, Namespace, Refusal, State, Trouble, Waiting},
     queue::{Admission, admit, next_turn},
 };
@@ -86,6 +88,8 @@ pub struct Counts {
 
 pub(crate) struct Slot {
     pub(crate) registration: Arc<Registration>,
+    /// What is wrong with the registration itself.
+    pub(crate) fault: Option<String>,
     pub(crate) core: Namespace,
     pub(crate) detail: String,
     pub(crate) queue: VecDeque<Job>,
@@ -134,17 +138,37 @@ pub(crate) struct Shared {
     pub(crate) changes: watch::Sender<u64>,
 }
 
+/// The files that this process uses, and which of its namespaces are in each.
+pub(crate) fn divide(config: &StoreConfig, registrations: Vec<Registration>) -> Vec<Arc<Shared>> {
+    let mut names = Vec::with_capacity(registrations.len());
+    let mut checked = Vec::with_capacity(registrations.len());
+    for registration in registrations {
+        let fault = if names.contains(&registration.name) {
+            Some("the namespace is registered twice".into())
+        } else {
+            registration.fault()
+        };
+        names.push(registration.name);
+        checked.push((registration, fault));
+    }
+    let share = |only, namespaces| Arc::new(Shared::new(config.clone(), only, namespaces));
+    match config.files {
+        Files::Shared => vec![share(None, checked)],
+        Files::PerNamespace => checked
+            .into_iter()
+            .map(|namespace| share(Some(namespace.0.name), vec![namespace]))
+            .collect(),
+    }
+}
+
 impl Shared {
-    pub(crate) fn new(config: StoreConfig, registrations: Vec<Registration>) -> Self {
+    fn new(
+        config: StoreConfig,
+        only: Option<&'static str>,
+        registrations: Vec<(Registration, Option<String>)>,
+    ) -> Self {
         let mut slots: Vec<Slot> = Vec::with_capacity(registrations.len());
-        for registration in registrations {
-            let mut fault = registration.fault();
-            if slots
-                .iter()
-                .any(|slot| slot.registration.name == registration.name)
-            {
-                fault = Some("the namespace is registered twice".into());
-            }
+        for (registration, fault) in registrations {
             let core = match &fault {
                 None => lifecycle::NEW,
                 Some(_) => lifecycle::apply(
@@ -155,7 +179,10 @@ impl Shared {
             slots.push(Slot {
                 registration: Arc::new(registration),
                 core,
-                detail: fault.unwrap_or_else(|| "the database is being opened".into()),
+                detail: fault
+                    .clone()
+                    .unwrap_or_else(|| "the database is being opened".into()),
+                fault,
                 queue: VecDeque::new(),
                 bytes: 0,
                 counts: Counts::default(),
@@ -165,6 +192,7 @@ impl Shared {
         Self {
             layout: Layout {
                 directory: config.directory.clone(),
+                only,
             },
             config,
             inner: Mutex::new(Inner {

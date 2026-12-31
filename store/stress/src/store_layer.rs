@@ -9,8 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 use store::{
-    Limits, Overflow, ReadError, ReadOnly, Reader, Ready, Registration, Row, Statement, Store,
-    StoreConfig, TableLimit, WriteError, sql,
+    Files, Limits, Overflow, ReadError, ReadOnly, Reader, Ready, Registration, Row, Statement,
+    Store, StoreConfig, TableLimit, Waiting, Why, WriteError, sql,
 };
 
 /// How long a write may wait for the file before it is reported.
@@ -21,13 +21,14 @@ fn forever(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
 }
 
-pub fn config(directory: &Path) -> StoreConfig {
+pub fn config(directory: &Path, files: Files) -> StoreConfig {
     let mut config = StoreConfig::new(directory);
     config.busy_wait = BUSY_WAIT;
     config.retry = Duration::from_millis(100);
     config.poll = Duration::from_millis(200);
     config.snapshot_interval = Some(Duration::from_secs(2));
     config.snapshots_kept = 3;
+    config.files = files;
     config
 }
 
@@ -53,6 +54,42 @@ pub fn registration(worker: usize) -> Registration {
         bytes: 16 << 20,
     };
     registration
+}
+
+/// Wait until this process has its namespace, and return the number of its next
+/// transaction. `None`: it was told to stop while another copy still had it.
+pub async fn first_turn(
+    store: &Store,
+    name: &str,
+    ledger: &mut Ledger,
+) -> Result<Option<i64>, String> {
+    let namespace = store.namespace(name);
+    let mut patience = Instant::now() + Duration::from_secs(60);
+    loop {
+        match namespace.ready_within(Duration::from_millis(200)).await {
+            Ok(_) => break,
+            Err(_) if ledger.stop_requested() => return Ok(None),
+            Err(error) if error.why == Why::Waiting(Waiting::OwnedElsewhere) => {
+                patience = Instant::now() + Duration::from_secs(60);
+            }
+            Err(error) if Instant::now() > patience => {
+                return Err(format!("never available: {error}"));
+            }
+            Err(_) => {}
+        }
+    }
+    if let Some(last) = own_recovery(store, name) {
+        ledger.recovered(last.restored_from_ms, last.at_ms);
+    }
+    Ok(Some(ledger.next_transaction()))
+}
+
+/// The latest recovery of the file that holds this namespace.
+fn own_recovery(store: &Store, name: &str) -> Option<store::RecoveryRecord> {
+    let own = format!("she3list.{name}.db");
+    let files = store.health().files;
+    let own = files.iter().find(|file| file.path.ends_with(&own));
+    own.or(files.first())?.last_recovery.clone()
 }
 
 /// Run until killed or told to stop. `damaged` says that the driver destroys
@@ -88,6 +125,11 @@ async fn write(
     damaged: bool,
 ) -> Result<(), String> {
     let mut rng = Rng::new(settings.seed);
+    let shared = store
+        .health()
+        .files
+        .first()
+        .is_some_and(|file| file.path.ends_with("she3list.db"));
     let namespace = store.namespace(&format!("w{}", settings.worker));
     let readers: Vec<Reader> = (0..settings.workers)
         .map(|other| {
@@ -100,12 +142,17 @@ async fn write(
         })
         .collect();
     let mut seen = vec![0_i64; settings.workers];
-    let mut next = ledger.next_transaction();
+    let Some(mut next) = first_turn(store, &format!("w{}", settings.worker), ledger).await? else {
+        return Ok(());
+    };
     while !ledger.stop_requested() {
         let ready = match namespace.ready_within(Duration::from_secs(60)).await {
             Ok(ready) => ready,
             Err(error) => return Err(format!("never available: {error}")),
         };
+        if damaged && let Some(last) = own_recovery(store, &format!("w{}", settings.worker)) {
+            ledger.recovered(last.restored_from_ms, last.at_ms);
+        }
         let parts = 1 + rng.below(settings.rows as u64) as i64;
         let statements = statements(settings.worker, next, parts, ledger.keep());
         let started = Instant::now();
@@ -144,7 +191,9 @@ async fn write(
         if next % 3 == 0 {
             let other = rng.below(settings.workers as u64) as usize;
             let seen = if damaged { &mut 0 } else { &mut seen[other] };
-            check_other(&readers[other], other, seen, ledger).await?;
+            // The layout decides whether another worker's rows can be read.
+            let readable = shared || other == settings.worker;
+            check_other(&readers[other], other, readable, seen, ledger).await?;
         }
     }
     Ok(())
@@ -197,6 +246,7 @@ async fn step_by_step(
 async fn check_other(
     reader: &Reader,
     other: usize,
+    readable: bool,
     seen: &mut i64,
     ledger: &mut Ledger,
 ) -> Result<(), String> {
@@ -206,8 +256,11 @@ async fn check_other(
          WHERE h.tx > (SELECT max(tx) FROM {head}) - 3 ORDER BY h.tx, b.part"
     ));
     let rows = match reader.query(query).await {
-        Ok(rows) => rows,
+        Ok(rows) if readable => rows,
         Err(ReadError::NoSuchNamespace(_)) => return Ok(()),
+        // In a layout with a file for each: this is what must happen.
+        Err(ReadError::OwnedElsewhere(_)) if !readable => return Ok(()),
+        Ok(_) => return Err(format!("worker {other} could be read")),
         Err(ReadError::Unavailable(_) | ReadError::TimedOut) => {
             ledger.note("read-busy", 0);
             return Ok(());
@@ -252,12 +305,12 @@ async fn check_other(
 }
 
 /// Begin a write transaction and stay in it until killed.
-pub fn hold(directory: &Path) {
+pub fn hold(directory: &Path, files: Files) {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async {
         let mut registration = registration(0);
         registration.transaction_limit = Duration::from_secs(600);
-        let store = Store::start(config(directory), vec![registration]);
+        let store = Store::start(config(directory, files), vec![registration]);
         let ready = store
             .namespace("w0")
             .ready_within(Duration::from_secs(30))
@@ -272,10 +325,10 @@ pub fn hold(directory: &Path) {
 }
 
 /// Commit one transaction to `w0`, say so, and keep the store open.
-pub fn commit(directory: &Path, tx: i64) {
+pub fn commit(directory: &Path, files: Files, tx: i64) {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async {
-        let store = Store::start(config(directory), vec![registration(0)]);
+        let store = Store::start(config(directory, files), vec![registration(0)]);
         let namespace = store.namespace("w0");
         let ready = namespace.ready_within(Duration::from_secs(30)).await;
         let statements = statements(0, tx, 3, 1000);
@@ -289,9 +342,13 @@ pub fn commit(directory: &Path, tx: i64) {
     });
 }
 
-/// Start the store without namespaces, use it, and end it completely.
-pub fn with_store<T>(directory: &Path, body: impl FnOnce(&Store) -> T) -> T {
-    let store = Store::start(config(directory), Vec::new());
+/// Start a store, use it, and end it completely.
+pub fn with_store<T>(
+    config: StoreConfig,
+    namespaces: Vec<Registration>,
+    body: impl FnOnce(&Store) -> T,
+) -> T {
+    let store = Store::start(config, namespaces);
     let result = body(&store);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()

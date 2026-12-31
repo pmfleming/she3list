@@ -4,65 +4,19 @@ mod common;
 use common::*;
 use std::time::{Duration, Instant};
 use store::{
-    Limits, Overflow, Registration, State, TableLimit, Trouble, Why, WriteError, sql,
+    Files, Limits, Overflow, Registration, State, TableLimit, Trouble, Why, WriteError, sql,
     testing::{Fault, TestStore},
 };
 
 fn both(first: Overflow) -> TestStore {
     let mut alpha = notes("alpha", first);
     alpha.transaction_limit = Duration::from_millis(300);
-    TestStore::new(vec![alpha, notes("beta", Overflow::Refuse)])
+    test_store(vec![alpha, notes("beta", Overflow::Refuse)])
 }
 
 fn health(test: &TestStore, name: &str) -> store::NamespaceHealth {
     let all = test.store.health().namespaces;
     all.into_iter().find(|one| one.name == name).expect(name)
-}
-
-/// One namespace keeps its queue full the whole time. Every write of the other
-/// overtakes the flood.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_flood_does_not_starve_the_others() {
-    let test = both(Overflow::DropOldest);
-    let (alpha, beta) = (
-        ready(&test.store, "alpha").await,
-        ready(&test.store, "beta").await,
-    );
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flood = std::thread::spawn({
-        let stop = stop.clone();
-        move || {
-            let mut sent = 0_u64;
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let body = format!("flood {sent}");
-                let insert = "INSERT INTO alpha__notes(body) VALUES (?1)";
-                alpha.submit(vec![sql!(insert, body)]).expect("submit");
-                sent += 1;
-            }
-            sent
-        }
-    });
-    until("the flood fills the queue", || {
-        health(&test, "alpha").counts.dropped > 0
-    })
-    .await;
-    for index in 0..20 {
-        let before = health(&test, "alpha").counts.committed;
-        add(&beta, "beta", &format!("note {index}")).await.unwrap();
-        let during = health(&test, "alpha").counts.committed - before;
-        // At most the one that was running, one turn, and one after it.
-        assert!(during <= 3, "{during} flood writes came first");
-        assert!(health(&test, "alpha").queued > 100, "the flood paused");
-    }
-    let state = health(&test, "alpha");
-    assert_eq!(state.state, State::Degraded(Trouble::DroppingWrites));
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    let sent = flood.join().unwrap();
-    until("the queue drains", || health(&test, "alpha").queued == 0).await;
-    until("it recovers", || health(&test, "alpha").state == State::Ok).await;
-    let counts = health(&test, "alpha").counts;
-    assert_eq!(counts.committed + counts.dropped, sent, "{counts:?}");
-    assert_eq!(bodies(&beta, "beta").await.len(), 20);
 }
 
 /// A transaction that is begun and then forgotten holds the writer only for
@@ -83,6 +37,8 @@ async fn a_stalled_transaction_loses_its_turn() {
     add(&beta, "beta", "through").await.unwrap();
     let waited = started.elapsed();
     assert!(waited < Duration::from_secs(2), "{waited:?}");
+    // In a file of its own nobody had to wait for the limit.
+    tokio::time::sleep(Duration::from_millis(400).saturating_sub(waited)).await;
     assert_eq!(stalled.commit().await, Err(WriteError::TimedOut));
     assert_eq!(
         health(&test, "alpha").state,
@@ -130,17 +86,23 @@ async fn a_full_queue_does_what_was_declared() {
     };
     alpha.transaction_limit = Duration::from_secs(2);
     let mut beta = notes("beta", Overflow::Refuse);
+    beta.transaction_limit = Duration::from_secs(2);
     beta.queue = Limits {
         jobs: 3,
         bytes: 1 << 20,
     };
-    let test = TestStore::new(vec![alpha, beta]);
+    let test = test_store(vec![alpha, beta]);
     let (alpha, beta) = (
         ready(&test.store, "alpha").await,
         ready(&test.store, "beta").await,
     );
-    // The writer is kept busy, so everything below stays queued.
+    // The writer is kept busy, so everything below stays queued. With a file
+    // for each namespace there are two of them.
     let hold = alpha.transaction().await.unwrap();
+    let hold_beta = match files() {
+        Files::Shared => None,
+        Files::PerNamespace => Some(beta.transaction().await.unwrap()),
+    };
     let insert = |name: &str, index: i64| {
         vec![sql!(
             format!("INSERT INTO {name}__notes(body) VALUES (?1)"),
@@ -160,6 +122,9 @@ async fn a_full_queue_does_what_was_declared() {
         State::Degraded(Trouble::RefusingWrites)
     );
     hold.rollback().await.unwrap();
+    if let Some(hold) = hold_beta {
+        hold.rollback().await.unwrap();
+    }
     until("both drain", || {
         health(&test, "alpha").queued + health(&test, "beta").queued == 0
             && health(&test, "alpha").state == State::Ok
@@ -303,7 +268,7 @@ async fn tables_stay_within_their_limits() {
             table: "kept__rows",
             max_rows: 3,
         });
-    let test = TestStore::new(vec![logs, kept]);
+    let test = test_store(vec![logs, kept]);
     let logs = ready(&test.store, "logs").await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -356,7 +321,7 @@ async fn tables_stay_within_their_limits() {
 async fn oversized_writes_are_refused_before_they_are_queued() {
     let mut alpha = notes("alpha", Overflow::Refuse);
     alpha.max_transaction_bytes = 1000;
-    let test = TestStore::new(vec![alpha]);
+    let test = test_store(vec![alpha]);
     let alpha = ready(&test.store, "alpha").await;
     assert_eq!(
         add(&alpha, "alpha", &"x".repeat(1001)).await,
