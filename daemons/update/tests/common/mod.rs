@@ -32,23 +32,27 @@ pub async fn terminate(child: &mut tokio::process::Child, seconds: u64) -> ExitS
         .unwrap()
 }
 
-/// `cargo test` builds `test-effects`; `--all-targets` (coverage) only the hashed build.
+/// `cargo test` builds `examples/test-effects`; `--all-targets` (coverage) only the hashed
+/// build, which Cargo keeps in `examples` or, in newer releases, `build/update-worker/*/out`.
 fn effects_template() -> PathBuf {
-    let executable = std::env::current_exe().unwrap();
-    let examples = executable
+    let profile = Path::new(env!("CARGO_BIN_EXE_update-worker"))
         .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("examples");
+        .unwrap();
+    let examples = profile.join("examples");
     let plain = examples.join("test-effects");
     if plain.is_file() {
         return plain;
     }
-    fs::read_dir(&examples)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
+    let entries = |directory: PathBuf| {
+        fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+    };
+    entries(profile.join("build/update-worker"))
+        .map(|unit| unit.path().join("out"))
+        .chain([examples])
+        .flat_map(entries)
         .filter(|entry| {
             entry
                 .file_name()

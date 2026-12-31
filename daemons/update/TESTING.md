@@ -54,7 +54,7 @@ no test prunes real workspace caches.
 
 `tests/support/effects.rs` is a harness-free Cargo example. `cargo test` builds it
 as `examples/test-effects`; `--all-targets` (including `cargo llvm-cov`) builds it
-only as `examples/test_effects-HASH`, which the native tests also accept, so coverage
+only as `test_effects-HASH` in its build directory, which the native tests also accept, so coverage
 needs no extra step. Before a selected `--test native` run on a clean tree, build it:
 
 ```sh
