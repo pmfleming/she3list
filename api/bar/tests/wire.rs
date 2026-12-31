@@ -6,8 +6,8 @@
 use std::sync::LazyLock;
 
 use bar_api::{
-    API, Call, ClientMessage, ClientRequest, ServerMessage, Snapshot, State, WireError, activity,
-    displays,
+    API, Call, ClientMessage, ClientRequest, Component, ServerMessage, Snapshot, State, WireError,
+    activity, displays,
     events::{self, Event},
     fixtures::FROZEN_TEXT,
     method_entry, methods, notifications,
@@ -448,6 +448,31 @@ fn the_example_of_every_method_is_a_call() {
         };
     }
     examples!(
+        snapshot,
+        status,
+        activity,
+        displays,
+        notifications,
+        battery,
+        operations,
+        profile,
+        sleep
+    );
+}
+
+/// Each table says to the compiler who answers it, and [`Component`] says it to the daemons.
+#[test]
+fn a_method_is_tied_to_the_daemon_that_answers_it() {
+    macro_rules! ties {
+        ($($module:ident),+) => {
+            $(for method in $module::METHODS {
+                let owners = Component::ALL.iter().filter(|it| it.owns_method(method));
+                let owners: Vec<_> = owners.map(|it| it.name()).collect();
+                assert_eq!($module::SOCKETS, owners, "{method}");
+            })+
+        };
+    }
+    ties!(
         snapshot,
         status,
         activity,

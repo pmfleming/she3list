@@ -50,6 +50,7 @@ fn entry(edge: Option<u32>) -> EntryParams {
 }
 
 shelllist_daemon_core::declare_api! {
+    daemons: [crate::ClipDaemon];
     reply: Reply;
     SessionBegin {
         name: "clipboard.session.begin", params: Value, result: Session, handler: session_begin,

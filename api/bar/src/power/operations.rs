@@ -77,6 +77,7 @@ fn reply(operation: Operation) -> Reply {
 }
 
 shelllist_daemon_core::declare_api! {
+    daemons: [crate::PowerDaemon];
     reply: Reply;
     Start {
         name: "battery.operation.start", params: StartOperation, result: Operation, handler: start,

@@ -42,6 +42,7 @@ fn theme_example() -> ThemeRequest {
 }
 
 shelllist_daemon_core::declare_api! {
+    daemons: [crate::BarDaemon];
     reply: Reply;
     MediaOperation {
         name: "media.operation", params: MediaRequest, result: Operation, handler: media_operation,

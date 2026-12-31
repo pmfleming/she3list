@@ -124,6 +124,13 @@ pub(crate) fn by_key(states: impl Iterator<Item = (&'static Stream, Value)>) -> 
 }
 
 shelllist_daemon_core::declare_api! {
+    daemons: [
+        crate::BarDaemon,
+        crate::NotificationDaemon,
+        crate::PowerDaemon,
+        crate::CompositorDaemon,
+        crate::ActivityDaemon
+    ];
     reply: Reply;
     ReadSnapshot {
         name: "bar.snapshot", params: SnapshotParams, result: Snapshot, handler: snapshot,

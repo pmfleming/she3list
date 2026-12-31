@@ -199,6 +199,7 @@ const EXAMPLE_APP: &str = "desktop:org.signal.Signal";
 const EXAMPLE_TIME: u64 = 1_768_467_500_000;
 
 shelllist_daemon_core::declare_api! {
+    daemons: [crate::NotificationDaemon];
     reply: Reply;
     TogglePanel {
         name: "notifications.togglePanel", params: NoParams, result: Operation, handler: toggle_panel,

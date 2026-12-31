@@ -20,7 +20,8 @@
 //! # Calling
 //!
 //! Each daemon has a socket of its own, and refuses the methods and streams of the others.
-//! [`Component`] knows which is whose.
+//! [`Component`] knows which is whose, and so does the compiler: each of them is also a type,
+//! such as [`BarDaemon`], and a connection to it takes only what it answers.
 //!
 //! ```
 //! use bar_api::{
@@ -94,12 +95,14 @@ pub mod snapshot;
 pub mod status;
 pub mod stream;
 
-pub use component::Component;
+pub use component::{
+    ActivityDaemon, BarDaemon, Component, CompositorDaemon, NotificationDaemon, PowerDaemon,
+};
 pub use params::NoParams;
 pub use publication::{Publication, Published};
 pub use shelllist_daemon_core::{
-    ApiError, Call, CallError, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage,
-    WireError, read_body, read_result,
+    ApiError, Call, CallError, CallTo, ClientMessage, ClientRequest, ClientRoute, RouteKind,
+    ServerMessage, Target, WireError, read_body, read_result,
 };
 pub use snapshot::{ReadSnapshot, Snapshot, SnapshotParams, State};
 

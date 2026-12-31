@@ -381,6 +381,7 @@ fn first_battery() -> BatteryRequest {
 }
 
 shelllist_daemon_core::declare_api! {
+    daemons: [crate::PowerDaemon];
     reply: Reply;
     BatteryHistory {
         name: "battery.history", params: HistoryRequest, result: HistoryView, handler: battery_history,

@@ -83,6 +83,7 @@ const POLICY: MethodPolicy = effect("power-profile");
 
 // The published entries do not say which stream these change: `power-profile.changed`.
 shelllist_daemon_core::declare_api! {
+    daemons: [crate::PowerDaemon];
     reply: Reply;
     SetProfile {
         name: "powerProfile.set", params: ProfileRequest, result: PowerProfileState, handler: set_profile,

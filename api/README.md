@@ -38,7 +38,17 @@ policy and example, and makes from them:
 * `Request::decode` and `dispatch`, for the daemon;
 * a type for each method, for callers: `ClientMessage::call::<methods::Revision>(..)`
   and `read_result::<methods::Revision>(..)`;
-* the registry of JSON schemas, for callers that are not Rust.
+* the registry of JSON schemas, for callers that are not Rust;
+* for each method, which daemon answers it (`CallTo`), so that a connection to another one
+  cannot be asked it.
+
+**The daemon is a type.** `pub struct AppDaemon;` with `impl Target for AppDaemon` in `lib.rs`
+says the protocol and the socket, and `daemons: [crate::AppDaemon];` at the head of
+`declare_api!` whose methods follow. A caller connects with it:
+`client::Options::new(AppDaemon, session_socket(AppDaemon)?)`. When several daemons share a
+protocol, each has a type of its own; `api/bar` does it, and its `bar.snapshot`, which all
+five answer, names all five. `ClientMessage::call` and `read_result` know no connection and
+take any method; a daemon is not concerned at all.
 
 The result of a method is the field `response_key` of the reply. When a reply says more
 beside that field, such as `clipboard.history.query`, the declaration says

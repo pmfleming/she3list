@@ -32,6 +32,7 @@ const OPERATION: MethodPolicy = MethodPolicy {
 };
 
 shelllist_daemon_core::declare_api! {
+    daemons: [crate::AppDaemon];
     reply: Reply;
     Catalog {
         name: "applications.catalog", params: CatalogParams, result: Snapshot, handler: catalog,

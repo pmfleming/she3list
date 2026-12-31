@@ -1,4 +1,6 @@
 //! The five programs that speak this protocol, and which of them has what.
+use shelllist_daemon_core::{ApiIdentity, Target};
+
 use crate::stream;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,4 +95,25 @@ impl Component {
             .filter(|stream| self.owns_stream(stream))
             .collect()
     }
+}
+
+macro_rules! targets {
+    ($($target:ident is $component:ident;)+) => {
+        $(#[doc = concat!("[`Component::", stringify!($component), "`] as a type.")]
+        #[derive(Debug, Clone, Copy)]
+        pub struct $target;
+        impl Target for $target {
+            const API: ApiIdentity = crate::API;
+            const SOCKET: &'static str = Component::$component.name();
+        })+
+    };
+}
+
+// A connection to one of them takes its own methods and no others.
+targets! {
+    BarDaemon is Bar;
+    NotificationDaemon is Notifications;
+    PowerDaemon is Power;
+    CompositorDaemon is Compositor;
+    ActivityDaemon is Activity;
 }

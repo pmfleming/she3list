@@ -3,6 +3,8 @@ use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::ApiIdentity;
+
 /// One coordinated product cutover, not a negotiated range of supported versions.
 pub const CONTRACT_VERSION: u32 = 2;
 
@@ -79,6 +81,22 @@ pub trait Call {
     type Result;
 }
 
+/// A daemon as a type, for connections that know whom they lead to. Its `api` crate has
+/// one unit struct for each socket, such as `app_api::AppDaemon`.
+pub trait Target: std::fmt::Debug + Copy + Send + Sync + 'static {
+    const API: ApiIdentity;
+    /// It listens at `<SOCKET>.sock` in `$XDG_RUNTIME_DIR`.
+    const SOCKET: &'static str;
+}
+
+/// A method that the daemon `T` answers. [`declare_api`](crate::declare_api) says this of
+/// each method for the daemons that it names.
+#[diagnostic::on_unimplemented(
+    message = "`{T}` does not answer the method `{Self}`",
+    label = "a method of another daemon"
+)]
+pub trait CallTo<T: Target>: Call {}
+
 /// Why a call could not be read. The daemon answers with its own error code.
 #[derive(Debug)]
 pub enum CallError {
@@ -95,6 +113,24 @@ macro_rules! declared {
     };
     ($value:expr) => {
         Some($value)
+    };
+}
+
+/// Not for direct use.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! answered_by {
+    ($method:ident, [$($daemon:ty),+]) => {
+        $(impl $crate::CallTo<$daemon> for $method {})+
+    };
+}
+
+/// Not for direct use.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! target_sockets {
+    ([$($daemon:ty),+]) => {
+        &[$(<$daemon as $crate::Target>::SOCKET),+]
     };
 }
 
@@ -126,6 +162,10 @@ macro_rules! method_registry_entry {
 /// one function for each method, so a method without a handler or with other types
 /// does not compile. A caller uses the unit struct of a method through [`Call`].
 ///
+/// `daemons` names who answers these methods, as types ([`Target`](crate::Target)). A
+/// connection to another daemon does not take them: that does not compile. There is more
+/// than one only where several daemons share a protocol and all answer the same method.
+///
 /// A handler also gets the identity of the connection that asks, given by the
 /// server and never read from the message.
 ///
@@ -138,6 +178,7 @@ macro_rules! method_registry_entry {
 #[macro_export]
 macro_rules! declare_api {
     (
+        daemons: $daemons:tt;
         reply: $reply:ty;
         $($variant:ident {
             name: $name:literal,
@@ -155,6 +196,8 @@ macro_rules! declare_api {
         })+
     ) => {
         pub const METHODS: &[&str] = &[$($name),+];
+        /// The [`Target::SOCKET`]($crate::Target::SOCKET) of each daemon that answers these.
+        pub const SOCKETS: &[&str] = $crate::target_sockets!($daemons);
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum Method { $($variant),+ }
         impl Method {
@@ -233,7 +276,8 @@ macro_rules! declare_api {
             $(const WHOLE_BODY: bool = $whole;)?
             type Params = $params;
             type Result = $result;
-        })+
+        }
+        $crate::answered_by!($variant, $daemons);)+
     };
 }
 
@@ -243,6 +287,14 @@ mod tests {
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
+
+    use crate::{ApiIdentity, Target};
+    #[derive(Debug, Clone, Copy)]
+    pub struct TestDaemon;
+    impl Target for TestDaemon {
+        const API: ApiIdentity = ApiIdentity::new("test", 1);
+        const SOCKET: &'static str = "test-daemon";
+    }
     #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub struct Params {
@@ -257,6 +309,7 @@ mod tests {
         }
     }
     declare_api! {
+        daemons: [TestDaemon];
         reply: Value;
         Count {
             name: "test.count",
@@ -277,6 +330,7 @@ mod tests {
             task::{Context, Poll, Waker},
         };
         assert_eq!(METHODS, &["test.count"]);
+        assert_eq!(SOCKETS, &["test-daemon"]);
         assert!(crate::validate_unique_names(METHODS).is_ok());
         assert!(crate::validate_unique_names(&[METHODS[0], METHODS[0]]).is_err());
         assert_eq!(Method::ALL[0].name(), METHODS[0]);
@@ -301,16 +355,16 @@ mod tests {
 
     /// What a protocol needs that had a contract before it had types.
     mod by_hand {
-        use super::{CallError, json};
-        use crate::{ApiIdentity, Call, read_result};
+        use super::{CallError, TestDaemon, json};
+        use crate::{Call, Target, read_result};
         use serde_json::Value;
-        const API: ApiIdentity = ApiIdentity::new("test", 1);
         #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         pub struct Moved {
             from: u32,
             to: u32,
         }
         declare_api! {
+            daemons: [TestDaemon];
             reply: Value;
             Move {
                 name: "test.move", params: u32, result: Moved, handler: go,

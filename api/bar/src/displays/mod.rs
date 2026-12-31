@@ -84,6 +84,7 @@ fn token() -> Token {
 }
 
 shelllist_daemon_core::declare_api! {
+    daemons: [crate::CompositorDaemon];
     reply: Reply;
     EditProfiles {
         name: "displayProfiles.set", params: profiles::Request, result: DisplayPolicyState, handler: edit_profiles,

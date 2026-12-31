@@ -246,6 +246,7 @@ fn policy_example() -> SleepPolicy {
 }
 
 shelllist_daemon_core::declare_api! {
+    daemons: [crate::PowerDaemon];
     reply: Reply;
     Lock {
         name: "powerSleep.lock", params: NoParams, result: Accepted, handler: lock,

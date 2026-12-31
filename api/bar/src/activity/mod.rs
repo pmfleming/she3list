@@ -134,6 +134,7 @@ fn todo(todo: TodoItem) -> Reply {
 }
 
 shelllist_daemon_core::declare_api! {
+    daemons: [crate::ActivityDaemon];
     reply: Reply;
     Refresh {
         name: "activity.refresh", params: NoParams, result: Refreshed, handler: refresh,
