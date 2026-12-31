@@ -26,7 +26,7 @@ worker rejects new mutations through the API. History queries wait for queue
 space and serve as a barrier for earlier completed operations.
 
 Enqueueing is not a durability acknowledgement: abrupt process termination can
-still lose queued work. The Turso 0.8.3 owner uses syscall I/O, FULL synchronization,
+still lose queued work. The Turso 0.8.4 owner uses syscall I/O, FULL synchronization,
 explicit transactions, failure fences and clean-shutdown drain/checkpoint before
 releasing ownership. Rust builds previews and performs bounded search/projection;
 QML never owns database logic. The cutover starts a fresh versioned store with no
@@ -45,7 +45,7 @@ legacy import. See [notification storage](notifications-storage.md).
 | Battery | Native power-supply sysfs plus udev events; temporary opt-in UPower adapter | Energy-weighted multi-battery telemetry, persistent alert policy, ThinkPad thresholds, crash-safe charge-once recovery |
 | Power profile | Standard Power Profiles system D-Bus (`power-profiles-daemon`, `tuned-ppd`, or `tlp-pd`) | Available-profile validation, optional battery-aware/actions capability discovery, active holds and degradation state |
 | OSD hardware | Linux LED class: hardware-change priority notifications plus a 50 ms cached-file fallback; hotplug rediscovery every 5 s | Normalized state only; no raw input access; Shelllist owns presentation |
-| Notifications | Native `org.freedesktop.Notifications` server with embedded Turso 0.8.3 WAL history; optional SwayNC adapter | Bounded ingress, replacement IDs, expiry, DND, actions/replies, compact summary and recoverable active state |
+| Notifications | Native `org.freedesktop.Notifications` server with embedded Turso 0.8.4 WAL history; optional SwayNC adapter | Bounded ingress, replacement IDs, expiry, DND, actions/replies, compact summary and recoverable active state |
 | Updates | Delayed updater state-directory watcher | Complete-lane readiness validation |
 | Timezone | systemd-timedated system D-Bus | IANA city, abbreviation, and current offset |
 

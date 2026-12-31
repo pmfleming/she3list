@@ -44,7 +44,7 @@ shelllist-update-status = { path = "../../../update/crates/shelllist-update-stat
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tempfile = "3"
 tzf-rs = { version = "2.1.3", default-features = false, features = ["bundled"] }
-turso = { version = "=0.8.3", default-features = false }
+turso = { workspace = true }
 sha2 = "0.10"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

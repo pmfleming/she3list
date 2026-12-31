@@ -28,7 +28,7 @@ shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" 
 shelllist-daemon-tokio = { path = "../../framework/crates/shelllist-daemon-tokio" }
 shelllist-hyprland = { path = "../../framework/crates/shelllist-hyprland" }
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
-turso = { version = "=0.8.3", default-features = false }
+turso = { workspace = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }

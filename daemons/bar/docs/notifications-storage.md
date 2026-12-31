@@ -2,7 +2,7 @@
 
 ## Deployment
 
-Native notifications use embedded **Turso 0.8.3**, pinned with default features disabled. V2 replaces JSON payloads, previews and metadata with typed relational storage. No server, network database, migration script or QML storage component is needed. Deploy matched bar-daemon and Shelllist sources through the existing local-workspace build workflow; it resolves current sibling sources without adding local revision pins.
+Native notifications use embedded **Turso 0.8.4**, pinned with default features disabled. V2 replaces JSON payloads, previews and metadata with typed relational storage. No server, network database, migration script or QML storage component is needed. Deploy matched bar-daemon and Shelllist sources through the existing local-workspace build workflow; it resolves current sibling sources without adding local revision pins.
 
 1. Stop the old daemon normally before starting the rebuilt daemon.
 2. With the default configuration, no file preparation is needed: the new store is `$XDG_STATE_HOME/bar-daemon/notifications-turso-v2.db` (normally `~/.local/state/bar-daemon/notifications-turso-v2.db`). Both `notifications.sqlite3` and `notifications-turso-v1.db`, with their sidecars, are ignored and not deleted.
@@ -20,7 +20,7 @@ With the native service enabled and no `BAR_DAEMON_NOTIFICATION_DATABASE` overri
 
 Use the normal local-workspace rebuild workflow so the deployed generation includes the current committed `bar-daemon` source. A build without deployment, or booting an older generation, does not switch the running daemon. The packaged user service starts at graphical-session startup with `BAR_DAEMON_NOTIFICATION_BACKEND=native`.
 
-After logging in, `journalctl --user -b -u bar-daemon.service` reports `notification store opened` with `engine="turso"`, `engine_version="0.8.3"`, `schema_version=2`, the resolved path and `created=true` on first creation (`false` on later startups). The later `bar-daemon started` message confirms daemon startup completed. Old files may remain on disk; they are neither read nor copied into the new store.
+After logging in, `journalctl --user -b -u bar-daemon.service` reports `notification store opened` with `engine="turso"`, `engine_version="0.8.4"`, `schema_version=2`, the resolved path and `created=true` on first creation (`false` on later startups). The later `bar-daemon started` message confirms daemon startup completed. Old files may remain on disk; they are neither read nor copied into the new store.
 
 The reboot qualification runs the actual persistence worker in two separate processes: fresh startup ignores legacy files, then a second startup preserves the new history, DND and settings while closing the previous session's conversations.
 

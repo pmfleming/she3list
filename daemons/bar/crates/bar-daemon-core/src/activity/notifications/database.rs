@@ -176,7 +176,7 @@ impl NotificationStore {
         tracing::info!(
             path = %path.display(),
             engine = "turso",
-            engine_version = "0.8.3",
+            engine_version = "0.8.4",
             schema_version = VERSION,
             created = fresh,
             "notification store opened"

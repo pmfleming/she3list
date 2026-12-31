@@ -20,6 +20,10 @@ license = "MIT"
 repository = "https://github.com/pmfleming/she3list"
 rust-version = "1.95"
 
+[workspace.dependencies]
+# Every daemon that stores data uses this one engine. Next planned move: 0.9, once it is released.
+turso = { version = "=0.8.4", default-features = false }
+
 # Inherited by the framework crates. The daemons keep their own lint tables.
 [workspace.lints.rust]
 unsafe_code = "forbid"

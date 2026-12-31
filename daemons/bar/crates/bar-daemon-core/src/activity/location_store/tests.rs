@@ -64,7 +64,7 @@ async fn every_sidecar_is_private_after_a_write() {
         .add(legacy_catalog().cities[1].place.clone(), catalog.revision)
         .unwrap();
     assert_eq!(store.save_catalog(next).await, Outcome::Saved);
-    // Turso 0.8.3 with multiprocess WAL creates `-tshm`, not `-shm`.
+    // Turso 0.8.4 with multiprocess WAL creates `-tshm`, not `-shm`.
     assert!(root.join("locations.db-tshm").exists());
     for entry in fs::read_dir(&root).unwrap() {
         let entry = entry.unwrap();

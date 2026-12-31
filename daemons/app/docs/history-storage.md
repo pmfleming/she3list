@@ -3,7 +3,7 @@
 ## Cutover
 
 The store is `$XDG_STATE_HOME/app-daemon/resource-history-turso-v1.db`, falling
-back to `~/.local/state/app-daemon/`. Turso is pinned to 0.8.3 with default
+back to `~/.local/state/app-daemon/`. Turso is pinned to 0.8.4 with default
 features disabled and syscall I/O. There is no remote service.
 
 This deliberately starts fresh. `resource-history-v1.json` is never read,

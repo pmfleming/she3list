@@ -27,7 +27,7 @@ Clients use nonblocking socket admission and a two-second exchange deadline.
 Systemd limits each connection to three seconds, eight concurrent connections,
 256 MiB and 16 tasks. The service has no capabilities, no network, no home access,
 no privilege escalation, and a read-only filesystem except the existing
-`updates-turso-v1.db-tshm` coordination file. Turso 0.8.3 requires that writable
+`updates-turso-v1.db-tshm` coordination file. Turso 0.8.4 requires that writable
 mapping even for logically read-only queries. The database, WAL, producer locks,
 approvals and transaction journals remain read-only. A missing coordination file
 is not created by the sandboxed reader; a producer must establish it first.

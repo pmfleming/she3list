@@ -7,7 +7,7 @@ with another unaccounted copy. Shutdown closes admission to the queue, drains
 accepted requests, closes persisted capture admission, verifies a TRUNCATE
 checkpoint, and releases ownership. Terminal shutdown failures remain latched.
 
-The worker uses Turso 0.8.3, syscall I/O, FULL synchronous durability, foreign keys,
+The worker uses Turso 0.8.4, syscall I/O, FULL synchronous durability, foreign keys,
 and native index methods. The database and sidecars live inside a private owned
 directory. The nofollow, single-link owner lock remains held until the connection
 closes. An empty main file with no schema objects (a crashed first start) is

@@ -23,7 +23,7 @@ fn main() -> Result<()> {
         );
         block_on(recover(&path))?;
     }
-    println!("PASS: Turso 0.8.3 SQL, FTS, 16/64 MiB BLOB, crash recovery, checkpoint");
+    println!("PASS: Turso 0.8.4 SQL, FTS, 16/64 MiB BLOB, crash recovery, checkpoint");
     Ok(())
 }
 

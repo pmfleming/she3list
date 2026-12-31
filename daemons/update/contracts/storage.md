@@ -1,6 +1,6 @@
 # Turso observation storage v1
 
-The pinned engine is turso =0.8.3, Syscall I/O, multiprocess WAL, synchronous FULL.
+The pinned engine is turso =0.8.4, Syscall I/O, multiprocess WAL, synchronous FULL.
 An exclusive producer lock bounds writer admission to two seconds; database busy
 waiting is bounded to 500 ms. Readers open existing databases logically read-only and never
 initialize schemas, migrate sources or obtain mutation locks. Database identity

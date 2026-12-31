@@ -326,7 +326,7 @@ impl Database {
         }
         db.catalog().await?.validate()?;
         db.harden_sidecars()?;
-        tracing::info!(path = %path.display(), engine = "turso", engine_version = "0.8.3",
+        tracing::info!(path = %path.display(), engine = "turso", engine_version = "0.8.4",
             schema_version = VERSION, created = fresh, "location store opened");
         Ok(db)
     }

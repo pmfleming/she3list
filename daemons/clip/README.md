@@ -1,6 +1,6 @@
 # clip-daemon
 
-Rust Wayland clipboard capture, embedded **Turso 0.8.3** history, and `clip-api`
+Rust Wayland clipboard capture, embedded **Turso 0.8.4** history, and `clip-api`
 for Shelllist. One daemon owns capture, database transactions, privacy policy,
 publication, image/file actions and paste targeting. **No Ringboard server, SDK,
 policy IPC, fallback backend or Rust bootstrap exception remains.**

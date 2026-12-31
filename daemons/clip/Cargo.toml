@@ -14,7 +14,7 @@ clap = { version = "4", features = ["derive"] }
 futures-util = "0.3"
 futures-lite = "2.6"
 base64 = "0.22"
-turso = { version = "=0.8.3", default-features = false, features = ["fts"] }
+turso = { workspace = true, features = ["fts"] }
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "tiff", "webp"] }
 rustix = { version = "1", features = ["fs", "net", "event", "pipe", "process"] }
