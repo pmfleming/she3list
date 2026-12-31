@@ -103,8 +103,9 @@ still survive ordinary restarts.
 
 Search is a **literal piece of text** in either case, not fuzzy matching or a query
 language. There is no index: the texts are read, newest first, on a thread of their own,
-and a search of a full history of 100,000 entries shows its first page after 10 to 60 ms and
-is done after a second. A newer search of the same caller ends the one before.
+and in a full history of 100,000 entries a text that many of them have shows its first page
+after 10 to 60 ms. The whole search, and so a text that hardly any entry has, takes about a
+second. A newer search of the same caller ends the one before.
 Pinned entries come first, then ordinary history; each group is ordered by
 recency. This ordering applies before pagination to both browsing and matching
 search results. Quotes, wildcards and punctuation are literal input.
