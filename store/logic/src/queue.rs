@@ -41,26 +41,29 @@ pub fn admit(rule: Overflow, limits: Limits, jobs: usize, bytes: u64, incoming: 
     }
 }
 
-/// The next namespace to serve: the first one with work after `last`, going
-/// round. A namespace with work therefore waits for at most one turn of each
-/// of the others.
-pub fn next_turn(has_work: &[bool], last: usize) -> Option<usize> {
-    let count = has_work.len();
-    let mut index = 0;
-    while index < count {
-        if index > last && has_work[index] {
-            return Some(index);
-        }
-        index += 1;
-    }
-    index = 0;
-    while index < count {
-        if index <= last && has_work[index] {
+/// The first namespace with work among those from `from` up to, not
+/// including, `to`.
+fn first_with_work(has_work: &[bool], from: usize, to: usize) -> Option<usize> {
+    let mut index = from;
+    while index < to && index < has_work.len() {
+        if has_work[index] {
             return Some(index);
         }
         index += 1;
     }
     None
+}
+
+/// The next namespace to serve: the first one with work after `last`, going
+/// round. A namespace with work therefore waits for at most one turn of each
+/// of the others.
+pub fn next_turn(has_work: &[bool], last: usize) -> Option<usize> {
+    let count = has_work.len();
+    let after = if last < count { last + 1 } else { 0 };
+    match first_with_work(has_work, after, count) {
+        Some(index) => Some(index),
+        None => first_with_work(has_work, 0, after),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

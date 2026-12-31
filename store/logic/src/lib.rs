@@ -4,12 +4,18 @@
 //! slices: no I/O, no clock, no async, no dependencies, no panics. The crate
 //! above asks these functions what to do and then does it. `SPECS.md` states
 //! what each one promises, so that the promises can later be proved in Lean.
+//!
+//! The code keeps to the Rust that Charon and Aeneas translate and model: loops
+//! over an index, no removal from a `Vec`, integers rather than strings, no
+//! labels, no `?` on an `Option`, no parameter named like its module. A proof holds only for a build with
+//! `overflow-checks = true`.
 #![no_std]
 extern crate alloc;
 
 pub mod commit;
+pub mod lifecycle;
 pub mod migration;
-pub mod namespace;
+
 pub mod queue;
 pub mod recovery;
 pub mod retention;

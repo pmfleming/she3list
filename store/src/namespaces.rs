@@ -10,7 +10,7 @@ use crate::{
 use std::time::Instant;
 use store_logic::{
     migration::{Plan, plan},
-    namespace::Refusal,
+    lifecycle::Refusal,
     retention,
 };
 use turso::Value;
@@ -136,12 +136,13 @@ fn check_tables(connection: &Connection, registration: &Registration) -> Result<
 pub(crate) fn prepare(
     connection: &Connection,
     registration: &Registration,
+    busy_wait: std::time::Duration,
     deadline: Instant,
 ) -> Result<(), NotPrepared> {
     if missing(connection, registration)? == registration.migrations.len() {
         return check_tables(connection, registration);
     }
-    engine::run(connection, "BEGIN IMMEDIATE", &[], None)?;
+    engine::begin(connection, busy_wait)?;
     let result = migrate(connection, registration, deadline);
     if result.is_ok() {
         // If the outcome is unknown the file is reopened, and the recorded

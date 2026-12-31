@@ -15,16 +15,16 @@ use crate::{
     live::Live,
     namespaces::{self, NotPrepared},
     session,
-    shared::{Command, Job, Next, Shared, Work, Written},
+    shared::{Begun, Command, Job, Next, Shared, Work, Written},
     snapshots::{self, SnapshotRecord},
 };
 use std::{
-    sync::{Arc, mpsc},
+    sync::{Arc, OnceLock, mpsc},
     time::{Duration, Instant},
 };
 use store_logic::{
     commit::{Settled, Step, settle},
-    namespace::{self, Event, State, Trouble, Waiting},
+    lifecycle::{self, Event, State, Trouble, Waiting},
     queue::{AfterBusy, after_busy},
     recovery::{Suspicion, must_leave, suspect},
     retention,
@@ -221,7 +221,7 @@ impl Writer {
         }
     }
 
-    fn registration(&self, index: usize) -> (Arc<Registration>, store_logic::namespace::Namespace) {
+    fn registration(&self, index: usize) -> (Arc<Registration>, store_logic::lifecycle::Namespace) {
         let inner = self.shared.inner();
         let slot = &inner.slots[index];
         (Arc::clone(&slot.registration), slot.core)
@@ -239,13 +239,13 @@ impl Writer {
         }
         for index in 0..self.upkeep.len() {
             let (registration, core) = self.registration(index);
-            if namespace::wants_preparing(core)
+            if lifecycle::wants_preparing(core)
                 && let Some(leave) = self.prepare(connection, index, &registration)
             {
                 return Some(leave);
             }
             let (_, core) = self.registration(index);
-            if namespace::usable(core)
+            if lifecycle::usable(core)
                 && let Some(leave) = self.sweep(connection, index, &registration)
             {
                 return Some(leave);
@@ -278,7 +278,7 @@ impl Writer {
         }
         shared.event(index, Event::OwnershipTaken, "the namespace is being prepared");
         let deadline = Instant::now() + shared.config.migration_limit;
-        match namespaces::prepare(connection, registration, deadline) {
+        match namespaces::prepare(connection, registration, shared.config.busy_wait, deadline) {
             Ok(()) => shared.event(index, Event::Prepared, ""),
             Err(NotPrepared::Rejected(refusal, detail)) => {
                 shared.event(index, Event::Rejected(refusal), &detail);
@@ -381,7 +381,7 @@ impl Writer {
         let faults = &self.shared.config.faults;
         // The wait for other processes is bounded by the busy timeout. The
         // time limit starts once the lock is ours.
-        if let Err(error) = engine::run(connection, "BEGIN IMMEDIATE", &[], None) {
+        if let Err(error) = engine::begin(connection, self.shared.config.busy_wait) {
             let leave = match &error {
                 EngineError::Busy => None,
                 EngineError::Unreadable(message) => Some(Leave::Recover(message.clone())),
@@ -494,23 +494,16 @@ impl Writer {
         connection: &Connection,
         index: usize,
         registration: &Registration,
-        granted: oneshot::Sender<Result<mpsc::SyncSender<Command>, WriteError>>,
+        granted: oneshot::Sender<Result<Begun, WriteError>>,
     ) -> Option<Leave> {
         if granted.is_closed() {
             return None;
         }
         let mut granted = Some(granted);
         let mut changed = 0;
-        let mut abandoned = false;
+        let (mut abandoned, mut unclaimed) = (false, false);
         let mut rolled_back = None;
-        let ended = self.transact(connection, registration.transaction_limit, |deadline| {
-            let (send, receive) = mpsc::sync_channel(1);
-            if let Some(granted) = granted.take()
-                && granted.send(Ok(send)).is_err()
-            {
-                abandoned = true;
-                return Err(WriteError::Failed("the caller went away".into()).into());
-            }
+        let mut converse = |receive: &mpsc::Receiver<Command>, deadline: Instant| {
             let mut bytes = 0_u64;
             loop {
                 let left = deadline.saturating_duration_since(Instant::now());
@@ -571,8 +564,28 @@ impl Writer {
                     }
                 }
             }
+        };
+        let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+            let (commands, receive) = mpsc::sync_channel(1);
+            let reason = Arc::new(OnceLock::new());
+            let begun = Begun {
+                commands,
+                ended: Arc::clone(&reason),
+            };
+            if let Some(granted) = granted.take()
+                && granted.send(Ok(begun)).is_err()
+            {
+                unclaimed = true;
+                return Err(WriteError::Failed("the caller went away".into()).into());
+            }
+            let result = converse(&receive, deadline);
+            if let Err(undo) = &result {
+                let _ = reason.set(undo.error.clone());
+            }
+            drop(receive);
+            result
         });
-        let result = if abandoned && matches!(ended.end, End::RolledBack(_)) {
+        let result = if (abandoned || unclaimed) && matches!(ended.end, End::RolledBack(_)) {
             // The caller's own choice is not a failure of the store.
             Ok(())
         } else {

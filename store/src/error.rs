@@ -1,5 +1,5 @@
 //! What can go wrong, in the terms a service can act on.
-use store_logic::namespace::{Namespace, Refusal, State, Waiting};
+use store_logic::lifecycle::{Namespace, Refusal, State, Waiting};
 
 /// Why a namespace cannot be used now. Live state must go on without it.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

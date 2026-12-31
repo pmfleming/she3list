@@ -36,7 +36,7 @@ pub use shared::{Counts, Written};
 pub use snapshots::SnapshotRecord;
 pub use statement::{Row, Statement};
 pub use store_logic::{
-    namespace::{Refusal, State, Trouble, Waiting},
+    lifecycle::{Refusal, State, Trouble, Waiting},
     queue::{Limits, Overflow},
 };
 pub use turso::Value;

@@ -286,3 +286,28 @@ pub(crate) fn integrity(
 pub(crate) fn in_transaction(connection: &Connection) -> bool {
     !connection.get_auto_commit()
 }
+
+/// Take the file's write lock, waiting at most `limit` for other processes.
+///
+/// Turso's own busy wait sleeps up to 100 ms between attempts, and a process
+/// that writes without pause then wins every time; in the stress test some
+/// waits exceeded ten seconds. Short, uneven pauses give everyone a chance.
+pub(crate) fn begin(connection: &Connection, limit: Duration) -> Result<(), EngineError> {
+    let started = Instant::now();
+    let before = connection.get_busy_timeout();
+    connection.set_busy_timeout(Duration::ZERO);
+    let mut spread = u64::from(std::process::id()) | 1;
+    let result = loop {
+        match run(connection, "BEGIN IMMEDIATE", &[], None) {
+            Err(EngineError::Busy) if started.elapsed() < limit => {
+                spread ^= spread << 13;
+                spread ^= spread >> 7;
+                spread ^= spread << 17;
+                std::thread::sleep(Duration::from_micros(300 + spread % 1700));
+            }
+            other => break other.map(drop),
+        }
+    };
+    connection.set_busy_timeout(before);
+    result
+}

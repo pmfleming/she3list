@@ -5,14 +5,14 @@ use crate::{
     guard::{self, Allowed},
     import::{self, Import, Imported},
     live::Expected,
-    shared::{Command, Job, Shared, Work, Written},
+    shared::{Begun, Command, Job, Shared, Work, Written},
     statement::{Row, Statement},
 };
 use std::{
-    sync::{Arc, mpsc},
+    sync::Arc,
     time::Duration,
 };
-use store_logic::namespace::{self, Event, State};
+use store_logic::lifecycle::{self, Event, State};
 use tokio::sync::{Semaphore, oneshot};
 
 /// A namespace this process writes, whether or not it can be used now.
@@ -50,7 +50,7 @@ impl Namespace {
             return Err(Unavailable::stopped());
         }
         let slot = &inner.slots[index];
-        if !namespace::usable(slot.core) {
+        if !lifecycle::usable(slot.core) {
             return Err(slot.unavailable());
         }
         Ok(Ready {
@@ -141,11 +141,8 @@ impl Ready {
         let (granted, grant) = oneshot::channel();
         let work = Work::Transaction { granted };
         self.shared.submit(self.index, Job { work, bytes: 0 })?;
-        let commands = grant.await.map_err(|_| Unavailable::stopped())??;
-        Ok(Transaction {
-            commands,
-            last_error: None,
-        })
+        let begun = grant.await.map_err(|_| Unavailable::stopped())??;
+        Ok(Transaction { begun })
     }
 
     /// Read from this namespace. Does not wait for writes.
@@ -159,7 +156,7 @@ impl Ready {
         let (name, permits) = {
             let inner = self.shared.inner();
             let slot = &inner.slots[self.index];
-            if !namespace::usable(slot.core) {
+            if !lifecycle::usable(slot.core) {
                 return Err(slot.unavailable().into());
             }
             (slot.registration.name, Arc::clone(&slot.reads))
@@ -191,8 +188,7 @@ impl Ready {
 /// A transaction in progress. Dropping it rolls it back.
 #[must_use]
 pub struct Transaction {
-    commands: mpsc::SyncSender<Command>,
-    last_error: Option<WriteError>,
+    begun: Begun,
 }
 
 impl Transaction {
@@ -202,16 +198,17 @@ impl Transaction {
     ) -> Result<T, WriteError> {
         let (reply, answer) = oneshot::channel();
         // The channel holds one command and the last one was answered, so this
-        // never blocks. When the writer has hung up without saying why, the
-        // time limit has passed.
-        let result = match self.commands.try_send(command(reply)) {
-            Ok(()) => answer.await.unwrap_or(Err(WriteError::TimedOut)),
-            Err(_) => Err(self.last_error.clone().unwrap_or(WriteError::TimedOut)),
-        };
-        if let Err(error) = &result {
-            self.last_error = Some(error.clone());
+        // never blocks.
+        let sent = self.begun.commands.try_send(command(reply)).is_ok();
+        if sent && let Ok(result) = answer.await {
+            return result;
         }
-        result
+        // The writer hung up. It says why first; if it did not, it died, and
+        // nobody knows what became of the transaction.
+        Err(match self.begun.ended.get() {
+            Some(error) => error.clone(),
+            None => WriteError::Uncertain("the writer stopped".into()),
+        })
     }
 
     /// Returns the number of rows changed.
@@ -288,7 +285,7 @@ async fn read(
                 Unavailable::stopped()
             } else {
                 Unavailable {
-                    why: crate::Why::Waiting(namespace::Waiting::Unavailable),
+                    why: crate::Why::Waiting(lifecycle::Waiting::Unavailable),
                     detail: inner.detail.clone(),
                 }
             }

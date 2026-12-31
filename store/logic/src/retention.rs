@@ -8,9 +8,10 @@ pub fn excess_rows(rows: u64, limit: u64) -> u64 {
 /// Rows stamped before the result are too old. Never later than `now_ms`, so a
 /// row stamped now or in the future is never too old.
 pub fn oldest_kept(now_ms: i64, max_age_ms: u64) -> i64 {
-    match i64::try_from(max_age_ms) {
-        Ok(age) => now_ms.saturating_sub(age),
-        Err(_) => i64::MIN,
+    if max_age_ms > i64::MAX as u64 {
+        i64::MIN
+    } else {
+        now_ms.saturating_sub(max_age_ms as i64)
     }
 }
 

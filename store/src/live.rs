@@ -15,7 +15,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use store_logic::namespace::Waiting;
+use store_logic::lifecycle::Waiting;
 
 pub(crate) struct Live {
     // Dropped in this order: connections, then the database and its lock.

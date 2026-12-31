@@ -6,7 +6,7 @@ use crate::{
     snapshots::{self, SnapshotRecord},
 };
 use std::path::PathBuf;
-use store_logic::namespace::State;
+use store_logic::lifecycle::State;
 
 #[derive(Clone, Debug)]
 pub struct NamespaceHealth {

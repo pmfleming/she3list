@@ -11,11 +11,11 @@ use crate::{
 };
 use std::{
     collections::VecDeque,
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc},
     time::Instant,
 };
 use store_logic::{
-    namespace::{self, Event, Namespace, Refusal, State, Trouble, Waiting},
+    lifecycle::{self, Event, Namespace, Refusal, State, Trouble, Waiting},
     queue::{Admission, admit, next_turn},
 };
 use tokio::sync::{Semaphore, oneshot, watch};
@@ -24,6 +24,13 @@ use tokio::sync::{Semaphore, oneshot, watch};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Written {
     pub rows_changed: u64,
+}
+
+/// An interactive transaction, as its caller holds it.
+pub(crate) struct Begun {
+    pub(crate) commands: mpsc::SyncSender<Command>,
+    /// Why the writer hung up, recorded before it does.
+    pub(crate) ended: Arc<OnceLock<WriteError>>,
 }
 
 /// One step of an interactive transaction.
@@ -39,7 +46,7 @@ pub(crate) enum Work {
         reply: Option<oneshot::Sender<Result<Written, WriteError>>>,
     },
     Transaction {
-        granted: oneshot::Sender<Result<mpsc::SyncSender<Command>, WriteError>>,
+        granted: oneshot::Sender<Result<Begun, WriteError>>,
     },
     Import {
         prepared: Box<Prepared>,
@@ -144,9 +151,9 @@ impl Shared {
                 fault = Some("the namespace is registered twice".into());
             }
             let core = match &fault {
-                None => namespace::NEW,
+                None => lifecycle::NEW,
                 Some(_) => {
-                    namespace::apply(namespace::NEW, Event::Rejected(Refusal::RegistrationInvalid))
+                    lifecycle::apply(lifecycle::NEW, Event::Rejected(Refusal::RegistrationInvalid))
                 }
             };
             slots.push(Slot {
@@ -220,7 +227,7 @@ impl Shared {
             let mut inner = self.inner();
             let slot = &mut inner.slots[index];
             let before = slot.core;
-            slot.core = namespace::apply(before, event);
+            slot.core = lifecycle::apply(before, event);
             match event {
                 Event::Committed { .. } => slot.counts.committed += 1,
                 Event::Trouble(Trouble::TransactionsTimeOut) => slot.counts.timed_out += 1,
@@ -232,7 +239,7 @@ impl Shared {
             if changed {
                 slot.detail = detail.to_owned();
                 let name = slot.registration.name;
-                if namespace::usable(slot.core) {
+                if lifecycle::usable(slot.core) {
                     tracing::info!(namespace = name, state = ?slot.core.state, detail, "store namespace");
                 } else {
                     tracing::warn!(namespace = name, state = ?slot.core.state, detail, "store namespace");
@@ -255,7 +262,7 @@ impl Shared {
             detail.clone_into(&mut inner.detail);
             for slot in &mut inner.slots {
                 let before = slot.core;
-                slot.core = namespace::apply(before, Event::FileClosed(reason));
+                slot.core = lifecycle::apply(before, Event::FileClosed(reason));
                 if slot.core != before {
                     detail.clone_into(&mut slot.detail);
                 }
@@ -282,7 +289,7 @@ impl Shared {
                 return Err(Unavailable::stopped().into());
             }
             let slot = &mut inner.slots[index];
-            if !namespace::usable(slot.core) {
+            if !lifecycle::usable(slot.core) {
                 return Err(slot.unavailable().into());
             }
             let registration = Arc::clone(&slot.registration);
@@ -308,13 +315,13 @@ impl Shared {
                             dropped.push(oldest);
                         }
                         let event = Event::Trouble(Trouble::DroppingWrites);
-                        slot.core = namespace::apply(slot.core, event);
+                        slot.core = lifecycle::apply(slot.core, event);
                         "the queue overflows".clone_into(&mut slot.detail);
                     }
                     Admission::RefuseFull => {
                         slot.counts.refused += 1;
                         let event = Event::Trouble(Trouble::RefusingWrites);
-                        slot.core = namespace::apply(slot.core, event);
+                        slot.core = lifecycle::apply(slot.core, event);
                         "the queue is full".clone_into(&mut slot.detail);
                         break Err(WriteError::QueueFull);
                     }
@@ -357,7 +364,7 @@ impl Shared {
             let has_work: Vec<bool> = inner
                 .slots
                 .iter()
-                .map(|slot| namespace::usable(slot.core) && !slot.queue.is_empty())
+                .map(|slot| lifecycle::usable(slot.core) && !slot.queue.is_empty())
                 .collect();
             if let Some(index) = next_turn(&has_work, inner.last_turn) {
                 inner.last_turn = index;

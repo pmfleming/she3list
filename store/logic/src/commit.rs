@@ -18,8 +18,8 @@ pub enum Settled {
 
 /// `Committed` only for a successful `COMMIT`; `RolledBack` only when no
 /// `COMMIT` was ever sent and `ROLLBACK` succeeded; otherwise `Uncertain`.
-pub fn settle(commit: Step, rollback: Step) -> Settled {
-    match (commit, rollback) {
+pub fn settle(committing: Step, undoing: Step) -> Settled {
+    match (committing, undoing) {
         (Step::Succeeded, _) => Settled::Committed,
         (Step::Failed, _) => Settled::Uncertain,
         (Step::NotTried, Step::Succeeded) => Settled::RolledBack,

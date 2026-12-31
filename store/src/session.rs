@@ -18,7 +18,7 @@ use std::{
     time::Instant,
 };
 use store_logic::{
-    namespace::Waiting,
+    lifecycle::Waiting,
     recovery::{Action, Check, MainFile, Session, open_action},
     snapshot::{Choice, Snapshot, Verdict, choose},
 };

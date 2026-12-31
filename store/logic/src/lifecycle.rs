@@ -78,8 +78,8 @@ pub const NEW: Namespace = Namespace {
     state: State::Waiting(Waiting::Opening),
 };
 
-pub fn apply(namespace: Namespace, event: Event) -> Namespace {
-    let Namespace { owned, state } = namespace;
+pub fn apply(current: Namespace, event: Event) -> Namespace {
+    let Namespace { owned, state } = current;
     match event {
         Event::OwnershipTaken => Namespace {
             owned: true,
@@ -93,52 +93,52 @@ pub fn apply(namespace: Namespace, event: Event) -> Namespace {
                 owned: false,
                 state: State::Waiting(Waiting::OwnedElsewhere),
             },
-            _ => namespace,
+            _ => current,
         },
         Event::ReopenRequested => match state {
             State::Disabled(_) | State::Fenced => Namespace {
                 owned,
                 state: State::Waiting(Waiting::Reopening),
             },
-            _ => namespace,
+            _ => current,
         },
         Event::Prepared => match state {
             State::Waiting(_) if owned => Namespace {
                 owned,
                 state: State::Ok,
             },
-            _ => namespace,
+            _ => current,
         },
         Event::Rejected(refusal) => match state {
             State::Waiting(_) => Namespace {
                 owned,
                 state: State::Disabled(refusal),
             },
-            _ => namespace,
+            _ => current,
         },
         Event::FileClosed(reason) => match state {
             State::Waiting(_) | State::Ok | State::Degraded(_) => Namespace {
                 owned,
                 state: State::Waiting(reason),
             },
-            State::Disabled(_) | State::Fenced => namespace,
+            State::Disabled(_) | State::Fenced => current,
         },
         Event::Committed { drained } => match state {
             State::Degraded(_) if drained => Namespace {
                 owned,
                 state: State::Ok,
             },
-            _ => namespace,
+            _ => current,
         },
         Event::Trouble(trouble) => match state {
             State::Ok | State::Degraded(_) => Namespace {
                 owned,
                 state: State::Degraded(trouble),
             },
-            _ => namespace,
+            _ => current,
         },
         Event::UncertainWrite => match state {
-            State::Disabled(_) => namespace,
+            State::Disabled(_) => current,
             _ => Namespace {
                 owned,
                 state: State::Fenced,
@@ -148,16 +148,16 @@ pub fn apply(namespace: Namespace, event: Event) -> Namespace {
 }
 
 /// Whether the service may read and write now.
-pub fn usable(namespace: Namespace) -> bool {
-    match namespace.state {
-        State::Ok | State::Degraded(_) => namespace.owned,
+pub fn usable(current: Namespace) -> bool {
+    match current.state {
+        State::Ok | State::Degraded(_) => current.owned,
         State::Waiting(_) | State::Disabled(_) | State::Fenced => false,
     }
 }
 
 /// Whether an open file should be prepared for this namespace.
-pub fn wants_preparing(namespace: Namespace) -> bool {
-    match namespace.state {
+pub fn wants_preparing(current: Namespace) -> bool {
+    match current.state {
         State::Waiting(_) => true,
         State::Ok | State::Degraded(_) | State::Disabled(_) | State::Fenced => false,
     }

@@ -22,6 +22,17 @@ pub enum Choice {
     NoneUsable,
 }
 
+/// Whether the snapshot at `index` is to be preferred to the best one so far.
+fn better(snapshots: &[Snapshot], best: Option<usize>, index: usize) -> bool {
+    if snapshots[index].verdict == Verdict::Bad {
+        return false;
+    }
+    match best {
+        None => true,
+        Some(chosen) => snapshots[index].taken_ms > snapshots[chosen].taken_ms,
+    }
+}
+
 /// The newest snapshot not known to be bad: restore it if it was checked and
 /// is good, otherwise check it. An unchecked snapshot is never restored, and an
 /// older one never while a newer one might still do.
@@ -29,13 +40,8 @@ pub fn choose(snapshots: &[Snapshot]) -> Choice {
     let mut best: Option<usize> = None;
     let mut index = 0;
     while index < snapshots.len() {
-        if snapshots[index].verdict != Verdict::Bad {
-            best = match best {
-                Some(chosen) if snapshots[chosen].taken_ms >= snapshots[index].taken_ms => {
-                    Some(chosen)
-                }
-                _ => Some(index),
-            };
+        if better(snapshots, best, index) {
+            best = Some(index);
         }
         index += 1;
     }
@@ -48,6 +54,22 @@ pub fn choose(snapshots: &[Snapshot]) -> Choice {
     }
 }
 
+/// How many of the snapshots are newer than the one at `index`. Of two with the
+/// same time, the later in the list counts as newer.
+fn newer_than(taken_ms: &[i64], index: usize) -> usize {
+    let mut newer = 0;
+    let mut other = 0;
+    while other < taken_ms.len() {
+        if taken_ms[other] > taken_ms[index]
+            || (taken_ms[other] == taken_ms[index] && other > index)
+        {
+            newer += 1;
+        }
+        other += 1;
+    }
+    newer
+}
+
 /// The snapshots to delete so that the newest `keep` stay (at least one does).
 /// Called only after a new snapshot has been verified and published.
 pub fn expired(taken_ms: &[i64], keep: usize) -> Vec<usize> {
@@ -55,17 +77,7 @@ pub fn expired(taken_ms: &[i64], keep: usize) -> Vec<usize> {
     let mut result = Vec::new();
     let mut index = 0;
     while index < taken_ms.len() {
-        let mut newer = 0;
-        let mut other = 0;
-        while other < taken_ms.len() {
-            if taken_ms[other] > taken_ms[index]
-                || (taken_ms[other] == taken_ms[index] && other > index)
-            {
-                newer += 1;
-            }
-            other += 1;
-        }
-        if newer >= keep {
+        if newer_than(taken_ms, index) >= keep {
             result.push(index);
         }
         index += 1;
