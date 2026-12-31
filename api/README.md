@@ -28,7 +28,10 @@ work. Calculations on a type stay in the daemon as an extension trait
 `schemars` and `shelllist-daemon-core` are enough; the user interface has them anyway.
 
 A line on the socket is an envelope that is the same for all daemons. That part is in
-`shelllist-daemon-core`: `ClientMessage`, `ServerMessage`, `read_result`.
+`shelllist-daemon-core`: `ClientMessage`, `ServerMessage`, `read_result`. What a daemon says
+about its database, and the answer of a person when that is damaged, is the same for all
+too: `shelllist_daemon_core::persistence`. `app` declares its two methods and the stream
+([the steps](../daemons/README.md#moving-a-daemon-onto-the-store)).
 
 **One declaration for each method.** `declare_api!` takes name, parameters, result,
 policy and example, and makes from them:

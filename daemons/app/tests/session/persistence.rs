@@ -48,6 +48,11 @@ async fn a_damaged_database_is_asked_about_and_answered_over_the_socket() -> Res
     ensure!(stored["ok"] == true, "{stored}");
     drop(peer);
     session.shutdown().await?;
+    // The first one is taken soon after the first start, but not at a certain moment.
+    let snapshots = session.state_path("she3list/snapshots");
+    if snapshots.exists() {
+        fs::remove_dir_all(snapshots)?;
+    }
     let database = session.state_path("she3list/she3list.app.db");
     fs::write(&database, "not a database".repeat(1000))?;
     session.start_after_shutdown().await?;

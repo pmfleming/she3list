@@ -130,14 +130,17 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
   `Err(Unavailable)` does not mean that nothing was replaced: look at `last_recovery`.
 * **The question changes** when the damaged file does. Send the new one with the event; an
   old answer gets `stale-state`.
+* **The first snapshot** is taken soon after the first start, at no certain moment. A test
+  takes one or deletes them, and does not guess.
 * **`RefuseBeyond` counts the table before every commit.** Use it for small tables.
 * **The last writes are in the file `-wal`.** A copy of the `.db` alone is not a backup.
 * **`EXPLAIN` is refused** by the store. A test of query plans opens a copy of the schema
   with `turso` as a development dependency.
 * **The unoptimised engine is too slow** for the store's time limits. Run the tests with
   `--profile store`.
-* **`default.nix`** needs `store`, `store/logic` and the three crates of the lens that hold
-  the contracts, in `members` and in `files`.
+* **`default.nix`** needs `store/src`, `store/logic` and the three crates of the lens that
+  hold the contracts in `members`, and their files in `files`. `app/default.nix` can be
+  copied. A new file has to be in the index of git before Nix sees it.
 
 ### Tests every daemon needs
 
