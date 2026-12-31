@@ -80,6 +80,10 @@ nix develop .#nested -c ui/nested/run            # against a nested Hyprland, ab
 nix flake check                                  # format, clippy and the tests, as packages
 ```
 
+The flake builds the dependencies by themselves and keeps them. The first
+`nix build` took 15 minutes on a busy laptop, and one after a small change in
+`ui/kit` 25 seconds.
+
 - **Components** are tested with `#[gpui::test]`: what they report, and all of the
   text field.
 - **Screenshots** need no compositor and no graphics card. GPUI draws each scene
@@ -197,3 +201,19 @@ What a failure means:
 | `no_tokio` | A dependency brought tokio in. |
 | `bus` with `--workspace` only | A daemon's features reached the shell's zbus. |
 | Nested tests | Keyboard, monitors or input methods behave differently, or Hyprland does. |
+
+### What the next GPUI will change
+
+Tried on 31 December 2026 with GPUI's `main` at `941d56ef`, on the branch
+`experiment/gpui-main`:
+
+- `platform`, `kit`, the gallery program and the test stand compile unchanged, and
+  all nested tests pass, their canaries included.
+- `variable_weights_are_still_ignored` fails: the cut font files can go.
+- `no_new_elements` fails for nothing: `div.rs` was split.
+- Only test code breaks. `HeadlessAppContext` became `TestAppContext::builder()`,
+  `allow_parking` moved to a trait, and the test contexts changed how they handle
+  the clipboard, monitors, events and `add_window_view`. GPUI's release notes
+  describe each step.
+- Screenshots work as they do on 0.3.0. The coloured pictures get slightly
+  different edges, so those have to be stored again.
