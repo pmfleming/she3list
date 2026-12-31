@@ -86,9 +86,7 @@ impl Engine {
         }
         // What this same piece of time has left unchanged: its message may be
         // gone before anybody has read it, so the panel hears of it.
-        if let Some(l) = self.just_left.take() {
-            self.tell(Effect::DraftLost(l.field));
-        }
+        self.unread();
         self.choose_all();
         self.until(time);
     }

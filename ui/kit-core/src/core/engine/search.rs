@@ -100,9 +100,7 @@ impl Engine {
                 };
                 // The drawing of that row covers what was just said, as in the
                 // original: question 20.
-                if let Some(l) = self.just_left.take() {
-                    self.tell(Effect::DraftLost(l.field));
-                }
+                self.unread();
                 self.pick_row(row, to);
             }
         }

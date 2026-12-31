@@ -496,7 +496,7 @@ impl Engine {
                 match self.step(!p.shift) {
                     Some(next) => {
                         self.focus_field(Some(next));
-                        self.word = None;
+                        self.hush();
                     }
                     None => {
                         let say = self.why_no_field();

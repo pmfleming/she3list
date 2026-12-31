@@ -55,14 +55,14 @@ impl Engine {
     pub(super) fn drawn(&mut self, state: StateId, view: View) {
         let in_hand = self.in_hand.take();
         let mut open = self.grab();
-        let refused = self.refused_values();
+        let refused = self.refused_values(&open);
         if self.focus == Focus::Search {
             self.search_before = Some((copy(&self.search_text), self.search_chosen));
         }
         let was = self.state;
         let asked = self.asks();
         let asks = view.question.is_some();
-        if asks && !asked && self.drawing > 0 {
+        if asks && !asked {
             self.put_behind(in_hand, open.take());
         }
 
@@ -72,7 +72,7 @@ impl Engine {
         self.field = None;
         self.edit = None;
         self.pointed = None;
-        self.word = None;
+        self.hush();
         self.lent = false;
         self.laid = None;
         self.alt_since = None;
@@ -122,14 +122,11 @@ impl Engine {
                     let same = self.is_behind_same(&b);
                     if matches!(b.at, WasAt::Search) && self.search_open() {
                         caret = Some(b.caret.unwrap_or(self.search_chosen));
+                        self.tell_lost(&b.open);
                     } else if b.open.is_some() && same && !shut {
                         resume = b.open;
                     } else {
-                        if let Some(c) = &b.open {
-                            if c.draft != c.before {
-                                self.tell(Effect::DraftLost(c.field));
-                            }
-                        }
+                        self.tell_lost(&b.open);
                         if let WasAt::Field(Some(id)) = b.at {
                             if same && !shut {
                                 self.focus_seen(id);
@@ -154,11 +151,7 @@ impl Engine {
         }
 
         if let Some(nothing) = self.finds_nothing() {
-            if let Some(c) = &resume {
-                if c.draft != c.before {
-                    self.tell(Effect::DraftLost(c.field));
-                }
-            }
+            self.tell_lost(&resume);
             self.tell_refused(&refused);
             self.todo.push(Then::IntoSearch);
             self.show(nothing);
@@ -172,9 +165,24 @@ impl Engine {
         self.tell(Effect::IsShown { now: state, was });
     }
 
-    /// Keeps what a question is about to cover.
+    /// Tells the panel of a changed draft that finds no place any more.
+    pub(super) fn tell_lost(&mut self, open: &Option<Carried>) {
+        if let Some(c) = open {
+            if c.draft != c.before {
+                self.tell(Effect::DraftLost(c.field));
+            }
+        }
+    }
+
+    /// Keeps what a question is about to cover. What a command has taken along
+    /// goes before an edit that the panel has opened since.
     fn put_behind(&mut self, in_hand: Option<Carried>, open: Option<Carried>) {
-        let open = if in_hand.is_some() { in_hand } else { open };
+        let open = if in_hand.is_some() {
+            self.tell_lost(&open);
+            in_hand
+        } else {
+            open
+        };
         let owner = match &open {
             Some(c) => c.owner,
             None => self.owner(),
@@ -187,18 +195,18 @@ impl Engine {
         });
     }
 
-    /// Is the field at this place being edited?
-    fn is_open(&self, place: usize) -> bool {
-        self.edit.is_some() && is(self.field, place)
-    }
-
-    /// Refused values that are still shown. A drawing makes them disappear.
-    fn refused_values(&self) -> Vec<FieldId> {
+    /// Refused values that are still shown. A drawing makes them disappear,
+    /// but for the one in the open edit, if that one comes along.
+    fn refused_values(&self, open: &Option<Carried>) -> Vec<FieldId> {
+        let along = match open {
+            Some(c) if c.draft != c.before && !c.mixed => self.field,
+            _ => None,
+        };
         let mut out = Vec::new();
         let mut i = 0;
         while i < self.view.fields.len() {
             if let Some(f) = self.view.fields.get(i) {
-                if f.good.is_some() && f.zone != Zone::Question && !self.is_open(i) {
+                if f.good.is_some() && f.zone != Zone::Question && !is(along, i) {
                     out.push(f.id);
                 }
             }
@@ -431,8 +439,23 @@ impl Engine {
         self.say_for(say, tone, super::WORD_MS);
     }
 
+    /// The bar is about to say something else. If it has just said that a draft
+    /// was left unchanged, nobody has read that, so the panel hears of it.
+    pub(super) fn unread(&mut self) {
+        if let Some(l) = self.just_left.take() {
+            self.tell(Effect::DraftLost(l.field));
+        }
+    }
+
+    /// The message goes.
+    pub(super) fn hush(&mut self) {
+        self.unread();
+        self.word = None;
+    }
+
     /// The same for so many milliseconds.
     pub(super) fn say_for(&mut self, say: Say, tone: Tone, ms: u64) {
+        self.unread();
         if self.asks() && tone != Tone::Why {
             self.later = Some((say, tone));
             return;

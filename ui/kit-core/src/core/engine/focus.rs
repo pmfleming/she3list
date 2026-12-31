@@ -1,6 +1,6 @@
 //! Where the marker may go.
 
-use super::{Behind, CommandId, Engine, FieldId, FieldKey, Focus, Owner, Selection, WasAt};
+use super::{Behind, CommandId, Effect, Engine, FieldId, FieldKey, Focus, Owner, Selection, WasAt};
 use crate::core::field::Zone;
 use crate::core::ids::TabId;
 use crate::core::plain::{around, at, digit, is, place_in};
@@ -241,8 +241,8 @@ impl Engine {
             return;
         }
         self.mark_search();
+        self.let_go();
         self.field = None;
-        self.edit = None;
     }
 
     /// May the marker go into the search? Not if there is none or it sleeps,
@@ -304,11 +304,23 @@ impl Engine {
         }
     }
 
+    /// Closes an open edit because the marker goes elsewhere. Whoever wants the
+    /// bar to say what became of it has called `leave` before; of a changed
+    /// edit that nobody has left the panel hears.
+    fn let_go(&mut self) {
+        if self.is_changed() && !self.asks() {
+            if let Some(id) = self.field_id() {
+                self.tell(Effect::DraftLost(id));
+            }
+        }
+        self.edit = None;
+    }
+
     /// Puts the marker on a field without opening it.
     pub(super) fn focus_field(&mut self, place: Option<usize>) {
+        self.let_go();
         self.focus = Focus::Field;
         self.field = place;
-        self.edit = None;
     }
 
     /// Puts the marker back on a field, if it can be seen there.
@@ -326,9 +338,9 @@ impl Engine {
         if self.asks() {
             return;
         }
+        self.let_go();
         self.focus = Focus::List;
         self.field = None;
-        self.edit = None;
     }
 
     /// Can the command be seen? `page_open` asks as if the page were open.

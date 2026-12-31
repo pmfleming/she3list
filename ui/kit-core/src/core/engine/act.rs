@@ -1,6 +1,6 @@
 //! What a panel asks of the engine.
 
-use super::{Effect, Engine, Focus, Goto, Label, Memory, Say, StateId, Tone, View};
+use super::{Effect, Engine, Goto, Label, Memory, Say, StateId, Tone, View};
 use crate::core::field::{Field, Value, Zone};
 use crate::core::find::{Row, show_all};
 use crate::core::input::Act;
@@ -36,9 +36,11 @@ impl Engine {
             Act::Edit(id, open) => {
                 if let Some(place) = self.view.any_field(id) {
                     if open {
-                        self.enter(place);
+                        self.enter_again(place);
                     } else {
-                        self.put_marker(place);
+                        // An edit that is open elsewhere is not saved, as in
+                        // the original.
+                        self.focus_field(Some(place));
                     }
                 }
             }
@@ -111,17 +113,6 @@ impl Engine {
             }
             Act::Reset => self.reset(),
         }
-    }
-
-    /// Puts the marker on a field. A draft that is open elsewhere stays where
-    /// it is and is not saved, as in the original; the panel hears of it.
-    fn put_marker(&mut self, place: usize) {
-        if self.is_changed() && !self.asks() {
-            if let Some(id) = self.field_id() {
-                self.tell(Effect::DraftLost(id));
-            }
-        }
-        self.focus_field(Some(place));
     }
 
     /// Forgets everything but the present drawing.
@@ -197,7 +188,7 @@ impl Engine {
             self.view.bar.says = service.says;
         }
         self.lend();
-        self.word = None;
+        self.hush();
         self.pointed = None;
         self.tell(Effect::LaidOver(state));
     }
@@ -274,7 +265,7 @@ impl Engine {
 
     /// One field takes over how it is drawn now.
     fn follow_field(&mut self, place: usize, new: &mut Field) {
-        let marked = self.focus == Focus::Field && is(self.field, place);
+        let marked = is(self.field, place);
         let saved = self.memory.value(self.owner(), new.id).is_some();
         if marked || saved {
             return;

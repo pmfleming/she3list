@@ -72,10 +72,21 @@ impl Engine {
         true
     }
 
+    /// Opens a field that may be open already. The original then takes the
+    /// present draft for the old value: question 14.
+    pub(super) fn enter_again(&mut self, place: usize) -> bool {
+        if is(self.field, place) && self.is_changed() && !self.asks() {
+            if let Some(id) = self.field_id() {
+                self.tell(Effect::DraftLost(id));
+            }
+        }
+        self.enter(place)
+    }
+
     /// The last message goes, unless it tells what was left unchanged.
     fn clear_word(&mut self) {
         if self.left_word().is_none() {
-            self.word = None;
+            self.hush();
         }
     }
 
@@ -102,18 +113,20 @@ impl Engine {
         }
     }
 
-    /// Gives a field the value back that it had before the edit. If it cannot
-    /// hold that value any more, what was typed stays in it and is saved by
-    /// nobody, so the panel hears of it.
+    /// Gives a field the value back that it had before the edit. If what was
+    /// typed stays in it all the same, nobody saves it, so the panel hears of
+    /// it: the field may not be able to hold the old value any more, or the
+    /// edit began with a value that had been refused.
     fn give_back(&mut self, place: usize, before: Value) {
         let Some(f) = self.view.fields.get(place) else {
             return;
         };
         let id = f.id;
         let typed = f.control.value();
+        let refused = f.good.is_some();
         let changed = typed != before;
         self.put(place, before);
-        if changed && self.holds(place, &typed) {
+        if (refused || changed) && self.holds(place, &typed) {
             self.tell(Effect::DraftLost(id));
         }
     }
@@ -185,7 +198,7 @@ impl Engine {
         let unsaid = self.is_changed() && !self.asks();
         self.leave();
         self.focus_field(Some(place));
-        self.word = None;
+        self.hush();
         // The original clears the message it has just made: question 1.
         if let (true, Some(id)) = (unsaid, from) {
             self.tell(Effect::DraftLost(id));
@@ -257,7 +270,7 @@ impl Engine {
             }
             let effect = Effect::Invalid(f.id);
             self.out.push(effect);
-            self.word = None;
+            self.hush();
             return;
         }
         f.good = None;
@@ -452,17 +465,24 @@ impl Engine {
         })
     }
 
-    /// Opens a carried edit again. Only the same thing gets it back.
+    /// Can a carried edit be opened at a place? Only the same thing gets it
+    /// back, and never under an open question, where nobody could see it.
+    fn has_room(&self, c: &Carried, place: usize) -> bool {
+        !self.asks() && self.owner() == c.owner && self.field_seen(place)
+    }
+
+    /// Opens a carried edit again.
     pub(super) fn resume(&mut self, c: &Carried) -> bool {
         let Some(place) = self.view.any_field(c.field) else {
             return false;
         };
-        if self.owner() != c.owner || !self.field_seen(place) || !self.enter(place) {
+        if !self.has_room(c, place) || !self.enter_again(place) {
             return false;
         }
-        if let Some(e) = &mut self.edit {
-            e.before = c.before.clone();
-        }
+        let Some(e) = &mut self.edit else {
+            return false;
+        };
+        e.before = c.before.clone();
         let differs = match self.value_at(place) {
             Some(v) => v != c.draft,
             None => false,
@@ -470,8 +490,10 @@ impl Engine {
         if differs && !c.mixed {
             self.put(place, c.draft.clone());
         }
-
         if let Some(f) = self.view.fields.get_mut(place) {
+            if !c.mixed {
+                f.mixed = false;
+            }
             if c.good.is_some() {
                 f.good = copied(&c.good);
             }

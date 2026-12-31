@@ -65,24 +65,16 @@ impl Engine {
     /// An edit that still waits behind settings that were left some other way
     /// is overwritten now.
     fn give_up_waiting(&mut self) {
-        if let Some(c) = self.memory.settings.open.take() {
-            if c.draft != c.before {
-                self.tell(Effect::DraftLost(c.field));
-            }
-        }
+        let open = self.memory.settings.open.take();
+        self.tell_lost(&open);
     }
 
     /// Shows a tab of the settings.
     pub(super) fn settings_tab(&mut self, tab: TabId) {
-        // The original takes the marker away from an open edit: question 19.
-        if self.is_changed() {
-            if let Some(id) = self.field_id() {
-                self.tell(Effect::DraftLost(id));
-            }
-        }
         let owner = self.owner();
         self.memory.keep_tab(owner, tab);
         self.view.open_tab = Some(tab);
+        // The original takes the marker away from an open edit: question 19.
         self.focus_first_stop();
     }
 
@@ -123,17 +115,15 @@ impl Engine {
                     });
                 }
             }
-            (Some(c), said) => {
+            (open, said) => {
                 // A question lies here now, and the draft is not in it.
-                if !resumed && c.draft != c.before {
-                    self.tell(Effect::DraftLost(c.field));
+                if !resumed {
+                    self.tell_lost(&open);
                 }
                 if let Some(l) = said {
                     self.say_left(l);
                 }
             }
-            (None, Some(l)) => self.say_left(l),
-            _ => {}
         }
     }
 
@@ -201,7 +191,10 @@ impl Engine {
         if let (Some(id), None) = (b.field, &self.edit) {
             self.focus_seen(id);
         }
-        // It cannot come back here, so it goes on waiting.
+        // It cannot come back here, so it goes on waiting. Nothing else can
+        // have come to wait there meanwhile; the panel would hear of it.
+        let there = self.draft_behind_the_log();
+        self.tell_lost(&there);
         self.memory.log = Some(BehindLog {
             open: b.open,
             field: None,

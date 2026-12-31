@@ -2,6 +2,8 @@
 //! decided so; `ENGINE.md` names the four places. Each test plays the shortest
 //! case, on a panel made up for it.
 
+use std::cell::Cell;
+
 use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::{Control, Field, Value, Wording, Zone};
 use kit_core::core::find::Row;
@@ -392,6 +394,75 @@ fn a_refused_value_that_is_replaced_is_told() {
     assert!(!told.contains(&Effect::DraftLost(FIELD)));
     let told = turn(&mut e, 3, follow(4), &draw);
     assert!(told.contains(&Effect::DraftLost(FIELD)));
+}
+
+/// The log leads back to a state that now asks something. The draft is not
+/// opened beneath the question, where nobody could see it; it goes on waiting.
+#[test]
+fn a_draft_does_not_come_back_beneath_a_question() {
+    let asks = Cell::new(false);
+    let draw = |state: StateId| {
+        let mut view = log_and_beyond(state);
+        if state.0 == 1 && asks.get() {
+            view.question = Some(Question {
+                says: NAME,
+                esc: Goto::State(StateId(1)),
+                firm: None,
+            });
+        }
+        view
+    };
+    let mut e = start(panel(true, false), &draw);
+    type_b(&mut e, 1, &draw);
+    turn(&mut e, 2, key(Key::F(1)), &draw);
+    asks.set(true);
+    let told = turn(&mut e, 3, key(Key::Escape), &draw);
+    assert_eq!((e.state(), e.edit().is_some()), (StateId(1), false));
+    assert_eq!(waiting(&e), Some((FIELD, Value::Words(vec![66]))));
+    assert!(!told.contains(&Effect::DraftLost(FIELD)));
+}
+
+/// The drawing beneath a question changes meanwhile: the field now holds many
+/// values, the first of them the one that was typed. The draft that comes back
+/// is still what the user typed, so Enter saves it.
+#[test]
+fn a_draft_that_comes_back_into_a_mixed_field_can_be_saved() {
+    let mixed = Cell::new(false);
+    let draw = |state: StateId| {
+        let mut view = log_and_beyond(state);
+        if state.0 == 1 && mixed.get() {
+            view.fields = vec![Field {
+                mixed: true,
+                control: Control::Words {
+                    text: vec![66],
+                    chosen: END,
+                    note: false,
+                },
+                ..words()
+            }];
+        }
+        view
+    };
+    let mut e = start(panel(true, false), &draw);
+    type_b(&mut e, 1, &draw);
+    turn(&mut e, 2, key(Key::F(1)), &draw);
+    mixed.set(true);
+    turn(&mut e, 3, key(Key::Escape), &draw);
+    assert!(e.edit().is_some() && e.is_changed());
+    let told = turn(&mut e, 4, key(Key::Enter), &draw);
+    assert!(told.contains(&Effect::Save(FIELD, Value::Words(vec![66]))));
+}
+
+/// The panel opens a field that is open already. The original takes the draft
+/// for the old value; the panel hears that it did.
+#[test]
+fn a_field_the_panel_opens_again_is_told() {
+    let draw = &log_and_beyond;
+    let mut e = start(panel(false, false), draw);
+    type_b(&mut e, 1, draw);
+    let told = turn(&mut e, 2, Input::Act(Act::Edit(FIELD, true)), draw);
+    assert!(told.contains(&Effect::DraftLost(FIELD)));
+    assert!(e.edit().is_some() && !e.is_changed());
 }
 
 // ---- the marker goes on when the search falls asleep ----
