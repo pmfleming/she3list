@@ -1,0 +1,364 @@
+//! Where the engine departs from the original `kit.js` because the owner
+//! decided so; `ENGINE.md` names the places. Each test plays the shortest
+//! case, on a panel made up for it.
+
+use kit_core::core::engine::Engine;
+use kit_core::core::field::{Control, Field, Value, Wording, Zone};
+use kit_core::core::ids::{CommandId, FieldId, Label, StateId};
+use kit_core::core::input::{Act, Awaits, Effect, Input, Key, Press, Spot, Target};
+use kit_core::core::say::{Say, Tone};
+use kit_core::core::text::Selection;
+use kit_core::core::view::{
+    Bar, Chord, Command, Goto, Homes, Look, Panel, Place, Role, SearchBox, Shape, StateFacts, View,
+};
+
+const NAME: Label = Label(0);
+const FIELD: FieldId = FieldId(5);
+const COMMAND: CommandId = CommandId(7);
+const END: Selection = Selection {
+    start: 1,
+    end: 1,
+    backward: false,
+};
+
+/// A drawing with nothing in it.
+fn empty() -> View {
+    View {
+        shape: Shape::Alone,
+        has_page: false,
+        search: None,
+        rows: vec![],
+        selected: None,
+        no_selection: true,
+        fields: vec![],
+        commands: vec![],
+        tabs: vec![],
+        open_tab: None,
+        question: None,
+        countdown: None,
+        bar: Bar {
+            says: NAME,
+            at_rest: false,
+            tone: Tone::Plain,
+            holds: false,
+            runs: false,
+            told: false,
+            look: Look {
+                asleep: true,
+                why: None,
+                goto: None,
+            },
+            own_keys: false,
+        },
+        context: None,
+        homes: Homes {
+            after_settings: None,
+            after_nothing: None,
+        },
+        start_on: None,
+    }
+}
+
+/// A command that leads to a state.
+fn leads_to(state: u32) -> Command {
+    Command {
+        id: COMMAND,
+        key: Chord::None,
+        name: NAME,
+        place: Place::Top,
+        role: Role::Plain,
+        asleep: false,
+        why: None,
+        done: None,
+        done_off: None,
+        goto: Some(Goto::State(StateId(state))),
+        holding: None,
+        primary: false,
+        direct: false,
+        on_esc: false,
+        on_space: false,
+    }
+}
+
+/// A field with the text "A".
+fn words() -> Field {
+    Field {
+        id: FIELD,
+        name: NAME,
+        zone: Zone::Page,
+        control: Control::Words {
+            text: vec![65],
+            chosen: END,
+            note: false,
+        },
+        wording: Wording {
+            unit: NAME,
+            zero: None,
+            format: 0,
+        },
+        help: None,
+        rule: None,
+        off: false,
+        why: None,
+        wait: None,
+        acts: false,
+        view_only: false,
+        secret: false,
+        first: false,
+        tells: false,
+        looks: false,
+        marked_wrong: false,
+        mixed: false,
+        saving: false,
+        waits: false,
+        failed: None,
+        good: None,
+        fresh: false,
+        leads_to: None,
+        does: None,
+    }
+}
+
+/// The number of that field instead, between 0 and `max`.
+fn slider(value: i64, max: i64) -> Field {
+    Field {
+        control: Control::Slider {
+            value,
+            min: 0,
+            max,
+            step: 1,
+            big: 0,
+            stops: vec![],
+        },
+        ..words()
+    }
+}
+
+/// The states 1 to 3, of which 2 may be the log, and 1 may start in the search.
+fn panel(log: bool, in_search: bool) -> Panel {
+    let state = |id| StateFacts {
+        id: StateId(id),
+        settings: false,
+        service: false,
+        laid_over: None,
+        alone: false,
+        stay: false,
+        any: false,
+        in_search: in_search && id == 1,
+    };
+    Panel {
+        states: vec![state(1), state(2), state(3)],
+        nothing: None,
+        refresh: None,
+        log: log.then_some(StateId(2)),
+        log_tab: None,
+        only: None,
+        ranked: false,
+        single: false,
+        stays: false,
+        hides: false,
+        retry: u32::from('r'),
+    }
+}
+
+/// One input and everything that follows from it. `draw` draws the states.
+fn turn(e: &mut Engine, now: u64, input: Input, draw: &dyn Fn(StateId) -> View) -> Vec<Effect> {
+    let mut told = vec![];
+    let mut out = e.handle(now, input);
+    loop {
+        told.append(&mut out.effects);
+        let next = match out.awaits {
+            Awaits::Nothing => return told,
+            Awaits::Drawing(state) => Input::Drawn(Box::new(draw(state))),
+            Awaits::Answer => Input::Answered,
+        };
+        out = e.handle(now, next);
+    }
+}
+
+fn start(panel: Panel, draw: &dyn Fn(StateId) -> View) -> Engine {
+    let mut e = Engine::new(panel);
+    turn(&mut e, 0, Input::Drawn(Box::new(draw(StateId(1)))), draw);
+    e
+}
+
+fn key(key: Key) -> Input {
+    Input::Key(Press {
+        key,
+        alt: false,
+        ctrl: false,
+        shift: false,
+        meta: false,
+    })
+}
+
+fn command() -> Input {
+    Input::Press(Target::Command(COMMAND))
+}
+
+/// Opens the field and types over it.
+fn type_b(e: &mut Engine, now: u64, draw: &dyn Fn(StateId) -> View) {
+    turn(
+        e,
+        now,
+        Input::Press(Target::Field(FIELD, Spot::Whole)),
+        draw,
+    );
+    let (text, chosen) = (vec![66], END);
+    turn(e, now, Input::Typed { text, chosen }, draw);
+}
+
+/// The draft that waits behind something.
+fn waiting(e: &Engine) -> Option<(FieldId, Value)> {
+    e.carried().map(|c| (c.field, c.draft.clone()))
+}
+
+/// The value of the only field.
+fn shown(e: &Engine) -> Option<Value> {
+    e.value_at(0)
+}
+
+// ---- a waiting draft is kept ----
+
+/// State 1 has the field, 2 is the log and leads to 3, and 3 leads to 1.
+fn log_and_beyond(state: StateId) -> View {
+    let mut view = empty();
+    match state.0 {
+        1 => view.fields = vec![words()],
+        2 => view.commands = vec![leads_to(3)],
+        _ => view.commands = vec![leads_to(1)],
+    }
+    view
+}
+
+/// A draft waits behind the log. A command leads out of the log to a third
+/// state, and F1 there opens the log once more. The original overwrites the
+/// draft; here it goes on waiting, and comes back where its field is.
+#[test]
+fn a_draft_behind_the_log_outlives_a_second_log() {
+    let draw = &log_and_beyond;
+    let mut e = start(panel(true, false), draw);
+    type_b(&mut e, 1, draw);
+    let kept = Some((FIELD, Value::Words(vec![66])));
+    let mut told = vec![];
+    for (input, state) in [
+        (key(Key::F(1)), 2),
+        (command(), 3),
+        (key(Key::F(1)), 2),
+        (key(Key::Escape), 3),
+        (command(), 1),
+        (key(Key::F(1)), 2),
+    ] {
+        told.append(&mut turn(&mut e, 2, input, draw));
+        assert_eq!((e.state(), waiting(&e)), (StateId(state), kept.clone()));
+    }
+    told.append(&mut turn(&mut e, 3, key(Key::Escape), draw));
+    assert!(!told.contains(&Effect::DraftLost(FIELD)));
+    assert_eq!((e.state(), waiting(&e)), (StateId(1), None));
+    assert!(e.edit().is_some() && e.is_changed());
+    assert_eq!(shown(&e), Some(Value::Words(vec![66])));
+}
+
+/// The first draft stays. What is open when the log opens again is left, and
+/// the bar says so.
+#[test]
+fn an_edit_gives_way_to_the_draft_that_waits() {
+    const OTHER: Label = Label(9);
+    let draw = |state: StateId| {
+        let mut view = log_and_beyond(state);
+        if state.0 == 3 {
+            view.fields = vec![Field {
+                id: FieldId(6),
+                name: OTHER,
+                ..words()
+            }];
+        }
+        view
+    };
+    let mut e = start(panel(true, false), &draw);
+    type_b(&mut e, 1, &draw);
+    turn(&mut e, 2, key(Key::F(1)), &draw);
+    turn(&mut e, 3, command(), &draw);
+    turn(
+        &mut e,
+        4,
+        Input::Press(Target::Field(FieldId(6), Spot::Whole)),
+        &draw,
+    );
+    let (text, chosen) = (vec![67], END);
+    turn(&mut e, 5, Input::Typed { text, chosen }, &draw);
+    turn(&mut e, 6, key(Key::F(1)), &draw);
+    assert_eq!(waiting(&e), Some((FIELD, Value::Words(vec![66]))));
+    assert!(e.message().is_some_and(|w| w.say == Say::Unchanged(OTHER)));
+}
+
+/// The field is drawn again with a lower limit while it is edited. The value
+/// it had before does not fit any more, so leaving it cannot bring that back,
+/// and the panel hears that what was typed is not saved.
+#[test]
+fn a_draft_in_place_of_a_value_that_no_longer_fits_is_told() {
+    let draw = |max: i64| {
+        move |_| {
+            let mut view = empty();
+            view.fields = vec![slider(max.min(9), max)];
+            view.search = Some(SearchBox {
+                asleep: false,
+                text: vec![],
+            });
+            view
+        }
+    };
+    let mut e = start(panel(false, false), &draw(9));
+    let field = Input::Press(Target::Field(FIELD, Spot::Whole));
+    turn(&mut e, 1, field, &draw(9));
+    for _ in 0..4 {
+        turn(&mut e, 1, key(Key::Left), &draw(9));
+    }
+    turn(&mut e, 2, Input::Act(Act::Show(StateId(1))), &draw(5));
+    assert!(e.is_changed() && shown(&e) == Some(Value::Amount(5)));
+    let told = turn(&mut e, 3, Input::IntoSearch, &draw(5));
+    assert!(told.contains(&Effect::DraftLost(FIELD)));
+}
+
+/// A value that was refused is still shown. The panel hears when what it draws
+/// anew takes its place.
+#[test]
+fn a_refused_value_that_is_replaced_is_told() {
+    let number = |value| {
+        let mut view = empty();
+        view.fields = vec![
+            Field {
+                control: Control::Number {
+                    value: Some(value),
+                    min: 0,
+                    max: 6,
+                    step: 1,
+                },
+                ..words()
+            },
+            Field {
+                id: FieldId(6),
+                ..words()
+            },
+        ];
+        view
+    };
+    let draw = |_| number(3);
+    let mut e = start(panel(false, false), &draw);
+    turn(
+        &mut e,
+        1,
+        Input::Press(Target::Field(FIELD, Spot::Whole)),
+        &draw,
+    );
+    turn(&mut e, 1, key(Key::Char(u32::from('9'))), &draw);
+    let other = Input::Press(Target::Field(FieldId(6), Spot::Whole));
+    turn(&mut e, 1, key(Key::Enter), &draw);
+    turn(&mut e, 2, other, &draw);
+    assert_eq!(shown(&e), Some(Value::Number(Some(9))));
+    let follow = |value| Input::Act(Act::Follow(Box::new(number(value)), false));
+    let told = turn(&mut e, 3, follow(9), &draw);
+    assert!(!told.contains(&Effect::DraftLost(FIELD)));
+    let told = turn(&mut e, 3, follow(4), &draw);
+    assert!(told.contains(&Effect::DraftLost(FIELD)));
+}

@@ -1,7 +1,7 @@
 //! The panel's settings and the log, which lie over everything and give it
 //! back.
 
-use super::{BehindLog, Effect, Engine, Focus, Goto, Left, Say, TabId, Then, Tone, WasAt};
+use super::{BehindLog, Carried, Effect, Engine, Focus, Goto, Left, Say, TabId, Then, Tone, WasAt};
 use crate::core::memory::BehindSettings;
 use crate::core::plain::{alike, at, is};
 use crate::core::view::Role;
@@ -127,7 +127,16 @@ impl Engine {
                     });
                 }
             }
-            (_, Some(l)) => self.say_left(l),
+            (Some(c), said) => {
+                // A question lies here now, and the draft is not in it.
+                if !resumed && c.draft != c.before {
+                    self.tell(Effect::DraftLost(c.field));
+                }
+                if let Some(l) = said {
+                    self.say_left(l);
+                }
+            }
+            (None, Some(l)) => self.say_left(l),
             _ => {}
         }
     }
@@ -145,10 +154,18 @@ impl Engine {
                 } else {
                     None
                 };
-                self.memory.log = Some(BehindLog {
-                    open: self.grab(),
-                    field,
-                });
+                let open = match self.draft_behind_the_log() {
+                    // It was there first. What is open now is left, with a word.
+                    Some(c) => {
+                        self.leave();
+                        if let Some(l) = self.left_word() {
+                            self.todo.push(Then::SayLeft(l));
+                        }
+                        Some(c)
+                    }
+                    None => self.grab(),
+                };
+                self.memory.log = Some(BehindLog { open, field });
                 self.edit = None;
                 self.go(Goto::State(state));
             }
@@ -156,6 +173,14 @@ impl Engine {
                 self.tell(Effect::OpenLog);
                 self.say(Say::LogOpens, Tone::Ok);
             }
+        }
+    }
+
+    /// Takes the changed draft that still waits behind the log, if there is one.
+    fn draft_behind_the_log(&mut self) -> Option<Carried> {
+        match self.memory.log.take() {
+            Some(BehindLog { open: Some(c), .. }) if c.draft != c.before => Some(c),
+            _ => None,
         }
     }
 
@@ -175,14 +200,17 @@ impl Engine {
             if self.resume(c) {
                 return;
             }
-            if c.draft != c.before {
-                self.tell(Effect::DraftLost(c.field));
-            }
         }
-        if let Some(id) = b.field {
+        // An edit that came along from the log keeps the marker.
+        if let (Some(id), None) = (b.field, &self.edit) {
             if let Some(place) = self.view.any_field(id) {
                 self.focus_field(Some(place));
             }
         }
+        // It cannot come back here, so it goes on waiting.
+        self.memory.log = Some(BehindLog {
+            open: b.open,
+            field: None,
+        });
     }
 }

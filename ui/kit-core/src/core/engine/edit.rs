@@ -90,7 +90,7 @@ impl Engine {
         let Some(place) = self.field else {
             return;
         };
-        self.put(place, edit.before);
+        self.give_back(place, edit.before);
         if let Some(f) = self.view.fields.get_mut(place) {
             f.good = None;
             if let Some(value) = edit.mixed {
@@ -99,6 +99,30 @@ impl Engine {
             }
             let effect = Effect::Discarded(f.id);
             self.out.push(effect);
+        }
+    }
+
+    /// Gives a field the value back that it had before the edit. If it cannot
+    /// hold that value any more, what was typed stays in it and is saved by
+    /// nobody, so the panel hears of it.
+    fn give_back(&mut self, place: usize, before: Value) {
+        let Some(f) = self.view.fields.get(place) else {
+            return;
+        };
+        let id = f.id;
+        let typed = f.control.value();
+        let changed = typed != before;
+        self.put(place, before);
+        if changed && self.holds(place, &typed) {
+            self.tell(Effect::DraftLost(id));
+        }
+    }
+
+    /// Is this the value of the field at a place?
+    fn holds(&self, place: usize, value: &Value) -> bool {
+        match self.view.fields.get(place) {
+            Some(f) => f.control.value() == *value,
+            None => false,
         }
     }
 

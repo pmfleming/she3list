@@ -16,6 +16,7 @@ use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::*;
 use kit_core::core::ids::*;
 use kit_core::core::input::*;
+use kit_core::core::memory::Carried;
 use kit_core::core::ruler::Point;
 use kit_core::core::say::{Say, Tone};
 use kit_core::core::text::Selection;
@@ -460,6 +461,14 @@ fn is_told(e: &Engine, id: FieldId, name: Label) -> bool {
     kept || e.held_back().is_some_and(tells)
 }
 
+/// Every edit that waits behind something.
+fn waiting(e: &Engine) -> impl Iterator<Item = &Carried> {
+    let memory = e.memory();
+    let log = memory.log.as_ref().and_then(|b| b.open.as_ref());
+    let all = e.carried().into_iter().chain(&memory.settings.open);
+    all.chain(log)
+}
+
 /// The rule of the design: never throw a draft away without a word. Where the
 /// original breaks it, the panel at least hears `DraftLost`.
 #[test]
@@ -476,10 +485,8 @@ fn a_draft_is_never_lost_in_silence() {
             }
             _ => None,
         };
-        let kept = match was.carried() {
-            Some(c) if c.draft != c.before && !c.mixed => Some((c.field, c.name, c.draft.clone())),
-            _ => None,
-        };
+        let kept = waiting(was).filter(|c| c.draft != c.before && !c.mixed);
+        let kept = kept.map(|c| (c.field, c.name, c.draft.clone()));
         // A value that was refused and is still shown counts as a draft.
         let refused = was.view().fields.iter().enumerate().filter(|(i, f)| {
             f.good.is_some() && f.zone != Zone::Question && was.field_place() != Some(*i)
@@ -492,7 +499,7 @@ fn a_draft_is_never_lost_in_silence() {
                 .iter()
                 .any(|f| f.id == id && f.good.is_some() && f.control.value() == draft);
             let still_open = is.edit().is_some() && is.field_id() == Some(id);
-            let carried = is.carried().is_some_and(|c| c.field == id);
+            let carried = waiting(is).any(|c| c.field == id);
             let heard = after.garden.heard.iter().any(|e| match e {
                 Effect::Save(f, _) | Effect::Invalid(f) | Effect::DraftLost(f) => *f == id,
                 // The hand or a key has put the old value back.

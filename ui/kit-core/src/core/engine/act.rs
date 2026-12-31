@@ -1,7 +1,7 @@
 //! What a panel asks of the engine.
 
 use super::{Effect, Engine, Focus, Goto, Label, Memory, Say, StateId, Tone, View};
-use crate::core::field::{Field, Zone};
+use crate::core::field::{Field, Value, Zone};
 use crate::core::find::{Row, show_all};
 use crate::core::input::Act;
 use crate::core::memory::Owner;
@@ -279,6 +279,7 @@ impl Engine {
         if marked || saved {
             return;
         }
+        let refused = self.shows_refused(place, &new.control.value());
         if let Some(f) = self.view.fields.get_mut(place) {
             let held = f.control.held();
             let (saving, waits, fresh) = (f.saving, f.waits, f.fresh);
@@ -290,6 +291,18 @@ impl Engine {
             f.waits = waits;
             f.fresh = fresh;
             f.good = good;
+        }
+        if refused {
+            self.tell(Effect::DraftLost(new.id));
+        }
+    }
+
+    /// Does the field at a place still show a value that was refused, and
+    /// another one than this?
+    fn shows_refused(&self, place: usize, value: &Value) -> bool {
+        match self.view.fields.get(place) {
+            Some(f) => f.good.is_some() && f.control.value() != *value,
+            None => false,
         }
     }
 
