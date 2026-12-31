@@ -217,8 +217,206 @@ def commit.settle
   | commit.Step.Succeeded => ok commit.Settled.Committed
   | commit.Step.Failed => ok commit.Settled.Uncertain
 
+/-- [store_logic::directory::Files]
+    Source: 'store/logic/src/directory.rs', lines 10:0-15:1
+    Visibility: public -/
+@[discriminant isize]
+inductive directory.Files where
+| Shared : directory.Files
+| PerNamespace : directory.Files
+
+/-- [store_logic::directory::{impl core::clone::Clone for store_logic::directory::Files}::clone]:
+    Source: 'store/logic/src/directory.rs', lines 9:9-9:14
+    Visibility: public -/
+def directory.Files.Insts.CoreCloneClone.clone
+  (self : directory.Files) : Result directory.Files := do
+  ok self
+
+/-- Trait implementation: [store_logic::directory::{impl core::clone::Clone for store_logic::directory::Files}]
+    Source: 'store/logic/src/directory.rs', lines 9:9-9:14 -/
+@[reducible]
+def directory.Files.Insts.CoreCloneClone : core.clone.Clone directory.Files
+  := {
+  clone := directory.Files.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [store_logic::directory::{impl core::marker::Copy for store_logic::directory::Files}]
+    Source: 'store/logic/src/directory.rs', lines 9:16-9:20 -/
+@[reducible]
+def directory.Files.Insts.CoreMarkerCopy : core.marker.Copy directory.Files
+  := {
+  cloneInst := directory.Files.Insts.CoreCloneClone
+}
+
+/-- [store_logic::directory::{impl core::fmt::Debug for store_logic::directory::Files}::fmt]:
+    Source: 'store/logic/src/directory.rs', lines 9:22-9:27
+    Visibility: public -/
+def directory.Files.Insts.CoreFmtDebug.fmt
+  (self : directory.Files) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | directory.Files.Shared => core.fmt.Formatter.write_str f (toStr "Shared")
+  | directory.Files.PerNamespace =>
+    core.fmt.Formatter.write_str f (toStr "PerNamespace")
+
+/-- Trait implementation: [store_logic::directory::{impl core::fmt::Debug for store_logic::directory::Files}]
+    Source: 'store/logic/src/directory.rs', lines 9:22-9:27 -/
+@[reducible]
+def directory.Files.Insts.CoreFmtDebug : core.fmt.Debug directory.Files := {
+  fmt := directory.Files.Insts.CoreFmtDebug.fmt
+}
+
+/-- [store_logic::directory::{impl core::cmp::PartialEq<store_logic::directory::Files> for store_logic::directory::Files}::eq]:
+    Source: 'store/logic/src/directory.rs', lines 9:29-9:38
+    Visibility: public -/
+def directory.Files.Insts.CoreCmpPartialEqFiles.eq
+  (self : directory.Files) (other : directory.Files) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [store_logic::directory::{impl core::cmp::PartialEq<store_logic::directory::Files> for store_logic::directory::Files}]
+    Source: 'store/logic/src/directory.rs', lines 9:29-9:38 -/
+@[reducible]
+def directory.Files.Insts.CoreCmpPartialEqFiles : core.cmp.PartialEq
+  directory.Files directory.Files := {
+  eq := directory.Files.Insts.CoreCmpPartialEqFiles.eq
+}
+
+/-- Trait implementation: [store_logic::directory::{impl core::marker::StructuralPartialEq for store_logic::directory::Files}]
+    Source: 'store/logic/src/directory.rs', lines 9:29-9:38 -/
+@[reducible]
+def directory.Files.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq directory.Files := {
+}
+
+/-- Trait implementation: [store_logic::directory::{impl core::cmp::Eq for store_logic::directory::Files}]
+    Source: 'store/logic/src/directory.rs', lines 9:40-9:42 -/
+@[reducible]
+impl_def directory.Files.Insts.CoreCmpEq : core.cmp.Eq directory.Files := {
+  partialEqInst := directory.Files.Insts.CoreCmpPartialEqFiles
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    directory.Files.Insts.CoreCmpEq
+}
+
+/-- [store_logic::directory::Entry]
+    Source: 'store/logic/src/directory.rs', lines 18:0-26:1
+    Visibility: public -/
+@[discriminant isize]
+inductive directory.Entry where
+| Go : directory.Entry
+| WriteDown : directory.Entry
+| Refuse : directory.Entry
+
+/-- [store_logic::directory::{impl core::clone::Clone for store_logic::directory::Entry}::clone]:
+    Source: 'store/logic/src/directory.rs', lines 17:9-17:14
+    Visibility: public -/
+def directory.Entry.Insts.CoreCloneClone.clone
+  (self : directory.Entry) : Result directory.Entry := do
+  ok self
+
+/-- Trait implementation: [store_logic::directory::{impl core::clone::Clone for store_logic::directory::Entry}]
+    Source: 'store/logic/src/directory.rs', lines 17:9-17:14 -/
+@[reducible]
+def directory.Entry.Insts.CoreCloneClone : core.clone.Clone directory.Entry
+  := {
+  clone := directory.Entry.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [store_logic::directory::{impl core::marker::Copy for store_logic::directory::Entry}]
+    Source: 'store/logic/src/directory.rs', lines 17:16-17:20 -/
+@[reducible]
+def directory.Entry.Insts.CoreMarkerCopy : core.marker.Copy directory.Entry
+  := {
+  cloneInst := directory.Entry.Insts.CoreCloneClone
+}
+
+/-- [store_logic::directory::{impl core::fmt::Debug for store_logic::directory::Entry}::fmt]:
+    Source: 'store/logic/src/directory.rs', lines 17:22-17:27
+    Visibility: public -/
+def directory.Entry.Insts.CoreFmtDebug.fmt
+  (self : directory.Entry) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | directory.Entry.Go => core.fmt.Formatter.write_str f (toStr "Go")
+  | directory.Entry.WriteDown =>
+    core.fmt.Formatter.write_str f (toStr "WriteDown")
+  | directory.Entry.Refuse => core.fmt.Formatter.write_str f (toStr "Refuse")
+
+/-- Trait implementation: [store_logic::directory::{impl core::fmt::Debug for store_logic::directory::Entry}]
+    Source: 'store/logic/src/directory.rs', lines 17:22-17:27 -/
+@[reducible]
+def directory.Entry.Insts.CoreFmtDebug : core.fmt.Debug directory.Entry := {
+  fmt := directory.Entry.Insts.CoreFmtDebug.fmt
+}
+
+/-- [store_logic::directory::{impl core::cmp::PartialEq<store_logic::directory::Entry> for store_logic::directory::Entry}::eq]:
+    Source: 'store/logic/src/directory.rs', lines 17:29-17:38
+    Visibility: public -/
+def directory.Entry.Insts.CoreCmpPartialEqEntry.eq
+  (self : directory.Entry) (other : directory.Entry) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [store_logic::directory::{impl core::cmp::PartialEq<store_logic::directory::Entry> for store_logic::directory::Entry}]
+    Source: 'store/logic/src/directory.rs', lines 17:29-17:38 -/
+@[reducible]
+def directory.Entry.Insts.CoreCmpPartialEqEntry : core.cmp.PartialEq
+  directory.Entry directory.Entry := {
+  eq := directory.Entry.Insts.CoreCmpPartialEqEntry.eq
+}
+
+/-- Trait implementation: [store_logic::directory::{impl core::marker::StructuralPartialEq for store_logic::directory::Entry}]
+    Source: 'store/logic/src/directory.rs', lines 17:29-17:38 -/
+@[reducible]
+def directory.Entry.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq directory.Entry := {
+}
+
+/-- Trait implementation: [store_logic::directory::{impl core::cmp::Eq for store_logic::directory::Entry}]
+    Source: 'store/logic/src/directory.rs', lines 17:40-17:42 -/
+@[reducible]
+impl_def directory.Entry.Insts.CoreCmpEq : core.cmp.Eq directory.Entry := {
+  partialEqInst := directory.Entry.Insts.CoreCmpPartialEqEntry
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    directory.Entry.Insts.CoreCmpEq
+}
+
+/-- [store_logic::directory::enter]:
+    Source: 'store/logic/src/directory.rs', lines 50:0-75:1
+    Visibility: public -/
+def directory.enter
+  (recorded : Option directory.Files) (shared_there : Bool)
+  (separate_there : Bool) (wanted : directory.Files) :
+  Result directory.Entry
+  := do
+  match recorded with
+  | none =>
+    match wanted with
+    | directory.Files.Shared =>
+      if separate_there
+      then ok directory.Entry.Refuse
+      else ok directory.Entry.WriteDown
+    | directory.Files.PerNamespace =>
+      if shared_there
+      then ok directory.Entry.Refuse
+      else ok directory.Entry.WriteDown
+  | some f =>
+    match wanted with
+    | directory.Files.Shared =>
+      match f with
+      | directory.Files.Shared => ok directory.Entry.Go
+      | directory.Files.PerNamespace => ok directory.Entry.Refuse
+    | directory.Files.PerNamespace =>
+      match f with
+      | directory.Files.Shared => ok directory.Entry.Refuse
+      | directory.Files.PerNamespace => ok directory.Entry.Go
+
 /-- [store_logic::due]:
-    Source: 'store/logic/src/lib.rs', lines 44:0-49:1
+    Source: 'store/logic/src/lib.rs', lines 45:0-50:1
     Visibility: public -/
 def due
   (last_ms : Option Std.I64) (now_ms : Std.I64) (interval_ms : Std.I64) :

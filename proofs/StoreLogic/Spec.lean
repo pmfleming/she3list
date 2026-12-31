@@ -17,6 +17,19 @@ theorem contract_store_commit_rolled_back :
               c ≠ .Succeeded ∧ ¬(c = .NotTried ∧ r = .Succeeded)) :=
   sorry
 
+/-- store.directory.nothing_is_hidden: A layout is written down only where none is yet and where there is no database of the other layout. -/
+theorem contract_store_directory_nothing_is_hidden :
+    ∀ (r : Option directory.Files) (s p : Bool),
+          (directory.enter r s p .Shared = .ok .WriteDown ↔ r = none ∧ p = false) ∧
+            (directory.enter r s p .PerNamespace = .ok .WriteDown ↔ r = none ∧ s = false) :=
+  sorry
+
+/-- store.directory.one_layout: A process uses a directory exactly if the layout it wants is the one written down there. -/
+theorem contract_store_directory_one_layout :
+    ∀ (r : Option directory.Files) (s p : Bool) (w : directory.Files),
+          directory.enter r s p w = .ok .Go ↔ r = some w :=
+  sorry
+
 /-- store.due.after_clock_change: Something that was never done, or was done in the future because the clock went back, is due. -/
 theorem contract_store_due_after_clock_change :
     ∀ (now interval : Std.I64),
