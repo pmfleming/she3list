@@ -1,19 +1,25 @@
 use std::sync::Arc;
 
-use anyhow::Result;
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use anyhow::{Context, Result};
+use futures::FutureExt;
+use nm_api::events::Data;
+use nm_api::methods::{Method, Request};
+use nm_api::registry::{STREAMS, Stream};
+use nm_api::replies::{Subscribed, Subscription, success};
 use serde_json::{Value, json};
+use shelllist_daemon_core::CallError;
 use shelllist_daemon_tokio::EventEmitter as SignalEmitter;
 
-use crate::daemon_event::emit_subscription_event_nonfatal;
+use crate::daemon_event::{publish, subscription_event};
 use crate::daemon_runtime::{DaemonRuntime, next_request_id};
 use crate::error::{DomainError, ErrorOperation, ErrorReport, operation_result};
-use crate::output::{api_data_value, api_error_value_for};
-use crate::protocol::{Method, Stream};
+use crate::output::api_error_value_for;
+use crate::protocol::MethodExt;
 
-mod immediate;
+mod calls;
+use calls::Calls;
 
+/// Answers one call. This blocks: a call waits for its work in one of the runtime's queues.
 pub(crate) fn dispatch_call(
     method: &str,
     params_json: &str,
@@ -22,79 +28,34 @@ pub(crate) fn dispatch_call(
     runtime: &Arc<DaemonRuntime>,
 ) -> Result<Value> {
     let Some(method) = Method::parse(method) else {
-        return Ok(unsupported_method_value(method));
+        return Err(unsupported_method(method));
     };
-    let result = dispatch_method(method, params_json, owner, emitter, runtime);
-    operation_result(method.spec().operation, result)
+    let result = request(method, params_json).and_then(|request| {
+        request
+            .dispatch(&Calls { runtime, emitter }, owner)
+            .now_or_never()
+            .context("a call waited as a future")?
+    });
+    operation_result(method.operation(), result).map(success)
 }
 
-fn unsupported_method_value(method: &str) -> Value {
-    let error: anyhow::Error = DomainError::validation(
+fn unsupported_method(method: &str) -> anyhow::Error {
+    DomainError::validation(
         ErrorOperation::ParseRequest,
         format!("unsupported D-Bus method key: {method}"),
     )
     .with_detail("method", method)
-    .into();
-    api_error_value_for(&ErrorReport::from_error(
-        &error,
-        ErrorOperation::ParseRequest,
-    ))
-}
-
-pub(super) fn wrong_dispatch_group(method: Method) -> anyhow::Error {
-    DomainError::internal(
-        method.spec().operation,
-        format!("method {method} entered the wrong immediate dispatch group"),
-    )
     .into()
 }
 
-fn dispatch_method(
-    method: Method,
-    params_json: &str,
-    owner: Option<String>,
-    emitter: SignalEmitter<'static>,
-    runtime: &Arc<DaemonRuntime>,
-) -> Result<Value> {
-    match method {
-        Method::WifiScan => {
-            crate::daemon_scan::start_scan(runtime, parse_params(params_json)?, owner, emitter)
-        }
-        Method::WifiConnectTarget => crate::daemon_connect::start_connect_target(
-            runtime,
-            parse_required_params(params_json)?,
-            owner,
-            emitter,
-        ),
-        Method::NetworkStatisticsWatch => crate::daemon_statistics::start_watch(
-            runtime,
-            parse_params(params_json)?,
-            owner,
-            emitter,
-        ),
-        Method::HotspotStart => {
-            crate::daemon_hotspot::start(runtime, parse_params(params_json)?, owner, emitter)
-        }
-        Method::WifiQrConnect => crate::daemon_qr::start_connect(
-            runtime,
-            parse_required_params(params_json)?,
-            owner,
-            emitter,
-        ),
-        Method::VpnConnect => crate::daemon_vpn::start_connect(
-            runtime,
-            parse_required_params(params_json)?,
-            owner,
-            emitter,
-        ),
-        Method::WifiBandSet => crate::daemon_band::start_set(
-            runtime,
-            parse_required_params(params_json)?,
-            owner,
-            emitter,
-        ),
-        _ => immediate::dispatch(method, params_json, owner.as_deref(), runtime),
-    }
+fn request(method: Method, params_json: &str) -> Result<Request> {
+    Request::decode_text(method.name(), params_json.trim()).map_err(|error| match error {
+        CallError::Params(error) => DomainError::validation(ErrorOperation::ParseRequest, &error)
+            .with_detail("transport", "dbus")
+            .with_cause(error.into())
+            .into(),
+        CallError::UnknownMethod => unsupported_method(method.name()),
+    })
 }
 
 pub(crate) fn subscribe_streams(
@@ -104,28 +65,17 @@ pub(crate) fn subscribe_streams(
     runtime: &Arc<DaemonRuntime>,
 ) -> Result<Value> {
     let streams = normalized_streams(streams)?;
-    let subscription_id = next_request_id("sub");
-    let response = api_data_value(
-        "subscription",
-        &json!({ "id": subscription_id, "streams": streams }),
-        "serialize subscription response JSON",
-    )?;
-    runtime.subscribe(
-        subscription_id.clone(),
-        owner,
-        streams.clone(),
-        emitter.clone(),
-    )?;
-    for stream in &streams {
-        emit_subscription_event_nonfatal(
-            &emitter,
-            *stream,
-            &subscription_id,
-            "subscribed",
-            json!({}),
-        );
+    let id = next_request_id("sub");
+    runtime.subscribe(id.clone(), owner, streams.clone(), emitter.clone())?;
+    for event in streams
+        .iter()
+        .filter_map(|stream| Data::subscribed(*stream))
+    {
+        publish(&emitter, subscription_event(&id, event));
     }
-    Ok(response)
+    Ok(success(Subscribed {
+        subscription: Subscription { id, streams },
+    }))
 }
 
 pub(crate) fn json_response(result: Result<Value>) -> String {
@@ -142,7 +92,11 @@ fn normalized_streams(streams: Vec<String>) -> Result<Vec<Stream>> {
     let mut normalized = Vec::new();
     let mut unsupported = Vec::new();
     for name in streams {
-        collect_stream(name, &mut normalized, &mut unsupported);
+        match Stream::parse_subscription(&name) {
+            Some(stream) if !normalized.contains(&stream) => normalized.push(stream),
+            Some(_) => {}
+            None => unsupported.push(name),
+        }
     }
     if unsupported.is_empty() {
         Ok(normalized)
@@ -151,55 +105,17 @@ fn normalized_streams(streams: Vec<String>) -> Result<Vec<Stream>> {
     }
 }
 
-fn collect_stream(name: String, normalized: &mut Vec<Stream>, unsupported: &mut Vec<String>) {
-    match Stream::parse_subscription(&name) {
-        Some(stream) if !normalized.contains(&stream) => normalized.push(stream),
-        Some(_) => {}
-        None => unsupported.push(name),
-    }
-}
-
 fn unsupported_streams_error(unsupported: Vec<String>) -> anyhow::Error {
+    let supported = STREAMS
+        .iter()
+        .filter(|spec| spec.subscribable)
+        .map(|spec| spec.stream)
+        .collect::<Vec<_>>();
     DomainError::validation(
         ErrorOperation::Subscribe,
         "subscription contains unsupported event streams",
     )
     .with_detail("unsupported_streams", json!(unsupported))
-    .with_detail("supported_streams", json!(supported_stream_names()))
+    .with_detail("supported_streams", json!(supported))
     .into()
-}
-
-fn supported_stream_names() -> Vec<&'static str> {
-    crate::protocol::STREAM_REGISTRY
-        .iter()
-        .filter(|spec| spec.subscribable)
-        .map(|spec| spec.name)
-        .collect()
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct EmptyParams {}
-
-fn parse_params<T>(params_json: &str) -> Result<T>
-where
-    T: DeserializeOwned + Default,
-{
-    let params_json = params_json.trim();
-    if params_json.is_empty() {
-        return Ok(T::default());
-    }
-    parse_required_params(params_json)
-}
-
-fn parse_required_params<T>(params_json: &str) -> Result<T>
-where
-    T: DeserializeOwned,
-{
-    serde_json::from_str(params_json.trim()).map_err(|error| {
-        DomainError::validation(ErrorOperation::ParseRequest, &error)
-            .with_detail("transport", "dbus")
-            .with_cause(error.into())
-            .into()
-    })
 }

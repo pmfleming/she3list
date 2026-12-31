@@ -1,3 +1,4 @@
+use crate::model::{WepKeyTypeExt, WifiConnectTargetExt};
 use std::collections::HashMap;
 
 mod profile;

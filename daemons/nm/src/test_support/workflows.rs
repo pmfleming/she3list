@@ -177,12 +177,7 @@ impl FakeNm {
         &self,
         run: impl FnOnce(shelllist_daemon_tokio::EventEmitter<'static>),
     ) -> Result<Value> {
-        let proxy = Proxy::new(
-            &self.peer.client,
-            ":1.0",
-            "/test",
-            crate::protocol::DBUS_INTERFACE,
-        )?;
+        let proxy = Proxy::new(&self.peer.client, ":1.0", "/test", nm_api::INTERFACE)?;
         let events = proxy.receive_signal("Event")?;
         let emitter = shelllist_daemon_tokio::EventEmitter::from(
             SignalEmitter::new(self.peer.server.inner(), "/test")?.into_owned(),
@@ -190,9 +185,9 @@ impl FakeNm {
         run(emitter.clone());
         // Same-connection fence: inspect every event emitted by the worker,
         // rather than accepting its first terminal signal and missing duplicates.
-        crate::daemon::emit_event_signal(
-            &emitter,
-            crate::protocol::Stream::Hotspot,
+        emitter.emit_sync(
+            nm_api::INTERFACE,
+            "hotspot",
             serde_json::json!({"event":"test-complete"}),
         )?;
         let mut terminal = None;
@@ -636,7 +631,7 @@ fn link_completion_and_status_never_wait_for_internet_probe() -> Result<()> {
             assert_eq!(fake.state.lock().unwrap().deleted, 0);
             assert!(fake.nm.wifi_status()?.active);
             let payloads = crate::daemon_status::refresh_payloads(&fake.nm, true, false, false);
-            assert_eq!(payloads.connectivity.unwrap()["code"], 0);
+            assert_eq!(payloads.connectivity.unwrap().code, 0);
             assert_eq!(fake.state.lock().unwrap().connectivity_checks, 0);
             // Preserve the explicit diagnostic probe API.
             assert_eq!(Application::new(&fake.nm).connectivity()?.code, 4);
@@ -655,7 +650,7 @@ fn candidate_retry_is_bounded_and_authentication_failure_is_not_retried() -> Res
         ),
         || {
             use crate::application::{
-                Application, ConnectCandidate, ConnectEvent, ConnectOutcome, ConnectRequest,
+                Application, ConnectCandidate, ConnectOutcome, ConnectRequest, ConnectStep,
             };
             use crate::model::{ConnectFailureReason, NmObjectPath};
             for (script, attempts, reason) in [
@@ -685,7 +680,7 @@ fn candidate_retry_is_bounded_and_authentication_failure_is_not_retried() -> Res
                 request.alternatives = vec![alternate.clone(), alternate];
                 let mut finished = 0;
                 let outcome = Application::new(&fake.nm).connect(&request, None, |event| {
-                    finished += usize::from(matches!(event, ConnectEvent::Finished { .. }));
+                    finished += usize::from(matches!(event, ConnectStep::Finished { .. }));
                     Ok(())
                 })?;
                 let result = match outcome {
@@ -727,8 +722,7 @@ fn activation_failure_and_early_cancellation_roll_back_hotspot_and_vpn() -> Resu
         ),
         || {
             use crate::error::{ErrorCode, ErrorOperation, ErrorReport};
-            use crate::model::VpnSelector;
-            use crate::model::{HotspotSecurity, WifiBand};
+            use crate::model::{HotspotSecurity, VpnSelector, WifiBand};
             use crate::nm::HotspotRequest;
             for outcome in [Outcome::DhcpFailed, Outcome::CancelBeforeWait] {
                 for vpn in [false, true] {

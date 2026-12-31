@@ -3,14 +3,15 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use serde_json::Value;
+use nm_api::events::{Data, HealthEvent};
+use nm_api::registry::Stream;
 use shelllist_daemon_tokio::EventEmitter as SignalEmitter;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{CancelOutcome, DaemonRuntime, next_request_id};
 use crate::daemon_status::{SharedPayloads, SubscriptionState, refresh_payloads};
 use crate::error::ErrorOperation;
-use crate::protocol::Stream;
+use crate::model::NetworkHealthEvent;
 
 const NETWORK_CHANGE_DEBOUNCE: Duration = Duration::from_millis(75);
 
@@ -31,10 +32,13 @@ pub(super) enum Control {
     },
     Owners(oneshot::Sender<Vec<String>>),
     ExternalEvent {
-        stream: Stream,
         request_id: String,
-        event: &'static str,
-        data: Value,
+        data: Data,
+    },
+    /// One transition of NetworkManager, described.
+    Health {
+        request_id: String,
+        event: Box<NetworkHealthEvent>,
     },
     DropOwner(String),
     HealthSignal(crate::nm::HealthSignal),
@@ -150,20 +154,19 @@ fn handle_control(
                     .collect(),
             );
         }
-        Control::ExternalEvent {
-            stream,
-            request_id,
-            event,
-            data,
-        } => emit_external_to_subscribers(
-            subscriptions,
-            stream,
-            &request_id,
-            event,
-            &data,
-            runtime,
-            health_feedback,
-        ),
+        Control::ExternalEvent { request_id, data } => {
+            for (_, subscription) in one_per_owner(subscriptions, data.stream()) {
+                subscription.emit_external(&request_id, data.clone());
+            }
+        }
+        Control::Health { request_id, event } => {
+            for (owner, subscription) in one_per_owner(subscriptions, Stream::NetworkHealth) {
+                let connecting = runtime.owner_is_connecting(owner);
+                let now = std::time::Instant::now();
+                let event = health_feedback.project(owner, &event, connecting, now);
+                subscription.emit_external(&request_id, HealthEvent::from(event).into());
+            }
+        }
         Control::DropOwner(owner) => {
             health_feedback.drop_owner(&owner);
             drop_subscriptions_for_owner(&owner, subscriptions);
@@ -230,16 +233,12 @@ fn publish_health_signal(
     {
         return;
     }
-    let event = signal.subject.as_str();
     let control = runtime.control.clone();
     let queued = runtime.submit_fast(ErrorOperation::Status, Box::new(move |nm| {
         let request_id = next_request_id("health");
         match nm.network_health_event(&signal) {
             Ok(health) => {
-                let _ = control.blocking_send(Control::ExternalEvent {
-                    stream: Stream::NetworkHealth, request_id: request_id.clone(), event,
-                    data: serde_json::json!({ "request_id": request_id, "health": health }),
-                });
+                let _ = control.blocking_send(Control::Health { request_id, event: Box::new(health) });
             }
             Err(error) => tracing::warn!(error = %crate::error::err_chain(&error), "could not describe a NetworkManager health transition"),
         }
@@ -249,38 +248,17 @@ fn publish_health_signal(
     }
 }
 
-fn emit_external_to_subscribers(
+/// One subscription of each owner that watches `stream`.
+fn one_per_owner(
     subscriptions: &HashMap<String, SubscriptionState>,
     stream: Stream,
-    request_id: &str,
-    event: &str,
-    data: &Value,
-    runtime: &DaemonRuntime,
-    health_feedback: &mut super::health_feedback::HealthFeedback,
-) {
-    let mut emitted_owners = HashSet::new();
+) -> impl Iterator<Item = (&str, &SubscriptionState)> {
+    let mut owners = HashSet::new();
     subscriptions
         .values()
-        .filter(|subscription| subscription.watches(stream))
-        .filter(|subscription| {
-            subscription
-                .owner()
-                .is_some_and(|owner| emitted_owners.insert(owner))
-        })
-        .for_each(|subscription| {
-            let projected = if stream == Stream::NetworkHealth {
-                let owner = subscription.owner().expect("filtered owned subscription");
-                health_feedback.project(
-                    owner,
-                    data,
-                    runtime.owner_is_connecting(owner),
-                    std::time::Instant::now(),
-                )
-            } else {
-                data.clone()
-            };
-            subscription.emit_external(stream, request_id, event, projected)
-        });
+        .filter(move |subscription| subscription.watches(stream))
+        .filter_map(|subscription| Some((subscription.owner()?, subscription)))
+        .filter(move |(owner, _)| owners.insert(*owner))
 }
 
 fn complete_shared_refresh(

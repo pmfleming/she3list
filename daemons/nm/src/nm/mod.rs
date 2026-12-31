@@ -32,8 +32,8 @@ mod status;
 mod vpn;
 mod wifi_settings;
 
-pub(crate) use events::{ChangeListener, HealthSignal, HealthSubject, NetworkChange};
-pub(crate) use health::{HealthSeverity, HealthTransitionKind, NetworkHealthEvent};
+pub(crate) use crate::model::HealthSubject;
+pub(crate) use events::{ChangeListener, HealthSignal, NetworkChange};
 pub(crate) use hotspot::HotspotRequest;
 pub(crate) use statistics::{StatisticsDevice, statistics_rates};
 

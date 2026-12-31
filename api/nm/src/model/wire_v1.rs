@@ -1,3 +1,5 @@
+//! The shape on the wire of the types that say the same with fewer fields in memory.
+//! The names of these structs are in refusals, and so a part of the wire.
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

@@ -7,6 +7,8 @@ use anyhow::Error;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+pub(crate) use nm_api::refusal::{ErrorCode, ErrorOperation, ErrorSource, Failure};
+
 use crate::model::ConnectFailureReason;
 
 /// Recover runtime bookkeeping after a worker panic, retaining the diagnostic.
@@ -67,30 +69,14 @@ pub(crate) fn best_effort<T>(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum ErrorCode {
-    ValidationError,
-    NetworkmanagerUnavailable,
-    Conflict,
-    AuthorizationRequired,
-    NotFound,
-    Timeout,
-    OutcomeUnknown,
-    Cancelled,
-    SecretRequired,
-    WrongPassword,
-    PasswordUnavailable,
-    UnsupportedAuth,
-    DhcpFailed,
-    ActivationFailed,
-    SubprocessFailed,
-    InternalError,
-    Unknown,
+/// The code for a connect that failed, and back.
+pub(crate) trait ErrorCodeExt {
+    fn of(reason: ConnectFailureReason) -> Self;
+    fn connect_reason(self) -> Option<ConnectFailureReason>;
 }
 
-impl From<ConnectFailureReason> for ErrorCode {
-    fn from(reason: ConnectFailureReason) -> Self {
+impl ErrorCodeExt for ErrorCode {
+    fn of(reason: ConnectFailureReason) -> Self {
         match reason {
             ConnectFailureReason::SecretRequired => Self::SecretRequired,
             ConnectFailureReason::WrongPassword => Self::WrongPassword,
@@ -105,10 +91,8 @@ impl From<ConnectFailureReason> for ErrorCode {
             ConnectFailureReason::Unknown => Self::Unknown,
         }
     }
-}
 
-impl ErrorCode {
-    pub(crate) fn connect_reason(self) -> Option<ConnectFailureReason> {
+    fn connect_reason(self) -> Option<ConnectFailureReason> {
         Some(match self {
             Self::ValidationError => ConnectFailureReason::ValidationError,
             Self::AuthorizationRequired => ConnectFailureReason::AuthorizationRequired,
@@ -129,47 +113,6 @@ impl ErrorCode {
             | Self::Unknown => return None,
         })
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum ErrorOperation {
-    Initialize,
-    ParseRequest,
-    ConnectSystemBus,
-    CreateDbusProxy,
-    Status,
-    Connectivity,
-    Discovery,
-    Inventory,
-    Statistics,
-    HotspotOperation,
-    VpnOperation,
-    QrOperation,
-    Networks,
-    BandOperation,
-    Scan,
-    Connect,
-    Disconnect,
-    ProfileOperation,
-    Subscribe,
-    SecretOperation,
-    SerializeResponse,
-    EmitEvent,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum ErrorSource {
-    Validation,
-    Dbus,
-    Io,
-    Subprocess,
-    Serialization,
-    NetworkManager,
-    Cancellation,
-    Internal,
 }
 
 #[derive(Debug)]
@@ -220,7 +163,7 @@ impl DomainError {
 
     pub(crate) fn connect(reason: ConnectFailureReason, message: impl Into<String>) -> Self {
         Self::new(
-            reason.into(),
+            ErrorCode::of(reason),
             ErrorOperation::Connect,
             ErrorSource::NetworkManager,
             message,
@@ -234,7 +177,7 @@ impl DomainError {
     ) -> Self {
         let report = ErrorReport::from_error(&cause, ErrorOperation::Connect);
         let mut error = Self::new(
-            reason.into(),
+            ErrorCode::of(reason),
             ErrorOperation::Connect,
             report.source,
             message,
@@ -361,11 +304,19 @@ impl ErrorReport {
         }
     }
 
-    pub(crate) fn api_details(&self) -> Value {
+    pub(crate) fn api_details(&self) -> Map<String, Value> {
         let mut details = self.details.clone();
         details.insert("operation".to_string(), json!(self.operation));
         details.insert("source".to_string(), json!(self.source));
-        Value::Object(details)
+        details
+    }
+
+    pub(crate) fn failure(&self) -> Failure {
+        Failure {
+            code: self.code,
+            message: self.message.clone(),
+            details: self.api_details(),
+        }
     }
 }
 

@@ -3,15 +3,16 @@
 //! The contract tests compare JSON values, which does not show the order of the keys or
 //! how numbers are written. This one drives a real service on a private bus, with the
 //! made-up NetworkManager of the other tests, and compares every message with
-//! `test_support/wire-v2.txt`: a name, a tab and the text. The messages that this
+//! `nm_api::fixtures::FROZEN_TEXT`: a name, a tab and the text. The messages that this
 //! NetworkManager cannot bring about come from the contract fixtures. Only what differs
 //! from run to run is replaced, see [`steady`].
 //!
 //! The file has a part for each test here, below a line with its name.
 //! `NM_WIRE_RECORD=<directory>` writes what was sent there instead of comparing it.
 use super::{Context, Outcome, Result, Rig, Value, isolated, json, until};
-use crate::protocol::METHOD_REGISTRY;
+use crate::protocol::Method;
 use crate::test_support::workflows::DEVICE;
+use nm_api::{fixtures::FROZEN_TEXT as FROZEN, registry::STREAMS};
 use serde_json::value::RawValue;
 use shelllist_daemon_core::ServerMessage;
 use std::{collections::VecDeque, time::Duration};
@@ -22,7 +23,6 @@ use tokio::{
 
 mod refusals;
 
-const FROZEN: &str = include_str!("../../../../test_support/wire-v2.txt");
 const PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/1";
 const ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/1";
 const AP: &str = "/org/freedesktop/NetworkManager/AccessPoint/1";
@@ -966,13 +966,13 @@ fn every_method_and_stream_has_a_frozen_text() {
         let found = FROZEN.lines().any(|line| line.starts_with(&start));
         assert!(found, "{start}");
     };
-    for method in METHOD_REGISTRY {
-        starts(format!("registry method {}\t", method.name));
-        starts(format!("reply {} ", method.name));
-        starts(format!("refusal {} ", method.name));
+    for method in Method::ALL {
+        starts(format!("registry method {}\t", method.name()));
+        starts(format!("reply {} ", method.name()));
+        starts(format!("refusal {} ", method.name()));
     }
-    for stream in crate::protocol::STREAM_REGISTRY {
-        starts(format!("registry stream {}\t", stream.name));
-        starts(format!("event {} ", stream.name));
+    for stream in STREAMS {
+        starts(format!("registry stream {}\t", stream.stream));
+        starts(format!("event {} ", stream.stream));
     }
 }

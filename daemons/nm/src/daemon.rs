@@ -1,15 +1,16 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use serde_json::json;
+use nm_api::events::{CancellationEvent, Data};
+use nm_api::replies::{Cancelled, CancelledKind};
+use nm_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 
 use crate::daemon_dispatch::{dispatch_call, json_response, subscribe_streams};
-use crate::daemon_event::emit_json_event_nonfatal;
+use crate::daemon_event::{publish, request_event, subscription_event};
 use crate::daemon_runtime::DaemonRuntime;
-use crate::error::{ErrorOperation, ensure_domain};
-use crate::protocol::{DBUS_BUS_NAME, DBUS_INTERFACE, DBUS_OBJECT_PATH, Stream};
+use crate::error::ErrorOperation;
 use shelllist_daemon_tokio::{EventEmitter, directed_emitter};
 
 mod socket;
@@ -27,8 +28,8 @@ pub(crate) async fn run_daemon(shutdown: shelllist_daemon_tokio::Shutdown) -> Re
     let lanes = [&interface.requests, &interface.controls].map(Arc::clone);
     let served = async {
         let connection = zbus::connection::Builder::session()
-            .name(DBUS_BUS_NAME)
-            .serve_at(DBUS_OBJECT_PATH, interface)
+            .name(BUS_NAME)
+            .serve_at(OBJECT_PATH, interface)
             .build()
             .await
             .context("start nm-daemon D-Bus service")?;
@@ -90,7 +91,7 @@ async fn listen_until(connection: &zbus::Connection, stop: impl Future<Output = 
 async fn disconnect(connection: zbus::Connection) -> Result<()> {
     let removed = connection
         .object_server()
-        .remove::<NmDaemonInterface, _>(DBUS_OBJECT_PATH)
+        .remove::<NmDaemonInterface, _>(OBJECT_PATH)
         .await
         .context("remove nm-daemon D-Bus object");
     let closed = connection
@@ -117,9 +118,9 @@ async fn release(
 
 fn log_daemon_started() {
     tracing::info!(
-        bus_name = DBUS_BUS_NAME,
-        object_path = DBUS_OBJECT_PATH,
-        interface = DBUS_INTERFACE,
+        bus_name = BUS_NAME,
+        object_path = OBJECT_PATH,
+        interface = INTERFACE,
         "nm-daemon D-Bus service started"
     );
 }
@@ -264,22 +265,14 @@ fn cancel_and_announce(
 ) -> serde_json::Value {
     let outcome = runtime.cancel(request_id, owner);
     if outcome.subscription {
-        crate::daemon_event::emit_subscription_event_nonfatal(
-            emitter,
-            Stream::DaemonSubscription,
-            request_id,
-            "cancelled",
-            json!({ "found": true }),
-        );
+        let event = Data::DaemonSubscription(CancellationEvent::Cancelled { found: true });
+        publish(emitter, subscription_event(request_id, event));
     }
     if outcome.task || !outcome.found() {
-        emit_json_event_nonfatal(
-            emitter,
-            Stream::DaemonRequest,
-            Some(request_id),
-            "cancelled",
-            json!({ "request_id": request_id, "found": outcome.task }),
-        );
+        let event = Data::DaemonRequest(CancellationEvent::Cancelled {
+            found: outcome.task,
+        });
+        publish(emitter, request_event(request_id, event));
     }
     if !outcome.found() {
         return shelllist_daemon_core::error(
@@ -290,15 +283,15 @@ fn cancel_and_announce(
             ),
         );
     }
-    let kind = if outcome.subscription {
-        "subscription"
-    } else {
-        "operation"
-    };
-    shelllist_daemon_core::success(
-        crate::output::API,
-        json!({"cancelled": request_id, "kind": kind, "cancellation_requested": true}),
-    )
+    nm_api::replies::success(Cancelled {
+        cancelled: request_id.into(),
+        kind: if outcome.subscription {
+            CancelledKind::Subscription
+        } else {
+            CancelledKind::Operation
+        },
+        cancellation_requested: true,
+    })
 }
 
 #[zbus::interface(name = "org.laufan.NmDaemon2")]
@@ -397,16 +390,6 @@ async fn reconcile_owners(
     Ok(())
 }
 
-pub(crate) fn emit_event_signal(
-    emitter: &EventEmitter<'_>,
-    stream: Stream,
-    event: serde_json::Value,
-) -> Result<()> {
-    emitter
-        .emit_sync(DBUS_INTERFACE, stream.as_str(), event)
-        .map_err(|error| ensure_domain(ErrorOperation::EmitEvent, error))
-}
-
 #[cfg(test)]
 mod tests {
     use std::process::Command;
@@ -417,7 +400,7 @@ mod tests {
     use serde_json::{Value, json};
     use zbus::OwnedObjectPath;
 
-    use super::{DBUS_INTERFACE, DBUS_OBJECT_PATH, NmDaemonInterface};
+    use super::{INTERFACE, NmDaemonInterface, OBJECT_PATH};
     use crate::command::SystemCommandRunner;
     use crate::daemon_runtime::DaemonRuntime;
     use crate::nl80211::UnavailableWirelessTelemetry;
@@ -507,9 +490,9 @@ mod tests {
         // Admission requires a broker-authenticated sender, not a nameless P2P caller.
         let bus = crate::test_support::bus::TestBus::new().unwrap();
         let _daemon = crate::sync_dbus::connection::Builder::address(bus.address())
-            .name(crate::protocol::DBUS_BUS_NAME)
+            .name(nm_api::BUS_NAME)
             .serve_at(
-                DBUS_OBJECT_PATH,
+                OBJECT_PATH,
                 NmDaemonInterface::new(Arc::clone(&runtime), tokio_runtime.handle()),
             )
             .build()
@@ -517,13 +500,7 @@ mod tests {
         let client = crate::sync_dbus::connection::Builder::address(bus.address())
             .build()
             .unwrap();
-        let proxy = Proxy::new(
-            &client,
-            crate::protocol::DBUS_BUS_NAME,
-            DBUS_OBJECT_PATH,
-            DBUS_INTERFACE,
-        )
-        .unwrap();
+        let proxy = Proxy::new(&client, nm_api::BUS_NAME, OBJECT_PATH, INTERFACE).unwrap();
 
         let response = call_json(&proxy, "Call", &("network.connectivity", "{}"));
         assert_eq!(response["ok"], true);

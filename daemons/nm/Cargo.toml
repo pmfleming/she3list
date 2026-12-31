@@ -15,6 +15,7 @@ neli = "0.6.5"
 neli-wifi = "0.6.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+nm-api = { path = "../../api/nm" }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
 shelllist-daemon-tokio = { path = "../../framework/crates/shelllist-daemon-tokio" }

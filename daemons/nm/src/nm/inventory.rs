@@ -1,3 +1,10 @@
+use crate::model::{
+    ActivateStatus, ActiveConnectionSelector, ActiveConnectionSummary, ActiveState, ConnectionKind,
+    ConnectivityStatus, ConnectivityStatusExt, DeactivateStatus, DeviceKind, DeviceState,
+    NetworkConnectionSummary, NetworkDeactivateResult, NetworkDeviceSummary, NetworkInventory,
+    NetworkManagerState, NetworkStateSummary, ProfileActivationResult, ProfileSelector,
+    SelectionKind, device_state_reason,
+};
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
@@ -5,12 +12,6 @@ use zbus::OwnedObjectPath;
 
 use super::{ACTIVE_CONNECTION_IFACE, DEVICE_IFACE, Nm, nonempty_string};
 use crate::error::{DomainError, ErrorOperation};
-use crate::model::{
-    ActiveConnectionSelector, ActiveConnectionSummary, ConnectivityStatus,
-    NetworkConnectionSummary, NetworkDeactivateResult, NetworkDeviceSummary, NetworkInventory,
-    NetworkStateSummary, ProfileActivationResult, ProfileSelector, SelectionKind,
-    device_state_reason,
-};
 use crate::variant::{setting, setting_string, setting_strings};
 
 impl Nm {
@@ -140,9 +141,9 @@ impl Nm {
         let state = active.as_ref().map(|active| active.state).unwrap_or(1);
         Ok(ProfileActivationResult {
             status: if state == 2 {
-                "activated"
+                ActivateStatus::Activated
             } else {
-                "activating"
+                ActivateStatus::Activating
             },
             message: format!("Activating saved profile {}", profile.id),
             profile_path: profile.path,
@@ -176,7 +177,7 @@ impl Nm {
             .call::<_, _, ()>("DeactivateConnection", &(path,))
             .with_context(|| format!("DeactivateConnection for {}", active.id))?;
         Ok(NetworkDeactivateResult {
-            status: "deactivated",
+            status: DeactivateStatus::Deactivated,
             message: format!("Deactivated {}", active.id),
             path: active.path,
             id: active.id,
@@ -394,96 +395,96 @@ fn wired_interface(device_type: u32) -> Option<&'static str> {
     }
 }
 
-fn device_type_name(value: u32) -> &'static str {
+fn device_type_name(value: u32) -> DeviceKind {
     match value {
-        1 => "ethernet",
-        2 => "wifi",
-        5 => "bluetooth",
-        8 => "modem",
-        10 => "bond",
-        11 => "vlan",
-        13 => "bridge",
-        14 => "generic",
-        15 => "team",
-        16 => "tun",
-        17 => "ip-tunnel",
-        18 => "macvlan",
-        19 => "vxlan",
-        20 => "veth",
-        21 => "macsec",
-        22 => "dummy",
-        23 => "ppp",
-        24 => "ovs-interface",
-        25 => "ovs-port",
-        26 => "ovs-bridge",
-        27 => "wpan",
-        28 => "6lowpan",
-        29 => "wireguard",
-        30 => "wifi-p2p",
-        31 => "vrf",
-        32 => "loopback",
-        33 => "hsr",
-        34 => "ipvlan",
-        35 => "geneve",
-        _ => "unknown",
+        1 => DeviceKind::Ethernet,
+        2 => DeviceKind::Wifi,
+        5 => DeviceKind::Bluetooth,
+        8 => DeviceKind::Modem,
+        10 => DeviceKind::Bond,
+        11 => DeviceKind::Vlan,
+        13 => DeviceKind::Bridge,
+        14 => DeviceKind::Generic,
+        15 => DeviceKind::Team,
+        16 => DeviceKind::Tun,
+        17 => DeviceKind::IpTunnel,
+        18 => DeviceKind::Macvlan,
+        19 => DeviceKind::Vxlan,
+        20 => DeviceKind::Veth,
+        21 => DeviceKind::Macsec,
+        22 => DeviceKind::Dummy,
+        23 => DeviceKind::Ppp,
+        24 => DeviceKind::OvsInterface,
+        25 => DeviceKind::OvsPort,
+        26 => DeviceKind::OvsBridge,
+        27 => DeviceKind::Wpan,
+        28 => DeviceKind::SixLowpan,
+        29 => DeviceKind::Wireguard,
+        30 => DeviceKind::WifiP2p,
+        31 => DeviceKind::Vrf,
+        32 => DeviceKind::Loopback,
+        33 => DeviceKind::Hsr,
+        34 => DeviceKind::Ipvlan,
+        35 => DeviceKind::Geneve,
+        _ => DeviceKind::Unknown,
     }
 }
 
-fn connection_type_name(value: &str) -> &'static str {
+fn connection_type_name(value: &str) -> ConnectionKind {
     match value {
-        "802-3-ethernet" => "ethernet",
-        "802-11-wireless" => "wifi",
-        "bluetooth" => "bluetooth",
-        "gsm" | "cdma" => "cellular",
-        "vpn" => "vpn",
-        "wireguard" => "wireguard",
-        "bond" => "bond",
-        "bridge" => "bridge",
-        "vlan" => "vlan",
-        "team" => "team",
-        "tun" => "tun",
-        "loopback" => "loopback",
-        _ => "other",
+        "802-3-ethernet" => ConnectionKind::Ethernet,
+        "802-11-wireless" => ConnectionKind::Wifi,
+        "bluetooth" => ConnectionKind::Bluetooth,
+        "gsm" | "cdma" => ConnectionKind::Cellular,
+        "vpn" => ConnectionKind::Vpn,
+        "wireguard" => ConnectionKind::Wireguard,
+        "bond" => ConnectionKind::Bond,
+        "bridge" => ConnectionKind::Bridge,
+        "vlan" => ConnectionKind::Vlan,
+        "team" => ConnectionKind::Team,
+        "tun" => ConnectionKind::Tun,
+        "loopback" => ConnectionKind::Loopback,
+        _ => ConnectionKind::Other,
     }
 }
 
-fn network_state_name(value: u32) -> &'static str {
+fn network_state_name(value: u32) -> NetworkManagerState {
     match value {
-        10 => "asleep",
-        20 => "disconnected",
-        30 => "disconnecting",
-        40 => "connecting",
-        50 => "connected-local",
-        60 => "connected-site",
-        70 => "connected-global",
-        _ => "unknown",
+        10 => NetworkManagerState::Asleep,
+        20 => NetworkManagerState::Disconnected,
+        30 => NetworkManagerState::Disconnecting,
+        40 => NetworkManagerState::Connecting,
+        50 => NetworkManagerState::ConnectedLocal,
+        60 => NetworkManagerState::ConnectedSite,
+        70 => NetworkManagerState::ConnectedGlobal,
+        _ => NetworkManagerState::Unknown,
     }
 }
 
-pub(super) fn device_state_name(value: u32) -> &'static str {
+pub(super) fn device_state_name(value: u32) -> DeviceState {
     match value {
-        10 => "unmanaged",
-        20 => "unavailable",
-        30 => "disconnected",
-        40 => "prepare",
-        50 => "config",
-        60 => "need-auth",
-        70 => "ip-config",
-        80 => "ip-check",
-        90 => "secondaries",
-        100 => "activated",
-        110 => "deactivating",
-        120 => "failed",
-        _ => "unknown",
+        10 => DeviceState::Unmanaged,
+        20 => DeviceState::Unavailable,
+        30 => DeviceState::Disconnected,
+        40 => DeviceState::Prepare,
+        50 => DeviceState::Config,
+        60 => DeviceState::NeedAuth,
+        70 => DeviceState::IpConfig,
+        80 => DeviceState::IpCheck,
+        90 => DeviceState::Secondaries,
+        100 => DeviceState::Activated,
+        110 => DeviceState::Deactivating,
+        120 => DeviceState::Failed,
+        _ => DeviceState::Unknown,
     }
 }
 
-pub(super) fn active_connection_state_name(value: u32) -> &'static str {
+pub(super) fn active_connection_state_name(value: u32) -> ActiveState {
     match value {
-        1 => "activating",
-        2 => "activated",
-        3 => "deactivating",
-        4 => "deactivated",
-        _ => "unknown",
+        1 => ActiveState::Activating,
+        2 => ActiveState::Activated,
+        3 => ActiveState::Deactivating,
+        4 => ActiveState::Deactivated,
+        _ => ActiveState::Unknown,
     }
 }

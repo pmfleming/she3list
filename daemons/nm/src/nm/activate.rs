@@ -1,3 +1,4 @@
+use crate::model::{WepKeyType, WifiConnectTarget, WifiConnectTargetExt};
 use anyhow::{Context, Result};
 use zbus::OwnedObjectPath;
 
@@ -8,7 +9,6 @@ use super::wifi_settings::{
     hidden_wifi_connection_settings, visible_connection_settings,
 };
 use super::{ACTIVE_CONNECTION_IFACE, ConnectionSettings, DEVICE_IFACE, Nm};
-use crate::model::{WepKeyType, WifiConnectTarget};
 
 #[derive(Debug)]
 pub(crate) struct WifiActivation {

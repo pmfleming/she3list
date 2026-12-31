@@ -70,8 +70,7 @@ pub(super) fn after_reply<T>(
             super::emit_secret_event(
                 &runtime,
                 &request_id,
-                "delivered",
-                serde_json::json!({"request_id": request_id}),
+                nm_api::events::SecretEvent::Delivered {},
             );
         }
         let Some((cancelled, save)) = save else {

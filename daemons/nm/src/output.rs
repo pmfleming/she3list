@@ -3,17 +3,16 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::fmt;
 
-use shelllist_daemon_core::{ApiError as EnvelopeError, ApiIdentity};
+use shelllist_daemon_core::ApiError as EnvelopeError;
 
 use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorReport, ErrorSource};
 use crate::model::{
-    AccessPoint, ConnectFailureReason, ConnectResult, ConnectivityStatus, DisconnectResult,
-    NetworkEntry, NetworkSnapshotMetadata, SavedWifiConnection, WifiSharePayload, WifiStatus,
+    AccessPoint, ConnectFailureReason, ConnectResult, ConnectStatus, ConnectivityStatus,
+    DisconnectResult, NetworkEntry, NetworkSnapshotMetadata, SavedWifiConnection, WifiSharePayload,
+    WifiStatus,
 };
 
-pub(crate) const API_PROTOCOL: &str = "nm-api";
-pub(crate) const API_VERSION: u32 = shelllist_daemon_core::CONTRACT_VERSION;
-pub(crate) const API: ApiIdentity = ApiIdentity::new(API_PROTOCOL, API_VERSION);
+pub(crate) use nm_api::API;
 
 #[derive(Debug)]
 struct ApiErrorAlreadyReported;
@@ -58,7 +57,7 @@ pub(crate) fn print_network_entries_with_snapshot(
 }
 
 pub(crate) fn print_connect_result(result: &ConnectResult) -> Result<()> {
-    if result.status == "error" {
+    if result.status == ConnectStatus::Error {
         let code = result
             .reason
             .as_ref()
@@ -85,11 +84,7 @@ pub(crate) fn print_connect_result(result: &ConnectResult) -> Result<()> {
 }
 
 pub(crate) fn print_connect_failure(result: &ConnectResult, report: &ErrorReport) -> Result<()> {
-    let mut details = report
-        .api_details()
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
+    let mut details = report.api_details();
     details.insert("ssid".to_string(), json!(&result.ssid));
     details.insert("result".to_string(), json!(result));
     let error = json!({
@@ -120,16 +115,10 @@ pub(crate) fn print_error_report(report: &ErrorReport) -> Result<()> {
 }
 
 pub(crate) fn api_error_value_for(report: &ErrorReport) -> Value {
-    let code = serde_json::to_value(report.code)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "internal-error".to_string());
-    let mut envelope = shelllist_daemon_core::error(
-        API,
-        EnvelopeError::new(code, report.message.clone()).with_details(report.api_details()),
-    );
-    envelope["data"] = json!({});
-    envelope
+    nm_api::refusal::refusal(
+        EnvelopeError::new(report.code.as_str(), report.message.clone())
+            .with_details(Value::Object(report.api_details())),
+    )
 }
 
 pub(crate) fn print_api_message(message: &str) -> Result<()> {

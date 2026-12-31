@@ -1,26 +1,32 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use nm_api::replies::{
+    ForgetProfile, ForgetResult, ForgetStatus, NetworksReply, StatusReading, WifiQr,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
+use shelllist_daemon_core::{ApiError, Correlation, wire::Event};
 
-use crate::forget::{ForgetProfile, ForgetResult, ForgetStatus};
 use crate::model::{
-    AccessPoint, ActiveConnectionSummary, ConnectEnginePath, ConnectFailureReason, ConnectPhase,
-    ConnectResult, ConnectTargetIdentity, ConnectivityStatus, DeviceStatisticsSample,
-    DhcpLeaseStatus, DisconnectResult, HealthSeverity, HealthTransitionKind, HotspotCapabilities,
-    HotspotDevice, HotspotSecurity, HotspotShare, HotspotStartResult, HotspotStatus,
-    HotspotStopResult, HotspotUnavailableReason, IpAddressEntry, IpRouteEntry, IpStatus,
-    LinkStateStatus, MeteredStatus, NetworkConnectionSummary, NetworkDeactivateResult,
-    NetworkDeviceSummary, NetworkEntry, NetworkHealthEvent, NetworkInventory,
+    AccessPoint, ActivateStatus, ActiveConnectionSummary, ActiveState, BandSelectionStatus,
+    ConnectEnginePath, ConnectFailureReason, ConnectPhase, ConnectResult, ConnectResultExt,
+    ConnectTargetIdentity, ConnectionKind, ConnectivityStatus, ConnectivityStatusExt,
+    DeactivateStatus, DeviceKind, DeviceState, DeviceStatisticsSample, DhcpLeaseStatus,
+    DisconnectResult, DisconnectStatus, HealthSeverity, HealthSubject, HealthTransitionKind,
+    HotspotCapabilities, HotspotDevice, HotspotSecurity, HotspotSecurityExt, HotspotShare,
+    HotspotStartResult, HotspotStartStatus, HotspotStatus, HotspotStopResult, HotspotStopStatus,
+    HotspotUnavailableReason, IpAddressEntry, IpRouteEntry, IpStatus, LinkStateStatus,
+    MeteredStatus, MeteredStatusExt, NetworkConnectionSummary, NetworkDeactivateResult,
+    NetworkDeviceSummary, NetworkEntry, NetworkHealthEvent, NetworkInventory, NetworkManagerState,
     NetworkSnapshotMetadata, NetworkSnapshotSource, NetworkStateSummary, PrimaryConnectionIdentity,
     ProfileActivationResult, ProfileEnterpriseSettings, ProfileIpSettings, ProfilePrivacy,
-    RadioPowerResult, RadioStatus, SavedWifiConnection, SecretFlags, TypedReason,
-    VpnActivationResult, VpnActiveStatus, VpnDisconnectResult, VpnProfileSummary, VpnStatus,
-    WifiBand, WifiBandSelectionResult, WifiBandStatus, WifiPowerResult, WifiProfileDetails,
-    WifiProfileSecret, WifiSharePayload, WifiStatus, WirelessStatus,
-    active_connection_state_reason, device_state_reason, network_entries_with_profile_matches,
-    security_flags_label, security_label, vpn_state_reason,
+    RadioPowerResult, RadioStatus, SavedWifiConnection, SecretFlags, SecretFlagsExt, TypedReason,
+    VpnActivationResult, VpnActiveStatus, VpnConnectStatus, VpnDisconnectResult, VpnProfileSummary,
+    VpnState, VpnStatus, WifiBand, WifiBandSelectionResult, WifiBandStatus, WifiMode,
+    WifiPowerResult, WifiProfileDetails, WifiProfileSecret, WifiSharePayload, WifiSharePayloadExt,
+    WifiStatus, WifiStatusExt, WirelessStatus, active_connection_state_reason, device_state_reason,
+    network_entries_with_profile_matches, security_flags_label, security_label, vpn_state_reason,
 };
 use crate::protocol::{Method, Stream};
 
@@ -31,10 +37,10 @@ use crate::protocol::{Method, Stream};
     serde(bound(deserialize = "'de: 'static"))
 )]
 pub(crate) struct ShelllistContractFixture {
-    network: NetworkEntry,
+    pub(crate) network: NetworkEntry,
     network_stream: Value,
     status_stream: Value,
-    status: WifiStatus,
+    pub(crate) status: WifiStatus,
     connect_success: ConnectResult,
     connect_error: ConnectResult,
 }
@@ -111,8 +117,8 @@ fn wifi_method_fixtures() -> Value {
         })),
         "wifi-band.stream": { "events": operation_stream_events(Stream::WifiBand) },
         "wifi-saved.profiles": response_fixture(Method::WifiSaved, json!([contract_profile()])),
-        "wifi-status.active": response_fixture(Method::WifiStatus, status_fixture(json!(combined.status), "status-active-contract")),
-        "wifi-status.inactive": response_fixture(Method::WifiStatus, status_fixture(json!(inactive_status()), "status-inactive-contract")),
+        "wifi-status.active": response_fixture(Method::WifiStatus, status_fixture(combined.status, "status-active-contract")),
+        "wifi-status.inactive": response_fixture(Method::WifiStatus, status_fixture(inactive_status(), "status-inactive-contract")),
         "wifi-set-enabled.success": response_fixture(Method::WifiSetEnabled, json!(WifiPowerResult {
             enabled: true,
             message: "Wi-Fi turned on".to_string(),
@@ -131,7 +137,7 @@ fn wifi_method_fixtures() -> Value {
         "wifi-scan.stream": { "events": scan_stream_events() },
         "wifi-disconnect.success": response_fixture(
             Method::WifiDisconnect,
-            json!(DisconnectResult { status: "disconnected", message: "Wi-Fi disconnected".to_string() }),
+            json!(DisconnectResult { status: DisconnectStatus::Disconnected, message: "Wi-Fi disconnected".to_string() }),
         ),
         "wifi-profile.details": response_fixture(Method::WifiProfileOperation, json!(contract_profile_details())),
         "wifi-profile.update": response_fixture(Method::WifiProfileOperation, json!({
@@ -143,8 +149,8 @@ fn wifi_method_fixtures() -> Value {
             "message": "Saved Wi-Fi profile Cast discovery updated",
         })),
         "wifi-profile.update-conflict": json!({
-            "protocol": crate::output::API_PROTOCOL,
-            "version": crate::output::API_VERSION,
+            "protocol": nm_api::NAME,
+            "version": nm_api::VERSION,
             "ok": false,
             "error": {
                 "code": crate::error::ErrorCode::Conflict,
@@ -265,7 +271,7 @@ fn vpn_method_fixtures() -> Value {
             "message": "VPN activation started; listen for Event('vpn', event_json) signals",
         })),
         "vpn.disconnect": response_fixture(Method::VpnDisconnect, json!(VpnDisconnectResult {
-            status: "disconnected",
+            status: DisconnectStatus::Disconnected,
             message: "Work VPN disconnected".to_string(),
             id: Some("Work VPN".to_string()),
             uuid: Some("0a1c9c6e-3d21-4a55-8c2b-1e5b9d6f7a22".to_string()),
@@ -281,7 +287,7 @@ fn contract_vpn_profile() -> VpnProfileSummary {
         id: "Work VPN".to_string(),
         uuid: "0a1c9c6e-3d21-4a55-8c2b-1e5b9d6f7a22".to_string(),
         connection_type: "vpn".to_string(),
-        type_name: "vpn",
+        type_name: ConnectionKind::Vpn,
         service_type: Some("org.freedesktop.NetworkManager.openconnect".to_string()),
         plugin: Some("openconnect".to_string()),
         autoconnect: false,
@@ -305,7 +311,7 @@ fn contract_wireguard_profile() -> VpnProfileSummary {
         id: "wg0".to_string(),
         uuid: "3b2f8a51-6c74-4d19-9f0a-2c8e5b7d1a33".to_string(),
         connection_type: "wireguard".to_string(),
-        type_name: "wireguard",
+        type_name: ConnectionKind::Wireguard,
         service_type: None,
         plugin: Some("wireguard".to_string()),
         autoconnect: true,
@@ -329,10 +335,10 @@ fn contract_vpn_active() -> VpnActiveStatus {
         plugin: Some("openconnect".to_string()),
         banner: Some("Welcome to the example gateway".to_string()),
         vpn_state: Some(5),
-        vpn_state_name: Some("activated"),
+        vpn_state_name: Some(VpnState::Activated),
         reason: Some(crate::model::vpn_state_reason(1)),
         active_state: 2,
-        active_state_name: "activated",
+        active_state_name: ActiveState::Activated,
         profile_path: Some("/org/freedesktop/NetworkManager/Settings/2".to_string()),
         specific_object: Some("/org/freedesktop/NetworkManager/ActiveConnection/1".to_string()),
         devices: vec!["/org/freedesktop/NetworkManager/Devices/3".to_string()],
@@ -368,7 +374,7 @@ fn vpn_stream_events() -> Vec<Value> {
                     "request_id": "vpn-contract",
                     "phase": "complete",
                     "result": VpnActivationResult {
-                        status: "connected",
+                        status: VpnConnectStatus::Connected,
                         message: "Work VPN is connected".to_string(),
                         vpn: contract_vpn_active(),
                     },
@@ -424,7 +430,7 @@ fn hotspot_method_fixtures() -> Value {
             "message": "Hotspot start requested; listen for Event('hotspot', event_json) signals",
         })),
         "hotspot.stop": response_fixture(Method::HotspotStop, json!(HotspotStopResult {
-            status: "stopped",
+            status: HotspotStopStatus::Stopped,
             message: "Hotspot sample-hotspot stopped".to_string(),
             ssid: Some("sample-hotspot".to_string()),
             device_iface: Some("wlan0".to_string()),
@@ -435,15 +441,21 @@ fn hotspot_method_fixtures() -> Value {
 
 fn response_fixture(method: Method, value: Value) -> Value {
     let mut object = serde_json::Map::new();
-    object.insert(method.spec().response_key.to_string(), value);
+    object.insert(method.response_key().to_string(), value);
     Value::Object(object)
 }
 
-fn status_fixture(value: Value, epoch: &str) -> Value {
+fn status_fixture(status: WifiStatus, epoch: &str) -> Value {
     let observations = crate::daemon_status::observation::StatusObservations::default();
-    let mut value = observations
-        .observe(|| Ok(value.clone()))
+    let reading = observations
+        .observe(|| Ok(status.clone()))
         .expect("native status fixture");
+    with_epoch(&reading, epoch)
+}
+
+/// A reading with a fixed epoch in place of its random one.
+fn with_epoch(reading: &StatusReading, epoch: &str) -> Value {
+    let mut value = json!(reading);
     value["_publication"]["epoch"] = json!(epoch);
     value
 }
@@ -456,20 +468,20 @@ fn status_stream_fixture() -> Value {
     let off = inactive_status();
     let mut events = serde_json::Map::new();
     for (name, value) in [
-        ("initial", observations.observe(|| Ok(json!(ready)))),
-        ("lost", observations.observe(|| Ok(json!(active)))),
+        ("initial", observations.observe(|| Ok(ready.clone()))),
+        ("lost", observations.observe(|| Ok(active.clone()))),
         (
             "unavailable",
             observations.observe(|| anyhow::bail!("fixture unavailable")),
         ),
-        ("restored", observations.observe(|| Ok(json!(ready)))),
-        ("off", observations.observe(|| Ok(json!(off)))),
+        ("restored", observations.observe(|| Ok(ready.clone()))),
+        ("off", observations.observe(|| Ok(off.clone()))),
     ] {
-        let mut status = value.expect("native status observation");
-        status["_publication"]["epoch"] = json!("status-epoch-contract");
+        let reading = value.expect("native status observation");
+        let status = with_epoch(&reading, "status-epoch-contract");
         events.insert(
             name.into(),
-            crate::daemon_event::subscription_event_value(
+            subscription_event_value(
                 Stream::WifiStatus,
                 "status-subscription",
                 "changed",
@@ -492,25 +504,21 @@ fn network_stream_fixture() -> Value {
     let a = canonical_network(crate::model::NM_AP_SEC_KEY_MGMT_PSK, false, false);
     let b = canonical_network(0, false, false);
     assert_ne!(a.key, b.key);
-    let payload = |networks: Vec<NetworkEntry>| {
-        json!({
-            "networks": networks,
-            "snapshot": NetworkSnapshotMetadata {
-                source: NetworkSnapshotSource::NetworkManager, age_ms: 0,
-                refresh_requested: false, ..contract_snapshot_metadata()
-            },
-        })
+    let payload = |networks: Vec<NetworkEntry>| NetworksReply {
+        networks,
+        snapshot: NetworkSnapshotMetadata {
+            source: NetworkSnapshotSource::NetworkManager,
+            age_ms: 0,
+            refresh_requested: false,
+            ..contract_snapshot_metadata()
+        },
     };
-    let event = |updates: &mut NetworkUpdates, value: Value, epoch: &str, subscription: &str| {
-        let mut data = updates.project(&value).expect("native network change");
-        data["epoch"] = json!(epoch); // normalize only the generated identity
-        crate::daemon_event::subscription_event_value(
-            Stream::WifiNetworks,
-            subscription,
-            "changed",
-            data,
-        )
-    };
+    let event =
+        |updates: &mut NetworkUpdates, value: NetworksReply, epoch: &str, subscription: &str| {
+            let mut data = updates.project(&value).expect("native network change");
+            data.epoch = epoch.into(); // normalize only the generated identity
+            subscription_event_value(Stream::WifiNetworks, subscription, "changed", json!(data))
+        };
     let mut updates = NetworkUpdates::default();
     let initial = event(
         &mut updates,
@@ -539,8 +547,10 @@ fn network_stream_fixture() -> Value {
     json!({"initial":initial,"lost":lost,"after_gap":after_gap,"replacement":replacement})
 }
 
-fn contract_parsed_qr(payload: &str) -> crate::qr::ParsedWifiQr {
-    crate::qr::parse_wifi_qr(payload).expect("contract QR payload parses")
+fn contract_parsed_qr(payload: &str) -> WifiQr {
+    crate::qr::parse_wifi_qr(payload)
+        .expect("contract QR payload parses")
+        .code
 }
 
 fn contract_snapshot_metadata() -> NetworkSnapshotMetadata {
@@ -563,7 +573,7 @@ pub(crate) fn shelllist_contract_fixture() -> ShelllistContractFixture {
         network_stream: network_stream_fixture(),
         status_stream: status_stream_fixture(),
         status: WifiStatus {
-            hidden_prompt: Default::default(),
+            hidden_prompt: crate::model::prompts::hidden(),
             enabled: true,
             radios: contract_radio_status(),
             active: true,
@@ -640,10 +650,10 @@ pub(crate) fn shelllist_contract_fixture() -> ShelllistContractFixture {
             active_since_ms: Some(1_762_000_000_000),
             link: Some(LinkStateStatus {
                 device_state: 100,
-                device_state_name: "activated",
+                device_state_name: DeviceState::Activated,
                 device_state_reason: device_state_reason(0),
                 active_connection_state: Some(2),
-                active_connection_state_name: Some("activated"),
+                active_connection_state_name: Some(ActiveState::Activated),
                 active_connection_state_flags: Some(92),
                 primary: true,
                 default4: true,
@@ -750,8 +760,8 @@ fn contract_hotspot_device() -> HotspotDevice {
         ap_capable: true,
         in_use: false,
         state: 30,
-        state_name: "disconnected",
-        mode: "infrastructure",
+        state_name: DeviceState::Disconnected,
+        mode: WifiMode::Infrastructure,
         bands: vec![WifiBand::Ghz2_4, WifiBand::Ghz5],
     }
 }
@@ -782,7 +792,7 @@ fn contract_hotspot_status() -> HotspotStatus {
         profile_path: Some("/org/freedesktop/NetworkManager/Settings/3".to_string()),
         active_connection: Some("/org/freedesktop/NetworkManager/ActiveConnection/3".to_string()),
         state: Some(2),
-        state_name: Some("activated"),
+        state_name: Some(ActiveState::Activated),
         share: None,
     }
 }
@@ -790,7 +800,7 @@ fn contract_hotspot_status() -> HotspotStatus {
 fn contract_hotspot_start_result() -> HotspotStartResult {
     let passphrase = "ex4mple7pa5s";
     HotspotStartResult {
-        status: "started",
+        status: HotspotStartStatus::Started,
         message: "Hotspot sample-hotspot is running".to_string(),
         generated_passphrase: true,
         generated_ssid: true,
@@ -798,7 +808,7 @@ fn contract_hotspot_start_result() -> HotspotStartResult {
         hotspot: HotspotStatus {
             share: Some(HotspotShare {
                 ssid: "sample-hotspot".to_string(),
-                auth_type: HotspotSecurity::WpaPsk.qr_auth_type(),
+                auth_type: HotspotSecurity::WpaPsk.qr_auth_type().into(),
                 hidden: false,
                 qr_payload: crate::model::wifi_qr_payload(
                     HotspotSecurity::WpaPsk.qr_auth_type(),
@@ -915,9 +925,9 @@ fn contract_devices() -> Vec<NetworkDeviceSummary> {
             interface: "wlan0".to_string(),
             ip_interface: Some("wlan0".to_string()),
             device_type: 2,
-            type_name: "wifi",
+            type_name: DeviceKind::Wifi,
             state: 100,
-            state_name: "activated",
+            state_name: DeviceState::Activated,
             state_reason: device_state_reason(0),
             managed: true,
             autoconnect: true,
@@ -937,9 +947,9 @@ fn contract_devices() -> Vec<NetworkDeviceSummary> {
             interface: "enp3s0".to_string(),
             ip_interface: Some("enp3s0".to_string()),
             device_type: 1,
-            type_name: "ethernet",
+            type_name: DeviceKind::Ethernet,
             state: 20,
-            state_name: "unavailable",
+            state_name: DeviceState::Unavailable,
             state_reason: device_state_reason(40),
             managed: true,
             autoconnect: true,
@@ -962,7 +972,7 @@ fn contract_connections() -> Vec<NetworkConnectionSummary> {
             id: "Example".to_string(),
             uuid: "6f4a1a0c-1f4b-4f2c-9a1e-0f9a4c2d5e11".to_string(),
             connection_type: "802-11-wireless".to_string(),
-            type_name: "wifi",
+            type_name: ConnectionKind::Wifi,
             autoconnect: true,
             autoconnect_priority: 10,
             timestamp_ms: Some(1_762_000_000_000),
@@ -978,7 +988,7 @@ fn contract_connections() -> Vec<NetworkConnectionSummary> {
             id: "Work VPN".to_string(),
             uuid: "0a1c9c6e-3d21-4a55-8c2b-1e5b9d6f7a22".to_string(),
             connection_type: "vpn".to_string(),
-            type_name: "vpn",
+            type_name: ConnectionKind::Vpn,
             autoconnect: false,
             autoconnect_priority: 0,
             timestamp_ms: None,
@@ -997,7 +1007,7 @@ fn contract_active_connections() -> Vec<ActiveConnectionSummary> {
         uuid: "6f4a1a0c-1f4b-4f2c-9a1e-0f9a4c2d5e11".to_string(),
         connection_type: "802-11-wireless".to_string(),
         state: 2,
-        state_name: "activated",
+        state_name: ActiveState::Activated,
         state_flags: 92,
         vpn: false,
         default4: true,
@@ -1023,7 +1033,7 @@ fn contract_network_state() -> NetworkStateSummary {
     let primary = contract_active_connections().pop();
     NetworkStateSummary {
         state: 70,
-        state_name: "connected-global",
+        state_name: NetworkManagerState::ConnectedGlobal,
         networking_enabled: true,
         radios: contract_radio_status(),
         connectivity: ConnectivityStatus::from_nm_code(4),
@@ -1039,23 +1049,23 @@ fn contract_network_state() -> NetworkStateSummary {
 
 fn contract_activation_result() -> ProfileActivationResult {
     ProfileActivationResult {
-        status: "activating",
+        status: ActivateStatus::Activating,
         profile_path: "/org/freedesktop/NetworkManager/Settings/2".to_string(),
         id: "Work VPN".to_string(),
         uuid: "0a1c9c6e-3d21-4a55-8c2b-1e5b9d6f7a22".to_string(),
         connection_type: "vpn".to_string(),
-        type_name: "vpn",
+        type_name: ConnectionKind::Vpn,
         active_connection: Some("/org/freedesktop/NetworkManager/ActiveConnection/2".to_string()),
         device: Some("/org/freedesktop/NetworkManager/Devices/1".to_string()),
         state: 1,
-        state_name: "activating",
+        state_name: ActiveState::Activating,
         message: "Activating saved profile Work VPN".to_string(),
     }
 }
 
 fn contract_deactivate_result() -> NetworkDeactivateResult {
     NetworkDeactivateResult {
-        status: "deactivated",
+        status: DeactivateStatus::Deactivated,
         path: "/org/freedesktop/NetworkManager/ActiveConnection/2".to_string(),
         id: "Work VPN".to_string(),
         uuid: "0a1c9c6e-3d21-4a55-8c2b-1e5b9d6f7a22".to_string(),
@@ -1076,7 +1086,7 @@ fn contract_radio_status() -> RadioStatus {
     }
 }
 
-fn inactive_status() -> WifiStatus {
+pub(crate) fn inactive_status() -> WifiStatus {
     WifiStatus::inactive(
         false,
         RadioStatus {
@@ -1208,7 +1218,7 @@ fn operation_stream_events(stream: Stream) -> Vec<Value> {
                         "path": contract_profile().path,
                         "requested_band": WifiBand::Ghz5,
                         "result": WifiBandSelectionResult {
-                            status: "selected",
+                            status: BandSelectionStatus::Selected,
                             changed: true,
                             band: contract_band_status(),
                             message: "Wi-Fi band selection updated for Example".to_string(),
@@ -1286,14 +1296,17 @@ fn subscribed_event(subscription_id: &str) -> (&'static str, Value) {
 }
 
 fn contract_health_event(
-    subject: &'static str,
+    subject: HealthSubject,
     state: u32,
     state_name: &'static str,
     previous_state: Option<u32>,
     previous_state_name: Option<&'static str>,
     reason: TypedReason,
 ) -> NetworkHealthEvent {
-    let unexpected = !matches!(reason.name, "none" | "user-requested" | "user-disconnected");
+    let unexpected = !matches!(
+        reason.name.as_ref(),
+        "none" | "user-requested" | "user-disconnected"
+    );
     let transition_kind = if unexpected {
         HealthTransitionKind::Failure
     } else if state_name == "activated" {
@@ -1306,10 +1319,9 @@ fn contract_health_event(
     NetworkHealthEvent {
         subject,
         state,
-        state_name,
+        state_name: state_name.into(),
         previous_state,
-        previous_state_name,
-        reason,
+        previous_state_name: previous_state_name.map(Into::into),
         user_requested: reason.name == "user-requested" || reason.name == "user-disconnected",
         unexpected,
         transition_kind,
@@ -1323,7 +1335,10 @@ fn contract_health_event(
         },
         message: unexpected
             .then(|| format!("Example changed to {state_name} because of {}", reason.name)),
-        suggested_actions: unexpected.then_some(vec!["retry"]).unwrap_or_default(),
+        reason,
+        suggested_actions: unexpected
+            .then_some(vec!["retry".into()])
+            .unwrap_or_default(),
         device_path: Some("/org/freedesktop/NetworkManager/Devices/1".to_string()),
         device_iface: Some("wlan0".to_string()),
         device_type: Some(2),
@@ -1338,6 +1353,17 @@ fn contract_health_event(
     }
 }
 
+pub(crate) fn failed_device() -> NetworkHealthEvent {
+    contract_health_event(
+        HealthSubject::Device,
+        120,
+        "failed",
+        Some(60),
+        Some("need-auth"),
+        device_state_reason(7),
+    )
+}
+
 fn health_stream_events() -> Vec<Value> {
     let event = |name: &'static str, health: NetworkHealthEvent| {
         (
@@ -1350,21 +1376,11 @@ fn health_stream_events() -> Vec<Value> {
         "health-contract",
         vec![
             subscribed_event("health-subscription"),
-            event(
-                "device",
-                contract_health_event(
-                    "device",
-                    120,
-                    "failed",
-                    Some(60),
-                    Some("need-auth"),
-                    device_state_reason(7),
-                ),
-            ),
+            event("device", failed_device()),
             event(
                 "connection",
                 contract_health_event(
-                    "connection",
+                    HealthSubject::Connection,
                     4,
                     "deactivated",
                     None,
@@ -1374,7 +1390,14 @@ fn health_stream_events() -> Vec<Value> {
             ),
             event(
                 "vpn",
-                contract_health_event("vpn", 6, "failed", None, None, vpn_state_reason(9)),
+                contract_health_event(
+                    HealthSubject::Vpn,
+                    6,
+                    "failed",
+                    None,
+                    None,
+                    vpn_state_reason(9),
+                ),
             ),
         ],
     )
@@ -1388,7 +1411,7 @@ fn continuous_stream_events() -> Vec<Value> {
             subscribed_event("status-subscription"),
             (
                 "changed",
-                json!({ "status": status_fixture(json!(inactive_status()), "continuous-status-contract") }),
+                json!({ "status": status_fixture(inactive_status(), "continuous-status-contract") }),
             ),
         ],
     );
@@ -1413,9 +1436,13 @@ fn continuous_stream_events() -> Vec<Value> {
     ));
     let mut networks = crate::daemon_status::network_updates::NetworkUpdates::default();
     let mut network_baseline = networks
-        .project(&json!({
-            "networks": [canonical_network(crate::model::NM_AP_SEC_KEY_MGMT_PSK, false, false)],
-            "snapshot": NetworkSnapshotMetadata {
+        .project(&NetworksReply {
+            networks: vec![canonical_network(
+                crate::model::NM_AP_SEC_KEY_MGMT_PSK,
+                false,
+                false,
+            )],
+            snapshot: NetworkSnapshotMetadata {
                 source: NetworkSnapshotSource::NetworkManager,
                 updated_at_ms: 1_762_000_000_000,
                 age_ms: 0,
@@ -1423,30 +1450,58 @@ fn continuous_stream_events() -> Vec<Value> {
                 scanning: false,
                 refresh_requested: false,
             },
-        }))
+        })
         .expect("native network baseline");
     // Normalize only the random identity; keep the live projection/cursor shape.
-    network_baseline["epoch"] = json!("network-epoch-contract");
+    network_baseline.epoch = "network-epoch-contract".into();
     events.extend(stream_events(
         Stream::WifiNetworks,
         "networks-subscription",
         vec![subscribed_event("networks-subscription")],
     ));
-    events.push(crate::daemon_event::subscription_event_value(
+    events.push(subscription_event_value(
         Stream::WifiNetworks,
         "networks-subscription",
         "changed",
-        network_baseline,
+        json!(network_baseline),
     ));
     events
+}
+
+/// The fixtures of the streams are written by hand, so their data is too.
+fn event_value(stream: Stream, request_id: &str, event: &str, mut data: Value) -> Value {
+    let error = data.get("code").and_then(Value::as_str).map(|code| {
+        ApiError::new(code, data["message"].as_str().unwrap_or("Operation failed"))
+            .with_details(data["details"].clone())
+    });
+    // Correlation is envelope-owned. Domain IDs must not override it.
+    if let Some(object) = data.as_object_mut() {
+        object.remove("request_id");
+    }
+    let about = Correlation::Request(request_id);
+    let mut event = Event::new(nm_api::API, stream.as_str(), event, about, data);
+    if let Some(error) = error {
+        event = event.with_error(error);
+    }
+    event.into_value().expect("NM event is JSON")
+}
+
+fn subscription_event_value(
+    stream: Stream,
+    subscription_id: &str,
+    event: &str,
+    data: Value,
+) -> Value {
+    let about = Correlation::Subscription(subscription_id);
+    Event::new(nm_api::API, stream.as_str(), event, about, data)
+        .into_value()
+        .expect("NM subscription event is JSON")
 }
 
 fn stream_events(stream: Stream, request_id: &str, events: Vec<(&str, Value)>) -> Vec<Value> {
     events
         .into_iter()
-        .map(|(event, data)| {
-            crate::daemon_event::event_value(stream, Some(request_id), event, data)
-        })
+        .map(|(event, data)| event_value(stream, request_id, event, data))
         .collect()
 }
 
@@ -1559,7 +1614,7 @@ fn contract_profile_secret() -> WifiProfileSecret {
 
 fn forget_result_fixture() -> Value {
     json!(ForgetResult {
-        operation: "forget",
+        operation: "forget".into(),
         status: ForgetStatus::Forgotten,
         request_id: "forget-contract".to_string(),
         ssid: "Example".to_string(),
@@ -1576,12 +1631,12 @@ fn forget_result_fixture() -> Value {
         pending_connect_requests: Vec::new(),
         warnings: Vec::new(),
         portal_session_reset: false,
-        portal_note: "The hotspot may continue to recognize this device until its captive-portal session expires.",
+        portal_note: "The hotspot may continue to recognize this device until its captive-portal session expires.".into(),
     })
 }
 
 fn secret_capabilities_fixture() -> Value {
-    crate::daemon_secret::capabilities_json(true)
+    json!(crate::daemon_secret::capabilities_when(true))
 }
 
 #[cfg(test)]
@@ -1652,20 +1707,21 @@ mod tests {
 
     #[test]
     fn wire_contract_matches_snapshot_and_covers_the_unique_method_and_stream_registry() {
-        use crate::protocol::{METHOD_REGISTRY, Method, STREAM_REGISTRY, Stream};
+        use crate::protocol::{Method, Stream};
+        use nm_api::registry::STREAMS;
         let mut names = std::collections::HashSet::new();
-        for spec in METHOD_REGISTRY {
-            assert!(names.insert(spec.name));
-            assert_eq!(Method::parse(spec.name), Some(spec.method));
-            assert_eq!(spec.method.spec().name, spec.name);
+        for method in Method::ALL {
+            assert!(names.insert(method.name()));
+            assert_eq!(Method::parse(method.name()), Some(*method));
         }
         names.clear();
-        for spec in STREAM_REGISTRY {
-            assert!(names.insert(spec.name));
-            assert_eq!(Stream::parse(spec.name), Some(spec.stream));
-            assert_eq!(spec.stream.spec().name, spec.name);
+        for spec in STREAMS {
+            let name = spec.stream.as_str();
+            assert!(names.insert(name));
+            assert_eq!(Stream::parse(name), Some(spec.stream));
+            assert_eq!(spec.stream.spec().stream, spec.stream);
             assert_eq!(
-                Stream::parse_subscription(spec.name),
+                Stream::parse_subscription(name),
                 spec.subscribable.then_some(spec.stream)
             );
         }
@@ -1682,51 +1738,6 @@ mod tests {
 
         let value = method_contract_fixtures();
 
-        let covered_methods = std::collections::HashSet::from([
-            crate::protocol::Method::WifiStatus,
-            crate::protocol::Method::WifiSetEnabled,
-            crate::protocol::Method::RadioSetWwanEnabled,
-            crate::protocol::Method::RadioSetAirplaneMode,
-            crate::protocol::Method::NetworkConnectivity,
-            crate::protocol::Method::NetworkPortalPrepare,
-            crate::protocol::Method::NetworkPortalClaim,
-            crate::protocol::Method::NetworkPortalComplete,
-            crate::protocol::Method::NetworkInventory,
-            crate::protocol::Method::NetworkDevices,
-            crate::protocol::Method::NetworkConnections,
-            crate::protocol::Method::NetworkState,
-            crate::protocol::Method::NetworkActivateProfile,
-            crate::protocol::Method::NetworkDeactivate,
-            crate::protocol::Method::NetworkStatisticsWatch,
-            crate::protocol::Method::HotspotCapabilities,
-            crate::protocol::Method::HotspotStatus,
-            crate::protocol::Method::HotspotStart,
-            crate::protocol::Method::HotspotStop,
-            crate::protocol::Method::VpnList,
-            crate::protocol::Method::VpnStatus,
-            crate::protocol::Method::VpnConnect,
-            crate::protocol::Method::VpnDisconnect,
-            crate::protocol::Method::WifiQrParse,
-            crate::protocol::Method::WifiQrRender,
-            crate::protocol::Method::WifiQrConnect,
-            crate::protocol::Method::WifiNetworks,
-            crate::protocol::Method::WifiBandStatus,
-            crate::protocol::Method::WifiBandSet,
-            crate::protocol::Method::WifiSaved,
-            crate::protocol::Method::WifiScan,
-            crate::protocol::Method::WifiConnectTarget,
-            crate::protocol::Method::WifiDisconnect,
-            crate::protocol::Method::WifiProfileOperation,
-            crate::protocol::Method::WifiSecretCapabilities,
-            crate::protocol::Method::WifiSecretProvide,
-            crate::protocol::Method::DiscoveryServices,
-            crate::protocol::Method::OperationStatus,
-        ]);
-        let registered_methods = crate::protocol::METHOD_REGISTRY
-            .iter()
-            .map(|spec| spec.method)
-            .collect::<std::collections::HashSet<_>>();
-        assert_eq!(covered_methods, registered_methods);
         for (fixture, stream) in [
             ("wifi-connect.stream", crate::protocol::Stream::WifiConnect),
             ("wifi-band.stream", crate::protocol::Stream::WifiBand),

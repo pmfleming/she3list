@@ -2,7 +2,7 @@ use super::{
     ConnectionSettings, profile_ip_settings, profile_secret_spec, profile_secret_values,
     setting_text, update_profile_secrets, validate_profile_update, wifi_settings_need_secret_agent,
 };
-use crate::model::{TargetIpAddress, TargetIpSettings, WifiProfileUpdate};
+use crate::model::{TargetIpAddress, TargetIpSettings, WepKeyTypeExt, WifiProfileUpdate};
 use crate::nm::ip_settings::replace as replace_ip_settings;
 use crate::variant::{owned_value, setting, value_map};
 use std::collections::BTreeMap;

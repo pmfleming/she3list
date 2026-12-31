@@ -1,7 +1,7 @@
 //! Direct in-process ingress to the same object exported on D-Bus. No proxy.
 #[cfg(test)]
 mod tests;
-use super::{DBUS_OBJECT_PATH, NmDaemonInterface};
+use super::{NmDaemonInterface, OBJECT_PATH};
 use anyhow::Result;
 use shelllist_daemon_tokio::{
     JsonlListener, JsonlSocketConfig, SocketSession, TextJsonlService, TextService,
@@ -19,7 +19,7 @@ impl Service {
     pub(super) async fn new(connection: &zbus::Connection) -> Result<TextService<Self>> {
         let interface = connection
             .object_server()
-            .interface::<_, NmDaemonInterface>(DBUS_OBJECT_PATH)
+            .interface::<_, NmDaemonInterface>(OBJECT_PATH)
             .await?;
         Ok(TextService(Self { interface }))
     }

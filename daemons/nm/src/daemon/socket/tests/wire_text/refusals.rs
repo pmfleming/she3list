@@ -3,7 +3,7 @@
 //! possible there, and the daemon reads both the same way.
 use super::{PROFILE, Result, Rig, Sent, call, json, steady};
 use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorReport, ErrorSource};
-use crate::protocol::METHOD_REGISTRY;
+use crate::protocol::Method;
 
 /// Sent to every method. The first ones are accepted by some of them.
 const TEXTS: &[(&str, &str)] = &[
@@ -390,13 +390,13 @@ pub(super) fn record(sent: &mut Sent) -> Result<()> {
         let kind = if ok { "reply" } else { "refusal" };
         sent.push((format!("{kind} {method} {note}"), steady(reply)));
     };
-    for spec in METHOD_REGISTRY {
+    for name in Method::ALL.iter().map(|method| method.name()) {
         for (note, text) in TEXTS {
             let accepted = ["empty text", "blank text", "no fields", "list"].contains(note);
-            if accepted && STARTS.contains(&spec.name) {
+            if accepted && STARTS.contains(&name) {
                 continue;
             }
-            keep(spec.name, note, &call(&rig, spec.name, text)?);
+            keep(name, note, &call(&rig, name, text)?);
         }
     }
     for (method, note, text) in WRONG {

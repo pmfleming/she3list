@@ -1,6 +1,11 @@
 mod merge;
 mod storage;
 
+use crate::model::{
+    AccessPoint, Bssid, ConnectEnginePath, ConnectFailureReason, ConnectionDetails, InterfaceName,
+    NetworkEntry, NetworkSnapshotMetadata, NetworkSnapshotSource, NmObjectPath, WifiConnectTarget,
+    WifiConnectTargetExt, WifiStatus,
+};
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8,11 +13,6 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::deadline::{duration_ms, saturating_ms};
-use crate::model::{
-    AccessPoint, Bssid, ConnectEnginePath, ConnectFailureReason, ConnectionDetails, InterfaceName,
-    NetworkEntry, NetworkSnapshotMetadata, NetworkSnapshotSource, NmObjectPath, WifiConnectTarget,
-    WifiStatus,
-};
 
 use self::merge::{mark_inactive, network_key, upsert_connected_access_point};
 use self::storage::{LockedRepository, Repository};
@@ -63,7 +63,7 @@ impl<T> CacheRead<T> {
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct CachedSnapshot<T = Vec<AccessPoint>> {
     version: u32,
-    updated_at_ms: u128,
+    updated_at_ms: u64,
     scanning: bool,
     networks_found: usize,
     networks: T,
@@ -71,7 +71,7 @@ pub(crate) struct CachedSnapshot<T = Vec<AccessPoint>> {
 
 impl CachedSnapshot {
     pub(crate) fn metadata(&self, refresh_requested: bool) -> NetworkSnapshotMetadata {
-        let age_ms = saturating_ms(now_ms().saturating_sub(self.updated_at_ms));
+        let age_ms = now_ms().saturating_sub(self.updated_at_ms);
         NetworkSnapshotMetadata {
             source: NetworkSnapshotSource::Cache,
             updated_at_ms: self.updated_at_ms,
@@ -90,7 +90,7 @@ impl CachedSnapshot {
 #[derive(Debug, Deserialize, Serialize)]
 struct CachedStatus {
     version: u32,
-    updated_at_ms: u128,
+    updated_at_ms: u64,
     state: String,
     message: String,
     timed_out: Option<bool>,
@@ -100,7 +100,7 @@ struct CachedStatus {
 #[derive(Serialize)]
 struct CachedActiveStatus<'a> {
     version: u32,
-    updated_at_ms: u128,
+    updated_at_ms: u64,
     active: bool,
     status: &'a WifiStatus,
 }
@@ -108,15 +108,15 @@ struct CachedActiveStatus<'a> {
 #[derive(Debug, Deserialize, Serialize)]
 struct CachedKnownConnections {
     version: u32,
-    updated_at_ms: u128,
+    updated_at_ms: u64,
     connections: BTreeMap<String, ConnectionDetails>,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct ConnectAttemptRecord<'a> {
     version: u32,
-    timestamp_ms: u128,
-    duration_ms: u128,
+    timestamp_ms: u64,
+    duration_ms: u64,
     status: &'a str,
     reason: Option<ConnectFailureReason>,
     path: Option<ConnectEnginePath>,
@@ -136,7 +136,7 @@ impl<'a> ConnectAttemptRecord<'a> {
         reason: Option<ConnectFailureReason>,
         path: Option<ConnectEnginePath>,
         message: &'a str,
-        duration_ms: u128,
+        duration_ms: u64,
     ) -> Self {
         Self {
             version: CACHE_VERSION,
@@ -377,9 +377,9 @@ fn validate_version<T>(state: CacheRead<T>, version: impl FnOnce(&T) -> u32) -> 
     }
 }
 
-pub(crate) fn now_ms() -> u128 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
+        .map(|duration| saturating_ms(duration.as_millis()))
         .unwrap_or_default()
 }

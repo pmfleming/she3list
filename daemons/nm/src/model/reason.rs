@@ -1,45 +1,6 @@
-//! Stable frontend names and categories for NetworkManager's numeric reason
-//! codes. NetworkManager keeps the numbers stable, so clients get a typed name
-//! and a coarse category instead of parsing rendered English messages.
-
-use serde::Serialize;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-#[cfg_attr(test, derive(serde::Deserialize))]
-pub(crate) enum ReasonCategory {
-    /// No failure: an ordinary or successful transition.
-    None,
-    /// The user or a client explicitly requested the transition.
-    UserRequested,
-    /// Wrong, missing, or rejected credentials.
-    Authentication,
-    /// The saved profile is invalid or incompatible with the device.
-    Configuration,
-    /// Radio, firmware, driver, or hardware availability.
-    Hardware,
-    /// Physical link/carrier availability.
-    Carrier,
-    /// DHCP, autoip, or address assignment.
-    AddressAssignment,
-    /// Shared-connection, PPP, modem, or plugin-specific service failures.
-    Service,
-    /// Another connection, device, or dependency went away.
-    Dependency,
-    /// The device or profile was removed, or NetworkManager slept.
-    Lifecycle,
-    /// NetworkManager reported a reason this build does not name.
-    Unknown,
-}
-
-/// Stable name and category for one NetworkManager reason code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(serde::Deserialize))]
-pub(crate) struct TypedReason {
-    pub(crate) code: u32,
-    pub(crate) name: &'static str,
-    pub(crate) category: ReasonCategory,
-}
+//! The names and categories of NetworkManager's numeric reason codes.
+use nm_api::model::VpnState;
+pub(crate) use nm_api::model::{ReasonCategory, TypedReason};
 
 type ReasonSpec = (&'static str, ReasonCategory);
 use ReasonCategory as C;
@@ -148,15 +109,15 @@ const ACTIVE_CONNECTION_REASONS: &[ReasonSpec] = &[
 ];
 
 const VPN_REASON_COUNT: usize = 12;
-const VPN_STATE_NAMES: &[&str] = &[
-    "unknown",
-    "prepare",
-    "need-auth",
-    "connect",
-    "ip-config-get",
-    "activated",
-    "failed",
-    "disconnected",
+const VPN_STATES: &[VpnState] = &[
+    VpnState::Unknown,
+    VpnState::Prepare,
+    VpnState::NeedAuth,
+    VpnState::Connect,
+    VpnState::IpConfigGet,
+    VpnState::Activated,
+    VpnState::Failed,
+    VpnState::Disconnected,
 ];
 
 pub(crate) fn device_state_reason(code: u32) -> TypedReason {
@@ -179,22 +140,27 @@ fn typed_reason(code: u32, specs: &[ReasonSpec]) -> TypedReason {
         .unwrap_or(("unknown", C::Unknown));
     TypedReason {
         code,
-        name,
+        name: name.into(),
         category,
     }
 }
 
-pub(crate) fn vpn_state_name(code: u32) -> &'static str {
+pub(crate) fn vpn_state_name(code: u32) -> VpnState {
     usize::try_from(code)
         .ok()
-        .and_then(|index| VPN_STATE_NAMES.get(index))
+        .and_then(|index| VPN_STATES.get(index))
         .copied()
-        .unwrap_or("unknown")
+        .unwrap_or(VpnState::Unknown)
 }
 
-impl TypedReason {
+/// How the daemon judges a reason.
+pub(crate) trait TypedReasonExt {
     /// True when the transition was expected rather than a failure.
-    pub(crate) fn expected(self) -> bool {
+    fn expected(&self) -> bool;
+}
+
+impl TypedReasonExt for TypedReason {
+    fn expected(&self) -> bool {
         matches!(self.category, C::None | C::UserRequested)
     }
 }

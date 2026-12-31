@@ -9,7 +9,8 @@ use zbus::{Message, MessageStream, Proxy, names::OwnedUniqueName};
 
 use super::parse_response;
 use crate::error::{DomainError, ErrorCode, ErrorSource};
-use crate::protocol::{DBUS_INTERFACE, DBUS_OBJECT_PATH, Method, Stream};
+use crate::protocol::{Method, MethodExt, Stream};
+use nm_api::{INTERFACE, OBJECT_PATH};
 
 pub(super) struct Reply {
     pub body: String,
@@ -19,7 +20,7 @@ pub(super) struct Reply {
 /// None is reserved for a broker-authenticated pre-dispatch failure. Never
 /// infer safety from timeout text, a preflight owner lookup, or a daemon error.
 pub(super) async fn call(proxy: &Proxy<'_>, method: Method, params: &str) -> Result<Option<Reply>> {
-    match call_keeping_error_reply(proxy, &(method.as_str(), params)).await {
+    match call_keeping_error_reply(proxy, &(method.name(), params)).await {
         Ok(message) if message.message_type() == Type::MethodReturn => Ok(Some(Reply {
             body: message
                 .body()
@@ -31,7 +32,10 @@ pub(super) async fn call(proxy: &Proxy<'_>, method: Method, params: &str) -> Res
                 .map(|owner| owner.to_owned().into()),
         })),
         Ok(error) if not_dispatched(&error) => {
-            tracing::debug!(%method, "session bus could not dispatch daemon call; direct fallback is safe");
+            tracing::debug!(
+                method = method.name(),
+                "session bus could not dispatch daemon call; direct fallback is safe"
+            );
             Ok(None)
         }
         Ok(error) => Err(unknown(method, None, zbus::Error::from(error).into())),
@@ -99,11 +103,11 @@ pub(super) fn unknown(
 ) -> anyhow::Error {
     let mut error = DomainError::new(
         ErrorCode::OutcomeUnknown,
-        method.spec().operation,
+        method.operation(),
         ErrorSource::Dbus,
         "Daemon command outcome unknown; command was not retried. Check current network state before trying again.",
     )
-    .with_detail("method", method.as_str())
+    .with_detail("method", method.name())
     .with_detail("retryable", false)
     .with_cause(cause);
     if let Some(request_id) = request_id {
@@ -126,17 +130,12 @@ pub(super) async fn recover_terminal(
         return None;
     }
     let owner = owner?;
-    let recovery = Proxy::new(
-        proxy.connection(),
-        owner.as_str(),
-        DBUS_OBJECT_PATH,
-        DBUS_INTERFACE,
-    )
-    .await
-    .ok()?;
+    let recovery = Proxy::new(proxy.connection(), owner.as_str(), OBJECT_PATH, INTERFACE)
+        .await
+        .ok()?;
     let params = json!({ "request_id": request_id }).to_string();
     let response: String = recovery
-        .call("Call", &(Method::OperationStatus.as_str(), params))
+        .call("Call", &(Method::OperationStatus.name(), params))
         .await
         .ok()?;
     let response = parse_response(&response).ok()?;
@@ -146,8 +145,8 @@ pub(super) async fn recover_terminal(
         && status["request_id"] == request_id
         && status["status"] == "finished"
         && status["stream"] == stream.as_str()
-        && event["protocol"] == crate::output::API_PROTOCOL
-        && event["version"] == crate::output::API_VERSION
+        && event["protocol"] == nm_api::NAME
+        && event["version"] == nm_api::VERSION
         && event["request_id"] == request_id
         && event["stream"] == stream.as_str()
         && matches!(

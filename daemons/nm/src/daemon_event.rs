@@ -1,239 +1,113 @@
+//! Sends what the daemon's own work says of itself, as the events of `nm-api`.
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use anyhow::Result;
-use serde::Serialize;
-use serde_json::{Value, json};
-use shelllist_daemon_core::{ApiError, Correlation, wire::Event};
+use nm_api::events::{About, Data, Event, Failed, Stopped};
+use nm_api::registry::Stream;
+use nm_api::replies::{Started, StartedStatus};
 // Keep existing domain-worker signatures; this destination is transport-neutral.
 use shelllist_daemon_tokio::EventEmitter as SignalEmitter;
 
-use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorReport, best_effort};
-use crate::output::api_data_value;
-use crate::protocol::{Method, Stream};
+use crate::error::{ErrorCode, ErrorOperation, ErrorReport, best_effort, ensure_domain};
 
-pub(crate) fn event_value(
-    stream: Stream,
-    request_id: Option<&str>,
-    event: &str,
-    mut data: Value,
-) -> Value {
-    let mut error = None;
-    if let Some(code) = data.get("code").and_then(Value::as_str) {
-        error = Some(
-            ApiError::new(code, data["message"].as_str().unwrap_or("Operation failed"))
-                .with_details(data["details"].clone()),
-        );
-    }
-    // Correlation is envelope-owned. Domain IDs must not override it.
-    if let Some(object) = data.as_object_mut() {
-        object.remove("request_id");
-    }
-    let mut envelope = Event::new(
-        crate::output::API,
-        stream.as_str(),
-        event,
-        request_id.map_or(Correlation::None, Correlation::Request),
-        data,
-    );
-    if let Some(error) = error {
-        envelope = envelope.with_error(error);
-    }
-    envelope.into_value().expect("NM event is JSON")
+pub(crate) fn request_event(request_id: &str, data: impl Into<Data>) -> Event {
+    Event::new(About::Request(request_id.into()), data)
 }
 
-pub(crate) fn subscription_event_value(
-    stream: Stream,
-    subscription_id: &str,
-    event: &str,
-    data: Value,
-) -> Value {
-    Event::new(
-        crate::output::API,
-        stream.as_str(),
-        event,
-        Correlation::Subscription(subscription_id),
-        data,
-    )
-    .into_value()
-    .expect("NM subscription event is JSON")
+pub(crate) fn subscription_event(subscription_id: &str, data: impl Into<Data>) -> Event {
+    Event::new(About::Subscription(subscription_id.into()), data)
 }
 
-pub(crate) fn emit_subscription_event_nonfatal(
-    emitter: &SignalEmitter<'_>,
-    stream: Stream,
-    subscription_id: &str,
-    event: &str,
-    data: Value,
-) {
-    let value = subscription_event_value(stream, subscription_id, event, data);
+/// Sends an event, and says when its receiver is gone.
+pub(crate) fn send(emitter: &SignalEmitter<'_>, event: Event) -> Result<()> {
+    let stream = event.data.stream();
+    emitter
+        .emit_sync(nm_api::INTERFACE, stream.as_str(), event.into_value())
+        .map_err(|error| ensure_domain(ErrorOperation::EmitEvent, error))
+}
+
+/// Sends an event; a receiver that is gone is only logged.
+pub(crate) fn publish(emitter: &SignalEmitter<'_>, event: Event) {
     best_effort(
-        format!("failed to emit subscription event {stream}.{event}"),
-        || emit_prepared_event(emitter, stream, value),
+        format!("failed to emit an event of {}", event.data.stream()),
+        || send(emitter, event),
     );
 }
 
-pub(crate) fn emit_json_event(
-    emitter: &SignalEmitter<'_>,
-    stream: Stream,
-    request_id: Option<&str>,
-    event: &str,
-    data: Value,
-) -> Result<()> {
-    emit_prepared_event(
-        emitter,
+/// The reply to a call whose work goes on after it.
+pub(crate) fn started(stream: Stream, request_id: String, message: &'static str) -> Started {
+    Started {
+        status: StartedStatus::Started,
+        request_id,
         stream,
-        event_value(stream, request_id, event, data),
-    )
-}
-
-/// Stored operation results are already envelopes; never wrap them a second time.
-pub(crate) fn emit_prepared_event(
-    emitter: &SignalEmitter<'_>,
-    stream: Stream,
-    value: Value,
-) -> Result<()> {
-    let event = value["event"].as_str().unwrap_or("");
-    if !stream.spec().events.contains(&event) {
-        return Err(DomainError::internal(
-            ErrorOperation::EmitEvent,
-            format!("event '{event}' is not registered for stream '{stream}'"),
-        )
-        .with_detail("stream", stream.as_str())
-        .with_detail("event", event)
-        .into());
+        message: Cow::Borrowed(message),
     }
-    crate::daemon::emit_event_signal(emitter, stream, value)
 }
 
-pub(crate) fn emit_json_event_nonfatal(
-    emitter: &SignalEmitter<'_>,
-    stream: Stream,
-    request_id: Option<&str>,
-    event: &str,
-    data: Value,
-) {
-    best_effort(
-        format!("failed to emit registered JSON event {stream}.{event}"),
-        || emit_json_event(emitter, stream, request_id, event, data),
-    );
-}
-
-pub(crate) fn started_response(
-    method: Method,
-    stream: Stream,
-    request_id: &str,
-    message: &str,
-    mut details: Value,
-) -> Result<Value> {
-    let object = details.as_object_mut().ok_or_else(|| {
-        DomainError::internal(
-            ErrorOperation::SerializeResponse,
-            "operation start response details must be a JSON object",
-        )
-    })?;
-    object.insert("status".into(), json!("started"));
-    object.insert("request_id".into(), json!(request_id));
-    object.insert("stream".into(), json!(stream));
-    object.insert("message".into(), json!(message));
-    api_data_value(
-        method.spec().response_key,
-        &details,
-        "serialize operation start response JSON",
-    )
+/// How the work of one stream ends when it does not succeed.
+pub(crate) struct Endings<E> {
+    pub(crate) operation: ErrorOperation,
+    pub(crate) failed: fn(Failed) -> E,
+    pub(crate) cancelled: fn(Stopped) -> E,
+    pub(crate) cancellation_message: &'static str,
 }
 
 pub(crate) struct OperationEvents<'a, 'e> {
     emitter: &'a SignalEmitter<'e>,
-    stream: Stream,
     request_id: &'a str,
 }
 
 impl<'a, 'e> OperationEvents<'a, 'e> {
-    pub(crate) fn new(emitter: &'a SignalEmitter<'e>, stream: Stream, request_id: &'a str) -> Self {
+    pub(crate) fn new(emitter: &'a SignalEmitter<'e>, request_id: &'a str) -> Self {
         Self {
             emitter,
-            stream,
             request_id,
         }
     }
 
-    pub(crate) fn event(&self, event: &str, data: Value) {
-        emit_json_event_nonfatal(
-            self.emitter,
-            self.stream,
-            Some(self.request_id),
-            event,
-            data,
-        );
-    }
-
-    pub(crate) fn phase(&self, event: &str, phase: &str) {
-        self.event(
-            event,
-            json!({ "request_id": self.request_id, "phase": phase }),
-        );
-    }
-
-    pub(crate) fn succeeded(&self, result: &impl Serialize) {
-        self.event(
-            "succeeded",
-            json!({ "request_id": self.request_id, "phase": "complete", "result": result }),
-        );
-    }
-
-    pub(crate) fn cancelled(&self, message: &str) {
-        self.event(
-            "cancelled",
-            json!({ "request_id": self.request_id, "phase": "cancelled", "message": message }),
-        );
+    pub(crate) fn event(&self, data: impl Into<Data>) {
+        publish(self.emitter, request_event(self.request_id, data));
     }
 
     /// Publish an operation's terminal event. A success that lands after
     /// cancellation is rolled back first and reported as cancelled.
-    pub(crate) fn finish<T: Serialize>(
+    pub(crate) fn finish<T, E: Into<Data>>(
         &self,
         result: Result<T>,
-        cancellation: &std::sync::atomic::AtomicBool,
+        cancellation: &AtomicBool,
         rollback: impl FnOnce(&T),
-        operation: ErrorOperation,
-        cancellation_message: &str,
+        succeeded: impl FnOnce(T) -> E,
+        endings: &Endings<E>,
     ) {
         match result {
-            Ok(result) if cancellation.load(std::sync::atomic::Ordering::Relaxed) => {
+            Ok(result) if cancellation.load(Ordering::Relaxed) => {
                 rollback(&result);
-                self.cancelled(cancellation_message);
+                self.event((endings.cancelled)(endings.cancellation_message.into()));
             }
-            Ok(result) => self.succeeded(&result),
-            Err(error) => self.error(&error, operation, cancellation_message),
+            Ok(result) => self.event(succeeded(result)),
+            Err(error) => self.error(&error, endings),
         }
     }
 
-    pub(crate) fn error(
-        &self,
-        error: &anyhow::Error,
-        operation: ErrorOperation,
-        cancellation_message: &str,
-    ) {
-        let report = ErrorReport::from_error(error, operation);
+    pub(crate) fn error<E: Into<Data>>(&self, error: &anyhow::Error, endings: &Endings<E>) {
+        let report = ErrorReport::from_error(error, endings.operation);
         if report.code == ErrorCode::Cancelled {
-            tracing::info!(request_id = self.request_id, stream = %self.stream, "emitting operation cancellation");
-            self.cancelled(cancellation_message);
+            tracing::info!(
+                request_id = self.request_id,
+                operation = %endings.operation,
+                "emitting operation cancellation"
+            );
+            self.event((endings.cancelled)(endings.cancellation_message.into()));
         } else {
             tracing::warn!(
                 request_id = self.request_id,
-                stream = %self.stream,
+                operation = %endings.operation,
                 code = ?report.code,
                 message = %report.message,
                 "emitting operation failure"
             );
-            self.event(
-                "failed",
-                json!({
-                    "request_id": self.request_id,
-                    "phase": "failed",
-                    "code": report.code,
-                    "message": report.message,
-                    "details": report.api_details(),
-                }),
-            );
+            self.event((endings.failed)(report.failure().into()));
         }
     }
 }

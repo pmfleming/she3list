@@ -2,14 +2,17 @@
 //! emission: a failed emission is detectable by the next delta's base revision.
 use std::collections::HashMap;
 
-use serde_json::{Map, Value, json};
+use nm_api::events::NetworksDelta;
+use nm_api::replies::NetworksReply;
+
+use crate::model::NetworkEntry;
 
 pub(crate) const MAX_REVISION: u64 = (1_u64 << 53) - 1;
 
 pub(crate) struct NetworkUpdates {
     epoch: String,
     revision: u64,
-    last: Option<Value>,
+    last: Option<Vec<NetworkEntry>>,
 }
 impl Default for NetworkUpdates {
     fn default() -> Self {
@@ -21,171 +24,122 @@ impl Default for NetworkUpdates {
     }
 }
 impl NetworkUpdates {
-    pub(crate) fn project(&mut self, current: &Value) -> Option<Value> {
+    pub(crate) fn project(&mut self, current: &NetworksReply) -> Option<NetworksDelta> {
         // Never wrap or publish an integer that QML cannot represent exactly.
         if self.revision == MAX_REVISION {
             *self = Self::default();
         }
-        let mut delta = network_delta(self.last.as_ref(), current)?;
-        delta.insert("initial".into(), json!(self.last.is_none()));
-        delta.insert("epoch".into(), json!(self.epoch));
-        delta.insert("base_revision".into(), json!(self.revision));
+        let initial = self.last.is_none();
+        let previous = self.last.as_deref().unwrap_or_default();
+        let (before, now) = (by_key(previous), by_key(&current.networks));
+        let added = only(&current.networks, |network| {
+            !before.contains_key(network.key.as_str())
+        });
+        let changed = only(&current.networks, |network| {
+            before
+                .get(network.key.as_str())
+                .is_some_and(|previous| has_changed(previous, network))
+        });
+        let removed = only(previous, |network| !now.contains_key(network.key.as_str()));
+        if !initial && added.is_empty() && removed.is_empty() && changed.is_empty() {
+            return None;
+        }
+        let base_revision = self.revision;
         self.revision += 1;
-        delta.insert("revision".into(), json!(self.revision));
-        self.last = Some(current.clone());
-        Some(Value::Object(delta))
+        self.last = Some(current.networks.clone());
+        Some(NetworksDelta {
+            added,
+            removed,
+            changed,
+            snapshot: current.snapshot.clone(),
+            initial,
+            epoch: self.epoch.clone(),
+            base_revision,
+            revision: self.revision,
+        })
     }
 }
 
-fn network_delta(previous: Option<&Value>, current: &Value) -> Option<Map<String, Value>> {
-    let current_networks = current.get("networks")?.as_array()?;
-    let previous_networks = previous
-        .and_then(|payload| payload.get("networks"))
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let previous_by_key = networks_by_key(previous_networks);
-    let current_by_key = networks_by_key(current_networks);
-
-    let added: Vec<Value> = current_networks
-        .iter()
-        .filter(|network| {
-            network_key(network).is_some_and(|key| !previous_by_key.contains_key(key))
-        })
-        .cloned()
-        .collect();
-    let changed: Vec<Value> = current_networks
-        .iter()
-        .filter(|network| {
-            network_key(network)
-                .and_then(|key| previous_by_key.get(key))
-                .is_some_and(|previous| network_entry_changed(previous, network))
-        })
-        .cloned()
-        .collect();
-    let removed: Vec<Value> = previous_networks
-        .iter()
-        .filter(|network| network_key(network).is_some_and(|key| !current_by_key.contains_key(key)))
-        .cloned()
-        .collect();
-
-    if previous.is_some() && added.is_empty() && removed.is_empty() && changed.is_empty() {
-        return None;
-    }
-
-    let mut delta = Map::new();
-    delta.insert("added".to_string(), Value::Array(added));
-    delta.insert("removed".to_string(), Value::Array(removed));
-    delta.insert("changed".to_string(), Value::Array(changed));
-    if let Some(snapshot) = current.get("snapshot") {
-        delta.insert("snapshot".to_string(), snapshot.clone());
-    }
-    if let Some(warning) = current.get("warning").filter(|warning| !warning.is_null()) {
-        delta.insert("warning".to_string(), warning.clone());
-    }
-    Some(delta)
-}
-
-fn networks_by_key(networks: &[Value]) -> HashMap<&str, &Value> {
+fn by_key(networks: &[NetworkEntry]) -> HashMap<&str, &NetworkEntry> {
     networks
         .iter()
-        .filter_map(|network| Some((network_key(network)?, network)))
+        .map(|network| (network.key.as_str(), network))
         .collect()
 }
 
-fn network_key(network: &Value) -> Option<&str> {
-    network.get("key").and_then(Value::as_str)
+fn only(networks: &[NetworkEntry], wanted: impl Fn(&NetworkEntry) -> bool) -> Vec<NetworkEntry> {
+    networks
+        .iter()
+        .filter(|network| wanted(network))
+        .cloned()
+        .collect()
 }
 
-fn network_entry_changed(previous: &Value, current: &Value) -> bool {
-    !equal_network_fields(previous, current, |key, previous, current| {
-        match (key, previous, current) {
-            ("access_points", Value::Array(previous), Value::Array(current)) => {
-                previous.len() == current.len()
-                    && previous.iter().zip(current).all(|(previous, current)| {
-                        equal_network_fields(previous, current, |_, a, b| a == b)
-                    })
-            }
-            _ => previous == current,
-        }
-    })
-}
-
-// Ignore age only at the network and AP object boundaries, not in arbitrary
-// nested metadata. Compare borrowed values without copying either JSON tree.
-fn equal_network_fields(
-    previous: &Value,
-    current: &Value,
-    equal: impl Fn(&str, &Value, &Value) -> bool,
-) -> bool {
-    let (Value::Object(previous), Value::Object(current)) = (previous, current) else {
-        return previous == current;
-    };
-    stable_fields(previous).count() == stable_fields(current).count()
-        && stable_fields(previous).all(|(key, value)| {
-            current
-                .get(key)
-                .is_some_and(|current| equal(key, value, current))
-        })
-}
-
-fn stable_fields(object: &Map<String, Value>) -> impl Iterator<Item = (&String, &Value)> {
-    object.iter().filter(|(key, _)| *key != "last_seen_age_ms")
+/// Whether more of a network changed than how long ago it was seen.
+fn has_changed(previous: &NetworkEntry, current: &NetworkEntry) -> bool {
+    if previous == current {
+        return false;
+    }
+    let mut aged = previous.clone();
+    aged.access_point.last_seen_age_ms = current.access_point.last_seen_age_ms;
+    for (aged, current) in aged.access_points.iter_mut().zip(&current.access_points) {
+        aged.last_seen_age_ms = current.last_seen_age_ms;
+    }
+    aged != *current
 }
 
 #[cfg(test)]
 mod tests {
     use super::{MAX_REVISION, NetworkUpdates};
     use crate::daemon_status::{SharedPayloads, SubscriptionState};
+    use crate::model::{
+        NetworkSnapshotMetadata, NetworkSnapshotMetadataExt, NetworkSnapshotSource,
+    };
     use crate::protocol::Stream;
-    use serde_json::{Value, json};
-    fn networks(key: &str, strength: u8) -> Value {
-        json!({"networks":[{"key":key,"strength":strength,"last_seen_age_ms":1}]})
+    use crate::test_support::messages::{self, network};
+    use nm_api::replies::NetworksReply;
+    fn networks(key: &str, strength: u8) -> NetworksReply {
+        messages::networks(vec![network(key, strength)])
     }
     #[test]
     fn initial_and_delta_share_a_cursor_and_unchanged_reads_do_not_advance_it() {
         let mut updates = NetworkUpdates::default();
         let a = updates.project(&networks("a", 50)).unwrap();
-        assert_eq!(a["initial"], true);
-        assert_eq!(a["base_revision"], 0);
-        assert_eq!(a["revision"], 1);
-        assert_eq!(a["added"][0]["key"], "a");
+        assert!(a.initial);
+        assert_eq!(a.base_revision, 0);
+        assert_eq!(a.revision, 1);
+        assert_eq!(a.added[0].key, "a");
         assert!(updates.project(&networks("a", 50)).is_none());
         let mut aged = networks("a", 50);
-        aged["networks"][0]["last_seen_age_ms"] = json!(200);
+        aged.networks[0].access_point.last_seen_age_ms = Some(200);
         assert!(updates.project(&aged).is_none());
         let b = updates.project(&networks("a", 60)).unwrap();
-        assert_eq!(b["epoch"], a["epoch"]);
-        assert_eq!(b["initial"], false);
-        assert_eq!(b["base_revision"], a["revision"]);
-        assert_eq!(b["revision"], 2);
-        assert_eq!(b["changed"][0]["strength"], 60);
+        assert_eq!(b.epoch, a.epoch);
+        assert!(!b.initial);
+        assert_eq!(b.base_revision, a.revision);
+        assert_eq!(b.revision, 2);
+        assert_eq!(b.changed[0].access_point.strength, 60);
         // Simulate loss of b. The next record cannot be applied to a's revision.
         let c = updates.project(&networks("b", 70)).unwrap();
-        assert_eq!(c["base_revision"], 2);
-        assert_eq!(c["revision"], 3);
-        assert_eq!(c["removed"][0]["key"], "a");
-        assert_eq!(c["added"][0]["key"], "b");
+        assert_eq!(c.base_revision, 2);
+        assert_eq!(c.revision, 3);
+        assert_eq!(c.removed[0].key, "a");
+        assert_eq!(c.added[0].key, "b");
 
-        let next = json!({"networks": [
-            {"key":"z", "strength":10}, {"key":"b", "strength":80},
-            {"key":"a", "strength":20}, {"strength":90}
-        ], "snapshot":{"source":"scan"}, "warning":"partial"});
+        let mut next =
+            messages::networks(vec![network("z", 10), network("b", 80), network("a", 20)]);
+        next.snapshot = NetworkSnapshotMetadata::live(NetworkSnapshotSource::Scan);
+        let [z, b, a] = &next.networks[..] else {
+            unreachable!()
+        };
         let delta = updates.project(&next).unwrap();
-        assert_eq!(
-            delta["added"],
-            json!([next["networks"][0], next["networks"][2]])
-        );
-        assert_eq!(delta["changed"], json!([next["networks"][1]]));
-        assert_eq!(delta["removed"], json!([]));
-        assert_eq!(delta["snapshot"], next["snapshot"]);
-        assert_eq!(delta["warning"], "partial");
+        assert_eq!(delta.added, [z.clone(), a.clone()]);
+        assert_eq!(delta.changed, std::slice::from_ref(b));
+        assert!(delta.removed.is_empty());
+        assert_eq!(delta.snapshot, next.snapshot);
         assert!(updates.project(&next).is_none());
-        let empty = updates.project(&json!({"networks":[]})).unwrap();
-        assert_eq!(
-            empty["removed"],
-            json!(&next["networks"].as_array().unwrap()[..3])
-        );
+        let empty = updates.project(&messages::networks(vec![])).unwrap();
+        assert_eq!(empty.removed, next.networks);
     }
     #[test]
     fn replacement_and_other_subscribers_have_independent_full_baselines() {
@@ -194,12 +148,12 @@ mod tests {
         old.project(&networks("b", 60));
         let mut fresh = NetworkUpdates::default();
         let b = fresh.project(&networks("b", 60)).unwrap();
-        assert_ne!(a["epoch"], b["epoch"]);
-        assert_eq!(b["base_revision"], 0);
-        assert_eq!(b["revision"], 1);
-        assert_eq!(b["initial"], true);
-        assert_eq!(b["added"][0]["key"], "b");
-        assert_eq!(b["removed"], json!([]));
+        assert_ne!(a.epoch, b.epoch);
+        assert_eq!(b.base_revision, 0);
+        assert_eq!(b.revision, 1);
+        assert!(b.initial);
+        assert_eq!(b.added[0].key, "b");
+        assert!(b.removed.is_empty());
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn real_dbus_emission_preserves_subscription_cursor_and_replacement_baseline() {
@@ -247,9 +201,9 @@ mod tests {
         let old = updates.project(&networks("a", 50)).unwrap();
         updates.revision = MAX_REVISION;
         let next = updates.project(&networks("a", 50)).unwrap();
-        assert_ne!(old["epoch"], next["epoch"]);
-        assert_eq!(next["initial"], true);
-        assert_eq!(next["base_revision"], 0);
-        assert_eq!(next["revision"], 1);
+        assert_ne!(old.epoch, next.epoch);
+        assert!(next.initial);
+        assert_eq!(next.base_revision, 0);
+        assert_eq!(next.revision, 1);
     }
 }

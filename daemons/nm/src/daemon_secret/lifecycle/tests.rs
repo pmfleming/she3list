@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::sync_dbus::{Connection, Proxy};
 use anyhow::Result;
-use serde_json::{Value, json};
+use nm_api::events::Event;
 use zbus::OwnedObjectPath;
 
 use super::super::{PendingSecretRequest, REGISTERED, with_pending_registry};
@@ -18,6 +18,7 @@ use crate::daemon_runtime::{DaemonRuntime, TaskKind};
 use crate::error::ErrorOperation;
 use crate::nm::{ConnectionSettings, NM_DEST, Nm};
 use crate::test_support::bus::TestBus;
+use crate::test_support::messages::as_json;
 use crate::test_support::workflows::{PROFILE, isolated};
 
 /// How the fake AgentManager answers `RegisterWithCapabilities`.
@@ -142,10 +143,11 @@ fn spawn_agent_call(
 fn rejected_with<T>(result: &zbus::Result<T>, expected: fn(&zbus::fdo::Error) -> bool) -> bool {
     matches!(result, Err(zbus::Error::FDO(error)) if expected(error))
 }
-fn portal_success() -> Value {
-    json!({"event":"succeeded", "data":{"result":{"portal":true}}})
+fn portal_success(request_id: &str) -> Event {
+    crate::test_support::messages::connect_succeeded(request_id)
 }
-fn assert_fenced(event: &Value) {
+fn assert_fenced(event: &Event) {
+    let event = event.clone().into_value();
     assert_eq!(event["event"], "cancelled");
     assert!(event["data"].get("result").is_none());
 }
@@ -182,16 +184,11 @@ fn terminal_owner_fence_does_not_depend_on_watcher_delivery() -> Result<()> {
             old.release_name(NM_DEST)?;
             let _new = serve(&bus, ACCEPT)?;
             assert_eq!(
-                runtime.request_status(&id, None)["cancellation_requested"],
+                as_json(&runtime.request_status(&id, None))["cancellation_requested"],
                 false
             );
             let event = runtime
-                .store_terminal_result(
-                    &id,
-                    None,
-                    crate::protocol::Stream::WifiConnect,
-                    portal_success(),
-                )
+                .store_terminal_result(&id, None, portal_success(&id))
                 .unwrap();
             assert_fenced(&event);
             release.send(())?;
@@ -205,7 +202,7 @@ struct StaleCleanup {
     id: String,
     release: Sender<()>,
     /// (cancellation observed, stale delete rejected, terminal event)
-    completed: Receiver<(bool, bool, Value)>,
+    completed: Receiver<(bool, bool, Event)>,
 }
 
 /// Start a connect task that, once released, deliberately attempts stale
@@ -225,12 +222,7 @@ fn start_stale_cleanup(runtime: &Arc<DaemonRuntime>) -> Result<StaleCleanup> {
             let event = weak
                 .upgrade()
                 .unwrap()
-                .store_terminal_result(
-                    id,
-                    Some("frontend".into()),
-                    crate::protocol::Stream::WifiConnect,
-                    portal_success(),
-                )
+                .store_terminal_result(id, Some("frontend".into()), portal_success(id))
                 .unwrap();
             done.send((cancelled.load(Ordering::Acquire), deleted.is_err(), event))
                 .unwrap();
@@ -311,7 +303,7 @@ fn restart_recovers_registration_and_fences_pending_work_and_secrets() -> Result
             assert!(cancelled && rejected);
             assert_fenced(&event);
             assert_eq!(
-                runtime.request_status(&stale_cleanup.id, Some("frontend"))["event"]["event"],
+                as_json(&runtime.request_status(&stale_cleanup.id, Some("frontend")))["event"]["event"],
                 "cancelled"
             );
             assert_eq!((old_calls.deletes(), new_calls.deletes()), (0, 0));

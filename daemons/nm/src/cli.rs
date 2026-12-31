@@ -1,8 +1,40 @@
 use std::path::PathBuf;
 
-use clap::{ArgAction, Args, Parser, Subcommand};
+use clap::{
+    ArgAction, Args, Parser, Subcommand,
+    builder::{PossibleValue, PossibleValuesParser, TypedValueParser},
+};
+use serde::de::DeserializeOwned;
 
 use crate::model::{Bssid, HotspotSecurity, InterfaceName, NmObjectPath, WepKeyType, WifiBand};
+
+/// Reads a word of the wire, and lists the words that there are.
+fn word<T: DeserializeOwned + Clone + Send + Sync + 'static>(
+    words: impl IntoIterator<Item = impl Into<PossibleValue>>,
+) -> impl TypedValueParser<Value = T> {
+    PossibleValuesParser::new(
+        words
+            .into_iter()
+            .map(Into::into)
+            .collect::<Vec<PossibleValue>>(),
+    )
+    .try_map(|word| serde_json::from_value(serde_json::Value::String(word)))
+}
+
+fn hotspot_security() -> impl TypedValueParser<Value = HotspotSecurity> {
+    word([
+        PossibleValue::new("wpa-psk").help("WPA2-Personal; the widest-compatibility secure option"),
+        PossibleValue::new("sae").help("WPA3-Personal"),
+    ])
+}
+
+fn wifi_band() -> impl TypedValueParser<Value = WifiBand> {
+    word(["auto", "2.4", "5", "6"])
+}
+
+fn wep_key_type() -> impl TypedValueParser<Value = WepKeyType> {
+    word(["key", "phrase"])
+}
 
 #[derive(Parser)]
 #[command(name = "nm-daemon")]
@@ -176,10 +208,10 @@ pub(crate) struct HotspotStartOptions {
     #[arg(long)]
     pub(crate) passphrase_stdin: bool,
     /// Hotspot security. WEP and ad-hoc fallbacks are intentionally unsupported.
-    #[arg(long, value_enum, default_value_t = HotspotSecurity::WpaPsk)]
+    #[arg(long, default_value = "wpa-psk", value_parser = hotspot_security())]
     pub(crate) security: HotspotSecurity,
     /// Restrict the hotspot to a band.
-    #[arg(long, value_enum, default_value_t = WifiBand::Auto)]
+    #[arg(long, default_value = "auto", value_parser = wifi_band())]
     pub(crate) band: WifiBand,
     /// Restrict the hotspot to a channel.
     #[arg(long)]
@@ -294,14 +326,14 @@ pub(crate) struct ConnectOptions {
     #[arg(long)]
     pub(crate) key_mgmt: Option<String>,
     /// Interpret password as a WEP key or WEP passphrase.
-    #[arg(long, value_enum)]
+    #[arg(long, value_parser = wep_key_type())]
     pub(crate) wep_key_type: Option<WepKeyType>,
 }
 
 #[derive(Clone, Args)]
 pub(crate) struct ConnectTargetOptions {
     /// Interpret password as a WEP key or WEP passphrase.
-    #[arg(long, value_enum)]
+    #[arg(long, value_parser = wep_key_type())]
     pub(crate) wep_key_type: Option<WepKeyType>,
 }
 

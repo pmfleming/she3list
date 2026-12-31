@@ -12,8 +12,10 @@ use crate::cli::{
     ListOptions, ProfileCommand, ScanOptions, VpnConnectOptions, VpnSelectOptions,
 };
 use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorSource};
-use crate::model::{ActiveConnectionSelector, ProfileSelector, VpnSelector};
-use crate::model::{NmObjectPath, Ssid, WepKeyType, WifiConnectTarget};
+use crate::model::{
+    ActiveConnectionSelector, NmObjectPath, ProfileSelector, Ssid, VpnSelector, WepKeyType,
+    WifiConnectTarget,
+};
 use crate::nm::{HotspotRequest, Nm};
 use crate::output::{
     print_access_points_json, print_api_data, print_api_message, print_connect_failure,
@@ -33,7 +35,7 @@ pub(crate) fn connect_ssid_request(options: ConnectOptions) -> Result<ConnectReq
         ssid: Ssid::from_display(options.ssid).map_err(|error| {
             DomainError::validation(ErrorOperation::Connect, &error)
                 .with_detail("field", "ssid")
-                .with_cause(error)
+                .with_cause(error.into())
         })?,
         ap_path: None,
         bssid: options.bssid,
@@ -275,7 +277,7 @@ pub(crate) fn print_query<T: serde::Serialize>(
 
 fn print_method_data<T: serde::Serialize + ?Sized>(method: Method, value: &T) -> Result<()> {
     print_api_data(
-        method.spec().response_key,
+        method.response_key(),
         value,
         "serialize network API response",
     )

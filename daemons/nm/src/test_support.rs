@@ -1,6 +1,7 @@
 use std::os::unix::net::UnixStream;
 
 pub(crate) mod bus;
+pub(crate) mod messages;
 pub(crate) mod performance;
 pub(crate) mod workflows;
 
@@ -103,10 +104,9 @@ pub(crate) async fn p2p_signal_capture() -> (
         Builder::unix_stream(client).p2p().build(),
     )
     .unwrap();
-    let emitter =
-        zbus::object_server::SignalEmitter::new(&server, crate::protocol::DBUS_OBJECT_PATH)
-            .unwrap()
-            .into_owned();
+    let emitter = zbus::object_server::SignalEmitter::new(&server, nm_api::OBJECT_PATH)
+        .unwrap()
+        .into_owned();
     (emitter, zbus::MessageStream::from(&client), server)
 }
 

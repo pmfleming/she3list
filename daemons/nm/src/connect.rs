@@ -1,3 +1,7 @@
+use crate::model::{
+    ConnectEnginePath, ConnectFailureReason, ConnectPhase, ConnectResult, ConnectResultExt,
+    ScanRequestOptions, WepKeyType, WifiConnectTarget, WifiConnectTargetExt, WifiStatus,
+};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -10,10 +14,6 @@ use crate::connect_error::{connect_failure, connect_failure_from_error};
 use crate::deadline::Deadline;
 use crate::error::{ErrorOperation, best_effort, ensure_domain};
 use crate::generated::{NOT_FOUND_RESCAN_TIMEOUT, POST_CONNECT_STATUS_WAIT};
-use crate::model::{
-    ConnectEnginePath, ConnectFailureReason, ConnectPhase, ConnectResult, ScanRequestOptions,
-    WepKeyType, WifiConnectTarget, WifiStatus,
-};
 use crate::nm::Nm;
 
 pub(crate) use crate::connect_error::connect_failure_reason;
@@ -378,7 +378,7 @@ impl<'a> ConnectionMachine<'a> {
             tracing::info!(
                 ssid = %self.target.ssid,
                 connectivity_code = status.code,
-                connectivity_state = status.state,
+                connectivity_state = status.state.as_str(),
                 captive_portal = status.captive_portal,
                 suggest_open_portal = result.suggest_open_portal,
                 "classified connectivity after successful Wi-Fi activation"
@@ -461,11 +461,11 @@ fn failed_result(target: &WifiConnectTarget, error: &anyhow::Error) -> ConnectRe
 fn record_connect_attempt(target: &WifiConnectTarget, result: &ConnectResult, started_at: Instant) {
     let record = cache::ConnectAttemptRecord::new(
         target,
-        result.status,
+        result.status.as_str(),
         result.reason,
         result.path,
         &result.message,
-        started_at.elapsed().as_millis(),
+        crate::deadline::duration_ms(started_at.elapsed()),
     );
     best_effort("failed to append persistent connect history", || {
         cache::append_connect_attempt(&record)

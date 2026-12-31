@@ -1,28 +1,28 @@
+use crate::error::{
+    DomainError, ErrorCodeExt, ErrorOperation, ErrorReport, best_effort, cancellation_requested,
+    check_cancellation, ensure_domain, operation_result,
+};
+use crate::model::{
+    AccessPoint, ActiveConnectionSelector, AttemptStatus, ConnectAttemptSummary,
+    ConnectCandidateInfo, ConnectFailureReason, ConnectPhase, ConnectResult, ConnectResultExt,
+    ConnectTargetIdentity, ConnectTargetIdentityExt, ConnectivityStatus, DisconnectResult,
+    DisconnectStatus, HotspotCapabilities, HotspotStartResult, HotspotStatus, HotspotStopResult,
+    InterfaceName, NetworkConnectionSummary, NetworkDeactivateResult, NetworkDeviceSummary,
+    NetworkEntry, NetworkInventory, NetworkSnapshotMetadata, NetworkSnapshotMetadataExt,
+    NetworkSnapshotSource, NetworkStateSummary, NmObjectPath, ProfileActivationResult,
+    ProfileSelector, RadioPowerResult, SavedWifiConnection, ScanRequestOptions,
+    VpnActivationResult, VpnDisconnectResult, VpnProfileSummary, VpnSelector, VpnStatus,
+    WepKeyType, WifiBand, WifiBandExt, WifiBandSelectionResult, WifiBandStatus, WifiConnectTarget,
+    WifiConnectTargetExt, WifiPowerResult, WifiProfileDetails, WifiProfileSecret,
+    WifiProfileUpdate, WifiSharePayload, WifiStatus, connect_target_for_network,
+    connect_target_for_network_access_point, connect_target_for_network_key, validate_ssid_bytes,
+};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use crate::cache;
-use crate::connect;
-use crate::error::{
-    DomainError, ErrorOperation, ErrorReport, best_effort, cancellation_requested,
-    check_cancellation, ensure_domain, operation_result,
-};
 use crate::generated::REQUEST_TIMEOUT_MAX;
-use crate::model::{
-    AccessPoint, ConnectAttemptSummary, ConnectCandidateInfo, ConnectFailureReason, ConnectPhase,
-    ConnectResult, ConnectTargetIdentity, ConnectivityStatus, DisconnectResult,
-    HotspotCapabilities, HotspotStartResult, HotspotStatus, HotspotStopResult, InterfaceName,
-    NetworkConnectionSummary, NetworkDeactivateResult, NetworkDeviceSummary, NetworkEntry,
-    NetworkInventory, NetworkSnapshotMetadata, NetworkSnapshotSource, NetworkStateSummary,
-    NmObjectPath, ProfileActivationResult, RadioPowerResult, SavedWifiConnection,
-    ScanRequestOptions, VpnActivationResult, VpnDisconnectResult, VpnProfileSummary, VpnStatus,
-    WepKeyType, WifiBand, WifiBandSelectionResult, WifiBandStatus, WifiConnectTarget,
-    WifiPowerResult, WifiProfileDetails, WifiProfileSecret, WifiProfileUpdate, WifiSharePayload,
-    WifiStatus, connect_target_for_network, connect_target_for_network_access_point,
-    connect_target_for_network_key, validate_ssid_bytes,
-};
-use crate::model::{ActiveConnectionSelector, ProfileSelector, VpnSelector};
 use crate::nm::{HotspotRequest, Nm};
+use crate::{cache, connect};
 use anyhow::Result;
 
 /// Transport-neutral operations layer; boundaries only translate requests and results.
@@ -70,7 +70,7 @@ impl<'a> Application<'a> {
     pub(crate) fn discover_services(
         &self,
         query: &crate::discovery::ServiceQuery,
-    ) -> Result<crate::discovery::DiscoverySnapshot> {
+    ) -> Result<crate::model::DiscoverySnapshot> {
         operation_result(
             ErrorOperation::Discovery,
             // Discovery runs on a daemon blocking worker with the Tokio timer
@@ -239,7 +239,7 @@ impl<'a> Application<'a> {
         &self,
         request: ScanRequest,
         cancellation: Option<&AtomicBool>,
-        emit: impl FnMut(&ScanEvent) -> Result<()>,
+        emit: impl FnMut(&ScanStep) -> Result<()>,
     ) -> Result<ScanResult> {
         self.scan_prepared(request.prepare()?, cancellation, emit)
     }
@@ -248,7 +248,7 @@ impl<'a> Application<'a> {
         &self,
         request: PreparedScanRequest,
         cancellation: Option<&AtomicBool>,
-        emit: impl FnMut(&ScanEvent) -> Result<()>,
+        emit: impl FnMut(&ScanStep) -> Result<()>,
     ) -> Result<ScanResult> {
         operation_result(
             ErrorOperation::Scan,
@@ -260,10 +260,10 @@ impl<'a> Application<'a> {
         &self,
         request: PreparedScanRequest,
         cancellation: Option<&AtomicBool>,
-        mut emit: impl FnMut(&ScanEvent) -> Result<()>,
+        mut emit: impl FnMut(&ScanStep) -> Result<()>,
     ) -> Result<ScanResult> {
         check_scan_cancelled(cancellation)?;
-        emit(&ScanEvent::Status {
+        emit(&ScanStep::Status {
             message: "starting Wi-Fi scan",
         })?;
         let options = ScanRequestOptions {
@@ -285,7 +285,7 @@ impl<'a> Application<'a> {
         options: ScanRequestOptions,
         strict: bool,
         cancellation: Option<&AtomicBool>,
-        emit: &mut impl FnMut(&ScanEvent) -> Result<()>,
+        emit: &mut impl FnMut(&ScanStep) -> Result<()>,
     ) -> Result<Option<ErrorReport>> {
         let warning = match self.nm.scan_with_options(options, cancellation) {
             Ok(()) => None,
@@ -293,7 +293,7 @@ impl<'a> Application<'a> {
             Err(err) => {
                 let err = ensure_domain(ErrorOperation::Scan, err);
                 let error = ErrorReport::from_error(&err, ErrorOperation::Scan);
-                emit(&ScanEvent::Warning { error: &error })?;
+                emit(&ScanStep::Warning { error: &error })?;
                 if strict {
                     return Err(err);
                 }
@@ -306,21 +306,21 @@ impl<'a> Application<'a> {
     fn finish_scan(
         &self,
         cache_result: bool,
-        emit: &mut impl FnMut(&ScanEvent) -> Result<()>,
+        emit: &mut impl FnMut(&ScanStep) -> Result<()>,
     ) -> Result<Vec<AccessPoint>> {
         let access_points = self.nm.list_all_access_points()?;
         let networks_found = access_points.len();
         if cache_result {
             cache::write_live_scan_snapshot(false, &access_points)?;
         }
-        emit(&ScanEvent::Snapshot {
+        emit(&ScanStep::Snapshot {
             networks_found,
             access_points: &access_points,
         })?;
         if cache_result {
             cache::write_complete(networks_found)?;
         }
-        emit(&ScanEvent::Complete { networks_found })?;
+        emit(&ScanStep::Complete { networks_found })?;
         Ok(access_points)
     }
 
@@ -360,7 +360,7 @@ impl<'a> Application<'a> {
         &self,
         request: &ConnectRequest,
         cancellation: Option<&AtomicBool>,
-        emit: impl FnMut(&ConnectEvent) -> Result<()>,
+        emit: impl FnMut(&ConnectStep) -> Result<()>,
     ) -> Result<ConnectOutcome> {
         operation_result(
             ErrorOperation::Connect,
@@ -372,7 +372,7 @@ impl<'a> Application<'a> {
         &self,
         request: &ConnectRequest,
         cancellation: Option<&AtomicBool>,
-        mut emit: impl FnMut(&ConnectEvent) -> Result<()>,
+        mut emit: impl FnMut(&ConnectStep) -> Result<()>,
     ) -> Result<ConnectOutcome> {
         if let Some(outcome) = start_connect(request, cancellation, &mut emit)? {
             return Ok(outcome);
@@ -447,11 +447,11 @@ impl<'a> Application<'a> {
         publish_failure: bool,
         cancellation: Option<&AtomicBool>,
         progress_context: (&ConnectTargetIdentity, &ConnectCandidateInfo),
-        emit: &mut impl FnMut(&ConnectEvent) -> Result<()>,
+        emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
     ) -> Result<ConnectResult> {
         let (target, candidate_info) = progress_context;
         let mut progress = |phase| {
-            emit(&ConnectEvent::Progress {
+            emit(&ConnectStep::Progress {
                 phase,
                 target,
                 message: connect_phase_message(phase),
@@ -481,7 +481,7 @@ impl<'a> Application<'a> {
             active_candidate_info(self.nm, candidate.attempt, candidate.total).unwrap_or(candidate);
         attempts.push(connect_attempt_summary(
             &actual,
-            "connected",
+            AttemptStatus::Connected,
             None,
             started_at,
             result.message.clone(),
@@ -599,7 +599,7 @@ impl<'a> Application<'a> {
     }
 
     fn clear_disconnected_cache(&self, result: &DisconnectResult) {
-        if result.status == "disconnected" {
+        if result.status == DisconnectStatus::Disconnected {
             best_effort("failed to clear active Wi-Fi cache", || {
                 cache::clear_active_connection_cache()
             });
@@ -763,7 +763,7 @@ pub(crate) struct PreparedScanRequest {
 
 /// Synchronous notifications borrow data retained by the scan result.
 #[derive(Debug)]
-pub(crate) enum ScanEvent<'a> {
+pub(crate) enum ScanStep<'a> {
     Status {
         message: &'a str,
     },
@@ -866,7 +866,7 @@ impl ConnectRequest {
 }
 
 #[derive(Debug)]
-pub(crate) enum ConnectEvent<'a> {
+pub(crate) enum ConnectStep<'a> {
     Started {
         phase: ConnectPhase,
         target: &'a ConnectTargetIdentity,
@@ -1000,10 +1000,10 @@ fn check_scan_cancelled(cancellation: Option<&AtomicBool>) -> Result<()> {
 fn start_connect(
     request: &ConnectRequest,
     cancellation: Option<&AtomicBool>,
-    emit: &mut impl FnMut(&ConnectEvent) -> Result<()>,
+    emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
 ) -> Result<Option<ConnectOutcome>> {
     let target = request.identity();
-    emit(&ConnectEvent::Started {
+    emit(&ConnectStep::Started {
         phase: ConnectPhase::Starting,
         target: &target,
         message: "starting Wi-Fi connection",
@@ -1034,9 +1034,9 @@ fn connect_phase_message(phase: ConnectPhase) -> &'static str {
 fn emit_trying_candidate(
     target: &ConnectTargetIdentity,
     candidate: &ConnectCandidateInfo,
-    emit: &mut impl FnMut(&ConnectEvent) -> Result<()>,
+    emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
 ) -> Result<()> {
-    emit(&ConnectEvent::Progress {
+    emit(&ConnectStep::Progress {
         phase: ConnectPhase::TryingAccessPoint,
         target,
         message: &candidate_message("trying", candidate),
@@ -1083,9 +1083,9 @@ fn emit_retry(
     previous: &ConnectCandidateInfo,
     next: ConnectCandidateInfo,
     reason: ConnectFailureReason,
-    emit: &mut impl FnMut(&ConnectEvent) -> Result<()>,
+    emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
 ) -> Result<()> {
-    emit(&ConnectEvent::Progress {
+    emit(&ConnectStep::Progress {
         phase: ConnectPhase::RetryingAlternative,
         target,
         message: &retry_message(previous, &next, reason),
@@ -1106,7 +1106,7 @@ fn retryable_candidate_failure(reason: ConnectFailureReason) -> bool {
 
 fn connect_attempt_summary(
     candidate: &ConnectCandidateInfo,
-    status: &'static str,
+    status: AttemptStatus,
     reason: Option<ConnectFailureReason>,
     started_at: Instant,
     message: String,
@@ -1118,7 +1118,7 @@ fn connect_attempt_summary(
         bssid: candidate.bssid.clone(),
         band: candidate.band.clone(),
         channel: candidate.channel,
-        duration_ms: started_at.elapsed().as_millis(),
+        duration_ms: crate::deadline::duration_ms(started_at.elapsed()),
         message,
     }
 }
@@ -1135,7 +1135,7 @@ fn record_failed_attempt(
         .unwrap_or(ConnectFailureReason::Unknown);
     attempts.push(connect_attempt_summary(
         candidate,
-        "failed",
+        AttemptStatus::Failed,
         Some(reason),
         started_at,
         report.message,
@@ -1174,7 +1174,7 @@ fn active_candidate_info(nm: &Nm, attempt: usize, total: usize) -> Option<Connec
 fn recovery_message(ssid: &str, attempts: &[ConnectAttemptSummary]) -> String {
     let failed_band = attempts
         .iter()
-        .find(|attempt| attempt.status == "failed")
+        .find(|attempt| attempt.status == AttemptStatus::Failed)
         .and_then(|attempt| attempt.band.as_deref())
         .unwrap_or("first access point");
     let connected_band = attempts
@@ -1187,14 +1187,14 @@ fn recovery_message(ssid: &str, attempts: &[ConnectAttemptSummary]) -> String {
 fn emit_finished_connect(
     request: &ConnectRequest,
     outcome: &ConnectOutcome,
-    emit: &mut impl FnMut(&ConnectEvent) -> Result<()>,
+    emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
 ) -> Result<()> {
     let phase = match outcome {
         ConnectOutcome::Succeeded(_) => ConnectPhase::Connected,
         ConnectOutcome::Failed { .. } => ConnectPhase::Failed,
         ConnectOutcome::Cancelled { .. } => ConnectPhase::Cancelled,
     };
-    emit(&ConnectEvent::Finished {
+    emit(&ConnectStep::Finished {
         phase,
         target: &request.identity(),
         outcome,
@@ -1204,7 +1204,7 @@ fn emit_finished_connect(
 fn finish_connect_cancellation(
     request: &ConnectRequest,
     cancellation: Option<&AtomicBool>,
-    emit: &mut impl FnMut(&ConnectEvent) -> Result<()>,
+    emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
 ) -> Result<Option<ConnectOutcome>> {
     if cancellation_requested(cancellation) {
         return cancelled_connect(request, emit, "connection attempt was cancelled").map(Some);
@@ -1326,13 +1326,13 @@ fn candidate_matches_profile_restrictions(
 
 fn cancelled_connect(
     request: &ConnectRequest,
-    emit: &mut impl FnMut(&ConnectEvent) -> Result<()>,
+    emit: &mut impl FnMut(&ConnectStep) -> Result<()>,
     message: &str,
 ) -> Result<ConnectOutcome> {
     let outcome = ConnectOutcome::Cancelled {
         message: message.to_string(),
     };
-    emit(&ConnectEvent::Cancelled {
+    emit(&ConnectStep::Cancelled {
         phase: ConnectPhase::Cancelled,
         target: &request.identity(),
         message: message.to_string(),
