@@ -457,6 +457,71 @@ mod tests {
         store.shutdown().unwrap();
     }
 
+    /// Pictures made from an entry are copies of it, so they go with it.
+    #[test]
+    fn deleting_and_wiping_take_the_pictures_along() {
+        use crate::{Config, history_store::StorePolicy};
+        let directory = tempfile::tempdir().unwrap();
+        let folder = |name| Some(directory.path().join(name));
+        let config = Config {
+            runtime_dir: folder("run"),
+            history: folder("store/history.db"),
+            cache_dir: folder("cache"),
+            generated_images: folder("images"),
+            ..Config::default()
+        };
+        let backend = super::HistoryBackend::open(&config).unwrap();
+        let store = backend.store().unwrap();
+        let admission = StorePolicy {
+            admission: true,
+            ..Default::default()
+        };
+        store.apply_policy(admission).unwrap();
+        let mut entries = Vec::new();
+        for width in [2, 3, 4] {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(width, 3)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            let entry = store.insert("image/png", &png.into_inner()).unwrap();
+            let thumbnail = backend.thumbnail_sync(&entry.id, None, 64).unwrap();
+            entries.push((entry, std::path::PathBuf::from(thumbnail.path)));
+        }
+        let there = || entries.iter().map(|it| it.1.exists()).collect::<Vec<_>>();
+        backend.remove_entry(&entries[0].0.id, None).unwrap();
+        assert_eq!(there(), [false, true, true]);
+        let target = crate::backend::EntryTarget {
+            opaque_id: entries[1].0.id.clone(),
+            expected_revision: entries[1].0.revision,
+        };
+        backend.remove_entries(&[target]).unwrap();
+        assert_eq!(there(), [false, false, true]);
+
+        // As a crash would leave them: a staged picture, and a thumbnail without its entry.
+        let id = &entries[2].0.id;
+        let staged = backend.stage_annotation(id, None, 1024).unwrap();
+        std::fs::write(&entries[0].1, b"left").unwrap();
+        store.shutdown().unwrap();
+        drop((store, backend));
+        let backend = super::HistoryBackend::open(&config).unwrap();
+        assert!(!staged.input.exists());
+        assert_eq!(there(), [false, false, true]);
+
+        let staged = backend.stage_annotation(id, None, 1024).unwrap();
+        // A wipe that leaves something says so.
+        let cache = folder("cache").unwrap();
+        std::fs::rename(&cache, folder("aside").unwrap()).unwrap();
+        std::fs::write(&cache, b"not a folder").unwrap();
+        let error = backend.wipe_entries().unwrap_err().to_string();
+        assert!(error.contains("files made from it are left"), "{error}");
+        assert_eq!(backend.store().unwrap().artifacts().unwrap(), []);
+        std::fs::remove_file(&cache).unwrap();
+        std::fs::rename(folder("aside").unwrap(), &cache).unwrap();
+        backend.wipe_entries().unwrap();
+        assert!(!staged.input.exists() && !cache.exists());
+        backend.store().unwrap().shutdown().unwrap();
+    }
+
     #[test]
     fn staging_never_overwrites_or_removes_an_existing_file() {
         let directory = tempfile::tempdir().unwrap();

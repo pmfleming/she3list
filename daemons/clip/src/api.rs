@@ -36,6 +36,8 @@ mod history;
 mod operations;
 #[cfg(test)]
 mod recovery_tests;
+#[cfg(test)]
+mod search_tests;
 
 /// How often a search is repeated because the history changed before its page was labelled.
 const UNLOCKED_TRIES: usize = 3;
