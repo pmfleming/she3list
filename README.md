@@ -6,7 +6,7 @@ the tools that check them. One Cargo workspace, one lock file, one Nix flake. MI
 | Folder | What it is | Read first |
 |---|---|---|
 | `framework/` | What the daemons share: protocol, D-Bus transport, Hyprland client, search. | |
-| `api/` | What is said on a daemon's socket, as types for the daemon and its callers. So far `app`. | [api/README.md](api/README.md) |
+| `api/` | What is said on a daemon's socket, as types for the daemon and its callers. So far `app` and most of `bar`. | [api/README.md](api/README.md) |
 | `daemons/` | One folder for each daemon: `app`, `bar`, `bt`, `clip`, `nm`, `storage`, `update`. | [daemons/README.md](daemons/README.md) |
 | `store/` | The project database as a crate: one Turso file, shared by several processes. | [store/README.md](store/README.md) |
 | `ui/` | The shell, its components, the keyboard engine and the gallery. | [ui/README.md](ui/README.md) |
@@ -39,10 +39,11 @@ nix develop -c cargo test --locked -p storage-daemon    # or app-, bt-, clip-dae
 nix develop -c sh -c 'cd daemons/nm && cargo test --locked'    # one test at a time
 nix develop -c cargo test --locked -p update-worker -p shelllist-update-session \
     -p shelllist-update-status -p shelllist-update-store
-nix develop -c cargo test --locked -p 'bar-*'
+nix develop -c cargo test --locked -p 'bar-[!a]*' -p 'bar-a[!p]*'    # all of bar, but not bar-api
 
 # Socket messages: a call of its own, never together with the daemon
 nix develop -c cargo test --locked -p app-api
+nix develop -c cargo test --locked -p bar-api
 
 # Store: a profile that optimises the engine, which is too slow otherwise
 nix develop -c cargo test --profile store --locked -p store -p store-logic -p store-stress
@@ -64,7 +65,7 @@ As packages, with tests in a sandbox:
 nix build .#shell .#gallery
 nix build .#app-daemon .#bar-daemon .#bt-daemon .#clip-daemon .#nm-daemon .#storage-daemon .#update-daemon
 nix build .#checks.x86_64-linux.framework
-nix build .#checks.x86_64-linux.app-api
+nix build .#checks.x86_64-linux.{app-api,bar-api}
 nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons}
 ```
 
