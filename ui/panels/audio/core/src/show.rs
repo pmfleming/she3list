@@ -25,6 +25,8 @@ pub enum Why {
     InUse,
     /// The daemon cannot do that yet.
     NotYet,
+    /// Nothing is plugged in there.
+    EmptySocket,
     /// The daemon has not come so far yet.
     Ahead,
     /// The daemon knows only steps.
@@ -161,6 +163,8 @@ pub enum Word {
     },
     /// A setting stands so now.
     Setting(Setting, bool),
+    /// Empty sockets are listed now, or not any more.
+    Sockets(bool),
     /// This was refused. The names are those of the thing and of its goal.
     NotDone(Doing, Text, Text),
     /// Nobody knows whether this was done.
@@ -199,6 +203,8 @@ pub enum End {
     Paused,
     /// A microphone, and how it stands.
     Gate(Gate),
+    /// A socket, and it says that nothing is in it.
+    Empty,
     /// It is being opened.
     Opening,
     /// It is being shut.
@@ -300,7 +306,12 @@ impl Model {
                     };
                 }
             }
-            return End::Gate(self.gate(id));
+            let gate = self.gate(id);
+            // One that is open is that before all else.
+            if gate == Gate::Shut && thing.told.empty {
+                return End::Empty;
+            }
+            return End::Gate(gate);
         }
         let muted = thing.told.muted == Some(true);
         if self.is_level_unsure(id) && !muted {
@@ -313,6 +324,7 @@ impl Model {
         } else {
             match self.wait(id) {
                 Some(wait) if !self.is_held(id) => End::Asked(wait.level),
+                _ if thing.told.empty && !self.is_held(id) => End::Empty,
                 _ => End::Level(self.level(id)),
             }
         }
@@ -421,7 +433,7 @@ impl Model {
         if let Some(unsure) = self.unsure_levels.get(0) {
             return Bottom::UnsureLevel(unsure.id, self.told_level(unsure.id));
         }
-        if self.things.is_empty() {
+        if self.listed().is_empty() {
             return Bottom::Empty;
         }
         if let Some(went) = &self.went {

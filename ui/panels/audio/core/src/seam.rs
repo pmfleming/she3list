@@ -111,6 +111,9 @@ pub struct Told {
     pub shape: Shape,
     /// How it is connected.
     pub link: Link,
+    /// It is a socket that says that nothing is in it. That is no proof: some cannot tell.
+    /// Always `false` for a program.
+    pub empty: bool,
     /// How loud it is, in percent, as it was told. Nothing says that it can be true: ask
     /// [`crate::level::known`].
     pub level: Option<i64>,
@@ -165,8 +168,8 @@ pub struct Settings {
 /// Everything there is to know.
 #[cfg_attr(feature = "desk", derive(Debug, Clone, PartialEq, Eq))]
 pub struct State {
-    /// The devices that are connected and the programs that play or listen. Who is
-    /// missing is not here any more.
+    /// The devices that are connected, the sockets that say that they are empty, and the
+    /// programs that play or listen. Who is missing is not here any more.
     pub things: Vec<Told>,
     /// The key of the output in use.
     pub output: Option<Text>,

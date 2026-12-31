@@ -934,6 +934,124 @@ fn what_is_not_connected_has_no_row() {
     assert_eq!(m.things.len(), 7);
 }
 
+/// `audio.list.empty`: an empty socket has a row only if the owner wants that, or while the
+/// sound goes there. It can be used, for it may not know what is in it.
+#[test]
+fn an_empty_socket_has_a_row_only_if_wanted() {
+    let with_sockets = |mut state: State| {
+        state.things.insert(0, empty(output("Plug")));
+        state.things.push(empty(microphone("Line")));
+        state
+    };
+    let rows = |m: &Model| -> Vec<_> {
+        let name = |id: &ThingId| string(&m.name(*id));
+        m.listed().iter().map(name).collect()
+    };
+    let without = rows(&panel());
+    let mut m = panel_of(with_sockets(room()));
+    let told = tell(&mut m, 1, with_sockets(room()));
+    assert_eq!((rows(&m), told), (without.clone(), Turn::nothing()));
+    // Nothing is chosen, sent or led there.
+    let plug = id_of(&m, "Plug");
+    m.choose(at(2), plug);
+    assert_eq!(chosen(&m), "Box");
+    m.show_sockets(at(3), true);
+    assert_eq!(
+        rows(&m),
+        [
+            "Box", "Buds", "Screen", "Plug", "Desk", "Buds ear", "Line", "Radio", "Web"
+        ]
+    );
+    m.choose(at(4), plug);
+    assert_eq!(m.end(m.this().unwrap()), End::Empty);
+    let web = id_of(&m, "Web");
+    assert!(!m.goals(web).contains(&Goes::To(plug)));
+    let turn = m.pull(at(5), web, plug);
+    assert_eq!(said(&turn), Some(&Word::Why(Why::EmptySocket)));
+    // It can be used, and then has a row in any case.
+    let turn = m.wish(at(6), Wish::Use);
+    assert_eq!(only(&turn).want, Want::Use);
+    done(&mut m, 7, &turn);
+    let used = State {
+        output: Some(text("key Plug")),
+        ..with_sockets(room())
+    };
+    tell(&mut m, 8, used);
+    m.show_sockets(at(9), false);
+    assert_eq!(
+        (chosen(&m).as_str(), rows(&m)[0].as_str()),
+        ("Plug", "Plug")
+    );
+    assert!(m.goals(web).contains(&Goes::To(plug)));
+    // It loses its row with that, and the panel is where it opens.
+    tell(&mut m, 10, with_sockets(room()));
+    assert_eq!((chosen(&m), rows(&m)), ("Box".into(), without));
+}
+
+/// `audio.list.empty`: what is plugged in comes, and what is pulled out goes, though the
+/// socket stays.
+#[test]
+fn what_is_pulled_out_of_its_socket_has_gone() {
+    let jack = |plugged: bool, used: bool| {
+        let mut state = room();
+        let told = output("Jack");
+        state.things.push(if plugged { told } else { empty(told) });
+        if used {
+            state.output = Some(text("key Jack"));
+        }
+        state
+    };
+    let mut m = panel_of(jack(false, false));
+    let turn = tell(&mut m, 1, jack(true, false));
+    assert_eq!(said(&turn), Some(&Word::Came(text("Jack"), false)));
+    tell(&mut m, 2, jack(true, true));
+    m.open(at(1000));
+    assert_eq!(chosen(&m), "Jack");
+    m.take(at(1001));
+    tell(&mut m, 1002, jack(false, false));
+    let went = m.went.clone().unwrap();
+    assert_eq!((went.name, went.output), (text("Jack"), true));
+    assert_eq!((chosen(&m).as_str(), m.hand), ("Box", None));
+    // While it stays in use it is the same: nothing went.
+    let mut m = panel_of(jack(true, true));
+    let id = id_of(&m, "Jack");
+    assert_eq!(tell(&mut m, 1, jack(false, true)), Turn::nothing());
+    assert_eq!((id_of(&m, "Jack"), m.went.is_none()), (id, true));
+}
+
+/// `audio.list.empty`, `audio.mic.shut`: the switch is about every microphone, and names
+/// the one that is open, though it has no row.
+#[test]
+fn an_open_microphone_in_an_empty_socket_is_not_called_shut() {
+    let line = |muted| {
+        let mut state = room();
+        let told = empty(microphone("Line"));
+        state.things.push(Told {
+            muted: Some(muted),
+            ..told
+        });
+        state
+    };
+    let mut m = panel_of(line(false));
+    assert_eq!((m.is_open(), m.is_to_shut()), (Some(true), true));
+    let turn = m.wish(at(1), Wish::Gate);
+    assert_eq!(only(&turn).want, Want::Shut);
+    tell(&mut m, 2, line(true));
+    let turn = done(&mut m, 3, &turn);
+    assert_eq!(said(&turn), Some(&Word::Shut(text("Line"), 1)));
+    assert_eq!(m.is_open(), Some(false));
+}
+
+/// `audio.list.empty`: it is no way back to music quality.
+#[test]
+fn an_empty_socket_does_not_bring_music_back() {
+    let [buds, ear] = headset("Buds");
+    let call = |told| Told { call: true, ..told };
+    let all = vec![empty(microphone("Line")), call(buds), call(ear)];
+    let mut m = panel_of(state(all, "Buds", "Buds ear"));
+    assert_eq!(refused(&mut m, 1, Wish::Music), Why::NoOther);
+}
+
 /// `audio.list.most`: whatever the daemon tells, only so much of it is kept.
 #[test]
 fn no_more_is_kept_than_can_be_shown() {

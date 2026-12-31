@@ -66,6 +66,8 @@ enum Event {
     SendAim,
     Pull(usize, usize),
     Look(Walk),
+    /// Empty sockets are to be listed, or not.
+    Sockets(bool),
     Open,
     Wait,
 }
@@ -83,11 +85,16 @@ fn a_mute() -> impl Strategy<Value = Option<bool>> {
     prop_oneof![5 => any::<bool>().prop_map(Some), 1 => Just(None)]
 }
 
+/// Whether it is a socket with nothing in it.
+fn a_plug() -> impl Strategy<Value = bool> {
+    proptest::bool::weighted(0.2)
+}
+
 /// Any of the things there can be, each as it may be.
 fn a_state() -> impl Strategy<Value = State> {
     let one = || {
         let more = (0..5usize, 0..4usize, 0..8u8);
-        (any::<[bool; 6]>(), a_level(), a_mute(), more)
+        (any::<[bool; 6]>(), a_level(), a_mute(), more, a_plug())
     };
     let things = proptest::collection::vec(one(), 9);
     let used = (0..5usize, 0..4usize);
@@ -109,7 +116,7 @@ fn a_state() -> impl Strategy<Value = State> {
         let outputs = ["Box", "Buds", "Pods", "Hall", ""];
         let microphones = ["Desk", "Buds ear", "Pods ear", ""];
         let mut things = Vec::new();
-        for (mut told, (is, level, muted, (at, hears, does))) in all.into_iter().zip(facts) {
+        for (mut told, (is, level, muted, (at, hears, does), empty)) in all.into_iter().zip(facts) {
             let [here, _, plays, paused, call, kept] = is;
             if !here {
                 continue;
@@ -133,6 +140,7 @@ fn a_state() -> impl Strategy<Value = State> {
                 });
             } else {
                 told.call = call && told.pair.is_some();
+                told.empty = empty;
             }
             things.push(told);
         }
@@ -199,6 +207,7 @@ fn an_event() -> impl Strategy<Value = Event> {
         2 => Just(Event::SendAim),
         1 => (0..9usize, 0..9usize).prop_map(|(a, b)| Event::Pull(a, b)),
         2 => a_walk().prop_map(Event::Look),
+        1 => any::<bool>().prop_map(Event::Sockets),
         1 => Just(Event::Open),
         2 => Just(Event::Wait),
     ]
@@ -285,6 +294,7 @@ fn run(m: &mut Model, now: Now, event: &Event, told: &mut State, last: &Option<A
         Event::Wish(n) => return m.wish(now, WISHES[*n]),
         Event::SendAim => return m.send_aim(now),
         Event::Open => return m.open(now),
+        Event::Sockets(on) => return m.show_sockets(now, *on),
         Event::Pull(a, b) => {
             if let (Some(a), Some(b)) = (some(m, *a), some(m, *b)) {
                 return m.pull(now, a, b);
@@ -327,6 +337,12 @@ fn is_consistent(m: &Model, told: &State) -> Result<(), TestCaseError> {
     if m.service != Service::New {
         prop_assert_eq!(m.things.len(), told.things.len());
     }
+    // audio.list.empty
+    let listed = m.listed();
+    for thing in &m.things {
+        let seen = !thing.told.empty || m.sockets || m.is_used(thing.id);
+        prop_assert_eq!(listed.contains(&thing.id), seen);
+    }
     // audio.list.order
     let rank = |id| {
         let kind = match m.kind(id).unwrap() {
@@ -334,13 +350,15 @@ fn is_consistent(m: &Model, told: &State) -> Result<(), TestCaseError> {
             Kind::Microphone => 1,
             Kind::Program => 2,
         };
-        (kind, kind != 2 && !m.is_used(id), id.0)
+        let used = kind == 2 || m.is_used(id);
+        let empty = !used && m.thing(id).unwrap().told.empty;
+        (kind, !used, empty, id.0)
     };
     let order: Vec<_> = m.things.iter().map(|it| rank(it.id)).collect();
     prop_assert!(order.is_sorted(), "the rows are out of order");
     // audio.list.chosen
-    prop_assert_eq!(m.this().is_some(), !m.things.is_empty());
-    prop_assert_eq!(m.this().is_some(), m.chosen.is_some());
+    prop_assert_eq!(m.this().is_some(), !listed.is_empty());
+    prop_assert!(m.chosen.is_none_or(|id| listed.contains(&id)));
     // audio.level.other
     if let Some(hand) = m.hand {
         prop_assert_eq!(Some(hand.id), m.chosen);
@@ -476,6 +494,12 @@ fn is_allowed(m: &Model, before: &Model, event: &Event, ask: &Ask) -> Result<(),
             let mut all = m.things.iter().map(|it| &it.told);
             let to = all.find(|it| it.key == *to).map(|it| it.kind);
             prop_assert_eq!(to, Some(Kind::Output));
+            let sent = m
+                .things
+                .iter()
+                .find(|it| Want::Send(Some(it.told.key.clone())) == ask.want);
+            let empty = sent.is_some_and(|it| it.told.empty && !m.is_used(it.id));
+            prop_assert!(!empty, "it would be heard nowhere");
         }
         Want::Use | Want::Send(None) | Want::Set(..) => prop_assert!(errand.is_some()),
         Want::Shut | Want::Read => prop_assert!(ask.key.is_empty()),

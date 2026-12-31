@@ -397,7 +397,7 @@ impl Desk {
                 wrong.push(format!("{:?} is chosen, not {chosen:?}", engine.selected()));
             }
             if state != NOTHING && panel.home() == MAIN {
-                let known: Vec<_> = model.things.iter().map(|it| it.id.0).collect();
+                let known: Vec<_> = model.listed().iter().map(|it| it.0).collect();
                 let mut rows: Vec<_> = engine.view().rows.iter().map(|it| it.id.0).collect();
                 rows.sort_by_key(|id| known.iter().position(|it| it == id));
                 if rows != known {
@@ -602,6 +602,41 @@ fn nothing_shows_a_microphone_as_shut_while_it_opens() {
     });
     desk.wait(600);
     assert_eq!(desk.look(|view| view.panel().model.is_open()), Some(true));
+}
+
+/// The setting is one of the panel. The daemon hears nothing of it.
+#[test]
+fn empty_sockets_are_listed_if_the_owner_wants_them() {
+    let (plug, line) = ("Headphone socket", "Microphone socket");
+    let mut desk = Desk::open();
+    let before = desk.rows();
+    assert!(!before.contains(&plug.into()));
+    desk.keys("alt-enter");
+    desk.look(|it| assert_eq!(it.engine().view().fields.len(), 5));
+    desk.click("switch-Field(8, Whole)");
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.says(), "Empty sockets are listed");
+    desk.keys("escape");
+    let rows = desk.rows();
+    assert_eq!(
+        (rows.len(), &rows[3], &rows[6]),
+        (9, &plug.into(), &line.into())
+    );
+    // It can be looked at, and used: it may not know what is in it.
+    desk.choose(plug);
+    assert_eq!(desk.says(), "The socket says that it is empty");
+    desk.keys("right alt-o").wait(1000);
+    assert_eq!(desk.asked(), [("wired".into(), Want::Use)]);
+    desk.look(|it| assert!(it.panel().model.is_used(it.panel().model.chosen.unwrap())));
+    // Something is plugged in, and out again.
+    desk.change(|it| it.comes("wired"));
+    assert!(desk.rows().contains(&"Wired headphones".into()));
+    desk.change(|it| it.goes("wired"));
+    assert!(
+        desk.says().starts_with("Wired headphones went"),
+        "{}",
+        desk.says()
+    );
 }
 
 #[test]
@@ -1372,6 +1407,7 @@ const PARTS: &[&str] = &[
     "switch-Command(1)",
     "switch-Field(3, Whole)",
     "switch-Field(4, Whole)",
+    "switch-Field(8, Whole)",
     "search",
 ];
 
@@ -1384,7 +1420,8 @@ fn news(chance: &mut Chance, desk: &mut Desk) {
     println!("  news {what} {device} {program} {other}");
     let has = |desk: &Desk, key: &str| {
         let daemon = desk.daemon.borrow();
-        daemon.things.iter().any(|it| string(&it.key) == key)
+        let mut things = daemon.things.iter();
+        things.any(|it| string(&it.key) == key && !it.empty)
     };
     let (here, runs) = (has(desk, device), has(desk, program));
     match what {

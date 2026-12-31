@@ -16,7 +16,7 @@ use crate::panel::{Audio, Note};
 use crate::pretend::Pretend;
 
 /// The states, in the order the design tells them.
-pub const SCENES: [&str; 27] = [
+pub const SCENES: [&str; 28] = [
     "collapsed",
     "main",
     "editing",
@@ -31,6 +31,7 @@ pub const SCENES: [&str; 27] = [
     "app",
     "appmuted",
     "many",
+    "sockets",
     "search",
     "nomatch",
     "gone",
@@ -65,6 +66,7 @@ fn chosen(scene: &str) -> Option<&'static str> {
         "pick" | "many" => "monitor",
         "app" | "none" => "burrow",
         "appmuted" => "tidewater",
+        "sockets" => "wired",
         "asked" => "buds",
         _ => return None,
     })
@@ -85,7 +87,7 @@ fn daemon(scene: &str) -> Pretend {
                 all.listens(key);
             }
         }
-        "unsure" | "none" => all.plays("burrow"),
+        "unsure" | "none" | "sockets" => all.plays("burrow"),
         "buds" | "asked" | "search" | "pickmic" | "calls" | "gone" => {
             all.comes("buds");
             two(&mut all);
@@ -185,6 +187,7 @@ fn build(scene: &str, instead: Instead, cx: &mut Context<View>) -> View {
     });
     let mut view = crate::audio(Box::new(source), instead, cx);
     crate::tell(&mut view, &told, cx);
+    view.panel_mut().model.sockets = scene == "sockets";
     // As if the panel were opened now: with the output in use.
     let acts = view.panel_mut().opens();
     run(&mut view, acts, cx);

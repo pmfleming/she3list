@@ -33,6 +33,7 @@ fn thing(kind: Kind, name: &str) -> Told {
         full: text(&format!("{name}, all of its name")),
         shape: Shape::Unknown,
         link: Link::BuiltIn,
+        empty: false,
         level: Some(60),
         muted: Some(false),
         pair: None,
@@ -76,6 +77,15 @@ pub fn listener(name: &str, to: &str) -> Told {
         hears: Some(text(&format!("key {to}"))),
         link: Link::Unknown,
         ..thing(Kind::Program, name)
+    }
+}
+
+/// A socket that says that nothing is in it.
+pub fn empty(told: Told) -> Told {
+    Told {
+        empty: true,
+        link: Link::Socket,
+        ..told
     }
 }
 

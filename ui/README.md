@@ -432,7 +432,7 @@ The full list is in `docs/decisions.md`.
 | The daemon of Time and weather | Made up too. Its `SPECS.md` has what `bar-daemon` and `bar-location-daemon` lack: the next change of a clock, the offset of a found place, readings that can be missing, errors that can be told apart. |
 | The daemon of Audio | Made up too. `bar-daemon` knows the output and the microphone in use, two mutes and steps of the output's level. Its `SPECS.md` lists the rest: all devices, exact levels, programs, and codes for errors. |
 | The Bluetooth panel | Audio has a button for it. `audio::Source::open_bluetooth` says that nobody can open it yet. |
-| Settings of panels | Nobody keeps them. Media forgets "Show short sounds" when the shell ends. |
+| Settings of panels | Nobody keeps them. Media forgets "Show short sounds" when the shell ends, and Audio "Show empty sockets". |
 | Toasts on the screen | The kit draws one (`kit/src/toast.rs`). No window shows it yet. |
 | The log of all panels | A panel asks for it with `FrameEvent::OpenLog`; the shell only writes that down. |
 | Telling that a draft was lost | `FrameEvent::DraftLost` reaches the shell, which only writes it down. See question 1 in `ui/kit-core/ENGINE.md`; that question is still with the owner. |

@@ -255,7 +255,10 @@ pub struct Model {
     pub whole: bool,
     /// The settings.
     pub settings: Settings,
-    /// The things, in the order of their rows.
+    /// Sockets with nothing in them are listed too. A setting of the panel, not of the
+    /// sound service.
+    pub sockets: bool,
+    /// The things, in the order of their rows. Not all have one: see [`Model::is_listed`].
     pub things: Vec<Thing>,
     /// See [`Rest`].
     pub rest: Rest,
@@ -395,6 +398,7 @@ impl Model {
                 mute_bluetooth: None,
                 mute_unplugged: None,
             },
+            sockets: false,
             things: Vec::new(),
             rest: Rest::nothing(),
             output: None,
@@ -464,6 +468,44 @@ impl Model {
     /// Is this device in use?
     pub fn is_used(&self, id: ThingId) -> bool {
         is(self.output, id) || is(self.microphone, id)
+    }
+
+    /// Has it a row? An empty socket has one only if the owner wants to see those, or while
+    /// it is in use.
+    pub fn is_listed(&self, thing: &Thing) -> bool {
+        self.sockets || !thing.told.empty || self.is_used(thing.id)
+    }
+
+    /// The things that have a row, in their order.
+    pub fn listed(&self) -> Vec<ThingId> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.things.len() {
+            if let Some(thing) = self.things.get(i) {
+                if self.is_listed(thing) {
+                    out.push(thing.id);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        out
+    }
+
+    /// The outputs that something can be sent to: not an empty socket, unless the sound goes
+    /// there already.
+    pub fn places(&self) -> Vec<ThingId> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.things.len() {
+            if let Some(thing) = self.things.get(i) {
+                let usable = !thing.told.empty || self.is_used(thing.id);
+                if thing.told.kind == Kind::Output && usable {
+                    out.push(thing.id);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        out
     }
 
     /// What it is, if it is here.
@@ -622,13 +664,14 @@ impl Model {
     }
 
     /// The microphone that leads back to music quality: another one than that of this
-    /// headset, and rather one that belongs to no headset at all.
+    /// headset, and rather one that belongs to no headset at all. An empty socket is none.
     pub fn other_microphone(&self, headset: ThingId) -> Option<ThingId> {
         let mut found = None;
         let mut i = 0;
         while i < self.things.len() {
             if let Some(thing) = self.things.get(i) {
-                if thing.told.kind == Kind::Microphone && !is(self.pair(thing), headset) {
+                let other = !thing.told.empty && !is(self.pair(thing), headset);
+                if thing.told.kind == Kind::Microphone && other {
                     if thing.told.pair.is_none() {
                         return Some(thing.id);
                     }

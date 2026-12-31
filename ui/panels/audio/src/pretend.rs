@@ -36,6 +36,7 @@ fn thing(kind: Kind, key: &str, name: &str, full: &str, shape: Shape) -> Told {
         full: letters(full),
         shape,
         link: Link::Unknown,
+        empty: false,
         level: Some(100),
         muted: Some(false),
         pair: None,
@@ -126,6 +127,15 @@ fn device(key: &str) -> Told {
             Socket,
             48,
         ),
+        "line" => Told {
+            link: Socket,
+            ..microphone(
+                "Wired microphone",
+                "Halden HD Audio Controller Line In",
+                Shape::Microphone,
+                Socket,
+            )
+        },
         "monitor" => output(
             "Desk monitor",
             "Halden High Definition Audio Controller",
@@ -134,6 +144,18 @@ fn device(key: &str) -> Told {
             40,
         ),
         _ => panic!("no such device: {key}"),
+    }
+}
+
+/// The sockets of the made-up computer, and what they are called while nothing is in them.
+const SOCKETS: [(&str, &str); 2] = [("wired", "Headphone socket"), ("line", "Microphone socket")];
+
+/// A socket with nothing in it.
+fn socket((key, name): (&str, &str)) -> Told {
+    Told {
+        empty: true,
+        name: letters(name),
+        ..device(key)
     }
 }
 
@@ -197,6 +219,7 @@ impl Pretend {
         };
         all.comes("speaker");
         all.comes("mic");
+        all.things.extend(SOCKETS.map(socket));
         all
     }
 
@@ -222,6 +245,7 @@ impl Pretend {
     pub(crate) fn comes(&mut self, key: &str) {
         let told = device(key);
         let pair = told.pair.as_ref().map(|it| string(it));
+        self.things.retain(|it| it.key != told.key);
         self.things.push(told);
         if let Some(pair) = pair.filter(|it| self.find(it).is_none()) {
             self.comes(&pair);
@@ -276,7 +300,7 @@ impl Pretend {
     fn next(&self, kind: Kind) -> Option<String> {
         let usable = |it: &&Told| {
             let headset = it.kind == Kind::Microphone && it.pair.is_some();
-            it.kind == kind && (!headset || self.settings.calls != Some(false))
+            it.kind == kind && !it.empty && (!headset || self.settings.calls != Some(false))
         };
         let found = self.things.iter().find(usable);
         found.map(|it| string(&it.key))
@@ -297,6 +321,9 @@ impl Pretend {
             program.paused |= rests && on.as_deref().is_some_and(went);
         }
         self.things.retain(|it| !went(&string(&it.key)));
+        // Its socket stays.
+        let sockets = SOCKETS.into_iter().filter(|it| it.0 == key);
+        self.things.extend(sockets.map(socket));
         if played {
             self.output = self.next(Kind::Output);
             let mutes = match old.link {

@@ -30,6 +30,7 @@ ids!(FieldId:
     PAUSE = 5, "Pause when the output goes.";
     MUTE_BLUETOOTH = 6, "Mute when a Bluetooth output goes.";
     MUTE_UNPLUGGED = 7, "Mute when an output is unplugged.";
+    SOCKETS = 8, "Show empty sockets.";
 );
 ids!(CommandId:
     LOOK = 0, "Reads everything again.";

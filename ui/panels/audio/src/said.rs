@@ -84,6 +84,12 @@ impl Voice<'_> {
         self.fill(sentence, &[&who])
     }
 
+    /// Is there a microphone that is not an empty socket?
+    fn has_microphone(&self) -> bool {
+        let mut things = self.model.things.iter().map(|it| &it.told);
+        things.any(|it| it.kind == Kind::Microphone && !it.empty)
+    }
+
     /// What is heard of a microphone.
     pub fn hears(&self, microphone: Option<ThingId>) -> Hears {
         let Some(id) = microphone else {
@@ -125,6 +131,9 @@ impl Voice<'_> {
             };
         }
         let plays = model.playing_on(id);
+        if let Some(says) = self.empty_rests(thing) {
+            return says;
+        }
         if !model.is_used(id) {
             let moves = model.would_move(id);
             return if !moves.is_empty() {
@@ -159,6 +168,16 @@ impl Voice<'_> {
         self.many(&plays, "{} plays here", "{} play here")
     }
 
+    /// The same of an empty socket.
+    fn empty_rests(&self, thing: &Thing) -> Option<String> {
+        thing.told.empty.then(|| {
+            self.say(match self.model.is_used(thing.id) {
+                true => "In use · the socket says that it is empty",
+                false => "The socket says that it is empty",
+            })
+        })
+    }
+
     fn microphone_rests(&self, thing: &Thing) -> String {
         let model = self.model;
         let id = thing.id;
@@ -167,6 +186,9 @@ impl Voice<'_> {
             return self.say("Not known whether it is open");
         }
         let open = gate == Gate::Open;
+        if let Some(says) = self.empty_rests(thing).filter(|_| !open) {
+            return says;
+        }
         if !model.whole {
             return self.say(if open {
                 "Microphone open"
@@ -509,6 +531,8 @@ impl Voice<'_> {
                 let on = self.say(if *on { "on" } else { "off" });
                 good(format!("{} {on}", self.say(setting(*which))))
             }
+            Word::Sockets(true) => plain(self.say("Empty sockets are listed")),
+            Word::Sockets(false) => plain(self.say("Empty sockets are not listed")),
             Word::NotDone(doing, of, to) => bad(self.not_done(*doing, &name(of), &name(to), false)),
             Word::NoAnswer(doing, of, to) => bad(self.not_done(*doing, &name(of), &name(to), true)),
             Word::Came(of, true) => plain(with("{} is here · its microphone is shut", of)),
@@ -550,6 +574,7 @@ impl Voice<'_> {
             Why::Shutting => "Shutting already",
             Why::InUse => "In use already",
             Why::NotYet => "The service does not pass this on yet",
+            Why::EmptySocket => "Nothing is plugged in there",
             Why::Ahead => "The sound service has not come so far yet",
             Why::OnlySteps => "The service only knows steps yet: use the arrows",
             Why::IsProgram => "A program: Alt E sends it",
@@ -559,9 +584,7 @@ impl Voice<'_> {
             Why::OnlyPrograms => "Only programs are sent",
             Why::OnlyListens => "It only listens, and plays nothing",
             Why::NoOutput => "No output is here",
-            Why::NoMicrophone if !model.all(Kind::Microphone).is_empty() => {
-                "Call quality is off in the settings"
-            }
+            Why::NoMicrophone if self.has_microphone() => "Call quality is off in the settings",
             Why::NoMicrophone => "No microphone here",
             Why::CallsOff => "Call quality is off in the settings",
             Why::NoLevel => "No level known",

@@ -1,7 +1,7 @@
 //! What the owner wants: why it cannot be done now, or what is asked for it.
 
 use crate::level::{MOST, STEP, louder};
-use crate::model::{ANSWER_MS, Doing, Errand, Goes, Model, READ_MS, Reading, is};
+use crate::model::{ANSWER_MS, Doing, Errand, Goes, Model, READ_MS, Reading, holds, is};
 use crate::news::Turn;
 use crate::seam::{Kind, Link, Now, Setting, ThingId, Want};
 use crate::show::{Why, Word};
@@ -108,7 +108,7 @@ impl Model {
                     Some(Why::NotYet)
                 } else if !thing.told.plays {
                     Some(Why::OnlyListens)
-                } else if self.all(Kind::Output).is_empty() {
+                } else if self.places().is_empty() {
                     Some(Why::NoOutput)
                 } else {
                     busy
@@ -368,7 +368,7 @@ impl Model {
     pub fn goals(&self, id: ThingId) -> Vec<Goes> {
         let mut out = Vec::new();
         out.push(Goes::Follows);
-        let outputs = self.all(Kind::Output);
+        let outputs = self.places();
         let mut i = 0;
         while i < outputs.len() {
             if let Some(output) = outputs.get(i) {
@@ -377,8 +377,15 @@ impl Model {
             i = i.saturating_add(1);
         }
         if let Some(thing) = self.thing(id) {
-            if self.goes(thing) == Goes::Away {
-                out.push(Goes::Away);
+            // It may be kept where nothing is plugged in, or where nothing is.
+            let goes = self.goes(thing);
+            let listed = match goes {
+                Goes::Follows => true,
+                Goes::To(output) => holds(&outputs, output),
+                Goes::Away => false,
+            };
+            if !listed {
+                out.push(goes);
             }
         }
         out
@@ -450,6 +457,10 @@ impl Model {
         let (key, to) = match goes {
             Goes::Follows => (None, Vec::new()),
             Goes::To(output) => match self.thing(output) {
+                Some(thing) if thing.told.empty && !self.is_used(output) => {
+                    turn.say(Word::Why(Why::EmptySocket));
+                    return;
+                }
                 Some(thing) if thing.told.kind == Kind::Output => {
                     (Some(copy(&thing.told.key)), copy(&thing.told.name))
                 }

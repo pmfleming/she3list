@@ -85,8 +85,12 @@ impl Audio {
         let model = &self.model;
         let (art, hue) = portrait_of(thing);
         let mut row = RowData::new(thing.id.0, art, hue, string(&thing.told.name));
+        let empty = thing.told.empty;
         row.live = model.is_used(thing.id);
-        row.lamp = row.live.then_some(Tone::Ok);
+        row.quiet = empty && !row.live;
+        row.lamp = row
+            .live
+            .then_some(if empty { Tone::Warn } else { Tone::Ok });
         let kind = thing.told.kind;
         row.warns = (thing.told.call && kind != Kind::Program).then_some(Sign::Call);
         let pinned = kind == Kind::Program && model.pin(thing) != Pin::None;
@@ -110,6 +114,7 @@ impl Audio {
             End::Unsure(level) => {
                 Fact::Text(format!("{}?", Self::percent(level)).into(), Tone::Warn)
             }
+            End::Empty => Fact::Text(word("Nothing plugged in"), Tone::Plain),
             End::Muted => Fact::Told(Sign::Mute, word("Muted"), Tone::Plain),
             End::Paused => Fact::Told(Sign::Pause, word("Paused"), Tone::Plain),
             End::Gate(Stands::Open) => Fact::Told(Sign::Mic, word("Open"), Tone::Busy),
@@ -252,6 +257,7 @@ impl Audio {
             false => Self::percent(level).to_string(),
         };
         let pin = (is && goal != Goes::Follows).then_some(Sign::Pin);
+        let empty = output.is_some_and(|it| model.thing(it).is_some_and(|it| it.told.empty));
         // At rest only what waits, is silent or is not known. With the marker all of it.
         let note = match goal {
             Goes::Away if marked => Some((pin, word("Not here, it waits"))),
@@ -259,6 +265,7 @@ impl Audio {
             Goes::Follows if output.is_none() => Some((None, word("No output"))),
             Goes::Follows if marked => output.map(|it| (None, self.voice().name(it))),
             Goes::Follows => None,
+            Goes::To(_) if empty => Some((pin, word("Nothing plugged in"))),
             Goes::To(_) if muted => Some((pin.or(Some(Sign::Mute)), word("Muted"))),
             Goes::To(id) if marked => {
                 let more = match () {
@@ -474,7 +481,10 @@ impl Audio {
             return (word("Asked for"), Some(Tone::Warn));
         }
         if !model.is_used(thing.id) {
-            return (word("Not in use"), None);
+            return match thing.told.empty {
+                true => (word("Nothing plugged in"), None),
+                false => (word("Not in use"), None),
+            };
         }
         let output = thing.told.kind == Kind::Output;
         let unsure = if output {
@@ -484,6 +494,9 @@ impl Audio {
         };
         if unsure {
             return (word("In use · not confirmed"), Some(Tone::Warn));
+        }
+        if thing.told.empty {
+            return (word("In use · nothing plugged in"), Some(Tone::Warn));
         }
         let since = model.went.as_ref();
         let since = since.filter(|it| if output { it.output } else { it.microphone });
@@ -619,6 +632,7 @@ impl Looks for Audio {
             CALLS => Sign::Call,
             PAUSE => Sign::Pause,
             MUTE_UNPLUGGED => Sign::Plug,
+            SOCKETS => Sign::Eye,
             _ => Sign::Mute,
         });
         look.page = matches!(id, LEVEL | PLAYS | ROUTE | HEARD);
@@ -720,7 +734,9 @@ impl Looks for Audio {
             return ListLook::Rows(vec![HeadingLook::default()]);
         }
         let heading = |kind: Kind| {
-            let count = self.model.all(kind).len();
+            let listed = self.model.listed();
+            let of = |it: &&ThingId| self.model.kind(**it) == Some(kind);
+            let count = listed.iter().filter(of).count();
             let name = match kind {
                 Kind::Output => "Outputs",
                 Kind::Microphone if count == 1 => "Microphone",
@@ -762,7 +778,7 @@ impl Looks for Audio {
                 blocks: if Self::shows_messages(engine.view().open_tab) {
                     self.messages()
                 } else {
-                    let all = [CALLS, PAUSE, MUTE_BLUETOOTH, MUTE_UNPLUGGED];
+                    let all = [CALLS, PAUSE, MUTE_BLUETOOTH, MUTE_UNPLUGGED, SOCKETS];
                     vec![Block::Card(all.map(Line::Field).into())]
                 },
             };

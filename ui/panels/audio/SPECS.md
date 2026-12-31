@@ -44,6 +44,7 @@ The gallery has a picture of each, `state-audio-<name>`.
 | `app` | A program is being sent to another output | The marker is on the goals. |
 | `appmuted` | A muted program | |
 | `many` | Long names, eight programs | Seven places on a picture; "1 more ↓". The name in the head is cut after two lines, a tip has all of it. |
+| `sockets` | Empty sockets are listed | Two pale rows, "Nothing plugged in". |
 | `search` | Words are looked for, in the narrow list | |
 | `nomatch` | Nothing has these words | |
 | `gone` | The headset in use was switched off | Amber: where the sound is now, and that the microphone is shut. Its row is gone. |
@@ -53,14 +54,14 @@ The gallery has a picture of each, `state-audio-<name>`.
 | `none` | No output | |
 | `today`, `todaymic` | What today's daemon can say and do | Two rows, steps of 5. |
 | `refreshing` | Everything is read again | All stays usable. |
-| `settings` | The settings | Four switches. |
+| `settings` | The settings | Five switches. |
 | `messages` | What the panel has said, the second tab of the settings | |
 | `down` | The daemon does not answer | |
 
 The design has one more, `away`: a headset that is known and not connected. The owner
 decided that only connected devices are listed, so there is no such row. For the same reason
-the group *Not here* is gone, and in the settings *Show not connected* and *Show empty
-sockets*. A socket with nothing in it is a device that is not connected.
+the group *Not here* is gone, and in the settings *Show not connected*. Sockets with nothing
+in them are listed only if the setting *Show empty sockets* is on: see "An empty socket".
 
 ### The line over the list
 
@@ -78,8 +79,8 @@ now.
 
 | Group | Order | Right end |
 |---|---|---|
-| Outputs | the one in use, then those that were there first | the level; "Muted" |
-| Microphone, or Microphones | the same | "Open", "Shut", "Open?", or "Opening", "Shutting" |
+| Outputs | the one in use, then those that were there first, then empty sockets | the level; "Muted"; "Nothing plugged in" |
+| Microphone, or Microphones | the same | "Open", "Shut", "Open?", or "Opening", "Shutting"; "Nothing plugged in" |
 | Programs | those that were there first | the level; "Muted"; "Paused" |
 
 | Sign | Meaning |
@@ -91,6 +92,26 @@ now.
 A level nobody knows is "–". A level that was asked for and not confirmed is amber, with a
 question mark. A group without rows has no heading, but *Outputs* always has one: that
 there is none is worth knowing.
+
+### An empty socket
+
+A socket for headphones or a microphone can say that nothing is in it. While the setting
+*Show empty sockets* is off, and it is at first, such a socket has no row and no words. When
+it is on, it stands after the others of its kind, pale, with "Nothing plugged in".
+
+**What it says is no proof:** some sockets do not notice what is in them. So:
+
+| | |
+|---|---|
+| It can be looked at | Its page is that of any device; the head says "Nothing plugged in". |
+| It can be used | Alt O. The sound goes there, whatever it says. While it is in use it is listed also with the setting off, with an amber dot. |
+| Its level and its mute can be set | As for any device that is not in use. |
+| No program can be sent there | It is not among the goals, and nothing can be pulled onto it, until it is in use. |
+| It is no way back to music quality | Alt N looks for a microphone that is there. |
+| An open microphone in it counts | The switch over the list is about every microphone. It names this one, also without a row, and shuts it; and with a row it says "Open", not "Nothing plugged in". |
+
+When something is plugged in, a device has come, and when it is pulled out it has gone: the
+panel says so, as of any other. Only a socket that stays in use stays the same.
 
 ### More than can be shown
 
@@ -240,7 +261,9 @@ switched off. The panel follows.
 
 *General* has four switches of WirePlumber: *Call quality for earbuds* (off: their
 microphones cannot be used), *Pause when output goes*, *Mute when Bluetooth goes*, *Mute
-when unplugged*. *Messages*, F1, has what the panel has said.
+when unplugged*. A fifth is of the panel: *Show empty sockets*. The daemon hears nothing of
+it, and nobody keeps it yet: it is off again when the shell has been started anew.
+*Messages*, F1, has what the panel has said.
 
 ### The line at the bottom
 
@@ -282,7 +305,7 @@ the programs.
 | What it is called, whole | `Told::name`, `Told::full` | the descriptions | A short name is **missing**: descriptions of built-in devices are long and technical. `node.nick`, or the name of the port, may do. |
 | How it is connected, what it looks like | `Link`, `Shape` | **missing** | From the device: `device.bus`, `device.form-factor`, and the port. |
 | Which are in use | `State::output`, `microphone` | `available`, `input_available` | |
-| Whether a socket is empty | it is not told at all | **missing** | The panel lists only what is connected. The daemon has to leave out ports whose `available` is `no`, and profiles without such a port. |
+| Whether a socket is empty | `Told::empty` | **missing** | Today an empty socket is not told at all. The daemon has to tell every port of a socket (headphones, line, microphone) as a device of its own, with a key that is that of the port and stays the same whether something is in it or not. `empty` is `true` while the port's `available` is `no`; `unknown` is not empty. Other ports that are not available, such as those of a monitor that is off, are left out as before. |
 | The level of an output | `Told::level` | `volume_percent: u8` | Of the output in use. It is cut at 100, so **a level above 100% is told as 100**; it should be told as it is. **While `available` is false, or `error` is set, it is 0 and means nothing**: map it to `None`. |
 | The level of a microphone | `Told::level` | **missing** | |
 | Muted | `Told::muted` | `muted`, `input_muted` | `false` also if nothing is known; map it to `None` when `available` or `input_available` is false. |
@@ -368,6 +391,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.mic.open` | Only the switch over the list opens a microphone, and only the one in use. | P |
 | `audio.mic.again` | A press right after a microphone was shut does not open it. | |
 | `audio.list.here` | Only what is connected has a row, and it has one. | P |
+| `audio.list.empty` | An empty socket has a row only if the setting says so, or while it is in use. No program is sent there and nothing leads there by itself, but it can be used. An open microphone in it is not called shut. | P |
 | `audio.list.order` | The device in use is the first of its kind; the others keep their places. | P |
 | `audio.list.chosen` | The chosen thing is one of those in the list, and there is one whenever the list has any. | P |
 | `audio.list.most` | However much the daemon tells, no more is kept than the bounds of "More than can be shown"; the device in use is always kept, what is left out is counted, and an open microphone among it is not called shut. | |
@@ -389,7 +413,8 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 
 ## 5. Where this differs from the design
 
-What the owner decided is in section 1: no devices that are not connected, two presses for
+What the owner decided is in section 1: no devices that are not connected, empty sockets only
+if a setting says so, two presses for
 quieter, louder and mute, words in their normal colour on an amber ground. Beside that:
 
 | The design | Here | Why |

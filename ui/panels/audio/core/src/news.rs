@@ -61,6 +61,7 @@ fn copy_told(told: &Told) -> Told {
         full: short_copy(&told.full),
         shape: told.shape,
         link: told.link,
+        empty: told.empty && told.kind != Kind::Program,
         level: told.level,
         muted: told.muted,
         pair: copy_key(&told.pair),
@@ -92,6 +93,26 @@ struct Before {
     microphone: Option<ThingId>,
     /// Those that were open.
     open: Vec<ThingId>,
+}
+
+impl Before {
+    /// The number that a thing had. A device that is plugged in, or out, comes and goes,
+    /// though its socket stays: only while it is in use it is the same.
+    fn still(&self, told: &Told, used: bool) -> Option<ThingId> {
+        let Some(id) = with_key(&self.things, told.kind, &told.key) else {
+            return None;
+        };
+        let was_used = is(self.output, id) || is(self.microphone, id);
+        let empty = match was(self, id) {
+            Some(old) => old.told.empty,
+            None => told.empty,
+        };
+        if empty == told.empty || used && was_used {
+            Some(id)
+        } else {
+            None
+        }
+    }
 }
 
 /// How a thing was.
@@ -251,6 +272,7 @@ impl Model {
     fn take_in(&mut self, state: &State, before: &Before) {
         self.rest = Rest::nothing();
         let mut kept = Rest::nothing();
+        let mut empty = Rest::nothing();
         let mut i = 0;
         while i < state.things.len() {
             if let Some(told) = state.things.get(i) {
@@ -264,11 +286,13 @@ impl Model {
                 if told.kind != Kind::Program {
                     room = room.saturating_sub(1);
                 }
+                // An empty socket takes nobody's place.
+                let kept = if told.empty { &mut empty } else { &mut kept };
                 let full = !used && kept.of(told.kind) >= room;
                 if full || told.key.len() > LONGEST_KEY {
                     self.rest.count(told);
                 } else if with_key(&self.things, told.kind, &told.key).is_none() {
-                    let id = match with_key(&before.things, told.kind, &told.key) {
+                    let id = match before.still(told, used) {
                         Some(id) => id,
                         None => {
                             self.last_thing = self.last_thing.saturating_add(1);
@@ -417,7 +441,8 @@ impl Model {
                     Kind::Microphone => self.pair(new),
                     _ => None,
                 };
-                if is_new && new.told.kind != Kind::Program && headset.is_none() {
+                let comes = is_new && !new.told.empty && new.told.kind != Kind::Program;
+                if comes && headset.is_none() {
                     let shut = match self.pair(new) {
                         Some(id) => self.gate(id) == Gate::Shut,
                         None => false,
@@ -588,6 +613,7 @@ impl Model {
         }
         match aim {
             Goes::To(id) if self.kind(id) != Some(Kind::Output) => None,
+            Goes::To(id) if self.goes(thing) != aim && !holds(&self.places(), id) => None,
             // The place where it waits to go is where it goes, once that is here.
             Goes::Away => Some(self.goes(thing)),
             _ => Some(aim),
@@ -623,8 +649,10 @@ impl Model {
 
     /// Something is chosen after the things have changed.
     fn choose_after(&mut self, before: &Before) {
-        if self.this().is_some() {
-            return;
+        if let Some(thing) = self.this() {
+            if self.is_listed(thing) {
+                return;
+            }
         }
         let mut microphone = false;
         if let Some(chosen) = self.chosen {
@@ -636,8 +664,8 @@ impl Model {
             self.first()
         };
         if next.is_none() {
-            next = match self.things.get(0) {
-                Some(thing) => Some(thing.id),
+            next = match self.listed().get(0) {
+                Some(id) => Some(*id),
                 None => None,
             };
         }
@@ -897,11 +925,13 @@ impl Model {
     fn rank(&self, thing: &Thing) -> u32 {
         let kind = match thing.told.kind {
             Kind::Output => 0,
-            Kind::Microphone => 2,
-            Kind::Program => 4,
+            Kind::Microphone => 3,
+            Kind::Program => 6,
         };
         if self.is_used(thing.id) || thing.told.kind == Kind::Program {
             kind
+        } else if thing.told.empty {
+            kind.saturating_add(2)
         } else {
             kind.saturating_add(1)
         }
@@ -918,7 +948,11 @@ impl Model {
     /// Another thing is chosen. Nothing stays in the hand.
     pub fn choose(&mut self, now: Now, id: ThingId) -> Turn {
         let mut turn = self.pass(now);
-        if is(self.chosen, id) || self.thing(id).is_none() {
+        let listed = match self.thing(id) {
+            Some(thing) => self.is_listed(thing),
+            None => false,
+        };
+        if is(self.chosen, id) || !listed {
             return turn;
         }
         self.bring_back(&mut turn);
@@ -940,13 +974,36 @@ impl Model {
     pub fn open(&mut self, now: Now) -> Turn {
         let mut turn = self.pass(now);
         self.bring_back(&mut turn);
-        let first = match (self.first(), self.things.get(0)) {
-            (Some(id), _) => Some(id),
-            (None, Some(thing)) => Some(thing.id),
-            (None, None) => None,
-        };
+        let first = self.first_listed();
         self.choose_quietly(first);
         self.went = None;
+        turn
+    }
+
+    /// The first thing that is chosen by itself.
+    fn first_listed(&self) -> Option<ThingId> {
+        match (self.first(), self.listed().get(0)) {
+            (Some(id), _) => Some(id),
+            (None, Some(id)) => Some(*id),
+            (None, None) => None,
+        }
+    }
+
+    /// The owner wants to see empty sockets, or not. If the chosen one loses its row by
+    /// that, the panel is where it opens.
+    pub fn show_sockets(&mut self, now: Now, on: bool) -> Turn {
+        let mut turn = self.pass(now);
+        self.sockets = on;
+        turn.say(Word::Sockets(on));
+        let listed = match self.this() {
+            Some(thing) => self.is_listed(thing),
+            None => false,
+        };
+        if !listed {
+            self.bring_back(&mut turn);
+            let first = self.first_listed();
+            self.choose_quietly(first);
+        }
         turn
     }
 }

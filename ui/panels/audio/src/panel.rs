@@ -426,6 +426,7 @@ impl Audio {
             gate,
             is(used, "in use"),
             is(muted && gate.is_empty(), "muted"),
+            is(told.empty, "empty socket nothing plugged in"),
             is(told.paused, "paused"),
             is(told.call, "call quality"),
             is(program && told.plays && stays, "stays"),
@@ -469,7 +470,9 @@ impl Audio {
         if self.home() != MAIN {
             return Vec::new();
         }
-        self.model.things.iter().map(|it| self.row_of(it)).collect()
+        let listed = self.model.things.iter();
+        let listed = listed.filter(|it| self.model.is_listed(it));
+        listed.map(|it| self.row_of(it)).collect()
     }
 
     fn shown(rows: &[Row]) -> Shown {
@@ -702,6 +705,9 @@ impl Audio {
                 _ => self.model.muted(id).map(|it| !it),
             };
         }
+        if field == SOCKETS {
+            return Some(self.model.sockets);
+        }
         let setting = setting_of(field)?;
         match doing {
             Some(Doing::Setting(which, on)) if which == setting => Some(on),
@@ -802,7 +808,11 @@ impl Audio {
             let off = self.why_for_long(Wish::Set(setting, is != Some(true)));
             (id, setting, is, off)
         });
+        let sockets = self.model.sockets;
+        let whole = self.model.whole || self.home() != MAIN;
+        let not_yet = (!whole).then(|| self.voice().why(Why::NotYet));
         let w = &mut self.words;
+        let not_yet = not_yet.map(|it| w.keep(it));
         view.tabs = vec![
             tab(w, GENERAL, Chord::None, "General", None),
             tab(w, MESSAGES, Chord::F(1), "Messages", None),
@@ -820,6 +830,12 @@ impl Audio {
                 it
             })
             .collect();
+        let zone = Zone::Tab(GENERAL);
+        let mut it = field(w, SOCKETS, "Show empty sockets", zone, switch(sockets))
+            .off(not_yet)
+            .help(w, "Grey, after the others of their kind");
+        it.acts = true;
+        view.fields.push(it);
     }
 
     // ---- What happens ----
@@ -1049,7 +1065,8 @@ impl Audio {
             Some(Act::Put(id, Value::Switch(on)))
         };
         if self.state == PREFS {
-            return SETTINGS.iter().filter_map(|(id, _)| put(*id)).collect();
+            let all = SETTINGS.iter().map(|(id, _)| *id).chain([SOCKETS]);
+            return all.filter_map(put).collect();
         }
         if self.here(self.state).is_none() {
             return Vec::new();
@@ -1176,6 +1193,10 @@ impl Audio {
         };
         if let (Some(setting), Some(on)) = (setting_of(id), to) {
             return self.wish(Wish::Set(setting, on));
+        }
+        if let (SOCKETS, Some(on)) = (id, to) {
+            let turn = self.model.show_sockets(self.now(), on);
+            return self.after(vec![turn]);
         }
         if id == HEARD {
             return match self.stands(HEARD) == to {
@@ -1326,6 +1347,7 @@ impl Audio {
         };
         output.told.kind == Kind::Output
             && model.goes(thing) != Goes::To(output.id)
+            && model.places().contains(&output.id)
             && model.why_not(Wish::Send, program).is_none()
     }
 
