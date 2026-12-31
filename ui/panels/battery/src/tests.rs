@@ -16,6 +16,7 @@ use gpui::{
     AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
     VisualTestContext, point, px, size,
 };
+use kit::tokens::DARK;
 use kit_core::core::engine::Focus;
 use kit_core::core::field::Control;
 use kit_core::core::ids::{FieldId, Label, StateId};
@@ -965,6 +966,30 @@ fn an_open_choice_offers_nothing_that_is_gone() {
     };
     let asked = desk.asked();
     assert!(!asked.iter().any(modes), "{asked:?}");
+}
+
+/// The time that was not saved is red on the line it was meant for, and on no other.
+#[test]
+fn a_refused_time_is_red_where_it_was_set() {
+    let stands = ["20 min", "15 min"];
+    for (plugged, id) in [(false, ON_BATTERY), (true, PLUGGED)] {
+        let mut desk = Desk::with("idle=20+40/15+45");
+        desk.click("row-5").keys("right");
+        desk.daemon.borrow_mut().mute = true;
+        desk.mark(id).keys("enter 4 5 enter");
+        assert_eq!(desk.asked().len(), 1);
+        desk.answer(Reply::Refused);
+        let red = |on| {
+            desk.look(|it| {
+                let lane = sleep::lane(it.panel().voice(), on, false, &DARK).unwrap();
+                (lane.first.wrong, lane.first.name.to_string())
+            })
+        };
+        assert_eq!(red(plugged), (true, "45 min".into()));
+        assert_eq!(red(!plugged), (false, stands[usize::from(!plugged)].into()));
+        let still = ["20 min and 1 h", "15 min and 1 h"][usize::from(plugged)];
+        assert_eq!(desk.says(), format!("Not saved · still {still}"));
+    }
 }
 
 /// A field that the daemon refuses goes back to what holds, also where the marker is.

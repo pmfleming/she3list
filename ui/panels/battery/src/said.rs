@@ -556,9 +556,14 @@ impl Voice<'_> {
         })
     }
 
-    /// The two idle times that count now: "30 min and 1 h".
-    fn times(&self) -> String {
-        let span = self.model.times_now();
+    /// The two idle times that stay when these are not saved: "30 min and 1 h". Those of the
+    /// line that was changed, or else those that count now.
+    fn times(&self, not: &Idle) -> String {
+        let span = match self.model.times() {
+            Some(it) if it.battery != not.battery => Some(it.battery),
+            Some(it) if it.plugged != not.plugged => Some(it.plugged),
+            _ => self.model.times_now(),
+        };
         let span = span.map(|span| battery_core::idle::pair(&span));
         let (first, second) = span.map_or((0, 0), |it| (it.suspend, total(it)));
         self.fill("{} and {}", &[&self.after(first), &self.after(second)])
@@ -572,8 +577,8 @@ impl Voice<'_> {
                 let still = self.fill("still {}", &[&self.between(keeps)]);
                 self.both(self.say("Not set"), still)
             }
-            Want::Idle(_) => {
-                let still = self.fill("still {}", &[&self.times()]);
+            Want::Idle(idle) => {
+                let still = self.fill("still {}", &[&self.times(&idle)]);
                 self.both(self.say("Not saved"), still)
             }
             Want::Mode(mode) => {
@@ -1456,8 +1461,8 @@ impl Voice<'_> {
                 let left = self.fill("Limits left at {}", &[&self.between(keeps)]);
                 (left, Tone::Plain)
             }
-            Word::Dropped(Want::Idle(_), _) => {
-                (self.fill("Still {}", &[&self.times()]), Tone::Plain)
+            Word::Dropped(Want::Idle(idle), _) => {
+                (self.fill("Still {}", &[&self.times(&idle)]), Tone::Plain)
             }
             Word::Dropped(..) => (self.say("Dropped"), Tone::Plain),
             Word::Took(resume, stop) => {

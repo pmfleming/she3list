@@ -127,7 +127,9 @@ pub fn lane(voice: Voice, plugged: bool, off: bool, colours: &Palette) -> Option
     // What the hand has goes on the line, unless it cannot be; then only its numbers are
     // shown, in red. The same with what was not saved.
     let failed = model.failed(Kind::Idle).and_then(|it| match it.want {
-        Want::Idle(idle) if !plugged && held.is_none() => Some(pair(&idle.battery)),
+        Want::Idle(_) if held.is_some() => None,
+        Want::Idle(idle) if plugged => Some(pair(&idle.plugged)),
+        Want::Idle(idle) => Some(pair(&idle.battery)),
         _ => None,
     });
     let (on, no) = match held {
