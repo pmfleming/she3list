@@ -411,33 +411,47 @@ impl Engine {
 
     /// Does what is left to do, until the engine has to wait or is done.
     fn go_on(&mut self) {
-        loop {
-            match self.todo.pop() {
-                Some(Then::Drawing(state)) => {
-                    self.todo.push(Then::Drawing(state));
-                    return;
+        while self.go_one_step() {}
+    }
+
+    /// Does what comes next. False if there is nothing left, or if the panel
+    /// has to answer first.
+    fn go_one_step(&mut self) -> bool {
+        match self.todo.pop() {
+            Some(Then::Drawing(state)) => {
+                self.todo.push(Then::Drawing(state));
+                return false;
+            }
+            Some(Then::Answer) => {
+                self.todo.push(Then::Answer);
+                return false;
+            }
+            Some(then) => self.then(then),
+            None => {
+                if self.after.is_empty() {
+                    self.choose_all();
+                    return false;
                 }
-                Some(Then::Answer) => {
-                    self.todo.push(Then::Answer);
-                    return;
-                }
-                Some(then) => self.then(then),
-                None => {
-                    if self.after.is_empty() {
-                        self.choose_all();
-                        return;
-                    }
-                    // What was put off until the rest is done, oldest first.
-                    self.put_back();
-                }
+                // What was put off until the rest is done, oldest first.
+                self.put_back();
             }
         }
+        true
     }
 
     /// What was put off comes back, so that the oldest is done first.
     fn put_back(&mut self) {
-        while let Some(then) = self.after.pop() {
-            self.todo.push(then);
+        while self.put_one_back() {}
+    }
+
+    /// Moves the last of what was put off. False if there is none.
+    fn put_one_back(&mut self) -> bool {
+        match self.after.pop() {
+            Some(then) => {
+                self.todo.push(then);
+                true
+            }
+            None => false,
         }
     }
 

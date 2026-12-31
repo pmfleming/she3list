@@ -2,7 +2,7 @@
 
 use super::{Effect, Engine, Focus, Goto, Label, Memory, Say, StateId, Tone, View};
 use crate::core::field::{Field, Zone};
-use crate::core::find::Row;
+use crate::core::find::{Row, show_all};
 use crate::core::input::Act;
 use crate::core::memory::Owner;
 use crate::core::plain::is;
@@ -205,14 +205,7 @@ impl Engine {
     /// The rows changed where they stand.
     fn new_rows(&mut self, rows: Vec<Row>) {
         self.view.rows = rows;
-        let mut i = 0;
-        while i < self.view.rows.len() {
-            if let Some(r) = self.view.rows.get_mut(i) {
-                r.place = i;
-                r.hidden = false;
-            }
-            i = i.saturating_add(1);
-        }
+        show_all(&mut self.view.rows);
         if let Some(id) = self.selected {
             if self.view.row_place(id).is_none() {
                 self.selected = None;
@@ -305,22 +298,29 @@ impl Engine {
         let mut i = 0;
         while i < new.len() {
             if let Some(n) = new.get(i) {
-                let follows = match n.place {
-                    Place::Question => false,
-                    Place::Bar => bar,
-                    _ => true,
-                };
-                if follows && n.holding.is_none() {
-                    if let Some(place) = self.view.command_place(n.id) {
-                        if let Some(c) = self.view.commands.get_mut(place) {
-                            if c.holding.is_none() {
-                                *c = *n;
-                            }
-                        }
-                    }
-                }
+                self.follow_command(*n, bar);
             }
             i = i.saturating_add(1);
+        }
+    }
+
+    /// One command takes over how it is drawn now.
+    fn follow_command(&mut self, new: Command, bar: bool) {
+        let follows = match new.place {
+            Place::Question => false,
+            Place::Bar => bar,
+            _ => true,
+        };
+        if !follows || new.holding.is_some() {
+            return;
+        }
+        let Some(place) = self.view.command_place(new.id) else {
+            return;
+        };
+        if let Some(c) = self.view.commands.get_mut(place) {
+            if c.holding.is_none() {
+                *c = new;
+            }
         }
     }
 

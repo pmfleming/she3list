@@ -80,47 +80,59 @@ impl Engine {
     /// Time goes on to `time`. What is due happens in its order, each at its
     /// own moment.
     pub(super) fn until(&mut self, time: u64) {
-        loop {
-            let (at, due) = match self.due() {
-                Some((at, due)) if at <= time => (at, due),
-                _ => {
-                    if time > self.now {
-                        self.now = time;
-                    }
-                    return;
+        while self.next_until(time) {}
+    }
+
+    /// Lets the next thing happen that is due by `time`. False if there is
+    /// none, or if the panel has to hear of it first.
+    fn next_until(&mut self, time: u64) -> bool {
+        let (at, due) = match self.due() {
+            Some((at, due)) if at <= time => (at, due),
+            _ => {
+                if time > self.now {
+                    self.now = time;
                 }
-            };
-            self.now = at;
-            match due {
-                Due::Begun => self.begun(),
-                Due::Done(i) => self.done(i),
-                Due::Word => self.word = None,
-                Due::Second => {
-                    if self.second(time) {
-                        // The panel hears of it first, then time goes on.
-                        self.todo.push(Then::Until(time));
-                        self.todo.push(Then::TimeIsUp);
-                        self.todo.push(Then::Answer);
-                        self.tell(Effect::TimeUp);
-                        return;
-                    }
+                return false;
+            }
+        };
+        self.now = at;
+        match due {
+            Due::Begun => self.begun(),
+            Due::Done(i) => self.done(i),
+            Due::Word => self.word = None,
+            Due::Second => {
+                if self.second(time) {
+                    // The panel hears of it first, then time goes on.
+                    self.todo.push(Then::Until(time));
+                    self.todo.push(Then::TimeIsUp);
+                    self.todo.push(Then::Answer);
+                    self.tell(Effect::TimeUp);
+                    return false;
                 }
             }
         }
+        true
     }
 
     /// Queued saves whose turn it is now no longer wait.
     fn begun(&mut self) {
         let mut i = 0;
         while i < self.memory.busy.len() {
-            if let Some((owner, field)) = self.whose_turn(i) {
-                if let Some(place) = self.owned_field(owner, field) {
-                    if let Some(f) = self.view.fields.get_mut(place) {
-                        f.waits = false;
-                    }
-                }
-            }
+            self.begin_save(i);
             i = i.saturating_add(1);
+        }
+    }
+
+    /// Ends the wait of one save if its turn has come.
+    fn begin_save(&mut self, i: usize) {
+        let Some((owner, field)) = self.whose_turn(i) else {
+            return;
+        };
+        let Some(place) = self.owned_field(owner, field) else {
+            return;
+        };
+        if let Some(f) = self.view.fields.get_mut(place) {
+            f.waits = false;
         }
     }
 

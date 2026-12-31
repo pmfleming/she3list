@@ -3,9 +3,10 @@
 use super::{
     Behind, Counting, Effect, Engine, Focus, Goto, Say, Selection, StateId, Then, Tone, View, WasAt,
 };
-use crate::core::field::Zone;
+use crate::core::field::{Value, Zone};
+use crate::core::find::show_all;
 use crate::core::ids::FieldId;
-use crate::core::memory::Carried;
+use crate::core::memory::{Carried, Owner};
 use crate::core::plain::{at, is};
 use crate::core::text::copy;
 use crate::core::view::{Service, Shape};
@@ -235,14 +236,7 @@ impl Engine {
 
     /// Finds the selected row of this drawing.
     fn draw_rows(&mut self) {
-        let mut i = 0;
-        while i < self.view.rows.len() {
-            if let Some(r) = self.view.rows.get_mut(i) {
-                r.hidden = false;
-                r.place = i;
-            }
-            i = i.saturating_add(1);
-        }
+        show_all(&mut self.view.rows);
         self.selected = match self.view.selected {
             Some(id) if self.view.row_place(id).is_some() => Some(id),
             _ => None,
@@ -303,25 +297,41 @@ impl Engine {
         let settings = self.in_settings();
         let mut i = 0;
         while i < self.view.fields.len() {
-            if let Some(f) = self.view.fields.get_mut(i) {
-                f.good = None;
-                f.fresh = false;
-                if f.zone != Zone::Question {
-                    let value = if settings && is(self.panel.only, f.id) {
-                        Some(super::edit::kind_value(self.memory.only))
-                    } else {
-                        self.memory.value(owner, f.id)
-                    };
-                    if let Some(v) = value {
-                        f.control.put(v);
-                        f.mixed = false;
-                    }
-                    if self.memory.busy_place(owner, f.id).is_some() {
-                        f.saving = true;
-                    }
-                }
-            }
+            self.fill_field(i, owner, settings);
             i = i.saturating_add(1);
+        }
+    }
+
+    /// What the field with this name holds since it was last saved.
+    fn kept(&self, owner: Owner, id: FieldId, settings: bool) -> Option<Value> {
+        if settings && is(self.panel.only, id) {
+            return Some(super::edit::kind_value(self.memory.only));
+        }
+        self.memory.value(owner, id)
+    }
+
+    /// Fills one field.
+    fn fill_field(&mut self, place: usize, owner: Owner, settings: bool) {
+        let Some(f) = self.view.fields.get(place) else {
+            return;
+        };
+        let id = f.id;
+        let asks = f.zone == Zone::Question;
+        let value = self.kept(owner, id, settings);
+        let saving = self.memory.busy_place(owner, id).is_some();
+        if let Some(f) = self.view.fields.get_mut(place) {
+            f.good = None;
+            f.fresh = false;
+            if asks {
+                return;
+            }
+            if let Some(v) = value {
+                f.control.put(v);
+                f.mixed = false;
+            }
+            if saving {
+                f.saving = true;
+            }
         }
     }
 
@@ -330,14 +340,23 @@ impl Engine {
         let owner = self.owner();
         let mut i = 0;
         while i < self.view.commands.len() {
-            if let Some(c) = self.view.commands.get_mut(i) {
-                if let Some(h) = &mut c.holding {
-                    if let Some(on) = self.memory.is_pressed(owner, c.id) {
-                        h.on = on;
-                    }
-                }
-            }
+            self.fill_command(i, owner);
             i = i.saturating_add(1);
+        }
+    }
+
+    /// Sets one command that holds.
+    fn fill_command(&mut self, place: usize, owner: Owner) {
+        let Some(c) = at(&self.view.commands, place) else {
+            return;
+        };
+        let Some(on) = self.memory.is_pressed(owner, c.id) else {
+            return;
+        };
+        if let Some(c) = self.view.commands.get_mut(place) {
+            if let Some(h) = &mut c.holding {
+                h.on = on;
+            }
         }
     }
 

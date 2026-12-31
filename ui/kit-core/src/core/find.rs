@@ -104,6 +104,18 @@ pub fn is_shown(row: &Row, ask: Ask) -> bool {
     kind && row.allowed && all_find(row, ask.words)
 }
 
+/// Shows all rows, and numbers them in the panel's order.
+pub fn show_all(rows: &mut [Row]) {
+    let mut i = 0;
+    while i < rows.len() {
+        if let Some(r) = rows.get_mut(i) {
+            r.place = i;
+            r.hidden = false;
+        }
+        i = i.saturating_add(1);
+    }
+}
+
 /// Hides and shows the rows. Returns how many are shown.
 pub fn sift(rows: &mut [Row], ask: Ask) -> usize {
     let mut shown: usize = 0;

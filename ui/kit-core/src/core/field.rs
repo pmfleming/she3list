@@ -575,6 +575,15 @@ impl Control {
         }
     }
 
+    /// Takes hold of the part of an address that is wrong.
+    pub fn hold_wrong_part(&mut self) {
+        if let Control::Address { parts, held, .. } = self {
+            if let Some(part) = wrong_part(parts) {
+                *held = part;
+            }
+        }
+    }
+
     /// A key while the field is edited. `fresh` is true until something is
     /// typed: then the first digit takes the place of the old value.
     pub fn key(&mut self, key: FieldKey, shift: bool, fresh: &mut bool) -> Took {

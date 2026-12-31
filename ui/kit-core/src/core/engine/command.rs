@@ -1,7 +1,7 @@
 //! Running commands, by key, by Enter or by hand.
 
 use super::{Effect, Engine, Focus, Goto, Label, Left, Say, StateId, Then, Tone};
-use crate::core::field::{Control, Value, Zone, copied, wrong_part};
+use crate::core::field::{Value, Zone, copied};
 use crate::core::ids::CommandId;
 use crate::core::plain::{around, at, is, place_in};
 use crate::core::text::Letter;
@@ -439,23 +439,27 @@ impl Engine {
     /// If a field of the question holds a wrong value, the act is refused and
     /// the marker goes there.
     pub(super) fn refuse(&mut self) -> bool {
+        let Some(place) = self.first_wrong() else {
+            return false;
+        };
+        self.edit = None;
+        self.enter(place);
+        if let Some(f) = self.view.fields.get_mut(place) {
+            f.control.hold_wrong_part();
+        }
+        true
+    }
+
+    /// The first field of the question that holds a wrong value.
+    fn first_wrong(&self) -> Option<usize> {
         let mut i = 0;
         while i < self.view.fields.len() {
             if self.asks_and_is_wrong(i) {
-                self.edit = None;
-                self.enter(i);
-                if let Some(f) = self.view.fields.get_mut(i) {
-                    if let Control::Address { parts, held, .. } = &mut f.control {
-                        if let Some(part) = wrong_part(parts) {
-                            *held = part;
-                        }
-                    }
-                }
-                return true;
+                return Some(i);
             }
             i = i.saturating_add(1);
         }
-        false
+        None
     }
 
     /// Opens a tab, or says why it sleeps.
