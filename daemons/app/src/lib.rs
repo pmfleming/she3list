@@ -23,3 +23,5 @@ pub mod service;
 pub mod settings;
 pub mod software;
 mod store_recovery;
+#[cfg(test)]
+mod wire_text;
