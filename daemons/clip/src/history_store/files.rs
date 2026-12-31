@@ -10,7 +10,7 @@ use std::{
 };
 
 /// What this engine and SQLite may keep beside the database file. Of these, the daemon's own
-/// engine writes only the first.
+/// engine writes only the first. A wipe removes them all, and a reset takes them all along.
 pub(super) const SIDECARS: [&str; 4] = ["-wal", "-shm", "-tshm", "-journal"];
 
 pub(super) fn private_file(path: &Path, create_new: bool) -> BackendResult<File> {
