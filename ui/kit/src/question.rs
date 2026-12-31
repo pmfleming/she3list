@@ -1,6 +1,7 @@
 //! A question over a panel: a picture, one sentence, perhaps a few fields, and
 //! two buttons.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
@@ -67,6 +68,8 @@ impl RenderOnce for Picture {
         };
         // A countdown stands in the middle and has more room.
         let counts = self.pieces.iter().any(|it| matches!(it, Piece::Left(..)));
+        // Pictures with words under them are larger, and so is what stands between them.
+        let named = self.pieces.iter().any(|it| matches!(it, Piece::Named(..)));
         let pieces = self.pieces.into_iter().map(|piece| match piece {
             Piece::Plain(icon) => icon.draw(plain, colours.ink),
             Piece::Tile(icon, hue) => {
@@ -92,6 +95,10 @@ impl RenderOnce for Picture {
                 .child(sign(name, px(28.), colours.ink_faint))
                 .into_any_element(),
             Piece::Link(hue) => dots(hue.rgba()).into_any_element(),
+            Piece::Into if named => div()
+                .mb(NAMED_LINE)
+                .child(sign(Sign::Arrow, px(44.), colours.ink_soft))
+                .into_any_element(),
             Piece::Into => sign(Sign::Arrow, px(24.), colours.ink_soft).into_any_element(),
             Piece::Cut => {
                 let line = || {
@@ -131,11 +138,27 @@ impl RenderOnce for Picture {
                 .flex_col()
                 .flex_none()
                 .items_center()
-                .gap(px(4.))
-                .child(icon.draw(px(84.), colours.ink))
                 .child(
                     div()
-                        .text(text::ROW_LIVE)
+                        .flex()
+                        .items_center()
+                        .h(NAMED_HIGH)
+                        // A battery is narrow and stands in a square.
+                        .child(icon.draw(
+                            match icon {
+                                Icon::Cell(_) => NAMED_HIGH,
+                                _ => px(62.),
+                            },
+                            colours.ink,
+                        )),
+                )
+                .child(
+                    div()
+                        .text(TextSpec {
+                            size: px(13.),
+                            line: NAMED_LINE,
+                            ..text::ROW_LIVE
+                        })
                         .text_color(colours.ink)
                         .child(words),
                 )
@@ -144,11 +167,20 @@ impl RenderOnce for Picture {
         div()
             .flex()
             .items_center()
-            .gap(px(if counts { 18. } else { 10. }))
+            .gap(px(match (counts, named) {
+                (true, _) => 18.,
+                (_, true) => 2.,
+                _ => 10.,
+            }))
             .min_h(px(if counts { 76. } else { 72. }))
+            .when(named, |all| all.pt(px(14.)).pb(px(12.)))
             .children(pieces.collect::<Vec<_>>())
     }
 }
+
+/// How high a picture with words under it is, and how high these are.
+const NAMED_HIGH: gpui::Pixels = px(92.);
+const NAMED_LINE: gpui::Pixels = px(18.);
 
 fn size_of_cross() -> gpui::Pixels {
     px(28.)
