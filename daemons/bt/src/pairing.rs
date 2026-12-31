@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -132,6 +132,8 @@ pub struct PairingBroker {
     identities: Arc<DeviceIdentityRegistry>,
     prompt_timeout: Duration,
     tasks: crate::task::TaskGroup,
+    /// Set before the prompts are cancelled, and looked at with the lock on them held.
+    closed: AtomicBool,
 }
 
 impl PairingBroker {
@@ -152,6 +154,7 @@ impl PairingBroker {
             identities,
             prompt_timeout,
             tasks: crate::task::TaskGroup::default(),
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -191,8 +194,10 @@ impl PairingBroker {
         }
     }
 
-    /// Tells BlueZ that nobody will answer, and forgets the deadlines of the prompts.
+    /// Tells BlueZ that nobody will answer, and forgets the deadlines of the prompts. Those
+    /// that still come are refused.
     pub(crate) async fn shutdown(&self) {
+        self.closed.store(true, Ordering::SeqCst);
         self.cancel_all("bluez-unavailable");
         self.tasks.shutdown().await;
     }
@@ -269,9 +274,11 @@ impl PairingBroker {
     ) -> ReqResult<T> {
         let (sender, receiver) = oneshot::channel();
         let id = self.insert_request(kind, &adapter, device, pending(sender), value, service);
-        self.wait_for_response(id, receiver).await
+        self.wait_for_response(id.ok_or(ReqError::Canceled)?, receiver)
+            .await
     }
 
+    /// Nothing if nobody would answer any more.
     fn insert_request(
         self: &Arc<Self>,
         kind: &'static str,
@@ -280,7 +287,7 @@ impl PairingBroker {
         pending: PendingResponse,
         value: Option<String>,
         service: Option<String>,
-    ) -> String {
+    ) -> Option<String> {
         let id = format!("pairing-{}", self.sequence.fetch_add(1, Ordering::Relaxed));
         let event = PairingEvent {
             event: event::REQUESTED.into(),
@@ -295,19 +302,20 @@ impl PairingBroker {
             timeout_ms: self.prompt_timeout.as_millis() as u64,
         };
         tracing::info!(request_id = %id, %kind, device_key = %event.device_key, timeout_ms = event.timeout_ms, "pairing request started");
-        self.pending
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .insert(
-                id.clone(),
-                PendingRequest {
-                    response: pending,
-                    event: event.clone(),
-                },
-            );
+        let request = PendingRequest {
+            response: pending,
+            event: event.clone(),
+        };
+        {
+            let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
+            if self.closed.load(Ordering::SeqCst) {
+                return None;
+            }
+            pending.insert(id.clone(), request);
+        }
         self.emit(event);
         self.schedule_timeout(id.clone());
-        id
+        Some(id)
     }
 
     /// A passkey question nobody answers; dropping the future takes it back.
@@ -316,7 +324,7 @@ impl PairingBroker {
         let (sender, receiver) = oneshot::channel();
         let pending = PendingResponse::Passkey(sender);
         let id = self.insert_request("passkey", "hci0", Address::any(), pending, None, None);
-        self.wait_for_response(id, receiver)
+        self.wait_for_response(id.unwrap(), receiver)
     }
 
     async fn wait_for_response<T>(
@@ -361,7 +369,7 @@ impl PairingBroker {
         device: Address,
         value: String,
         entered: Option<u16>,
-    ) -> String {
+    ) -> Option<String> {
         let id = format!(
             "pairing-display-{}",
             self.sequence.fetch_add(1, Ordering::Relaxed)
@@ -381,11 +389,14 @@ impl PairingBroker {
             timeout_ms: 0,
         };
         let mut displays = self.displays.lock().unwrap_or_else(|p| p.into_inner());
+        if self.closed.load(Ordering::SeqCst) {
+            return None;
+        }
         displays.retain(|_, old| old.device_key != event.device_key || old.kind != event.kind);
         displays.insert(id.clone(), event.clone());
         drop(displays);
         self.emit(event);
-        id
+        Some(id)
     }
 
     fn cancelled(
@@ -461,7 +472,9 @@ fn begin_display(
     value: (String, Option<u16>),
     cancel: oneshot::Receiver<()>,
 ) -> ReqResult<()> {
-    let id = broker.display(kind, &adapter, device, value.0, value.1);
+    let id = broker
+        .display(kind, &adapter, device, value.0, value.1)
+        .ok_or(ReqError::Canceled)?;
     let ended = Arc::clone(&broker);
     broker.tasks.spawn("pairing-display", async move {
         let _ = cancel.await;
@@ -593,6 +606,27 @@ mod tests {
         assert_eq!(request.await.unwrap(), Ok(123));
     }
 
+    /// BlueZ knows the agent for a moment longer than somebody would answer.
+    #[tokio::test]
+    async fn a_prompt_after_the_shutdown_is_refused_at_once() {
+        let broker = PairingBroker::new(DeviceIdentityRegistry::in_memory());
+        broker.shutdown().await;
+        let (mut events, request) = confirmation_request(&broker, Some("123456".into()));
+        let answer = tokio::time::timeout(Duration::from_secs(5), request).await;
+        assert_eq!(answer.unwrap().unwrap(), Err(ReqError::Canceled));
+        let shown = super::begin_display(
+            Arc::clone(&broker),
+            "display-pin",
+            "hci0".into(),
+            bluer::Address::default(),
+            ("000123".into(), None),
+            tokio::sync::oneshot::channel().1,
+        );
+        assert_eq!(shown, Err(ReqError::Canceled));
+        assert!(broker.pending_events().is_empty());
+        assert!(events.try_recv().is_err());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn interrupted_pairing_clears_secrets_emits_once_and_rejects_late_answers() {
         for reason in ["bluez-cancelled", "timeout", "bluez-unavailable"] {
@@ -604,13 +638,14 @@ mod tests {
             let requested = events.recv().await.unwrap();
             let mut expected = vec![requested.request_id.clone()];
             if reason == "bluez-unavailable" {
-                expected.push(broker.display(
+                let display = broker.display(
                     "display-pin",
                     "hci0",
                     "AA:BB:CC:DD:EE:FF".parse().unwrap(),
                     "secret".into(),
                     None,
-                ));
+                );
+                expected.push(display.unwrap());
                 assert_eq!(events.recv().await.unwrap().event, "display");
                 broker.cancel_all(reason);
             }
