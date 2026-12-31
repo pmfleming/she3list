@@ -7,19 +7,36 @@
 //! uses tokio only on a thread inside a tokio runtime (`ui/platform/tests/bus.rs`
 //! runs in both builds), and harmful in the crates GPUI has its own D-Bus from.
 
+use std::path::Path;
 use std::process::Command;
 
-fn tree(options: &[&str]) -> String {
+fn cargo(arguments: &[&str]) -> String {
     let output = Command::new(env!("CARGO"))
-        .args(["tree", "--offline", "--locked", "--prefix=none"])
-        .args(["--format={p} [{f}]"])
-        .args(options)
+        .args(arguments)
+        .args(["--offline", "--locked"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
-        .expect("cargo tree");
+        .expect("cargo");
     let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "cargo tree: {errors}");
+    assert!(output.status.success(), "cargo {arguments:?}: {errors}");
     String::from_utf8(output.stdout).unwrap()
+}
+
+fn tree(options: &[&str]) -> String {
+    cargo(&[&["tree", "--prefix=none", "--format={p} [{f}]"], options].concat())
+}
+
+/// The members of the workspace below one of its folders, so that a new crate is
+/// checked without anybody thinking of it.
+fn members(folder: &str) -> Vec<String> {
+    let metadata = cargo(&["metadata", "--format-version=1", "--no-deps"]);
+    let metadata: serde_json::Value = serde_json::from_str(&metadata).unwrap();
+    let folder = Path::new(metadata["workspace_root"].as_str().unwrap()).join(folder);
+    let packages = metadata["packages"].as_array().unwrap().iter();
+    packages
+        .filter(|it| Path::new(it["manifest_path"].as_str().unwrap()).starts_with(&folder))
+        .map(|it| it["name"].as_str().unwrap().to_owned())
+        .collect()
 }
 
 fn has_tokio(tree: &str) -> bool {
@@ -30,9 +47,12 @@ fn has_tokio(tree: &str) -> bool {
 /// Its tests included.
 #[test]
 fn no_crate_of_the_shell_has_tokio() {
-    for package in ["platform", "kit", "frame", "sample", "gallery", "shell"] {
+    let packages = members("ui");
+    for known in ["shell", "gallery", "kit-core"] {
+        assert!(packages.iter().any(|it| it == known), "{packages:?}");
+    }
+    for package in &packages {
         let tree = tree(&["--edges=all", "-p", package]);
-        assert!(tree.lines().any(|it| it.starts_with("gpui ")), "{package}");
         assert!(
             !has_tokio(&tree),
             "{package} has tokio; `cargo tree -p {package} -i tokio`"
@@ -48,10 +68,27 @@ fn the_engine_stands_alone() {
     assert_eq!(tree.lines().count(), 1, "{tree}");
 }
 
-/// The check can see tokio where it is.
+/// The check can see tokio where it is. And the daemons and the shell share one
+/// version of zbus 6, in which only the daemons turn tokio on.
 #[test]
-fn the_neighbour_has_tokio() {
-    assert!(has_tokio(&tree(&["-p", "neighbour"])));
+fn the_daemons_have_tokio_and_the_same_zbus() {
+    let zbus = |package: &str| {
+        let tree = tree(&["-p", package]);
+        let line = tree.lines().find(|it| it.starts_with("zbus v6"));
+        let line = line.unwrap_or_else(|| panic!("{package} does not use zbus 6"));
+        let (version, features) = line.split_once(" [").unwrap();
+        let features = features.split([',', ']']);
+        let tokio = features.into_iter().any(|it| it == "tokio");
+        (version.to_owned(), tokio, has_tokio(&tree))
+    };
+    // The shell has no daemon to talk to yet, so only the tests use zbus 6 here.
+    let ours = tree(&["--edges=all", "-p", "platform"]);
+    let ours = ours.lines().find(|it| it.starts_with("zbus v6")).unwrap();
+    let (version, features) = ours.split_once(" [").unwrap();
+    assert!(!features.contains("tokio"), "{ours}");
+    for daemon in ["shelllist-daemon-tokio", "storage-daemon", "bar-daemon"] {
+        assert_eq!(zbus(daemon), (version.to_owned(), true, true), "{daemon}");
+    }
 }
 
 /// ashpd and oo7 do not compile with both runtimes, and zbus 5 starts a tokio

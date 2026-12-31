@@ -2,8 +2,10 @@
 //! where a daemon in the same workspace has turned on zbus's `tokio` feature.
 //!
 //! ```text
-//! cargo test -p platform --test bus      zbus with its own runtime only
-//! cargo test --workspace --test bus      zbus with tokio merged in
+//! cargo test -p platform --test bus
+//!     zbus with its own runtime only
+//! cargo test -p platform -p shelllist-daemon-tokio --test bus
+//!     zbus with the features of every daemon merged in
 //! ```
 
 use std::io::{BufRead as _, BufReader};
