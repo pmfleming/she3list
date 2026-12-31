@@ -112,6 +112,7 @@ impl Database {
                     "The history database is {what}, but its log or its contents are there"
                 )));
             }
+            protect_sidecars(path)?;
             Engine::create(&replacement::begin(path)?)?.close()?;
             replacement::decide(path)?;
             replacement::finish(path)?;
