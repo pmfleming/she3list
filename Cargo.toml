@@ -12,7 +12,10 @@ members = [
   "daemons/clip/tools/turso-contract",
   "daemons/update/crates/*",
 ]
-exclude = ["daemons/clip/vendor/tantivy-sstable"]
+exclude = [
+  "daemons/clip/vendor/tantivy-sstable",
+  "daemons/clip/vendor/turso_core",
+]
 
 [workspace.package]
 edition = "2024"
@@ -36,3 +39,7 @@ all = "warn"
 # This upstream snapshot updates compression and drops an unused dev dependency.
 # See daemons/clip/vendor/README.md.
 tantivy-sstable = { path = "daemons/clip/vendor/tantivy-sstable" }
+# Turso 0.8.4's full-text search does not compile on Rust 1.100 or later, where
+# the new `Vec::new_in` hides Turso's own method. One expression is changed.
+# Turso 0.9 contains the fix and makes this unnecessary. See the same README.
+turso_core = { path = "daemons/clip/vendor/turso_core" }

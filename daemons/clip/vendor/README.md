@@ -20,3 +20,26 @@ Tantivy's lru 0.16 panic-safety advisory and the zbus_names/zvariant/
 zvariant_derive maintenance advisories. The shared desktop D-Bus dependency
 migration is separate from replacing clipboard storage. Audit does not currently
 report a vulnerability error for the shipped graph.
+
+# Turso full-text search on Rust 1.100
+
+`turso_core/` is the published MIT-licensed `turso_core` **0.8.4** source (upstream
+commit `72eafab83fee6ad5876657c5861b1fc9e5a39ec1`, directory `core`) with one
+expression changed, in `index_method/fts/directory.rs`:
+
+```diff
+-            buffer: DynVec::new_in(self.allocator.clone()),
++            buffer: <DynVec<u8> as TursoVecInExt<u8, DynAllocator>>::new_in(self.allocator.clone()),
+```
+
+Why: Rust 1.100 stabilised `Vec::new_in`. The inherent function now hides Turso's
+extension trait method of the same name, so the original line no longer compiles
+(`E0308`) when the `fts` feature is on, which clip needs. Naming the trait selects
+the function that older compilers already chose, so behaviour is unchanged.
+
+The registry's packaging files are left out, and upstream's `LICENSE.md` is added
+because the published crate does not carry it. Every daemon that stores data builds
+against this copy: a Cargo patch applies to the whole workspace.
+
+Remove this patch when moving to Turso 0.9. Its pre-releases already contain the
+fix (checked in 0.9.0-pre.10); no stable release up to 0.8.4 does.

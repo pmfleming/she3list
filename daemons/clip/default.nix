@@ -26,7 +26,7 @@ in
       ./packaging/systemd
       ./packaging/dbus
       ./tools/turso-contract
-      ./vendor/tantivy-sstable
+      ./vendor
       # Read by the test that rejects the retired clipboard engine.
       (root + "/flake.nix")
       ./default.nix

@@ -21,7 +21,8 @@ let
     "shelllist-hyprland"
     "shelllist-search"
   ];
-  tantivy = root + "/daemons/clip/vendor/tantivy-sstable";
+  # Patched third-party crates; see daemons/clip/vendor/README.md.
+  vendor = root + "/daemons/clip/vendor";
 in
 rec {
   # Changes only when a manifest or the lockfile changes.
@@ -37,11 +38,11 @@ rec {
         ))
       ];
     };
-    # Registry crates compile against this patched crate, so the dependency
-    # build needs its real public API rather than a stub.
+    # Registry crates compile against these patched crates, so the dependency
+    # build needs their real public API rather than stubs.
     extraDummyScript = ''
-      mkdir -p $out/daemons/clip/vendor
-      cp -R --no-preserve=mode ${tantivy} $out/daemons/clip/vendor/tantivy-sstable
+      mkdir -p $out/daemons/clip
+      cp -R --no-preserve=mode ${vendor} $out/daemons/clip/vendor
     '';
   };
 
