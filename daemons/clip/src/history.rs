@@ -239,7 +239,7 @@ impl HistoryBackend {
         }
         self.selection.publish(mime, bytes, max_bytes)?;
         self.selection_changed()?;
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "publish",
             "Content published to the Wayland clipboard",
         ))
@@ -253,7 +253,7 @@ impl HistoryBackend {
         if let Err(error) = self.store().and_then(|store| store.clear_current()) {
             tracing::warn!(%error, "Current entry could not be cleared");
         }
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "publish-sensitive",
             "Sensitive content copied without history",
         ))
@@ -264,7 +264,7 @@ impl HistoryBackend {
         selection: FileSelection,
         max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        selection.validate().map_err(invalid_data)?;
+        crate::backend::validate_files(&selection).map_err(invalid_data)?;
         let count = selection.paths.len();
         self.selection.publish_files(
             selection.operation.as_str(),
@@ -272,7 +272,7 @@ impl HistoryBackend {
             max_bytes,
         )?;
         self.selection_changed()?;
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "publish-files",
             &format!(
                 "Mirrored {count} {} to the clipboard",

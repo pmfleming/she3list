@@ -121,7 +121,7 @@ impl ClipboardBackend for Backend {
         _: u64,
     ) -> BackendResult<OperationResult> {
         self.audit("capture-sync", "fixture");
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "screenshot",
             "Private fake capture",
         ))

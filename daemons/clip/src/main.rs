@@ -10,7 +10,6 @@ use clip_daemon::{
     client, daemon,
     history::HistoryBackend,
     history_store::HistoryStore,
-    protocol,
 };
 
 #[derive(Debug, Parser)]
@@ -123,8 +122,8 @@ fn reset_store() -> Result<()> {
 
 fn print_debug(command: DebugCommand) -> Result<()> {
     let value = match command {
-        DebugCommand::ProtocolRegistry => protocol::registry()?,
-        DebugCommand::ContractFixture => protocol::contract_fixture()?,
+        DebugCommand::ProtocolRegistry => clip_api::registry(),
+        DebugCommand::ContractFixture => clip_api::fixtures::contract_fixture()?,
     };
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())

@@ -9,7 +9,7 @@
 //! `CLIP_WIRE_RECORD=<file>` writes what was sent instead of comparing it.
 use super::*;
 use crate::{
-    api, backend::*, capture::CaptureControl, daemon::subscription::HistoryUpdate,
+    backend::*, capture::CaptureControl, daemon::subscription::HistoryUpdate,
     history_store::HistoryStore, model::*, settings::SettingsManager,
 };
 use futures_util::StreamExt;
@@ -25,7 +25,7 @@ use std::{
     },
 };
 
-const FROZEN: &str = include_str!("../../../../test_support/wire-v2.txt");
+const FROZEN: &str = clip_api::fixtures::FROZEN_TEXT;
 const THIS_TEST: &str =
     "daemon::socket::tests::wire_text::every_message_keeps_its_exact_text_on_the_socket";
 /// Above 2^53, where a number that went through JavaScript or a float would change.
@@ -49,7 +49,7 @@ impl Backend {
         })
     }
     fn start(&self, action: &str, message: &str) -> OperationResult {
-        let mut operation = OperationResult::completed(action, message);
+        let mut operation = crate::model::completed(action, message);
         operation.status = "started".into();
         self.settle(operation.clone());
         operation
@@ -150,7 +150,7 @@ impl ClipboardBackend for Backend {
         self.fake.publish(mime, bytes, max).await
     }
     async fn publish_sensitive(&self, _: String, _: u16) -> BackendResult<OperationResult> {
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "publish-sensitive",
             "Sensitive text copied",
         ))
@@ -623,7 +623,7 @@ async fn refusals(daemon: &mut Recorder) {
     let entry = |id: &str| json!({"entry_id":id, "revision":1});
     let action = |id: &str, action: &str| json!({"entry_id":id, "revision":1, "action":action});
     // The parameters are not an object, or lack a field: the text names types and fields.
-    for method in crate::protocol::METHODS {
+    for method in clip_api::METHODS {
         if [
             "clipboard.session.begin",
             "clipboard.history.revision",
@@ -919,7 +919,7 @@ async fn too_many_operations(daemon: &mut Recorder) {
 /// A daemon that stops has no settings. Which refusal comes first shows what it reads first.
 async fn while_stopping(fixture: &Fixture, daemon: &mut Recorder) {
     fixture.api.stop_capture().await.unwrap();
-    for method in crate::protocol::METHODS {
+    for method in clip_api::METHODS {
         if *method == "clipboard.history.revision" {
             continue; // Counts what the observer happened to see.
         }
@@ -958,7 +958,7 @@ async fn gaps(fixture: &Fixture, daemon: &mut Recorder) {
         }
     };
     let reply: String = proxy
-        .call("Subscribe", &(crate::protocol::STREAMS,))
+        .call("Subscribe", &(clip_api::STREAMS,))
         .await
         .unwrap();
     daemon.keep("reply subscribe bus", &reply);
@@ -967,7 +967,7 @@ async fn gaps(fixture: &Fixture, daemon: &mut Recorder) {
         .await
         .unwrap();
     daemon.keep("reply clipboard.selection.publish", &published);
-    let text = next(crate::protocol::stream::OPERATION, "completed").await;
+    let text = next(clip_api::stream::OPERATION, "completed").await;
     daemon.keep("event clipboard.operation completed publish", &text);
     for (name, mime, bytes) in [("none", "text/plain", b"".as_slice()), ("mime", "", b"x")] {
         let refused: String = proxy.call("Publish", &(mime, bytes)).await.unwrap();
@@ -1003,7 +1003,9 @@ async fn gaps(fixture: &Fixture, daemon: &mut Recorder) {
         .unwrap();
     let changes = interface.get().await.history_events.clone();
     for _ in 0..40 {
-        let _ = changes.send(HistoryUpdate::Changed(json!({"filler":true})));
+        let _ = changes.send(HistoryUpdate::Changed(
+            clip_api::events::HistoryChange::lagged(0),
+        ));
     }
     for (stream, event) in [("history", "reset"), ("current", "changed")] {
         let stream = format!("clipboard.{stream}.changed");
@@ -1027,7 +1029,10 @@ async fn rare_refusals(fixture: &Fixture, daemon: &mut Recorder) {
     let lost = crate::daemon::outcome_unknown();
     daemon.keep("error outcome-unknown", &lost.to_string());
     for code in ["search-failed", "history-unavailable"] {
-        let error = api::error(code, format!("Example {code}"));
+        let error = clip_api::replies::error(
+            clip_api::replies::ErrorCode::parse(code).unwrap(),
+            format!("Example {code}"),
+        );
         daemon.keep(&format!("error {code}"), &error.to_string());
     }
 }
@@ -1037,9 +1042,9 @@ async fn record(directory: &Path) -> Vec<(String, String)> {
     let fixture = Fixture::with_settings(backend.clone(), SettingsManager::isolated()).await;
     let (stop, task) = fixture.listen(config()).await;
     let mut daemon = Recorder::new(&fixture).await;
-    let subscribe = json!({"op":"subscribe", "id":"s", "streams":crate::protocol::STREAMS});
+    let subscribe = json!({"op":"subscribe", "id":"s", "streams":clip_api::STREAMS});
     let subscribed = daemon.send("reply subscribe", subscribe.clone()).await;
-    for stream in crate::protocol::STREAMS {
+    for stream in clip_api::STREAMS {
         daemon.event(&format!("{stream} subscribed")).await;
     }
     daemon

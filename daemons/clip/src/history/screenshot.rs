@@ -17,7 +17,7 @@ use crate::{
     backend::{
         BackendResult, InteractiveScreenshot, ScreenshotMode, ScreenshotRegion, operation_error,
     },
-    model::OperationResult,
+    model::{OperationResult, status},
 };
 
 /// Direct captures have no Operations entry to own their staging file.
@@ -34,7 +34,7 @@ impl HistoryBackend {
         region: ScreenshotRegion,
         max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        if !ScreenshotRegion::valid_dimensions(region.width, region.height) {
+        if !crate::backend::valid_dimensions(region.width, region.height) {
             return Err(operation_error("Invalid screenshot region"));
         }
         let path = unique_path(&runtime_directory("clip-daemon/screenshots")?, "png");
@@ -58,7 +58,7 @@ impl HistoryBackend {
                 .lock()
                 .map_err(|_| super::lock_error())?;
             publish_capture(&backend, &staged.0, max_bytes)?;
-            Ok(OperationResult::completed(
+            Ok(crate::model::completed(
                 "screenshot",
                 "Screenshot published to the Wayland clipboard",
             ))
@@ -122,7 +122,7 @@ pub(super) fn launch(
 }
 
 async fn notify(event: OperationResult) {
-    if event.status == "cancelled" {
+    if event.status == status::CANCELLED {
         return;
     }
     let mut notification = Command::new("notify-send");
@@ -141,7 +141,7 @@ async fn capture(
     control: &OperationControl,
 ) -> BackendResult<OperationCompletion> {
     let cancelled = OperationCompletion {
-        status: "cancelled",
+        status: status::CANCELLED,
         message: "Screenshot cancelled",
         warning: None,
     };
@@ -163,7 +163,7 @@ async fn capture(
             .map_err(|_| super::lock_error())?;
         publish_capture(&backend, &chosen, max_bytes)?;
         Ok(OperationCompletion {
-            status: "completed",
+            status: status::COMPLETED,
             message: "Screenshot copied",
             warning: None,
         })
@@ -244,7 +244,7 @@ fn parse_geometry(value: &str) -> BackendResult<String> {
     let (position, size) = value.trim().split_once(' ').ok_or_else(invalid)?;
     let (x, y) = parse_pair::<i32>(position, ',')?;
     let (width, height) = parse_pair::<u32>(size, 'x')?;
-    if !ScreenshotRegion::valid_dimensions(width, height) {
+    if !crate::backend::valid_dimensions(width, height) {
         return Err(invalid());
     }
     Ok(format!("{x},{y} {width}x{height}"))

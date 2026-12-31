@@ -7,7 +7,11 @@ use std::{
     },
 };
 
-use serde::{Deserialize, Serialize};
+use clip_api::replies::RetentionLimits;
+pub use clip_api::{
+    params::SettingsUpdate,
+    replies::{CaptureState, ClipboardSettings, RetentionState},
+};
 use shelllist_daemon_core::{AtomicFilePolicy, XdgRoot, resolve_xdg_path};
 use tokio::{sync::Mutex as AsyncMutex, task::spawn_blocking};
 
@@ -20,97 +24,32 @@ use services::PolicyControl;
 
 const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 
-#[derive(Debug, Serialize)]
-pub(crate) struct RetentionLimits {
-    max_entries: u32,
-    max_favorites: u32,
-    max_entry_bytes: u64,
-    max_total_bytes: u64,
-}
-
-impl From<StorePolicy> for RetentionLimits {
-    fn from(policy: StorePolicy) -> Self {
-        Self {
-            max_entries: policy.max_entries,
-            max_favorites: policy.max_favorites,
-            max_entry_bytes: policy.max_entry_bytes,
-            max_total_bytes: policy.max_total_bytes,
-        }
+fn retention_limits(policy: StorePolicy) -> RetentionLimits {
+    RetentionLimits {
+        max_entries: policy.max_entries,
+        max_favorites: policy.max_favorites,
+        max_entry_bytes: policy.max_entry_bytes,
+        max_total_bytes: policy.max_total_bytes,
     }
 }
 
-#[derive(Debug, Serialize)]
-pub struct CaptureState {
-    pub desired_paused: bool,
-    pub desired_private_mode: bool,
-    pub paused: Option<bool>,
-    pub private_mode: bool,
-    pub verified: bool,
-    pub error: Option<String>,
-    /// A capture dropped after a definite storage failure while capture kept
-    /// running; cleared by the next stored capture.
-    pub last_dropped: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct RetentionState {
-    pub desired_max_entries: u32,
-    pub desired_max_favorites: u32,
-    pub desired_max_entry_bytes: u64,
-    pub desired_max_total_bytes: u64,
-    pub effective: Option<RetentionLimits>,
-    pub synchronized: bool,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ClipboardSettings {
-    pub max_entries: u32,
-    pub max_favorites: u32,
-    pub max_entry_bytes: u64,
-    pub capture_paused: bool,
-    pub private_mode: bool,
-    pub collapse_self_echoes: bool,
-}
-
-impl Default for ClipboardSettings {
-    fn default() -> Self {
-        Self {
-            max_entries: 1000,
-            max_favorites: 100,
-            max_entry_bytes: 16 * 1024 * 1024,
-            capture_paused: true,
-            private_mode: false,
-            collapse_self_echoes: true,
-        }
-    }
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub struct SettingsUpdate {
-    pub max_entries: Option<u32>,
-    pub max_favorites: Option<u32>,
-    pub max_entry_bytes: Option<u64>,
-    pub collapse_self_echoes: Option<bool>,
-}
-
-impl SettingsUpdate {
-    fn apply(self, value: &ClipboardSettings) -> Result<ClipboardSettings, String> {
-        Ok(ClipboardSettings {
-            max_entries: validated_update(self.max_entries, value.max_entries, 1..=100_000)?,
-            max_favorites: validated_update(self.max_favorites, value.max_favorites, 1..=10_000)?,
-            max_entry_bytes: validated_update(
-                self.max_entry_bytes,
-                value.max_entry_bytes,
-                64 * 1024..=64 * 1024 * 1024,
-            )?,
-            collapse_self_echoes: self
-                .collapse_self_echoes
-                .unwrap_or(value.collapse_self_echoes),
-            ..*value
-        })
-    }
+fn apply_update(
+    update: SettingsUpdate,
+    value: &ClipboardSettings,
+) -> Result<ClipboardSettings, String> {
+    Ok(ClipboardSettings {
+        max_entries: validated_update(update.max_entries, value.max_entries, 1..=100_000)?,
+        max_favorites: validated_update(update.max_favorites, value.max_favorites, 1..=10_000)?,
+        max_entry_bytes: validated_update(
+            update.max_entry_bytes,
+            value.max_entry_bytes,
+            64 * 1024..=64 * 1024 * 1024,
+        )?,
+        collapse_self_echoes: update
+            .collapse_self_echoes
+            .unwrap_or(value.collapse_self_echoes),
+        ..*value
+    })
 }
 
 pub struct SettingsManager {
@@ -240,7 +179,7 @@ impl SettingsManager {
     pub async fn update(&self, update: SettingsUpdate) -> Result<ClipboardSettings, String> {
         let _transaction = self.transaction.lock().await;
         let current = self.preferences()?;
-        let mut updated = update.apply(&current)?;
+        let mut updated = apply_update(update, &current)?;
         if retention_changed(&current, &updated) {
             self.quiesce_locked().await?;
         }
@@ -296,7 +235,7 @@ impl SettingsManager {
                 .as_ref()
                 .is_ok_and(|limits| limits_match(limits, &desired)),
             error: result.as_ref().err().cloned(),
-            effective: result.ok().map(Into::into),
+            effective: result.ok().map(retention_limits),
         })
     }
 
@@ -515,13 +454,13 @@ fn load_settings(path: Option<&Path>) -> Result<ClipboardSettings, String> {
 }
 
 fn validate_loaded_settings(value: ClipboardSettings) -> Result<ClipboardSettings, String> {
-    SettingsUpdate {
+    let checked = SettingsUpdate {
         max_entries: Some(value.max_entries),
         max_favorites: Some(value.max_favorites),
         max_entry_bytes: Some(value.max_entry_bytes),
         collapse_self_echoes: None,
-    }
-    .apply(&value)?;
+    };
+    apply_update(checked, &value)?;
     if value.private_mode && !value.capture_paused {
         return Err("Private mode requires a paused capture preference".into());
     }
@@ -780,11 +719,13 @@ mod tests {
     fn oversized_and_inconsistent_privacy_preferences_are_rejected() {
         let defaults = ClipboardSettings::default();
         assert!(
-            super::SettingsUpdate {
-                max_entry_bytes: Some(64 * 1024 * 1024 + 1),
-                ..Default::default()
-            }
-            .apply(&defaults)
+            super::apply_update(
+                super::SettingsUpdate {
+                    max_entry_bytes: Some(64 * 1024 * 1024 + 1),
+                    ..Default::default()
+                },
+                &defaults
+            )
             .is_err()
         );
         assert!(

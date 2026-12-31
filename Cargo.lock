@@ -1567,6 +1567,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "clip-api"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "shelllist-daemon-core",
+]
+
+[[package]]
 name = "clip-daemon"
 version = "0.1.0"
 dependencies = [
@@ -1574,6 +1584,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "clap",
+ "clip-api",
  "futures-lite",
  "futures-util",
  "hex",

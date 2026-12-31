@@ -18,7 +18,6 @@ pub mod fake;
 pub mod history;
 pub mod history_store;
 pub mod model;
-pub mod protocol;
 pub mod selection;
 pub mod session;
 pub mod settings;

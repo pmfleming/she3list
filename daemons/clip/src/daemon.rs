@@ -1,22 +1,22 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use serde_json::{Value, json};
+use clip_api::{
+    API,
+    events::{Data, Event},
+    replies::{self, Cancelled, ErrorCode, Reply, RequestKind},
+};
+use serde_json::Value;
 use shelllist_daemon_tokio::{EventEmitter, OwnedTaskRegistry, SocketSession};
 use zbus::{connection, message::Header, object_server::SignalEmitter};
 
-use crate::{
-    api::{self, ApiService},
-    backend::ClipboardBackend,
-};
+use crate::{api::ApiService, backend::ClipboardBackend};
 
 mod owner;
 mod socket;
 mod subscription;
 
-pub const BUS_NAME: &str = "org.laufan.ClipDaemon";
-pub const OBJECT_PATH: &str = "/org/laufan/ClipDaemon";
-pub const INTERFACE: &str = "org.laufan.ClipDaemon2";
+pub use clip_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
 
 #[derive(Clone)]
 enum Caller {
@@ -41,10 +41,7 @@ impl Caller {
             Self::Dbus(owner) => owners.dispatch(&api, &method, params, owner).await,
             Self::Socket(session) => {
                 if session.is_closed() {
-                    return api::error(
-                        "owner-unavailable",
-                        "Clipboard caller is unavailable".into(),
-                    );
+                    return caller_unavailable();
                 }
                 let response = api
                     .dispatch_owned(&method, params, Some(session.owner().into()))
@@ -87,7 +84,7 @@ impl ClipDaemon {
         Self {
             _workers: workers,
             boundary: shelllist_daemon_tokio::ServiceBoundary::with_limits(
-                shelllist_daemon_core::ApiIdentity::new(api::PROTOCOL, api::VERSION as u32),
+                API,
                 4,
                 16,
                 shelllist_daemon_core::MAX_JSONL_REQUEST_BYTES,
@@ -108,7 +105,7 @@ impl ClipDaemon {
         let params: Value = match serde_json::from_str(params_json) {
             Ok(value) => value,
             Err(_) => {
-                return api::error("validation-error", "Invalid params JSON".into()).to_string();
+                return invalid_params().to_string();
             }
         };
         let owners = self.owners.clone();
@@ -169,15 +166,14 @@ impl ClipDaemon {
             Err(response) => return response,
         };
         if self.subscriptions.cancel_owned(request_id, owner).await {
-            return api::success(json!({"cancelled":request_id, "kind":"subscription"}))
-                .to_string();
+            return cancelled(request_id, RequestKind::Subscription);
         }
         if self.api.cancel_operation_owned(request_id, owner).await {
-            return api::success(json!({"cancelled":request_id, "kind":"operation"})).to_string();
+            return cancelled(request_id, RequestKind::Operation);
         }
-        api::error(
-            "request-not-found",
-            "No owned cancellable request; an operation may already be committing".into(),
+        replies::error(
+            ErrorCode::RequestNotFound,
+            "No owned cancellable request; an operation may already be committing",
         )
         .to_string()
     }
@@ -192,11 +188,7 @@ impl ClipDaemon {
         #[zbus(header)] header: Header<'_>,
     ) -> String {
         let Some(owner) = header.sender() else {
-            return api::error(
-                "owner-unavailable",
-                "Clipboard caller is unavailable".into(),
-            )
-            .to_string();
+            return caller_unavailable().to_string();
         };
         self.call_owned(method, params_json, Caller::Dbus(owner.to_string()))
             .await
@@ -208,9 +200,9 @@ impl ClipDaemon {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> String {
         let Some(owner) = header.sender().map(|sender| sender.to_owned()) else {
-            return api::error(
-                "subscription-unavailable",
-                "D-Bus caller identity is unavailable".into(),
+            return replies::error(
+                ErrorCode::SubscriptionUnavailable,
+                "D-Bus caller identity is unavailable",
             )
             .to_string();
         };
@@ -253,10 +245,26 @@ impl ClipDaemon {
     -> zbus::Result<()>;
 }
 
+fn cancelled(id: &str, kind: RequestKind) -> String {
+    let cancelled = id.into();
+    replies::success(Reply::Cancelled(Cancelled { cancelled, kind })).to_string()
+}
+
+fn caller_unavailable() -> Value {
+    replies::error(
+        ErrorCode::OwnerUnavailable,
+        "Clipboard caller is unavailable",
+    )
+}
+
+fn invalid_params() -> Value {
+    replies::error(ErrorCode::ValidationError, "Invalid params JSON")
+}
+
 fn outcome_unknown() -> Value {
-    api::error(
-        "outcome-unknown",
-        "Clipboard outcome is unknown; do not replay".into(),
+    replies::error(
+        ErrorCode::OutcomeUnknown,
+        "Clipboard outcome is unknown; do not replay",
     )
 }
 
@@ -265,15 +273,9 @@ async fn emit_event(
     stream: &str,
     event: &str,
     subscription_id: &str,
-    body: Option<shelllist_daemon_core::wire::EventBody>,
+    data: Data,
 ) {
-    let body = body.unwrap_or_else(|| shelllist_daemon_core::wire::EventBody::data(json!({})));
-    let value = json!(body.envelope(
-        shelllist_daemon_core::ApiIdentity::new(api::PROTOCOL, api::VERSION as u32),
-        stream,
-        event,
-        shelllist_daemon_core::Correlation::Subscription(subscription_id),
-    ));
+    let value = Event::new(stream, event, subscription_id, data).into_value();
     // Synchronous enqueue is deliberately fail-closed for socket slow readers.
     let result = match emitter {
         EventEmitter::Socket(session) => session.try_emit(stream, value),

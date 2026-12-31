@@ -4,17 +4,32 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Deserialize;
-use serde_json::{Value, json};
-use shelllist_daemon_core::{ApiError as EnvelopeError, ApiIdentity, error as error_envelope};
+use clip_api::{
+    Call, action,
+    events::{Data, HistoryChange, OperationData, SessionData},
+    methods::{Details, Handler, HistoryQuery, Request, Thumbnail},
+    model::{EntryDetails, EntryThumbnail, Operation, OperationResult, Seal, status},
+    params::{
+        ActionParams, DeleteEntriesParams, EditCancelParams, EditCommitParams, EntryParams,
+        FileSelection, InteractiveScreenshot, OperationStatusParams, PauseParams,
+        PublishTextParams, QueryParams, ScreenshotRegion, SensitiveTextParams, SessionParams,
+        SettingsUpdate, WipeParams,
+    },
+    replies::{
+        self, Capture, Challenge, ClipboardSettings, CommitReply, Edit, EditCancelled, ErrorCode,
+        HistoryReply, PauseReply, Reply, RevisionReply, Session, SettingsReply,
+    },
+    stream,
+};
+use serde_json::Value;
+use shelllist_daemon_core::CallError;
 use tokio::sync::{Mutex, broadcast};
 use uuid::Uuid;
 
 use crate::{
-    actions::{self, ApiError, ClipboardService, decode},
+    actions::{self, ApiError, ClipboardService},
     owned::{Owned, lease_owners, release_owned, take_owned},
-    protocol,
-    settings::{SettingsManager, SettingsUpdate},
+    settings::SettingsManager,
 };
 
 mod history;
@@ -22,14 +37,12 @@ mod operations;
 #[cfg(test)]
 mod recovery_tests;
 
-pub const PROTOCOL: &str = protocol::NAME;
-pub const VERSION: u8 = protocol::VERSION;
-const API: ApiIdentity = ApiIdentity::new(PROTOCOL, VERSION as u32);
+/// An event before a subscription is known.
 #[derive(Clone, Debug)]
 pub(crate) struct LifecycleEvent {
     pub stream: &'static str,
     pub event: String,
-    pub data: Value,
+    pub data: Data,
     audience: EventAudience,
 }
 
@@ -40,6 +53,41 @@ enum EventAudience {
 }
 
 impl LifecycleEvent {
+    fn owned(stream: &'static str, event: &str, data: Data, owner: Option<&str>) -> Self {
+        Self {
+            stream,
+            event: event.into(),
+            data,
+            audience: EventAudience::Owner(owner.map(str::to_owned)),
+        }
+    }
+
+    fn operation(operation: Operation, owner: Option<&str>) -> Self {
+        let event = operation.result.status.clone();
+        let data = Data::Operation(OperationData { operation });
+        Self::owned(stream::OPERATION, &event, data, owner)
+    }
+
+    fn session(session: Session, owner: Option<&str>) -> Self {
+        let nowhere_to_paste = session.state == "active" && !session.target_available;
+        let event = if nowhere_to_paste {
+            "fallback"
+        } else {
+            "completed"
+        };
+        let data = Data::Session(SessionData { session });
+        Self::owned(stream::SESSION, event, data, owner)
+    }
+
+    fn paused(reply: PauseReply) -> Self {
+        Self {
+            stream: stream::CAPTURE,
+            event: "changed".into(),
+            data: Data::Paused(reply),
+            audience: EventAudience::Everyone,
+        }
+    }
+
     pub(crate) fn visible_to(&self, owner: Option<&str>) -> bool {
         match &self.audience {
             EventAudience::Everyone => true,
@@ -112,13 +160,13 @@ impl ApiService {
         self.actions.history_changes()
     }
 
-    pub(crate) async fn history_observation(&self) -> Result<Value, EnvelopeError> {
+    pub(crate) async fn history_observation(&self) -> Result<HistoryChange, ApiError> {
         self.observe_history()
             .await
-            .map_err(|error| EnvelopeError::new(error.code, error.message))
+            .map(|(token, seal)| HistoryChange::observed(token.to_string(), seal))
     }
 
-    async fn observe_history(&self) -> Result<Value, ApiError> {
+    async fn observe_history(&self) -> Result<(u64, Seal), ApiError> {
         let mut clock = self.history.lock().await;
         let token = match self.actions.change_token().await {
             Ok(token) => token,
@@ -128,9 +176,14 @@ impl ApiService {
             }
         };
         let revision = clock.observe(token)?;
-        Ok(
-            json!({"history_revision":token.to_string(), "_history":{"epoch":self.epoch, "revision":revision}, "change":"reset"}),
-        )
+        Ok((token, self.seal(revision)))
+    }
+
+    fn seal(&self, revision: u64) -> Seal {
+        Seal {
+            epoch: self.epoch.clone(),
+            revision,
+        }
     }
 
     pub(crate) fn operation_events(&self) -> actions::OperationEvents {
@@ -165,7 +218,7 @@ impl ApiService {
         operations::lock(&self.operations)
     }
 
-    fn track_operation(&self, initial: crate::model::OperationResult, owner: Option<String>) {
+    fn track_operation(&self, initial: OperationResult, owner: Option<String>) {
         let mut book = self.book();
         let current = self
             .actions
@@ -178,45 +231,71 @@ impl ApiService {
         self.emit_operation(&book.records[&id]);
     }
 
+    fn emit(&self, event: LifecycleEvent) {
+        let _ = self.lifecycle_events.send(event);
+    }
+
     fn emit_operation(&self, record: &operations::Record) {
-        let _ = self.lifecycle_events.send(LifecycleEvent {
-            stream: protocol::stream::OPERATION,
-            event: record.operation.status.clone(),
-            data: json!({"operation": self.operation_payload(&record.operation, record.revision)}),
-            audience: EventAudience::Owner(record.owner.clone()),
-        });
+        self.emit(LifecycleEvent::operation(
+            self.recorded(record),
+            record.owner.as_deref(),
+        ));
     }
 
-    fn operation_payload(&self, operation: &crate::model::OperationResult, revision: u64) -> Value {
-        let mut value = json!(operation);
-        value["_publication"] = json!({"epoch":self.epoch, "revision":revision});
-        value
-    }
-
-    fn operation_status(&self, params: Value, owner: Option<&str>) -> Result<Value, ApiError> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Status {
-            operation_id: String,
+    fn recorded(&self, record: &operations::Record) -> Operation {
+        Operation {
+            result: record.operation.clone(),
+            publication: self.seal(record.revision),
         }
-        let params: Status = decode(params)?;
-        if params.operation_id.is_empty() || params.operation_id.len() > 256 {
+    }
+
+    /// The answer to a method that acted. What only started is tracked, and tells of its
+    /// end itself; the rest is told now, and to `further` too: the capture stream for a
+    /// screenshot, the session stream for a paste.
+    fn settle(
+        &self,
+        result: OperationResult,
+        owner: Option<&str>,
+        further: Option<&'static str>,
+    ) -> Result<Operation, ApiError> {
+        if result.status == status::STARTED {
+            let id = result.id.clone();
+            self.track_operation(result, owner.map(str::to_owned));
+            return self.current_operation(&id, owner);
+        }
+        let operation = Operation {
+            result,
+            publication: self.seal(1),
+        };
+        self.emit(LifecycleEvent::operation(operation.clone(), owner));
+        if let Some(stream) = further {
+            let mut event = LifecycleEvent::operation(operation.clone(), owner);
+            event.stream = stream;
+            if stream == stream::CAPTURE {
+                event.event = "changed".into();
+            }
+            self.emit(event);
+        }
+        Ok(operation)
+    }
+
+    fn current_operation(&self, id: &str, owner: Option<&str>) -> Result<Operation, ApiError> {
+        if id.is_empty() || id.len() > 256 {
             return Err(ApiError::validation("Invalid operation identity"));
         }
-        self.refresh_operation(&params.operation_id);
+        self.refresh_operation(id);
         let mut book = self.book();
         book.prune();
-        let record = book
-            .records
-            .get(&params.operation_id)
+        book.records
+            .get(id)
             .filter(|record| record.owner.as_deref() == owner)
+            .map(|record| self.recorded(record))
             .ok_or_else(|| {
                 ApiError::new(
-                    "operation-unknown",
+                    ErrorCode::OperationUnknown,
                     "Operation outcome is unknown or expired; do not replay",
                 )
-            })?;
-        Ok(json!({"operation":self.operation_payload(&record.operation, record.revision)}))
+            })
     }
 
     fn refresh_operation(&self, id: &str) {
@@ -239,10 +318,10 @@ impl ApiService {
                 .active_operations()
                 .is_ok_and(|active| !active.contains(id)) =>
             {
-                crate::model::OperationResult::with_id(
+                OperationResult::with_id(
                     id.into(),
                     &record.operation.action,
-                    "unknown",
+                    status::UNKNOWN,
                     "Operation outcome is unavailable; do not replay",
                 )
             }
@@ -278,6 +357,7 @@ impl ApiService {
         self.publish_selection_owned(mime, bytes, None).await
     }
 
+    /// The D-Bus method `Publish`. It answers like `clipboard.selection.publishText`.
     pub(crate) async fn publish_selection_owned(
         &self,
         mime: &str,
@@ -286,17 +366,13 @@ impl ApiService {
     ) -> Value {
         const METHOD: &str = "clipboard.selection.publish";
         tracing::debug!(method = METHOD, "clip-api request started");
-        let mut result = match self.max_entry_bytes() {
-            Ok(limit) => self.actions.publish(mime, bytes, limit).await,
-            Err(error) => Err(error),
+        let result = async {
+            let limit = self.max_entry_bytes()?;
+            let result = self.actions.publish(mime, bytes, limit).await?;
+            let operation = self.settle(result, owner, None)?;
+            Ok(Reply::Operation { operation })
         };
-        if let Ok(data) = &mut result {
-            self.stamp_receipt(data);
-        }
-        if let Ok(data) = &result {
-            self.publish_lifecycle(METHOD, data, owner);
-        }
-        finish_request(METHOD, result)
+        finish_request(METHOD, result.await)
     }
 
     pub async fn dispatch(&self, method: &str, params: Value) -> Value {
@@ -319,33 +395,25 @@ impl ApiService {
         method: &str,
         params: Value,
         owner: Option<String>,
-    ) -> Result<Value, ApiError> {
+    ) -> Result<Reply, ApiError> {
         self.refresh_operations();
         // Held until the started operation is tracked.
         let _reservation = operations::may_start(method, &params)
             .then(|| operations::Book::reserve(&self.operations, owner.as_deref()))
             .transpose()?;
-        let mut data = if method == "clipboard.history.query" {
-            self.query_history(params, owner.as_deref()).await
-        } else {
-            self.dispatch_method(method, params, owner.as_deref()).await
-        }?;
-        if method == "clipboard.operation.status" {
-            self.stamp_receipt(&mut data);
-            return Ok(data);
+        // These say that the daemon is stopping before what is wrong with the parameters.
+        let entry_effect = method.starts_with("clipboard.entry.")
+            && ![Details::NAME, Thumbnail::NAME].contains(&method);
+        if entry_effect || method == HistoryQuery::NAME {
+            self.max_entry_bytes()?;
         }
-        if started_operation_id(&data).is_some()
-            && let Ok(operation) = serde_json::from_value(data["operation"].clone())
-        {
-            self.track_operation(operation, owner.clone());
-            return self.operation_status(
-                json!({"operation_id":data["operation"]["id"]}),
-                owner.as_deref(),
-            );
-        }
-        self.stamp_receipt(&mut data);
-        self.publish_lifecycle(method, &data, owner.as_deref());
-        Ok(data)
+        let request = Request::decode(method, params).map_err(|error| match error {
+            CallError::UnknownMethod => {
+                ApiError::new(ErrorCode::UnsupportedMethod, unsupported(method))
+            }
+            CallError::Params(error) => ApiError::validation(error.to_string()),
+        })?;
+        request.dispatch(self, owner).await
     }
 
     /// Revoke authority and request cancellation. Committing work retains its
@@ -382,64 +450,53 @@ impl ApiService {
         owners
     }
 
-    fn stamp_receipt(&self, data: &mut Value) {
-        if let Some(operation) = data.get_mut("operation")
-            && operation.get("_publication").is_none()
-        {
-            operation["_publication"] = json!({"epoch":self.epoch, "revision":1});
-        }
+    fn max_entry_bytes(&self) -> Result<u64, ApiError> {
+        Ok(self.settings.get().map_err(settings_error)?.max_entry_bytes)
+    }
+}
+
+impl Handler for ApiService {
+    type Error = ApiError;
+
+    async fn session_begin(&self, _: Value, owner: Option<String>) -> Result<Session, ApiError> {
+        let session = self.actions.begin_session(owner.as_deref()).await;
+        self.emit(LifecycleEvent::session(session.clone(), owner.as_deref()));
+        Ok(session)
     }
 
-    fn publish_lifecycle(&self, method: &str, data: &Value, owner: Option<&str>) {
-        for event in [
-            operation_event(data, owner),
-            policy_event(method, data, owner),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let _ = self.lifecycle_events.send(event);
-        }
-    }
-
-    async fn dispatch_method(
+    async fn session_end(
         &self,
-        method: &str,
-        params: Value,
-        owner: Option<&str>,
-    ) -> Result<Value, ApiError> {
-        match method {
-            "clipboard.operation.status" => self.operation_status(params, owner),
-            "clipboard.history.revision" => self.history_revision().await,
-            "clipboard.entry.details" => self.actions.details(decode(params)?).await,
-            "clipboard.entry.thumbnail" => self.actions.thumbnail(decode(params)?).await,
-            method if method.starts_with("clipboard.entry.") => {
-                self.actions
-                    .dispatch_entry(method, params, self.max_entry_bytes()?, owner)
-                    .await
-            }
-            "clipboard.entries.delete" => self.actions.delete_entries(params).await,
-            method if method.starts_with("clipboard.session.") => {
-                self.actions.dispatch_session(method, params, owner).await
-            }
-            method if method.starts_with("clipboard.history.wipe.") => {
-                self.dispatch_wipe(method, params, owner).await
-            }
-            _ => self.dispatch_policy(method, params).await,
-        }
+        params: SessionParams,
+        owner: Option<String>,
+    ) -> Result<Session, ApiError> {
+        let session = self.actions.end_session(&params, owner.as_deref()).await;
+        self.emit(LifecycleEvent::session(session.clone(), owner.as_deref()));
+        Ok(session)
     }
 
-    async fn history_revision(&self) -> Result<Value, ApiError> {
-        let observation = self.observe_history().await?;
-        let token = observation["history_revision"]
-            .as_str()
-            .and_then(|value| value.parse::<u64>().ok());
-        Ok(
-            json!({"revision":token, "snapshot_revision":observation["history_revision"], "_history":observation["_history"]}),
-        )
+    async fn session_hidden(
+        &self,
+        params: SessionParams,
+        owner: Option<String>,
+    ) -> Result<Session, ApiError> {
+        let session = self.actions.hide_session(&params, owner.as_deref()).await?;
+        self.emit(LifecycleEvent::session(session.clone(), owner.as_deref()));
+        Ok(session)
     }
 
-    async fn query_history(&self, params: Value, owner: Option<&str>) -> Result<Value, ApiError> {
+    async fn session_wait(
+        &self,
+        params: SessionParams,
+        owner: Option<String>,
+    ) -> Result<Session, ApiError> {
+        self.actions.wait_session(&params, owner.as_deref()).await
+    }
+
+    async fn history_query(
+        &self,
+        params: QueryParams,
+        owner: Option<String>,
+    ) -> Result<HistoryReply, ApiError> {
         let collapse = self
             .settings
             .get()
@@ -448,247 +505,267 @@ impl ApiService {
         // The lock orders clock observations with the snapshots they label. It is
         // held for one storage round trip: the page carries its own revision.
         let mut clock = self.history.lock().await;
-        let mut data = self.actions.query(decode(params)?, collapse, owner).await?;
-        let after = data["history"]["revision"]
-            .as_u64()
-            .ok_or_else(|| ApiError::new("history-unavailable", "History page has no revision"))?;
-        let revision = clock.observe(after)?;
-        data["_history"] = json!({"epoch":self.epoch, "revision":revision});
-        data["history"]["snapshot_revision"] = json!(after.to_string());
-        Ok(data)
+        let history = self
+            .actions
+            .query(params, collapse, owner.as_deref())
+            .await?;
+        let seal = self.seal(clock.observe(history.revision)?);
+        Ok(HistoryReply { history, seal })
     }
 
-    async fn dispatch_wipe(
+    async fn history_revision(
         &self,
-        method: &str,
-        params: Value,
-        owner: Option<&str>,
-    ) -> Result<Value, ApiError> {
-        match method {
-            "clipboard.history.wipe.prepare" => self.prepare_wipe(owner).await,
-            "clipboard.history.wipe.commit" => self.commit_wipe(decode(params)?, owner).await,
-            _ => Err(ApiError::unsupported("Unsupported wipe method")),
-        }
+        _: Value,
+        _: Option<String>,
+    ) -> Result<RevisionReply, ApiError> {
+        let (revision, seal) = self.observe_history().await?;
+        Ok(RevisionReply {
+            revision,
+            snapshot_revision: revision.to_string(),
+            seal,
+        })
     }
 
-    async fn dispatch_policy(&self, method: &str, params: Value) -> Result<Value, ApiError> {
-        match method {
-            "clipboard.capture.setPaused" => self.set_paused(decode(params)?).await,
-            "clipboard.capture.interactive" => {
-                self.actions
-                    .interactive_screenshot(decode(params)?, self.max_entry_bytes()?)
-                    .await
-            }
-            "clipboard.capture.screenshot" => {
-                self.actions
-                    .capture_screenshot(decode(params)?, self.max_entry_bytes()?)
-                    .await
-            }
-            "clipboard.settings.get" => self.get_settings().await,
-            "clipboard.settings.update" => self.update_settings(decode(params)?).await,
-            "clipboard.selection.publishSensitive" => {
-                self.actions.publish_sensitive(decode(params)?).await
-            }
-            "clipboard.selection.publishText" => {
-                self.actions
-                    .publish_text(decode(params)?, self.max_entry_bytes()?)
-                    .await
-            }
-            "clipboard.selection.publishFiles" => {
-                self.actions
-                    .publish_files(decode(params)?, self.max_entry_bytes()?)
-                    .await
-            }
-            _ => Err(ApiError::new(
-                "unsupported-method",
-                format!("Unsupported clip-api method: {method}"),
-            )),
-        }
-    }
-
-    async fn prepare_wipe(&self, owner: Option<&str>) -> Result<Value, ApiError> {
-        let id = format!("challenge-{}", Uuid::new_v4());
-        let expires = Instant::now() + Duration::from_secs(30);
-        let mut challenges = self.wipe_challenges.lock().await;
-        challenges.retain(|_, challenge| challenge.expires > Instant::now());
-        let view =
-            json!({ "challenge": { "id": id, "confirmation": "WIPE", "expires_in_ms": 30000 } });
-        challenges.insert(
-            id,
-            WipeChallenge {
-                owner: owner.map(str::to_owned),
-                expires,
-            },
-        );
-        Ok(view)
-    }
-
-    fn max_entry_bytes(&self) -> Result<u64, ApiError> {
-        self.settings
-            .get()
-            .map(|settings| settings.max_entry_bytes)
-            .map_err(settings_error)
-    }
-
-    async fn get_settings(&self) -> Result<Value, ApiError> {
-        let _ = self.settings.refresh_capture().await;
-        let settings = self.settings.get().map_err(settings_error)?;
-        let capture = self.settings.capture_state().map_err(settings_error)?;
-        let retention = self
-            .settings
-            .retention_state()
+    async fn details(
+        &self,
+        params: EntryParams,
+        _: Option<String>,
+    ) -> Result<EntryDetails, ApiError> {
+        self.actions
+            .details(&params.entry_id, params.revision)
             .await
-            .map_err(settings_error)?;
-        Ok(
-            json!({ "settings": settings, "capture": capture, "retention": retention , "load_error": self.settings.load_error() }),
-        )
     }
 
-    async fn update_settings(&self, update: SettingsUpdate) -> Result<Value, ApiError> {
-        let settings = self.settings.update(update).await.map_err(settings_error)?;
-        Ok(json!({ "settings": settings }))
+    async fn thumbnail(
+        &self,
+        params: EntryParams,
+        _: Option<String>,
+    ) -> Result<EntryThumbnail, ApiError> {
+        self.actions.thumbnail(params).await
     }
 
-    async fn set_paused(&self, params: PauseParams) -> Result<Value, ApiError> {
+    async fn action(
+        &self,
+        params: ActionParams,
+        owner: Option<String>,
+    ) -> Result<Operation, ApiError> {
+        let limit = self.max_entry_bytes()?;
+        let result = self.actions.action(params, limit, owner.as_deref()).await?;
+        let pastes = [action::PASTE, action::IMAGE_AS_FILE].contains(&result.action.as_str());
+        self.settle(result, owner.as_deref(), pastes.then_some(stream::SESSION))
+    }
+
+    async fn delete_entries(
+        &self,
+        params: DeleteEntriesParams,
+        owner: Option<String>,
+    ) -> Result<Operation, ApiError> {
+        let result = self.actions.delete_entries(params).await?;
+        self.settle(result, owner.as_deref(), None)
+    }
+
+    async fn edit_begin(
+        &self,
+        params: EntryParams,
+        owner: Option<String>,
+    ) -> Result<Edit, ApiError> {
+        self.actions.begin_edit(params, owner.as_deref()).await
+    }
+
+    async fn edit_commit(
+        &self,
+        params: EditCommitParams,
+        owner: Option<String>,
+    ) -> Result<CommitReply, ApiError> {
+        let limit = self.max_entry_bytes()?;
+        self.actions
+            .commit_edit(params, limit, owner.as_deref())
+            .await
+    }
+
+    async fn edit_cancel(
+        &self,
+        params: EditCancelParams,
+        owner: Option<String>,
+    ) -> Result<EditCancelled, ApiError> {
+        Ok(self.actions.cancel_edit(params, owner.as_deref()).await)
+    }
+
+    async fn set_paused(
+        &self,
+        params: PauseParams,
+        _: Option<String>,
+    ) -> Result<PauseReply, ApiError> {
         let settings = self
             .settings
             .set_paused(params.paused, params.private_mode)
             .await
             .map_err(settings_error)?;
-        Ok(json!({ "capture": {
-            "paused": settings.capture_paused,
-            "private_mode": settings.private_mode
-        }, "settings": settings }))
+        let reply = PauseReply {
+            capture: Capture {
+                paused: settings.capture_paused,
+                private_mode: settings.private_mode,
+            },
+            settings,
+        };
+        self.emit(LifecycleEvent::paused(reply));
+        Ok(reply)
     }
 
-    async fn commit_wipe(
+    async fn screenshot(
+        &self,
+        params: ScreenshotRegion,
+        owner: Option<String>,
+    ) -> Result<Operation, ApiError> {
+        let limit = self.max_entry_bytes()?;
+        let result = self.actions.capture_screenshot(params, limit).await?;
+        self.settle(result, owner.as_deref(), Some(stream::CAPTURE))
+    }
+
+    async fn interactive(
+        &self,
+        params: InteractiveScreenshot,
+        owner: Option<String>,
+    ) -> Result<Operation, ApiError> {
+        let limit = self.max_entry_bytes()?;
+        let result = self.actions.interactive_screenshot(params, limit).await?;
+        self.settle(result, owner.as_deref(), None)
+    }
+
+    async fn publish_text(
+        &self,
+        params: PublishTextParams,
+        owner: Option<String>,
+    ) -> Result<Operation, ApiError> {
+        let limit = self.max_entry_bytes()?;
+        let result = self.actions.publish_text(params, limit).await?;
+        self.settle(result, owner.as_deref(), None)
+    }
+
+    async fn publish_sensitive(
+        &self,
+        params: SensitiveTextParams,
+        owner: Option<String>,
+    ) -> Result<Operation, ApiError> {
+        let result = self.actions.publish_sensitive(params).await?;
+        self.settle(result, owner.as_deref(), None)
+    }
+
+    async fn publish_files(
+        &self,
+        params: FileSelection,
+        owner: Option<String>,
+    ) -> Result<Operation, ApiError> {
+        let limit = self.max_entry_bytes()?;
+        let result = self.actions.publish_files(params, limit).await?;
+        self.settle(result, owner.as_deref(), None)
+    }
+
+    async fn get_settings(&self, _: Value, _: Option<String>) -> Result<SettingsReply, ApiError> {
+        let _ = self.settings.refresh_capture().await;
+        Ok(SettingsReply {
+            settings: self.settings.get().map_err(settings_error)?,
+            capture: self.settings.capture_state().map_err(settings_error)?,
+            retention: self
+                .settings
+                .retention_state()
+                .await
+                .map_err(settings_error)?,
+            load_error: self.settings.load_error(),
+        })
+    }
+
+    async fn update_settings(
+        &self,
+        params: SettingsUpdate,
+        _: Option<String>,
+    ) -> Result<ClipboardSettings, ApiError> {
+        self.settings.update(params).await.map_err(settings_error)
+    }
+
+    async fn wipe_prepare(&self, _: Value, owner: Option<String>) -> Result<Challenge, ApiError> {
+        let id = format!("challenge-{}", Uuid::new_v4());
+        let expires = Instant::now() + Duration::from_secs(30);
+        let mut challenges = self.wipe_challenges.lock().await;
+        challenges.retain(|_, challenge| challenge.expires > Instant::now());
+        challenges.insert(id.clone(), WipeChallenge { owner, expires });
+        Ok(Challenge {
+            id,
+            confirmation: clip_api::WIPE.into(),
+            expires_in_ms: 30_000,
+        })
+    }
+
+    async fn wipe_commit(
         &self,
         params: WipeParams,
-        owner: Option<&str>,
-    ) -> Result<Value, ApiError> {
-        if params.response != "WIPE" {
+        owner: Option<String>,
+    ) -> Result<Operation, ApiError> {
+        if params.response != clip_api::WIPE {
             return Err(ApiError::validation("wipe confirmation must be WIPE"));
         }
         let challenge = {
             let mut challenges = self.wipe_challenges.lock().await;
-            take_owned(&mut challenges, &params.challenge_id, owner).ok_or_else(|| {
-                ApiError::new("stale-action", "wipe challenge is unknown or already used")
-            })?
+            take_owned(&mut challenges, &params.challenge_id, owner.as_deref()).ok_or_else(
+                || {
+                    ApiError::new(
+                        ErrorCode::StaleAction,
+                        "wipe challenge is unknown or already used",
+                    )
+                },
+            )?
         };
         if challenge.expires <= Instant::now() {
-            return Err(ApiError::new("stale-action", "wipe challenge expired"));
+            return Err(ApiError::new(
+                ErrorCode::StaleAction,
+                "wipe challenge expired",
+            ));
         }
         let capture = self.settings.quiesce().await.map_err(settings_error)?;
         self.actions.clear().await;
-        let mut data = self.actions.wipe().await?;
+        let mut result = self.actions.wipe().await?;
         if let Err(error) = capture.resume().await {
             // Wipe has committed. Report failed capture recovery separately.
-            data["operation"]["warning"] = json!(format!(
+            result.warning = Some(format!(
                 "History was wiped; capture remains stopped: {error}"
             ));
         }
-        Ok(data)
+        self.settle(result, owner.as_deref(), None)
+    }
+
+    async fn operation_status(
+        &self,
+        params: OperationStatusParams,
+        owner: Option<String>,
+    ) -> Result<Operation, ApiError> {
+        self.current_operation(&params.operation_id, owner.as_deref())
     }
 }
 
-#[derive(Deserialize)]
-struct WipeParams {
-    challenge_id: String,
-    response: String,
-}
-
-#[derive(Deserialize)]
-struct PauseParams {
-    paused: bool,
-    #[serde(default)]
-    private_mode: bool,
-}
-
-fn started_operation_id(data: &Value) -> Option<&str> {
-    (data.pointer("/operation/status").and_then(Value::as_str) == Some("started"))
-        .then(|| data.pointer("/operation/id").and_then(Value::as_str))
-        .flatten()
-}
-
-fn operation_event(data: &Value, owner: Option<&str>) -> Option<LifecycleEvent> {
-    let operation = data.get("operation")?;
-    let status = operation["status"].as_str().unwrap_or("completed");
-    (status != "started").then(|| LifecycleEvent {
-        stream: protocol::stream::OPERATION,
-        event: status.into(),
-        data: json!({ "operation": operation }),
-        audience: EventAudience::Owner(owner.map(str::to_owned)),
-    })
-}
-
-fn policy_event(method: &str, data: &Value, owner: Option<&str>) -> Option<LifecycleEvent> {
-    let (stream, event) = match method {
-        "clipboard.capture.setPaused" | "clipboard.capture.screenshot" => {
-            (protocol::stream::CAPTURE, "changed")
-        }
-        "clipboard.session.begin" => (
-            protocol::stream::SESSION,
-            if data["session"]["target_available"].as_bool() == Some(true) {
-                "completed"
-            } else {
-                "fallback"
-            },
-        ),
-        "clipboard.session.hidden" | "clipboard.session.end" => {
-            (protocol::stream::SESSION, "completed")
-        }
-        "clipboard.entry.action"
-            if matches!(
-                data["operation"]["action"].as_str(),
-                Some("paste" | "image-as-file")
-            ) =>
-        {
-            (
-                protocol::stream::SESSION,
-                data["operation"]["status"].as_str().unwrap_or("completed"),
-            )
-        }
-        _ => return None,
-    };
-    Some(LifecycleEvent {
-        stream,
-        event: event.into(),
-        data: data.clone(),
-        audience: if method == "clipboard.capture.setPaused" {
-            EventAudience::Everyone
-        } else {
-            EventAudience::Owner(owner.map(str::to_owned))
-        },
-    })
+fn unsupported(method: &str) -> String {
+    let group = [
+        ("clipboard.entry.", "entry"),
+        ("clipboard.session.", "session"),
+        ("clipboard.history.wipe.", "wipe"),
+    ];
+    match group.iter().find(|(prefix, _)| method.starts_with(prefix)) {
+        Some((_, group)) => format!("Unsupported {group} method"),
+        None => format!("Unsupported clip-api method: {method}"),
+    }
 }
 
 fn settings_error(message: String) -> ApiError {
-    ApiError::new("settings-error", message)
+    ApiError::new(ErrorCode::SettingsError, message)
 }
 
-fn finish_request(method: &str, result: Result<Value, ApiError>) -> Value {
+fn finish_request(method: &str, result: Result<Reply, ApiError>) -> Value {
     match result {
-        Ok(data) => success(data),
+        Ok(reply) => replies::success(reply),
         Err(error) => {
-            tracing::warn!(%method, code = %error.code, "clip-api request failed");
-            error_response(error)
+            tracing::warn!(%method, code = %error.code.as_str(), "clip-api request failed");
+            replies::error(error.code, error.message)
         }
     }
-}
-
-pub fn success(data: Value) -> Value {
-    shelllist_daemon_core::success(API, data)
-}
-
-fn error_response(error: ApiError) -> Value {
-    error_envelope(
-        API,
-        EnvelopeError::new(error.code, error.message).with_retryable(error.retryable),
-    )
-}
-
-pub fn error(code: &str, message: String) -> Value {
-    error_response(ApiError::new(code, message))
 }
 
 #[cfg(test)]
@@ -744,34 +821,73 @@ mod tests {
 
     #[test]
     fn lifecycle_receipts_are_private_but_capture_configuration_remains_shared() {
-        use serde_json::json;
+        use super::LifecycleEvent;
+        use clip_api::{model, replies, stream};
+        let operation = model::Operation {
+            result: crate::model::completed("paste", "Copied"),
+            publication: model::Seal {
+                epoch: "epoch".into(),
+                revision: 1,
+            },
+        };
+        let session = |state: &'static str, target_available| replies::Session {
+            id: "private-session".into(),
+            target_available,
+            paste_mode: "copy-paste".into(),
+            expires_in_ms: 1,
+            state: state.into(),
+        };
         for owner in [None, Some(":1.1")] {
-            for method in [
-                "clipboard.session.begin",
-                "clipboard.session.hidden",
-                "clipboard.session.end",
-                "clipboard.capture.screenshot",
-                "clipboard.entry.action",
+            for (event, name) in [
+                (
+                    LifecycleEvent::session(session("active", true), owner),
+                    "completed",
+                ),
+                (
+                    LifecycleEvent::session(session("active", false), owner),
+                    "fallback",
+                ),
+                (
+                    LifecycleEvent::session(session("hidden", false), owner),
+                    "completed",
+                ),
+                (
+                    LifecycleEvent::session(session("ended", false), owner),
+                    "completed",
+                ),
+                (
+                    LifecycleEvent::operation(operation.clone(), owner),
+                    "completed",
+                ),
             ] {
-                let data = json!({"session":{"id":"private-session", "target_available":true},
-                    "operation":{"id":"private-operation", "action":"paste", "status":"completed"}});
-                for event in [
-                    super::policy_event(method, &data, owner),
-                    super::operation_event(&data, owner),
-                ] {
-                    let event = event.unwrap();
+                assert_eq!(event.event, name);
+                assert!(event.visible_to(owner));
+                assert!(!event.visible_to(Some(":1.2")));
+                assert_eq!(event.visible_to(None), owner.is_none());
+            }
+            // The screenshot and the paste go to a second stream, and are as private there.
+            let api = ApiService::new(Arc::new(crate::fake::FakeBackend::default()));
+            for (further, name) in [(stream::CAPTURE, "changed"), (stream::SESSION, "completed")] {
+                let mut events = api.lifecycle_events();
+                api.settle(operation.result.clone(), owner, Some(further))
+                    .unwrap();
+                for (stream, name) in [(stream::OPERATION, "completed"), (further, name)] {
+                    let event = events.try_recv().unwrap();
+                    assert_eq!((event.stream, event.event.as_str()), (stream, name));
                     assert!(event.visible_to(owner));
                     assert!(!event.visible_to(Some(":1.2")));
                     assert_eq!(event.visible_to(None), owner.is_none());
                 }
+                assert!(events.try_recv().is_err());
             }
         }
-        let configuration = super::policy_event(
-            "clipboard.capture.setPaused",
-            &json!({"capture":{"paused":true}}),
-            Some(":1.1"),
-        )
-        .unwrap();
+        let configuration = LifecycleEvent::paused(replies::PauseReply {
+            capture: replies::Capture {
+                paused: true,
+                private_mode: false,
+            },
+            settings: replies::ClipboardSettings::default(),
+        });
         assert!(configuration.visible_to(Some(":1.2")));
         assert!(configuration.visible_to(None));
     }

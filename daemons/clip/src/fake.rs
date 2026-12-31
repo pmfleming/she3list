@@ -308,7 +308,7 @@ impl ClipboardBackend for FakeBackend {
         selection: FileSelection,
         _max_bytes: u64,
     ) -> BackendResult<OperationResult> {
-        selection.validate().map_err(crate::backend::invalid_data)?;
+        crate::backend::validate_files(&selection).map_err(crate::backend::invalid_data)?;
         completed("publish-files", "Fake file selection published")
     }
 
@@ -415,7 +415,7 @@ fn check_revision(expected: Option<u64>, actual: u64) -> BackendResult<()> {
 }
 
 fn completed(action: &str, message: &str) -> BackendResult<OperationResult> {
-    Ok(OperationResult::completed(action, message))
+    Ok(crate::model::completed(action, message))
 }
 
 fn fake_unavailable<T>(_: std::sync::PoisonError<T>) -> BackendError {

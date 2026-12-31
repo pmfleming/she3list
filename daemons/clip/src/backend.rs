@@ -1,90 +1,38 @@
-use std::{error::Error, fmt, path::PathBuf};
+use std::{error::Error, fmt};
 
 use async_trait::async_trait;
+use clip_api::{action, replies::ErrorCode};
 use tokio::sync::broadcast;
 
 use crate::model::{
     BackendStatus, EntryDetails, EntryThumbnail, HistoryPage, OperationResult, ReplacementResult,
 };
 
-pub const MAX_QUERY_LIMIT: usize = 200;
-pub const MAX_QUERY_BYTES: usize = 4096;
-pub const MAX_FILES: usize = 100;
 pub const MAX_WAYLAND_SELECTION_BYTES: u64 = 64 * 1024 * 1024;
 
 pub use crate::model::HistoryQuery;
+pub use clip_api::{
+    MAX_FILES, MAX_QUERY_BYTES, MAX_QUERY_LIMIT,
+    params::{
+        EntryTarget, FileSelection, FileSelectionOperation, InteractiveScreenshot, ScreenshotMode,
+        ScreenshotRegion,
+    },
+};
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-pub struct EntryTarget {
-    #[serde(rename = "entry_id")]
-    pub opaque_id: String,
-    #[serde(rename = "revision")]
-    pub expected_revision: u64,
+pub(crate) fn valid_dimensions(width: u32, height: u32) -> bool {
+    (1..=16_384).contains(&width)
+        && (1..=16_384).contains(&height)
+        && u64::from(width) * u64::from(height) <= 32 * 1024 * 1024
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-pub struct ScreenshotRegion {
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-}
-
-impl ScreenshotRegion {
-    pub(crate) fn valid_dimensions(width: u32, height: u32) -> bool {
-        (1..=16_384).contains(&width)
-            && (1..=16_384).contains(&height)
-            && u64::from(width) * u64::from(height) <= 32 * 1024 * 1024
+pub(crate) fn validate_files(selection: &FileSelection) -> Result<(), &'static str> {
+    if !(1..=MAX_FILES).contains(&selection.paths.len()) {
+        return Err("paths must contain between 1 and 100 files");
     }
-}
-
-#[derive(Debug, Clone, Copy, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ScreenshotMode {
-    Region,
-    Screen,
-}
-
-#[derive(Debug, Clone, Copy, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct InteractiveScreenshot {
-    pub mode: ScreenshotMode,
-    #[serde(default)]
-    pub annotate: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FileSelectionOperation {
-    Copy,
-    Cut,
-}
-
-impl FileSelectionOperation {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Copy => "copy",
-            Self::Cut => "cut",
-        }
+    if selection.paths.iter().any(|path| !path.is_absolute()) {
+        return Err("every file path must be absolute");
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-pub struct FileSelection {
-    pub operation: FileSelectionOperation,
-    pub paths: Vec<PathBuf>,
-}
-
-impl FileSelection {
-    pub(crate) fn validate(&self) -> Result<(), &'static str> {
-        if !(1..=MAX_FILES).contains(&self.paths.len()) {
-            return Err("paths must contain between 1 and 100 files");
-        }
-        if self.paths.iter().any(|path| !path.is_absolute()) {
-            return Err("every file path must be absolute");
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,18 +45,14 @@ pub enum BackendErrorKind {
 }
 
 impl BackendErrorKind {
-    pub const fn code(self) -> &'static str {
+    pub const fn code(self) -> ErrorCode {
         match self {
-            Self::Unavailable => "backend-unavailable",
-            Self::NotFound => "entry-not-found",
-            Self::Stale => "stale-action",
-            Self::InvalidData => "invalid-entry",
-            Self::OperationFailed => "operation-failed",
+            Self::Unavailable => ErrorCode::BackendUnavailable,
+            Self::NotFound => ErrorCode::EntryNotFound,
+            Self::Stale => ErrorCode::StaleAction,
+            Self::InvalidData => ErrorCode::InvalidEntry,
+            Self::OperationFailed => ErrorCode::OperationFailed,
         }
-    }
-
-    pub const fn retryable(self) -> bool {
-        matches!(self, Self::Unavailable)
     }
 }
 
@@ -187,13 +131,13 @@ pub enum BackendMutation {
 impl BackendMutation {
     pub fn for_action(action: &str, max_bytes: u64) -> Option<Self> {
         match action {
-            "copy" | "paste" => Some(Self::Restore { max_bytes }),
-            "image-as-file" => Some(Self::ImageAsFile { max_bytes }),
-            "annotate" => Some(Self::Annotate { max_bytes }),
-            "delete" => Some(Self::Remove),
-            "favorite" | "pin-current" => Some(Self::SetFavorite(true)),
-            "unfavorite" => Some(Self::SetFavorite(false)),
-            "cleanup" => Some(Self::Cleanup),
+            action::COPY | action::PASTE => Some(Self::Restore { max_bytes }),
+            action::IMAGE_AS_FILE => Some(Self::ImageAsFile { max_bytes }),
+            action::ANNOTATE => Some(Self::Annotate { max_bytes }),
+            action::DELETE => Some(Self::Remove),
+            action::FAVORITE | action::PIN_CURRENT => Some(Self::SetFavorite(true)),
+            action::UNFAVORITE => Some(Self::SetFavorite(false)),
+            action::CLEANUP => Some(Self::Cleanup),
             _ => None,
         }
     }

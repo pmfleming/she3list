@@ -1,15 +1,24 @@
 //! Bounded owner registry. Backend snapshots, not broadcast payloads, are truth.
-use crate::{actions::ApiError, model::OperationResult};
+use crate::{
+    actions::ApiError,
+    model::{OperationResult, status},
+};
+use clip_api::{
+    Call,
+    action::ANNOTATE,
+    methods::{Action, Interactive},
+    replies::ErrorCode,
+};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
     time::{Duration, Instant},
 };
 
-pub(super) const RETENTION: Duration = Duration::from_secs(300);
+pub(super) const RETENTION: Duration = Duration::from_secs(clip_api::OPERATION_RETENTION_SECONDS);
 const MAX_ACTIVE: usize = 64;
 const MAX_OWNER_ACTIVE: usize = 16;
-const MAX_RECORDS: usize = 256;
+const MAX_RECORDS: usize = clip_api::MAX_OPERATIONS;
 
 pub(super) struct Record {
     pub owner: Option<String>,
@@ -19,7 +28,7 @@ pub(super) struct Record {
 }
 impl Record {
     pub fn active(&self) -> bool {
-        self.operation.status == "started"
+        self.operation.status == status::STARTED
     }
 }
 
@@ -67,7 +76,7 @@ impl Book {
         }
         if active >= MAX_ACTIVE || own >= MAX_OWNER_ACTIVE {
             return Err(ApiError::new(
-                "busy",
+                ErrorCode::Busy,
                 "Too many active clipboard operations",
             ));
         }
@@ -104,8 +113,7 @@ impl Book {
 }
 
 pub(super) fn may_start(method: &str, params: &serde_json::Value) -> bool {
-    method == "clipboard.capture.interactive"
-        || (method == "clipboard.entry.action" && params["action"] == "annotate")
+    method == Interactive::NAME || (method == Action::NAME && params["action"] == ANNOTATE)
 }
 
 #[cfg(test)]
@@ -126,10 +134,7 @@ mod tests {
         assert!(book.lock().unwrap().pending.is_empty());
         let mut state = book.lock().unwrap();
         for _ in 0..300 {
-            state.register(
-                OperationResult::completed("fixture", "done"),
-                Some("a".into()),
-            );
+            state.register(crate::model::completed("fixture", "done"), Some("a".into()));
         }
         assert_eq!(state.records.len(), MAX_RECORDS);
         let active = state.records.values_mut().next().unwrap();

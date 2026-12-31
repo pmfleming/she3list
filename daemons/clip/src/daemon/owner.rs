@@ -79,10 +79,7 @@ impl Owners {
     ) -> Value {
         if !self.alive(&owner).await {
             api.release_owner(&owner).await;
-            return crate::api::error(
-                "owner-unavailable",
-                "Clipboard caller is unavailable".into(),
-            );
+            return super::caller_unavailable();
         }
         let response = api
             .dispatch_owned(method, params, Some(owner.clone()))

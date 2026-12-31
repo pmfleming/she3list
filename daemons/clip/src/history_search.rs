@@ -6,8 +6,11 @@
 //! cursor replayed against another query, owner or daemon process.
 use std::{sync::Arc, time::Instant};
 
+use clip_api::{
+    params::QueryParams,
+    replies::{ErrorCode, History, Next},
+};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -59,11 +62,7 @@ struct CursorScope<'a> {
 }
 
 impl<'a> CursorScope<'a> {
-    fn new(
-        params: &'a crate::actions::QueryParams,
-        owner: Option<&'a str>,
-        collapse: bool,
-    ) -> Self {
+    fn new(params: &'a QueryParams, owner: Option<&'a str>, collapse: bool) -> Self {
         Self {
             query: &params.query,
             generation: params.generation,
@@ -111,15 +110,15 @@ impl HistorySearch {
     pub(crate) async fn query(
         &self,
         backend: &Backend,
-        params: crate::actions::QueryParams,
+        params: QueryParams,
         owner: Option<&str>,
         collapse: bool,
-    ) -> Result<Value, ApiError> {
+    ) -> Result<History, ApiError> {
         let _permit = self
             .admission
             .clone()
             .try_acquire_owned()
-            .map_err(|_| ApiError::new("busy", "Clipboard search is busy"))?;
+            .map_err(|_| ApiError::new(ErrorCode::Busy, "Clipboard search is busy"))?;
         let cursor = params
             .cursor
             .as_deref()
@@ -154,10 +153,10 @@ impl HistorySearch {
         &self,
         page: HistoryPage,
         cursor: Cursor,
-        params: crate::actions::QueryParams,
+        params: QueryParams,
         owner: Option<&str>,
         collapse: bool,
-    ) -> Result<Value, ApiError> {
+    ) -> Result<History, ApiError> {
         let offset = cursor.offset;
         let token = cursor.token;
         let consumed = offset.saturating_add(page.entries.len());
@@ -174,22 +173,31 @@ impl HistorySearch {
                 )
             })
             .transpose()?;
-        Ok(
-            json!({ "history": { "revision": token, "snapshot_revision": token.to_string(), "generation": params.generation,
-            "current": page.current, "entries": page.entries, "has_more": has_more, "next_cursor": next,
-            "total": page.total, "search_limited": false, "offset": offset } }),
-        )
+        Ok(History {
+            total: page.total,
+            revision: token,
+            snapshot_revision: token.to_string(),
+            generation: params.generation,
+            current: page.current,
+            entries: page.entries,
+            has_more,
+            next: Next::Cursor {
+                next_cursor: next,
+                offset,
+                search_limited: false,
+            },
+        })
     }
 }
 fn stale() -> ApiError {
     ApiError::new(
-        "stale-cursor",
+        ErrorCode::StaleCursor,
         "Clipboard history changed or the cursor expired; refresh the query",
     )
 }
 
 fn search_failed(_: impl std::fmt::Display) -> ApiError {
-    ApiError::new("search-failed", "Clipboard search failed")
+    ApiError::new(ErrorCode::SearchFailed, "Clipboard search failed")
 }
 
 #[cfg(test)]

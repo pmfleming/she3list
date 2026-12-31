@@ -34,7 +34,7 @@ impl LocalJsonlService for Service {
     ) -> Result<JsonPayload> {
         // Valid JSON by construction; only an out-of-range number can fail.
         let Ok(params) = serde_json::from_str::<Value>(params.get()) else {
-            return Ok(super::api::error("validation-error", "Invalid params JSON".into()).into());
+            return Ok(super::invalid_params().into());
         };
         let daemon = self.0.get().await;
         Ok(daemon

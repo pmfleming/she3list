@@ -183,13 +183,13 @@ async fn direct_ingress_shares_validation_scopes_operations_and_preserves_peers(
     }
     let sub = request(
         &mut a,
-        json!({"id":"sub-a", "op":"subscribe", "streams":crate::protocol::STREAMS}),
+        json!({"id":"sub-a", "op":"subscribe", "streams":clip_api::STREAMS}),
         &mut events,
     )
     .await;
     let peer_sub = request(
         &mut b,
-        json!({"id":"sub-b", "op":"subscribe", "streams":crate::protocol::STREAMS}),
+        json!({"id":"sub-b", "op":"subscribe", "streams":clip_api::STREAMS}),
         &mut events,
     )
     .await;

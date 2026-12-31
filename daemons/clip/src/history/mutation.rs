@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     backend::{BackendResult, EntryTarget, invalid_data as invalid_entry, operation_error},
-    model::{EntryKind, OperationResult},
+    model::{EntryKind, OperationResult, status},
     selection::{effective_limit, read_path, validate_size},
 };
 use std::{
@@ -66,7 +66,7 @@ impl HistoryBackend {
             tracing::warn!(%error, "Published entry could not be marked current");
         }
         self.selection_changed()?;
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "copy",
             "Entry published to the Wayland clipboard",
         ))
@@ -90,7 +90,7 @@ impl HistoryBackend {
             return Err(error);
         }
         self.artifact_registry()?.activate_if_generated(&path)?;
-        let mut result = OperationResult::completed(
+        let mut result = crate::model::completed(
             "image-as-file",
             if created {
                 "Image file copied"
@@ -152,16 +152,13 @@ impl HistoryBackend {
             opaque_id: id.to_owned(),
             expected_revision: selected.summary.revision,
         }])?;
-        Ok(OperationResult::completed(
-            "delete",
-            "Clipboard entry deleted",
-        ))
+        Ok(crate::model::completed("delete", "Clipboard entry deleted"))
     }
     pub(super) fn remove_entries(&self, targets: &[EntryTarget]) -> BackendResult<OperationResult> {
         // The worker validates every target and deletes in one SQL transaction.
         self.store()?.remove_many(targets)?;
         let count = targets.len();
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "delete-many",
             &format!(
                 "{count} clipboard {} deleted",
@@ -178,14 +175,14 @@ impl HistoryBackend {
         let selected = self.selected(id, expected)?;
         self.store()?
             .favorite(id, selected.summary.revision, favorite)?;
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             if favorite { "favorite" } else { "unfavorite" },
             "Favorite state updated",
         ))
     }
     pub(super) fn cleanup_artifacts(&self) -> BackendResult<OperationResult> {
         let removed = cleanup_backend(self)?;
-        Ok(OperationResult::completed(
+        Ok(crate::model::completed(
             "cleanup",
             &format!("Clipboard caches cleared; {removed} unreferenced generated files removed"),
         ))
@@ -198,10 +195,7 @@ impl HistoryBackend {
         {
             tracing::warn!(%error, "History wiped; artifact cleanup deferred");
         }
-        Ok(OperationResult::completed(
-            "wipe",
-            "Clipboard history cleared",
-        ))
+        Ok(crate::model::completed("wipe", "Clipboard history cleared"))
     }
 }
 fn cleanup_backend(backend: &HistoryBackend) -> BackendResult<usize> {
@@ -251,7 +245,7 @@ fn apply_annotation(
         .store()?
         .replace(id, revision, "image/png", &bytes)?;
     let mut completion = OperationCompletion {
-        status: "completed",
+        status: status::COMPLETED,
         message: "Image edit completed",
         warning: None,
     };

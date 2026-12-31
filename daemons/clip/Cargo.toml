@@ -20,6 +20,7 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 rustix = { version = "1", features = ["fs", "net", "event", "pipe", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+clip-api = { path = "../../api/clip" }
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
 shelllist-daemon-tokio = { path = "../../framework/crates/shelllist-daemon-tokio" }
 sha2 = "0.10"
