@@ -1019,6 +1019,13 @@ fn an_opening_waits_for_a_microphone_that_went() {
     tell(&mut m, 3, room());
     assert_eq!(m.gate(id_of(&m, "Desk")), Gate::Unsure);
 
+    // The same if it goes only after the panel has given up.
+    let mut m = panel();
+    m.wish(at(1), Wish::Gate);
+    m.pass(at(1 + ANSWER_MS));
+    tell(&mut m, 6000, gone());
+    tell(&mut m, 6001, room());
+    assert_eq!(m.gate(id_of(&m, "Desk")), Gate::Unsure);
     // Before the answer nobody knows that nothing was opened, whatever is told.
     let mut m = panel();
     m.wish(at(1), Wish::Gate);
