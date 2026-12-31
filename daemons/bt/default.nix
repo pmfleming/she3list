@@ -21,7 +21,6 @@
       ./Cargo.toml
       ./src
       ./test_support
-      ./resource
       ./tests/in_process
       ./tests/startup_signal.rs
       ./tests/wire_text

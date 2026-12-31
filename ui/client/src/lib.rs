@@ -167,7 +167,11 @@ impl<T: Target> Options<T> {
     /// `app_api::AppDaemon`. `None` without `XDG_RUNTIME_DIR`.
     #[must_use]
     pub fn session(daemon: T) -> Option<Self> {
-        Some(Self::new(daemon, session_socket(daemon)?))
+        Some(Self::in_runtime_dir(daemon, &runtime_dir()?))
+    }
+
+    fn in_runtime_dir(daemon: T, runtime: &Path) -> Self {
+        Self::new(daemon, socket_in::<T>(runtime))
     }
 
     /// A daemon that listens somewhere else, as in tests. For the one of the session,
@@ -192,8 +196,15 @@ impl<T: Target> Options<T> {
 /// Where a daemon of this session listens. `None` without `XDG_RUNTIME_DIR`.
 #[must_use]
 pub fn session_socket<T: Target>(_daemon: T) -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
-    Some(Path::new(&runtime).join(format!("{}.sock", T::SOCKET)))
+    Some(socket_in::<T>(&runtime_dir()?))
+}
+
+fn runtime_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+}
+
+fn socket_in<T: Target>(runtime: &Path) -> PathBuf {
+    runtime.join(format!("{}.sock", T::SOCKET))
 }
 
 /// Shared by everything that needs the connection. When the last has gone, it ends.
@@ -417,14 +428,27 @@ impl Drop for Presences {
 
 #[cfg(test)]
 mod tests {
-    use super::{Options, session_socket};
+    use super::{Options, Path, PathBuf, Target};
+    use app_api::AppDaemon;
+    use bar_api::{ActivityDaemon, BarDaemon, CompositorDaemon, NotificationDaemon, PowerDaemon};
     use clip_api::ClipDaemon;
 
-    /// Without a session there is no path, and then no client either.
+    fn socket(daemon: impl Target) -> PathBuf {
+        Options::in_runtime_dir(daemon, Path::new("/runtime")).socket
+    }
+
     #[test]
-    fn the_daemon_alone_says_where_its_socket_is() {
-        let socket = Options::session(ClipDaemon).map(|options| options.socket);
-        assert_eq!(socket, session_socket(ClipDaemon));
-        assert!(socket.is_none_or(|it| it.ends_with("clip-daemon.sock")));
+    fn every_daemon_says_where_its_socket_is() {
+        for (socket, name) in [
+            (socket(AppDaemon), "app-daemon"),
+            (socket(ClipDaemon), "clip-daemon"),
+            (socket(BarDaemon), "bar-daemon"),
+            (socket(NotificationDaemon), "notification-daemon"),
+            (socket(PowerDaemon), "power-daemon"),
+            (socket(CompositorDaemon), "compositor-daemon"),
+            (socket(ActivityDaemon), "activity-daemon"),
+        ] {
+            assert_eq!(socket, Path::new(&format!("/runtime/{name}.sock")));
+        }
     }
 }

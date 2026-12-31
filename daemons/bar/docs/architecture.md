@@ -103,11 +103,11 @@ state as soon as it is connected.
 `cargo test --lib private_pipewire_control -- --ignored --nocapture` launches an
 isolated PipeWire server with virtual sink/source devices to check repeated
 adjustments, mute, external changes, and disconnection without touching live
-audio. It requires the `pipewire` executable (included in the dev shell). CI coverage includes this isolated test with `--include-ignored`.
+audio. It requires the `pipewire` executable (included in the dev shell). The Nix check `bar-daemon` includes this isolated test with `--include-ignored`.
 
 ## Enforced boundaries
 
-`rqlens.toml` enforces Cargo-qualified dependency rules. Protocol metadata cannot depend on API handlers, domain integrations cannot depend on API/daemon/client transport modules, and `StateStore` cannot invoke system-effect modules. Run `rqlens measure architecture-rules --config rqlens.toml` followed by `rqlens check --config rqlens.toml` after changing module dependencies. Measurement alone does not enforce violations. A hard CI gate is pending resolution of generated Wayland references; see [`quality-policy.md`](quality-policy.md).
+`rqlens.toml` enforces Cargo-qualified dependency rules. Protocol metadata cannot depend on API handlers, domain integrations cannot depend on API/daemon/client transport modules, and `StateStore` cannot invoke system-effect modules. Run `rqlens measure architecture-rules --config rqlens.toml` followed by `rqlens check --config rqlens.toml` after changing module dependencies. Measurement alone does not enforce violations. No check runs them for you, and a hard gate is pending resolution of generated Wayland references; see [`quality-policy.md`](quality-policy.md).
 
 `api`, `daemon`, and `daemon::tasks` are explicit composition roots. Their fan-out is reviewed against the documented baseline rather than hidden behind metric-only facades. See [`quality-policy.md`](quality-policy.md).
 

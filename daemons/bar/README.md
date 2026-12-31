@@ -79,7 +79,8 @@ it is not on the user service's PATH. Native notifications have transactional
 idempotency keys; external notification backends receive summary-only messages
 without a claim of exactly-once delivery or retained action support.
 
-See `../shelllist/docs/updates.md` for behavior, coverage, migration and evidence.
+Behavior, coverage, migration and evidence are in `docs/updates.md`
+in the repository of the older QML shell, which is not part of this one.
 
 
 Rust status, policy, and action service for a Quickshell desktop bar.
@@ -233,7 +234,7 @@ not a real daemon OS-process crash, sustained-load or performance experiment.
 
 The feature is off by default, explicitly separating this probe from the package's
 `--include-ignored` suite. It never silently passes without its inputs. Reproduce
-from Shelllist using the command in `../shelllist/tests/README.md`, supplying
+from a checkout of the older QML shell, using the command in its `tests/README.md`, supplying
 `SHELLLIST_SOURCE` and `SHELLLIST_QUICKSHELL`; do not run the QML fixture standalone.
 
 ## Atomic state publications
@@ -335,7 +336,7 @@ bash tools/quality-fixtures.sh coverage
 nix build --no-link ../..#bar-daemon
 ```
 
-Nix package checks and CI run all default-feature tests, including the ignored
+The Nix check `bar-daemon` runs all default-feature tests, including the ignored
 PipeWire and native idle fixtures. The native test uses a private Wayland display, test-owned D-Bus
 configuration, mock logind, and an isolated home; it cannot suspend the host.
 The patched Hypridle package is shared with Shelllist, not separately vendored:

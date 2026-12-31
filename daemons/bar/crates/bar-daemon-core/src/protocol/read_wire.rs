@@ -43,7 +43,7 @@ impl Event {
             stream,
             Kind::Subscribed,
             subscription_id,
-            encode(initial_stream_data(stream, snapshot)),
+            encode(&initial_stream_data(stream, snapshot)),
         )
     }
 
@@ -58,7 +58,7 @@ impl Event {
 
     pub(crate) fn lagged(stream: &str, subscription_id: &str, missed: u64) -> Self {
         let gap = to_value(Gap::lagged(missed)).expect("serializable gap");
-        Self::new(stream, Kind::Gap, subscription_id, encode(gap))
+        Self::new(stream, Kind::Gap, subscription_id, encode(&gap))
     }
 
     pub(crate) fn stream(&self) -> &str {
@@ -73,10 +73,10 @@ impl Event {
     }
 }
 
-/// A value tree's text, keys sorted, as the envelopes have always carried it.
-fn encode(mut value: Value) -> Arc<RawValue> {
-    value.sort_all_objects();
-    serde_json::value::to_raw_value(&value)
+/// A value tree's text. It leaves the order of the keys to `serde_json`, which sorts them
+/// in a build without `preserve_order`, and the daemon has no other.
+fn encode(value: &Value) -> Arc<RawValue> {
+    serde_json::value::to_raw_value(value)
         .expect("serializable bar event data")
         .into()
 }
@@ -123,19 +123,4 @@ pub(crate) fn project(stream: &Stream, snapshot: &BarSnapshot) -> Value {
 
 pub(crate) fn initial_stream_data(stream: &str, snapshot: &BarSnapshot) -> Value {
     stream::find(stream).map_or(Value::Null, |stream| project(stream, snapshot))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Event;
-
-    /// This crate is tested without the feature `preserve_order`, where the order cannot
-    /// be wrong. `--features serde_json/preserve_order` turns it on, as beside GPUI.
-    #[test]
-    fn a_gap_is_sent_with_sorted_keys() {
-        let gap = Event::lagged("media.changed", "s", 4).into_shared();
-        let sent = serde_json::to_string(&gap).unwrap();
-        let data = r#""data":{"dropped_events":"4","reason":"subscriber-lag"}"#;
-        assert!(sent.contains(data), "{sent}");
-    }
 }

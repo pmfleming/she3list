@@ -302,12 +302,14 @@ macro_rules! declare_api {
                     serde_json::json!(params)
                 }),+ }
             }
+            /// The published entry, with sorted keys.
             pub fn registry_entry(self) -> serde_json::Value {
                 let mut entry = match self { $(Self::$variant => $crate::method_registry_entry!(
                     self, $params, $result, [$($registry)?] [$($pagination)?]
                 )),+ };
                 entry["name"] = serde_json::json!(self.name());
-                $(let entry = ($published)(self, entry);)?
+                $(let mut entry = ($published)(self, entry);)?
+                entry.sort_all_objects();
                 entry
             }
         }
@@ -364,7 +366,103 @@ macro_rules! declare_api {
         );
         $crate::answered_by!($variant, $daemons);)+
     };
+    // A daemon with a path, and without the brackets.
+    (daemons: $(::)? $($path:ident)::+; $($rest:tt)*) => {
+        const _: &[&str] = $crate::target_sockets!(($($path)::+));
+    };
 }
+
+/// Mistakes in a table that get a message of their own. Each differs in one place from the
+/// example of [`declare_api`], which compiles. The tests do not see which message it is.
+///
+/// No daemon:
+///
+/// ```compile_fail
+/// # use shelllist_daemon_core::{ApiIdentity, Target, declare_api};
+/// # #[derive(Debug, Clone, Copy)]
+/// # pub struct Daemon;
+/// # impl Target for Daemon {
+/// #     const API: ApiIdentity = ApiIdentity::new("test-api", 1);
+/// #     const SOCKET: &'static str = "test-daemon";
+/// # }
+/// # fn main() {}
+/// declare_api! {
+///     daemons: [];
+///     reply: serde_json::Value;
+///     Double {
+///         name: "number.double", params: u32, result: u32, handler: double,
+///         reply: |n| serde_json::json!(n), whole_body: true, example: 2,
+///         registry: serde_json::json!({"params": "a number"}),
+///     }
+/// }
+/// ```
+///
+/// No list, with and without a path:
+///
+/// ```compile_fail
+/// # use shelllist_daemon_core::{ApiIdentity, Target, declare_api};
+/// # #[derive(Debug, Clone, Copy)]
+/// # pub struct Daemon;
+/// # impl Target for Daemon {
+/// #     const API: ApiIdentity = ApiIdentity::new("test-api", 1);
+/// #     const SOCKET: &'static str = "test-daemon";
+/// # }
+/// # fn main() {}
+/// declare_api! {
+///     daemons: Daemon;
+///     reply: serde_json::Value;
+///     Double {
+///         name: "number.double", params: u32, result: u32, handler: double,
+///         reply: |n| serde_json::json!(n), whole_body: true, example: 2,
+///         registry: serde_json::json!({"params": "a number"}),
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// # use shelllist_daemon_core::{ApiIdentity, Target, declare_api};
+/// # #[derive(Debug, Clone, Copy)]
+/// # pub struct Daemon;
+/// # impl Target for Daemon {
+/// #     const API: ApiIdentity = ApiIdentity::new("test-api", 1);
+/// #     const SOCKET: &'static str = "test-daemon";
+/// # }
+/// # fn main() {}
+/// declare_api! {
+///     daemons: crate::Daemon;
+///     reply: serde_json::Value;
+///     Double {
+///         name: "number.double", params: u32, result: u32, handler: double,
+///         reply: |n| serde_json::json!(n), whole_body: true, example: 2,
+///         registry: serde_json::json!({"params": "a number"}),
+///     }
+/// }
+/// ```
+///
+/// A part of the entry beside the whole entry:
+///
+/// ```compile_fail
+/// # use shelllist_daemon_core::{ApiIdentity, Target, declare_api};
+/// # #[derive(Debug, Clone, Copy)]
+/// # pub struct Daemon;
+/// # impl Target for Daemon {
+/// #     const API: ApiIdentity = ApiIdentity::new("test-api", 1);
+/// #     const SOCKET: &'static str = "test-daemon";
+/// # }
+/// # fn main() {}
+/// declare_api! {
+///     daemons: [Daemon];
+///     reply: serde_json::Value;
+///     Double {
+///         name: "number.double", params: u32, result: u32, handler: double,
+///         reply: |n| serde_json::json!(n), whole_body: true, example: 2,
+///         pagination: serde_json::json!({}),
+///         registry: serde_json::json!({"params": "a number"}),
+///     }
+/// }
+/// ```
+#[cfg(doctest)]
+mod mistakes {}
 
 #[cfg(test)]
 mod tests {

@@ -8,7 +8,7 @@ from Shelllist's `nix/hypridle-ready.nix`; do not retain a second patch copy the
   package while adding readiness and live timeout-control support.
 - `packages.<system>.managedHypridle` applies it to the pinned nixpkgs Hypridle.
 - The development shell and Rust package checks set `HYPRIDLE_TEST_BIN` to that
-  package's executable. CI coverage includes ignored fixtures; it must not skip
+  package's executable. The package check includes ignored fixtures; it must not skip
   native idle or silently substitute an unpatched binary.
 
 The readiness patch also tracks the selected `--config` file when checking source

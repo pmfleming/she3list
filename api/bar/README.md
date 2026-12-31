@@ -41,7 +41,8 @@ new message.
 ### What is left
 
 A method or stream without a type still works as before; `methods()` and `State::STREAMS`
-do not have it, and `LATER_STREAMS` in `tests/wire.rs` names the streams. In this order:
+do not have it, and `LATER_METHODS` and `LATER_STREAMS` in `tests/wire.rs` name what is
+left. In this order:
 
 **10. Workspaces**, for the bar itself. The parameters are in `workspace_wire` of
 `shelllist-daemon-core`, because `app-daemon` sends them too. Move them here and let
@@ -95,9 +96,12 @@ there with `answer!`, and the codes and texts of refusals are in `protocol.rs` a
 
 To move a slice: the types and the table here; a line in `states!` for each stream; the
 codes in `replies.rs`; the module in `modules!`; the methods in `typed!` of
-`tests/wire.rs`. A test fails for each of these that is forgotten. In the daemon, the entry in
-`protocol.rs` becomes `method_entry("…")`, and a new table gets a line in `Route::find` of `api.rs`;
-a test sends every method to the daemons that its table names.
+`tests/wire.rs`, and their family out of `LATER_METHODS` there. A test fails for each of
+these that is forgotten. In the daemon, the entry in
+`protocol.rs` becomes `method_entry("…")`, and a new table gets a line in `Route::find` of `api.rs`.
+A test asks each daemon who serves every method of its tables. It also sends those that refuse
+wrong parameters before they do anything. The others it does not send, because most of them would
+act, such as `powerSleep.suspend`.
 
 ## The other small crates of `bar`
 

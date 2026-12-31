@@ -1,73 +1,9 @@
 # RustQualityLens baseline
 
-The [five-stage quality follow-up](five-stage-quality-review.md) records five
-independent commits for file accounting, active-only sampling, indexed history,
-top-k ranking and systemd identity recovery, with measured benefits and tradeoffs.
-
-The latest [paired metric refactor review](metric-refactor-review.md) records the
-history/provider/service changes, reduced test volume, increased coverage, and
-explicit remaining cognition/locality regressions. Tracked policy is unchanged.
-
-The [five-priority implementation](five-priority-implementation.md) records the
-next five independently committed improvements, verification and metric tradeoffs.
-
-The [discovery/query/retention review](discovery-query-retention-review.md) records
-fresh paired metrics, allocation evidence, retained tests and module-level tradeoffs.
-
-The [five follow-up improvements](five-followups.md) record the next independently
-validated commits, allocation evidence, and explicit static-metric tradeoffs.
-
-The latest [launch/sampling refactor review](launch-sampling-refactor-review.md)
-records fresh paired metrics, allocation/ownership changes, verification, and
-explicit module-level and historical-baseline gate failures.
-
-Run `./scripts/check-quality.sh` for the new [regression gate](regression-gate.md).
+Run `./scripts/check-quality.sh` for the [regression gate](regression-gate.md).
 It tracks complexity, effort, locality/leverage, cloning, escape hatches and source
-size, and requires explicit review to accept regressions. The
-[five-target implementation](next-five-implementation.md) records each follow-up
-step; this focused gate does not replace the strict full-baseline workflow below.
-
-The latest [GPU/history/action review](gpu-history-refactor-review.md) records a
-fresh paired RQLens run, ownership/allocation refactors, verification, and explicit
-locality, test-size and total-line-count tradeoffs.
-
-The current [70 → 47 test-pruning review](test-pruning-70-to-47.md) records the
-33% registered-test reduction, retained behavior/regressions, source-size savings,
-and paired coverage results. Earlier test-count reports below are historical.
-
-The [next five improvements](next-five-improvements.md) cover allocation-free stat
-parsing, file-cache ownership, borrowed cursors, memory parsing and bounded disk
-accounting, with per-step verification and explicit aggregate metric tradeoffs.
-
-The latest [sampling/orchestration review](sampling-orchestration-review.md) records
-fresh complexity, effort, locality/leverage, duplication and source-size changes,
-verification, allocation evidence and explicit measurement limits.
-
-The latest [query/sampling allocation review](query-allocation-review.md) records
-production refactors, benchmark allocation reductions, fresh RQLens measurements,
-and unchanged test counts, alongside explicit metric tradeoffs.
-
-The earlier [test-pruning review](test-pruning-review.md) records the
-97 → 65 registered-test reduction, retained regressions and measured coverage
-tradeoffs. Historical metric baselines below describe their earlier snapshots.
-
-The latest [history/sampling quality review](history-sampling-review.md) records
-fresh before/after complexity, locality/leverage, copying, source size, and
-verification results, with explicit partial-inventory limits.
-
-The latest [ownership/resource refactor review](ownership-refactor-review.md)
-records complexity, Halstead effort, locality/leverage, cloning, source-evidence
-completeness and verification, including the integration-fixture race fix.
-
-The latest [five follow-up improvements](five-improvements.md) record receipt,
-provider, disk, watcher, and source-inventory changes, including metric tradeoffs.
-The preceding [process/launch/watcher review](process-launch-review.md) records
-its own measurements, verification, and remaining limits.
-
-For the newer focused hotspot/allocation refactor and its before/after metrics,
-see [refactor-review.md](refactor-review.md). It does not replace this full baseline.
-The subsequent [test-suite reduction](test-reduction.md) records the 77 → 52 test
-count, retained regression coverage, and coverage tradeoffs.
+size, and requires explicit review to accept regressions. This focused gate does not
+replace the strict full-baseline workflow below.
 
 `baseline.json` is a compact, tracked snapshot of the step-5 measurements.
 It preserves generator/model versions, source/config/toolchain/Git fingerprints,
@@ -137,7 +73,7 @@ integration scenario are now the largest test-maintenance hotspots.
 Mean module leverage is effectively flat (67.10 → 67.08), not a universal gain.
 Query locality/leverage improved (97/55 → 100/58), while resource locality dipped
 slightly as new consumers increased fan-in. Added tests/benchmarks also increased
-all-code complexity and duplication. See `docs/followup.md` for the comparison.
+all-code complexity and duplication.
 
 All requested completeness, test-failure, and error-level practice gates pass.
 Five existing project-practice warnings remain (MSRV, contributing guide, code

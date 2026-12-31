@@ -1,6 +1,6 @@
 # Native host-helper migration (0.3)
 
-Implementation/commit scope: `/home/laufan/Projects/update-daemon` and `/etc/nixos`.
+Implementation/commit scope: `update-daemon` and `/etc/nixos`.
 No activation, live vendor profile switch, approval reset or update-service run was
 performed. Host configuration started at `4ee9801`; worker at `3482431`.
 
@@ -79,15 +79,8 @@ Passed:
 
 ### Current-worktree limitation
 
-A fresh `local-build preflight /etc/nixos` still refuses unrelated untracked files:
-
-```text
-nm-daemon/docs/quality-five-followup.md
-shelllist/activity/NotificationValidation.qml
-shelllist/docs/daemon-opportunities-2026-10-08.md
-shelllist/docs/qml-maintenance-2026-10-08.md
-shelllist/qml/Shelllist/Ui/ChoiceEditSession.qml
-```
+At the time, a fresh `local-build preflight /etc/nixos` refused five unrelated
+untracked files, one in the checkout of nm-daemon and four in that of Shelllist.
 
 These were neither staged nor ignored. Frozen-graph success is **not** validation
 of subsequent concurrent project changes. Resolve tracking through those owners,

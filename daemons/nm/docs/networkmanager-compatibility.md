@@ -40,8 +40,8 @@ of full historical reproducibility.
 ../daemon-framework/tools/local-build build --attr checks.x86_64-linux.migration . --no-link
 ```
 
-A Linux builder with KVM is required. CI enables KVM on its disposable runner and
-limits Nix build concurrency. Missing KVM is a failed prerequisite, not a passed
+A Linux builder with KVM is required. There is no hosted CI: somebody runs these
+checks by name on such a machine. Missing KVM is a failed prerequisite, not a passed
 or silently skipped integration gate.
 
 ## What the gates exercise
@@ -93,7 +93,6 @@ is not certified by the wpa_supplicant prompt fixture, and hotspot capability
 reporting is not a full hotspot activation matrix. No desktop Secret Service
 prompt completion, physical Wi-Fi 6/7 behavior, or live-host upgrade is asserted.
 
-Current rollout and gate results: [October 20 rollout](networkmanager-rollout-2026-10-20.md).
 The historical results below used the previous pins and daemon interface.
 
 ## Verified result — October 7, 2026

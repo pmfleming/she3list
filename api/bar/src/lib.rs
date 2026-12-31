@@ -80,6 +80,10 @@
 //! to every package in the same call. So replies, refusals, events and the entries of the
 //! contract are sorted here when they are made. `serde_json::to_string` of a type from
 //! here is **not** what is sent.
+//!
+//! This holds for what this crate gives. The daemons still change some of it, such as the
+//! state of a monitor that failed, and leave the order to `serde_json`. So they are never
+//! built with the feature, and a test in `bar-daemon-core` fails when they are.
 
 pub mod activity;
 pub mod component;
@@ -130,12 +134,7 @@ macro_rules! modules {
         /// The entry of a method in the published contract, with sorted keys. `None` for
         /// a method that is not declared here.
         pub fn method_entry(name: &str) -> Option<Value> {
-            let mut entry = None;
-            $(entry = entry.or_else(|| Some($($module)::+::Method::parse(name)?.registry_entry()));)+
-            if let Some(entry) = &mut entry {
-                entry.sort_all_objects();
-            }
-            entry
+            None$(.or_else(|| Some($($module)::+::Method::parse(name)?.registry_entry())))+
         }
 
         /// The limits of a method, for the few that declare them.
