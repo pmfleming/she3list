@@ -9,6 +9,7 @@ publish = false
 description = "Every kit component in every state, with made-up data"
 
 [dependencies]
+audio = { path = "../panels/audio" }
 env_logger = "0.11"
 gpui.workspace = true
 gpui_platform.workspace = true

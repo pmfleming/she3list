@@ -27,7 +27,7 @@ mod headless;
 
 use std::path::{Path, PathBuf};
 
-use gallery::{Scene, media_state, state, time_state};
+use gallery::{Scene, audio_state, media_state, state, time_state};
 use image::{Rgba, RgbaImage};
 use sample::Instead;
 
@@ -203,5 +203,18 @@ fn time_and_weather_looks_like_the_design() {
         &time_weather::SCENES,
         &undrawn,
         time_state,
+    );
+}
+
+/// The folder of the Audio panel is named by `SHE3LIST_REFERENCE_AUDIO`. The design has
+/// no drawing of its messages.
+#[test]
+fn audio_looks_like_the_design() {
+    let undrawn = ["messages"];
+    all(
+        "SHE3LIST_REFERENCE_AUDIO",
+        &audio::SCENES,
+        &undrawn,
+        audio_state,
     );
 }
