@@ -96,7 +96,10 @@ impl Recent {
         if let Some(same) = self.0.iter().rev().find(|it| it.verdicts.text == text) {
             return of(same);
         }
-        let parts = self.0.iter().filter(|it| text.contains(&it.verdicts.text));
+        let parts = self
+            .0
+            .iter()
+            .filter(|it| rules_out(&it.verdicts.text, text));
         let mut known = parts
             .max_by_key(|it| it.verdicts.entries().len())
             .map(of)
@@ -458,6 +461,13 @@ impl Run {
     }
 }
 
+/// Whether an entry without `part` cannot have `whole` either. Not so for the second half of
+/// the one letter that is two in lower case: `İ` has an `i` with a dot above, but not a dot
+/// above alone, see [`Finder::new`].
+fn rules_out(part: &str, whole: &str) -> bool {
+    !part.starts_with('\u{307}') && whole.contains(part)
+}
+
 /// Finds a text whatever the case of its letters is.
 struct Finder {
     regex: Regex,
@@ -771,6 +781,52 @@ mod tests {
         assert!(store.recent().0.is_empty());
         store.shutdown().unwrap();
     }
+    /// Whatever [`rules_out`] says must be so. These letters are the ones that are not
+    /// compared one by one, and two that are.
+    #[test]
+    fn an_entry_without_a_part_of_the_text_has_not_the_whole_text() {
+        let mut texts = vec![String::new()];
+        for (from, to) in [(0, 1), (1, 7), (7, 43), (43, 259)] {
+            for n in from..to {
+                for letter in ['i', 'I', 'İ', '\u{307}', 's', 'ſ'] {
+                    texts.push(format!("{}{letter}", texts[n]));
+                }
+            }
+        }
+        let texts: std::collections::BTreeSet<_> = texts.into_iter().skip(1).collect();
+        assert_eq!(texts.len(), 6 + 36 + 216 + 1296);
+        let short: Vec<_> = texts.iter().filter(|it| it.chars().count() < 4).collect();
+        let found: HashMap<_, Vec<_>> = short
+            .iter()
+            .map(|text| {
+                let finder = Finder::new(text).unwrap();
+                let has = texts.iter().map(|it| finder.is_in(it.as_bytes()));
+                (text.as_str(), has.collect())
+            })
+            .collect();
+        let mut used = 0;
+        for whole in &short {
+            for part in &short {
+                if rules_out(part, whole) {
+                    used += 1;
+                    let pairs = found[whole.as_str()].iter().zip(&found[part.as_str()]);
+                    let wrong = pairs
+                        .zip(&texts)
+                        .find(|((whole, part), _)| **whole && !**part);
+                    assert!(wrong.is_none(), "{whole:?} without {part:?}: {wrong:?}");
+                }
+            }
+        }
+        assert!(used > 500, "{used}");
+    }
+    #[test]
+    fn a_dot_above_that_was_searched_before_hides_no_entry() {
+        let (_directory, store) = store();
+        store.insert("text/plain", "İSTANBUL".as_bytes()).unwrap();
+        assert_eq!(page(&store, "\u{307}s").0, 0);
+        assert_eq!(page(&store, "i\u{307}s").0, 1);
+    }
+
     #[test]
     fn the_case_of_letters_does_not_matter_and_everything_else_does() {
         for (text, content, has) in [
