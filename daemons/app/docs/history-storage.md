@@ -101,6 +101,10 @@ seen**. That is all.
 3. When the panel is hidden, end the subscription: drop the `Subscription` of `ui/client`,
    or send `cancel` with its id. Other subscriptions of the same connection stay.
 4. If the panel is killed, or its connection ends, the daemon does the same by itself.
+5. A panel that hangs, with its connection open, counts as watching for about six minutes
+   more: until 168 events have filled the buffer of the connection and the next one has waited
+   5 s, 351 s in the measurement. Then the daemon ends the connection. **Over D-Bus there is no
+   such end:** the bus takes the events for the panel, so it counts until its connection ends.
 
 A panel that stays connected and subscribed while hidden counts as watching: only the panel
 knows that nobody sees it. `applications.changed` is no sign of watching, because a launcher
