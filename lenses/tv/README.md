@@ -31,7 +31,10 @@ pub fn next(len: usize, i: usize) -> usize { /* … */ }
 - `statement` is the formal statement. `statement_file = "specs/next.lean"`
   names a file below the crate's directory instead.
 - `tier` is `T0` baseline, `T1` tested, `T2` model-tested, `T3`
-  bounded-checked, `T4` proved or `D` design.
+  bounded-checked, `T4` proved or `D` design. An item needs the evidence of the
+  tier it claims and of no other.
+- `definitions = "specs/focus.lean"`, optional, names a Lean file with definitions
+  that the statement uses. It is signed together with the statement.
 
 The attribute works on functions, methods and inline modules. Stable Rust allows
 no attribute macro on `mod name;`, so a module in its own file states its
@@ -54,24 +57,76 @@ Kinds: `unit`, `integration`, `doc`, `property`, `simulation`, `ui`,
 support the claim "model-tested". Categories: `panic_freedom`, `invariant`,
 `refinement`, `round_trip`, `conformance`, `specification_sanity`, `behaviour`.
 
+### Proved in Lean (T4)
+
+The statement is one Lean proposition about the function as Charon and Aeneas
+translate it. `f x = .ok r` means "`f x` returns `r` without panicking".
+
+```rust
+#[contract(
+    id = "undo.newest_first",
+    promise = "Undo returns the newest revision and removes only that one.",
+    statement = r#"
+        ∀ (stack : alloc.vec.Vec Std.U32) (current : Std.U32),
+          ∃ rest, step_back stack current = .ok (newest_or stack current, rest) ∧
+            rest.val = without_newest stack
+    "#,
+    definitions = "specs/undo.lean",
+    tier = T4,
+)]
+```
+
+`tv prove` writes the theorem `contract_undo_newest_first` without a proof into
+`UndoSample/Spec.lean` in the proof repository. Write the same theorem with a proof
+into `UndoSample/Proof.lean`, and run `tv prove` again. The proof imports the model
+and the definitions, never `Spec`.
+
+A library function that Aeneas does not know comes out as an axiom, and no proof
+may rest on it. A hand-written model can take its place:
+`verification/models/alloc.vec.Vec.pop.lean` in the workspace defines
+`alloc.vec.Vec.pop`. A model is trusted, not proved. It counts only while
+`tv approve alloc.vec.Vec.pop --model` has signed its current text, and
+`tv status` names it under every proof that rests on it. See `examples/undo-sample`.
+
+### Bounded-checked with Kani (T3)
+
+A harness in the same package names the contract. It says what is checked, so its
+text is signed with the statement. Every harness needs a `cover!` that is reached.
+See `examples/frame-codec`.
+
+```rust
+#[cfg(kani)]
+#[verifies("frame.round_trip")]
+#[kani::proof]
+fn round_trip() { /* … */ }
+```
+
 ## Commands
 
 | Command | What it does | Writes to the ledger |
 | --- | --- | --- |
 | `tv scan [workspace]` | Finds every contract and records the specifications. Compiles nothing. | yes |
-| `tv approve <id> --key <file> --as <name>` | Shows the current statement and signs its hash. | yes |
+| `tv approve <id> --key <file> --as <name>` | Shows the current statement, with the definitions or harnesses behind it, and signs its hash. With `--model`: a hand-written model. With `--retire`: the removal of a contract. | yes |
 | `tv test` | Scans, runs `cargo test`, and records every test with a category. | yes |
+| `tv prove [id…]` | Checks T4 items with Lean and T3 items with Kani, and records the results with every document. | yes |
 | `tv status` | Each specification's tier and evidence, and what is stale or missing. | no |
 | `tv explain <id>` | One specification: promise, statement, evidence, history. | no |
 | `tv gate` | Checks everything again. Exit code 0 passes, 1 fails, 2 is an error. | no |
+| `tv cards [--unreviewed]` | Every proof, harness and test with its category and review. | no |
+| `tv card <subject>` | One review card. `--explain <text> --by <name>` and `--category <name>` fill it in. | if filled in |
+| `tv review <subject> --as <name>` | Records that a person read the card. `--flag` says that something is wrong. | yes |
+| `tv approvals export <dir>`, `import <dir>` | Signed approvals and retirements as text files, for Git. | import |
+| `tv document <hash>` | Prints a document from the ledger. `tv explain` lists the hashes. | no |
+| `tv request lean\|kani <dir>` | Writes what a checker needs, and checks nothing. | no |
 
-The usual order is `approve`, `test`, `gate`. The gate passes an item only if
+The usual order is `approve`, then `test` and `prove`, then `gate`. The gate passes an item only if
 the ledger holds a valid signature and a passing result for the current hashes
 **and** a fresh run agrees. After any change to the code or the toolchain, run
-`tv test` again; after a change to a statement, a person signs again.
+`tv test` or `tv prove` again; after a change to a statement, a person signs again.
 
-`tv` needs `cargo` and `rustc` on the path, `ssh-keygen` for approvals, and an
-up-to-date `Cargo.lock`.
+`tv` needs `cargo` and `rustc` on the path, `ssh-keygen` for approvals, an
+up-to-date `Cargo.lock`, and `nix` for T3 and T4. The first proof on a machine
+builds the pinned tools, which takes about half an hour.
 
 ### Places
 
@@ -79,6 +134,8 @@ up-to-date `Cargo.lock`.
 | --- | --- | --- | --- |
 | Ledger | `--ledger` | `TV_LEDGER` | `$XDG_STATE_HOME/she3list-dev/ledger.db` |
 | Allowed signers | `--allowed-signers` | `TV_ALLOWED_SIGNERS` | `$XDG_CONFIG_HOME/she3list-dev/allowed_signers` |
+| Proof tools | `--toolchain` | `TV_TOOLCHAIN` | `lenses/tv/toolchain` below a folder above the workspace |
+| Proof repository | `tv prove --proofs` | `TV_PROOFS` | `she3list-proofs` in a folder above the workspace |
 | Workspace | `--workspace` | | the current directory |
 
 One ledger serves one workspace. Use another file for another project.
@@ -98,6 +155,15 @@ An approval is an SSH signature over the statement hash. To set it up:
 approved and then deleted fails the gate until `tv approve --retire <id>` signs
 its removal. To withdraw a person's approvals, remove their line.
 
+Only a valid signature of somebody in that file retires a contract, so list nobody
+but the owner.
+
+`tv approvals export <dir>` writes each valid approval and retirement as one text
+file: what was signed, its hash, and the signature. The files are stable and can be
+committed. `tv approvals import <dir>` verifies every signature against the
+allowed-signers file, which stays outside the repository, and reads all files or
+none. On a fresh ledger, run `tv prove` and `tv test` after the import, then the gate.
+
 A signature can be checked without `tv`:
 
 ```sh
@@ -111,100 +177,35 @@ Each hash is the SHA-256 digest of a text document that is stored in the ledger.
 
 | Hash | Covers |
 | --- | --- |
-| Statement | Identifier, item path, tier, promise and formal statement |
-| Code | The item and everything it may use: functions, types, impls, constants, macros and included files in the workspace; build scripts; and the version, checksum and features of every external package |
-| Toolchain | The checker's name, the versions of its tools, and the settings that can change a result |
+| Statement | Identifier, item path, tier, promise and formal statement; the definitions file or the Kani harnesses that give it its meaning |
+| Code | The item, every function its statement names, and everything they may use: functions, types, impls, constants, macros and included files in the workspace; build scripts; and the version, checksum and features of every external package |
+| Toolchain | The checker's name, the versions of its tools, and the settings that can change a result. For Lean and Kani: the flake's lock file and the checker's own store path; for Lean also every hand-written model |
 
 Comments and layout do not count. Documentation comments do, because macros can
 read them.
 
-## Checker commands
+## Checkers
 
-A checker implements the `Checker` trait in `crates/tv/src/checker.rs`. The one
-for `cargo test` exists. **`LeanKernel` and `KaniBounded` are stubs that always
-fail**, so nothing can pass at T3 or T4 yet.
+A checker implements the `Checker` trait in `crates/tv/src/checker.rs`. There are
+three: `cargo test`, `lean-check` and `kani-check`. The last two are built from the
+flake in [toolchain](toolchain/REPORT.md) and run as programs:
 
-This is the interface that the toolchain should offer, so that the stubs can be
-filled by running a command. Nothing calls these commands yet.
+1. `tv` writes a request: a copy of the source, the statements as Lean theorems, the
+   definitions and models, and `request.json` with the hash of each file. It scans
+   the copy again and compares.
+2. The checker verifies those hashes, checks, and writes `result.json` and its
+   documents.
+3. `tv` accepts the answer only if the exit code and the report agree, and the report
+   names the same request, source, statement, proof and tools.
 
-```sh
-lenses/tv/toolchain/bin/tv-lean-check --request request.json --out directory
-lenses/tv/toolchain/bin/tv-kani-check --request request.json --out directory
-```
+| Exit code | Meaning | In the ledger | At the gate |
+| --- | --- | --- | --- |
+| 0 | Proved, or verified within its bound | passed | passes |
+| 1 | Refused | failed | fails: "it failed" |
+| 2 | The code or statement cannot be translated | unsupported | fails: "it was not checked" |
+| 3, or anything else | A tool is broken | nothing | fails: "tool broken, no verdict" |
 
-Both must run from the current source, never from an earlier result.
-
-`request.json`:
-
-```json
-{
-  "version": 1,
-  "workspace": "/absolute/path",
-  "toolchain_hash": "64 hexadecimal digits",
-  "items": [
-    {
-      "id": "kit.focus.next",
-      "item": "kit_core::focus::next",
-      "statement": "the text of the contract's statement",
-      "statement_hash": "…",
-      "code_hash": "…",
-      "proof": "/absolute/path/of/the/proof.lean"
-    }
-  ]
-}
-```
-
-`proof` is present only for Lean. It is the document that the ledger holds for
-exactly these three hashes, and it is missing if there is none.
-
-`directory/report.json`:
-
-```json
-{
-  "version": 1,
-  "checker_version": "lean 4.x, charon …, aeneas …",
-  "results": [
-    {
-      "id": "kit.focus.next",
-      "result": "passed",
-      "detail": "one line, for people",
-      "statement_hash": "copied from the request",
-      "code_hash": "copied from the request",
-      "toolchain_hash": "copied from the request",
-      "axioms": ["propext", "Quot.sound"],
-      "harnesses": [],
-      "documents": ["kernel_transcript.txt"]
-    }
-  ],
-  "documents": [
-    { "file": "model.lean", "kind": "lean_model" },
-    { "file": "kernel_transcript.txt", "kind": "kernel_transcript" },
-    { "file": "axioms.txt", "kind": "axiom_list" }
-  ]
-}
-```
-
-Rules:
-
-- `result` is `passed` or `failed`. An item that could not be checked (a
-  timeout, an unsupported construct, no proof) is `failed`, and `detail` says why.
-- The exit code is 0 if a report was written, whatever the results are. Any other
-  exit code means that nothing was checked, and fails the gate.
-- An item without a result, or with two, fails the gate.
-- Document kinds are `lean_model`, `kernel_transcript`, `axiom_list` and
-  `bounded_report`. File names are relative to the output directory.
-- **Lean:** the theorem that is checked must state exactly the `statement` in the
-  request, about the freshly extracted item. `axioms` lists what the kernel
-  reports for that theorem. The gate rejects any axiom other than `propext`,
-  `Classical.choice` and `Quot.sound`.
-- **Kani:** each entry of `harnesses` is
-  `{ "name": "…", "bound": "…", "covers_satisfied": 2, "covers_total": 2 }`.
-  An item passes only with at least one harness, at least one cover property,
-  and every cover property satisfied.
-
-Each command also takes `--toolchain` and prints one `key: value` line for every
-tool version and setting that could change a result. `tv` makes the toolchain
-document from those lines, with `tv_policy::documents::toolchain`.
+A broken tool leaves its output in a temporary folder, and the message names it.
 
 ## Building and testing
 
@@ -214,5 +215,16 @@ There is no Rust toolchain on the path; Nix provides the pinned one.
 nix develop /path/to/daemon-framework -c cargo test --workspace
 ```
 
-The tests need `ssh-keygen`. They build small workspaces in temporary
-directories and share one build directory below `target/tmp`.
+The tests need `ssh-keygen`. They build small workspaces in temporary directories.
+
+The tests of the whole path, from an approval through the real proof tools to the
+gate, and one must-fail case for each thing that can go wrong, take several minutes.
+They run only when asked for:
+
+```sh
+nix develop /path/to/daemon-framework -c \
+    cargo test -p tv --test suite proofs -- --ignored --nocapture --test-threads 4
+```
+
+`toolchain/check.sh selftest` tests the two checkers alone, with seeded bugs and
+dishonest proofs.

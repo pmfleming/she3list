@@ -1,7 +1,8 @@
 # Decisions
 
 Choices made while building the first version, where the white paper is silent or
-ambiguous. Each can be changed; the ones marked **owner** deserve a look.
+ambiguous. Each can be changed; the ones marked **owner** deserve a look, and the
+ones marked **decided by the owner** are settled.
 
 ## Contracts
 
@@ -24,11 +25,12 @@ ambiguous. Each can be changed; the ones marked **owner** deserve a look.
 6. **SHA-256 over readable documents.** Each claim hash is the digest of a text
    document kept in the ledger, so a person can read exactly what is signed and
    check it with `sha256sum`.
-7. **The statement hash covers identifier, item path, tier, promise and
-   statement.** The paper gives tiers and promises to the human. If the hash
-   covered only the formal text, an agent could lower a tier or move an approved
-   contract to an easier function. Consequence: moving or renaming the function
-   needs a new signature.
+7. **The statement hash covers identifier, item path, tier, promise, statement,
+   and the text of what the statement relies on** (see 44 and 47).
+   The paper gives tiers and promises to the human. If the hash covered only the
+   formal text, an agent could lower a tier or move an approved contract to an
+   easier function. Consequence: moving or renaming the function needs a new
+   signature.
 8. **The code hash follows names, not resolved calls.** The paper wants "the
    function and everything it calls" and the scanner must not compile. A piece of
    source is included if its name is mentioned anywhere in what is already
@@ -59,12 +61,11 @@ ambiguous. Each can be changed; the ones marked **owner** deserve a look.
     run would turn a stale failure into a pass.
 15. **Every tier needs a signed approval**, not only T4. The paper says every
     specification is approved.
-16. **Tiers are cumulative, read literally (owner).** The paper says "each tier
-    includes the ones below it". A T4 item therefore needs a linked test, a
-    conformance or differential test, a bounded check and a kernel check. The
-    single place to relax this is `required_evidence` in `tv-policy`. The word
-    "proved" itself follows the paper's two-row rule and does not wait for the
-    lower tiers.
+16. **Tiers are not cumulative (decided by the owner, 31 December 2026).** "A higher
+    tier negates the need for any lower tier." An item needs the evidence of the
+    tier it claims and no other: a proved item needs no test and no bounded check.
+    This replaces the first version's literal reading of the paper. The single
+    place that says so is `required_evidence` in `tv-policy`.
 17. **T0 is not checked by the gate.** It is about whole crates, and the paper's
     CI table lists its checks as separate steps. The gate says so on every run,
     and an item that claims only T0 fails, because nothing about it was checked.
@@ -72,17 +73,22 @@ ambiguous. Each can be changed; the ones marked **owner** deserve a look.
     only when a multi-step protocol appears.
 19. **Any failing test fails the gate**, linked or not, and so does a test program
     that crashes, exits early or does not compile.
-20. **Deleting an approved contract fails the gate** until a person signs its
-    retirement (owner). Deleting a contract is the first cheat the paper lists.
-    Consequence: a branch that does not have a contract yet needs its own ledger
-    file, not one shared with a branch where the contract is approved.
+20. **Deleting an approved contract fails the gate until the owner signs its
+    retirement (decided by the owner, 31 December 2026).** "Contracts can only be
+    retired by me." Deleting a contract is the first cheat the paper lists. The
+    only command that retires is `tv approve --retire`, and every reader verifies
+    the signature again, so a row or a file without a valid one retires nothing.
+    Whoever is in the allowed-signers file counts as the owner, so it should list
+    nobody else. Consequence: a branch that does not have a contract yet needs its
+    own ledger file, not one shared with a branch where the contract is approved.
 21. **A failing or ignored linked test outweighs a passing one.**
 22. **A test's result counts only while the test is unchanged** and still names
     the specification.
 
 ## Approvals
 
-23. **SSH signatures, made by `ssh-keygen` (owner).** No first-party cryptography,
+23. **SSH signatures, made by `ssh-keygen`.** The owner has not chosen a key yet
+    (owner). No first-party cryptography,
     passphrases and security tokens work, and Git uses the same mechanism. The
     signature covers the statement hash and has a namespace of its own.
 24. **Who may sign is a file outside the ledger and the repository**, because
@@ -125,18 +131,127 @@ ambiguous. Each can be changed; the ones marked **owner** deserve a look.
     one checkout's test program for the other, and broken code passed. If the
     build directory is outside the workspace, `tv` adds a part for the checkout.
 
+## One contract format, one set of hashes
+
+37. **The attribute is the only contract format.** The first proof toolchain read
+    its own format from doc comments. Now `tv` is the only reader: it writes a
+    request folder with the statements and a copy of the source, and the checkers
+    read that. Two readers could disagree about what was signed. An experiment
+    showed that Charon and Aeneas accept code with the attribute and that it
+    leaves no trace in the Lean model.
+38. **A T4 statement is one closed Lean proposition**, `∀ …, …`, without a name. The
+    theorem's name follows from the identifier (`undo.newest_first` gives
+    `contract_undo_newest_first`), so there is nothing else to keep in step. The
+    scanner refuses two identifiers that give the same name, and a statement that
+    holds a command, a comment, `sorry`, or no mention of the function.
+39. **The code hash also follows the names in the statement**, its definitions and
+    its harnesses. A claim that `prev` undoes `next` depends on both functions,
+    whichever of them carries it.
+40. **The toolchain hash of a proof tool covers `flake.lock`, every version, and the
+    store path of the checker itself.** The path changes with every tool, dependency,
+    flag or script behind it. `lean-check --toolchain` prints the list, and the same
+    list must be in the run's report.
+41. **The program comes from the flake and nowhere else.** `tv` builds it with
+    `nix build --no-update-lock-file` from the files on disk. A flag for another
+    binary would be a way to supply a checker that says yes.
+42. **Hand-written models are part of the Lean toolchain hash**, all of them. A change
+    to one makes every T4 proof of the workspace stale. That is more than needed and
+    never less. Re-proving costs machine time, not a signature.
+43. **Lean's own libraries, Aeneas and Mathlib are covered by the toolchain hash, not
+    by the signature (owner).** A new Aeneas could in principle change what
+    `Std.Usize` means. It then asks for new proofs, not for new signatures. Asking for
+    all signatures after each update would teach people to sign without reading.
+44. **A statement's own definitions are signed with it.** A contract names one Lean file
+    (`definitions = "specs/undo.lean"`). Its digest is in the signed document, and
+    `tv approve` prints its text. Lean itself then lists which hand-written files the
+    statement really reaches, before any proof is loaded, and a file that the contract
+    does not name refuses the result. The list comes from Lean because a search in the
+    text can be fooled.
+45. **The chain from signature to kernel is checked at every link.** `tv` copies the
+    source, scans the copy again and compares the hashes; the checker verifies the
+    digest of every file in the request; its report names the digests of request,
+    source, statement and proof; `tv` compares them with what it sent. So the
+    statement that was signed, the one the kernel accepted and the one in the
+    repository are the same bytes.
+
+## Proofs, bounded checks and models
+
+46. **An answer counts only if the exit code and the report agree.** 0 is a pass and 1 a
+    refusal. 2 means that the code could not be translated: recorded as `unsupported`,
+    which is neither a pass nor a refutation. Everything else, and every mismatch, is
+    a broken tool: `tv prove` records nothing and exits with 2, and the gate fails with
+    "tool broken, no verdict". A shell script that dies halfway also exits with 1, so
+    the exit code alone is not enough.
+47. **A Kani harness is part of the statement.** It decides which inputs are tried and
+    what is asserted, so weakening one is weakening the claim. Its text, and that of
+    every helper that only Kani compiles, is signed with the contract. The harness
+    names the contract with `#[verifies]`, must be in the same package, and settings
+    for Kani in `Cargo.toml` are refused, because some of them turn checks off.
+48. **An item at T3 needs at least one harness**, all of them must succeed, and each
+    must reach all of its covers. A failing harness that names no contract fails the
+    gate too, like a failing test.
+49. **The proof in force is the last one recorded** for the same three hashes. A failed
+    attempt therefore counts against an item until a good proof is recorded again.
+    The gate takes the proof from the ledger and has the kernel check it again.
+50. **One run for all contracts of a crate, so one bad theorem marks them all as
+    failed.** They share a proof file, and a file that does not compile proves
+    nothing. `tv prove <id>` checks one contract alone.
+51. **A hand-written model is a definition, never an axiom.** It is a file
+    `verification/models/<Lean name>.lean` in the workspace. The checker puts it in the
+    place of the axiom that Aeneas wrote, as `def name : <Aeneas's type> := @model`, so
+    Lean checks that it fits the type derived from the Rust. A definition cannot make
+    Lean inconsistent; it can only describe the library wrongly, and that is what the
+    signature vouches for.
+52. **A model is signed like a statement** (`tv approve <name> --model`), over its whole
+    text. The gate fails while any model in the tree is unsigned, and again for every
+    item that rests on it. `tv status` and `tv explain` name the models behind a proof
+    and call them trusted, not proved. Lean lists which models a statement reaches.
+53. **Every document of a run is stored**, with its name, under the check: request,
+    report, generated model, statements, proof, axiom list, kernel report, logs. Two
+    things are left out because they follow from the code: the copy of the source and
+    Charon's intermediate file, which is large.
+54. **A proof row names the file it came from** relative to the folder above the proof
+    repository, so that no user name gets into the ledger.
+55. **`tv prove` writes the generated files into the proof repository**, because a person
+    needs them to write a proof. Nothing reads them back.
+
+## Portable approvals and cards
+
+56. **One text file for each approval** (`tv approvals export`): what was signed, its
+    hash, the name and the signature. It holds nothing that the signature does not
+    cover, so it has no date; the ledger gives an imported approval a new one. The
+    same approval always gives the same file.
+57. **An import takes every file or none.** One file that does not verify means that a
+    person should look before any of them counts. The signers file is in neither the
+    ledger nor the export.
+58. **Imported approvals do not replace checks.** On a fresh ledger `tv prove` and
+    `tv test` have to run once before the gate passes, because of decision 13.
+59. **A retirement names the statements that it retires.** It would otherwise also cover
+    a contract that returns later under the same identifier, is approved, and is
+    deleted again. A contract that was never approved cannot be retired.
+60. **A review card is for people and is never evidence.** Reviews are not signed and the
+    gate does not read them. A card belongs to one version: of a test or harness its
+    text, of a proof the statement and the proof file. A new explanation or category
+    makes a reviewed card unreviewed, and a card without an explanation cannot be
+    reviewed.
+
 ## Known limits
 
-- **Definitions that a statement imports are not in its hash.** The paper counts
-  them as part of what a person reviews. Only the Lean side can list them, so
-  this has to be settled with the toolchain (owner). Until then, a changed
-  definition does not ask for a new signature.
 - **The gate cannot notice deleted approvals of deleted contracts.** Whoever can
   write the ledger file can delete rows. Deleting never makes an item that is in
   the code pass, but it can hide that an approved contract was removed. The
   protection is a ledger file that agents cannot write, or review of the diff.
+  Exported approval files in Git help: their deletion shows up in a review.
 - **Tests run as ordinary programs.** A test that is written to deceive the runner
   can do so, because it has the same rights. Review of the test's card is the
   answer to that.
-- **There is no command yet to store a proof or to fill in a review card.** The
-  ledger has the functions: `add_proof`, `record_check` and `update_card`.
+- **Build scripts and macros of a crate run without a sandbox** while Charon, Kani and
+  Cargo compile it. Lean, which loads the proofs, does run in one. Code that is
+  written to attack the checker is outside what the gate can stop.
+- **Reviews carry no signature.** Whoever can write the ledger can claim one.
+- **The whole library crate must be translatable** for a proof of one function in it.
+  Charon and Aeneas refuse the crate otherwise, and the item is `unsupported`.
+- **Path dependencies must be relative**, and an `include_str!` of a file outside its
+  package is not copied. Both make the check fail; neither lets a wrong result pass.
+- **`tv gate` takes about a minute for each crate with proofs.** Lean loads Mathlib and
+  four kernels replay the proof every time.
