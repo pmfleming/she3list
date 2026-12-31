@@ -766,6 +766,44 @@ fn every_microphone_can_be_shut_at_any_time() {
     assert!(matches!(said(&turn), Some(Word::Shut(_, 2))));
 }
 
+/// `audio.mic.shut`: also if none of the microphones is kept, because its key is too long.
+#[test]
+fn a_microphone_without_a_row_can_be_shut() {
+    let only_one = |muted| {
+        let mut one = microphone("Desk");
+        (one.key, one.muted) = (text(&"k".repeat(LONGEST_KEY + 1)), Some(muted));
+        let mut state = state(vec![output("Box"), one.clone()], "Box", "");
+        state.microphone = Some(one.key);
+        state
+    };
+    let begun = || {
+        let mut m = panel_of(only_one(false));
+        assert_eq!((m.is_open(), m.why(Wish::Gate)), (Some(true), None));
+        let shut = m.wish(at(1), Wish::Gate);
+        assert_eq!(only(&shut).want, Want::Shut);
+        (m, shut)
+    };
+    let nobody = Vec::new;
+    let (mut m, shut) = begun();
+    assert_eq!(refused(&mut m, 2, Wish::Gate), Why::Shutting);
+    tell(&mut m, 3, only_one(true));
+    let turn = done(&mut m, 4, &shut);
+    assert_eq!(said(&turn), Some(&Word::Shut(nobody(), 1)));
+    assert_eq!((m.is_open(), m.turning), (Some(false), None));
+    // It is followed to its end, whatever that is.
+    let (mut m, _) = begun();
+    let turn = m.pass(at(1 + ANSWER_MS));
+    assert_eq!(said(&turn), Some(&Word::GateUnsure(nobody(), false)));
+    assert_eq!((m.is_open(), m.unsure_gates.len()), (Some(true), 0));
+    let (mut m, shut) = begun();
+    let turn = m.hear(at(2), &answer(only(&shut).number, Reply::Refused));
+    assert_eq!(said(&turn), Some(&Word::GateRefused(nobody(), false)));
+    // It goes meanwhile.
+    let (mut m, shut) = begun();
+    tell(&mut m, 2, state(vec![output("Box")], "Box", ""));
+    assert_eq!((done(&mut m, 3, &shut).says, m.turning), (vec![], None));
+}
+
 /// `audio.mic.named`
 #[test]
 fn what_is_said_of_shutting_is_about_what_is_here() {

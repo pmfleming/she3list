@@ -1,7 +1,7 @@
 //! What the core tells, in words.
 
 use audio_core::gate::Gate;
-use audio_core::model::{Doing, Errand, Goes, Model, Thing, Went};
+use audio_core::model::{Doing, Errand, Goes, Model, NOBODY, Thing, Went};
 use audio_core::news::Turn;
 use audio_core::seam::{Kind, Link, Setting, ThingId};
 use audio_core::show::{Bottom, Why, Word};
@@ -316,6 +316,7 @@ impl Voice<'_> {
             },
             Bottom::Turning(open) => match model.turning {
                 Some(turning) if turning.count > 1 && !open => self.say("Shutting all microphones"),
+                Some(turning) if turning.id == NOBODY => self.say("Shutting the microphone"),
                 Some(turning) if open => self.fill("Opening {}", &[&self.name(turning.id)]),
                 Some(turning) => self.fill("Shutting {}", &[&self.name(turning.id)]),
                 None => String::new(),
@@ -460,9 +461,11 @@ impl Voice<'_> {
             Word::Shut(_, count) if *count > 1 => {
                 good(self.fill("All {} microphones shut", &[&count.to_string()]))
             }
+            Word::Shut(of, _) if of.is_empty() => good(self.say("Microphone shut")),
             Word::Shut(of, _) => good(with("{} shut", of)),
             Word::NothingOpened => bad(self.say("Nothing opened")),
             Word::GateRefused(of, true) => bad(with("{} not opened", of)),
+            Word::GateRefused(of, false) if of.is_empty() => bad(self.say("Microphone not shut")),
             Word::GateRefused(of, false) => bad(with("{} not shut", of)),
             Word::GateUnsure(of, true) => bad(with("Opening {} was not confirmed", of)),
             Word::GateUnsure(_, false) => bad(self.say("Not confirmed · microphone may be open")),

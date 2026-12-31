@@ -4,8 +4,8 @@ use crate::gate::Gate;
 use crate::hand::Hand;
 use crate::level::known;
 use crate::model::{
-    Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LONGEST_KEY, LOST_MS, Model, Reading,
-    Rest, SHOW_MS, Service, Thing, Went, holds, is, is_later, most, place_in, with_key,
+    Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LONGEST_KEY, LOST_MS, Model, NOBODY,
+    Reading, Rest, SHOW_MS, Service, Thing, Went, holds, is, is_later, most, place_in, with_key,
     with_some_key,
 };
 use crate::seam::{Ask, Kind, News, Now, Reply, State, ThingId, Told};
@@ -589,6 +589,8 @@ impl Model {
             let others = self.all(Kind::Microphone);
             id = match (self.first_to_shut(), others.get(0)) {
                 (Some(id), _) => Some(id),
+                // It is one that is not kept.
+                (None, _) if self.rest.microphones > 0 => Some(NOBODY),
                 // They are shut already.
                 (None, Some(id)) => Some(*id),
                 (None, None) => None,

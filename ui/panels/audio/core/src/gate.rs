@@ -3,7 +3,9 @@
 //! What was not told is never called shut. Shutting is about every microphone and is
 //! possible whenever one is open or may be; opening is about the one in use only.
 
-use crate::model::{ANSWER_MS, Adrift, Doing, GUARD_MS, Model, SHOW_MS, UnsureGate, is, is_later};
+use crate::model::{
+    ANSWER_MS, Adrift, Doing, GUARD_MS, Model, NOBODY, SHOW_MS, UnsureGate, is, is_later,
+};
 use crate::news::Turn;
 use crate::seam::{Kind, Reply, ThingId, Want};
 use crate::show::{Why, Word};
@@ -27,7 +29,7 @@ pub enum Gate {
 pub struct Turning {
     /// It opens.
     pub open: bool,
-    /// Which. When all shut, one that was open.
+    /// Which. When all shut, one that was open; [`NOBODY`] if that is not kept.
     pub id: ThingId,
     /// So many were open.
     pub count: usize,
@@ -89,6 +91,9 @@ impl Model {
 
     /// Nobody will hear what becomes of this, or it was answered and is not shown.
     pub(crate) fn note_unsure_turning(&mut self, turning: Turning) {
+        if turning.id == NOBODY {
+            return;
+        }
         self.note_unsure_gate(UnsureGate {
             id: turning.id,
             open: turning.open,
@@ -383,14 +388,13 @@ impl Model {
                 self.note_unsure_turning(before);
             }
         }
-        let first = match self.first_to_shut() {
-            Some(id) => Some(id),
-            None if self.microphone.is_some() => self.microphone,
-            // It is one that is not kept.
-            None => match self.all(Kind::Microphone).get(0) {
-                Some(id) => Some(*id),
-                None => None,
-            },
+        let first = if shut {
+            Some(match self.first_to_shut() {
+                Some(id) => id,
+                None => NOBODY,
+            })
+        } else {
+            self.microphone
         };
         let Some(id) = first else {
             return;
@@ -447,7 +451,7 @@ impl Model {
         let Some(turning) = self.turning.take() else {
             return;
         };
-        if self.thing(turning.id).is_none() {
+        if self.thing(turning.id).is_none() && turning.id != NOBODY {
             return;
         }
         self.note_unsure_turning(turning);

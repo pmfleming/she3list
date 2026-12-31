@@ -27,6 +27,9 @@ pub const PROGRAMS: usize = 120;
 /// A thing whose key is longer than this is not kept: a key has to be whole.
 pub const LONGEST_KEY: usize = 1000;
 
+/// No thing has this number. It stands for a microphone that is not kept.
+pub const NOBODY: ThingId = ThingId(0);
+
 /// So many of a kind are kept.
 pub(crate) fn most(kind: Kind) -> usize {
     match kind {
