@@ -815,6 +815,42 @@ fn what_is_due_with_a_second_comes_first() {
     assert!(all.iter().all(|e| Some(e) == all.first()));
 }
 
+/// One turn has no limit of its own. Two questions count one second and two, and
+/// lead to each other. A clock that comes a minute late runs through all of it,
+/// and the panel hears of forty ends and draws forty times before the turn is
+/// over. No limit is possible as long as it makes no difference in how many
+/// pieces time arrives (`kit.time.cut`): one long piece would end fewer
+/// countdowns than two short ones. For the same reason a caller may cut a late
+/// moment into pieces, and then has little to do in each.
+#[test]
+fn a_late_clock_runs_through_a_chain_of_countdowns() {
+    let draw = |state: StateId| {
+        if state.0 == 1 {
+            counts(1, 2)
+        } else {
+            counts(2, 1)
+        }
+    };
+    let ends = |told: &[Effect]| told.iter().filter(|x| **x == Effect::TimeUp).count();
+    let shows = |told: &[Effect]| {
+        let show = |x: &&Effect| matches!(x, Effect::Show(_));
+        told.iter().filter(show).count()
+    };
+    let mut late = start(panel(false, false), &draw);
+    let mut in_time = late.clone();
+    let told = turn(&mut late, 60_000, Input::Tick, &draw);
+    assert_eq!((ends(&told), shows(&told)), (40, 40));
+
+    let mut pieces = vec![];
+    while let Some(due) = in_time.next_due().filter(|due| *due <= 60_000) {
+        let mut piece = turn(&mut in_time, due, Input::Tick, &draw);
+        assert!(ends(&piece) <= 1 && shows(&piece) <= 1);
+        pieces.append(&mut piece);
+    }
+    assert_eq!(pieces, told);
+    assert_eq!(in_time, late);
+}
+
 /// While the engine waits for a drawing its clock stands still. The next input
 /// brings it up to date.
 #[test]
