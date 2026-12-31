@@ -186,6 +186,21 @@ echo "$hash" | ssh-keygen -Y verify -n she3list-tv-approval \
     -f allowed_signers -I owner -s signature
 ```
 
+### What the owner decided (31 December 2026)
+
+- **The proofs move into this repository,** in a folder of their own, and the exported
+  approvals are kept there too. CI reads both from the repository and rebuilds its own
+  ledger.
+- **Only the owner approves or retires.** No tool and no agent runs `tv approve` or
+  `tv approve --retire`.
+- **For now the signing key is unlocked by the desktop keyring as it is.** The keyring
+  is open while the owner is logged in, so this does not stop a program running as the
+  owner from signing: the rule above is a rule, not a lock. Step 1 above describes the
+  stronger arrangement, which follows if the project matures. `tv approve` should say
+  this plainly where it warns today about a key without a passphrase.
+- **A higher tier needs no lower one.** An item proved in Lean needs no bounded check
+  and no test beside it.
+
 ## What the hashes cover
 
 Each hash is the SHA-256 digest of a text document that is stored in the ledger.
