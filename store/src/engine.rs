@@ -1,0 +1,288 @@
+//! The only module that talks to Turso.
+//!
+//! It drives `turso::core` rather than the async wrapper for one reason: only
+//! the core offers a time limit that stops a statement *while it runs*. The
+//! wrapper's futures run a whole statement inside one poll, so a timeout around
+//! them cannot interrupt anything.
+use crate::error::EngineError;
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use turso::{
+    Value,
+    core::{
+        self, DatabaseOpts, LimboError, OpenFlags, OpenOptions, SqliteDialect, StepResult, UnixIO,
+    },
+};
+
+pub(crate) type Connection = Arc<core::Connection>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// The shared project database: Turso's multi-process WAL.
+    Shared,
+    /// A file only this process knows about.
+    Private,
+    /// A finished snapshot.
+    ReadOnly,
+}
+
+pub(crate) struct Database(Arc<core::Database>);
+
+/// Rows and the number of rows changed.
+#[derive(Debug, Default)]
+pub(crate) struct Output {
+    pub(crate) rows: Vec<Vec<Value>>,
+    pub(crate) changed: u64,
+}
+
+/// An engine panic must not take the store down with it. It is reported like
+/// any other failure, and the file is then checked again.
+fn contained<T>(body: impl FnOnce() -> Result<T, EngineError>) -> Result<T, EngineError> {
+    catch_unwind(AssertUnwindSafe(body))
+        .unwrap_or_else(|_| Err(EngineError::Unreadable("the engine panicked".into())))
+}
+
+fn classify(error: LimboError) -> EngineError {
+    let message = error.to_string();
+    match error {
+        LimboError::Corrupt(_) | LimboError::NotADB => EngineError::Unreadable(message),
+        LimboError::CompletionError(
+            core::CompletionError::ShortRead { .. }
+            | core::CompletionError::ShortReadWalFrame { .. }
+            | core::CompletionError::WalFramePageMismatch { .. }
+            | core::CompletionError::ChecksumMismatch { .. },
+        ) => EngineError::Unreadable(message),
+        LimboError::Busy | LimboError::BusySnapshot => EngineError::Busy,
+        LimboError::Interrupt => EngineError::TimedOut,
+        LimboError::LockingError(_) => EngineError::Locked(message),
+        LimboError::Constraint(_) | LimboError::ForeignKeyConstraint(_) => {
+            EngineError::Constraint(message)
+        }
+        _ => EngineError::Other(message),
+    }
+}
+
+impl Database {
+    pub(crate) fn open(path: &Path, mode: Mode) -> Result<Self, EngineError> {
+        let path = path
+            .to_str()
+            .ok_or_else(|| EngineError::Other("the path is not UTF-8".into()))?;
+        contained(|| {
+            let io = Arc::new(UnixIO::new().map_err(classify)?);
+            let flags = match mode {
+                Mode::Shared | Mode::Private => OpenFlags::default(),
+                Mode::ReadOnly => OpenFlags::ReadOnly,
+            };
+            let options = OpenOptions::new(Arc::new(SqliteDialect))
+                .flags(flags)
+                .db_opts(DatabaseOpts::new().with_multiprocess_wal(mode == Mode::Shared));
+            core::Database::open(io, path, options)
+                .map(Self)
+                .map_err(classify)
+        })
+    }
+
+    pub(crate) fn connect(&self) -> Result<Connection, EngineError> {
+        contained(|| self.0.connect().map_err(classify))
+    }
+}
+
+/// Settings of the connection that writes. Reading them back proves that the
+/// engine took them.
+pub(crate) fn configure_writer(
+    connection: &Connection,
+    busy_wait: Duration,
+    cache_kib: u32,
+) -> Result<(), EngineError> {
+    connection.set_busy_timeout(busy_wait);
+    for sql in [
+        "PRAGMA synchronous=FULL",
+        "PRAGMA foreign_keys=ON",
+        &format!("PRAGMA cache_size=-{cache_kib}"),
+    ] {
+        run(connection, sql, &[], None)?;
+    }
+    if integer(connection, "PRAGMA synchronous", &[])? != Some(2)
+        || integer(connection, "PRAGMA foreign_keys", &[])? != Some(1)
+    {
+        return Err(EngineError::Other("durability settings were not applied".into()));
+    }
+    Ok(())
+}
+
+pub(crate) fn configure_reader(
+    connection: &Connection,
+    busy_wait: Duration,
+    cache_kib: u32,
+) -> Result<(), EngineError> {
+    connection.set_busy_timeout(busy_wait);
+    run(connection, &format!("PRAGMA cache_size=-{cache_kib}"), &[], None)?;
+    run(connection, "PRAGMA query_only=1", &[], None).map(drop)
+}
+
+/// A statement that can be run many times with different values.
+pub(crate) struct Prepared(core::Statement);
+
+impl Prepared {
+    pub(crate) fn new(connection: &Connection, sql: &str) -> Result<Self, EngineError> {
+        contained(|| connection.prepare(sql).map(Self).map_err(classify))
+    }
+
+    fn start(&mut self, values: &[Value], deadline: Option<Instant>) -> Result<(), EngineError> {
+        let wanted = self.0.parameters_count();
+        if wanted != values.len() {
+            return Err(EngineError::Other(format!(
+                "the statement takes {wanted} values, {} were given",
+                values.len()
+            )));
+        }
+        self.0.reset().map_err(classify)?;
+        for (index, value) in values.iter().enumerate() {
+            let position = std::num::NonZero::new(index + 1)
+                .ok_or_else(|| EngineError::Other("bind position".into()))?;
+            self.0
+                .bind_at(position, value.clone().into())
+                .map_err(classify)?;
+        }
+        // The engine checks this limit every few instructions.
+        let left = match deadline {
+            None => None,
+            Some(deadline) => match deadline.checked_duration_since(Instant::now()) {
+                // The engine counts in milliseconds and reads zero as "no limit".
+                Some(left) if left >= Duration::from_millis(1) => Some(left),
+                _ => return Err(EngineError::TimedOut),
+            },
+        };
+        self.0.set_query_timeout_override(Some(left));
+        Ok(())
+    }
+
+    fn step(&mut self, deadline: Option<Instant>) -> Result<Option<Vec<Value>>, EngineError> {
+        loop {
+            match self.0.step().map_err(classify)? {
+                StepResult::Row => {
+                    let row = self
+                        .0
+                        .row()
+                        .ok_or_else(|| EngineError::Other("the engine lost a row".into()))?;
+                    return Ok(Some(row.get_values().cloned().map(Value::from).collect()));
+                }
+                StepResult::Done => return Ok(None),
+                StepResult::Interrupt => return Err(EngineError::TimedOut),
+                StepResult::Busy => {
+                    let late = deadline.is_some_and(|deadline| Instant::now() >= deadline);
+                    return Err(if late { EngineError::TimedOut } else { EngineError::Busy });
+                }
+                StepResult::Sleep { duration } => {
+                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                        return Err(EngineError::TimedOut);
+                    }
+                    std::thread::sleep(duration);
+                }
+                StepResult::IO | StepResult::Yield => self.0._io().step().map_err(classify)?,
+            }
+        }
+    }
+
+    pub(crate) fn run(
+        &mut self,
+        values: &[Value],
+        deadline: Option<Instant>,
+    ) -> Result<Output, EngineError> {
+        let mut rows = Vec::new();
+        self.each(values, deadline, |row| {
+            rows.push(row);
+            Ok(())
+        })?;
+        Ok(Output {
+            rows,
+            changed: self.0.n_change().max(0).cast_unsigned(),
+        })
+    }
+
+    /// Run, handing over one row at a time.
+    pub(crate) fn each(
+        &mut self,
+        values: &[Value],
+        deadline: Option<Instant>,
+        mut take: impl FnMut(Vec<Value>) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let result = contained(|| {
+            self.start(values, deadline)?;
+            while let Some(row) = self.step(deadline)? {
+                take(row)?;
+            }
+            Ok(())
+        });
+        if result.is_err() {
+            self.0.reset_best_effort();
+        }
+        result
+    }
+}
+
+pub(crate) fn run(
+    connection: &Connection,
+    sql: &str,
+    values: &[Value],
+    deadline: Option<Instant>,
+) -> Result<Output, EngineError> {
+    Prepared::new(connection, sql)?.run(values, deadline)
+}
+
+/// Run every statement of a script, after `allow` has accepted its text.
+pub(crate) fn run_script(
+    connection: &Connection,
+    script: &str,
+    deadline: Option<Instant>,
+    allow: impl Fn(&str) -> Result<(), String>,
+) -> Result<(), EngineError> {
+    let mut rest = script;
+    loop {
+        let next = contained(|| connection.consume_stmt(rest).map_err(classify))?;
+        let Some((statement, length)) = next else {
+            return Ok(());
+        };
+        allow(&rest[..length]).map_err(EngineError::Other)?;
+        Prepared(statement).run(&[], deadline)?;
+        rest = &rest[length..];
+    }
+}
+
+pub(crate) fn integer(
+    connection: &Connection,
+    sql: &str,
+    values: &[Value],
+) -> Result<Option<i64>, EngineError> {
+    let output = run(connection, sql, values, None)?;
+    Ok(output
+        .rows
+        .first()
+        .and_then(|row| row.first())
+        .and_then(Value::as_integer)
+        .copied())
+}
+
+/// The complete integrity check. `Unreadable` when it finds anything.
+pub(crate) fn integrity(
+    connection: &Connection,
+    deadline: Option<Instant>,
+) -> Result<(), EngineError> {
+    let output = run(connection, "PRAGMA integrity_check", &[], deadline)?;
+    match output.rows.as_slice() {
+        [row] if matches!(row.as_slice(), [Value::Text(text)] if text == "ok") => Ok(()),
+        rows => Err(EngineError::Unreadable(format!(
+            "integrity check: {:?}",
+            rows.iter().take(3).collect::<Vec<_>>()
+        ))),
+    }
+}
+
+/// Close every open transaction of this connection, whatever its state.
+pub(crate) fn in_transaction(connection: &Connection) -> bool {
+    !connection.get_auto_commit()
+}

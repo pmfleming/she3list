@@ -1,0 +1,111 @@
+//! Failures on demand. Without the `testing` feature nothing can be armed and
+//! every check below compiles to nothing.
+use crate::error::EngineError;
+use std::{io, path::Path};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The database cannot be opened.
+    Open,
+    /// The next transaction fails before it commits.
+    Write,
+    /// The next commit is stored, but the store hears an error.
+    CommitUnheard,
+    /// The next commit is not stored, and the store hears an error.
+    CommitLost,
+    Rollback,
+    /// The next read fails.
+    Read,
+    /// The next statement of a write finds damaged contents.
+    Damage,
+    /// The next snapshot fails.
+    Snapshot,
+    /// The next snapshot is written but damaged.
+    DamageSnapshot,
+}
+
+/// How often an armed fault strikes.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Times {
+    Once,
+    Always,
+}
+
+/// Shared by a test and the store it breaks.
+#[derive(Clone, Debug, Default)]
+pub struct Faults {
+    #[cfg(any(test, feature = "testing"))]
+    armed: std::sync::Arc<std::sync::Mutex<Vec<(Fault, Times)>>>,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl Faults {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<(Fault, Times)>> {
+        self.armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Strike once.
+    pub fn once(&self, fault: Fault) {
+        self.lock().push((fault, Times::Once));
+    }
+
+    /// Strike every time, until cleared.
+    pub fn always(&self, fault: Fault) {
+        self.lock().push((fault, Times::Always));
+    }
+
+    pub fn clear(&self) {
+        self.lock().clear();
+    }
+}
+
+impl Faults {
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn strikes(&self, fault: Fault) -> bool {
+        let mut armed = self.lock();
+        let Some(index) = armed.iter().position(|(next, _)| *next == fault) else {
+            return false;
+        };
+        if armed[index].1 == Times::Once {
+            armed.remove(index);
+        }
+        true
+    }
+
+    #[cfg(not(any(test, feature = "testing")))]
+    #[inline]
+    pub(crate) fn strikes(&self, _: Fault) -> bool {
+        false
+    }
+
+    pub(crate) fn fail(&self, fault: Fault) -> Result<(), EngineError> {
+        if !self.strikes(fault) {
+            return Ok(());
+        }
+        let message = format!("injected fault: {fault:?}");
+        Err(match fault {
+            Fault::Damage => EngineError::Unreadable(message),
+            _ => EngineError::Other(message),
+        })
+    }
+
+    /// Overwrite the middle page of a file.
+    pub(crate) fn damage(&self, fault: Fault, path: &Path) -> io::Result<()> {
+        if self.strikes(fault) {
+            damage_file(path)?;
+        }
+        Ok(())
+    }
+}
+
+/// Overwrite one whole page in the middle of a database file.
+pub fn damage_file(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let file = std::fs::OpenOptions::new().write(true).open(path)?;
+    let pages = file.metadata()?.len() / 4096;
+    file.write_all_at(&[0xa5; 4096], pages / 2 * 4096)?;
+    file.sync_all()
+}

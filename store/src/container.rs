@@ -1,0 +1,83 @@
+//! The store's own three tables, and the identity of the file.
+use crate::{
+    engine::{self, Connection, Database, Mode},
+    error::EngineError,
+    files::{self, Create, Layout, beside},
+    snapshots,
+};
+use std::fs;
+
+/// "sh3l"
+pub(crate) const APPLICATION_ID: i64 = 0x7368_336c;
+const VERSION: i64 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE store__namespaces (
+  name TEXT PRIMARY KEY, identity TEXT NOT NULL,
+  version INTEGER NOT NULL, updated_ms INTEGER NOT NULL) STRICT;
+CREATE TABLE store__migrations (
+  namespace TEXT NOT NULL, version INTEGER NOT NULL, applied_ms INTEGER NOT NULL,
+  PRIMARY KEY(namespace, version)) STRICT;
+CREATE TABLE store__imports (
+  namespace TEXT NOT NULL, name TEXT NOT NULL, rows INTEGER NOT NULL,
+  imported_ms INTEGER NOT NULL, PRIMARY KEY(namespace, name)) STRICT;
+";
+
+/// The file is ours but was written by a newer version of this crate.
+pub(crate) const NEWER: &str = "written by a newer version of the store";
+
+pub(crate) fn identify(connection: &Connection) -> Result<(), EngineError> {
+    let application = engine::integer(connection, "PRAGMA application_id", &[])?;
+    let version = engine::integer(connection, "PRAGMA user_version", &[])?;
+    if application != Some(APPLICATION_ID) {
+        return Err(EngineError::Unreadable("this is not a she3list database".into()));
+    }
+    if version.is_some_and(|version| version > VERSION) {
+        return Err(EngineError::Other(NEWER.into()));
+    }
+    if version != Some(VERSION) {
+        return Err(EngineError::Unreadable("the store version is missing".into()));
+    }
+    for probe in [
+        "SELECT name,identity,version,updated_ms FROM store__namespaces LIMIT 0",
+        "SELECT namespace,version,applied_ms FROM store__migrations LIMIT 0",
+        "SELECT namespace,name,rows,imported_ms FROM store__imports LIMIT 0",
+    ] {
+        engine::run(connection, probe, &[], None).map_err(|error| match error {
+            EngineError::Other(message) => EngineError::Unreadable(message),
+            other => other,
+        })?;
+    }
+    Ok(())
+}
+
+/// Make an empty database under a temporary name and put it in place whole.
+pub(crate) fn create(layout: &Layout) -> Result<(), EngineError> {
+    let draft = beside(&layout.main(), ".new");
+    snapshots::discard(&draft)?;
+    drop(files::private_file(&draft, Create::New)?);
+    {
+        let database = Database::open(&draft, Mode::Private)?;
+        let connection = database.connect()?;
+        engine::run(&connection, "PRAGMA synchronous=FULL", &[], None)?;
+        engine::run(&connection, "BEGIN IMMEDIATE", &[], None)?;
+        engine::run_script(&connection, SCHEMA, None, |_| Ok(()))?;
+        engine::run(
+            &connection,
+            &format!("PRAGMA application_id={APPLICATION_ID}"),
+            &[],
+            None,
+        )?;
+        engine::run(&connection, &format!("PRAGMA user_version={VERSION}"), &[], None)?;
+        engine::run(&connection, "COMMIT", &[], None)?;
+        engine::run(&connection, "PRAGMA wal_checkpoint(TRUNCATE)", &[], None)?;
+    }
+    if fs::metadata(beside(&draft, "-wal")).is_ok_and(|log| log.len() > 0) {
+        return Err(EngineError::Other("the new database kept a log".into()));
+    }
+    files::private_file(&draft, Create::Never)?.sync_all()?;
+    files::rename_new(&draft, &layout.main())?;
+    snapshots::discard(&draft)?;
+    files::sync_directory(&layout.directory)?;
+    Ok(())
+}
