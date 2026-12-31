@@ -11,7 +11,7 @@
 
 mod common;
 
-use battery_core::charge::{Mile, Zone};
+use battery_core::charge::{Guard, Mile, Zone};
 use battery_core::clock::{HOUR, MINUTE};
 use battery_core::draft::{Draft, Key};
 use battery_core::idle::{Hand, MOST, Pair, STEPS, moved, pair, span, total};
@@ -125,11 +125,12 @@ fn some_level() -> impl Strategy<Value = Level> {
     (any::<bool>(), 0..105u32, does).prop_map(|(on, at, does)| Level { on, at, does })
 }
 
-/// A battery is never without a part.
+/// Nobody promises that a battery has a part.
 fn some_battery() -> impl Strategy<Value = Battery> {
     let packs = prop_oneof![
-        3 => some_pack(0).prop_map(|p| vec![p]).boxed(),
-        1 => (some_pack(0), some_pack(7)).prop_map(|(a, b)| vec![a, b]).boxed(),
+        6 => some_pack(0).prop_map(|p| vec![p]).boxed(),
+        1 => Just(Vec::new()).boxed(),
+        2 => (some_pack(0), some_pack(7)).prop_map(|(a, b)| vec![a, b]).boxed(),
     ];
     let outlook = prop_oneof![
         6 => (0..104u32, 0..60_000u32)
@@ -140,7 +141,13 @@ fn some_battery() -> impl Strategy<Value = Battery> {
         1 => Just(Outlook::Estimating).boxed(),
         1 => Just(Outlook::Nothing).boxed(),
     ];
-    let flow = prop_oneof![6 => -90_000..90_000i64, 1 => Just(i64::MIN), 1 => Just(0i64)];
+    let flow = prop_oneof![
+        12 => -90_000..90_000i64,
+        1 => Just(i64::MIN),
+        1 => Just(i64::MAX),
+        1 => 900_000..1_100_000i64,
+        2 => Just(0i64),
+    ];
     (
         0..104u32,
         any::<bool>(),
@@ -253,7 +260,26 @@ fn some_time() -> impl Strategy<Value = i64> {
     prop_oneof![0..800i64, 0..=MOST, Just(MOST)]
 }
 
+/// What a daemon has recorded, now and then with something that cannot be: two points that
+/// have changed places, or all of them later than they were.
 fn some_past() -> impl Strategy<Value = Vec<Point>> {
+    let odd = prop_oneof![
+        8 => Just((0usize, 0usize, 0i64)),
+        1 => (0..60usize, 0..60usize, Just(0i64)),
+        1 => (Just(0usize), Just(0usize), 0..5_000i64),
+    ];
+    (some_order(), odd).prop_map(|(mut points, (one, other, late))| {
+        if one.max(other) < points.len() {
+            points.swap(one, other);
+        }
+        for point in &mut points {
+            point.at += late * MINUTE;
+        }
+        points
+    })
+}
+
+fn some_order() -> impl Strategy<Value = Vec<Point>> {
     let point = (
         1..90i64,
         0..104u32,
@@ -541,7 +567,7 @@ fn times_are_true(m: &Model) -> Result<(), TestCaseError> {
         let can_be = |it: &Span| span(pair(it)).is_some();
         let times = m.times();
         prop_assert!(times.is_none_or(|it| can_be(&it.battery) && can_be(&it.plugged)));
-        prop_assert!(battery.percent <= 100 && battery.read <= m.now.utc.max(battery.read));
+        prop_assert!(battery.percent <= 100);
         prop_assert!(battery.flow.is_none_or(|flow| flow.abs() <= 1_000_000));
         for pack in &battery.packs {
             prop_assert!(health(pack).is_none_or(|health| health >= 0));
@@ -584,6 +610,8 @@ fn times_are_true(m: &Model) -> Result<(), TestCaseError> {
             _ => 0,
         })
         .collect();
+    let strong = flows.iter().any(|flow| flow.abs() > 60_000);
+    prop_assert_eq!(m.measure(), if strong { 120_000 } else { 60_000 });
     let (most, least) = (flows.iter().max().copied(), flows.iter().min().copied());
     for bar in m.bars() {
         prop_assert!(bar.flow != 0 && bar.from > bar.to && bar.to >= 0 && bar.from <= width);
@@ -610,6 +638,75 @@ fn times_are_true(m: &Model) -> Result<(), TestCaseError> {
             (tick.at + i64::from(m.now.offset) * MINUTE).rem_euclid(HOUR),
             0
         );
+    }
+    Ok(())
+}
+
+/// What must be true when these points were told: `battery.past.window`.
+fn past_is_true(m: &Model, told: &[Point]) -> Result<(), TestCaseError> {
+    let past = m.past.as_ref().unwrap();
+    for two in past.windows(2) {
+        prop_assert!(two[0].at < two[1].at && two[0].used <= two[1].used);
+    }
+    prop_assert!(past.iter().all(|it| it.at <= m.now.utc));
+    let fits = |two: &[Point]| two[0].at < two[1].at && two[0].used <= two[1].used;
+    if told.windows(2).all(fits) {
+        // None is lost.
+        prop_assert_eq!(
+            past.len(),
+            told.iter().filter(|it| it.at <= m.now.utc).count()
+        );
+    }
+    let known = |all: &[Point], at| all.iter().find(|it| it.at == at).and_then(|it| it.flow);
+    for point in past {
+        // battery.known.none
+        prop_assert!(point.flow.is_none() || known(told, point.at) == point.flow);
+    }
+    Ok(())
+}
+
+/// What must be true when this was told: `battery.known.none`, `battery.known.absurd`.
+/// What was told is there, and what was not told, or cannot be, is `None` and not a zero.
+fn nothing_is_made_up(m: &Model, told: &Told) -> Result<(), TestCaseError> {
+    let busy = |kind| m.is_busy(kind);
+    prop_assert_eq!(m.battery.is_some(), told.battery.is_some());
+    prop_assert_eq!(&m.modes, &told.modes);
+    prop_assert_eq!(m.mode_on().is_some(), told.modes.is_some());
+    let reserve = told.sleep.reserve.filter(reserve_fits);
+    prop_assert!(busy(Kind::Reserve) || m.reserve() == reserve);
+    if reserve.is_none() && !busy(Kind::Reserve) {
+        let cannot = told.sleep.hibernate == Can::No;
+        prop_assert_eq!(
+            m.reserve_guard(),
+            if cannot {
+                Guard::Cannot
+            } else {
+                Guard::NotKnown
+            }
+        );
+        prop_assert!(m.ahead().iter().all(|it| it.mile != Mile::Hibernate));
+    }
+    prop_assert!(told.idle.is_some() || m.times().is_none());
+    let (Some(is), Some(was)) = (&m.battery, &told.battery) else {
+        prop_assert!(m.end().is_none() && m.left().is_none() && m.levels().is_none());
+        prop_assert!(m.limits().is_none() && m.spots().is_empty() && m.bars().is_empty());
+        return Ok(());
+    };
+    let can = |flow: &i64| (-1_000_000..=1_000_000).contains(flow);
+    prop_assert_eq!(is.flow, was.flow.filter(can));
+    prop_assert!(is.read <= m.now.utc);
+    if !matches!(was.outlook, Outlook::Ends { .. }) {
+        prop_assert!(m.end().is_none() && m.left().is_none() && m.ahead().is_empty());
+    }
+    prop_assert_eq!(is.packs.len(), was.packs.len());
+    for (is, was) in is.packs.iter().zip(&was.packs) {
+        prop_assert_eq!(is.energy, was.energy.filter(|it| *it >= 0));
+        prop_assert_eq!(is.full, was.full.filter(|it| *it > 0));
+        prop_assert_eq!(is.new, was.new.filter(|it| *it > 0));
+        prop_assert_eq!(is.cycles, was.cycles);
+        prop_assert_eq!(health(is).is_some(), is.full.is_some() && is.new.is_some());
+        let fits = |it: &Limits| it.resume < it.stop && it.stop <= 100;
+        prop_assert_eq!(is.limits.is_some(), was.limits.as_ref().is_some_and(fits));
     }
     Ok(())
 }
@@ -663,7 +760,8 @@ fn is_consistent(m: &Model) -> Result<(), TestCaseError> {
     }
     // The chosen row and the pack exist.
     prop_assert!(m.rows().contains(&m.row) && m.has_page(m.page));
-    prop_assert_eq!(m.this().is_some(), m.battery.is_some());
+    let packs = m.battery.as_ref().map_or(0, |it| it.packs.len());
+    prop_assert_eq!(m.this().is_some(), packs > 0);
     // battery.count.daemon
     prop_assert!(!m.is_down() || m.errands.iter().all(|e| e.ask.want == Want::Read));
     prop_assert_eq!(m.is_down(), m.bottom() == Bottom::Down);
@@ -763,6 +861,19 @@ proptest! {
             is_consistent(&m).map_err(|e| {
                 TestCaseError::fail(format!("after {event:?}: {e}"))
             })?;
+            if let Event::News(News::Told(told)) = event {
+                nothing_is_made_up(&m, told).map_err(|e| {
+                    TestCaseError::fail(format!("after {event:?}: {e}"))
+                })?;
+            }
+            if let Event::Past(_, points) = event {
+                // It was still waited for.
+                let mut then = before.clone();
+                then.pass(now);
+                if then.is_busy(Kind::Past) {
+                    past_is_true(&m, points)?;
+                }
+            }
             let own = |want: &Want| matches!(want, Want::Past | Want::Used(_));
             for ask in &turn.asks {
                 may_be_asked(&m, &ask.want)?;

@@ -1153,3 +1153,17 @@ fn the_lid_is_not_told_to_do_what_the_computer_cannot() {
     to.low.does = Does::Use(Mode::Performance);
     assert_eq!(m.why(Wish::Levels(to)), Some(Why::NoModes));
 }
+
+/// `battery.known.none`: also of a battery that is taken out while its levels are saved.
+#[test]
+fn a_battery_that_is_gone_has_no_levels() {
+    let mut m = panel();
+    let mut to = levels();
+    to.low.at = 30;
+    m.wish(start(), Wish::Levels(to));
+    assert_eq!(m.levels(), Some(to));
+    let mut told = told();
+    told.battery = None;
+    m.hear(start(), News::Told(told));
+    assert_eq!((m.levels(), m.level_at(Line::Low)), (None, None));
+}

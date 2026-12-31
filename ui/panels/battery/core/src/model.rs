@@ -345,17 +345,17 @@ impl Model {
         }
     }
 
-    /// The levels as they were set last.
+    /// The levels as they were set last. Without a battery there are none.
     pub fn levels(&self) -> Option<Levels> {
+        let Some(battery) = &self.battery else {
+            return None;
+        };
         if let Some(errand) = self.errand(Kind::Levels) {
             if let Want::Levels(levels) = errand.ask.want {
                 return Some(levels);
             }
         }
-        match &self.battery {
-            Some(battery) => Some(battery.levels),
-            None => None,
-        }
+        Some(battery.levels)
     }
 
     /// Hibernating by itself, as it was set last.
