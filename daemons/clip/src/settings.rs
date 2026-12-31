@@ -155,7 +155,7 @@ impl SettingsManager {
     /// For a daemon whose history is damaged. Nothing can be recorded, and `reason` says why.
     pub(crate) fn without_history(path: Option<PathBuf>, reason: String) -> Self {
         Self {
-            policy: Arc::new(services::Unavailable(reason.into())),
+            policy: Arc::new(services::Unavailable(Some(reason))),
             ..Self::load(path)
         }
     }
@@ -195,6 +195,8 @@ impl SettingsManager {
         let _transaction = self.transaction.lock().await;
         let current = self.preferences()?;
         let mut updated = apply_update(update, &current)?;
+        // Without a history there is nothing they could be set for, so save nothing.
+        self.policy.usable().await?;
         if retention_changed(&current, &updated) {
             self.quiesce_locked().await?;
         }
@@ -326,6 +328,10 @@ impl SettingsManager {
         let mut updated = self.preferences()?;
         updated.capture_paused = paused;
         updated.private_mode = paused && private;
+        if !paused {
+            // Nothing can be recorded without a history. A pause is saved all the same.
+            self.policy.usable().await?;
+        }
         let updated = match self.save(updated, persist, CAPTURE_SAVED).await {
             Ok(updated) => updated,
             Err(error) => {
@@ -377,6 +383,8 @@ impl SettingsManager {
         let result = async {
             if !updated.capture_paused && !self.retention_matches(updated).await {
                 self.quiesce_locked().await?;
+                // Without a history that is the reason.
+                self.policy.usable().await?;
                 return Err(
                     "Capture is disabled until store retention/limits are synchronized".into(),
                 );

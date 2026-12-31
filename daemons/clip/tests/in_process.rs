@@ -12,8 +12,8 @@ use std::{
 
 use clip_api::{
     API, Call, ClientMessage, ServerMessage,
-    methods::{GetSettings, HistoryQuery, SetPaused, WipeCommit, WipePrepare},
-    params::{PauseParams, QueryParams, WipeParams},
+    methods::{GetSettings, HistoryQuery, SetPaused, UpdateSettings, WipeCommit, WipePrepare},
+    params::{PauseParams, QueryParams, SettingsUpdate, WipeParams},
     read_result,
 };
 use clip_daemon::{
@@ -180,7 +180,20 @@ async fn start_ask_stop() {
                 paused: false,
                 private_mode: false,
             };
-            refusal::<SetPaused>(&mut stream, &paused).await;
+            let limits = SettingsUpdate {
+                max_entries: Some(7),
+                ..SettingsUpdate::default()
+            };
+            let saved = || std::fs::read(config.settings.as_ref().unwrap()).ok();
+            let settings = saved();
+            for refused in [
+                refusal::<SetPaused>(&mut stream, &paused).await,
+                refusal::<UpdateSettings>(&mut stream, &limits).await,
+            ] {
+                assert!(refused.contains("history is damaged"), "{refused}");
+            }
+            // A call that is refused has saved nothing.
+            assert_eq!(saved(), settings);
             let challenge = ask::<WipePrepare>(&mut stream, &json!({})).await;
             let wipe = WipeParams {
                 challenge_id: challenge.id,
