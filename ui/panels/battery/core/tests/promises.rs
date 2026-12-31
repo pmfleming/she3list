@@ -19,6 +19,7 @@ use battery_core::model::{ANSWER_MS, GONE_MS, Kind, Model, PAST_MS, Page, Row, S
 use battery_core::past::{Range, Recorded, Spot, ago_of};
 use battery_core::seam::*;
 use battery_core::show::{BatteryEnd, Bottom, ByCharge, ModeEnd, RestEnd, Why, Wish, Word, health};
+use battery_core::text::{LONGEST, shorten};
 use battery_core::used::{Sums, Who, percent_of, sum};
 use common::*;
 
@@ -1363,4 +1364,59 @@ fn a_history_that_did_not_come_is_asked_for_again() {
         assert_eq!(m.pass(after(PAST_MS * 5)).asks, []);
         assert_eq!(want(&m.open(after(PAST_MS * 6))), Want::Past);
     }
+}
+
+/// Section 3 of `SPECS.md`: what others have written is not kept at any length.
+#[test]
+fn a_text_from_outside_is_not_longer_than_there_is_use_for() {
+    let long = || text(&"Paper Boat ".repeat(500));
+    let mut told = told_with(|it| {
+        let pack = &mut it.packs[0];
+        (pack.key, pack.maker, pack.serial) = (long(), long(), long());
+    });
+    told.modes.as_mut().unwrap().held = Some(Hold {
+        app: long(),
+        mode: Mode::Saver,
+    });
+    told.sleep.block = Some(Block {
+        app: long(),
+        why: long(),
+    });
+    let mut m = panel_of(told);
+    let turn = m.turn_to(start(), Row::Battery, Page::Used);
+    let used = Used::Apps {
+        total: 9_000,
+        sure: Sure::High,
+        apps: vec![App {
+            name: long(),
+            energy: 5_000,
+        }],
+    };
+    let ask = number(&turn);
+    m.hear(after(10), News::Used { ask, used });
+    let pack = &m.battery.as_ref().unwrap().packs[0];
+    let block = m.sleep.as_ref().unwrap().block.as_ref().unwrap();
+    let held = m.modes.as_ref().unwrap().held.as_ref().unwrap();
+    let Sums::Known(sum) = m.sums() else {
+        panic!("a sum")
+    };
+    let Who::App(name) = &sum.lines[0].who else {
+        panic!("an application")
+    };
+    let all = [
+        &pack.key,
+        &pack.maker,
+        &pack.serial,
+        &block.app,
+        &block.why,
+        &held.app,
+        name,
+    ];
+    for text in all {
+        assert_eq!((text.len(), text.last()), (LONGEST, Some(&u32::from('…'))));
+        assert_eq!(text[..LONGEST - 1], long()[..LONGEST - 1]);
+    }
+    let mut whole = text(&"a".repeat(LONGEST));
+    shorten(&mut whole);
+    assert_eq!(whole, text(&"a".repeat(LONGEST)));
 }

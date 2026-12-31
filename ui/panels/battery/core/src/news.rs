@@ -9,6 +9,7 @@ use crate::seam::{
     Ask, Battery, Idle, News, Now, Outlook, Pack, Point, Reply, Reserve, Rest, Told, Used, Want,
 };
 use crate::show::Word;
+use crate::text::shorten;
 use crate::wish::tune_of;
 
 /// No battery of a laptop takes or gives more, in milliwatts.
@@ -55,6 +56,9 @@ fn energy(told: Option<i64>) -> Option<i64> {
 
 /// Leaves out of a pack what cannot be.
 fn believe_pack(pack: &mut Pack) {
+    shorten(&mut pack.key);
+    shorten(&mut pack.maker);
+    shorten(&mut pack.serial);
     if let Some(energy) = pack.energy {
         if energy < 0 {
             pack.energy = None;
@@ -115,6 +119,19 @@ fn believe_idle(told: Option<Idle>) -> Option<Idle> {
     match told {
         Some(idle) if can_be(&idle.battery) && can_be(&idle.plugged) => Some(idle),
         _ => None,
+    }
+}
+
+/// The energy, with names that are not too long.
+fn believe_used(told: &mut Used) {
+    if let Used::Apps { apps, .. } = told {
+        let mut i = 0;
+        while i < apps.len() {
+            if let Some(app) = apps.get_mut(i) {
+                shorten(&mut app.name);
+            }
+            i = i.saturating_add(1);
+        }
     }
 }
 
@@ -256,6 +273,8 @@ impl Model {
             News::Used { ask, used } => {
                 if let Some(errand) = self.take_answer(ask, Kind::Used) {
                     if let Want::Used(period) = errand.ask.want {
+                        let mut used = used;
+                        believe_used(&mut used);
                         self.used = Some((period, used));
                         self.used_at = Some(self.now.ms);
                         self.look_at_sums(&mut turn);
@@ -358,9 +377,19 @@ impl Model {
             believe(battery, self.now.utc);
         }
         self.battery = battery;
-        self.modes = told.modes;
+        let mut modes = told.modes;
+        if let Some(modes) = &mut modes {
+            if let Some(held) = &mut modes.held {
+                shorten(&mut held.app);
+            }
+        }
+        self.modes = modes;
         let counts = told.sleep.counts;
         let mut sleep = told.sleep;
+        if let Some(block) = &mut sleep.block {
+            shorten(&mut block.app);
+            shorten(&mut block.why);
+        }
         sleep.reserve = believe_reserve(sleep.reserve);
         self.sleep = Some(sleep);
         self.idle = believe_idle(told.idle);

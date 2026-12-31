@@ -68,43 +68,58 @@ pub fn between(high: f32, low: f32, usual: f32) -> f32 {
 /// What was cut, whole, with the place where a part of it is.
 pub type Cut = (Spot, String);
 
+/// Where the longest beginning of a text ends that fits, with `more` after it. `None` if not
+/// even that has room. It looks twice as far each time and then halves the way back: what is
+/// measured hangs on the room, and not on the length of the text.
+fn reaches(text: &str, more: &str, room: f32, wide: &dyn Fn(&str) -> f32) -> Option<usize> {
+    let ends = text.char_indices().map(|(at, _)| at);
+    let ends: Vec<_> = ends.chain([text.len()]).collect();
+    let fits = |n: usize| wide(&(text[..ends[n]].trim_end().to_owned() + more)) <= room;
+    if !fits(0) {
+        return None;
+    }
+    let (mut good, mut step) = (0, 1);
+    let last = ends.len() - 1;
+    let mut bad = loop {
+        if good == last {
+            return Some(text.len());
+        }
+        let next = (good + step).min(last);
+        if !fits(next) {
+            break next;
+        }
+        (good, step) = (next, step * 2);
+    };
+    while bad - good > 1 {
+        let middle = good.midpoint(bad);
+        if fits(middle) {
+            good = middle;
+        } else {
+            bad = middle;
+        }
+    }
+    Some(ends[good])
+}
+
 /// As much of a text as there is room for.
 pub fn fitting(text: &str, room: f32, wide: &dyn Fn(&str) -> f32) -> String {
-    if wide(text) <= room {
+    if reaches(text, "", room, wide) == Some(text.len()) {
         return text.into();
     }
-    let letters: Vec<char> = text.chars().collect();
-    let cut = |n: usize| {
-        letters[..n]
-            .iter()
-            .collect::<String>()
-            .trim_end()
-            .to_owned()
-            + "…"
-    };
-    let all = (0..letters.len()).rev().map(cut);
-    let mut fits = all.filter(|it| wide(it) <= room);
-    fits.next().unwrap_or_default()
+    let end = reaches(text, "…", room, wide);
+    end.map_or_else(String::new, |end| text[..end].trim_end().to_owned() + "…")
 }
 
 /// A name in one line, or in two if it is long. What is longer still is cut, and then the
 /// second value is true.
 pub fn in_two(text: &str, room: f32, wide: &dyn Fn(&str) -> f32) -> (Vec<String>, bool) {
-    if wide(text) <= room {
+    let end = reaches(text, "", room, wide).unwrap_or(0);
+    if end == text.len() {
         return (vec![text.into()], false);
     }
     // After a word if one fits, else within it.
-    let ends = text.char_indices().map(|(at, _)| at).filter(|at| *at > 0);
-    let ends: Vec<_> = ends
-        .filter(|at| wide(text[..*at].trim_end()) <= room)
-        .collect();
-    let word = |at: &&usize| text[..**at].ends_with(char::is_whitespace);
-    let end = ends
-        .iter()
-        .rfind(word)
-        .or(ends.last())
-        .copied()
-        .unwrap_or(0);
+    let word = text[..end].char_indices().rfind(|it| it.1.is_whitespace());
+    let end = word.map_or(end, |(at, letter)| at + letter.len_utf8());
     let (first, rest) = (text[..end].trim_end(), text[end..].trim_start());
     let second = fitting(rest, room, wide);
     let cut = second != rest;
@@ -141,7 +156,39 @@ mod tests {
         assert_eq!(cut("Paper Boat Harbour", 50.), (two, true));
     }
 
+    /// The reason for not sleeping is written by an application, and can be a whole book.
+    #[test]
+    fn a_long_text_is_not_measured_again_and_again() {
+        let measured = std::cell::Cell::new(0);
+        let wide = |text: &str| {
+            measured.set(measured.get() + text.chars().count());
+            wide(text)
+        };
+        for text in ["Paper Boat ".repeat(455), "paperboat".repeat(556)] {
+            measured.set(0);
+            let (lines, cut) = in_two(&text, 300., &wide);
+            assert!(cut && lines.len() == 2);
+            assert!(measured.get() < 2_000, "{} letters", measured.get());
+        }
+    }
+
+    /// The longest beginning that fits, found by trying every one.
+    fn tried(text: &str, room: f32) -> String {
+        if wide(text) <= room {
+            return text.into();
+        }
+        let ends = text.char_indices().map(|(at, _)| at).rev();
+        let mut cuts = ends.map(|at| text[..at].trim_end().to_owned() + "…");
+        cuts.find(|it| wide(it) <= room).unwrap_or_default()
+    }
+
     proptest! {
+        #[test]
+        fn as_much_is_shown_as_fits(text in "[a-zé ]{0,60}", room in 0.0..500f32) {
+            let text = text.trim();
+            prop_assert_eq!(fitting(text, room, &wide), tried(text, room));
+        }
+
         #[test]
         fn a_name_has_two_lines_at_most_and_says_if_something_is_missing(
             text in "[a-zé ]{0,60}", room in 0.0..300f32,

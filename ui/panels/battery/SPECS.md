@@ -342,6 +342,10 @@ is not told by the daemon and is taken for 100. A flow of more than 1000 W, a fo
 more than 1000 hours, a full charge of nothing and a point that is later than now are not
 believed: they count as not told.
 
+A **text** from outside, which names an application, a battery or a reason, is cut at 200
+characters where it is heard (`text::LONGEST`), and ends with "…" then; the tip that shows it
+whole shows that much.
+
 Neither is a setting that the daemons themselves would refuse: hibernating by itself outside
 1 to 20% or with a warning outside 30 to 300 seconds, and an idle time of more than seven
 days. The daemons take each of these two settings as a whole, so nothing in it can be changed
