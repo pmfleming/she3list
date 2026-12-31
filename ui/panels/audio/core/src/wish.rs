@@ -1,6 +1,6 @@
 //! What the owner wants: why it cannot be done now, or what is asked for it.
 
-use crate::level::MOST;
+use crate::level::{MOST, STEP, louder};
 use crate::model::{ANSWER_MS, Doing, Errand, Goes, Model, READ_MS, Reading, is};
 use crate::news::Turn;
 use crate::seam::{Kind, Link, Now, Setting, ThingId, Want};
@@ -193,6 +193,8 @@ impl Model {
             Some(Why::AtNothing)
         } else if wish == Wish::Louder && level >= MOST && sounds {
             Some(Why::AtMost)
+        } else if wish == Wish::Louder && louder(level, STEP) > self.limit(id) {
+            Some(Why::Ahead)
         } else {
             None
         }

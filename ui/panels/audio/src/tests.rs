@@ -659,6 +659,36 @@ fn escape_gives_the_level_back() {
 }
 
 #[test]
+fn a_leap_upwards_waits_for_enter_or_for_the_hand_to_let_go() {
+    let quiet = || {
+        let mut desk = Desk::open();
+        desk.change(|it| it.of("speaker").level = Some(20));
+        desk.keys("right");
+        desk
+    };
+    let mut desk = quiet();
+    desk.keys("alt-t end");
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.says(), "Much louder · Enter sets 100%");
+    desk.keys("escape").wait(200);
+    assert_eq!((desk.asked(), desk.level(SPEAKER)), (vec![], Some(20)));
+    desk.keys("alt-t end enter").wait(200);
+    assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![100], Some(100)));
+    // A press far away on the waves.
+    let mut desk = quiet();
+    let (from, to) = (desk.wave(20), desk.wave(90));
+    desk.pull(LEVEL, to, to, false);
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.says(), "Much louder · let go to set 90%");
+    let at = desk.bounds(&format!("track-{}", LEVEL.0)).unwrap().origin;
+    let at = |(x, y): (f32, f32)| (f32::from(at.x) + x, f32::from(at.y) + y);
+    desk.drags(at(from)).drops(at(from)).wait(200);
+    assert_eq!((desk.asked(), desk.level(SPEAKER)), (vec![], Some(20)));
+    desk.press(LEVEL, to).wait(200);
+    assert_eq!((desk.levels(), desk.level(SPEAKER)), (vec![90], Some(90)));
+}
+
+#[test]
 fn a_typed_level_is_asked_for_only_with_enter() {
     let mut desk = Desk::open();
     desk.keys("alt-t 4 0");

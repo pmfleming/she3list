@@ -13,7 +13,7 @@ mod common;
 
 use audio_core::gate::Gate;
 use audio_core::hand::{AWAY, BESIDE, LevelKey, Mutes, NEAR, Touch};
-use audio_core::level;
+use audio_core::level::{self, LEAP};
 use audio_core::model::{ANSWER_MS, Goes, HEARD_MS, LOST_MS, Model, READ_MS, SHOW_MS, Service};
 use audio_core::news::Turn;
 use audio_core::seam::*;
@@ -904,6 +904,7 @@ proptest! {
         let mut m = Model::new(at(0));
         let mut told = state(Vec::new(), "", "");
         let mut last: Option<Ask> = None;
+        let mut meant: Option<(ThingId, u32)> = None;
         let mut ms = 0;
         for (wait, event) in &events {
             ms += wait;
@@ -922,10 +923,23 @@ proptest! {
             }
             let mut then = before.clone();
             then.pass(now);
+            // What the hand has let go is meant, also if it is only asked for later, and so is
+            // anything quieter by then.
+            if let Some(hand) = then.hand.filter(|it| !m.is_held(it.id)) {
+                meant = m.wait(hand.id).map(|it| (hand.id, it.level));
+            }
             for ask in &turn.asks {
                 is_allowed(&m, &then, event, ask).map_err(|e| {
                     TestCaseError::fail(format!("{ask:?} after {event:?}: {e}"))
                 })?;
+                // audio.level.leap
+                if let Some(wait) = m.waits.iter().find(|it| it.ask == ask.number) {
+                    let last = then.wait(wait.id).map(|it| it.sent);
+                    let last = last.or(then.told_level(wait.id)).unwrap();
+                    let (to, id) = (wait.sent, wait.id);
+                    let is_meant = meant.take_if(|it| it.0 == id).is_some_and(|it| to <= it.1);
+                    prop_assert!(is_meant || to <= last + LEAP, "{last} to {to}: {ask:?}");
+                }
                 last = Some(ask.clone());
             }
             // audio.level.hand
@@ -972,7 +986,8 @@ proptest! {
                 && then.is_pulled()
                 && turn.says.is_empty()
             {
-                prop_assert_eq!(level::settable(hand.level), touch.level);
+                let level = hand.typed.unwrap_or(hand.level);
+                prop_assert_eq!(level::settable(level), touch.level);
             }
             // audio.level.typed
             if let Event::Key(LevelKey::Digit(_) | LevelKey::Back) = event {
@@ -1042,10 +1057,24 @@ proptest! {
         let was = level;
         m.take(at(0));
         let mut asked = false;
+        // audio.level.leap: what was asked last, and what the hand has let go.
+        let mut last = level;
+        let mut meant = None;
         let mut hears = |m: &mut Model, daemon: &mut Slow, turn: Turn| {
+            if m.hand.is_none() {
+                meant = m.wait(id).map(|it| it.level);
+            }
             for ask in turn.asks {
                 prop_assert!(daemon.ask.is_none(), "two are on their way");
                 asked = true;
+                let to = match ask.want {
+                    Want::Level { to, .. } => i64::from(to),
+                    Want::Step(by) => last + by,
+                    _ => last,
+                };
+                let is_meant = meant.take().is_some_and(|it| to <= i64::from(it));
+                prop_assert!(is_meant || to <= last + i64::from(LEAP), "{last} to {to}");
+                last = to;
                 daemon.ask = Some(ask);
             }
             prop_assert!(m.waits.iter().all(|it| it.level <= 100));

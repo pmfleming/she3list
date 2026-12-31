@@ -169,6 +169,81 @@ fn a_step_is_5_and_with_shift_1() {
     }
 }
 
+/// `audio.level.leap`: more than 30% louder in one move is heard only with Enter, or when
+/// the hand lets go.
+#[test]
+fn a_leap_upwards_waits_for_enter() {
+    let held = |level| {
+        let mut m = panel_of(with(room(), "Box", |it| it.level = Some(level)));
+        m.take(at(0));
+        m
+    };
+    let nothing = Turn::nothing;
+    // End.
+    let mut m = held(10);
+    let id = id_of(&m, "Box");
+    assert_eq!(key(&mut m, LevelKey::Most), nothing());
+    let hand = m.hand.unwrap();
+    assert_eq!((hand.level, hand.typed, m.is_leap()), (10, Some(100), true));
+    assert_eq!(give_back(&mut m), nothing(), "nothing was heard");
+    m.take(at(0));
+    key(&mut m, LevelKey::Most);
+    let turn = keep(&mut m);
+    assert_eq!((level_of(&turn), m.level(id)), (100, Some(100)));
+    // Up to 30% is heard at once, and so is all that is quieter.
+    assert_eq!(level_of(&key(&mut held(70), LevelKey::Most)), 100);
+    assert_eq!(level_of(&key(&mut held(100), LevelKey::Least)), 0);
+    // The hand on the waves: far away, back again, and slowly.
+    let mut m = held(10);
+    assert_eq!(m.grab(at(1), on(80)), nothing());
+    assert!(m.is_leap() && m.is_pulled());
+    assert_eq!(m.drag(at(2), on(10)), nothing());
+    assert!(!m.is_leap());
+    let slowly = m.drag(at(3), on(40));
+    assert_eq!(level_of(&slowly), 40);
+    // From what was asked last, whether that was answered or not.
+    m.drag(at(4), on(70));
+    assert_eq!((m.wait(id).unwrap().level, m.is_leap()), (70, false));
+    m.drag(at(5), on(71));
+    assert_eq!((m.wait(id).unwrap().level, m.is_leap()), (70, true));
+    assert_eq!(level_of(&done(&mut m, 6, &slowly)), 70);
+    let typed = m.hand.unwrap().typed;
+    assert_eq!(typed, Some(71), "an answer sends nothing that waits");
+    // The next move is not a large one any more.
+    assert_eq!(m.drag(at(7), on(72)), nothing());
+    assert_eq!((m.wait(id).unwrap().level, in_hand(&m)), (72, 72));
+    // Back to where it was, on the same pull.
+    let mut m = held(90);
+    m.grab(at(1), on(90));
+    m.drag(at(2), on(20));
+    assert_eq!(m.drag(at(3), None), nothing());
+    assert_eq!((m.hand.unwrap().typed, m.is_leap()), (Some(90), true));
+}
+
+/// `audio.level.leap`: a key that is held does not run away from a slow daemon.
+#[test]
+fn steps_wait_for_the_daemon() {
+    let start = with(room(), "Box", |it| it.level = Some(10));
+    for whole in [true, false] {
+        let mut m = panel_of(State {
+            whole,
+            ..start.clone()
+        });
+        let id = id_of(&m, "Box");
+        let first = m.wish(at(1), Wish::Louder);
+        for _ in 0..6 {
+            assert_eq!(m.wish(at(2), Wish::Louder), Turn::nothing());
+        }
+        assert_eq!(m.level(id), Some(45));
+        assert_eq!(refused(&mut m, 3, Wish::Louder), Why::Ahead);
+        m.take(at(4));
+        assert_eq!(said(&key(&mut m, up())), Some(&Word::Why(Why::Ahead)));
+        done(&mut m, 5, &first);
+        key(&mut m, up());
+        assert_eq!(m.level(id), Some(50));
+    }
+}
+
 /// `audio.level.typed`
 #[test]
 fn a_typed_level_waits_for_enter() {
@@ -342,6 +417,12 @@ fn taking_hold_beside_the_level_does_not_move_it() {
     assert_eq!(level_of(&turn), 20);
 }
 
+/// The level in the hand, whether it is asked for or waits.
+fn in_hand(m: &Model) -> u32 {
+    let hand = m.hand.unwrap();
+    hand.typed.unwrap_or(hand.level)
+}
+
 /// `fan.hand.reaches`
 #[test]
 fn a_pull_reaches_both_ends() {
@@ -356,7 +437,7 @@ fn a_pull_reaches_both_ends() {
         let mut last = 60;
         for to in from..=100 {
             m.drag(at(0), on(to));
-            let level = m.hand.unwrap().level;
+            let level = in_hand(&m);
             assert!(
                 (last..=last + 2).contains(&level),
                 "from {from} at {to}: {level}"
@@ -367,7 +448,7 @@ fn a_pull_reaches_both_ends() {
         for to in (0..=from).rev() {
             m.drag(at(0), on(to));
         }
-        assert_eq!(m.hand.unwrap().level, 0, "from {from}");
+        assert_eq!(in_hand(&m), 0, "from {from}");
     }
     // A press on the wave beside the bright one is meant for that, and one on the last wave
     // for 100%.

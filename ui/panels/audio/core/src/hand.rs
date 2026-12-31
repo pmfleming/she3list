@@ -4,8 +4,11 @@
 //! one is sent while an answer is on its way. What the hand wants then is kept, and only
 //! the last of it is sent when the answer comes. So the daemon never has a queue, and the
 //! last level that was wanted is the last one that is asked for.
+//!
+//! But a level that is much louder than the last one waits, as one that is typed does,
+//! until Enter is pressed or the pointer lets go: see [`Model::is_leap`].
 
-use crate::level::{FINE, MOST, STEP, louder, quieter, settable, shorter, typed};
+use crate::level::{FINE, LEAP, MOST, STEP, louder, quieter, settable, shorter, typed};
 use crate::model::{ANSWER_MS, Doing, Model, SHOW_MS, UnsureLevel};
 use crate::news::Turn;
 use crate::seam::{Kind, Now, Reply, ThingId, Want};
@@ -45,7 +48,8 @@ pub struct Hand {
     pub was_muted: Option<bool>,
     /// It was in call quality when it was taken. That has a level of its own.
     pub call: bool,
-    /// What was typed. It counts only with Enter.
+    /// What was typed, or is much louder than what is heard. It counts only with Enter, or
+    /// when the pointer lets go.
     pub typed: Option<u32>,
     /// Something was asked for since.
     pub moved: bool,
@@ -495,25 +499,52 @@ impl Model {
         }
     }
 
+    /// The loudest level that is asked for without a word: some more than what was asked
+    /// last, or told. What waits for an answer already was meant.
+    pub(crate) fn limit(&self, id: ThingId) -> u32 {
+        let (last, meant) = match self.wait(id) {
+            Some(wait) => (wait.sent, wait.level),
+            None => (self.told_level(id).unwrap_or(0), 0),
+        };
+        let limit = last.saturating_add(LEAP);
+        if limit > meant { limit } else { meant }
+    }
+
+    /// Does a level in the hand wait because it is much louder?
+    pub fn is_leap(&self) -> bool {
+        match &self.hand {
+            Some(hand) => match hand.typed {
+                Some(typed) => typed > self.limit(hand.id),
+                None => false,
+            },
+            None => false,
+        }
+    }
+
     /// The hand moves the level.
     fn move_to(&mut self, level: u32, turn: &mut Turn) {
         let Some(hand) = self.hand else {
             return;
         };
         let level = settable(level);
+        if level > self.limit(hand.id) {
+            let typed = Some(level);
+            self.hand = Some(Hand { typed, ..hand });
+            return;
+        }
         if level == hand.level && hand.typed.is_none() && !self.is_quiet(hand.id) {
             return;
         }
-        let same = level == hand.level;
+        let muted = self.ends_mute(hand.id);
+        let asks = level != hand.level || muted.is_some();
         self.hand = Some(Hand {
             level,
             typed: None,
-            moved: true,
+            moved: hand.moved || asks,
             ..hand
         });
         self.went = None;
-        let muted = self.ends_mute(hand.id);
-        if !same || muted.is_some() {
+        if asks {
             self.want_level(hand.id, level, muted, false, turn);
         }
     }
@@ -556,7 +587,17 @@ impl Model {
             // Louder than it can be set here: it stays as it is. Only a mute ends.
             LevelKey::Step { up: true, .. }
                 if hand.typed.is_none() && from >= MOST && !self.is_quiet(hand.id) => {}
-            LevelKey::Step { up: true, fine } => self.move_to(louder(from, by(fine)), turn),
+            LevelKey::Step { up: true, fine } => {
+                let to = louder(from, by(fine));
+                if hand.typed.is_none() && to > self.limit(hand.id) {
+                    turn.say(Word::Why(Why::Ahead));
+                } else if hand.typed == Some(to) && self.is_leap() {
+                    // 100% waits already.
+                    turn.say(Word::Why(Why::AtMost));
+                } else {
+                    self.move_to(to, turn);
+                }
+            }
             LevelKey::Step { up: false, fine } => self.move_to(quieter(from, by(fine)), turn),
             LevelKey::Least => self.move_to(0, turn),
             LevelKey::Most => self.move_to(MOST, turn),
@@ -634,7 +675,8 @@ impl Model {
             Some(touch) if touch.off <= AWAY => level_beside(touch.level, beside),
             _ => hand.was,
         };
-        if settable(level) != settable(hand.level) {
+        let held = hand.typed.unwrap_or(settable(hand.level));
+        if settable(level) != held {
             if let Some(why) = self.why_not(Wish::Level, hand.id) {
                 turn.say(Word::Why(why));
                 return turn;

@@ -550,6 +550,7 @@ impl Voice<'_> {
             Why::Shutting => "Shutting already",
             Why::InUse => "In use already",
             Why::NotYet => "The service does not pass this on yet",
+            Why::Ahead => "The sound service has not come so far yet",
             Why::OnlySteps => "The service only knows steps yet: use the arrows",
             Why::IsProgram => "A program: Alt E sends it",
             Why::IsMicrophone => "A microphone: Alt W",
@@ -626,7 +627,13 @@ impl Voice<'_> {
         let muted = thing.told.muted == Some(true);
         if let (true, Some(hand)) = (held, &model.hand) {
             if let Some(typed) = hand.typed {
-                return self.fill("Enter sets {}%", &[&typed.to_string()]);
+                let sentence = match (model.is_leap(), model.is_pulled()) {
+                    (true, true) => "Much louder · let go to set {}%",
+                    (true, false) => "Much louder · Enter sets {}%",
+                    (false, true) => "Let go to set {}%",
+                    (false, false) => "Enter sets {}%",
+                };
+                return self.fill(sentence, &[&typed.to_string()]);
             }
             if hand.level != hand.was {
                 let was = hand.was.to_string();

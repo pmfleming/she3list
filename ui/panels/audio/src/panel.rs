@@ -480,7 +480,7 @@ impl Audio {
     /// a switch that dims for a second only flickers. A press says why.
     pub(crate) fn long_why(&self, wish: Wish) -> Option<Why> {
         self.model.why(wish).filter(|why| match why {
-            Why::Busy | Why::Turning | Why::Reading | Why::Shutting => false,
+            Why::Busy | Why::Ahead | Why::Turning | Why::Reading | Why::Shutting => false,
             Why::Down => self.home() != MAIN,
             _ => true,
         })

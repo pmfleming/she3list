@@ -33,6 +33,7 @@ The gallery has a picture of each, `state-audio-<name>`.
 | `collapsed` | As the panel opens | Only the list. The output in use is chosen. |
 | `main` | The output in use | Nothing plays; the fan of waves is its level. |
 | `editing` | The level is in the hand | A dotted wave marks where it was. "Heard at once · was 85%". |
+| `leap` | A jump upwards waits for Enter | A dashed wave and a blue number are where it leads; the bright wave is what is heard. |
 | `muted` | The output is muted | Grey waves, the number keeps the level. |
 | `input` | The microphone, shut | |
 | `open` | The microphone, open | The way to those who listen is lit; a small line shows what is heard. |
@@ -183,15 +184,31 @@ that everything on it stays in sight. The hand works on it in the same way.
 |---|---|
 | Alt T, or Enter on the marked field | Takes the level into the hand. |
 | ← ↓, → ↑ | 5% down, 5% up. With Shift 1%. |
-| Home, End | 0%, 100%. |
+| Home, End | 0%, 100%. End waits for Enter if that is much louder. |
 | digits | Type a level. It is only asked for with Enter. A digit that would lead above 100 begins a new number. |
 | Backspace | Takes the last digit back. |
 | Enter | Keeps it. |
 | Escape, Tab | Bring back what was there, the mute too. The engine tells a panel only that the field was left, not by which of the two keys. |
 | Alt Q, Alt L | 5% down or up, without taking it into the hand. With Shift the same: the engine does not tell a panel that Shift is held with Alt. |
-| The pointer | Takes the level at the wave under it. It has to be near a wave. Near the bright one, the level does not jump. Pulled far away from the waves, the level is what it was; it goes on when the pointer comes back. |
+| The pointer | Takes the level at the wave under it. It has to be near a wave. Near the bright one, the level does not jump. Pulled far away from the waves, the level is what it was; it goes on when the pointer comes back. What is much louder waits until it lets go. |
 
-A level is heard while it is moved. Moving the level of an output or a program ends its
+A level is heard while it is moved: all that is quieter, and what is louder by up to 30%.
+**More than 30% louder in one move is not asked for until Enter is pressed or the pointer
+lets go.** The 30% are counted from the level that was asked for last, or told if nothing is
+on its way. So a slow pull and the arrows are heard all the way, and End, a number that was
+typed and a press far away are not. Until then it looks like a typed level: the bright wave
+stays at what is heard, a dashed one is at the new level with its number, and the line says
+"Much louder · Enter sets 100%", or "let go to set 100%". What waits never goes off by
+itself: only the next move may be within 30% again. Escape forgets it: nothing was heard, so
+nothing has to be brought back. A pull away from the waves to a level that was much louder
+waits too. When Escape, or going to another thing, brings back what was there before, that
+is asked for at once, however loud: it was heard a moment ago. A mute does not count: what is
+muted has the level that it keeps.
+
+A key that is held does not run away from a slow daemon: a step that would lead more than
+30% above what was asked last is not done, and the line says why.
+
+Moving the level of an output or a program ends its
 mute; that of a microphone does not open it. Typing does not change anything before Enter.
 
 Above 100% the sound is amplified and can be distorted. The panel never asks for more than
@@ -339,6 +356,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.level.unknown` | A level that was not told, or cannot be true, is shown as not known, never as 0. | P |
 | `audio.level.range` | The panel never asks for less than 0% or more than 100%. | P |
 | `audio.level.step` | A step is 5%, and 1% with Shift. Louder never makes it quieter and quieter never louder, also above 100%. | P |
+| `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter was pressed, the pointer let go, or what was there before is brought back. | P |
 | `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. | P |
 | `audio.level.hand` | What the daemon tells does not move a level that the hand has moved. One that was only taken follows. | P |
 | `audio.level.back` | Escape asks for the level and the mute that were there before, or for those that somebody else has set since. A level that was above 100% comes back to 100%. | |

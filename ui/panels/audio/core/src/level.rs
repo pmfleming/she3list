@@ -11,6 +11,8 @@ pub const MOST: u32 = 100;
 pub const STEP: u32 = 5;
 /// One with Shift.
 pub const FINE: u32 = 1;
+/// So much louder at once is heard only if it is certainly meant.
+pub const LEAP: u32 = 30;
 /// Above this a number is taken for a mistake. `PipeWire` itself goes up to 1000%, but
 /// every mixer ends long before this.
 pub const ODD: i64 = 400;

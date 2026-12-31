@@ -16,10 +16,11 @@ use crate::panel::{Audio, Note};
 use crate::pretend::Pretend;
 
 /// The states, in the order the design tells them.
-pub const SCENES: [&str; 26] = [
+pub const SCENES: [&str; 27] = [
     "collapsed",
     "main",
     "editing",
+    "leap",
     "muted",
     "input",
     "open",
@@ -77,7 +78,7 @@ fn daemon(scene: &str) -> Pretend {
         all.plays("tidewater");
     };
     match scene {
-        "editing" | "muted" | "unsureout" => all.plays("tidewater"),
+        "editing" | "leap" | "muted" | "unsureout" => all.plays("tidewater"),
         "open" => {
             for key in ["burrow", "cards"] {
                 all.plays(key);
@@ -107,6 +108,7 @@ fn daemon(scene: &str) -> Pretend {
         _ => {}
     }
     match scene {
+        "leap" => all.of("speaker").level = Some(40),
         "muted" => all.of("speaker").muted = Some(true),
         "open" | "unsure" | "pickmic" => all.of("mic").muted = Some(false),
         _ => {}
@@ -201,17 +203,21 @@ fn build(scene: &str, instead: Instead, cx: &mut Context<View>) -> View {
         crate::tell(&mut view, &went, cx);
     }
     match scene {
-        "editing" => {
+        "editing" | "leap" => {
             view.act(Act::Edit(LEVEL, true), cx);
-            // From 85% to 60%.
-            for _ in 0..5 {
-                let down = LevelKey::Step {
-                    up: false,
-                    fine: false,
-                };
+            let down = LevelKey::Step {
+                up: false,
+                fine: false,
+            };
+            // From 85% to 60%, or from 40% to 100%.
+            let keys = match scene {
+                "leap" => vec![LevelKey::Most],
+                _ => vec![down; 5],
+            };
+            for key in keys {
                 let panel = view.panel_mut();
                 let now = panel.now();
-                panel.model.level_key(now, down);
+                panel.model.level_key(now, key);
             }
             again(&mut view, cx);
         }
