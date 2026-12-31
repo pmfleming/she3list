@@ -275,7 +275,7 @@ until a message shows the change.
 | A level | `Want::Level` | **missing** | One exact level for any thing, by its name, together with its mute, in one step. |
 | Louder or quieter | `Want::Step` | `audio.adjust {delta_percent}` | Used only while the daemon is not whole. It has the output in use only, and always ends the mute. To bring back a level that was muted takes a second request after this one. |
 | Mute an output or a program | `Want::Mute` | `audio.setMuted {muted}` | Only of the output in use. |
-| Shut every microphone | `Want::Shut` | `audio.setInputMuted {muted: true}` | It shuts only the one in use. **Another one that is open stays open.** |
+| Shut every microphone | `Want::Shut` | `audio.setInputMuted {muted: true}` | It shuts only the one in use. **Another one that is open stays open.** It must answer *done* only when they are shut: a message that comes after the request is taken for the proof, and if none comes within 2 s the panel says that a microphone may be open. |
 | Open the one in use | `Want::Open` | `audio.setInputMuted {muted: false}` | It should name the microphone, so that a change in between cannot open another one. |
 | Use another output | `Want::Use` | **missing** | Sets the default output. |
 | Use another microphone | `Want::Use` | **missing** | In one step: mute the new one, set it as the default, mute the one before. A microphone must not be open for a moment in between. |

@@ -383,6 +383,18 @@ fn an_answer_alone_does_not_make_a_microphone_shut() {
     let turn = tell(&mut m, 50, room());
     assert_eq!(said(&turn), Some(&Word::Shut(text("Desk"), 0)));
     assert_eq!(m.gate(id), Gate::Shut);
+
+    // Nor is it enough if all is told by a reading from before the opening.
+    let mut m = panel();
+    let read = m.wish(at(1), Wish::Read);
+    m.wish(at(2), Wish::Gate);
+    let shut = m.wish(at(3), Wish::Gate);
+    done(&mut m, 4, &shut);
+    let turn = tell(&mut m, 5, room());
+    assert_eq!((turn.says, m.gate(id)), (vec![], Gate::Unsure));
+    done(&mut m, 5, &read);
+    let turn = tell(&mut m, 6, room());
+    assert_eq!(said(&turn), Some(&Word::Shut(text("Desk"), 0)));
 }
 
 /// `audio.ask.doubt`: a new doubt takes nothing from an older one.

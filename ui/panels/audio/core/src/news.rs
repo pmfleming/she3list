@@ -188,9 +188,7 @@ impl Model {
         if let Some(reading) = &mut self.reading {
             reading.told = true;
         }
-        if let Some(turning) = &mut self.turning {
-            turning.told = true;
-        }
+        self.note_told_of_gates();
         let before = Before {
             open: self.gates(Gate::Open),
             output: self.output,
@@ -238,6 +236,22 @@ impl Model {
         self.look_at_errand(turn);
         self.look_at_levels(turn);
         self.look_at_gate(turn);
+    }
+
+    /// The microphones were told since they were asked to shut. While something is in
+    /// doubt, what comes from a reading that was asked for before that does not count.
+    fn note_told_of_gates(&mut self) {
+        let Some(turning) = self.turning else {
+            return;
+        };
+        let mut old = false;
+        if let Some(reading) = self.reading {
+            old = !self.unsure_gates.is_empty() && !is_later(reading.ask, turning.ask);
+        }
+        self.turning = Some(crate::gate::Turning {
+            told: turning.told || !old,
+            ..turning
+        });
     }
 
     /// Notes who went, if that was the device in use, or something had to do with it.
