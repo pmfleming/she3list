@@ -5,12 +5,15 @@ Rust application catalog, Hyprland window identity, process-tree CPU and residen
 ```sh
 nix develop
 cargo test --locked -p app-daemon
+cargo test --locked -p app-api      # the socket messages, never in one call with the daemon
 nix build .#app-daemon
 ```
 
 Run these from the repository root; see [Building and testing the daemons](../README.md). Hyprland IPC comes from the framework's `shelllist-hyprland` crate; no vendored copy or separate Hyprland checkout is needed. Without Nix, install the pinned Rust plus `sh`, `sleep`, and `dbus-daemon`. Runtime launching needs UWSM or a user systemd manager plus the configured launch helpers.
 
 `app-daemon daemon` exports `org.laufan.AppDaemon`; `app-daemon client` bridges JSONL requests to the session service using `app-api` v2. Resource collection is isolated behind an injectable Linux provider so procfs, cgroup, and energy edge cases can be tested without relying on the host.
+
+The messages of the socket are the crate [`app-api`](../../api/README.md) in `api/app`. The daemon is a library, `app_daemon::run(config, stop)`; `src/main.rs` adds the command line, logging and signals. [Moving to the project store](docs/move-to-the-project-store.md) says what replacing the two databases takes.
 
 Application execution returns an accepted operation immediately. Subscribe to `applications.operation` for `running`, `completed`, `failed`, or `cancelled` updates, and cancel an active operation through the transport's existing `cancel` request. Passing `expected_revision` rejects stale actions; `move-to-workspace` also accepts `window_id` and `workspace_id`. Operation status is recoverable through `applications.operation.status` with `{"operation_id":"operation-..."}` (response: `data.operation_status`). Lookup, event visibility and cancellation are scoped to the originating transport connection. The latest 256 terminal outcomes are retained for up to 15 minutes; unknown, expired, or foreign IDs return `request-not-found`. A lagging operation subscription emits `resync-required`; look up outstanding IDs rather than waiting indefinitely. Admission is bounded to 128 active operations globally and 32 per connection.
 
