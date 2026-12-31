@@ -19,7 +19,7 @@ async fn start(cli: Cli) -> Result<()> {
     config.log_file = cli.log_file.or(config.log_file);
     if !matches!(cli.command, Command::Daemon) {
         logging::init(cli.verbose, &config, false)?;
-        return run_command(cli.command, cli.direct).await;
+        return run_command(cli.command, cli.direct, config).await;
     }
     // Before the log database opens, which is the first start-up work.
     let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
