@@ -6,14 +6,15 @@
 use std::sync::LazyLock;
 
 use bar_api::{
-    API, Call, ClientMessage, ClientRequest, Component, ServerMessage, Snapshot, State, WireError,
-    activity, displays,
+    API, Call, ClientMessage, ClientRequest, Component, Publication, ServerMessage, Snapshot,
+    State, WireError, activity, displays,
     events::{self, Event},
     fixtures::FROZEN_TEXT,
     method_entry, methods, notifications,
     power::{battery, operations, profile, sleep},
+    publication::project,
     read_body, read_result,
-    replies::{Cancelled, ErrorCode, Subscribed, error, read_snapshot, success},
+    replies::{Cancelled, ErrorCode, Subscribed, attach_snapshot, error, read_snapshot, success},
     snapshot, status, stream,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -24,6 +25,49 @@ use serde_json::{Value, json};
 fn the_hazard_is_switched_on() {
     let unsorted = json!({"b": 1, "a": 2}).to_string();
     assert_eq!(unsorted, r#"{"b":1,"a":2}"#, "preserve_order is off");
+}
+
+/// The daemons make their states with these, and an event sends such a state as it is.
+#[test]
+fn a_state_is_sent_with_sorted_keys() {
+    #[derive(Serialize)]
+    struct Theme {
+        seed: Seed,
+        dark: bool,
+    }
+    #[derive(Serialize)]
+    struct Seed {
+        name: &'static str,
+        colour: &'static str,
+    }
+    let theme = Theme {
+        seed: Seed {
+            name: "sea",
+            colour: "#008577",
+        },
+        dark: true,
+    };
+    let publication = Publication {
+        epoch: "e".into(),
+        revision: 2,
+        previous_epoch: Some("d".into()),
+    };
+    let sent = project(&theme, Some(&publication)).to_string();
+    let publication = r#""_publication":{"epoch":"e","previous_epoch":"d","revision":2}"#;
+    let state = r##""dark":true,"seed":{"colour":"#008577","name":"sea"}"##;
+    assert_eq!(sent, format!("{{{publication},{state}}}"));
+    let without = project(&theme, None).to_string();
+    assert_eq!(without, format!("{{{state}}}"));
+}
+
+#[test]
+fn a_state_beside_a_reply_is_sent_with_sorted_keys() {
+    let mut reply = success(json!({"theme": "a", "media": "b"}));
+    attach_snapshot(&mut reply, |stream| json!({"name": stream.name, "a": 1}));
+    assert_eq!(
+        reply["data"].to_string(),
+        r#"{"media":"b","snapshot":{"media":{"a":1,"name":"media.changed"},"theme":{"a":1,"name":"theme.changed"}},"theme":"a"}"#
+    );
 }
 
 struct Message {
