@@ -401,7 +401,7 @@ impl Model {
     }
 
     /// Is it an output or a program that is muted?
-    fn is_quiet(&self, id: ThingId) -> bool {
+    pub(crate) fn is_quiet(&self, id: ThingId) -> bool {
         self.kind(id) != Some(Kind::Microphone) && self.muted(id) == Some(true)
     }
 

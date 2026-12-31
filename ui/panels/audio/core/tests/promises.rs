@@ -488,6 +488,13 @@ fn what_is_not_offered_is_not_asked() {
         refused(&mut m, 1, Wish::Set(Setting::Pause, true)),
         Why::Same
     );
+    // At its loudest a mute that nobody has told is no reason to offer more.
+    m.things[0].told.level = Some(100);
+    m.things[0].told.muted = None;
+    assert_eq!(refused(&mut m, 1, Wish::Louder), Why::AtMost);
+    m.things[0].told.muted = Some(true);
+    assert!(m.wish(at(1), Wish::Louder).asks.len() == 1);
+    assert_eq!(refused(&mut m, 1, Wish::Louder), Why::AtMost);
     choose(&mut m, "Radio");
     assert_eq!(refused(&mut m, 1, Wish::Use), Why::IsProgram);
     assert_eq!(refused(&mut m, 1, Wish::Bluetooth), Why::ProgramNoBluetooth);

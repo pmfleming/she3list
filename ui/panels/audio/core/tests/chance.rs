@@ -485,7 +485,10 @@ proptest! {
                         wish,
                         Wish::Level | Wish::Send | Wish::Bluetooth | Wish::Mixer
                     );
+                    // From what was typed a step can lead to the level that is set.
+                    let typed = then.hand.is_some_and(|it| it.typed.is_some());
                     let follows = !turn.asks.is_empty()
+                        || typed && m.hand != then.hand
                         || !turn.says.is_empty()
                         || m.waits != then.waits;
                     prop_assert!(panel || follows, "{wish:?} did nothing");

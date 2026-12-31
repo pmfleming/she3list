@@ -182,10 +182,15 @@ impl Model {
                 return Some(Why::Unsure);
             }
         }
-        let quiet = !microphone && self.muted(id) != Some(false);
+        // To let it sound again is something to do, unless that is on its way.
+        let ends = match self.wait(id) {
+            Some(wait) => wait.muted == Some(false),
+            None => false,
+        };
+        let sounds = ends || !self.is_quiet(id);
         if wish == Wish::Quieter && level == 0 {
             Some(Why::AtNothing)
-        } else if wish == Wish::Louder && level >= MOST && !quiet {
+        } else if wish == Wish::Louder && level >= MOST && sounds {
             Some(Why::AtMost)
         } else {
             None
