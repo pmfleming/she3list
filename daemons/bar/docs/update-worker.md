@@ -27,7 +27,8 @@ the `system` symlink must all be present.
 Shelllist's Updates viewer shows active work and failures/staleness even when no
 candidate is ready. A resident SNI item opens the read-only viewer; scoped logs
 remain explicit reads. Desktop/legacy notification ownership is configured by
-the worker, never inferred from session presence. See [Updates](../../shelllist/docs/updates.md).
+the worker, never inferred from session presence. See
+`docs/updates.md` in the repository of the older QML shell, which is not part of this one.
 
 `updates.getOverview` takes no parameters. It invokes the absolute installed
 `/run/current-system/sw/bin/update-worker status --json` executable (override:

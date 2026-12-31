@@ -8,7 +8,8 @@ accepted effects are not treated as rolled back when a reply is lost.
 D-Bus and `bt-daemon client` remain supported. The Shelllist socket prototype is
 opt-in (`SHELLLIST_BT_SOCKET=1`); wider rollout is gated on real Quickshell,
 restart/backpressure, large-record and comparative performance evidence. See
-`../shelllist/contracts/unix-jsonl-stream-recovery.md` and the framework's `docs/unix-jsonl.md`.
+[the framework's document](../../framework/docs/unix-jsonl.md) and
+`contracts/unix-jsonl-stream-recovery.md` in the repository of the older QML shell, which is not part of this one.
 
 The explicit ignored `unix_socket_acceptance_probe` test uses a private bus and
 in-memory backend, real Quickshell, and a matching `bt-daemon client` binary. It
