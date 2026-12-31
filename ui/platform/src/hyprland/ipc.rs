@@ -105,9 +105,14 @@ mod tests {
 
     use super::*;
 
+    /// Not in `TMPDIR`: the path of a socket may have 107 bytes only.
+    fn short_folder() -> tempfile::TempDir {
+        tempfile::tempdir_in("/tmp").unwrap()
+    }
+
     #[test]
     fn asks_and_reads_to_the_end() {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = short_folder();
         let listener = UnixListener::bind(folder.path().join(".socket.sock")).unwrap();
         let hyprland = Hyprland {
             folder: folder.path().into(),
@@ -133,7 +138,7 @@ mod tests {
         };
         assert!(block_on(missing.monitors()).is_err());
 
-        let folder = tempfile::tempdir().unwrap();
+        let folder = short_folder();
         let _silent = UnixListener::bind(folder.path().join(".socket.sock")).unwrap();
         let hyprland = Hyprland {
             folder: folder.path().into(),
@@ -144,7 +149,7 @@ mod tests {
 
     #[test]
     fn only_monitor_events_count() {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = short_folder();
         let listener = UnixListener::bind(folder.path().join(".socket2.sock")).unwrap();
         let hyprland = Hyprland {
             folder: folder.path().into(),
