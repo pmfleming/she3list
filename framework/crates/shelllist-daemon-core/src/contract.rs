@@ -205,6 +205,9 @@ macro_rules! method_registry_entry {
 /// whose contract was published by hand before it had types: the entry as it is, without
 /// its name. The types then need no schemas.
 ///
+/// `reply: Reply, published: form;` is for a contract whose entries have another form. Every
+/// entry goes through that function, `fn(Method, Value) -> Value`.
+///
 /// ```
 /// # use shelllist_daemon_core::{ApiIdentity, Target, declare_api};
 /// # #[derive(Debug, Clone, Copy)]
@@ -251,7 +254,7 @@ macro_rules! method_registry_entry {
 macro_rules! declare_api {
     (
         daemons: $daemons:tt;
-        reply: $reply:ty;
+        reply: $reply:ty $(, published: $published:expr)?;
         $($variant:ident {
             name: $name:literal,
             params: $params:ty,
@@ -304,6 +307,7 @@ macro_rules! declare_api {
                     self, $params, $result, [$($registry)?] [$($pagination)?]
                 )),+ };
                 entry["name"] = serde_json::json!(self.name());
+                $(let entry = ($published)(self, entry);)?
                 entry
             }
         }
