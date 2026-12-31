@@ -1285,6 +1285,8 @@ impl Battery {
         let open = self.open.filter(|id| !is_own(*id));
         if let Some(id) = open.filter(|id| !drawn.is_same(&self.drawn, *id)) {
             (self.open, self.held) = (None, None);
+            // It is shut first: a drawing opens again what is open, with what was chosen.
+            acts.push(Act::Edit(id, false));
             acts.push(Act::Go(Goto::State(self.state)));
             acts.push(Act::Edit(id, false));
             return acts;
@@ -1337,6 +1339,21 @@ impl Battery {
             }
         }
         acts
+    }
+
+    /// Is something chosen in this field that is not offered, and that does not hold either?
+    fn is_gone(&mut self, engine: &Engine, id: FieldId) -> bool {
+        let chosen = |view: &View| match &view.fields[view.any_field(id)?].control {
+            Control::Pick {
+                chosen, options, ..
+            } => options.iter().find(|it| Some(it.id) == *chosen).cloned(),
+            _ => None,
+        };
+        let Some(shown) = chosen(engine.view()).filter(|it| it.asleep) else {
+            return false;
+        };
+        let state = self.state;
+        chosen(&self.see(state)).is_none_or(|it| it.id != shown.id)
     }
 
     /// Is what the model has in the hand a value of this field?
@@ -1844,6 +1861,13 @@ impl Host for Battery {
                 if is_own(*id) {
                     self.take(*id);
                     return self.redrawn();
+                }
+                if self.is_gone(engine, *id) {
+                    // A question gave back what was chosen before it.
+                    self.open = None;
+                    let mut acts = vec![Act::Edit(*id, false)];
+                    acts.extend(self.redrawn());
+                    return acts;
                 }
             }
             Effect::Discarded(id) | Effect::DraftLost(id) => {

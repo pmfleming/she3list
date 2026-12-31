@@ -28,6 +28,7 @@ use crate::ids::*;
 use crate::levels::{self, Taken};
 use crate::panel::{Battery, tab_of};
 use crate::pretend::Pretend;
+use crate::said::LIDS;
 use crate::source::Source;
 use crate::{Instead, energy, history, sleep};
 
@@ -336,6 +337,17 @@ impl Desk {
         })
     }
 
+    /// The number of the option that a choice shows.
+    fn chosen(&self, id: FieldId) -> usize {
+        self.look(|it| {
+            let view = it.engine().view();
+            match view.fields[view.any_field(id).unwrap()].control {
+                Control::Pick { chosen, .. } => chosen.unwrap().0 as usize,
+                _ => panic!("{id:?} is no choice"),
+            }
+        })
+    }
+
     fn is_busy(&self, kind: Kind) -> bool {
         self.look(|it| it.panel().model.is_busy(kind))
     }
@@ -405,6 +417,9 @@ impl Desk {
                     if rows != known {
                         wrong.push(format!("the rows are {rows:?}, not {known:?}"));
                     }
+                }
+                if panel.open != open {
+                    wrong.push(format!("open is {open:?}, the panel has {:?}", panel.open));
                 }
                 let edits = engine.edit().is_some()
                     && engine.focus() == Focus::Field
@@ -976,6 +991,46 @@ fn a_level_that_is_not_known_is_not_offered() {
     assert!(matches!(asked[..], [Want::Reserve(it)] if !it.on && it.at == 5));
 }
 
+/// The lid is chosen and not saved when the computer cannot do it any more. What is shown
+/// then is what holds, and nothing is open.
+#[test]
+fn a_choice_that_is_shut_shows_what_holds() {
+    let lid = |desk: &Desk| LIDS[desk.chosen(LID)].0;
+    let ways = [("enter", Lid::Suspend), ("enter right right", Lid::Both)];
+    for (keys, there) in ways {
+        let mut desk = Desk::open();
+        desk.click("row-5").keys("right").mark(LID).keys(keys);
+        assert_eq!((desk.edits(), lid(&desk)), (Some(LID), there));
+        desk.change(|it| it.told.sleep.hibernate = Can::No);
+        assert_eq!(desk.edits(), None, "{keys}");
+        assert_eq!(desk.look(|it| it.panel().open), None, "{keys}");
+        assert_eq!(desk.look(|it| it.engine().field_id()), Some(LID));
+        assert_eq!(lid(&desk), Lid::Suspend, "{keys}");
+        desk.change(|it| it.told.idle.as_mut().unwrap().lid = Lid::Lock);
+        assert_eq!(lid(&desk), Lid::Lock, "{keys}");
+        assert_eq!(desk.asked(), []);
+    }
+}
+
+/// The same behind a question, which gives back what was open.
+#[test]
+fn a_choice_behind_a_question_offers_nothing_that_is_gone() {
+    let mut desk = Desk::with("plugged");
+    desk.keys("f7").mark(LOW_DOES).keys("enter right");
+    assert_eq!(desk.chosen(LOW_DOES), 3);
+    desk.keys("alt-c");
+    assert_eq!(desk.state(), CALIBRATE);
+    desk.change(|it| it.told.modes = None).keys("escape");
+    assert_eq!((desk.edits(), desk.chosen(LOW_DOES)), (None, 2));
+    // Without such news it is as it was left.
+    let mut desk = Desk::with("plugged");
+    desk.keys("f7")
+        .mark(LOW_DOES)
+        .keys("enter right alt-c escape");
+    let still = (Some(LOW_DOES), 3);
+    assert_eq!((desk.edits(), desk.chosen(LOW_DOES)), still);
+}
+
 /// What a choice offers changes while it is open: it is drawn anew, and offers no more.
 #[test]
 fn an_open_choice_offers_nothing_that_is_gone() {
@@ -986,7 +1041,7 @@ fn an_open_choice_offers_nothing_that_is_gone() {
     desk.change(|it| it.told.sleep.hibernate = Can::No);
     assert_eq!(desk.look(|it| it.engine().field_id()), Some(LID));
     // Those with hibernating are the last two.
-    desk.keys("enter end enter escape");
+    desk.keys("enter right right enter escape");
     let asked = desk.asked();
     let slept =
         |it: &Want| matches!(it, Want::Idle(it) if matches!(it.lid, Lid::Hibernate | Lid::Both));
@@ -996,7 +1051,7 @@ fn an_open_choice_offers_nothing_that_is_gone() {
     desk.keys("f7").mark(LOW_DOES).keys("enter");
     assert_eq!(desk.edits(), Some(LOW_DOES));
     desk.change(|it| it.told.modes = None);
-    desk.keys("enter end enter escape");
+    desk.keys("enter right enter escape");
     let does = desk.look(|it| it.panel().model.levels().unwrap().low.does);
     let modes = |it: &Want| {
         matches!(it, Want::Levels(it) if it.low.does != does
