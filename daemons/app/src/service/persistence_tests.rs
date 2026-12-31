@@ -504,9 +504,10 @@ async fn an_answer_that_comes_too_late_does_nothing() {
     daemon.stop().await;
 }
 
-/// The service of a second daemon runs, and is told who has the database.
+/// Both are in this process, so this is about the file only. That a second daemon ends
+/// because the first one has the name is in `tests/session/ownership.rs`.
 #[tokio::test]
-async fn two_starts_at_once_share_nothing_and_the_second_is_told_who_owns_the_file() {
+async fn a_second_service_is_told_who_owns_the_file_and_takes_it_over() {
     let first = Daemon::start_on(used(false).await, Faults::default()).await;
     first.until_category("browser").await;
     let second = Daemon::start_on(Arc::clone(&first.directory), Faults::default()).await;

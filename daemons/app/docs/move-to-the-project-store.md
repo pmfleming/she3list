@@ -169,7 +169,7 @@ the history has a gap there.
 | Try again | `…::trying_again_replaces_nothing_and_takes_a_database_that_was_put_back` |
 | There is no snapshot | `…::without_a_snapshot_none_is_offered_and_asking_for_one_changes_nothing` |
 | A late answer | `…::an_answer_that_comes_too_late_does_nothing` |
-| Two starts at once | `…::two_starts_at_once_share_nothing_and_the_second_is_told_who_owns_the_file` |
+| Two services on one file | `…::a_second_service_is_told_who_owns_the_file_and_takes_it_over` |
 | The database comes later | `…::a_store_that_comes_back_while_the_daemon_runs_gets_the_catalog`, `…::preferences_that_arrive_after_the_first_query_reach_whoever_listens` |
 | It is still being opened | `…::a_change_in_the_first_moments_waits_for_the_database` |
 | A save that was cut off | `…::a_catalog_that_was_cut_off_does_not_mix_with_the_next` |
