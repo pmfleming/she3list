@@ -81,6 +81,16 @@ translate it. `f x = .ok r` means "`f x` returns `r` without panicking".
 into `UndoSample/Proof.lean`, and run `tv prove` again. The proof imports the model
 and the definitions, never `Spec`.
 
+A contract without a theorem fails alone; the others are still checked.
+
+A crate with a part that cannot be translated can keep that part behind a default
+feature, and be proved without it:
+
+```toml
+[package.metadata.tv]
+prove-without-default-features = true
+```
+
 A library function that Aeneas does not know comes out as an axiom, and no proof
 may rest on it. A hand-written model can take its place:
 `verification/models/alloc.vec.Vec.pop.lean` in the workspace defines

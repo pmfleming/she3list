@@ -234,6 +234,12 @@ ones marked **decided by the owner** are settled.
     text, of a proof the statement and the proof file. A new explanation or category
     makes a reviewed card unreviewed, and a card without an explanation cannot be
     reviewed.
+61. **A crate says itself which build of it is proved.** With
+    `[package.metadata.tv] prove-without-default-features = true` Lean gets the crate
+    without its default features, for a core that can be translated beside a layer that
+    cannot. The setting is part of the code hash, so changing it makes every proof
+    stale. The features still have to be additive: the proof is about the items that
+    both builds share. A setting that `tv` does not know is an error.
 
 ## Known limits
 

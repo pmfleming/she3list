@@ -70,7 +70,9 @@ ask ".contracts[] | \"$ns.\" + .theorem" >"$out/theorems.txt"
 
 # --- 2. Rust -> LLBC -> Model.lean ---------------------------------------------
 take_cargo_home
-charon_run() { (cd "$crate" && CARGO_TARGET_DIR="$out/target" charon cargo --preset=aeneas --dest-file "$out/$ns.llbc" -- --lib --locked); }
+cargo_args=(--lib --locked)
+[ "$(ask .without_default_features)" != true ] || cargo_args+=(--no-default-features)
+charon_run() { (cd "$crate" && CARGO_TARGET_DIR="$out/target" charon cargo --preset=aeneas --dest-file "$out/$ns.llbc" -- "${cargo_args[@]}"); }
 stage charon charon_run || finish unsupported charon 2 "Charon rejected the crate; see log/charon.log"
 [ -s "$out/$ns.llbc" ] || finish unsupported charon 2 "Charon wrote no output"
 rm -rf "$out/target" "$out/cargo-home"

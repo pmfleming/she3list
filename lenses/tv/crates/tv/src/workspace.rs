@@ -31,6 +31,8 @@ struct RawPackage {
     manifest_path: PathBuf,
     edition: String,
     targets: Vec<RawTarget>,
+    #[serde(default)]
+    metadata: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +144,9 @@ pub struct Package {
     pub member: bool,
     pub directory: PathBuf,
     pub targets: Vec<Target>,
+    /// Lean proofs are about the crate without its default features, because
+    /// `[package.metadata.tv]` says so.
+    pub without_default_features: bool,
     /// Identity, edition and enabled features.
     summary: String,
 }
@@ -170,6 +175,28 @@ fn target_kind(kinds: &[String]) -> TargetKind {
         Some("custom-build") => TargetKind::BuildScript,
         _ => TargetKind::Lib,
     }
+}
+
+/// Reads `[package.metadata.tv]`. A setting that `tv` does not know is a mistake
+/// that would otherwise go unnoticed.
+fn without_default_features(metadata: &serde_json::Value) -> Result<bool> {
+    let Some(settings) = metadata.get("tv") else {
+        return Ok(false);
+    };
+    let settings = settings
+        .as_object()
+        .context("package.metadata.tv is not a table")?;
+    let mut answer = false;
+    for (key, value) in settings {
+        ensure!(
+            key == "prove-without-default-features",
+            "package.metadata.tv has no setting {key}"
+        );
+        answer = value
+            .as_bool()
+            .with_context(|| format!("{key} must be true or false"))?;
+    }
+    Ok(answer)
 }
 
 impl Workspace {
@@ -243,10 +270,19 @@ impl Workspace {
                 .parent()
                 .context("a manifest has no directory")?
                 .to_owned();
+            let without_default_features = without_default_features(&raw.metadata)
+                .with_context(|| format!("in {}", raw.manifest_path.display()))?;
+            // Which build a proof is about is part of what the code hash covers.
+            let proved = if without_default_features {
+                " proved-without-default-features"
+            } else {
+                ""
+            };
             packages.push(Package {
                 member: metadata.workspace_members.contains(&raw.id),
+                without_default_features,
                 summary: format!(
-                    "{} local edition={} features={features}",
+                    "{} local edition={} features={features}{proved}",
                     raw.name, raw.edition
                 ),
                 id: raw.id,
