@@ -250,8 +250,24 @@ impl HistoryBackend {
         };
         // These files have parts of the history too. What cannot be removed now is tried again
         // at the next start.
-        if let Err(error) = cleanup(self, ArtifactRegistry::clear_all) {
+        let mut pictures = Vec::new();
+        let cleaned = cleanup(self, |images| {
+            pictures = images.clear_all()?;
+            Ok(0)
+        });
+        if let Err(error) = cleaned {
             left.push(format!("A file made from the history is left: {error}"));
+        }
+        if !pictures.is_empty() {
+            // The answer has a bounded size.
+            let more = pictures.len().saturating_sub(3);
+            pictures.truncate(3);
+            let more = (more > 0).then(|| format!(" and {more} more"));
+            left.push(format!(
+                "Pictures made from the history are left: {}{}",
+                pictures.join(", "),
+                more.unwrap_or_default()
+            ));
         }
         let left = (!left.is_empty()).then(|| left.join(". "));
         if let Some(error) = unfinished {
@@ -797,7 +813,13 @@ mod tests {
             let wiped = backend.wipe_entries().unwrap();
             assert!(wiped.message.contains("is wiped, but"), "{}", wiped.message);
             let error = wiped.warning.unwrap();
-            assert!(error.contains("is left"), "{error}");
+            if broken == "images" {
+                // By name, and with the reason.
+                let image = places[2].1.to_str().unwrap();
+                assert!(error.contains(&format!("are left: {image} (")), "{error}");
+            } else {
+                assert!(error.contains("is left"), "{error}");
+            }
             for (name, file) in &places {
                 assert_eq!(
                     file.exists(),
