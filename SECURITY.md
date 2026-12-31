@@ -4,7 +4,7 @@
 
 Do not open a public issue for a suspected vulnerability. Open a private security advisory on the repository instead ("Report a vulnerability" under its Security tab). Include affected versions, reproduction steps, impact, and any suggested mitigation.
 
-Reports will be acknowledged within seven days. A fix and disclosure timeline will be coordinated with the reporter after validation.
+A fix and disclosure timeline will be coordinated with the reporter after validation.
 
 ## Scope
 
