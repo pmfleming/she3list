@@ -44,8 +44,7 @@ ids!(CommandId:
     LOUDER = 9, "A step louder.";
     MUTE = 10, "Mutes, or lets it sound again.";
     BLUETOOTH = 11, "Opens the Bluetooth panel.";
-    MIXER = 12, "Opens the full mixer.";
-    MUSIC = 13, "Alt N: back to music quality.";
-    CHECK = 14, "Alt K, in the line at the bottom: reads what was not confirmed.";
-    CLEAR = 15, "Empties the search.";
+    MUSIC = 12, "Alt N: back to music quality.";
+    CHECK = 13, "Alt K, in the line at the bottom: reads what was not confirmed.";
+    CLEAR = 14, "Empties the search.";
 );

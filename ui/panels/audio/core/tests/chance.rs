@@ -23,7 +23,7 @@ use audio_core::wish::{Walk, Wish};
 use common::*;
 use proptest::prelude::*;
 
-const WISHES: [Wish; 20] = [
+const WISHES: [Wish; 19] = [
     Wish::Use,
     Wish::Level,
     Wish::Send,
@@ -31,7 +31,6 @@ const WISHES: [Wish; 20] = [
     Wish::Louder,
     Wish::Mute,
     Wish::Bluetooth,
-    Wish::Mixer,
     Wish::Music,
     Wish::Check,
     Wish::Gate,
@@ -997,7 +996,7 @@ proptest! {
             if let Event::Wish(n) = event {
                 let wish = WISHES[*n];
                 let guarded = now.ms < then.guard;
-                let harmless = matches!(wish, Wish::Read | Wish::Check | Wish::Mixer);
+                let harmless = matches!(wish, Wish::Read | Wish::Check);
                 let shuts = wish == Wish::Gate && then.is_to_shut();
                 let why = then.why(wish);
                 if guarded && !harmless && !shuts {
@@ -1009,7 +1008,7 @@ proptest! {
                 } else {
                     let panel = matches!(
                         wish,
-                        Wish::Level | Wish::Send | Wish::Bluetooth | Wish::Mixer
+                        Wish::Level | Wish::Send | Wish::Bluetooth
                     );
                     // From what was typed a step can lead to the level that is set.
                     let typed = then.hand.is_some_and(|it| it.typed.is_some());

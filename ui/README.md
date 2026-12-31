@@ -431,7 +431,7 @@ The full list is in `docs/decisions.md`.
 | The Media panel's daemon | It has a made-up one. `ui/panels/media/SPECS.md` says which message becomes what, and what `bar-daemon` lacks. |
 | The daemon of Time and weather | Made up too. Its `SPECS.md` has what `bar-daemon` and `bar-location-daemon` lack: the next change of a clock, the offset of a found place, readings that can be missing, errors that can be told apart. |
 | The daemon of Audio | Made up too. `bar-daemon` knows the output and the microphone in use, two mutes and steps of the output's level. Its `SPECS.md` lists the rest: all devices, exact levels, programs, and codes for errors. |
-| The mixer and the Bluetooth panel | Audio has a button for each. `audio::Source::open` says that nobody can open them yet. |
+| The Bluetooth panel | Audio has a button for it. `audio::Source::open_bluetooth` says that nobody can open it yet. |
 | Settings of panels | Nobody keeps them. Media forgets "Show short sounds" when the shell ends. |
 | Toasts on the screen | The kit draws one (`kit/src/toast.rs`). No window shows it yet. |
 | The log of all panels | A panel asks for it with `FrameEvent::OpenLog`; the shell only writes that down. |

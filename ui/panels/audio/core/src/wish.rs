@@ -25,8 +25,6 @@ pub enum Wish {
     Mute,
     /// Open it in the Bluetooth panel.
     Bluetooth,
-    /// Open the full mixer.
-    Mixer,
     /// Back to music quality.
     Music,
     /// Read what was not confirmed.
@@ -43,7 +41,6 @@ impl Model {
     /// Why this cannot be done now. `None` if it can.
     pub fn why(&self, wish: Wish) -> Option<Why> {
         match wish {
-            Wish::Mixer => return None,
             Wish::Read => {
                 return if self.reading.is_some() {
                     Some(Why::Reading)
@@ -236,7 +233,7 @@ impl Model {
     /// by itself, and it may have been meant for what was there before. Said once.
     pub(crate) fn guards(&mut self, wish: Wish) -> Option<Why> {
         let shuts = wish == Wish::Gate && self.is_to_shut();
-        let harmless = matches!(wish, Wish::Read | Wish::Check | Wish::Mixer);
+        let harmless = matches!(wish, Wish::Read | Wish::Check);
         if shuts || harmless || self.now.ms >= self.guard {
             return None;
         }
@@ -269,7 +266,7 @@ impl Model {
         }
         match wish {
             // These three are opened by the panel.
-            Wish::Level | Wish::Send | Wish::Bluetooth | Wish::Mixer => {}
+            Wish::Level | Wish::Send | Wish::Bluetooth => {}
             Wish::Quieter => self.nudge(false, &mut turn),
             Wish::Louder => self.nudge(true, &mut turn),
             Wish::Mute => self.turn_mute(&mut turn),

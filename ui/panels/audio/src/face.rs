@@ -658,7 +658,6 @@ impl Looks for Audio {
             MUTE if muted => Sign::Vol,
             MUTE => Sign::Mute,
             BLUETOOTH => Sign::Bt,
-            MIXER => Sign::Mixer,
             MUSIC => Sign::MusicBack,
             CLEAR => Sign::Cross,
             _ => Sign::More,

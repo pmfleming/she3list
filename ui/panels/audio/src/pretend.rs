@@ -4,9 +4,10 @@
 use audio_core::seam::{
     Ask, Goal, Kind, Link, News, Reply, Setting, Settings, Shape, State, Told, Want,
 };
+use audio_core::text::Text;
 use kit_core::desk::words::{letters, string};
 
-use crate::source::{Outside, Source};
+use crate::source::Source;
 
 /// When the made-up day begins, in minutes: Tuesday 19 January 2027, 08:05.
 const MORNING: i64 = 20_837 * 1440 + 485;
@@ -165,7 +166,7 @@ pub struct Pretend {
     /// What it does with requests. `None`: it takes them and never answers. A
     /// [`Reply::Done`] is what a daemon is for; the others do nothing.
     pub(crate) reply: Option<Reply>,
-    /// Somebody opens the mixer and the Bluetooth panel.
+    /// Somebody opens the Bluetooth panel.
     pub(crate) opens: bool,
     works: Vec<(u64, Ask)>,
     /// When what is heard is told next.
@@ -476,7 +477,7 @@ impl Source for Pretend {
         (self.utc(now) / 60_000).rem_euclid(1440) as u32
     }
 
-    fn open(&mut self, _: Outside) -> bool {
+    fn open_bluetooth(&mut self, _: Text) -> bool {
         self.opens
     }
 

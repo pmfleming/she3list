@@ -132,11 +132,10 @@ Beside it:
 | Alt L | Louder by 5%. Ends the mute of an output or a program. | 100% or more already, and not muted. |
 | Alt U | Mutes, or lets it sound again | It is a microphone: Alt W. |
 | Alt B | Opens the Bluetooth panel at it | It is no Bluetooth device. |
-| Alt A | Opens the full mixer | never |
 
 **In the narrow list the first press of Alt Q, Alt L or Alt U opens the page and names
 the command; the second does it.** That is the rule of all panels; the design has them
-act at once. Alt B, Alt A and the letter of the large button act at once.
+act at once. Alt B and the letter of the large button act at once.
 
 These work on every page and have no button of their own, or one elsewhere:
 
@@ -315,7 +314,6 @@ until a message shows the change.
 | Send a program | `Want::Send` | **missing** | Sets or clears `target.object` of the stream. |
 | Back to music quality | `Want::Use` of another microphone | **missing** | Needs nothing more, if WirePlumber switches the profile. |
 | A setting | `Want::Set` | **missing** | Writes a setting of WirePlumber, and keeps it. |
-| The mixer | nothing, the shell opens it | the old shell started it | The shell has to know which program that is. |
 | The Bluetooth panel | nothing, the shell opens it | | There is no such panel yet; until then the panel only says so. |
 
 **With today's daemon the panel is `today` and `todaymic`:** the output and the microphone in
@@ -405,7 +403,8 @@ quieter, louder and mute, words in their normal colour on an amber ground. Besid
 | Enter "saves" a level and a goal. | It "keeps" the one and "sends" the other. | A level is heard already; nothing is saved. |
 | The dashes of a line have square ends. | Round ones. | The drawings of the kit have only those. |
 | With today's daemon the empty search says "Search devices". | "Search sound". | The frame asks for these words once, before any data is there. |
-| The mixer and the Bluetooth panel open. | "No mixer is known yet", "There is no Bluetooth panel yet". | They are not there. |
+| Alt A opens the full mixer. | There is no such key, and no button for it. Nothing stands in its place: the row of buttons is one shorter. | The owner dropped it. |
+| The Bluetooth panel opens. | "There is no Bluetooth panel yet". | It is not there. |
 
 ## 6. Questions for the owner
 

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use audio_core::model::{Doing, Goes, Thing};
 use audio_core::seam::{Ask, Goal, Kind, News, Reply, Setting, Want};
+use audio_core::text::Text;
 use frame::Looks as _;
 use frame::PanelView;
 use frame::looks::ListLook;
@@ -27,7 +28,7 @@ use crate::ids::*;
 use crate::panel::{Audio, Item};
 use crate::picture;
 use crate::pretend::Pretend;
-use crate::source::{Outside, Source};
+use crate::source::Source;
 
 /// The made-up daemon, and a list of what it was asked.
 struct Watched {
@@ -46,8 +47,8 @@ impl Source for Watched {
     fn minute(&self, now: u64) -> u32 {
         self.daemon.borrow().minute(now)
     }
-    fn open(&mut self, what: Outside) -> bool {
-        self.daemon.borrow_mut().open(what)
+    fn open_bluetooth(&mut self, key: Text) -> bool {
+        self.daemon.borrow_mut().open_bluetooth(key)
     }
     fn due(&self) -> Option<u64> {
         self.daemon.borrow().due()
@@ -895,8 +896,10 @@ fn a_microphone_that_brings_call_quality_says_so_first() {
 #[test]
 fn what_is_outside_the_panel_says_whether_it_opens() {
     let mut desk = Desk::open();
-    desk.keys("alt-a");
-    assert_eq!(desk.says(), "No mixer is known yet");
+    // Alt A was the full mixer. There is none.
+    let before = desk.says();
+    desk.keys("alt-a right alt-a");
+    assert_eq!((desk.says(), desk.asked()), (before, vec![]));
     desk.choose(BUDS).keys("alt-b");
     assert_eq!(desk.says(), "There is no Bluetooth panel yet");
     desk.daemon.borrow_mut().opens = true;

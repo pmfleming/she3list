@@ -27,7 +27,7 @@ pub use ids::*;
 pub use panel::Audio;
 pub use pretend::Pretend;
 pub use scenes::{SCENES, open};
-pub use source::{Outside, Source};
+pub use source::Source;
 
 /// The panel, as a list. It says that it is asking for the devices until it is told of
 /// some. `instead` has other words for its own.

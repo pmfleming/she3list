@@ -36,7 +36,7 @@ use kit_core::desk::words::{Texts, letters, string};
 use crate::ids::*;
 use crate::picture::{About, COLUMN, MIDDLE, TOP, end_of, is_on_tile};
 use crate::said::{Voice, link};
-use crate::source::{Outside, Source};
+use crate::source::Source;
 
 /// So many messages are kept.
 const KEPT: usize = 100;
@@ -670,14 +670,13 @@ impl Audio {
             of(w, SEND, 'e', "Send {} elsewhere").asleep(send),
             command(w, AGAIN, alt('r'), page, "Read the devices again"),
             of(w, BLUETOOTH, 'b', "{} in Bluetooth").asleep(bluetooth),
-            command(w, MIXER, alt('a'), page, "Open the full mixer"),
         ];
         for command in &mut direct {
             command.direct = true;
         }
         let music_name = w.keep(music_name);
         // In the order of the buttons.
-        let [uses, take, send, again, bluetooth, mixer] = direct;
+        let [uses, take, send, again, bluetooth] = direct;
         view.commands.extend([
             uses,
             take,
@@ -687,7 +686,6 @@ impl Audio {
             of(w, LOUDER, 'l', "{} louder by 5%").asleep(louder),
             of(w, MUTE, 'u', mute_name).asleep(mute),
             bluetooth,
-            mixer,
             named(MUSIC, alt('n'), page, music_name).asleep(music),
         ]);
         view.tabs = vec![tab(w, SOUND, Chord::None, "Sound", none)];
@@ -1134,13 +1132,6 @@ impl Audio {
             TAKE => return self.take(LEVEL),
             SEND => return self.take(ROUTE),
             BLUETOOTH => return self.open_bluetooth(),
-            MIXER => {
-                let opens = self.source.open(Outside::Mixer);
-                return vec![match opens {
-                    true => self.say("The mixer opens", Tone::Plain),
-                    false => self.say("No mixer is known yet", Tone::Why),
-                }];
-            }
             GATE => Wish::Gate,
             USE => Wish::Use,
             AGAIN => Wish::Read,
@@ -1167,7 +1158,7 @@ impl Audio {
         };
         let thing = headset.and_then(|id| self.model.thing(id)).unwrap_or(thing);
         let (key, name) = (thing.told.key.clone(), self.voice().name(thing.id));
-        acts.push(if self.source.open(Outside::Bluetooth(key)) {
+        acts.push(if self.source.open_bluetooth(key) {
             let text = self.words.fill("Bluetooth opens at {}", &[&name]);
             self.say_as_is(text, Tone::Plain)
         } else {

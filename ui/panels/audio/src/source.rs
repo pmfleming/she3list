@@ -3,15 +3,6 @@
 use audio_core::seam::{Ask, News};
 use audio_core::text::Text;
 
-/// Something outside the panel that it can open.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outside {
-    /// The full mixer, which is another program.
-    Mixer,
-    /// The Bluetooth panel, at the device with this key.
-    Bluetooth(Text),
-}
-
 /// What stands behind the panel. The made-up daemon, [`crate::Pretend`], is one; the
 /// connection to the real one will be another.
 ///
@@ -28,8 +19,8 @@ pub trait Source {
     /// The minute of the day on that clock where the owner is, for the list of messages.
     fn minute(&self, now: u64) -> u32;
 
-    /// Opens something that is not the panel's. `false` if nobody can.
-    fn open(&mut self, _: Outside) -> bool {
+    /// Opens the Bluetooth panel at the device with this key. `false` if nobody can.
+    fn open_bluetooth(&mut self, _key: Text) -> bool {
         false
     }
 
