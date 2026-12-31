@@ -91,17 +91,6 @@ pub(crate) struct SleepOperation {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct OsdHardwareState {
-    pub available: bool,
-    pub caps_lock: bool,
-    pub num_lock: bool,
-    pub keyboard_backlight_percent: Option<u8>,
-    pub microphone_privacy: bool,
-    pub camera_privacy: bool,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SleepInhibitor {
     pub what: String,
     pub who: String,
@@ -361,17 +350,9 @@ pub(crate) struct BatteryProtectionState {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub(crate) struct BrightnessState {
-    pub available: bool,
-    pub device: String,
-    pub brightness: u64,
-    pub max_brightness: u64,
-    pub percent: u8,
-    pub error: Option<String>,
-}
-
-pub(crate) use bar_native_api::AudioState;
+pub(crate) use bar_api::status::{
+    audio::AudioState, brightness::BrightnessState, osd_hardware::OsdHardwareState,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WorkspaceState {

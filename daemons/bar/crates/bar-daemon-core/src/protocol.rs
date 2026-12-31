@@ -2,7 +2,6 @@ use serde_json::{Value, json};
 
 mod activity_fixtures;
 pub(crate) mod activity_wire;
-pub(crate) mod audio_wire;
 mod battery_fixtures;
 pub(crate) mod battery_wire;
 mod control_fixtures;
@@ -107,6 +106,9 @@ pub(crate) fn refuse(method: &str, error: CallError) -> Value {
         CallError::Params(error) if method.starts_with("agenda.") => {
             bar_api::replies::error(ErrorCode::AgendaError, error.to_string())
         }
+        CallError::Params(error) if method.starts_with("audio.") => {
+            bar_api::replies::error(ErrorCode::ValidationError, error.to_string())
+        }
         CallError::Params(error) => bar_api::replies::error(
             ErrorCode::ValidationError,
             format!("{method} parameters are invalid: {error}"),
@@ -204,9 +206,9 @@ pub const METHODS: &[&str] = &[
     "workspace.lease.release",
     "workspace.operation.get",
     "media.operation",
-    audio_wire::Method::Adjust.name(),
-    audio_wire::Method::SetMuted.name(),
-    audio_wire::Method::SetInputMuted.name(),
+    "audio.adjust",
+    "audio.setMuted",
+    "audio.setInputMuted",
     "brightness.adjust",
     "brightness.set",
     "battery.history",
@@ -281,9 +283,6 @@ pub(crate) fn method_policy(name: &str) -> Option<shelllist_daemon_core::MethodP
     if let Some(policy) = bar_api::method_policy(name) {
         return Some(policy);
     }
-    if let Some(method) = audio_wire::Method::parse(name) {
-        return method.policy();
-    }
     match name {
         "workspace.context"
         | "workspace.command"
@@ -292,11 +291,10 @@ pub(crate) fn method_policy(name: &str) -> Option<shelllist_daemon_core::MethodP
         | "workspace.placement.apply"
         | "workspace.lease.release"
         | "workspace.operation.get" => Some(crate::workspace::policy(name)),
-        "brightness.adjust" | "brightness.set" => Some(control_wire::policy("brightness")),
         "powerProfile.set"
         | "powerProfile.resumeAutomatic"
         | "powerProfile.setBatteryAware"
-        | "powerProfile.setActionEnabled" => Some(control_wire::policy("power_profile")),
+        | "powerProfile.setActionEnabled" => Some(control_wire::policy()),
         _ => None,
     }
 }
@@ -343,11 +341,11 @@ pub fn registry() -> Value {
             crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Lease>("workspace.lease.release"),
             crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Lookup>("workspace.operation.get"),
             method_entry("media.operation"),
-            audio_wire::Method::Adjust.registry_entry(),
-            audio_wire::Method::SetMuted.registry_entry(),
-            audio_wire::Method::SetInputMuted.registry_entry(),
-            control_wire::contract::<control_wire::DeltaRequest, crate::model::BrightnessState>("brightness.adjust", "brightness", json!({"delta_percent": 5})),
-            control_wire::contract::<control_wire::PercentRequest, crate::model::BrightnessState>("brightness.set", "brightness", json!({"percent": 50})),
+            method_entry("audio.adjust"),
+            method_entry("audio.setMuted"),
+            method_entry("audio.setInputMuted"),
+            method_entry("brightness.adjust"),
+            method_entry("brightness.set"),
             { "name": "battery.history", "params": {}, "optional_params": {"hours": "6, 24 or 168 observed hours; default 6"}, "result": "history" },
             { "name": "battery.operation.start", "params": { "method": "battery.setProtection", "params": { "battery_id": "BAT0", "enabled": true } }, "result": "operation", "execution": { "mode": "operation", "ack_budget_ms": 1000, "budget_ms": 300000, "owner_scoped": true, "replay": "never" } },
             { "name": "battery.operation.status", "params": { "operation_id": "battery-operation-1" }, "result": "operation" },
@@ -416,14 +414,6 @@ fn stream_metadata(name: &str) -> Value {
         stream::THEME => Some(shelllist_daemon_core::method_schemas::<
             Value,
             crate::theme::ThemeRoles,
-        >()),
-        stream::AUDIO => Some(shelllist_daemon_core::method_schemas::<
-            Value,
-            crate::model::AudioState,
-        >()),
-        stream::BRIGHTNESS => Some(shelllist_daemon_core::method_schemas::<
-            Value,
-            crate::model::BrightnessState,
         >()),
         stream::POWER_PROFILE => Some(shelllist_daemon_core::method_schemas::<
             Value,

@@ -22,7 +22,7 @@ had before the row moved.
 | 2 | Locations, weather, time zone | `activity-daemon` | `activity.refresh`, `locations.*` (3), `location.*` (5) | `activity.changed`, `timezone.changed` | state typed except the texts for display; the parameters inside functions; replies with `json!` | done |
 | 3 | Calendar range, to-dos | `activity-daemon` | `activity.queryRange`, `todos.*` (3) | (the above) | yes | done |
 | 3 | Agenda | `activity-daemon` | `agenda.*` (8) | (the above) | parameters yes; some results with `json!` | done |
-| 4 | Audio, brightness, hardware state | `bar-daemon` | `audio.*` (3), `brightness.*` (2) | `audio.changed`, `brightness.changed`, `osd-hardware.changed` | yes; audio already declared with a macro | planned |
+| 4 | Audio, brightness, hardware state | `bar-daemon` | `audio.*` (3), `brightness.*` (2) | `audio.changed`, `brightness.changed`, `osd-hardware.changed` | yes; audio already declared with a macro | done |
 | 5 | Battery | `power-daemon` | `battery.*` (11) | `battery.changed` | yes, except the texts for display; the operations read by hand | planned |
 | 6 | Power profile | `power-daemon` | `powerProfile.*` (4) | `power-profile.changed` | yes | planned |
 | 7 | Sleep | `power-daemon` | `powerSleep.*` (8) | `power-sleep.changed`, `sleep-policy.changed` | yes; the types are next to code that reads files | planned |

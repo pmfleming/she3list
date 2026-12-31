@@ -7,14 +7,19 @@ use serde_json::{Map, Value, json};
 use crate::{
     Published,
     activity::{ActivityState, location::TimezoneState},
+    events,
     replies::success,
-    status::media::MediaState,
+    status::{
+        audio::AudioState, brightness::BrightnessState, media::MediaState,
+        osd_hardware::OsdHardwareState,
+    },
     stream::{self, Stream},
 };
 
-/// One line for each stream: its type here is the type in snapshots and in events.
+/// One line for each stream: its type here is the type in snapshots and in events. With
+/// `schema`, the published contract has the schema of the type.
 macro_rules! states {
-    ($($variant:ident($state:ty) in $field:ident, $stream:path;)+) => {
+    ($($variant:ident($state:ty) in $field:ident, $stream:path $(, $schema:ident)?;)+) => {
         /// The state of each stream that was asked for and that the daemon has.
         #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
         pub struct Snapshot {
@@ -36,6 +41,14 @@ macro_rules! states {
             /// The streams that have a type.
             pub const STREAMS: &[&str] = &[$($stream),+];
 
+            /// The schema that the contract has of this stream, if it has one.
+            pub(crate) fn schema(stream: &str) -> Option<Value> {
+                $($(if stream == $stream {
+                    return Some(events::$schema::<$state>());
+                })?)+
+                None
+            }
+
             /// `None` for a stream without a type.
             pub(crate) fn read(stream: &str, data: &str) -> serde_json::Result<Option<Self>> {
                 Ok(match stream {
@@ -49,7 +62,10 @@ macro_rules! states {
 
 states! {
     Activity(ActivityState) in activity, stream::ACTIVITY;
+    Audio(AudioState) in audio, stream::AUDIO, schema;
+    Brightness(BrightnessState) in brightness, stream::BRIGHTNESS, schema;
     Media(MediaState) in media, stream::MEDIA;
+    OsdHardware(OsdHardwareState) in osd_hardware, stream::OSD_HARDWARE;
     Timezone(TimezoneState) in timezone, stream::TIMEZONE;
 }
 

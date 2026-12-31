@@ -94,12 +94,15 @@ impl Event {
     }
 }
 
-/// The entry of a stream in the published contract, with sorted keys. `state` is the schema of its state, for the streams
-/// that publish one.
+/// The schema of a type as it is sent.
+pub fn schema<T: schemars::JsonSchema>() -> Value {
+    shelllist_daemon_core::method_schemas::<(), T>()["result_schema"].take()
+}
+
+/// The entry of a stream in the published contract, with sorted keys. `state` is the
+/// schema of a state that has no type here yet, for the streams that publish one.
 pub fn registry(stream: &stream::Stream, state: Option<Value>) -> Value {
-    fn schema<T: schemars::JsonSchema>() -> Value {
-        shelllist_daemon_core::method_schemas::<(), T>()["result_schema"].take()
-    }
+    let state = state.or_else(|| State::schema(stream.name));
     let mut state = state.unwrap_or_else(|| {
         json!({"type":"object", "properties":{"available":{"type":"boolean"}}, "required":["available"]})
     });

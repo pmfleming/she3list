@@ -34,7 +34,11 @@ codes! {
     RequestNotFound = "request-not-found",
     /// The method belongs to a connection, and the caller has none.
     OwnerRequired = "owner-required",
+    /// This program does not have the part that the method is for.
+    UnsupportedDomain = "unsupported-domain",
     MediaOperationFailed = "media-operation-failed",
+    AudioOperationFailed = "audio-operation-failed",
+    BrightnessOperationFailed = "brightness-operation-failed",
     /// Of every method about places, also when its parameters are wrong.
     LocationError = "location-error",
     /// Of every method `agenda.*`, also when its parameters are wrong.

@@ -104,6 +104,11 @@ macro_rules! typed {
 typed!(
     snapshot::ReadSnapshot,
     status::MediaOperation,
+    status::AdjustAudio,
+    status::SetAudioMuted,
+    status::SetInputMuted,
+    status::AdjustBrightness,
+    status::SetBrightness,
     activity::Refresh,
     activity::SearchLocations,
     activity::AddLocation,
@@ -137,14 +142,11 @@ const LATER_STREAMS: &[&str] = &[
     stream::WORKSPACES,
     stream::WORKAREA,
     stream::COMPOSITOR,
-    stream::AUDIO,
-    stream::BRIGHTNESS,
     stream::BATTERY,
     stream::POWER_PROFILE,
     stream::POWER_SLEEP,
     stream::SLEEP_POLICY,
     stream::DISPLAY_POLICY,
-    stream::OSD_HARDWARE,
     stream::NOTIFICATIONS,
     stream::NOTIFICATION_ACTIVE,
     stream::UPDATES,
@@ -179,12 +181,7 @@ fn everything_is_typed_or_planned() {
 #[test]
 fn the_contract_keeps_its_exact_text() {
     // The registry has the schema of these states, and they have no type here yet.
-    let with_schema = [
-        stream::THEME,
-        stream::AUDIO,
-        stream::BRIGHTNESS,
-        stream::POWER_PROFILE,
-    ];
+    let with_schema = [stream::THEME, stream::POWER_PROFILE];
     for it in frozen().filter(|it| it.kind == "registry") {
         let name = it.name.rsplit(' ').next().unwrap();
         let entry = match it.of {

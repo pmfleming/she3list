@@ -32,7 +32,6 @@ macro_rules! answer {
 }
 
 mod activity;
-mod audio;
 mod battery;
 mod effects;
 mod notifications;
@@ -217,11 +216,6 @@ impl ApiService {
                 answer!(status, &self.effects, method, params)
             }
             "theme.configure" | "theme.resolve" => self.theme(method, params).await,
-            method if protocol::audio_wire::Method::parse(method).is_some() => {
-                audio::dispatch(self, method, params).await
-            }
-            "brightness.adjust" => self.effects.brightness_adjust(params).await,
-            "brightness.set" => self.effects.brightness_set(params).await,
             "updates.refresh" => self.effects.updates_refresh().await,
             "updates.getOverview"
             | "updates.readLog"

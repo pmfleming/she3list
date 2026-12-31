@@ -4,9 +4,7 @@ use crate::{
     hyprland::HyprlandClient,
     media::MediaService,
     power,
-    protocol::control_wire::{
-        self, DeltaRequest, EnabledRequest, PercentRequest, ProfileActionRequest, ProfileRequest,
-    },
+    protocol::control_wire::{self, EnabledRequest, ProfileActionRequest, ProfileRequest},
     protocol::display_wire::{self, Failure as DisplayFailure},
     protocol::{
         Refusal,
@@ -19,6 +17,8 @@ use bar_api::{
     replies::ErrorCode,
     status::{
         self,
+        audio::{AudioState, DeltaRequest, MuteRequest},
+        brightness::{BrightnessState, PercentRequest},
         media::{MediaRequest, Operation, operation},
     },
 };
@@ -120,24 +120,12 @@ impl DesktopEffects {
         }
         response
     }
-    pub(super) async fn brightness_adjust(&self, params: Value) -> Value {
-        let request = request!(params, DeltaRequest, "brightness.adjust");
-        control_wire::brightness(self.brightness.adjust(request.delta_percent).await)
-    }
-    pub(super) async fn brightness_set(&self, params: Value) -> Value {
-        let request = request!(params, PercentRequest, "brightness.set");
-        control_wire::brightness(self.brightness.set(request.percent).await)
-    }
-    pub(super) async fn apply_audio(
-        &self,
-        command: AudioCommand,
-    ) -> Result<crate::model::AudioState, Value> {
-        self.audio
-            .as_ref()
-            .ok_or_else(|| super::error("unsupported-domain", "audio belongs to bar-daemon"))?
-            .execute(command)
-            .await
-            .map_err(|message| super::error("audio-operation-failed", message))
+    async fn apply_audio(&self, command: AudioCommand) -> Result<AudioState, Refusal> {
+        let audio = self.audio.as_ref().ok_or_else(|| {
+            Refusal::new(ErrorCode::UnsupportedDomain, "audio belongs to bar-daemon")
+        })?;
+        let result = audio.execute(command).await;
+        result.map_err(|message| Refusal::new(ErrorCode::AudioOperationFailed, message))
     }
     pub(super) async fn focus_workspace(&self, params: Value) -> Value {
         let request = request!(params, WorkspaceRequest, "workspace.focus");
@@ -193,5 +181,48 @@ impl status::Handler for DesktopEffects {
             return session_controls::playback(name, Some(offset), result);
         }
         session_controls::playback(name, None, self.media.operation(player_id, name).await)
+    }
+
+    async fn adjust_audio(
+        &self,
+        request: DeltaRequest,
+        _: Option<String>,
+    ) -> Result<AudioState, Refusal> {
+        self.apply_audio(AudioCommand::Adjust(request.delta_percent))
+            .await
+    }
+
+    async fn set_audio_muted(
+        &self,
+        request: MuteRequest,
+        _: Option<String>,
+    ) -> Result<AudioState, Refusal> {
+        self.apply_audio(AudioCommand::SetMuted(request.muted))
+            .await
+    }
+
+    async fn set_input_muted(
+        &self,
+        request: MuteRequest,
+        _: Option<String>,
+    ) -> Result<AudioState, Refusal> {
+        self.apply_audio(AudioCommand::SetInputMuted(request.muted))
+            .await
+    }
+
+    async fn adjust_brightness(
+        &self,
+        request: DeltaRequest,
+        _: Option<String>,
+    ) -> Result<BrightnessState, Refusal> {
+        session_controls::brightness(self.brightness.adjust(request.delta_percent).await)
+    }
+
+    async fn set_brightness(
+        &self,
+        request: PercentRequest,
+        _: Option<String>,
+    ) -> Result<BrightnessState, Refusal> {
+        session_controls::brightness(self.brightness.set(request.percent).await)
     }
 }

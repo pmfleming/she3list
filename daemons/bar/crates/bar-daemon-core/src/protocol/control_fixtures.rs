@@ -3,12 +3,18 @@
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
-use super::control_wire::{
-    DeltaRequest, EnabledRequest, MuteRequest, PercentRequest, ProfileActionRequest,
-    ProfileRequest, brightness, power_profile,
+use super::{
+    answer,
+    control_wire::{EnabledRequest, ProfileActionRequest, ProfileRequest, power_profile},
+    session_controls,
 };
 use crate::model::{
     AudioState, BrightnessState, PowerProfile, PowerProfileAction, PowerProfileState,
+};
+use bar_api::status::{
+    self,
+    audio::{DeltaRequest, MuteRequest},
+    brightness::PercentRequest,
 };
 
 #[derive(Serialize)]
@@ -28,11 +34,9 @@ fn rejection<T: DeserializeOwned>(method: &str, params: Value) -> (Option<Value>
     (Some(params), Some(reply))
 }
 
-fn audio_rejection(method: &str, params: Value) -> (Option<Value>, Option<Value>) {
-    let reply = super::audio_wire::Request::decode(method, params.clone())
-        .err()
-        .expect("invalid audio example");
-    (Some(params), Some(reply))
+fn refused(method: &str, params: Value) -> (Option<Value>, Option<Value>) {
+    let error = status::Request::decode(method, params.clone()).expect_err("invalid example");
+    (Some(params), Some(super::refuse(method, error)))
 }
 
 fn case(
@@ -51,6 +55,15 @@ fn case(
         rejected,
     })
     .expect("serializable control fixture")
+}
+
+fn audio(state: AudioState) -> Value {
+    answer(Ok(status::Reply::Audio { audio: state }))
+}
+
+fn brightness(result: anyhow::Result<BrightnessState>) -> Value {
+    let reply = |brightness| status::Reply::Brightness { brightness };
+    answer(session_controls::brightness(result).map(reply))
 }
 
 pub(super) fn fixture() -> Value {
@@ -73,7 +86,7 @@ pub(super) fn fixture() -> Value {
             ),
         );
     }
-    for method in super::audio_wire::METHODS.iter().copied() {
+    for method in ["audio.adjust", "audio.setMuted", "audio.setInputMuted"] {
         let mut state = AudioState {
             available: true,
             volume_percent: 65,
@@ -91,20 +104,20 @@ pub(super) fn fixture() -> Value {
         let (params, rejected) = if method == "audio.adjust" {
             (
                 serde_json::to_value(DeltaRequest { delta_percent: 15 }).unwrap(),
-                audio_rejection(method, json!({"delta_percent": "loud"})),
+                refused(method, json!({"delta_percent": "loud"})),
             )
         } else {
             (
                 serde_json::to_value(MuteRequest { muted: None }).unwrap(),
-                audio_rejection(method, json!({"muted": "true"})),
+                refused(method, json!({"muted": "true"})),
             )
         };
         fixture.insert(
             method.into(),
             case(
                 params,
-                super::serialized_success(super::audio_wire::Reply::Audio { audio: state }),
-                super::serialized_success(super::audio_wire::Reply::Audio { audio: limited }),
+                audio(state),
+                audio(limited),
                 super::error(
                     "audio-operation-failed",
                     "PipeWire disconnected before readback",
@@ -130,12 +143,12 @@ pub(super) fn fixture() -> Value {
         let (params, rejected) = if method == "brightness.adjust" {
             (
                 serde_json::to_value(DeltaRequest { delta_percent: 15 }).unwrap(),
-                rejection::<DeltaRequest>(method, json!({"delta_percent": "bright"})),
+                refused(method, json!({"delta_percent": "bright"})),
             )
         } else {
             (
                 serde_json::to_value(PercentRequest { percent: 65 }).unwrap(),
-                rejection::<PercentRequest>(method, json!({"percent": "bright"})),
+                refused(method, json!({"percent": "bright"})),
             )
         };
         fixture.insert(

@@ -899,8 +899,7 @@ dependencies = [
 name = "bar-native-api"
 version = "0.1.0"
 dependencies = [
- "schemars",
- "serde",
+ "bar-api",
  "tokio",
 ]
 
