@@ -8,24 +8,29 @@ Each verified crate has one folder:
 | File | Written by | Purpose |
 |---|---|---|
 | `Model.lean` | Charon and Aeneas | The Rust code as Lean definitions. Never edited. |
-| `Spec.lean` | `lean-check` | The contracts from the Rust doc comments, as unproved theorems. Never edited. |
-| `Proof.lean` | A person or an agent | The same theorems, proved. Imports `Model`, never `Spec`. |
+| `Spec.lean` | `tv prove` | The contracts from the Rust source, as theorems without proofs. Never edited. |
+| `Definitions/`, `Models/` | `tv prove` | Hand-written definitions and library models, copied from the project repository. Never edited here. |
+| `Proof.lean` | A person or an agent | The same theorems, proved. Imports `Model` and `Definitions`, never `Spec`. |
 
-`lean-check` overwrites the first two on every run, so editing them changes
-nothing.
+`tv prove` overwrites everything but `Proof.lean`, and no check reads the other
+files back, so editing them changes nothing.
 
 ## Check a crate
 
-From `lenses/tv/toolchain` in the she3list repository:
+In the crate's folder in the she3list repository:
 
 ```
-nix run .#lean-check -- ../examples/focus-sample --proofs <this repository> --out <empty folder>
+tv prove
 ```
 
-Exit code 0 means every contract is proved. The toolchain's `REPORT.md` explains
-the other codes and the documents written to the output folder.
+It finds this repository beside a folder above the crate, or takes it from
+`--proofs`. Exit code 0 means that every contract is proved. The results and every
+document go into the ledger.
 
 ## Work on a proof
+
+Run `tv prove` once; without a `Proof.lean` it writes the other files and stops.
+Then:
 
 ```
 nix develop <she3list>/lenses/tv/toolchain   # Lean, and AENEAS_LEAN

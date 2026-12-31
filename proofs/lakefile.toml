@@ -1,6 +1,6 @@
 name = "she3list-proofs"
 version = "0.1.0"
-defaultTargets = ["FocusSample"]
+defaultTargets = ["FocusSample", "UndoSample"]
 
 # The pinned toolchain supplies a compiled copy of this package and of
 # everything it depends on, through `.lake/package-overrides.json`. The address
@@ -17,3 +17,7 @@ rev = "f06cd91e15348b9f52dd41a932ba96f5c3cfbb95"
 [[lean_lib]]
 name = "FocusSample"
 globs = ["FocusSample.+"]
+
+[[lean_lib]]
+name = "UndoSample"
+globs = ["UndoSample.+"]

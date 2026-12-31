@@ -32,7 +32,7 @@ def focus_next (cur : Std.Usize) (len : Std.Usize) : Result Std.Usize := do
   else ok 0#usize
 
 /-- [focus_sample::focus_prev]:
-    Source: 'src/lib.rs', lines 67:0-75:1
+    Source: 'src/lib.rs', lines 66:0-74:1
     Visibility: public -/
 def focus_prev (cur : Std.Usize) (len : Std.Usize) : Result Std.Usize := do
   if len = 0#usize
@@ -45,7 +45,7 @@ def focus_prev (cur : Std.Usize) (len : Std.Usize) : Result Std.Usize := do
          else cur - 1#usize
 
 /-- [focus_sample::clamp_selection]:
-    Source: 'src/lib.rs', lines 90:0-96:1
+    Source: 'src/lib.rs', lines 88:0-94:1
     Visibility: public -/
 def clamp_selection
   (sel : Option Std.Usize) (len : Std.Usize) : Result (Option Std.Usize) := do

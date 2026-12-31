@@ -12,9 +12,10 @@ theorem ok_of_spec {α : Type} {m : Result α} {P : α → Prop} (h : WP.spec m 
     ∃ r, m = .ok r ∧ P r := by
   cases m <;> simp_all
 
-theorem focus_next_moves_forward (cur len : Std.Usize) (h : cur.val < len.val) :
+theorem contract_focus_next_forward : ∀ (cur len : Std.Usize), cur.val < len.val →
     ∃ r, focus_next cur len = .ok r ∧ r.val < len.val ∧
       r.val = (cur.val + 1) % len.val := by
+  intro cur len h
   apply ok_of_spec
   unfold focus_next
   step*
@@ -22,15 +23,17 @@ theorem focus_next_moves_forward (cur len : Std.Usize) (h : cur.val < len.val) :
   · have : cur.val + 1 = len.val := by scalar_tac
     simp [this]; scalar_tac
 
-theorem focus_next_total (cur len : Std.Usize) :
+theorem contract_focus_next_total : ∀ (cur len : Std.Usize),
     ∃ r, focus_next cur len = .ok r ∧ (0 < len.val → r.val < len.val) := by
+  intro cur len
   apply ok_of_spec
   unfold focus_next
   step*
 
-theorem focus_prev_moves_backward (cur len : Std.Usize) (h : cur.val < len.val) :
+theorem contract_focus_prev_backward : ∀ (cur len : Std.Usize), cur.val < len.val →
     ∃ r, focus_prev cur len = .ok r ∧ r.val < len.val ∧
       r.val = (cur.val + len.val - 1) % len.val := by
+  intro cur len h
   apply ok_of_spec
   unfold focus_prev
   step*
@@ -39,10 +42,11 @@ theorem focus_prev_moves_backward (cur len : Std.Usize) (h : cur.val < len.val) 
   · have : cur.val + len.val - 1 = (cur.val - 1) + len.val := by scalar_tac
     rw [this, Nat.add_mod_right, Nat.mod_eq_of_lt (by scalar_tac)]; scalar_tac
 
-theorem focus_prev_undoes_next (cur len : Std.Usize) (h : cur.val < len.val) :
+theorem contract_focus_prev_undoes_next : ∀ (cur len : Std.Usize), cur.val < len.val →
     ∃ n, focus_next cur len = .ok n ∧ focus_prev n len = .ok cur := by
-  obtain ⟨n, hn, hlt, hval⟩ := focus_next_moves_forward cur len h
-  obtain ⟨p, hp, -, hpval⟩ := focus_prev_moves_backward n len hlt
+  intro cur len h
+  obtain ⟨n, hn, hlt, hval⟩ := contract_focus_next_forward cur len h
+  obtain ⟨p, hp, -, hpval⟩ := contract_focus_prev_backward n len hlt
   refine ⟨n, hn, ?_⟩
   have : p = cur := by
     apply UScalar.eq_of_val_eq
@@ -54,10 +58,11 @@ theorem focus_prev_undoes_next (cur len : Std.Usize) (h : cur.val < len.val) :
       rw [this, Nat.add_mod_right, Nat.mod_eq_of_lt h]
   rw [hp, this]
 
-theorem clamp_selection_repairs (sel : Option Std.Usize) (len : Std.Usize) :
+theorem contract_focus_clamp_repairs : ∀ (sel : Option Std.Usize) (len : Std.Usize),
     ∃ r, clamp_selection sel len = .ok r ∧
       (r = none ↔ sel = none ∨ len.val = 0) ∧
       ∀ i j, sel = some i → r = some j → j.val = min i.val (len.val - 1) := by
+  intro sel len
   apply ok_of_spec
   unfold clamp_selection
   step*
