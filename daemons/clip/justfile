@@ -1,12 +1,15 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# Cargo builds into the workspace target directory at the repository root.
+acceptance_binaries := "--binary ../../target/debug/clip-daemon --offer ../../target/debug/examples/acceptance-offer"
+
 default: check
 
 fmt:
-    cargo fmt --all
+    cargo fmt
 
 fmt-check:
-    cargo fmt --all -- --check
+    cargo fmt -- --check
 
 lint:
     cargo clippy --all-targets --all-features --locked -- -D warnings
@@ -30,13 +33,13 @@ backend-regressions:
 
 live-acceptance:
     cargo build --locked --bin clip-daemon --examples
-    cargo run --locked --example turso_acceptance -- --nested
+    cargo run --locked --example turso_acceptance -- {{acceptance_binaries}} --nested
 
 capture-acceptance: live-acceptance
 
 package-acceptance package:
     cargo build --locked --examples
-    cargo run --locked --example turso_acceptance -- --nested --package {{quote(package)}}
+    cargo run --locked --example turso_acceptance -- {{acceptance_binaries}} --nested --package {{quote(package)}}
 
 benchmark-history:
     cargo run --locked --release --example turso_benchmark
@@ -48,4 +51,4 @@ probe:
     cargo run --locked -- store-status
 
 nix-check:
-    ../daemon-framework/tools/local-build check . --show-trace
+    nix build --no-link ../..#clip-daemon

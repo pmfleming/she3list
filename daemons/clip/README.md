@@ -13,13 +13,11 @@ local working notes and is not tracked in git.
 
 ## Build and test
 
-Requires Rust 1.95 and the sibling `../daemon-framework` checkout. CI
-(`.github/workflows/check.yml`) checks both out side by side and runs `just check`
-in the development shell. Use the shared
-workspace build tool so local Nix inputs never become persistent revision pins:
+Requires the pinned Rust toolchain. See
+[Building and testing the daemons](../README.md). From this directory:
 
 ```
-../daemon-framework/tools/local-build develop .
+nix develop ../..#clip
 cargo build --locked
 just check
 just storage-contract

@@ -36,7 +36,7 @@ def validate(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rqlens", type=Path,
-                        default=ROOT.parent / "rust-quality-lens/target/debug/rqlens")
+                        default=ROOT.parents[2] / "rust-quality-lens/target/debug/rqlens")
     args = parser.parse_args()
     config_path = ROOT / "rqlens.toml"
     config = tomllib.loads(config_path.read_text())

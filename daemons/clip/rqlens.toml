@@ -5,7 +5,7 @@ fingerprint_inputs = ["test_support", "packaging", "flake.nix", "justfile"]
 output_dir = "target/analysis"
 
 [rust]
-helper_manifest = "../rust-quality-lens/rust_helpers/Cargo.toml"
+helper_manifest = "../../../rust-quality-lens/rust_helpers/Cargo.toml"
 identity_resolution = "auto"
 rust_analyzer = "rust-analyzer"
 identity_timeout_seconds = 60

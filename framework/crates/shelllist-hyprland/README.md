@@ -2,8 +2,8 @@
 
 Bounded Hyprland IPC discovery, command/event transport and typed compositor adapters shared by Shelllist's Rust daemons.
 
-This crate lives in the `daemon-framework` workspace. `app-daemon` and
-`bar-daemon` consume `../daemon-framework/crates/shelllist-hyprland` directly;
+This crate lives in the she3list workspace. `app-daemon` and `bar-daemon`
+consume `framework/crates/shelllist-hyprland` directly;
 no separate checkout, Nix input or vendored copy is required. It does not add a
 Hyprland dependency to `shelllist-daemon-core` or `shelllist-daemon-tokio`.
 
@@ -154,7 +154,7 @@ new pin is admitted; loading a journal does not require mutation capabilities.
 The complete [Hyprland IPC contract](../../contracts/hyprland-ipc.md) describes
 targeting, errors, acknowledgement, guards, decoding and event loss. Unit tests
 run in default CI. Before each coordinated release, run the private renderer
-acceptance from the framework root:
+acceptance from the repository root:
 
 ```sh
 nix run --no-write-lock-file .#hyprlandAcceptance -- "$PWD"

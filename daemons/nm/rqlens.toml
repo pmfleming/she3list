@@ -14,4 +14,4 @@ output_dir = "target/analysis"
 # Explicit trust: rust-analyzer may execute this checkout's build scripts and
 # dependency procedural macros. This does not certify exhaustive extraction.
 identity_build_macros = true
-helper_manifest = "../rust-quality-lens/rust_helpers/Cargo.toml"
+helper_manifest = "../../../rust-quality-lens/rust_helpers/Cargo.toml"

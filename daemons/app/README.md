@@ -3,12 +3,12 @@
 Rust application catalog, Hyprland window identity, process-tree CPU and resident-memory accounting, and activation policy for the Shelllist launcher.
 
 ```sh
-../daemon-framework/tools/local-build develop .
-cargo test --locked
-../daemon-framework/tools/local-build build .
+nix develop
+cargo test --locked -p app-daemon
+nix build .#app-daemon
 ```
 
-Keep `daemon-framework` beside this checkout. All five daemons use that same current framework, including tracked uncommitted edits; do not vendor or revision-pin it. `local-build` snapshots the local graph once for Nix builds/checks without writing deployment pins. Cargo uses the sibling directly. Add new files to Git first. Hyprland IPC comes from the framework's `shelllist-hyprland` crate; no vendored copy or separate Hyprland checkout is needed. Registry dependencies and nixpkgs remain locked. Without Nix, install stable Rust plus `sh`, `sleep`, and `dbus-daemon`, then use `cargo test --locked`. Runtime launching needs UWSM or a user systemd manager plus the configured launch helpers.
+Run these from the repository root; see [Building and testing the daemons](../README.md). Hyprland IPC comes from the framework's `shelllist-hyprland` crate; no vendored copy or separate Hyprland checkout is needed. Without Nix, install the pinned Rust plus `sh`, `sleep`, and `dbus-daemon`. Runtime launching needs UWSM or a user systemd manager plus the configured launch helpers.
 
 `app-daemon daemon` exports `org.laufan.AppDaemon`; `app-daemon client` bridges JSONL requests to the session service using `app-api` v2. Resource collection is isolated behind an injectable Linux provider so procfs, cgroup, and energy edge cases can be tested without relying on the host.
 

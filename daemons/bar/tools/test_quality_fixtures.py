@@ -60,7 +60,10 @@ exit {status}
                 self.assertTrue((self.out / "complete.txt").exists())
                 args = (self.root / "args").read_text().splitlines()
                 expected = ["test"] if mode == "test" else ["llvm-cov"]
-                expected += ["--workspace", "--all-targets", "--locked"]
+                crates = sorted(path.parent.name for path in SCRIPT.parents[1].glob("crates/*/Cargo.toml"))
+                for package in ["bar-daemon", *crates]:
+                    expected += ["-p", package]
+                expected += ["--all-targets", "--locked"]
                 if mode == "coverage":
                     expected += ["--cobertura", "--output-path", str(self.out / "cobertura.xml")]
                     self.assertTrue((self.out / "cobertura.xml").is_file())

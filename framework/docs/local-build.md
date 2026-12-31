@@ -6,13 +6,16 @@ There is no Python compatibility wrapper or Python test runner.
 
 ## Running it
 
-From this checkout, with Cargo/Rust, Git and Nix installed:
+she3list itself is a single flake and needs only plain Nix commands. The tool
+remains for graphs that still join several local repositories: the host
+configuration and the QML shell. Its daemon layout rules apply to repositories
+named after the original daemons.
+
+From `framework/`, with Cargo/Rust, Git and Nix installed:
 
 ```sh
-tools/local-build check ../shelllist --keep-going
-tools/local-build build --attr localBuild . --no-link --print-out-paths
-tools/local-build develop ../app-daemon --command cargo test --locked
-tools/local-build run ../bt-daemon -- probe-bluez
+tools/local-build check ../../shelllist --keep-going
+tools/local-build build --attr localBuild .. --no-link --print-out-paths
 ```
 
 `tools/local-build` is a small POSIX launcher for `cargo run --locked`; it uses

@@ -21,9 +21,15 @@ else
   mkdir -p target
   out=$(mktemp -d target/quality-fixtures.XXXXXX)
 fi
-args=(test --workspace --all-targets --locked)
+# Name bar's packages: --workspace with --include-ignored would also run the
+# opt-in live tests of every other daemon in this repository.
+packages=(-p bar-daemon)
+for crate in crates/*; do
+  packages+=(-p "$(basename "$crate")")
+done
+args=(test "${packages[@]}" --all-targets --locked)
 if [[ "$mode" == coverage ]]; then
-  args=(llvm-cov --workspace --all-targets --locked --cobertura --output-path "$out/cobertura.xml")
+  args=(llvm-cov "${packages[@]}" --all-targets --locked --cobertura --output-path "$out/cobertura.xml")
 fi
 args+=(-- --include-ignored)
 {

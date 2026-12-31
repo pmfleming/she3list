@@ -24,23 +24,22 @@ Domain schemas, validation, persistence policy and effects stay in their owning 
 
 ## Current-source development
 
-All five daemons consume one current sibling framework checkout. Cargo uses path dependencies; Nix uses `local-build`, never vendored copies or per-consumer revision pins.
-
-`tools/local-build` bootstraps through Cargo/Rust and requires Git/Nix. The packaged native command includes Git/Nix and needs neither Cargo nor Python. It captures tracked edits once, excludes ignored build products and resolves only a disposable lock. Register new files with `git add` or `git add -N`. Ordinary `nix build`/`flake check` can recreate unwanted local pins.
-
-From this repository:
+The framework and its consumers are one Cargo workspace; see [Building and testing the daemons](../daemons/README.md). From the repository root:
 
 ```sh
-tools/local-build develop .
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
-tools/local-build check .
-tools/local-build check ../shelllist --keep-going
-tools/local-build build ../app-daemon
+nix develop
+cargo test --locked -p shelllist-daemon-core -p shelllist-daemon-tokio \
+  -p shelllist-hyprland -p shelllist-search -p shelllist-local-build
+nix build .#checks.x86_64-linux.framework
 ```
 
-Transport tests require `dbus-daemon`, supplied by the development/check environments. Local-build tests use real Git/filesystem fixtures and mock Nix; after dependencies are available, they require neither network nor a Nix daemon. Check coordinated framework/consumer changes together before deployment; desktop `rebuild` reuses one frozen graph for checks and switching.
+`framework/tools/local-build` still snapshots the graph of local flakes that a host configuration or the QML shell pulls in. It bootstraps through Cargo and requires Git and Nix; the packaged command needs neither Cargo nor Python. It captures tracked edits once, excludes ignored build products and resolves only a disposable lock. Register new files with `git add` or `git add -N`.
+
+```sh
+framework/tools/local-build check ../shelllist --keep-going
+```
+
+Transport tests require `dbus-daemon`, supplied by the development and check environments. Local-build tests use real Git and filesystem fixtures and mock Nix; once dependencies are available they need neither the network nor a Nix daemon.
 
 ### Snapshot and approval API
 
@@ -54,12 +53,12 @@ Transport tests require `dbus-daemon`, supplied by the development/check environ
 
 ## Nix outputs and caching
 
-The flake exposes `localBuild`, `protocolBindings` (also default), workspace checks and development shells for `x86_64-linux` only, primarily modern Intel/AMD PCs. Binaries retain the portable x86-64 baseline; no host-native or vendor-specific CPU tuning is introduced. ARM is outside the product support/test matrix. Crane shares compiled dependencies across framework tools/tests. Filtered daemon sources exclude deployment tooling and the local-build crate. Packages expose `rebuildCache` for bounded deployment GC roots; `localBuild.unwrappedProgram` lets integration fixtures intercept Nix without changing production tool resolution.
+The flake exposes `localBuild`, `protocolBindings`, workspace checks and development shells for `x86_64-linux` only, primarily modern Intel/AMD PCs. Binaries retain the portable x86-64 baseline; no host-native or vendor-specific CPU tuning is introduced. ARM is outside the product support/test matrix. Crane shares compiled dependencies across framework tools/tests. Filtered daemon sources exclude deployment tooling and the local-build crate. Packages expose `rebuildCache` for bounded deployment GC roots; `localBuild.unwrappedProgram` lets integration fixtures intercept Nix without changing production tool resolution.
 
 Pipe a daemon registry JSON document into:
 
 ```sh
-tools/local-build run --attr protocolBindings .
+nix run .#protocolBindings
 ```
 
 ## Direct Unix JSONL ingress

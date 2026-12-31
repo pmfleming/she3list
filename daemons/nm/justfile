@@ -24,4 +24,4 @@ daemon:
     cargo run -- daemon
 
 connect-parity-probe *args:
-    nix run .#connectParityProbe -- {{args}}
+    nix run ../..#nm-connectParityProbe -- {{args}}

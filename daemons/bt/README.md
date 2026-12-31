@@ -41,14 +41,14 @@ The project uses BlueZ (`bluetoothd`) as its system backend. It uses the officia
 
 ## Nix development environment
 
-Keep `daemon-framework` beside this checkout. Cargo and the Nix helper use that
-same current framework, including tracked dirty edits. Never vendor or
-revision-pin it; persistent locks select third-party dependencies only.
+The framework is in this repository and every daemon uses the same copy. See
+[Building and testing the daemons](../README.md). Enter the shell that carries bt's
+audio stack:
 
 ```sh
 direnv allow
-# or without direnv:
-../daemon-framework/tools/local-build develop .
+# or without direnv, from this directory:
+nix develop ../..#bt
 ```
 
 The shell provides Rust, Cargo, Clippy, rustfmt, rust-analyzer, BlueZ tools, D-Bus development headers, `busctl`, `wpctl`, LLVM coverage tools, and `just`.
@@ -57,7 +57,7 @@ Run the development checks:
 
 ```sh
 just check
-../daemon-framework/tools/local-build check .
+just nix-check
 ```
 
 Verify access to BlueZ and print the current adapter/device snapshot, or run the read-only live acceptance smoke test:
@@ -72,8 +72,8 @@ The tracked interactive hardware matrix and rollout gates are in [`docs/hardware
 Build or run through Nix:
 
 ```sh
-../daemon-framework/tools/local-build build .
-../daemon-framework/tools/local-build run . -- probe-bluez
+nix build ../..#bt-daemon
+nix run ../..#bt-daemon -- probe-bluez
 ```
 
 The Nix package set includes BlueZ 5.87+ and PipeWire 1.6.11+. Building this project

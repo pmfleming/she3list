@@ -227,7 +227,7 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rqlens", type=Path, default=ROOT.parent / "rust-quality-lens/target/debug/rqlens")
+    parser.add_argument("--rqlens", type=Path, default=ROOT.parents[2] / "rust-quality-lens/target/debug/rqlens")
     parser.add_argument("--baseline", type=Path, default=ROOT / "quality/regression-baseline.json")
     parser.add_argument("--accept-reason", help="Deliberately replace the baseline and record every accepted regression")
     args = parser.parse_args()

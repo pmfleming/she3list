@@ -5,7 +5,7 @@
 Use the pinned Nix development shell so PipeWire headers, libclang, and Rust tooling are available:
 
 ```sh
-nix develop
+nix develop ../..
 ```
 
 ## Required checks
@@ -13,12 +13,14 @@ nix develop
 Before submitting a change, run:
 
 ```sh
-cargo fmt --all -- --check
-cargo check --workspace --all-targets
-cargo clippy --workspace --all-targets -- --deny warnings
-cargo test --workspace --all-targets
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+cargo fmt -- --check
+cargo clippy --all-targets -- --deny warnings
+bash tools/quality-fixtures.sh
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 ```
+
+Run them from `daemons/bar`. `quality-fixtures.sh` names every bar crate; a
+`--workspace` run would cover every daemon in the repository.
 
 Changes to `bar-api` must update `test_support/bar-api-v1.json` and preserve the protocol registry tests. Keep system effects behind domain modules and add tests for policy and normalization logic that does not require desktop hardware.
 

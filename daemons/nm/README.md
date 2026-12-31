@@ -186,11 +186,11 @@ Visible-network connection parity probe:
 
 ```bash
 # Dry run: inventories visible candidates and writes a review log, but does not connect.
-nix run .#connectParityProbe
+nix run ../..#nm-connectParityProbe
 # or: just connect-parity-probe
 
 # Destructive run: attempts each candidate with nm-daemon and nmcli, with progress on stderr.
-nix run .#connectParityProbe -- --execute --order alternate --skip-needs-secret
+nix run ../..#nm-connectParityProbe -- --execute --order alternate --skip-needs-secret
 # or: just connect-parity-probe --execute --order alternate --skip-needs-secret
 ```
 
@@ -201,17 +201,15 @@ Build-time data and policy live outside the Rust sources:
 - `config/daemon-capacity.conf` defines worker and queue capacities.
 - `config/storage-policy.conf` defines history retention limits.
 
-`build.rs` validates these files and generates typed Rust constants in Cargo's `OUT_DIR`; they are compiled into the binary and are not runtime configuration files. The shared daemon-framework crates come from the current `../daemon-framework` checkout, never a vendored or revision-pinned copy. Use `../daemon-framework/tools/local-build check .` (or `build .`) for Nix development; it snapshots tracked worktrees once and ignores historical local-project pins. Cargo uses the sibling directly.
+`build.rs` validates these files and generates typed Rust constants in Cargo's `OUT_DIR`; they are compiled into the binary and are not runtime configuration files. The framework crates are in this repository; see [Building and testing the daemons](../README.md).
 
 Development:
 
 ```bash
-../daemon-framework/tools/local-build develop .
+nix develop ../..
 just check
-../daemon-framework/tools/local-build build .
+nix build --no-link --print-out-paths ../..#nm-daemon
 ```
-
-The `local-build build .` command refreshes the ignored `result` symlink. Scripts and contract checks should add `--no-link --print-out-paths` and use the printed path rather than assuming an old link is valid. Do not use plain Nix commands that can recreate local framework pins.
 
 `just check` runs formatting verification, Clippy with warnings denied, and the complete test suite. CI also runs the Nix flake checks and enforces a minimum 40% Rust line-coverage floor. Use `cargo test wire_contract_matches_snapshot_and_covers_the_unique_method_and_stream_registry` when reviewing the checked-in protocol snapshot. After updating the production fixture constructors, regenerate it with `NM_DAEMON_UPDATE_CONTRACT_FIXTURE=1 cargo test wire_contract_matches_snapshot_and_covers_the_unique_method_and_stream_registry`, then rerun the test normally.
 

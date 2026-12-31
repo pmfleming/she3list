@@ -54,9 +54,7 @@ Wi-Fi translation unit and exercises cache insertion/lookup, cutoff rejection,
 selection of fresh over stale more-accurate entries, and IP-fallback caching
 without constructing a live GeoClue source or contacting host services.
 
-Build with `tools/local-build build --attr locationGeoclue ../bar-daemon` from the
-framework checkout (or the equivalent source-launcher invocation in the policy
-document). Patch application and the tests must pass on upgrades. Review request
+Build with `nix build .#bar-locationGeoclue` from the repository root. Patch application and the tests must pass on upgrades. Review request
 input construction, provider fallback semantics, location copying, Wi-Fi cache
 handling, D-Bus export and system-agent requirements before accepting a new
 GeoClue version. Do not replace this with a Description substring heuristic.

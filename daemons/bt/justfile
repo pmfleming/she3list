@@ -3,10 +3,10 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default: check
 
 fmt:
-    cargo fmt --all
+    cargo fmt
 
 fmt-check:
-    cargo fmt --all -- --check
+    cargo fmt -- --check
 
 lint:
     cargo clippy --all-targets --all-features -- -D warnings
@@ -36,8 +36,7 @@ probe:
 
 hardware-smoke:
     cargo build
-    bash scripts/hardware-smoke.sh target/debug/bt-daemon
+    bash scripts/hardware-smoke.sh ../../target/debug/bt-daemon
 
 nix-check:
-    # Always test the current shared framework, never a local deployment pin.
-    python3 ../daemon-framework/tools/local-build.py check . --show-trace
+    nix build --no-link ../..#checks.x86_64-linux.bt-daemon ../..#checks.x86_64-linux.bt-runtime-versions

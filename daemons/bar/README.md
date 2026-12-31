@@ -123,19 +123,15 @@ The embedded boundary library requires Rust 1.88+ and ships ODbL data attributio
 
 ## Development builds
 
-The committed `flake.lock` intentionally retains remote pins only; local sibling
-inputs (`daemonFramework`, `updateWorker`, and their transitive inputs) are resolved
-in a disposable snapshot by the workspace build tool. Use:
+The framework and the update crates are in this repository. From the repository
+root:
 
 ```sh
-local-build develop . --command cargo test --all-targets --locked
-local-build check .
+nix develop --command cargo test --all-targets --locked -p bar-daemon
+nix build .#bar-daemon
 ```
 
-The source launcher is `../daemon-framework/tools/local-build` (requires Cargo).
-Plain `nix develop` may rewrite the checkout lock, while `--no-update-lock-file`
-can reject its intentionally missing local nodes. Do not commit generated sibling
-revision pins; see [the workspace build contract](../daemon-framework/docs/local-build.md).
+See [Building and testing the daemons](../README.md).
 
 ## Usage
 
@@ -324,19 +320,18 @@ backlight files and fake helpers, never the host backlight.
 
 ## Development
 
-Keep `daemon-framework` beside this checkout; its `crates/shelllist-hyprland`
-provides Hyprland IPC. No separate Hyprland checkout is needed. The helper uses
-the current tracked worktrees, not persistent local-project pins. All five
-daemons must share one framework; do not vendor or revision-pin it.
+Hyprland IPC comes from the framework's `crates/shelllist-hyprland`. No separate
+Hyprland checkout is needed.
 
 ```sh
-../daemon-framework/tools/local-build develop .
+nix develop ../..
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test --locked --all-targets -- --include-ignored
-# The dev shell supplies PipeWire and HYPRIDLE_TEST_BIN for private fixtures.
-cargo llvm-cov --workspace --all-targets --cobertura --output-path cobertura.xml -- --include-ignored
-../daemon-framework/tools/local-build check .
+# Every bar crate, including the private PipeWire and native idle fixtures. The
+# dev shell supplies PipeWire and HYPRIDLE_TEST_BIN.
+bash tools/quality-fixtures.sh
+bash tools/quality-fixtures.sh coverage
+nix build --no-link ../..#bar-daemon
 ```
 
 Nix package checks and CI run all default-feature tests, including the ignored
@@ -354,4 +349,4 @@ isolated compositor and Qt environment unavailable in the package sandbox. Suppl
 cargo test --locked --features native-workspace-handoff --test workspace_handoff -- --ignored
 ```
 
-The local-build helper requires new source files to be tracked before snapshotting.
+Nix reads tracked files only: `git add` new source files before building.

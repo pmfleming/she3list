@@ -2,7 +2,7 @@
 # Run inside the development shell. Keep failed/partial evidence; never certify it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-lens=$(realpath "${RQLENS_BIN:-../rust-quality-lens/target/debug/rqlens}")
+lens=$(realpath "${RQLENS_BIN:-../../../rust-quality-lens/target/debug/rqlens}")
 [[ -x "$lens" ]] || { echo "RQLens is not executable: $lens" >&2; exit 1; }
 if [[ -n "${QUALITY_EVIDENCE_DIR:-}" ]]; then
   out="$QUALITY_EVIDENCE_DIR"
