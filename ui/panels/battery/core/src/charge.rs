@@ -314,14 +314,6 @@ impl Model {
         }
     }
 
-    /// Whether hibernating was cancelled, and the charge is still that low.
-    pub fn is_spared(&self) -> bool {
-        let (Some(battery), Some(reserve)) = (&self.battery, self.reserve()) else {
-            return false;
-        };
-        self.guard(&reserve) == Guard::Spared && !battery.plugged && battery.percent <= reserve.at
-    }
-
     /// What is passed on the way, the next first. The end is the last. What should have been
     /// passed by now does not come any more, although no reading has shown it yet; when that
     /// is the end, nothing comes.
@@ -390,6 +382,14 @@ impl Model {
 
     /// The mode the levels and the owner ask for.
     pub fn mode_wanted(&self) -> Option<Mode> {
+        match &self.modes {
+            Some(modes) if !modes.follows => Some(modes.picked),
+            _ => self.mode_followed(),
+        }
+    }
+
+    /// The mode there would be if the levels switched, also while they do not.
+    pub(crate) fn mode_followed(&self) -> Option<Mode> {
         let Some(modes) = &self.modes else {
             return None;
         };
@@ -402,8 +402,8 @@ impl Model {
             Zone::Critical => done_at(&levels.critical),
         };
         Some(match does {
-            Does::Use(mode) if modes.follows => mode,
-            _ => modes.picked,
+            Does::Use(mode) => mode,
+            Does::Keep => modes.picked,
         })
     }
 }

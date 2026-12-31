@@ -1,6 +1,5 @@
 //! What the owner wants: why it cannot be done now, or what is asked for it.
 
-use crate::charge::Zone;
 use crate::idle::{can_be, is_soon, pair};
 use crate::levels::{levels_fit, limits_rule, reserve_fits};
 use crate::model::{Count, Kind, Model, Trouble, kind};
@@ -24,29 +23,10 @@ impl Model {
         match self.errand(Kind::Mode) {
             Some(errand) => match errand.ask.want {
                 Want::Mode(mode) => Some(mode),
-                _ => self.followed(),
+                _ => self.mode_followed(),
             },
             None => None,
         }
-    }
-
-    /// The mode the levels would switch to if they did.
-    fn followed(&self) -> Option<Mode> {
-        let Some(modes) = &self.modes else {
-            return None;
-        };
-        let Some(levels) = self.levels() else {
-            return Some(modes.picked);
-        };
-        let does = match self.zone() {
-            Zone::Normal => crate::seam::Does::Keep,
-            Zone::Low => crate::charge::done_at(&levels.low),
-            Zone::Critical => crate::charge::done_at(&levels.critical),
-        };
-        Some(match does {
-            crate::seam::Does::Use(mode) => mode,
-            crate::seam::Does::Keep => modes.picked,
-        })
     }
 
     /// The way of sleeping, or locking, that is under way.

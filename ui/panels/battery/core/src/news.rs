@@ -651,12 +651,4 @@ impl Model {
             self.draft = None;
         }
     }
-
-    /// Is a request of this kind waiting?
-    pub fn waits(&self, want: &Want) -> bool {
-        match self.errand(kind(want)) {
-            Some(errand) => errand.ask.want == *want,
-            None => false,
-        }
-    }
 }

@@ -132,17 +132,21 @@ pub fn previous(time: i64) -> Option<i64> {
     found
 }
 
+/// Where a handle stands, in minutes from the last key on; 0 is never.
+pub fn stands(pair: Pair, hand: Hand) -> i64 {
+    match hand {
+        Hand::Suspend => pair.suspend,
+        Hand::Hibernate if pair.suspend > 0 => total(pair),
+        Hand::Hibernate => pair.more,
+    }
+}
+
 /// The pair after a handle was moved to a time; 0 is never. `from` is the pair as it was
 /// when the handle was taken: a handle that is moved out and back in one go leaves the
 /// other one where it was. No handle goes beyond [`MOST`], and the second one is not pushed
 /// there either.
 pub fn moved(from: Pair, hand: Hand, to: i64) -> Pair {
-    let stands = match hand {
-        Hand::Suspend => from.suspend,
-        Hand::Hibernate if from.suspend > 0 => total(from),
-        Hand::Hibernate => from.more,
-    };
-    if to == stands && from.more >= 0 {
+    if to == stands(from, hand) && from.more >= 0 {
         return from;
     }
     let to = within(to, 0, MOST);
@@ -217,16 +221,7 @@ pub fn moved(from: Pair, hand: Hand, to: i64) -> Pair {
 /// Where a key brings the handle, or `None` if it stays.
 pub fn stepped(pair: Pair, hand: Hand, step: Step) -> Option<i64> {
     let whole = total(pair);
-    let here = match hand {
-        Hand::Suspend => pair.suspend,
-        Hand::Hibernate => {
-            if pair.suspend > 0 {
-                whole
-            } else {
-                pair.more
-            }
-        }
-    };
+    let here = stands(pair, hand);
     let to = match step {
         Step::First => step_at(0),
         Step::Never => 0,

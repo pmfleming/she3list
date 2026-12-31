@@ -2,8 +2,8 @@
 
 use battery_core::charge::{Ahead, Doing, Guard, Mile, Zone, minutes};
 use battery_core::clock::{MINUTE, day_of, local, minute_of, weekday};
-use battery_core::draft::{Draft, IdleDraft, stands};
-use battery_core::idle::{Hand, total};
+use battery_core::draft::{Draft, IdleDraft};
+use battery_core::idle::{Hand, stands, total};
 use battery_core::levels::{Line, Rule};
 use battery_core::model::{Model, Page, Row};
 use battery_core::news::Turn;

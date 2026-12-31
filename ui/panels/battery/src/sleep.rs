@@ -1,8 +1,8 @@
 //! Idle time as a line: until when the computer is awake, when it suspends and when it
 //! hibernates. Under it the lid, and who keeps it awake.
 
-use battery_core::draft::{Draft, stands};
-use battery_core::idle::{Hand, Pair, STEPS, pair, total};
+use battery_core::draft::Draft;
+use battery_core::idle::{Hand, Pair, STEPS, pair, stands, total};
 use battery_core::model::{Kind, Model};
 use battery_core::seam::{Can, Lid, Rest, Want};
 use battery_core::show::Why;

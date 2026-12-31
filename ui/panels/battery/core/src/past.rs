@@ -106,14 +106,6 @@ fn bin_of(range: Range) -> i64 {
     }
 }
 
-/// How long ago a spot is. What comes is not ago.
-pub fn ago_of(spot: &Spot) -> i64 {
-    match spot {
-        Spot::Point { ago, .. } | Spot::Off { ago, .. } => *ago,
-        Spot::Ahead(_) => 0,
-    }
-}
-
 /// The points that are kept of these, which are in their order: those that the longest window
 /// can show, with the one before it, from which the line comes; and of more than [`POINTS`]
 /// only every second or third one and so on, with the last one always.

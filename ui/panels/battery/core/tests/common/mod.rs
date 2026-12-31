@@ -5,7 +5,7 @@
 use battery_core::clock::{HOUR, MINUTE};
 use battery_core::model::{Model, Page, Row};
 use battery_core::news::Turn;
-use battery_core::past::Range;
+use battery_core::past::{Range, Spot};
 use battery_core::seam::*;
 use battery_core::text::Text;
 
@@ -304,4 +304,12 @@ pub fn everywhere(m: &Model) -> Vec<(Row, Page)> {
         }
     }
     all
+}
+
+/// How long ago a spot is. What comes is not ago.
+pub fn ago_of(spot: &Spot) -> i64 {
+    match spot {
+        Spot::Point { ago, .. } | Spot::Off { ago, .. } => *ago,
+        Spot::Ahead(_) => 0,
+    }
 }

@@ -20,7 +20,7 @@ use battery_core::model::{
     ANSWER_MS, GONE_MS, Kind, Model, PACKS, Page, Row, SHOW_MS, WORK_MS, kind,
 };
 use battery_core::news::Turn;
-use battery_core::past::{GAP, Range, Spot, ago_of, span_of};
+use battery_core::past::{GAP, Range, Spot, span_of};
 use battery_core::seam::*;
 use battery_core::show::{Bottom, Failure, Wish, Word, health};
 use battery_core::used::{Sums, sum};
@@ -864,7 +864,7 @@ fn is_consistent(m: &Model) -> Result<(), TestCaseError> {
         prop_assert!(!m.is_busy(kind(&trouble.want)));
     }
     // battery.limits.holds
-    if let (Some(told), Some(shown)) = (m.limits_told(), m.limits()) {
+    if let (Some(told), Some(shown)) = (m.this().and_then(|it| it.limits), m.limits()) {
         let shows_told = shown.resume == told.resume && shown.stop == told.stop;
         let keeps = told.holds.unwrap_or((told.resume, told.stop));
         prop_assert_eq!(

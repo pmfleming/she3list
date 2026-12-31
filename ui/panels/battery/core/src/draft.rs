@@ -2,8 +2,7 @@
 //! time, or a point of a picture that is being read. Nothing of it is asked for before it
 //! is saved.
 
-use crate::clock::between;
-use crate::idle::{Hand, MOST, Pair, Step, is_soon, moved, pair, span, stepped, total, typed};
+use crate::idle::{Hand, MOST, Pair, Step, is_soon, moved, pair, span, stepped, typed};
 use crate::levels::{
     Line, Rule, level_rule, level_within, limits_rule, resume_within, stop_within,
 };
@@ -652,26 +651,5 @@ impl Model {
                 self.draft = Some(Draft::Moment(last));
             }
         }
-    }
-}
-
-/// Where a handle stands, in minutes from the last key on; 0 is never.
-pub fn stands(pair: Pair, hand: Hand) -> i64 {
-    match hand {
-        Hand::Suspend => pair.suspend,
-        Hand::Hibernate if pair.suspend > 0 => total(pair),
-        Hand::Hibernate => pair.more,
-    }
-}
-
-/// A charge that a hand points at, which can be beyond both ends.
-pub fn charge(percent: i64) -> u32 {
-    if percent < 0 {
-        0
-    } else if percent > 100 {
-        100
-    } else {
-        // Between 0 and 100.
-        between(percent as u32, 0, 100)
     }
 }

@@ -3,8 +3,8 @@
 use crate::charge::{Guard, Zone, done_at};
 use crate::model::{Kind, Model, Page, Row, Trouble};
 use crate::seam::{
-    Battery, Can, Cause, Does, Idle, Levels, Lid, Limits, Mode, Outlook, Pack, PackId, Phase,
-    Reserve, Rest, Span, Tune, Want,
+    Can, Cause, Does, Idle, Levels, Mode, Outlook, Pack, PackId, Phase, Reserve, Rest, Span, Tune,
+    Want,
 };
 use crate::used::{Sums, percent_of};
 
@@ -289,23 +289,6 @@ pub fn health(pack: &Pack) -> Option<i64> {
         (Some(full), Some(new)) => Some(percent_of(full, new)),
         _ => None,
     }
-}
-
-/// What is in all packs, and what they hold. `None` if one of them does not tell.
-pub fn energies(battery: &Battery) -> Option<(i64, i64)> {
-    let (mut energy, mut full) = (0_i64, 0_i64);
-    let mut i = 0;
-    while i < battery.packs.len() {
-        if let Some(pack) = battery.packs.get(i) {
-            let (Some(has), Some(holds)) = (pack.energy, pack.full) else {
-                return None;
-            };
-            energy = energy.saturating_add(has);
-            full = full.saturating_add(holds);
-        }
-        i = i.saturating_add(1);
-    }
-    if full > 0 { Some((energy, full)) } else { None }
 }
 
 impl Model {
@@ -695,14 +678,6 @@ impl Model {
         }
     }
 
-    /// The limits that were told and hold on, if a request for others is under way.
-    pub fn limits_told(&self) -> Option<Limits> {
-        match self.this() {
-            Some(pack) => pack.limits,
-            None => None,
-        }
-    }
-
     /// How many days ago a moment is on the clock on the wall. Negative for one to come.
     pub fn days_ago(&self, at: i64) -> i64 {
         let today = crate::clock::day_of(crate::clock::local(self.now.utc, self.now.offset));
@@ -725,9 +700,4 @@ fn band(from: u32, to: u32, does: Does, picked: Option<Mode>, by: Zone, waits: b
         keeps,
         waits: waits && !keeps,
     }
-}
-
-/// Does closing the lid use [`Span::more`]?
-pub fn lid_uses_more(idle: &Idle) -> bool {
-    idle.lid == Lid::Both
 }

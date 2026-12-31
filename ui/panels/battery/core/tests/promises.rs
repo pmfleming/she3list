@@ -18,7 +18,7 @@ use battery_core::levels::{Line, Rule, stop_within};
 use battery_core::model::{
     ANSWER_MS, GONE_MS, Kind, Model, PACKS, PAST_MS, Page, Row, SHOW_MS, WORK_MS,
 };
-use battery_core::past::{POINTS, Range, Recorded, Spot, ago_of};
+use battery_core::past::{POINTS, Range, Recorded, Spot};
 use battery_core::seam::*;
 use battery_core::show::{BatteryEnd, Bottom, ByCharge, ModeEnd, RestEnd, Why, Wish, Word, health};
 use battery_core::text::{LONGEST, shorten};
@@ -54,10 +54,6 @@ fn what_was_not_told_is_not_a_zero() {
     assert_eq!(m.left(), None);
     assert!(m.ahead().is_empty());
     assert_eq!(health(m.this().unwrap()), None);
-    assert_eq!(
-        battery_core::show::energies(m.battery.as_ref().unwrap()),
-        None
-    );
     assert_eq!((m.limits(), m.times()), (None, None));
     assert_eq!(m.mode_end(Mode::Saver), ModeEnd::NotAvailable);
     // The levels are still known, but not which mode was picked.
@@ -1199,7 +1195,7 @@ fn what_no_daemon_can_have_set_is_not_known() {
         told.sleep.reserve = Some(odd);
         let mut m = panel_of(told);
         assert_eq!(m.reserve(), None, "{odd:?}");
-        assert!(!m.is_spared());
+        assert_eq!(m.reserve_guard(), Guard::NotKnown);
         assert!(m.ahead().iter().all(|a| a.mile != Mile::Hibernate));
         m.hold_line(Line::Hibernate);
         assert_eq!(m.draft, None);
