@@ -1939,7 +1939,7 @@ impl Host for Battery {
         match effect {
             Effect::Row(id) => {
                 let row = row_of(*id);
-                let page = self.tabs[id.0 as usize % 7];
+                let page = self.tabs[row_place(row)];
                 return self.turned(row, page).into_iter().collect();
             }
             Effect::Tab(id) => {
