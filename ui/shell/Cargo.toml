@@ -26,6 +26,7 @@ log.workspace = true
 media = { path = "../panels/media" }
 platform = { path = "../platform" }
 sample = { path = "../sample" }
+time-weather = { path = "../panels/time-weather" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

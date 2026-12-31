@@ -142,13 +142,26 @@ mod tests {
 
     #[test]
     fn commands_have_one_name_each() {
-        for text in ["close", "status", "quit", "open media", "toggle sample"] {
+        for text in [
+            "close",
+            "status",
+            "quit",
+            "open media",
+            "toggle time-weather",
+        ] {
             let command = Command::parse(text).unwrap();
             assert_eq!(command.text(), text);
             assert!(text.len() < LONGEST);
         }
         assert_eq!(Command::parse("toggle"), Some(Command::Toggle(0)));
-        for text in ["", "Open", "open nothing", "close media", "open media now"] {
+        for text in [
+            "",
+            "Open",
+            "open nothing",
+            "open time",
+            "close media",
+            "open media now",
+        ] {
             assert_eq!(Command::parse(text), None, "{text}");
         }
     }

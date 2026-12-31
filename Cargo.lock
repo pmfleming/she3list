@@ -5019,6 +5019,7 @@ dependencies = [
  "media",
  "platform",
  "sample",
+ "time-weather",
 ]
 
 [[package]]

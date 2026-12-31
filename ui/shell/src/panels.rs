@@ -13,7 +13,7 @@ use platform::surface::Spec;
 pub type Which = usize;
 
 /// The names by which panels are asked for, in the order of [`Panels`].
-pub const NAMES: [&str; 2] = ["sample", "media"];
+pub const NAMES: [&str; 3] = ["sample", "media", "time-weather"];
 
 /// What is fixed about a panel.
 #[derive(Debug, Clone, Copy)]
@@ -129,10 +129,18 @@ impl Panels {
             button: "Media",
             sign: Sign::Note,
         };
+        let time_weather = About {
+            shortcut: "time-weather",
+            does: "Open or close the time and weather panel",
+            button: "Time and weather",
+            sign: Sign::Clock,
+        };
         let (gear, player) = (cx.new(sample::gear), cx.new(media::pretend));
+        let sky = cx.new(time_weather::pretend);
         let all = [
             one(0, sample, gear, |_, _| {}, heard, cx),
             one(1, media, player, media::opened, heard, cx),
+            one(2, time_weather, sky, time_weather::opened, heard, cx),
         ];
         // As many as there are names.
         let all: [_; NAMES.len()] = all;
