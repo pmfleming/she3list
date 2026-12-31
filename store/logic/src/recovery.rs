@@ -100,7 +100,7 @@ pub fn on_damage(copies: Copies) -> Damage {
 /// name.
 #[contract(
     id = "store.recovery.deleted_as_laid_down",
-    promise = "A database that is replaced is deleted exactly if its namespace may keep nothing, or if a person has chosen to delete it.",
+    promise = "As it is laid down, and as a person is told who is asked, a database that is replaced is deleted exactly if its namespace may keep nothing, or if he chooses to delete it.",
     statement = r#"
         ∀ (c : recovery.Copies) (r : Option recovery.Request),
           recovery.deletes c r = .ok true ↔ c = .Never ∨ r = some .DeleteAndStartEmpty
@@ -286,8 +286,10 @@ pub enum Request {
     /// Delete the old database and begin with an empty one. Only where that is
     /// left to the person, with [`Copies::AskEachTime`].
     DeleteAndStartEmpty,
-    /// Look at the database again. Nothing is replaced, also if it is damaged and
-    /// the namespace takes no snapshots. What was begun is still finished.
+    /// Look at the database again. If it is there, it is not replaced, also if it
+    /// is damaged and the namespace takes no snapshots, and a replacement that
+    /// was begun before and has not touched it is over. If a replacement has
+    /// already removed it, there is nothing to look at, and that is finished.
     TryAgain,
 }
 
@@ -361,10 +363,11 @@ pub fn consider(
     }
 }
 
-/// What a request means for the file.
+/// What a request means for the file, by itself. [`choice_now`] says what holds
+/// if something was begun before.
 #[contract(
     id = "store.recovery.trying_again_replaces_nothing",
-    promise = "Whoever asks to try again gets nothing replaced, whatever is found and whatever the owner has laid down for damage. Only where there never was a database, one is made, and a replacement that has already removed the database is finished.",
+    promise = "To try again is a choice of its own, and it replaces nothing, whatever is found and whatever the owner has laid down for damage. Only where there never was a database, one is made.",
     statement = r#"
         ∃ w, recovery.chosen_by .TryAgain = .ok w ∧
           ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)

@@ -141,10 +141,13 @@ pub struct Registration {
     pub write_cache_kib: u32,
     /// Limit of the values one transaction stores, in bytes.
     pub max_transaction_bytes: u64,
-    /// What the store keeps beside the database: snapshots, by default, and then
-    /// a damaged database waits for a person's choice. Without them it starts
-    /// empty at once. Anything but the default needs a file for each namespace,
-    /// because a snapshot of a shared one holds the data of all of them.
+    /// What the store keeps beside the database, and what it does if that is
+    /// damaged or missing. By default there are snapshots, and a person chooses.
+    /// With [`Copies::AskEachTime`] there are none, and a person chooses as well.
+    /// With [`Copies::OnlyDamaged`] and [`Copies::Never`] there are none, and it
+    /// starts empty at once. Anything but the default needs a file for each
+    /// namespace, because a snapshot of a shared one holds the data of all of
+    /// them.
     ///
     /// Copies of earlier times that this setting does not allow are deleted when
     /// the database is opened.

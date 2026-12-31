@@ -177,8 +177,16 @@ answer. The README has the types and an example. How it was decided:
   too. There is no request for it and no deadline.
 - **Once a person has been asked, nothing is replaced before he has answered**, whatever was
   laid down for damage: not when the file changes, not when the store looks again, and not at
-  the next start. Where damage otherwise starts empty, `she3list.<namespace>.asked` remembers
-  that until the database can be opened again. Before, this held for one look only.
+  the next start. `she3list.<namespace>.asked` remembers that until the database can be opened
+  again, under every setting, because the next version of the service may have another one.
+  Nobody is asked before that file is written: on a full disk, for example, the namespace is
+  `Unavailable`, and the reason says both what is wrong with the database and why there is no
+  question yet. No choice could be carried out then either, because the report of a
+  replacement has to be written before it.
+- **He gets what he was told.** `Broken::deletes` says whether an empty start deletes the old
+  file. The report of the replacement keeps that, and whoever finishes it does exactly that,
+  also if the process was killed and the next version has another setting. What was kept for
+  this reason in a namespace that by now may keep nothing stays until the next replacement.
 - **`TryAgain` is for the person who has put the file back**, and never replaces a database
   that is there. It is also a later choice than the one before it: a replacement that was
   written down and has not touched the file is over then, also for the next process. One that
@@ -194,6 +202,15 @@ answer. The README has the types and an example. How it was decided:
   gets a new name when the file, what is in it, the problem or the snapshot to go back to is
   another one. So nobody replaces a file by answering a question that was about an earlier
   one. Whether something else was written into the file is judged by its length and time.
+- **The same holds after a kill.** The report of a replacement (`.recovering`) says which file
+  it is about, by the same signs. If another one is there at the next look, the choice is over
+  and the question is put again. That includes the new database, once it is in its place: if
+  that is damaged, nobody has chosen anything for it yet.
+- **The report is not trusted with paths.** It names what was moved aside, and a later choice
+  may delete that. Only a name that the store itself gives is accepted: beside the database,
+  its name, `.unreadable-`, a number, and nothing or the ending of a side file. The path is
+  compared as it is written, and no directory is read or emptied through a link. Anything else
+  in a report is left alone, and the reason in the report names it.
 - **A question and its answer never part.** If other processes still have the shared file
   open, both stay until those have closed it, for as long as `open_wait`. If another process
   has taken the namespace, or uses another engine, no choice helps: the question goes away
@@ -235,7 +252,7 @@ is what each of them promises:
 | What starts empty by itself does with the old file | - | keeps it under another name | deletes it | - |
 | `StartEmpty` | keeps the old file under another name | the same | deletes it | keeps it |
 | `DeleteAndStartEmpty` | refused | refused | refused | deletes the old file, and what this recovery had already moved aside |
-| `RestoreSnapshot` | if there is a good one | refused | refused | refused |
+| `RestoreSnapshot` | if there is a good one | only if there is a good one from before | the same | the same |
 | `TryAgain` | looks, and replaces nothing that is there | the same | the same | the same |
 | For | preferences, and all that is not listed on the right | data that can be lost but may be worth a look | data that can be lost: the usage figures of applications | the clipboard's history |
 
@@ -248,7 +265,9 @@ is what each of them promises:
   `OnlyDamaged` promise that as before.
 - `RestoreSnapshot` is offered without the setting too, as long as there are snapshots from
   before. They are deleted once the database is open, and so are, with `Never`, the databases
-  that were set aside.
+  that were set aside. One exception: if a person was told that the old one is kept, and the
+  setting became `Never` before the replacement had ended, that one stays until the next
+  replacement.
 - `Unclear` and `OtherEngine` ask a person everywhere. Nothing says that such a file is
   damaged, so nobody has decided that it may go. A service that has no way to show the
   question goes on without its data until the engine can open the file.
