@@ -462,19 +462,12 @@ impl Writer {
         let _ = live.writer.set(connection.clone());
         let live = Arc::new(live);
         shared.set_live(Some(Arc::clone(&live)));
-        let mut asked = None;
         shared.attend(|inner| {
             inner.open = true;
             inner.broken = None;
             inner.damage = None;
             inner.detail.clear();
-            asked = inner.asked.as_ref().map(|asked| asked.index);
         });
-        if let Some(index) = asked {
-            // Not before: a request that fails brings nothing back.
-            let detail = "the service asked for a recovery";
-            shared.event(index, Event::ReopenRequested, detail);
-        }
         let leave = self.serve(&connection, &live);
         self.announce(Some(&leave));
         shared.set_live(None);
@@ -517,9 +510,6 @@ impl Writer {
                 Next::Tick => {
                     let leave = self.tick(connection, live);
                     next_tick = Instant::now() + self.shared.config.poll;
-                    if leave.is_none() {
-                        self.shared.settle_opened();
-                    }
                     leave
                 }
             };
@@ -588,8 +578,11 @@ impl Writer {
         }
         for index in 0..self.upkeep.len() {
             let (registration, core) = self.registration(index);
-            if lifecycle::wants_preparing(core)
-                && let Some(leave) = self.prepare(connection, index, &registration)
+            // Whoever has answered a question about the file wants his namespace
+            // back, also one that was disabled or fenced before.
+            let asked = self.shared.asked_through(index);
+            if (asked || lifecycle::wants_preparing(core))
+                && let Some(leave) = self.prepare(connection, index, &registration, asked)
             {
                 return Some(leave);
             }
@@ -604,17 +597,44 @@ impl Writer {
         self.tidy(connection)
     }
 
+    /// Make a namespace usable, or say why it is not. With `asked`, somebody
+    /// waits to hear that, and only once it is settled is he told and is the
+    /// namespace brought back: a request that fails brings nothing back.
     fn prepare(
         &mut self,
         connection: &Connection,
         index: usize,
         registration: &Registration,
+        asked: bool,
     ) -> Option<Leave> {
         let shared = Arc::clone(&self.shared);
+        let failed = |waiting: Waiting, detail: String| {
+            let why = Why::Waiting(waiting);
+            shared.settle(Err(Unavailable { why, detail }.into()));
+        };
+        let settled = |event: Event, detail: &str| {
+            if asked {
+                let because = "the service asked for a recovery";
+                shared.event(index, Event::ReopenRequested, because);
+                shared.event(index, Event::OwnershipTaken, because);
+            }
+            shared.event(index, event, detail);
+            if asked {
+                let result = {
+                    let inner = shared.inner();
+                    let slot = &inner.slots[index];
+                    if lifecycle::usable(slot.core) {
+                        Ok(())
+                    } else {
+                        Err(slot.unavailable().into())
+                    }
+                };
+                shared.settle(result);
+            }
+        };
         let fault = shared.inner().slots[index].fault.clone();
         if let Some(fault) = fault {
-            let event = Event::Rejected(Refusal::RegistrationInvalid);
-            shared.event(index, event, &fault);
+            settled(Event::Rejected(Refusal::RegistrationInvalid), &fault);
             return None;
         }
         if self.upkeep[index].ownership.is_none() {
@@ -623,14 +643,17 @@ impl Writer {
                 Ok(None) => {
                     let detail = "another process writes this namespace";
                     shared.event(index, Event::OwnershipRefused, detail);
+                    if asked {
+                        failed(Waiting::OwnedElsewhere, detail.into());
+                    }
                     return None;
                 }
                 Err(error) => {
-                    shared.event(
-                        index,
-                        Event::FileClosed(Waiting::Unavailable),
-                        &error.to_string(),
-                    );
+                    let detail = error.to_string();
+                    shared.event(index, Event::FileClosed(Waiting::Unavailable), &detail);
+                    if asked && shared.overdue() {
+                        failed(Waiting::Unavailable, detail);
+                    }
                     return None;
                 }
             }
@@ -641,15 +664,23 @@ impl Writer {
             "the namespace is being prepared",
         );
         let deadline = Instant::now() + shared.config.migration_limit;
-        match namespaces::prepare(
-            connection,
-            registration,
-            (&shared.layout, shared.config.busy_wait),
-            deadline,
-        ) {
-            Ok(()) => shared.event(index, Event::Prepared, ""),
+        let faults = &shared.config.faults;
+        let prepared = faults
+            .fail(Fault::PrepareBusy)
+            .and_then(|()| faults.fail(Fault::PrepareErrs))
+            .map_err(NotPrepared::Later)
+            .and_then(|()| {
+                namespaces::prepare(
+                    connection,
+                    registration,
+                    (&shared.layout, shared.config.busy_wait),
+                    deadline,
+                )
+            });
+        match prepared {
+            Ok(()) => settled(Event::Prepared, ""),
             Err(NotPrepared::Rejected(refusal, detail)) => {
-                shared.event(index, Event::Rejected(refusal), &detail);
+                settled(Event::Rejected(refusal), &detail);
             }
             Err(NotPrepared::Later(error)) => {
                 if let Some(reason) = error.alarm() {
@@ -659,6 +690,9 @@ impl Writer {
                 // could not be closed needs a new connection.
                 let detail = error.to_string();
                 shared.event(index, Event::FileClosed(Waiting::Unavailable), &detail);
+                if asked && shared.overdue() {
+                    failed(Waiting::Unavailable, detail.clone());
+                }
                 if engine::in_transaction(connection) || error != EngineError::Busy {
                     return Some(Leave::Reopen(detail));
                 }

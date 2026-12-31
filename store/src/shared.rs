@@ -400,26 +400,13 @@ impl Shared {
         }
     }
 
-    /// The database is open, and every namespace in it that could be prepared is.
-    /// That is what somebody has asked for, if his own is one of them. If it may
-    /// become one at the next tick, he hears then.
-    pub(crate) fn settle_opened(&self) {
-        let result = {
-            let inner = self.inner();
-            let Some(asked) = &inner.asked else { return };
-            let slot = &inner.slots[asked.index];
-            match slot.core.state {
-                _ if lifecycle::usable(slot.core) => Ok(()),
-                State::Waiting(waiting)
-                    if waiting != Waiting::OwnedElsewhere
-                        && asked.since.elapsed() <= self.config.open_wait =>
-                {
-                    return;
-                }
-                _ => Err(slot.unavailable().into()),
-            }
-        };
-        self.settle(result);
+    /// Whether a request that came through this namespace is not settled yet.
+    pub(crate) fn asked_through(&self, index: usize) -> bool {
+        let inner = self.inner();
+        inner
+            .asked
+            .as_ref()
+            .is_some_and(|asked| asked.index == index)
     }
 
     /// Tell whoever has asked for something how it ended.

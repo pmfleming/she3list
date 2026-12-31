@@ -778,6 +778,54 @@ async fn a_fence_is_lifted_only_by_a_request_that_succeeds() {
     assert_eq!(bodies(&handle, "alpha").await, ["perhaps"]);
 }
 
+/// The file can be opened, but the namespace cannot be prepared: another process
+/// has the file for too long, or damage is met. Then the request has failed, and
+/// the fence stays, also when the namespace could be prepared later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fence_stays_if_the_namespace_cannot_be_prepared() {
+    for fault in [Fault::PrepareBusy, Fault::PrepareErrs] {
+        let root = tempfile::tempdir().unwrap();
+        let faults = Faults::default();
+        let mut config = config(root.path()).with_faults(&faults);
+        config.open_wait = Duration::from_secs(1);
+        let store = Store::start(config, alpha());
+        let handle = ready(&store, "alpha").await;
+        faults.once(Fault::CommitUnheard);
+        let uncertain = add(&handle, "alpha", "perhaps").await;
+        assert!(matches!(uncertain, Err(store::WriteError::Uncertain(_))));
+        until("the file is open again", || store.health().open).await;
+
+        (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+        store.request_check("a look").unwrap();
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::Unclear);
+        faults.always(fault);
+        let namespace = store.namespace("alpha");
+        let failed = namespace.recover(found.found_ms, Request::TryAgain).await;
+        assert!(
+            matches!(
+                failed,
+                Err(NotDone::Unavailable(_) | NotDone::StillBroken(_))
+            ),
+            "{fault:?}: {failed:?}"
+        );
+        assert_eq!(namespace.state(), Some(State::Fenced), "{fault:?}");
+        faults.clear();
+        if fault == Fault::PrepareErrs {
+            // Damage was met again and again in a sound file, so this process
+            // does not open it any more by itself.
+            continue;
+        }
+        until("the file is open again", || store.health().open).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(namespace.state(), Some(State::Fenced), "{fault:?}");
+
+        namespace.reopen();
+        let handle = ready(&store, "alpha").await;
+        assert_eq!(bodies(&handle, "alpha").await, ["perhaps"]);
+    }
+}
+
 /// Nobody has to do anything if the engine only failed for a while. The store
 /// looks again by itself, less and less often.
 #[tokio::test(flavor = "multi_thread")]

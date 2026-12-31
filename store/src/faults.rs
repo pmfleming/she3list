@@ -13,6 +13,10 @@ pub enum Fault {
     CheckErrs,
     /// The engine panics while the file is opened for use.
     OpenPanics,
+    /// Another process has the file while a namespace is being prepared.
+    PrepareBusy,
+    /// Damage is met while a namespace is being prepared.
+    PrepareErrs,
     /// The process dies in a recovery, when one of the old files was moved aside
     /// or deleted and the others were not.
     RecoveryPanicsBetweenFiles,
@@ -106,7 +110,10 @@ impl Faults {
             | Fault::OpenPanics
             | Fault::RecoveryPanicsHalfway
             | Fault::RecoveryPanicsAtTheEnd => panic!("{message}"),
-            Fault::Damage | Fault::CheckErrs => EngineError::Unreadable(message),
+            Fault::Damage | Fault::CheckErrs | Fault::PrepareErrs => {
+                EngineError::Unreadable(message)
+            }
+            Fault::PrepareBusy => EngineError::Busy,
             _ => EngineError::Other(message),
         })
     }
