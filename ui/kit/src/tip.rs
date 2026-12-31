@@ -30,7 +30,8 @@ impl Render for Tip {
                 .bg(colours.tip)
                 .text(text::TIP)
                 .text_color(colours.on_tip)
-                .child(self.text.clone())
+                // A name that was cut stands here whole, in as many lines as it needs.
+                .child(div().max_w(px(420.)).child(self.text.clone()))
                 .children(self.key.clone()),
         )
     }
