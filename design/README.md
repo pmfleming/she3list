@@ -1,0 +1,42 @@
+# Design data
+
+| Path | What it is |
+|---|---|
+| `tokens.toml` | Colours, type, spacing, corners, elevation, motion and sizes. The only source: `ui/kit/build.rs` generates `kit::tokens` from it. |
+| `icons/sign/` | Line signs on a 24-unit grid, stroke 2, for settings and actions. Drawn in the colour of the text beside them. |
+| `icons/art/` | Flat coloured pictures on a 32-unit grid, for things. Drawn as they are. |
+| `font/` | Roboto Flex and its licence. |
+
+A file name becomes a Rust name: `icons/sign/n-off.svg` is `Sign::NOff`.
+
+**Only tokens, kit styling and icons belong here.** The design they come from is
+kept outside the repository because its pages were drawn with real data. Never
+copy a page, a picture of a page, or any text from it.
+
+## Where the parts come from
+
+### Font
+
+`font/RobotoFlex.ttf` is Roboto Flex 3.200, copyright The Roboto Flex
+Project Authors, <https://github.com/googlefonts/roboto-flex>. Licence: SIL Open
+Font License 1.1, in `font/OFL.txt`. The file is byte for byte the one nixpkgs
+packages as `roboto-flex` 3.200 (SHA-256 `a55c1e67…195825e`). "Roboto" is a
+trademark of Google.
+
+### Icons
+
+The design folder does not say who drew its icons, so this is what a comparison
+could establish. On 31 December 2026 every icon was compared, as geometry, with
+17,597 icons of Lucide 1.97.0, Tabler 3.65.0, Feather 4.29.2, Heroicons 2.2.0,
+Phosphor 2.1.1 and Iconoir 7.12.2.
+
+| Icons | Finding |
+|---|---|
+| `arrow`, `cross`, `up`, `down`, `plus`, `minus` | The same lines as Lucide (ISC licence) and Tabler (MIT licence). They are two or three straight strokes each. |
+| All others | No copy of an icon in those six sets. The nearest ones show the same subject with other lines. |
+
+**Origin not established: every icon except those six.** The likely origin is
+that they were drawn for this design, because its rules ask for that, but no
+record says so. The owner should confirm it before the repository is published.
+Material Symbols was not compared: its icons are filled outlines, not strokes, so
+the method does not apply.

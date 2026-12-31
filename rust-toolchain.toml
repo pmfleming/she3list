@@ -1,0 +1,7 @@
+# The newest stable release that the locked rust-overlay knows. `nix flake
+# update rust-overlay` moves it. The oldest that works is `rust-version` in
+# Cargo.toml, set by GPUI.
+[toolchain]
+channel = "stable"
+profile = "minimal"
+components = ["rustfmt", "clippy", "rust-src"]

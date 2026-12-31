@@ -1,0 +1,37 @@
+# Stands alone until it is merged into the she3list workspace. The members
+# already lie at their paths there.
+[workspace]
+resolver = "3"
+members = ["ui/platform", "ui/kit", "ui/gallery"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/pmfleming/she3list"
+rust-version = "1.100"
+
+[workspace.dependencies]
+anyhow = "1"
+futures = "0.3"
+# The project follows upstream: requirements are ordinary ones and Cargo.lock
+# records what was built. See "Upgrading" in ui/README.md.
+gpui = { version = "0.3", default-features = false, features = ["wayland", "font-kit"] }
+gpui_platform = { version = "0.3", default-features = false, features = ["wayland"] }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = "warn"
+undocumented_unsafe_blocks = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
