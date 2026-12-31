@@ -196,8 +196,8 @@ impl Seat {
         });
         if self.used {
             let at = (disc.0 + 18., disc.1 + 18.);
-            marks.push(Mark::Disc(at, 7., ground.unwrap_or(colours.card)));
-            marks.push(Mark::Disc(at, 5., colours.ok));
+            marks.push(Mark::Disc(at, 5., ground.unwrap_or(colours.card)));
+            marks.push(Mark::Disc(at, 3., colours.ok));
         }
         let x = left + 4. + DISC + 8.;
         let room = left + width - 4. - x;
