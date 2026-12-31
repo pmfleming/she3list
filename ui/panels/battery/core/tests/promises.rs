@@ -1266,3 +1266,58 @@ fn an_answer_of_another_kind_is_none() {
     m.hear(after(10), News::Past { ask, points });
     assert!(m.is_busy(Kind::Used) && m.past == past);
 }
+
+/// `battery.ask.offered`: what the next moment would drop is not taken.
+#[test]
+fn nothing_is_held_that_is_not_there() {
+    let mut told = told();
+    told.battery = None;
+    let mut m = panel_of(told);
+    m.hold_moment();
+    assert_eq!(m.draft, None);
+    m.hold_line(Line::Hibernate);
+    assert_eq!(m.draft, None);
+    let calibrates = Some(Phase::Draining);
+    let mut m = panel_of(told_with(|it| it.packs[0].calibrates = calibrates));
+    m.hold_line(Line::Stop);
+    assert_eq!(m.draft, None);
+}
+
+/// `battery.ask.offered`: the line of the energy goes with the energy.
+#[test]
+fn a_row_of_the_energy_is_not_held_without_the_energy() {
+    let mut m = panel();
+    let turn = m.turn_to(start(), Row::Battery, Page::Used);
+    let used = Used::Apps {
+        total: 9_000,
+        sure: Sure::High,
+        apps: vec![app("Tidewater", 5_000)],
+    };
+    let ask = number(&turn);
+    m.hear(after(10), News::Used { ask, used });
+    m.hold_app();
+    assert!(m.draft.is_some());
+    // It is old, and is asked for again.
+    let due = m.sums_at().unwrap() - start().ms;
+    let ask = number(&m.pass(after(due)));
+    m.hear(after(due + 10), answer(ask, Reply::Refused));
+    assert_eq!(m.draft, None);
+}
+
+/// `battery.past.walk`: the way ahead has fewer places at once when a level is taken off it.
+#[test]
+fn the_marker_is_on_the_way_ahead_when_that_gets_shorter() {
+    let mut m = panel();
+    m.look_back(Range::Day);
+    m.hold_moment();
+    for _ in 0..m.places() {
+        m.key(Key::Right, false);
+    }
+    let mut fewer = levels();
+    (fewer.low.on, fewer.critical.on) = (false, false);
+    m.wish(start(), Wish::Levels(fewer));
+    let Some(Draft::Moment(place)) = m.draft else {
+        panic!("a place")
+    };
+    assert_eq!(place, m.places() - 1);
+}

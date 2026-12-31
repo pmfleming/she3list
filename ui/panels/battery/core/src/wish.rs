@@ -481,6 +481,8 @@ impl Model {
             }
             self.begin(want, &mut turn);
         }
+        // The levels that were asked for lie elsewhere on the way ahead, or not on it.
+        self.settle_draft();
         turn
     }
 

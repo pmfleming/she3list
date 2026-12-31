@@ -249,7 +249,6 @@ impl Model {
             News::Past { ask, points } => {
                 if self.take_answer(ask, Kind::Past).is_some() {
                     self.past = Some(believe_past(&points, self.now.utc));
-                    self.settle_draft();
                 }
             }
             News::Used { ask, used } => {
@@ -257,7 +256,6 @@ impl Model {
                     if let Want::Used(period) = errand.ask.want {
                         self.used = Some((period, used));
                         self.used_at = Some(self.now.ms);
-                        self.settle_draft();
                         self.look_at_sums(&mut turn);
                     }
                 }
@@ -272,6 +270,8 @@ impl Model {
                 }
             }
         }
+        // Whatever it was, what is in the hand may be gone with it.
+        self.settle_draft();
         turn
     }
 
@@ -393,7 +393,6 @@ impl Model {
             }
         }
         self.look_at_sums(turn);
-        self.settle_draft();
     }
 
     /// The pack and the row that are shown exist.

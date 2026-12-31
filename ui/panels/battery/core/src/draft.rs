@@ -248,9 +248,13 @@ impl IdleDraft {
 }
 
 impl Model {
-    /// Takes the point of the history that is now.
+    /// Takes the point of the history that is now. Without a battery there is no history.
     pub fn hold_moment(&mut self) {
-        self.draft = Some(Draft::Moment(self.present_place()));
+        self.draft = if self.battery.is_some() {
+            Some(Draft::Moment(self.present_place()))
+        } else {
+            None
+        };
     }
 
     /// Takes the first line of the energy, if there is one.
@@ -261,17 +265,17 @@ impl Model {
         };
     }
 
-    /// Takes one of the limits.
+    /// Takes one of the limits. While the battery is calibrated they are not in use.
     pub fn hold_limits(&mut self, stops: bool) {
         self.draft = match self.limits() {
-            Some(limits) => Some(Draft::Limits(LimitsDraft {
+            Some(limits) if !self.is_calibrating() => Some(Draft::Limits(LimitsDraft {
                 stops,
                 resume: Some(limits.resume),
                 stop: Some(limits.stop),
                 fresh: true,
                 before: (limits.resume, limits.stop),
             })),
-            None => None,
+            _ => None,
         };
     }
 
