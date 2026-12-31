@@ -1,0 +1,16 @@
+[package]
+name = "shelllist-update-store"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+[dependencies]
+anyhow = "1"
+futures = "0.3"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+rustix = { version = "1", features = ["fs", "process", "net"] }
+shelllist-update-status = { path = "../shelllist-update-status" }
+turso = { version = "=0.8.3", default-features = false }
+[dev-dependencies]
+tempfile = "3"
