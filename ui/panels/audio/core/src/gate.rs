@@ -81,9 +81,20 @@ impl Model {
         self.unsure_gates = left;
     }
 
+    /// Is it being opened? Then it may be open at any moment, before a message says so.
+    fn is_opening(&self, id: ThingId) -> bool {
+        match self.turning {
+            Some(turning) => turning.open && turning.id == id,
+            None => false,
+        }
+    }
+
     /// How a microphone stands. Not here is not shut either, but nobody asks.
     pub fn gate(&self, id: ThingId) -> Gate {
         if self.is_gate_unsure(id) {
+            return Gate::Unsure;
+        }
+        if self.is_opening(id) && self.muted(id) != Some(false) {
             return Gate::Unsure;
         }
         match self.muted(id) {

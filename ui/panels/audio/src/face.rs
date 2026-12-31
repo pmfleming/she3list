@@ -357,7 +357,7 @@ impl Audio {
         }
     }
 
-    fn scene_of(&self, thing: &Thing) -> Scene {
+    pub(crate) fn scene_of(&self, thing: &Thing) -> Scene {
         let model = &self.model;
         let word = |word: &'static str| self.words.say(word);
         let about = self.about();

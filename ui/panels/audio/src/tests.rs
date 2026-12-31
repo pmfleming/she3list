@@ -10,6 +10,7 @@ use std::time::Duration;
 use audio_core::model::{Doing, Goes, Thing};
 use audio_core::seam::{Ask, Goal, Kind, News, Reply, Setting, Want};
 use frame::PanelView;
+use frame::Looks as _;
 use gpui::{
     AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
     VisualTestContext, point, px, size,
@@ -553,6 +554,22 @@ fn the_switch_over_the_list_acts_at_once() {
     assert_eq!(desk.asked(), [(String::new(), Want::Shut)]);
     desk.wait(600);
     assert_eq!(desk.says(), "Laptop microphone shut");
+}
+
+/// The switch, the row, the picture and the search all say the same: nobody knows yet.
+#[test]
+fn nothing_shows_a_microphone_as_shut_while_it_opens() {
+    let mut desk = Desk::open();
+    desk.choose("Laptop microphone").keys("enter alt-w");
+    desk.look(|view| {
+        let audio = view.panel();
+        assert_eq!(audio.command(GATE).on, None);
+        let gate = audio.scene_of(audio.model.this().unwrap()).gate.unwrap();
+        assert_eq!((gate.open, &gate.word[..]), (None, "Opening"));
+        assert_eq!(picture::through(&gate), flow::Flow::Unsure);
+    });
+    desk.wait(600);
+    assert_eq!(desk.look(|view| view.panel().model.is_open()), Some(true));
 }
 
 #[test]

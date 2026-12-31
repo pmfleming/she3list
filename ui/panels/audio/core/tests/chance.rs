@@ -894,10 +894,6 @@ proptest! {
                 }
                 desk.asked.push(ask);
             }
-            // While one opens it says so.
-            if m.turning.is_some_and(|it| it.open) {
-                continue;
-            }
             for (name, open) in MICROPHONES.iter().zip(desk.open) {
                 let shut = m.gate(id_of(&m, name)) == Gate::Shut;
                 prop_assert!(!shut || !open, "after {step:?}: {name} is open");

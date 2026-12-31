@@ -404,6 +404,25 @@ fn an_answer_alone_does_not_make_a_microphone_shut() {
     assert_eq!(said(&turn), Some(&Word::Shut(text("Desk"), 0)));
 }
 
+/// `audio.mic.known`: from the request on it may be open.
+#[test]
+fn a_microphone_that_is_being_opened_is_not_called_shut() {
+    let mut m = panel();
+    let id = id_of(&m, "Desk");
+    let open = m.wish(at(1), Wish::Gate);
+    assert_eq!((m.gate(id), m.is_open()), (Gate::Unsure, None));
+    assert_eq!(m.gate(id_of(&m, "Buds ear")), Gate::Shut);
+    done(&mut m, 2, &open);
+    assert_eq!((m.gate(id), m.is_open()), (Gate::Unsure, None));
+    tell(&mut m, 3, with(room(), "Desk", |it| it.muted = Some(false)));
+    assert_eq!((m.gate(id), m.is_open()), (Gate::Open, Some(true)));
+    // If it is refused, it is as it was.
+    let mut m = panel();
+    let open = m.wish(at(1), Wish::Gate);
+    m.hear(at(2), &answer(only(&open).number, Reply::Refused));
+    assert_eq!((m.gate(id), m.is_open()), (Gate::Shut, Some(false)));
+}
+
 /// `audio.mic.known`: what is said of the level of a microphone does not call it shut while
 /// nobody knows.
 #[test]
