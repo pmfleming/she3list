@@ -19,6 +19,9 @@ pub struct NamespaceHealth {
     pub queued_bytes: u64,
     /// Since this process started.
     pub counts: Counts,
+    /// How often the namespace has become ready since this process started, see
+    /// [`crate::Ready::opening`].
+    pub openings: u64,
 }
 
 /// One database file that this process uses.
@@ -91,6 +94,7 @@ fn of_namespaces(shared: &Shared) -> Vec<NamespaceHealth> {
             queued: slot.queue.len(),
             queued_bytes: slot.bytes,
             counts: slot.counts,
+            openings: slot.openings,
         })
         .collect()
 }

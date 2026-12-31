@@ -36,6 +36,7 @@ fn writer_died() -> WriteError {
 pub struct Ready {
     shared: Arc<Shared>,
     index: usize,
+    opening: u64,
 }
 
 fn unregistered() -> Unavailable {
@@ -61,6 +62,7 @@ impl Namespace {
         Ok(Ready {
             shared: Arc::clone(shared),
             index,
+            opening: slot.openings,
         })
     }
 
@@ -149,6 +151,15 @@ impl Namespace {
 }
 
 impl Ready {
+    /// Which opening this is: one more each time the namespace has become ready
+    /// in this process, for whatever reason, also when it comes back by itself
+    /// and nobody saw it gone. The database may be another one then, older or
+    /// empty. So a service that keeps rows in memory notes this number when it
+    /// reads them, and reads them again when it sees another one.
+    pub fn opening(&self) -> u64 {
+        self.opening
+    }
+
     /// The directory for large contents, if it was asked for
     /// ([`crate::Registration::with_contents`]). Only this user can read it, and it is
     /// there whenever this handle works.

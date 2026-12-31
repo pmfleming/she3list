@@ -632,3 +632,38 @@ async fn a_move_that_is_over(reported: bool) {
     assert_eq!(record.bad_snapshots, [] as [PathBuf; 0]);
     assert!(beside(".unreadable-5").exists() && !beside(".moving").exists());
 }
+
+/// A service can tell that its namespace was opened anew, also if it never saw
+/// it gone. Ordinary work does not look like that.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_opening_has_a_number() {
+    let test = test_store(alpha());
+    let store = &test.store;
+    let first = ready(store, "alpha").await;
+    assert_eq!(first.opening(), 1);
+    let handle = first.clone();
+    add(&handle, "alpha", "one").await.unwrap();
+    add(&handle, "alpha", "one").await.unwrap_err();
+    assert_eq!(ready(store, "alpha").await.opening(), 1);
+    let later = |number: u64| {
+        until("it is opened again", move || {
+            let ready = store.namespace("alpha").ready();
+            ready.is_ok_and(|ready| ready.opening() == number)
+        })
+    };
+    // The same database.
+    store.request_check("a look").unwrap();
+    later(2).await;
+    // After an uncertain write.
+    test.faults.once(Fault::CommitUnheard);
+    let uncertain = add(&handle, "alpha", "three").await;
+    assert!(matches!(uncertain, Err(store::WriteError::Uncertain(_))));
+    store.namespace("alpha").reopen();
+    later(3).await;
+    // Another database, that somebody has put there.
+    test.break_database("alpha").await;
+    choose(store, "alpha", Request::StartEmpty).await;
+    later(4).await;
+    assert_eq!(store.health().namespaces[0].openings, 4);
+    assert_eq!(first.opening(), 1);
+}
