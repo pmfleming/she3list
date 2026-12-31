@@ -630,8 +630,8 @@ fn what_a_daemon_would_not_take_is_not_sent() {
 fn a_daemon_that_ends_every_connection_is_not_besieged() {
     let place = Place::new();
     let listener = place.listen();
-    // Before the client, whose first attempt may come before the next line here runs. Its
-    // clock starts later than this one, so the pauses are never measured too short.
+    // Before the client, which counts whole milliseconds from its own start. From any later
+    // moment the pauses can measure up to one millisecond less.
     let begun = Instant::now();
     let _client = place.client();
     // After pauses of 100, 200, 400 and 800 milliseconds.
