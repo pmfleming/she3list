@@ -51,7 +51,7 @@ impl Default for DevicePolicyFile {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 /// Minimal persisted observations used to restore adapter power and connections.
 /// Kept independent of presentation snapshots to avoid a policy/model dependency cycle.
 pub struct RuntimeState {
@@ -203,8 +203,33 @@ impl ManagementStore {
     }
 
     pub fn remember_snapshot(&self, snapshot: impl Into<RuntimeState>) {
-        let runtime = snapshot.into();
+        self.remember(&mut self.runtime_lock(), snapshot.into());
+    }
+
+    /// To be called before BlueZ is asked: nobody may be there any more to hear its answer,
+    /// and the next start must not undo what was asked.
+    pub fn expect_power(&self, adapter_keys: &[String], powered: bool) {
         let mut current = self.runtime_lock();
+        let mut runtime = current.clone();
+        let power = adapter_keys.iter().map(|key| (key.clone(), powered));
+        runtime.adapter_power.extend(power);
+        self.remember(&mut current, runtime);
+    }
+
+    /// The same for the end of a connection.
+    pub fn expect_disconnected(&self, device_key: &str) {
+        let mut current = self.runtime_lock();
+        let mut runtime = current.clone();
+        runtime
+            .connected_device_keys
+            .retain(|key| key != device_key);
+        self.remember(&mut current, runtime);
+    }
+
+    fn remember(&self, current: &mut RuntimeState, runtime: RuntimeState) {
+        if *current == runtime {
+            return;
+        }
         if let Some(path) = &self.runtime_path
             && let Err(error) = state::write_json(path, &runtime, "Bluetooth runtime state")
         {

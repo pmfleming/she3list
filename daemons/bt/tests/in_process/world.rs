@@ -326,6 +326,13 @@ impl World {
         count
     }
 
+    /// What the daemon restores when it starts.
+    pub fn remembered(&self) -> serde_json::Value {
+        let file = self.home.join(".local/state/bt-daemon/runtime-state.json");
+        let text = std::fs::read_to_string(file).unwrap_or("null".into());
+        serde_json::from_str(&text).unwrap()
+    }
+
     /// The files that came or are to come.
     pub fn downloads(&self) -> usize {
         std::fs::read_dir(self.home.join("Downloads")).map_or(0, Iterator::count)

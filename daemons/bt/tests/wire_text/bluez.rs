@@ -97,7 +97,7 @@ pub struct Adapter {
     held: Held,
     address: &'static str,
     alias: Mutex<String>,
-    powered: bool,
+    powered: Mutex<bool>,
     discoverable: bool,
     pairable: bool,
     discoverable_timeout: u32,
@@ -155,11 +155,12 @@ impl Adapter {
     }
     #[zbus(property)]
     fn powered(&self) -> bool {
-        self.powered
+        *lock(&self.powered)
     }
     #[zbus(property)]
-    fn set_powered(&mut self, value: bool) {
-        self.powered = value;
+    async fn set_powered(&self, value: bool) {
+        *lock(&self.powered) = value;
+        self.held.pass("Powered").await;
     }
     #[zbus(property)]
     fn discoverable(&self) -> bool {
@@ -280,6 +281,7 @@ impl Device {
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> Result<(), Error> {
         lock(&self.link).connected = false;
+        self.radio.held.pass("Disconnect").await;
         Self::disconnected(&emitter, "org.bluez.Reason.Local", "Connection terminated").await?;
         Ok(self.connected_changed(&emitter).await?)
     }
@@ -402,7 +404,7 @@ pub async fn serve(bus: zbus::connection::Builder<'_>, radio: &Radio) -> Connect
         held: radio.held.clone(),
         address,
         alias: Mutex::new(alias.into()),
-        powered,
+        powered: Mutex::new(powered),
         discoverable: false,
         pairable: true,
         discoverable_timeout: 180,

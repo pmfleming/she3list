@@ -327,6 +327,62 @@ fn the_radio_switch_is_that_of_the_config() {
     );
 }
 
+/// BlueZ has switched an adapter off and ended a connection, and not yet said so when the
+/// daemon stops. The next daemon does not bring back what the caller wanted gone.
+#[test]
+fn what_was_asked_before_a_stop_is_not_undone_by_the_next_start() {
+    alone(
+        "what_was_asked_before_a_stop_is_not_undone_by_the_next_start",
+        async |world| {
+            *world.radio.connects.lock().unwrap() = bluez::Connects::Well;
+            let mut daemon = Daemon::start(&world).await;
+            let (study, lantern) = (daemon.study(), daemon.lantern());
+            let switch = |powered| SetPowered {
+                adapter_key: Some(study.clone()),
+                powered,
+            };
+            let on_the_lantern = |operation| DeviceOperationParams {
+                key: lantern.clone(),
+                operation,
+            };
+            let connection = on_the_lantern(DeviceOperation::Connect {
+                power_on: Param::default(),
+                trust: Param::default(),
+                wait_for_services: Param::default(),
+            });
+            ask::<OperateDevice>(&mut daemon.caller, &connection)
+                .await
+                .unwrap();
+            until("the connection", async || {
+                world.remembered()["connected_device_keys"] == json!([lantern])
+            })
+            .await;
+            assert_eq!(world.remembered()["adapter_power"][&study], true);
+
+            for method in ["Disconnect", "Powered"] {
+                world.radio.held.hold(method);
+            }
+            let end = on_the_lantern(DeviceOperation::Disconnect {});
+            ask::<OperateDevice>(&mut daemon.caller, &end)
+                .await
+                .unwrap();
+            let request = ClientMessage::call::<Power>("2", &switch(false), None).unwrap();
+            tell(&mut daemon.caller, &request).await;
+            for method in ["Disconnect", "Powered"] {
+                world.is_held(method).await;
+            }
+            daemon.stop().await;
+            world.radio.held.release();
+
+            assert_eq!(world.remembered()["connected_device_keys"], json!([]));
+            let next = Daemon::start(&world).await;
+            let adapters = &mut next.snapshot.adapters.iter();
+            assert!(!adapters.find(|it| it.key == study).unwrap().powered);
+            next.stop().await;
+        },
+    );
+}
+
 /// A device offers a file, and nobody has answered when the daemon stops. The place that
 /// was kept for the file is free again.
 #[test]
