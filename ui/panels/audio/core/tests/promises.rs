@@ -1075,6 +1075,19 @@ fn seven_have_a_seat() {
     assert_eq!(seen(9, 1, Some(4)), (1, 7, 1));
 }
 
+/// `audio.ask.offered`: sound is sent only where it can come out.
+#[test]
+fn a_program_goes_only_to_an_output() {
+    let mut m = panel();
+    let radio = id_of(&m, "Radio");
+    let gone = ThingId(900);
+    for to in [id_of(&m, "Desk"), id_of(&m, "Web"), gone] {
+        let turn = m.pull(at(1), radio, to);
+        assert_eq!(said(&turn), Some(&Word::Why(Why::NoOutput)));
+        assert_eq!((turn.asks, &m.errand), (vec![], &None));
+    }
+}
+
 /// Where a program can go, and what would move.
 #[test]
 fn a_program_can_wait_for_what_is_not_here() {

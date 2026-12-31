@@ -452,9 +452,12 @@ impl Model {
         let (key, to) = match goes {
             Goes::Follows => (None, Vec::new()),
             Goes::To(output) => match self.thing(output) {
-                Some(thing) => (Some(copy(&thing.told.key)), copy(&thing.told.name)),
-                None => {
-                    turn.say(Word::Why(Why::Nothing));
+                Some(thing) if thing.told.kind == Kind::Output => {
+                    (Some(copy(&thing.told.key)), copy(&thing.told.name))
+                }
+                // It has gone, or it is nothing that sound comes out of.
+                _ => {
+                    turn.say(Word::Why(Why::NoOutput));
                     return;
                 }
             },
