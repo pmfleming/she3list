@@ -120,14 +120,24 @@ bounds:
 
 | What | At most |
 |---|---|
-| outputs, and microphones | 40 of each. The one in use is always among them. |
+| outputs, and microphones | 40 of each, empty sockets among them. The one in use is always one of the 40. |
 | programs | 120 |
 | a name, a title | 200 letters, then "…" |
 | a key | 1000 letters. A thing with a longer one is only counted. |
 
-What is told first is kept. The rest has no row and is not found by the search; the heading
-says how many there are: "120 of 10002". An open microphone among the rest counts for the
-switch, which shuts it with all others.
+If there are more, they are kept in this order, and of each group the ones that are told
+first:
+
+1. the device in use;
+2. a microphone that is open or may be, and a program that plays or listens;
+3. all others;
+4. empty sockets.
+
+The rest has no row and is not found by the search; the heading says how many there are:
+"120 of 10002". An open microphone among the rest counts for the switch, which shuts it with
+all others, also if none has a row. A program that listens to a microphone without a row "may
+hear you": it is never said to hear nothing. Of a kind of which some had no row it is not
+said that a device came: it may only have got a row.
 
 ### The page
 
@@ -216,7 +226,8 @@ that everything on it stays in sight. The hand works on it in the same way.
 A level is heard while it is moved: all that is quieter, and what is louder by up to 30%.
 **More than 30% louder in one move is not asked for until Enter is pressed or the pointer
 lets go.** The 30% are counted from the level that was asked for last, or told if nothing is
-on its way. So a slow pull and the arrows are heard all the way, and End, a number that was
+on its way. If the daemon has answered and then tells something quieter, somebody else has
+set that, and they are counted from there. So a slow pull and the arrows are heard all the way, and End, a number that was
 typed and a press far away are not. Until then it looks like a typed level: the bright wave
 stays at what is heard, a dashed one is at the new level with its number, and the line says
 "Much louder · Enter sets 100%", or "let go to set 100%". What waits never goes off by
@@ -228,6 +239,10 @@ muted has the level that it keeps.
 
 A key that is held does not run away from a slow daemon: a step that would lead more than
 30% above what was asked last is not done, and the line says why.
+
+If Enter cannot set a level because something else is under way for the same thing, such as
+its mute, the level is not kept, and the line says so: "100% not set · Sound on for Laptop
+speaker: wait".
 
 Moving the level of an output or a program ends its
 mute; that of a microphone does not open it. Typing does not change anything before Enter.
@@ -374,20 +389,27 @@ Each is named by its test in `core/tests/promises.rs`; those marked P are also t
 random events in `core/tests/chance.rs`. Those marked D are about the drawing and are
 tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without a window.
 
+The named tests are the proof; the random ones look for what nobody thought of. They do not
+notice every fault. With one rule taken out at a time, these were not noticed in ten runs,
+and only the named test holds them: that a microphone which was to be *shut* stays in doubt
+when it is told again; that every opening is remembered whose microphone went, not only the
+last; that a daemon which is not whole may open another microphone while it tells of both;
+and that the 30% are counted from a quieter level that is told after the answer.
+
 | Name | Promise | |
 |---|---|---|
 | `audio.level.unknown` | A level that was not told, or cannot be true, is shown as not known, never as 0. | P |
 | `audio.level.range` | The panel never asks for less than 0% or more than 100%. | P |
 | `audio.level.step` | A step is 5%, and 1% with Shift. Louder never makes it quieter and quieter never louder, also above 100%. | P |
 | `audio.level.leap` | No request makes anything louder by more than 30% than the level that was asked last, or told, unless Enter was pressed, the pointer let go, or what was there before is brought back. | P |
-| `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. | P |
+| `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. If Enter cannot do that now, it is said that the level is not set. | P |
 | `audio.level.hand` | What the daemon tells does not move a level that the hand has moved. One that was only taken follows. | P |
 | `audio.level.back` | Escape asks for the level and the mute that were there before, or for those that somebody else has set since. A level that was above 100% comes back to 100%. | |
 | `audio.level.one` | At most one level of a thing is on its way, and the last one wanted is the last one asked for. | P |
 | `audio.level.other` | A level in the hand is let go when the page shows another thing, or its thing goes. | P |
 | `audio.mute.apart` | Muted and 0% are told apart: muting keeps the level, and a level of 0 does not mute. | P |
 | `audio.mute.moves` | Moving the level of an output or a program ends its mute; that of a microphone never opens it. | P |
-| `audio.mic.known` | A microphone is called shut only if the daemon has told so and nothing says otherwise. The answer to a request is not enough: a message that came after the request has to show it. What is said of its level, too, calls it shut only then. From the request to open it until a message shows how it is, it may be open. | P |
+| `audio.mic.known` | A microphone is called shut only if the daemon has told so and nothing says otherwise. The answer to a request is not enough: a message that came after the request has to show it. What is said of its level, too, calls it shut only then. From the request to open it until a message shows how it is, it may be open, and its waves are not grey. If the daemon first says that it was done and then that it was refused, nobody knows. | P |
 | `audio.mic.shut` | Shutting is never refused while a microphone is open or may be, and is about every microphone. | P |
 | `audio.mic.named` | What is said of a microphone names one that is here: if one goes while all are being shut, it is about the others. | P |
 | `audio.mic.open` | Only the switch over the list opens a microphone, and only the one in use. | P |
@@ -396,7 +418,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.list.empty` | An empty socket has a row only if the setting says so, or while it is in use. No program is sent there and nothing leads there by itself, but it can be used. An open microphone in it is not called shut. | P |
 | `audio.list.order` | The device in use is the first of its kind; the others keep their places. | P |
 | `audio.list.chosen` | The chosen thing is one of those in the list, and there is one whenever the list has any. | P |
-| `audio.list.most` | However much the daemon tells, no more is kept than the bounds of "More than can be shown"; the device in use is always kept, what is left out is counted, and an open microphone among it is not called shut. | |
+| `audio.list.most` | However much the daemon tells, no more is kept than the bounds of "More than can be shown"; the device in use is always kept, then what is open, plays or listens; what is left out is counted, an open microphone among it is not called shut and can be shut, and nobody who listens to one is said to hear nothing. | |
 | `audio.ask.one` | One change is under way at a time, beside the microphone's and the levels. Every request is followed until it is shown or refused; if a level needs two, the second goes after the answer to the first. | P |
 | `audio.ask.offered` | A command that is offered does something, and one that is not offered sends nothing and says why. | P |
 | `audio.ask.truth` | That something is done is said only when the daemon has told it. | |
@@ -491,3 +513,37 @@ Eight questions were asked here. The owner answered them on 31 December 2026.
 Decided for every panel, and not built here: words are never coloured. Where there are amber
 words now, there will be normal ones with a small amber sign before them. That is done once,
 in the kit.
+
+### Waiting for the owner
+
+These were found in a review. Each is as it was built, and nothing was changed: the owner is
+to say what is wanted.
+
+1. **An open microphone in an empty socket has no row.** *Show empty sockets* is off. The
+   daemon tells a microphone socket that says that it is empty, is not in use, and is open.
+   The switch over the list is on and its tip is "Shut Microphone socket", so it can be shut
+   at once; but no row says "Open", and the search does not find it. If nobody knows whether
+   it is open, the switch says that one may be open, and nothing says which. Shall such a socket have a row while it is open or may be, also with the setting off?
+2. **Enter can make it louder by more than 30% without a word.** The speaker is at 85%. Alt T,
+   then ↓: 80% is asked for, done and told. Now a volume key elsewhere sets 20%. What the
+   daemon tells does not move a level that the hand has moved, so the picture stays at 80%,
+   and the line says "Heard at once · was 20%", which is not so any more. Enter then asks for
+   80%, which is 60% louder than what is heard. Nothing marked it as a jump. Shall Enter do
+   that, since it is the number that is seen; shall the line first say "Much louder · Enter
+   sets 80%"; or shall the hand follow what the other key has set?
+3. **A press far away on the waves is a jump at once.** At 20% a press on the wave of 90%
+   waits while the button is down, and the line says "let go to set 90%". But a quick click
+   is a press and a letting go in one, so it goes from 20% to 90% as fast as it would without
+   the rule. Is letting go enough, or shall a jump by the pointer wait for Enter, or for a
+   second click?
+4. **A mute does not count.** The speaker is muted and keeps 50%. Alt T, End: 100% waits,
+   because it is 50% louder. Then ↓ four times: 95%, 90%, 85%, 80%, and 80% is asked for at
+   once with the mute ended, as it is only 30% above the 50% that it keeps. So from silence
+   it goes to 80%. Shall the first sound after a mute be counted from 0%, or from the level
+   that it keeps, as now?
+5. **The pointer holds the bright wave while the daemon sets a quieter level.** The speaker is
+   at 80%, and the pointer has taken hold of that wave and not moved. Something else sets
+   20%. The wave stays where the hand is. If the pointer lets go now, nothing is asked for;
+   but the smallest pull is counted from the 20%, so it waits as a jump, and letting go sets
+   about 80% again. Shall the hold end when somebody else changes the level, or shall it go on
+   as now?
