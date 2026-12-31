@@ -7,22 +7,35 @@ use nm_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 
+use crate::Config;
 use crate::daemon_dispatch::{dispatch_call, json_response, subscribe_streams};
 use crate::daemon_event::{publish, request_event, subscription_event};
 use crate::daemon_runtime::DaemonRuntime;
-use crate::error::ErrorOperation;
+use crate::error::{ErrorOperation, operation_result};
 use shelllist_daemon_tokio::{EventEmitter, directed_emitter};
 
+#[cfg(test)]
+mod in_process_tests;
 mod socket;
 #[cfg(test)]
 mod stop_tests;
 
-pub(crate) async fn run_daemon(shutdown: shelllist_daemon_tokio::Shutdown) -> Result<()> {
+/// The whole daemon, until `stop` is ready or it fails. It answers on the session bus and on
+/// its socket, and is NetworkManager's agent for secrets on the system bus.
+///
+/// One at a time in a process: what is asked of the agent belongs to the process. Listen for
+/// signals before the call, because the start can take a while.
+pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
+    operation_result(ErrorOperation::Initialize, run_until(config, stop).await)
+}
+
+async fn run_until(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     let tokio = tokio::runtime::Handle::current();
-    let runtime =
-        tokio::task::spawn_blocking(move || DaemonRuntime::start(crate::nm::Nm::new()?, tokio))
-            .await
-            .context("join NetworkManager runtime initialization")??;
+    let runtime = tokio::task::spawn_blocking(move || {
+        DaemonRuntime::start(crate::nm::Nm::new(config)?, tokio)
+    })
+    .await
+    .context("join NetworkManager runtime initialization")??;
     let interface =
         NmDaemonInterface::new(Arc::clone(&runtime), &tokio::runtime::Handle::current());
     let lanes = [&interface.requests, &interface.controls].map(Arc::clone);
@@ -35,7 +48,7 @@ pub(crate) async fn run_daemon(shutdown: shelllist_daemon_tokio::Shutdown) -> Re
             .context("start nm-daemon D-Bus service")?;
         let system = runtime.network_manager_connection();
         let agent = crate::daemon_secret::export_secret_agent(system.inner(), &runtime);
-        serve(connection, &runtime, agent, shutdown.wait()).await
+        serve(connection, &runtime, agent, stop).await
     }
     .await;
     served.and(release(runtime, lanes).await)
@@ -59,7 +72,7 @@ async fn serve(
                 runtime,
             )));
             log_daemon_started();
-            let result = listen_until(&connection, stop).await;
+            let result = listen_until(&connection, runtime.config(), stop).await;
             nm_watch.abort();
             let _ = nm_watch.await;
             result
@@ -70,9 +83,14 @@ async fn serve(
     result.and(disconnect(connection).await)
 }
 
-async fn listen_until(connection: &zbus::Connection, stop: impl Future<Output = ()>) -> Result<()> {
+async fn listen_until(
+    connection: &zbus::Connection,
+    config: &Config,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    let runtime_dir = config.runtime_dir.clone();
     let (socket_stop, stopped) = tokio::sync::oneshot::channel();
-    let mut socket_task = tokio::spawn(socket::listen(connection.clone(), async {
+    let mut socket_task = tokio::spawn(socket::listen(connection.clone(), runtime_dir, async {
         let _ = stopped.await;
     }));
     tokio::select! {

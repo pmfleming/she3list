@@ -6,7 +6,7 @@ use anyhow::Result;
 use shelllist_daemon_tokio::{
     JsonlListener, JsonlSocketConfig, SocketSession, TextJsonlService, TextService,
 };
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use zbus::object_server::InterfaceRef;
 
 /// Parameters reach `call_owned` as the client's text and its reply text is
@@ -67,11 +67,12 @@ impl TextJsonlService for Service {
 
 pub(super) async fn listen(
     connection: zbus::Connection,
+    runtime_dir: Option<PathBuf>,
     stop: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+    let folder = runtime_dir
         .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for the NM socket"))?;
-    let listener = JsonlListener::bind(std::path::Path::new(&runtime), "nm-daemon").await?;
+    let listener = JsonlListener::bind(&folder, nm_api::SOCKET).await?;
     listener
         .serve(
             Arc::new(Service::new(&connection).await?),

@@ -39,23 +39,23 @@ fn wep_key_type() -> impl TypedValueParser<Value = WepKeyType> {
 #[derive(Parser)]
 #[command(name = "nm-daemon")]
 #[command(about = "NetworkManager JSON/JSONL API adapter and user D-Bus service")]
-pub(crate) struct Cli {
+pub struct Cli {
     /// Increase stderr logging verbosity (-v info, -vv debug). Detailed logs always go to the log file.
     #[arg(short, long, global = true, action = ArgAction::Count)]
-    pub(crate) verbose: u8,
+    pub verbose: u8,
     /// Write detailed logs to this file. By default the daemon stores them in its log database
     /// (see `debug logs`) and other commands use $XDG_RUNTIME_DIR/nm-daemon/nm-daemon.log.
     #[arg(long, global = true)]
-    pub(crate) log_file: Option<PathBuf>,
+    pub log_file: Option<PathBuf>,
     /// Bypass the user D-Bus service and run the command implementation in this process.
     #[arg(long, global = true)]
-    pub(crate) direct: bool,
+    pub direct: bool,
     #[command(subcommand)]
-    pub(crate) command: Command,
+    pub command: Command,
 }
 
 #[derive(Subcommand)]
-pub(crate) enum Command {
+pub enum Command {
     /// Run the long-lived user D-Bus service.
     Daemon,
     /// Run a long-lived JSON Lines client session for graphical frontends.
@@ -88,7 +88,7 @@ pub(crate) enum Command {
 }
 
 #[derive(Subcommand)]
-pub(crate) enum WifiCommand {
+pub enum WifiCommand {
     /// List visible Wi-Fi networks enriched with saved-profile matches and capabilities.
     Networks(ListOptions),
     /// Request a one-shot scan, wait for completion, then emit an nm-api JSON response.
@@ -111,7 +111,7 @@ pub(crate) enum WifiCommand {
 }
 
 #[derive(Subcommand)]
-pub(crate) enum NetworkCommand {
+pub enum NetworkCommand {
     /// Check NetworkManager connectivity state.
     Connectivity,
     /// Show overall NetworkManager state, radios, connectivity, and primary connection.
@@ -129,30 +129,30 @@ pub(crate) enum NetworkCommand {
 }
 
 #[derive(Clone, Args)]
-pub(crate) struct ActivateOptions {
+pub struct ActivateOptions {
     /// Saved-profile UUID, from `nm-daemon network connections`.
     #[arg(long, required_unless_present = "path")]
-    pub(crate) uuid: Option<String>,
+    pub uuid: Option<String>,
     /// NetworkManager settings object path, from `nm-daemon network connections`.
     #[arg(long)]
-    pub(crate) path: Option<NmObjectPath>,
+    pub path: Option<NmObjectPath>,
     /// Device object path or interface name to activate the profile on.
     #[arg(long)]
-    pub(crate) device: Option<String>,
+    pub device: Option<String>,
 }
 
 #[derive(Clone, Args)]
-pub(crate) struct DeactivateOptions {
+pub struct DeactivateOptions {
     /// Active-connection object path, from `nm-daemon network inventory`.
     #[arg(long, required_unless_present = "uuid")]
-    pub(crate) path: Option<NmObjectPath>,
+    pub path: Option<NmObjectPath>,
     /// Profile UUID of the active connection to deactivate.
     #[arg(long)]
-    pub(crate) uuid: Option<String>,
+    pub uuid: Option<String>,
 }
 
 #[derive(Subcommand)]
-pub(crate) enum VpnCommand {
+pub enum VpnCommand {
     /// List saved VPN and WireGuard profiles.
     List,
     /// Show active VPN and WireGuard connections.
@@ -164,30 +164,30 @@ pub(crate) enum VpnCommand {
 }
 
 #[derive(Clone, Args)]
-pub(crate) struct VpnConnectOptions {
+pub struct VpnConnectOptions {
     /// Saved-profile UUID, from `nm-daemon vpn list`.
     #[arg(long, required_unless_present = "path")]
-    pub(crate) uuid: Option<String>,
+    pub uuid: Option<String>,
     /// NetworkManager settings object path, from `nm-daemon vpn list`.
     #[arg(long)]
-    pub(crate) path: Option<NmObjectPath>,
+    pub path: Option<NmObjectPath>,
     /// Seconds to wait for the VPN plugin to report a terminal state.
     #[arg(long, default_value_t = 45)]
-    pub(crate) timeout: u64,
+    pub timeout: u64,
 }
 
 #[derive(Clone, Args)]
-pub(crate) struct VpnSelectOptions {
+pub struct VpnSelectOptions {
     /// Active profile UUID. Omit to disconnect the only active VPN.
     #[arg(long)]
-    pub(crate) uuid: Option<String>,
+    pub uuid: Option<String>,
     /// Active-connection or settings object path.
     #[arg(long)]
-    pub(crate) path: Option<NmObjectPath>,
+    pub path: Option<NmObjectPath>,
 }
 
 #[derive(Subcommand)]
-pub(crate) enum HotspotCommand {
+pub enum HotspotCommand {
     /// Report whether a Wi-Fi hotspot can be started, and why not when it cannot.
     Capabilities,
     /// Report the running Wi-Fi hotspot, if any.
@@ -199,33 +199,33 @@ pub(crate) enum HotspotCommand {
 }
 
 #[derive(Clone, Args)]
-pub(crate) struct HotspotStartOptions {
+pub struct HotspotStartOptions {
     /// Hotspot SSID. Defaults to a hostname-derived name.
     #[arg(long)]
-    pub(crate) ssid: Option<String>,
+    pub ssid: Option<String>,
     /// Read the hotspot passphrase from the first line of stdin. A secure random
     /// passphrase is generated when omitted.
     #[arg(long)]
-    pub(crate) passphrase_stdin: bool,
+    pub passphrase_stdin: bool,
     /// Hotspot security. WEP and ad-hoc fallbacks are intentionally unsupported.
     #[arg(long, default_value = "wpa-psk", value_parser = hotspot_security())]
-    pub(crate) security: HotspotSecurity,
+    pub security: HotspotSecurity,
     /// Restrict the hotspot to a band.
     #[arg(long, default_value = "auto", value_parser = wifi_band())]
-    pub(crate) band: WifiBand,
+    pub band: WifiBand,
     /// Restrict the hotspot to a channel.
     #[arg(long)]
-    pub(crate) channel: Option<u32>,
+    pub channel: Option<u32>,
     /// Do not broadcast the SSID.
     #[arg(long)]
-    pub(crate) hidden: bool,
+    pub hidden: bool,
     /// Wi-Fi device object path or interface name to host the hotspot.
     #[arg(long)]
-    pub(crate) device: Option<String>,
+    pub device: Option<String>,
 }
 
 #[derive(Subcommand)]
-pub(crate) enum DebugCommand {
+pub enum DebugCommand {
     /// Compare nm-daemon's active/cached Wi-Fi data with nmcli.
     Diagnose {
         /// Emit JSON instead of debug text.
@@ -243,30 +243,30 @@ pub(crate) enum DebugCommand {
 }
 
 #[derive(Clone, Args)]
-pub(crate) struct LogsOptions {
+pub struct LogsOptions {
     /// Only the last this many minutes.
     #[arg(long, value_name = "MINUTES")]
-    pub(crate) since: Option<u32>,
+    pub since: Option<u32>,
     /// This level and anything more severe.
     #[arg(long, value_enum, default_value_t = LogLevel::Debug)]
-    pub(crate) level: LogLevel,
+    pub level: LogLevel,
     /// Only records whose source, message or fields contain this text, ignoring case.
     #[arg(long, value_name = "TEXT")]
-    pub(crate) grep: Option<String>,
+    pub grep: Option<String>,
     /// At most this many of the newest matches.
     #[arg(long, default_value_t = 500)]
-    pub(crate) limit: u32,
+    pub limit: u32,
     /// Keep printing new records until interrupted.
     #[arg(long)]
-    pub(crate) follow: bool,
+    pub follow: bool,
     /// One JSON object per line.
     #[arg(long)]
-    pub(crate) json: bool,
+    pub json: bool,
 }
 
 /// In the order the log database numbers them.
 #[derive(Clone, Copy, clap::ValueEnum)]
-pub(crate) enum LogLevel {
+pub enum LogLevel {
     Error = 1,
     Warn,
     Info,
@@ -275,70 +275,70 @@ pub(crate) enum LogLevel {
 }
 
 #[derive(Clone, Args)]
-pub(crate) struct ListOptions {
+pub struct ListOptions {
     /// Use the latest cached live-scan snapshot if available.
     #[arg(long)]
-    pub(crate) cached: bool,
+    pub cached: bool,
     /// Refresh a missing or stale scan cache after returning available results.
     #[arg(long)]
-    pub(crate) refresh_cache: bool,
+    pub refresh_cache: bool,
     /// Background scan timeout in seconds when --refresh-cache schedules a scan.
     #[arg(long, default_value_t = 20)]
-    pub(crate) refresh_timeout: u64,
+    pub refresh_timeout: u64,
 }
 
 #[derive(Clone, Args)]
-pub(crate) struct ScanOptions {
+pub struct ScanOptions {
     /// Scan completion timeout in seconds.
     #[arg(long, default_value_t = 20)]
-    pub(crate) timeout: u64,
+    pub timeout: u64,
     /// Return an error instead of printing cached results when scan fails.
     #[arg(long)]
-    pub(crate) strict: bool,
+    pub strict: bool,
     /// Write latest snapshot/status files under $XDG_RUNTIME_DIR/nm-daemon.
     #[arg(long)]
-    pub(crate) cache: bool,
+    pub cache: bool,
     /// Suppress the access-point JSON response (intended for cache refresh timers).
     #[arg(long)]
-    pub(crate) quiet: bool,
+    pub quiet: bool,
     /// Restrict scan to a Wi-Fi interface.
     #[arg(long)]
-    pub(crate) ifname: Option<InterfaceName>,
+    pub ifname: Option<InterfaceName>,
     /// Request a targeted scan for an SSID. May be repeated.
     #[arg(long = "ssid")]
-    pub(crate) ssids: Vec<String>,
+    pub ssids: Vec<String>,
 }
 
 #[derive(Clone, Args)]
-pub(crate) struct ConnectOptions {
+pub struct ConnectOptions {
     /// SSID to connect to.
-    pub(crate) ssid: String,
+    pub ssid: String,
     /// Read the Wi-Fi password from the first line of stdin.
     #[arg(long)]
-    pub(crate) password_stdin: bool,
+    pub password_stdin: bool,
     /// Restrict connection to a visible BSSID.
     #[arg(long)]
-    pub(crate) bssid: Option<Bssid>,
+    pub bssid: Option<Bssid>,
     /// Treat the SSID as hidden and request a targeted scan before connecting.
     #[arg(long)]
-    pub(crate) hidden: bool,
+    pub hidden: bool,
     /// Key-management/security hint for hidden or ambiguous targets: open, owe, wpa-psk, sae, wep, wpa-eap.
     #[arg(long)]
-    pub(crate) key_mgmt: Option<String>,
+    pub key_mgmt: Option<String>,
     /// Interpret password as a WEP key or WEP passphrase.
     #[arg(long, value_parser = wep_key_type())]
-    pub(crate) wep_key_type: Option<WepKeyType>,
+    pub wep_key_type: Option<WepKeyType>,
 }
 
 #[derive(Clone, Args)]
-pub(crate) struct ConnectTargetOptions {
+pub struct ConnectTargetOptions {
     /// Interpret password as a WEP key or WEP passphrase.
     #[arg(long, value_parser = wep_key_type())]
-    pub(crate) wep_key_type: Option<WepKeyType>,
+    pub wep_key_type: Option<WepKeyType>,
 }
 
 #[derive(Subcommand)]
-pub(crate) enum ProfileCommand {
+pub enum ProfileCommand {
     /// Delete/forget a saved Wi-Fi profile.
     Delete {
         /// NetworkManager settings object path, from `nm-daemon wifi saved`.

@@ -59,7 +59,7 @@ impl<'a> Application<'a> {
 
     pub(crate) fn persist_status(&self, status: &WifiStatus) {
         best_effort("failed to cache active Wi-Fi status", || {
-            cache::cache_connected_network_status(status)
+            self.nm.cache().cache_connected_network_status(status)
         });
     }
 
@@ -311,14 +311,16 @@ impl<'a> Application<'a> {
         let access_points = self.nm.list_all_access_points()?;
         let networks_found = access_points.len();
         if cache_result {
-            cache::write_live_scan_snapshot(false, &access_points)?;
+            self.nm
+                .cache()
+                .write_live_scan_snapshot(false, &access_points)?;
         }
         emit(&ScanStep::Snapshot {
             networks_found,
             access_points: &access_points,
         })?;
         if cache_result {
-            cache::write_complete(networks_found)?;
+            self.nm.cache().write_complete(networks_found)?;
         }
         emit(&ScanStep::Complete { networks_found })?;
         Ok(access_points)
@@ -434,7 +436,7 @@ impl<'a> Application<'a> {
                 attempt += 1;
                 continue;
             }
-            break final_failed_connect_outcome(request, error, attempts, total > 1);
+            break final_failed_connect_outcome(self.nm, request, error, attempts, total > 1);
         };
         emit_finished_connect(request, &outcome, &mut emit)?;
         Ok(outcome)
@@ -491,7 +493,7 @@ impl<'a> Application<'a> {
         if result.fallback_used {
             result.message = recovery_message(&result.ssid, &result.attempts);
             best_effort("failed to cache recovered Wi-Fi status", || {
-                cache::write_status("connected", &result.message)
+                self.nm.cache().write_status("connected", &result.message)
             });
         }
         ConnectOutcome::Succeeded(result)
@@ -584,7 +586,7 @@ impl<'a> Application<'a> {
     pub(crate) fn disconnect(&self) -> Result<DisconnectResult> {
         let result = operation_result(ErrorOperation::Disconnect, self.nm.disconnect_wifi())?;
         best_effort("failed to clear active Wi-Fi cache", || {
-            cache::clear_active_connection_cache()
+            self.nm.cache().clear_active_connection_cache()
         });
         Ok(result)
     }
@@ -601,7 +603,7 @@ impl<'a> Application<'a> {
     fn clear_disconnected_cache(&self, result: &DisconnectResult) {
         if result.status == DisconnectStatus::Disconnected {
             best_effort("failed to clear active Wi-Fi cache", || {
-                cache::clear_active_connection_cache()
+                self.nm.cache().clear_active_connection_cache()
             });
         }
     }
@@ -628,7 +630,7 @@ impl<'a> Application<'a> {
     }
 
     fn read_cached_networks(&self, request: &NetworksRequest) -> Result<Option<LoadedNetworks>> {
-        match cache::read_snapshot()? {
+        match self.nm.cache().read_snapshot()? {
             cache::CacheRead::Available(snapshot) => {
                 let mut metadata = snapshot.metadata(false);
                 metadata.refresh_requested =
@@ -665,7 +667,7 @@ impl<'a> Application<'a> {
 
     fn enrich_access_points(&self, access_points: Vec<AccessPoint>) -> Result<Vec<NetworkEntry>> {
         let mut networks = self.nm.network_entries_for_access_points(access_points)?;
-        match cache::attach_connection_details(&mut networks)? {
+        match self.nm.cache().attach_connection_details(&mut networks)? {
             cache::CacheRead::Available(_) => {}
             cache::CacheRead::Missing => {
                 tracing::debug!("known-connections cache is missing");
@@ -828,7 +830,6 @@ impl ConnectCandidate {
     }
 }
 
-#[derive(Debug)]
 pub(crate) struct ConnectRequest {
     pub(crate) network_key: Option<String>,
     pub(crate) password: Option<String>,
@@ -1144,13 +1145,14 @@ fn record_failed_attempt(
 }
 
 fn final_failed_connect_outcome(
+    nm: &Nm,
     request: &ConnectRequest,
     error: anyhow::Error,
     attempts: Vec<ConnectAttemptSummary>,
     publish_failure: bool,
 ) -> ConnectOutcome {
     if publish_failure {
-        connect::publish_final_connect_failure(&request.candidate.target, &error);
+        connect::publish_final_connect_failure(nm, &request.candidate.target, &error);
     }
     let error = ErrorReport::from_error(&error, ErrorOperation::Connect);
     let mut result = connect_error(&request.candidate.target, &error);

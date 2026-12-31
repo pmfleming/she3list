@@ -116,7 +116,10 @@ impl Handler for Calls<'_> {
         params: CompleteParams,
         owner: Option<String>,
     ) -> Result<PortalCompleted> {
-        portal::log_refusal("complete", portal::complete(owner.as_deref(), params))
+        portal::log_refusal(
+            "complete",
+            portal::complete(self.runtime, owner.as_deref(), params),
+        )
     }
 
     async fn network_inventory(

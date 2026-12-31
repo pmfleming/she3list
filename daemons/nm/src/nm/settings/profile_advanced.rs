@@ -497,6 +497,7 @@ mod tests {
                 crate::nm::wifi_settings::apply_target_connection_metadata(
                     &mut changed,
                     &crate::model::example_connect_target(false),
+                    None,
                 )
                 .is_err(),
                 "activation validates effective saved privacy too"

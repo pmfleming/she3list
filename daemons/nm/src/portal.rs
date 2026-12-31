@@ -6,9 +6,12 @@ use nm_api::registry::Stream;
 use nm_api::replies::{
     PortalChoice, PortalClaimed, PortalCompleted, PortalDecision, PortalIntent, RequestStatus,
 };
-use std::sync::{Mutex, OnceLock};
+use std::{
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 
-mod ledger;
+pub(crate) mod ledger;
 
 use crate::{
     daemon_runtime::DaemonRuntime,
@@ -144,7 +147,8 @@ pub(crate) fn prepare(
     let now = now_ms();
     let intent = validate(&params, &nm_owner, &status, proof.as_ref(), now)?;
     let fallback = params.fallback;
-    let intent = with_ledger(|ledger| ledger.reserve(intent, owner, fallback, now))?;
+    let intent =
+        runtime.with_portal_ledger(|ledger| ledger.reserve(intent, owner, fallback, now))?;
     match &intent {
         Some(intent) => tracing::info!(
             launch_id = %intent.launch_id,
@@ -178,26 +182,27 @@ pub(crate) fn log_refusal<T>(step: &str, result: Result<T>) -> Result<T> {
     })
 }
 
-fn with_ledger<T>(action: impl FnOnce(&mut ledger::Ledger) -> Result<T>) -> Result<T> {
-    static LEDGER: OnceLock<Mutex<Result<ledger::Ledger, String>>> = OnceLock::new();
-    let ledger = LEDGER.get_or_init(|| {
-        Mutex::new(
-            (|| {
-                let path = shelllist_daemon_core::resolve_xdg_path(
-                    shelllist_daemon_core::XdgRoot::Runtime,
-                    "nm-daemon-portal",
-                    std::path::Path::new("portal.json"),
-                )
-                .ok_or_else(|| invalid("XDG_RUNTIME_DIR required for portal launch policy"))?;
-                ledger::Ledger::open(path)
-            })()
-            .map_err(|e: anyhow::Error| e.to_string()),
-        )
-    });
-    let mut guard = ledger
-        .lock()
-        .map_err(|_| invalid("portal ledger poisoned"))?;
-    action(guard.as_mut().map_err(|e| invalid(e))?)
+/// Opened when it is first needed; an error stays until the daemon starts again.
+#[derive(Default)]
+pub(crate) struct PortalLedger(OnceLock<Mutex<Result<ledger::Ledger, String>>>);
+
+impl PortalLedger {
+    pub(crate) fn with<T>(
+        &self,
+        path: Option<&Path>,
+        action: impl FnOnce(&mut ledger::Ledger) -> Result<T>,
+    ) -> Result<T> {
+        let ledger = self.0.get_or_init(|| {
+            let opened = path
+                .ok_or_else(|| invalid("XDG_RUNTIME_DIR required for portal launch policy"))
+                .and_then(|path| ledger::Ledger::open(path.to_owned()));
+            Mutex::new(opened.map_err(|error| error.to_string()))
+        });
+        let mut guard = ledger
+            .lock()
+            .map_err(|_| invalid("portal ledger poisoned"))?;
+        action(guard.as_mut().map_err(|e| invalid(e))?)
+    }
 }
 
 pub(crate) fn claim(
@@ -209,7 +214,7 @@ pub(crate) fn claim(
     let (nm_owner, status) =
         runtime.call_read(ErrorOperation::Connectivity, |nm| nm.portal_snapshot())?;
     let episode = episode(&nm_owner, &status)?;
-    let intent = with_ledger(|ledger| {
+    let intent = runtime.with_portal_ledger(|ledger| {
         ledger.claim(
             &params.launch_id,
             owner,
@@ -222,9 +227,14 @@ pub(crate) fn claim(
     Ok(PortalClaimed { intent })
 }
 
-pub(crate) fn complete(owner: Option<&str>, params: CompleteParams) -> Result<PortalCompleted> {
+pub(crate) fn complete(
+    runtime: &DaemonRuntime,
+    owner: Option<&str>,
+    params: CompleteParams,
+) -> Result<PortalCompleted> {
     let owner = owner.ok_or_else(|| invalid("portal completion requires a transport owner"))?;
-    with_ledger(|ledger| ledger.complete(&params.launch_id, owner, params.outcome))?;
+    runtime
+        .with_portal_ledger(|ledger| ledger.complete(&params.launch_id, owner, params.outcome))?;
     tracing::info!(launch_id = %params.launch_id, outcome = ?params.outcome, "portal launch completed");
     Ok(PortalCompleted {
         launch_id: params.launch_id,

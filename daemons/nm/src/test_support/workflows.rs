@@ -780,11 +780,40 @@ fn activation_failure_and_early_cancellation_roll_back_hotspot_and_vpn() -> Resu
 /// Bound hangs and isolate real cache/history writes without unsafe process-global
 /// environment changes. Never retry a failing child (which could hide flakiness).
 pub(crate) fn isolated(name: &str, run: impl FnOnce() -> Result<()>) -> Result<()> {
+    // A regression must fail, not fall through to the live desktop keyring.
+    isolated_at(name, "unix:path=/nonexistent/nm-workflow-bus", run)
+}
+
+/// The same with a private bus, which is the session bus and the system bus of the test.
+pub(crate) fn isolated_on_bus(
+    name: &str,
+    run: impl FnOnce(&super::bus::TestBus) -> Result<()>,
+) -> Result<()> {
+    if is_child(name) {
+        return isolated_at(
+            name,
+            "",
+            || run(&super::bus::TestBus::of_the_environment()?),
+        );
+    }
+    let bus = super::bus::TestBus::new()?;
+    isolated_at(name, bus.address(), || unreachable!("runs in the child"))
+}
+
+fn short(name: &str) -> &str {
+    name.strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+        .unwrap_or(name)
+}
+
+fn is_child(name: &str) -> bool {
+    std::env::var("NM_WORKFLOW_TEST").as_deref() == Ok(short(name))
+}
+
+fn isolated_at(name: &str, bus: &str, run: impl FnOnce() -> Result<()>) -> Result<()> {
     use std::os::unix::process::CommandExt;
-    let name = name
-        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
-        .unwrap_or(name);
-    if std::env::var("NM_WORKFLOW_TEST").as_deref() == Ok(name) {
+    let child = is_child(name);
+    let name = short(name);
+    if child {
         let runtime = tokio::runtime::Runtime::new()?;
         let _entered = runtime.enter();
         run()?;
@@ -809,11 +838,8 @@ pub(crate) fn isolated(name: &str, run: impl FnOnce() -> Result<()>) -> Result<(
         .env("TOKIO_WORKER_THREADS", "1")
         .env("XDG_RUNTIME_DIR", &directory)
         .env("XDG_STATE_HOME", &directory)
-        // A regression must fail, not fall through to the live desktop keyring.
-        .env(
-            "DBUS_SESSION_BUS_ADDRESS",
-            "unix:path=/nonexistent/nm-workflow-bus",
-        )
+        .env("DBUS_SESSION_BUS_ADDRESS", bus)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", bus)
         .spawn()?;
     let deadline = Instant::now() + Duration::from_secs(45);
     let result = loop {

@@ -17,9 +17,7 @@ use crate::deadline::{duration_ms, saturating_ms};
 use self::merge::{mark_inactive, network_key, upsert_connected_access_point};
 use self::storage::{LockedRepository, Repository};
 
-pub(crate) use self::storage::{
-    create_private_dir_all, log_database_path, log_path, reject_symlink_file,
-};
+pub(crate) use self::storage::{create_private_dir_all, reject_symlink_file};
 
 const CACHE_VERSION: u32 = 2;
 const SNAPSHOT_FILE: &str = "latest.json";
@@ -156,117 +154,157 @@ impl<'a> ConnectAttemptRecord<'a> {
     }
 }
 
-pub(crate) fn write_live_scan_snapshot(scanning: bool, networks: &[AccessPoint]) -> Result<()> {
-    Repository::runtime().write_transaction(|repository| {
-        if !scanning {
-            repository.write_json(SNAPSHOT_FILE, &snapshot_record(false, networks))?;
+/// The files of one configuration.
+pub(crate) struct Cache {
+    runtime: Repository,
+    state: Repository,
+}
+
+impl Cache {
+    pub(crate) fn new(config: &crate::Config) -> Self {
+        Self {
+            runtime: Repository::new(config.cache_dir.clone()),
+            state: Repository::new(config.state_dir.clone()),
         }
-        repository.write_json(SESSION_FILE, &snapshot_record(scanning, networks))
-    })
-}
-
-pub(crate) fn write_snapshot(scanning: bool, networks: &[AccessPoint]) -> Result<()> {
-    Repository::runtime().write_json(SNAPSHOT_FILE, &snapshot_record(scanning, networks))
-}
-
-pub(crate) fn write_status(state: impl Into<String>, message: impl Into<String>) -> Result<()> {
-    write_status_record(CachedStatus {
-        version: CACHE_VERSION,
-        updated_at_ms: now_ms(),
-        state: state.into(),
-        message: message.into(),
-        timed_out: None,
-        networks_found: None,
-    })
-}
-
-pub(crate) fn write_complete(networks_found: usize) -> Result<()> {
-    write_status_record(CachedStatus {
-        version: CACHE_VERSION,
-        updated_at_ms: now_ms(),
-        state: "complete".to_string(),
-        message: format!("scan complete; {networks_found} networks available"),
-        timed_out: Some(false),
-        networks_found: Some(networks_found),
-    })
-}
-
-pub(crate) fn read_snapshot() -> Result<CacheRead<CachedSnapshot>> {
-    Ok(validate_version(
-        Repository::runtime().read_json(SNAPSHOT_FILE)?,
-        |snapshot| snapshot.version,
-    ))
-}
-
-pub(crate) fn cache_connected_network_status(status: &WifiStatus) -> Result<()> {
-    Repository::runtime().write_transaction(|repository| {
-        let snapshot = read_snapshot_locked(repository)?;
-        let known = if status.active && status.access_point.is_some() {
-            Some(read_known_for_update(repository)?)
-        } else {
-            None
-        };
-
-        repository.write_json(ACTIVE_STATUS_FILE, &active_status_record(status))?;
-        match (&status.access_point, known) {
-            (Some(access_point), Some(mut known)) => {
-                known.updated_at_ms = now_ms();
-                known.connections.insert(
-                    network_key(access_point),
-                    ConnectionDetails {
-                        ip6: status.ip6.clone(),
-                        ip4: status.ip4.clone(),
-                        wireless: status.wireless.clone(),
-                        metered: status.metered.clone(),
-                        active_since_ms: status.active_since_ms,
-                        updated_at_ms: known.updated_at_ms,
-                    },
-                );
-                repository.write_json(KNOWN_CONNECTIONS_FILE, &known)?;
-                update_snapshot(repository, snapshot, |networks| {
-                    upsert_connected_access_point(networks, access_point.clone());
-                })
-            }
-            _ => update_snapshot(repository, snapshot, |networks| mark_inactive(networks)),
-        }
-    })
-}
-
-pub(crate) fn attach_connection_details(networks: &mut [NetworkEntry]) -> Result<CacheRead<usize>> {
-    match read_known_connections()? {
-        CacheRead::Available(known) => Ok(CacheRead::Available(merge::attach_connection_details(
-            networks,
-            &known.connections,
-        ))),
-        CacheRead::Missing => Ok(CacheRead::Missing),
-        CacheRead::Stale {
-            found_version,
-            expected_version,
-        } => Ok(CacheRead::Stale {
-            found_version,
-            expected_version,
-        }),
-        CacheRead::Corrupt { message } => Ok(CacheRead::Corrupt { message }),
     }
-}
 
-pub(crate) fn clear_active_connection_cache() -> Result<()> {
-    Repository::runtime().write_transaction(|repository| {
-        let snapshot = read_snapshot_locked(repository)?;
-        repository.remove_if_exists(ACTIVE_STATUS_FILE)?;
-        update_snapshot(repository, snapshot, |networks| mark_inactive(networks))
-    })
-}
+    pub(crate) fn write_live_scan_snapshot(
+        &self,
+        scanning: bool,
+        networks: &[AccessPoint],
+    ) -> Result<()> {
+        self.runtime.write_transaction(|repository| {
+            if !scanning {
+                repository.write_json(SNAPSHOT_FILE, &snapshot_record(false, networks))?;
+            }
+            repository.write_json(SESSION_FILE, &snapshot_record(scanning, networks))
+        })
+    }
 
-pub(crate) fn append_connect_attempt(record: &ConnectAttemptRecord<'_>) -> Result<()> {
-    Repository::state()
-        .write_transaction(|repository| repository.append_history(CONNECT_HISTORY_FILE, record))
-}
+    pub(crate) fn write_snapshot(&self, scanning: bool, networks: &[AccessPoint]) -> Result<()> {
+        self.runtime
+            .write_json(SNAPSHOT_FILE, &snapshot_record(scanning, networks))
+    }
 
-pub(crate) fn append_profile_operation_audit(record: &(impl Serialize + ?Sized)) -> Result<()> {
-    Repository::state().write_transaction(|repository| {
-        repository.append_history(PROFILE_OPERATION_HISTORY_FILE, record)
-    })
+    pub(crate) fn write_status(
+        &self,
+        state: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Result<()> {
+        self.write_status_record(CachedStatus {
+            version: CACHE_VERSION,
+            updated_at_ms: now_ms(),
+            state: state.into(),
+            message: message.into(),
+            timed_out: None,
+            networks_found: None,
+        })
+    }
+
+    pub(crate) fn write_complete(&self, networks_found: usize) -> Result<()> {
+        self.write_status_record(CachedStatus {
+            version: CACHE_VERSION,
+            updated_at_ms: now_ms(),
+            state: "complete".to_string(),
+            message: format!("scan complete; {networks_found} networks available"),
+            timed_out: Some(false),
+            networks_found: Some(networks_found),
+        })
+    }
+
+    pub(crate) fn read_snapshot(&self) -> Result<CacheRead<CachedSnapshot>> {
+        Ok(validate_version(
+            self.runtime.read_json(SNAPSHOT_FILE)?,
+            |snapshot| snapshot.version,
+        ))
+    }
+
+    pub(crate) fn cache_connected_network_status(&self, status: &WifiStatus) -> Result<()> {
+        self.runtime.write_transaction(|repository| {
+            let snapshot = read_snapshot_locked(repository)?;
+            let known = if status.active && status.access_point.is_some() {
+                Some(read_known_for_update(repository)?)
+            } else {
+                None
+            };
+
+            repository.write_json(ACTIVE_STATUS_FILE, &active_status_record(status))?;
+            match (&status.access_point, known) {
+                (Some(access_point), Some(mut known)) => {
+                    known.updated_at_ms = now_ms();
+                    known.connections.insert(
+                        network_key(access_point),
+                        ConnectionDetails {
+                            ip6: status.ip6.clone(),
+                            ip4: status.ip4.clone(),
+                            wireless: status.wireless.clone(),
+                            metered: status.metered.clone(),
+                            active_since_ms: status.active_since_ms,
+                            updated_at_ms: known.updated_at_ms,
+                        },
+                    );
+                    repository.write_json(KNOWN_CONNECTIONS_FILE, &known)?;
+                    update_snapshot(repository, snapshot, |networks| {
+                        upsert_connected_access_point(networks, access_point.clone());
+                    })
+                }
+                _ => update_snapshot(repository, snapshot, |networks| mark_inactive(networks)),
+            }
+        })
+    }
+
+    pub(crate) fn attach_connection_details(
+        &self,
+        networks: &mut [NetworkEntry],
+    ) -> Result<CacheRead<usize>> {
+        match self.read_known_connections()? {
+            CacheRead::Available(known) => Ok(CacheRead::Available(
+                merge::attach_connection_details(networks, &known.connections),
+            )),
+            CacheRead::Missing => Ok(CacheRead::Missing),
+            CacheRead::Stale {
+                found_version,
+                expected_version,
+            } => Ok(CacheRead::Stale {
+                found_version,
+                expected_version,
+            }),
+            CacheRead::Corrupt { message } => Ok(CacheRead::Corrupt { message }),
+        }
+    }
+
+    pub(crate) fn clear_active_connection_cache(&self) -> Result<()> {
+        self.runtime.write_transaction(|repository| {
+            let snapshot = read_snapshot_locked(repository)?;
+            repository.remove_if_exists(ACTIVE_STATUS_FILE)?;
+            update_snapshot(repository, snapshot, |networks| mark_inactive(networks))
+        })
+    }
+
+    pub(crate) fn append_connect_attempt(&self, record: &ConnectAttemptRecord<'_>) -> Result<()> {
+        self.state
+            .write_transaction(|repository| repository.append_history(CONNECT_HISTORY_FILE, record))
+    }
+
+    pub(crate) fn append_profile_operation_audit(
+        &self,
+        record: &(impl Serialize + ?Sized),
+    ) -> Result<()> {
+        self.state.write_transaction(|repository| {
+            repository.append_history(PROFILE_OPERATION_HISTORY_FILE, record)
+        })
+    }
+
+    fn write_status_record(&self, status: CachedStatus) -> Result<()> {
+        self.runtime.write_json(STATUS_FILE, &status)
+    }
+
+    fn read_known_connections(&self) -> Result<CacheRead<CachedKnownConnections>> {
+        Ok(validate_version(
+            self.runtime.read_json(KNOWN_CONNECTIONS_FILE)?,
+            |known| known.version,
+        ))
+    }
 }
 
 fn snapshot_record(scanning: bool, networks: &[AccessPoint]) -> CachedSnapshot<&[AccessPoint]> {
@@ -288,21 +326,10 @@ fn active_status_record(status: &WifiStatus) -> CachedActiveStatus<'_> {
     }
 }
 
-fn write_status_record(status: CachedStatus) -> Result<()> {
-    Repository::runtime().write_json(STATUS_FILE, &status)
-}
-
 fn read_snapshot_locked(repository: &LockedRepository<'_>) -> Result<CacheRead<CachedSnapshot>> {
     Ok(validate_version(
         repository.read_json(SNAPSHOT_FILE)?,
         |snapshot| snapshot.version,
-    ))
-}
-
-fn read_known_connections() -> Result<CacheRead<CachedKnownConnections>> {
-    Ok(validate_version(
-        Repository::runtime().read_json(KNOWN_CONNECTIONS_FILE)?,
-        |known| known.version,
     ))
 }
 

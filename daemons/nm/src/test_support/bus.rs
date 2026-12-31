@@ -64,6 +64,15 @@ impl TestBus {
         Ok(bus)
     }
 
+    /// The one that the parent of an isolated test runs for it.
+    pub(crate) fn of_the_environment() -> Result<Self> {
+        Ok(Self {
+            daemon: None,
+            directory: PathBuf::new(),
+            address: std::env::var("DBUS_SESSION_BUS_ADDRESS")?,
+        })
+    }
+
     /// Private, newly-created 0700 directory; also usable by isolated sockets.
     pub(crate) fn runtime_directory(&self) -> &std::path::Path {
         &self.directory
@@ -83,7 +92,7 @@ impl Drop for TestBus {
         if let Some(daemon) = self.daemon.as_mut() {
             let _ = daemon.kill();
             let _ = daemon.wait();
+            let _ = std::fs::remove_dir_all(&self.directory);
         }
-        let _ = std::fs::remove_dir_all(&self.directory);
     }
 }

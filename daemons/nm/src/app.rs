@@ -1,46 +1,31 @@
 use anyhow::{Context, Result};
-use clap::Parser;
 
 use crate::actions;
 use crate::application::Application;
-use crate::cli::{
-    Cli, Command, DebugCommand, HotspotCommand, NetworkCommand, VpnCommand, WifiCommand,
-};
-use crate::logging;
+use crate::cli::{Command, DebugCommand, HotspotCommand, NetworkCommand, VpnCommand, WifiCommand};
+use crate::error::{ErrorOperation, operation_result};
 use crate::nm::Nm;
 use crate::protocol::Method;
 
-pub async fn run() -> Result<()> {
-    crate::error::operation_result(crate::error::ErrorOperation::Initialize, run_inner().await)
-}
-
-async fn run_inner() -> Result<()> {
-    let Cli {
-        verbose,
-        log_file,
-        direct,
-        command,
-    } = Cli::parse();
-    // Before the log database opens, which is the first start-up work.
-    let shutdown = matches!(command, Command::Daemon)
-        .then(shelllist_daemon_tokio::Shutdown::register)
-        .transpose()?;
-    let _log_guard = logging::init(verbose, log_file, matches!(command, Command::Daemon))?;
-
-    if let Some(shutdown) = shutdown {
-        return crate::daemon::run_daemon(shutdown).await;
-    }
-    if matches!(command, Command::Client) {
-        return crate::client::run().await;
-    }
-
-    run_blocking(move || {
-        if try_forward(&command, direct)? {
-            return Ok(());
+/// Does one command, through the daemon if it runs and in this process if not.
+///
+/// # Panics
+///
+/// `Command::Daemon` is not one of them: see [`crate::run`].
+pub async fn run_command(command: Command, direct: bool) -> Result<()> {
+    let done = async {
+        if matches!(command, Command::Client) {
+            return crate::client::run().await;
         }
-        run_command(command)
-    })
-    .await
+        run_blocking(move || {
+            if try_forward(&command, direct)? {
+                return Ok(());
+            }
+            run_here(command)
+        })
+        .await
+    };
+    operation_result(ErrorOperation::Initialize, done.await)
 }
 
 async fn run_blocking<T>(task: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T>
@@ -71,7 +56,7 @@ fn try_forward(command: &Command, direct: bool) -> Result<bool> {
     }
 }
 
-fn run_command(command: Command) -> Result<()> {
+fn run_here(command: Command) -> Result<()> {
     match command {
         Command::Daemon | Command::Client => {
             unreachable!("daemon and client commands are dispatched asynchronously")
@@ -151,12 +136,13 @@ fn run_debug_command(command: DebugCommand) -> Result<()> {
     }
 }
 
+/// Prints it as the reply that the daemon would give, unless that is done already.
 pub fn report_error(err: &anyhow::Error) {
     if crate::output::is_reported_error(err) {
         return;
     }
 
-    let report = crate::error::ErrorReport::from_error(err, crate::error::ErrorOperation::Unknown);
+    let report = crate::error::ErrorReport::from_error(err, ErrorOperation::Initialize);
     if let Err(report_err) = crate::output::print_error_report(&report) {
         eprintln!("Error: {err:#}");
         eprintln!("Also failed to serialize API error response: {report_err:#}");
@@ -171,7 +157,7 @@ fn print_query<T: serde::Serialize>(
 }
 
 fn with_nm<T>(f: impl FnOnce(&Nm) -> Result<T>) -> Result<T> {
-    let nm = Nm::new()?.scoped()?;
+    let nm = Nm::new(crate::Config::from_environment())?.scoped()?;
     let result = f(&nm)?;
     nm.ensure_current_owner()?;
     Ok(result)

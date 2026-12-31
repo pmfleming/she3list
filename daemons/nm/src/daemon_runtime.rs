@@ -207,9 +207,22 @@ pub(crate) struct DaemonRuntime {
     connect_attempts: ConnectAttempts,
     status_observations: crate::daemon_status::observation::StatusObservations,
     cache_refresh_pending: AtomicBool,
+    portal_ledger: crate::portal::PortalLedger,
 }
 
 impl DaemonRuntime {
+    pub(crate) fn config(&self) -> &crate::Config {
+        self.nm.config()
+    }
+
+    pub(crate) fn with_portal_ledger<T>(
+        &self,
+        action: impl FnOnce(&mut crate::portal::ledger::Ledger) -> Result<T>,
+    ) -> Result<T> {
+        let path = self.config().portal_ledger.as_deref();
+        self.portal_ledger.with(path, action)
+    }
+
     pub(crate) fn start(nm: Nm, tokio: tokio::runtime::Handle) -> Result<Arc<Self>> {
         let nm = Arc::new(nm);
         // start() runs off the async executor. Absence is supported; the owner
@@ -238,6 +251,7 @@ impl DaemonRuntime {
             connect_attempts: ConnectAttempts::default(),
             status_observations: Default::default(),
             cache_refresh_pending: AtomicBool::new(false),
+            portal_ledger: Default::default(),
         });
         subscriptions::start(&tokio, Arc::downgrade(&runtime), control_rx);
         let control = runtime.control.clone();

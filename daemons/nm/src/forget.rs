@@ -56,7 +56,7 @@ pub(crate) fn execute(
             pending_connect_requests = ?result.pending_connect_requests,
             "forget blocked while connection cancellation remains pending"
         );
-        audit(&result);
+        audit(runtime.config(), &result);
         return Ok(result);
     }
 
@@ -67,7 +67,7 @@ pub(crate) fn execute(
     });
     match result {
         Ok(result) => {
-            audit(&result);
+            audit(runtime.config(), &result);
             Ok(result)
         }
         Err(error) => {
@@ -263,11 +263,13 @@ impl ForgetService<'_> {
     fn refresh_caches(&self, request_id: &str, disconnected: bool) {
         if disconnected {
             best_effort("failed to clear active Wi-Fi cache after forget", || {
-                cache::clear_active_connection_cache()
+                self.nm.cache().clear_active_connection_cache()
             });
         }
         best_effort("failed to refresh Wi-Fi status cache after forget", || {
-            cache::cache_connected_network_status(&self.nm.wifi_status()?)
+            self.nm
+                .cache()
+                .cache_connected_network_status(&self.nm.wifi_status()?)
         });
         tracing::info!(%request_id, "refreshed Wi-Fi cache state after forget");
     }
@@ -430,13 +432,13 @@ struct ForgetAuditRecord<'a> {
     result: &'a ForgetResult,
 }
 
-fn audit(result: &ForgetResult) {
+fn audit(config: &crate::Config, result: &ForgetResult) {
     let record = ForgetAuditRecord {
         version: 1,
         timestamp_ms: cache::now_ms(),
         result,
     };
     best_effort("failed to append persistent forget audit record", || {
-        cache::append_profile_operation_audit(&record)
+        cache::Cache::new(config).append_profile_operation_audit(&record)
     });
 }

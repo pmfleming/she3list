@@ -89,6 +89,7 @@ pub(super) struct RadioRestoreState {
 }
 
 pub(crate) struct Nm {
+    config: Arc<crate::Config>,
     conn: Connection,
     destination: String,
     service_name: String,
@@ -105,22 +106,32 @@ pub(crate) struct Nm {
 }
 
 impl Nm {
-    pub(crate) fn new() -> Result<Self> {
-        Self::with_command_runner(default_runner())
-    }
-
-    pub(crate) fn with_command_runner(commands: Arc<dyn CommandRunner>) -> Result<Self> {
+    pub(crate) fn new(config: crate::Config) -> Result<Self> {
         let conn = Connection::system()
             .map_err(|error| ensure_domain(ErrorOperation::ConnectSystemBus, error.into()))?;
-        Self::with_connection_runner_destination_and_telemetry(
+        Self::on(
+            config,
             conn,
-            commands,
+            default_runner(),
             NM_DEST,
             Arc::new(KernelWirelessTelemetry),
         )
     }
 
+    /// With the folders of the test process.
+    #[cfg(test)]
     pub(crate) fn with_connection_runner_destination_and_telemetry(
+        conn: Connection,
+        commands: Arc<dyn CommandRunner>,
+        destination: impl Into<String>,
+        wireless_telemetry: Arc<dyn WirelessTelemetry>,
+    ) -> Result<Self> {
+        let config = crate::Config::from_environment();
+        Self::on(config, conn, commands, destination, wireless_telemetry)
+    }
+
+    fn on(
+        config: crate::Config,
         conn: Connection,
         commands: Arc<dyn CommandRunner>,
         destination: impl Into<String>,
@@ -129,6 +140,7 @@ impl Nm {
         let destination = destination.into();
         let events = events::NetworkEvents::start(conn.clone(), destination.clone());
         Self::from_parts(
+            Arc::new(config),
             conn,
             commands,
             destination.clone(),
@@ -139,6 +151,7 @@ impl Nm {
     }
 
     fn from_parts(
+        config: Arc<crate::Config>,
         conn: Connection,
         commands: Arc<dyn CommandRunner>,
         destination: String,
@@ -149,6 +162,7 @@ impl Nm {
         let root_proxy = uncached_proxy(&conn, &destination, NM_PATH, NM_IFACE)?;
         let settings_proxy = uncached_proxy(&conn, &destination, SETTINGS_PATH, SETTINGS_IFACE)?;
         Ok(Self {
+            config,
             events,
             conn,
             destination,
@@ -165,6 +179,18 @@ impl Nm {
         })
     }
 
+    pub(crate) fn config(&self) -> &crate::Config {
+        &self.config
+    }
+
+    fn user(&self) -> Option<&str> {
+        self.config.user.as_deref()
+    }
+
+    pub(crate) fn cache(&self) -> crate::cache::Cache {
+        crate::cache::Cache::new(&self.config)
+    }
+
     /// Resolve without activating NM. An operation retains this unique owner
     /// through retries, cancellation and rollback, including time spent queued.
     pub(crate) fn scoped(&self) -> Result<Arc<Self>> {
@@ -174,6 +200,7 @@ impl Nm {
             return Ok(Arc::clone(nm));
         }
         let nm = Arc::new(Self::from_parts(
+            Arc::clone(&self.config),
             self.conn.clone(),
             Arc::clone(&self.commands),
             owner,

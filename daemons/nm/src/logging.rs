@@ -34,7 +34,7 @@ enum Message {
 }
 
 /// Writes out what is still queued when dropped.
-pub(crate) struct LogGuard {
+pub struct LogGuard {
     sender: SyncSender<Message>,
     writer: Option<JoinHandle<()>>,
 }
@@ -241,12 +241,10 @@ fn store_layer(database: PathBuf, fallback: PathBuf) -> Result<(StoreLayer, LogG
 }
 
 /// Keep the returned guard until the process is done logging.
-pub(crate) fn init(
-    verbose: u8,
-    log_file: Option<PathBuf>,
-    daemon: bool,
-) -> Result<Option<LogGuard>> {
-    let requested = log_file.or_else(|| std::env::var_os("NM_DAEMON_LOG_FILE").map(PathBuf::from));
+///
+/// `NM_DAEMON_LOG` and `NM_DAEMON_STDERR_LOG` choose what is logged.
+pub fn init(verbose: u8, config: &crate::Config, daemon: bool) -> Result<Option<LogGuard>> {
+    let requested = config.log_file.clone();
     let filter = |variable, directive: &str| {
         EnvFilter::try_from_env(variable).unwrap_or_else(|_| EnvFilter::new(directive))
     };
@@ -258,8 +256,8 @@ pub(crate) fn init(
     let registry = tracing_subscriber::registry().with(stderr_layer);
 
     let (path, guard) = if daemon && requested.is_none() {
-        let path = crate::cache::log_database_path();
-        let (layer, guard) = store_layer(path.clone(), crate::cache::log_path())?;
+        let path = config.log_database();
+        let (layer, guard) = store_layer(path.clone(), config.default_log_file())?;
         registry.with(layer.with_filter(detailed)).try_init()?;
         (path, Some(guard))
     } else {
@@ -272,7 +270,7 @@ pub(crate) fn init(
                 (path, file)
             }
             None => {
-                let path = crate::cache::log_path();
+                let path = config.default_log_file();
                 let file = open_default_log_file(&path)?;
                 (path, file)
             }

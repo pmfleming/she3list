@@ -67,7 +67,7 @@ pub(crate) fn print_diagnosis(nm: &Nm, json: bool) -> Result<()> {
 fn build_report(nm: &Nm) -> Result<ParityReport> {
     let status = nm.wifi_status()?;
     let mut networks = nm.network_entries_for_access_points(nm.list_all_access_points()?)?;
-    match crate::cache::attach_connection_details(&mut networks)? {
+    match nm.cache().attach_connection_details(&mut networks)? {
         crate::cache::CacheRead::Available(_) | crate::cache::CacheRead::Missing => {}
         state => tracing::warn!(
             message = %state.unavailable_message("known-connections cache").unwrap_or_default(),

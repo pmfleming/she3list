@@ -308,7 +308,9 @@ pub(crate) fn print(options: &crate::cli::LogsOptions) -> Result<()> {
         contains: options.grep.clone(),
         limit: options.limit,
     };
-    let reader = block_on(LogReader::open(&crate::cache::log_database_path()))?;
+    let reader = block_on(LogReader::open(
+        &crate::Config::from_environment().log_database(),
+    ))?;
     let mut last = 0;
     loop {
         let records = block_on(reader.read(&query, last))?;
