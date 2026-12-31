@@ -37,9 +37,9 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! Five replies say more beside the field of their response key: `history.query`,
-//! `history.revision`, `entry.edit.commit`, `capture.setPaused` and `settings.get`. The
-//! result of these methods is the whole body ([`Call::WHOLE_BODY`]).
+//! Six replies say more beside the field of their response key: `history.query`,
+//! `history.search`, `history.revision`, `entry.edit.commit`, `capture.setPaused` and
+//! `settings.get`. The result of these methods is the whole body ([`Call::WHOLE_BODY`]).
 //!
 //! # Large messages
 //!
@@ -47,7 +47,7 @@
 //!
 //! | Reply | At most |
 //! |---|---|
-//! | `history.query` | 200 entries with a preview of 256 bytes: under 256 KiB |
+//! | `history.query`, `history.search` | 200 entries with a preview of 256 bytes: under 256 KiB |
 //! | `entry.details`, `entry.edit.commit` | the first 256 KiB of a text, and 100 files |
 //! | `entry.edit.begin` | 256 KiB, the most that can be edited |
 //! | `entry.thumbnail`, image as file, screenshot | the path of a file |

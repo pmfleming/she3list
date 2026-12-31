@@ -47,10 +47,10 @@ does. All others need work that is not done unless a document says so.
 
 | Decided | Date |
 |---|---|
-| The full-text index goes. | 31 Dec 2026 |
-| Contents above 64 KiB are kept as files beside the database. | 31 Dec 2026 |
-| The clipboard's file has no snapshots. A wipe is a wipe; a damaged history starts empty. | 31 Dec 2026 |
-| The limit of 100,000 entries stays. A search runs in the background and shows the first page at once. | 31 Dec 2026 |
+| The full-text index goes. Done. | 31 Dec 2026 |
+| Contents above 64 KiB are kept as files beside the database. Done. | 31 Dec 2026 |
+| The clipboard's file has no snapshots. A wipe is a wipe; a damaged history starts empty. The wipe is done; starting empty comes with the move to the store. | 31 Dec 2026 |
+| The limit of 100,000 entries stays. A search runs in the background and shows the first page at once. Done in the daemon; a panel has to use the new `clipboard.history.search`. | 31 Dec 2026 |
 
 ## The engine (`ui/kit-core`)
 
