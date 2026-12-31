@@ -41,7 +41,8 @@ fn a_level_that_was_not_told_is_not_nothing() {
         let id = id_of(&m, "Box");
         assert_eq!(m.level(id), None);
         assert_eq!(m.end(m.this().unwrap()), End::Level(None));
-        assert!(!m.take(), "there is nothing to take into the hand");
+        m.take(at(0));
+        assert_eq!(m.hand, None, "there is nothing to take into the hand");
         for wish in [Wish::Quieter, Wish::Louder, Wish::Level] {
             assert_eq!(refused(&mut m, 1, wish), Why::NoLevel);
         }
@@ -85,7 +86,7 @@ fn louder_is_not_quieter_above_100() {
 #[test]
 fn a_typed_level_waits_for_enter() {
     let mut m = panel();
-    m.take();
+    m.take(m.now);
     let typed = |m: &Model| m.hand.unwrap().typed;
     for (digit, shows) in [(4, 4), (2, 42), (7, 7), (0, 70)] {
         let turn = key(&mut m, LevelKey::Digit(digit));
@@ -108,7 +109,7 @@ fn a_typed_level_waits_for_enter() {
 fn what_is_told_does_not_move_the_hand() {
     let mut m = panel();
     let id = id_of(&m, "Box");
-    m.take();
+    m.take(m.now);
     let first = key(&mut m, down());
     assert_eq!((m.level(id), level_of(&first)), (Some(55), 55));
     // The answer to an earlier movement comes late.
@@ -118,7 +119,7 @@ fn what_is_told_does_not_move_the_hand() {
 
     // Taken and not moved: the volume keys still have it.
     let mut m = panel();
-    m.take();
+    m.take(m.now);
     tell(&mut m, 5, with(room(), "Box", |it| it.level = Some(65)));
     let hand = m.hand.unwrap();
     assert_eq!((hand.level, hand.was), (65, 65));
@@ -129,7 +130,7 @@ fn what_is_told_does_not_move_the_hand() {
 fn escape_brings_back_what_was_there() {
     let muted = |state| with(state, "Box", |it| it.muted = Some(true));
     let mut m = panel_of(muted(room()));
-    m.take();
+    m.take(m.now);
     let turn = key(&mut m, down());
     assert_eq!(
         only(&turn).want,
@@ -152,7 +153,7 @@ fn escape_brings_back_what_was_there() {
 
     // Somebody else has turned it down meanwhile: that is what comes back.
     let mut m = panel();
-    m.take();
+    m.take(m.now);
     let turn = key(&mut m, up());
     assert_eq!(level_of(&turn), 65);
     done(&mut m, 5, &turn);
@@ -164,9 +165,9 @@ fn escape_brings_back_what_was_there() {
 
     // Nothing was moved: nothing is asked for.
     let mut m = panel();
-    m.take();
+    m.take(m.now);
     assert_eq!(give_back(&mut m), Turn::nothing());
-    m.take();
+    m.take(m.now);
     key(&mut m, LevelKey::Digit(9));
     assert_eq!(give_back(&mut m), Turn::nothing());
 }
@@ -175,7 +176,7 @@ fn escape_brings_back_what_was_there() {
 #[test]
 fn only_the_last_level_is_sent_after_an_answer() {
     let mut m = panel();
-    m.take();
+    m.take(m.now);
     let first = key(&mut m, down());
     for _ in 0..4 {
         assert_eq!(key(&mut m, down()), Turn::nothing(), "one is on its way");
@@ -197,7 +198,7 @@ fn only_the_last_level_is_sent_after_an_answer() {
 fn the_hand_lets_go_when_its_thing_goes() {
     let mut m = panel();
     choose(&mut m, "Screen");
-    m.take();
+    m.take(m.now);
     key(&mut m, up());
     tell(&mut m, 5, without(room(), &["Screen"]));
     assert_eq!((m.hand, m.waits.len()), (None, 0));
@@ -205,13 +206,13 @@ fn the_hand_lets_go_when_its_thing_goes() {
     // Call quality has a level of its own.
     let mut m = panel();
     choose(&mut m, "Buds");
-    m.take();
+    m.take(m.now);
     tell(&mut m, 5, with(room(), "Buds", |it| it.call = true));
     assert_eq!(m.hand, None);
 
     // Another row: what was there before comes back.
     let mut m = panel();
-    m.take();
+    m.take(m.now);
     let sent = key(&mut m, up());
     done(&mut m, 2, &sent);
     let id = id_of(&m, "Screen");
@@ -223,7 +224,7 @@ fn the_hand_lets_go_when_its_thing_goes() {
 #[test]
 fn taking_hold_beside_the_level_does_not_move_it() {
     let mut m = panel();
-    m.take();
+    m.take(m.now);
     let turn = m.grab(at(1), on(64));
     assert!(m.is_pulled());
     assert_eq!((m.hand.unwrap().level, turn), (60, Turn::nothing()));
@@ -239,7 +240,7 @@ fn taking_hold_beside_the_level_does_not_move_it() {
 
     // Far from the level the hand takes it at once; beside every wave it holds nothing.
     let mut m = panel();
-    m.take();
+    m.take(m.now);
     let beside = Some(Touch { level: 20, off: 12 });
     assert_eq!(m.grab(at(1), beside), Turn::nothing());
     assert!(!m.is_pulled());
@@ -565,7 +566,7 @@ fn what_is_not_offered_is_not_asked() {
     let mut m = panel_of(today);
     let turn = m.wish(at(1), Wish::Louder);
     assert_eq!(only(&turn).want, Want::Step(5));
-    m.take();
+    m.take(m.now);
     let turn = key(&mut m, LevelKey::Digit(3));
     assert_eq!(said(&turn), Some(&Word::Why(Why::OnlySteps)));
     choose(&mut m, "Desk");
@@ -648,7 +649,7 @@ fn the_hand_has_all_the_time_there_is() {
     let asked = |m: &Model| m.waits[0].until;
     let held = || {
         let mut m = panel();
-        m.take();
+        m.take(m.now);
         m
     };
     let late = at(60_000);
@@ -681,7 +682,7 @@ fn the_hand_has_all_the_time_there_is() {
     }
     // And nothing counts as just muted for ever.
     let mut m = panel();
-    m.take();
+    m.take(m.now);
     tell(&mut m, 100, with(room(), "Box", |it| it.muted = Some(true)));
     assert_eq!(level_of(&m.level_key(late, down())), 55);
 }
@@ -823,6 +824,58 @@ fn a_service_that_starts_again_is_not_seen() {
     assert_eq!((m.is_open(), m.due()), (None, None));
     let turn = tell(&mut m, 9000, room());
     assert_eq!(turn.says, vec![Word::Back]);
+}
+
+/// `audio.lost.grace`, `audio.ask.one`, `audio.keys.guard`: the hand asks for nothing that
+/// a key could not ask for.
+#[test]
+fn the_hand_is_stopped_by_what_stops_a_key() {
+    let why = |turn: &Turn| match said(turn) {
+        Some(Word::Why(why)) if turn.asks.is_empty() => *why,
+        other => panic!("not stopped: {other:?}, {:?}", turn.asks),
+    };
+    let lost = || {
+        let mut m = panel();
+        m.hear(at(100), &News::Down);
+        (m, Why::Down)
+    };
+    let busy = || {
+        let mut m = panel();
+        m.wish(at(100), Wish::Mute);
+        (m, Why::Busy)
+    };
+    let changed = || {
+        let mut m = panel();
+        let mut state = room();
+        state.output = Some(text("key Screen"));
+        tell(&mut m, 100, state);
+        (m, Why::JustChanged)
+    };
+    for (mut m, stops) in [lost(), busy(), changed()] {
+        let turn = m.take(at(200));
+        assert_eq!((why(&turn), m.hand), (stops, None));
+        assert_eq!(m.grab(at(200), on(20)), Turn::nothing());
+    }
+    // It was taken before that.
+    let held = |ms: u64| {
+        let mut m = panel();
+        m.take(at(1));
+        m.grab(at(1), on(60));
+        m.wish(at(ms), Wish::Mute);
+        m
+    };
+    assert_eq!(why(&held(2).level_key(at(3), down())), Why::Busy);
+    assert_eq!(why(&held(2).grab(at(3), on(20))), Why::Busy);
+    assert_eq!(why(&held(2).drag(at(3), on(20))), Why::Busy);
+    let mut m = held(2);
+    let digit = m.level_key(at(3), LevelKey::Digit(7));
+    assert_eq!(why(&digit), Why::Busy);
+
+    // F5 too, until it is certain that the daemon is gone.
+    let (mut m, _) = lost();
+    assert_eq!(refused(&mut m, 200, Wish::Read), Why::Down);
+    let turn = m.wish(at(100 + LOST_MS), Wish::Read);
+    assert_eq!(only(&turn).want, Want::Read);
 }
 
 /// `audio.seats.seen`

@@ -953,6 +953,30 @@ fn the_service_goes_away_and_comes_back() {
 }
 
 #[test]
+fn a_press_on_a_wave_asks_nobody_who_is_gone() {
+    let mut desk = Desk::open();
+    desk.keys("right").tell(&News::Down);
+    let to = desk.wave(50);
+    desk.press(LEVEL, to);
+    assert_eq!((desk.asked(), desk.open_field()), (Vec::new(), None));
+    assert_eq!(desk.says(), "The sound service does not answer");
+    desk.keys("f5");
+    assert_eq!(desk.asked(), []);
+    desk.wait(1100).keys("f5");
+    assert_eq!(desk.asked(), [(String::new(), Want::Read)]);
+}
+
+#[test]
+fn a_press_on_a_wave_waits_for_what_is_under_way() {
+    let mut desk = Desk::open();
+    desk.keys("right alt-u");
+    let to = desk.wave(50);
+    desk.press(LEVEL, to);
+    assert_eq!(desk.asked(), [("speaker".into(), Want::Mute(true))]);
+    assert_eq!(desk.open_field(), None);
+}
+
+#[test]
 fn a_short_absence_is_not_seen() {
     let mut desk = Desk::open();
     let told = desk.daemon.borrow().told();

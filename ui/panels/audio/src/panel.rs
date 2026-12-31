@@ -1323,10 +1323,9 @@ impl Audio {
     fn opened(&mut self, id: FieldId) -> Vec<Act> {
         self.open = Some(id);
         self.pointed = None;
+        let mut turn = Turn::nothing();
         match id {
-            LEVEL => {
-                self.model.take();
-            }
+            LEVEL => turn = self.model.take(self.now()),
             PLAYS if self.model.look.is_none() => {
                 let (items, window) = self.window();
                 if let Some(Item::Program(id)) = items.get(window.from) {
@@ -1336,7 +1335,7 @@ impl Audio {
             ROUTE => self.model.take_aim(),
             _ => {}
         }
-        self.redrawn()
+        self.after(vec![turn])
     }
 }
 

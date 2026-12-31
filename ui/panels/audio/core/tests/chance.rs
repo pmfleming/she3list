@@ -268,10 +268,7 @@ fn run(m: &mut Model, now: Now, event: &Event, told: &mut State, last: &Option<A
                 return m.choose(now, id);
             }
         }
-        // As the panel does it: only what can be moved is taken.
-        Event::Take if m.why(Wish::Level).is_none() => {
-            m.take();
-        }
+        Event::Take => return m.take(now),
         Event::Key(key) => return m.level_key(now, *key),
         Event::Grab(touch) => return m.grab(now, *touch),
         Event::Drag(touch) => return m.drag(now, *touch),
@@ -508,7 +505,7 @@ proptest! {
     #[test]
     fn the_last_level_wins(moves in proptest::collection::vec((a_key(), any::<bool>()), 1..40)) {
         let mut m = panel();
-        m.take();
+        m.take(m.now);
         let mut open: Option<Ask> = None;
         let mut last = 60;
         let note = |turn: Turn, open: &mut Option<Ask>, last: &mut u32| {

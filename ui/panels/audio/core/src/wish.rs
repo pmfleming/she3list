@@ -47,6 +47,9 @@ impl Model {
             Wish::Read => {
                 return if self.reading.is_some() {
                     Some(Why::Reading)
+                } else if self.is_lost() {
+                    // Later it is what may bring it back.
+                    Some(Why::Down)
                 } else {
                     None
                 };
@@ -229,7 +232,7 @@ impl Model {
 
     /// Why a key does nothing at this moment, though it could: something has just changed
     /// by itself, and it may have been meant for what was there before. Said once.
-    fn guards(&mut self, wish: Wish) -> Option<Why> {
+    pub(crate) fn guards(&mut self, wish: Wish) -> Option<Why> {
         let shuts = wish == Wish::Gate && self.is_to_shut();
         let harmless = matches!(wish, Wish::Read | Wish::Check | Wish::Mixer);
         if shuts || harmless || self.now.ms >= self.guard {

@@ -361,6 +361,11 @@ impl Model {
         self.service == Service::Down
     }
 
+    /// It has just gone, and may only be starting again.
+    pub(crate) fn is_lost(&self) -> bool {
+        matches!(self.service, Service::Lost(_))
+    }
+
     /// Nothing can be asked now.
     pub fn is_deaf(&self) -> bool {
         self.service != Service::Well

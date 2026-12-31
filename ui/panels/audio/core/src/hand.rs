@@ -10,6 +10,7 @@ use crate::model::{ANSWER_MS, Doing, Model, SHOW_MS, UnsureLevel};
 use crate::news::Turn;
 use crate::seam::{Kind, Now, Reply, ThingId, Want};
 use crate::show::{Why, Word};
+use crate::wish::Wish;
 
 /// The pointer has to be so near to a wave when it takes hold.
 pub const NEAR: u32 = 7;
@@ -357,18 +358,18 @@ impl Model {
         }
     }
 
-    /// Takes the level of the chosen thing into the hand. `false` if there is none.
-    pub fn take(&mut self) -> bool {
+    /// Takes the level of the chosen thing into the hand, or says why not. One that is in
+    /// the hand already stays there.
+    pub fn take(&mut self, now: Now) -> Turn {
+        let mut turn = self.pass(now);
         let Some(id) = self.chosen else {
-            return false;
+            return turn;
         };
-        if let Some(hand) = &self.hand {
-            if hand.id == id {
-                return true;
-            }
+        if self.is_held(id) || self.stops(id, &mut turn) {
+            return turn;
         }
         let Some(level) = self.level(id) else {
-            return false;
+            return turn;
         };
         let call = match self.thing(id) {
             Some(thing) => thing.told.call,
@@ -384,7 +385,20 @@ impl Model {
             moved: false,
             beside: None,
         });
-        true
+        turn
+    }
+
+    /// Says why the hand cannot set this level now, if it cannot: something has just
+    /// changed by itself, nobody would hear it, or something else is being done with it.
+    fn stops(&mut self, id: ThingId, turn: &mut Turn) -> bool {
+        let why = match self.guards(Wish::Level) {
+            Some(why) => Some(why),
+            None => self.why_not(Wish::Level, id),
+        };
+        if let Some(why) = why {
+            turn.say(Word::Why(why));
+        }
+        why.is_some()
     }
 
     /// Whether moving a level has to end a mute: that of a microphone never does.
@@ -438,8 +452,7 @@ impl Model {
         let Some(hand) = self.hand else {
             return;
         };
-        if self.is_deaf() {
-            turn.say(Word::Why(Why::Down));
+        if self.stops(hand.id, turn) {
             return;
         }
         let types = matches!(key, LevelKey::Digit(_) | LevelKey::Back);
@@ -496,6 +509,9 @@ impl Model {
         if touch.off > NEAR {
             return turn;
         }
+        if self.stops(hand.id, &mut turn) {
+            return turn;
+        }
         if !self.whole {
             turn.say(Word::Why(Why::OnlySteps));
             return turn;
@@ -537,6 +553,10 @@ impl Model {
             _ => hand.was,
         };
         if settable(level) != hand.level {
+            if let Some(why) = self.why_not(Wish::Level, hand.id) {
+                turn.say(Word::Why(why));
+                return turn;
+            }
             self.move_to(level, &mut turn);
         }
         turn
@@ -586,7 +606,9 @@ impl Model {
             }
             return;
         }
-        self.want_level(hand.id, level, muted, true, turn);
+        if !self.stops(hand.id, turn) {
+            self.want_level(hand.id, level, muted, true, turn);
+        }
     }
 
     /// The hand is empty, and what was there before comes back.

@@ -342,8 +342,8 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.ask.truth` | That something is done is said only when the daemon has told it. | |
 | `audio.ask.end` | Everything that is under way comes to an end, also when no answer comes. | P |
 | `audio.ask.doubt` | What was asked and not confirmed is shown as not confirmed until the daemon tells a change of it, or everything was read again. A reading that was asked for before does not count. | |
-| `audio.lost.grace` | For one second after the daemon has gone the last data stays and nothing is asked; then the panel says that it does not answer. | P |
-| `audio.keys.guard` | A key that comes just after the device in use has changed does nothing but say so; only shutting a microphone works. | P |
+| `audio.lost.grace` | For one second after the daemon has gone the last data stays and nothing is asked; then the panel says that it does not answer. The hand on the waves and F5 are no exception; once the daemon is certainly gone F5 asks again. | P |
+| `audio.keys.guard` | A key that comes just after the device in use has changed does nothing but say so, nor does the hand on the waves; only shutting a microphone works. | P |
 | `audio.calls.first` | A microphone that would drop a headset to call quality says so before it is used. | |
 | `audio.seats.seen` | Of any number of programs at most seven are on the picture, the marked one is among them, and the counts say how many are not. | P |
 | `fan.level.back` | The place of a level on the fan leads back to that level. | D P |
