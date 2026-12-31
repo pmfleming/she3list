@@ -434,6 +434,7 @@ mod tests {
 
     /// Parameters that carry a secret can do without `Debug`, and a request does not
     /// show them.
+    #[allow(dead_code, reason = "a daemon uses all that is declared, this test a part")]
     mod secret {
         use super::{TestDaemon, json};
         use serde_json::Value;
