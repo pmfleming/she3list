@@ -31,7 +31,11 @@ const CHUNK_BYTES: usize = 1024 * 1024;
 
 /// A running or finished search. Clones are the same search.
 #[derive(Clone)]
-pub struct Search(Arc<Shared>);
+pub struct Search {
+    shared: Arc<Shared>,
+    /// How the history was when it was asked for. An answer from before that is none.
+    since: u64,
+}
 
 struct Shared {
     collapse: bool,
@@ -79,7 +83,10 @@ impl Recent {
                     && progress.failed.is_none()
                     && !(progress.complete && progress.revision != revision)
             })
-            .map(Search)
+            .map(|shared| Search {
+                shared,
+                since: revision,
+            })
     }
 
     /// What is known for `text` before it begins. An entry without a part of the text does
@@ -158,7 +165,10 @@ impl HistoryStore {
             .name("clipboard-search".into())
             .spawn(move || run.run_to_end())
             .map_err(operation_error)?;
-        Ok(Search(shared))
+        Ok(Search {
+            shared,
+            since: revision,
+        })
     }
 
     /// The entries `offset..offset + limit` that `search` has found so far. `None` if the
@@ -170,9 +180,9 @@ impl HistoryStore {
         limit: usize,
     ) -> BackendResult<Option<SearchPage>> {
         let limit = limit.min(crate::backend::MAX_QUERY_LIMIT);
-        let collapse = search.0.collapse;
+        let collapse = search.shared.collapse;
         let (mut page, numbers) = {
-            let progress = search.0.progress.borrow();
+            let progress = search.shared.progress.borrow();
             if let Some((kind, message)) = &progress.failed {
                 return Err(BackendError::new(*kind, message.clone()));
             }
@@ -209,12 +219,14 @@ impl HistoryStore {
 }
 
 impl Search {
-    /// Wait until the search is over or has found `count` entries.
+    /// Wait until the search is over or has found `count` entries in the history as it was
+    /// when it was asked for, or later.
     pub async fn found(&self, count: usize) {
-        let mut progress = self.0.progress.subscribe();
+        let mut progress = self.shared.progress.subscribe();
+        let enough = |it: &Progress| it.revision >= self.since && it.found.len() >= count;
         // The sender cannot go away while `self` is here.
         let _ = progress
-            .wait_for(|it| it.complete || it.failed.is_some() || it.found.len() >= count)
+            .wait_for(|it| it.complete || it.failed.is_some() || enough(it))
             .await;
     }
 }
@@ -627,7 +639,7 @@ mod tests {
         assert_eq!(all.entries, first.entries);
         // The same search again is the one that is finished.
         let again = store.search(" made-up ", false).unwrap();
-        assert!(Arc::ptr_eq(&again.0, &search.0));
+        assert!(Arc::ptr_eq(&again.shared, &search.shared));
     }
 
     #[test]
@@ -645,7 +657,7 @@ mod tests {
             let search = store.search("made", false).unwrap();
             block_on(search.found(1));
             let busy = hold(&store);
-            looked_through = search.0.progress.borrow().searched;
+            looked_through = search.shared.progress.borrow().searched;
             drop(search);
             drop(busy);
             looked_through < 2 * LISTED
@@ -658,6 +670,43 @@ mod tests {
         assert!(known >= looked_through && known > 0);
         assert!(known < 3 * LISTED, "it did not go on to the end");
         assert_eq!(page(&store, "made").0, 3 * LISTED);
+    }
+
+    /// What was found in a history that has changed since fills no page. Whoever waits for
+    /// one has to wait until the search has begun again, or would ask in a circle.
+    #[test]
+    fn nobody_is_woken_by_what_an_older_history_had() {
+        let (_directory, store) = store();
+        for n in 0..3 * LISTED {
+            store
+                .insert("text/plain", format!("made-up {n}").as_bytes())
+                .unwrap();
+        }
+        let mut waited = false;
+        // Until a running search is joined before it has seen the change.
+        until("a search is caught in the middle", || {
+            store.forget_searches();
+            let running = store.search("made", false).unwrap();
+            block_on(running.found(1));
+            let busy = hold(&store);
+            let revision = running.shared.progress.borrow().revision;
+            let joined = store.begin("made", false, revision + 1).unwrap();
+            let woken = block_on(futures_lite::future::poll_once(joined.found(1))).is_some();
+            // Then it was not over before either.
+            if !running.shared.progress.borrow().complete {
+                assert!(Arc::ptr_eq(&joined.shared, &running.shared));
+                assert!(!woken, "there is no page to be had yet");
+                waited = true;
+            }
+            drop(busy);
+            waited
+        });
+        // And it is woken when there is one.
+        store.insert("text/plain", b"made-up newest").unwrap();
+        let search = store.search("made", false).unwrap();
+        block_on(search.found(1));
+        let page = store.search_page(&search, 0, 1).unwrap().unwrap();
+        assert_eq!(page.entries[0].preview, "made-up newest");
     }
 
     #[test]
