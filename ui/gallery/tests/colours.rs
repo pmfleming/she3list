@@ -3,13 +3,17 @@
 //!
 //! One is allowed, for it is none: what draws nothing is written `gpui::rgba(0)`, and only
 //! so.
+//!
+//! This reads the code and does not run it, so a number that becomes a colour far from where
+//! it is written is not seen: parts with small names, `let r = 0.82; Rgba { r, .. }`, a
+//! function that returns one, or `13_671_056.into()`.
 
 use std::fs;
 use std::path::Path;
 
 /// The last letter there can be is no colour, though it has as many digits as one.
 const LAST_LETTER: &str = "10ffff";
-/// What makes a colour of numbers.
+/// What makes a colour of numbers. Whatever is given to them, it is no token.
 const MAKES: [&str; 4] = ["rgb", "rgba", "hsl", "hsla"];
 /// What is a colour by its name.
 const NAMED: [&str; 11] = [
@@ -162,7 +166,14 @@ fn is_told(text: &str) -> bool {
     })
 }
 
-/// Is a part of the colour a number that is made here, `Rgba { r: 0.82, … }`?
+/// Does it have the name of a constant?
+fn is_constant(name: &str) -> bool {
+    name.starts_with(|it: char| it.is_ascii_uppercase())
+        && !name.contains(|it: char| it.is_ascii_lowercase())
+}
+
+/// Is a part of the colour a number that is made here, `Rgba { r: 0.82, … }`, or one with a
+/// name, `Rgba { r: RED, … }`?
 fn is_made(rest: &[(usize, Piece)]) -> bool {
     let end = rest.iter().position(|it| it.1 == Piece::Sign('}'));
     let inside = &rest[..end.unwrap_or(rest.len())];
@@ -172,6 +183,11 @@ fn is_made(rest: &[(usize, Piece)]) -> bool {
             (_, Piece::Sign(':')),
             (_, Piece::Number(_)),
         ] => PARTS.contains(&part.as_str()),
+        [
+            (_, Piece::Word(part)),
+            (_, Piece::Sign(':')),
+            (_, Piece::Word(name)),
+        ] => PARTS.contains(&part.as_str()) && is_constant(name),
         _ => false,
     })
 }
@@ -184,24 +200,26 @@ fn colours(code: &str) -> Vec<usize> {
     for (at, (line, piece)) in all.iter().enumerate() {
         let first = all.get(at + 2).map(|it| &it.1);
         let calls = sign(at + 1, '(');
+        // It belongs to something else, `hue.rgba()`, or is made here.
+        let before = at.checked_sub(1).map(|at| &all[at].1);
+        let other =
+            before == Some(&Piece::Sign('.')) || before == Some(&Piece::Word("fn".to_owned()));
         let is_colour = match piece {
             Piece::Number(number) => is_long(number),
             Piece::Text(text) => is_told(text),
-            Piece::Word(name) if calls && MAKES.contains(&name.as_str()) => match first {
-                Some(Piece::Number(number)) => {
-                    let clear = name == "rgba" && number == "0" && sign(at + 3, ')');
-                    !clear
-                }
-                _ => false,
-            },
+            Piece::Word(name) if calls && MAKES.contains(&name.as_str()) => {
+                let nothing = first == Some(&Piece::Number("0".to_owned()));
+                !other && !(name == "rgba" && nothing && sign(at + 3, ')'))
+            }
             Piece::Word(name) if calls && NAMED.contains(&name.as_str()) => {
-                let before = at.checked_sub(1).map(|at| &all[at].1);
-                let other = before == Some(&Piece::Sign('.'))
-                    || before == Some(&Piece::Word("fn".to_owned()));
                 !other && sign(at + 2, ')')
             }
             Piece::Word(name) if name == "Rgba" || name == "Hsla" => {
-                sign(at + 1, '{') && is_made(&all[at + 2..])
+                let from = all.get(at + 3).map(|it| &it.1);
+                let from =
+                    matches!(from, Some(Piece::Word(it)) if it == "from" || it == "try_from");
+                let from = from && sign(at + 1, ':') && sign(at + 2, ':');
+                from || sign(at + 1, '{') && is_made(&all[at + 2..])
             }
             _ => false,
         };
@@ -263,6 +281,13 @@ fn a_colour_is_seen_however_it_is_written() {
         "ink(\"#fff\")",
         "ink(\"#D09A90CC\")",
         "r#\"<path fill='#d09a90'/>\"#",
+        "const INK: u32 = 13_671_056; rgb(INK)",
+        "rgb(0xd0 << 16 | 0x9a << 8 | 0x90)",
+        "Rgba { r: R, g: G, b: B, a: 1. }",
+        "Rgba { r: 1. - 0.18, ..ink }",
+        "Rgba::from(13671056)",
+        "Hsla::from(ink(3))",
+        "gpui::Rgba::from(INK)",
         "link(\"https://example.org\", 0xd09a90)",
         "('\"', 0xd09a90, '\"')",
         "/* one */ 0xd09a90",
