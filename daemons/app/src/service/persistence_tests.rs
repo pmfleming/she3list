@@ -527,26 +527,30 @@ async fn two_starts_at_once_share_nothing_and_the_second_is_told_who_owns_the_fi
     second.stop().await;
 }
 
-/// Nobody knows whether the change was stored: it is refused, and what the database says
-/// afterwards counts.
+/// Nobody knows whether the change was stored. The answer says so, and what the database
+/// says afterwards counts, also when memory never heard of it.
 #[tokio::test]
-async fn an_uncertain_preference_is_refused_and_read_again() {
-    for (fault, expected) in [(Fault::CommitUnheard, "text"), (Fault::CommitLost, "media")] {
+async fn an_uncertain_preference_is_answered_as_such_and_read_again() {
+    for (fault, expected) in [
+        (Fault::CommitUnheard, "text"),
+        (Fault::CommitLost, "browser"),
+    ] {
         let daemon = Daemon::start().await;
         daemon.set_category("media").await.unwrap();
         daemon.service.settle_persistence().await;
+        let behind = "UPDATE app__preferences SET payload=replace(payload,'media','browser')";
+        let behind = vec![store::sql!(behind)];
+        daemon.service.storage.write(behind).await.unwrap();
+        assert_eq!(daemon.category().await, "media", "not known in memory");
         daemon.faults.once(fault);
-        let error = daemon.set_category("text").await.unwrap_err().to_string();
-        assert!(error.ends_with("; preferences cannot be saved"), "{error}");
+        let change = json!({"target_id": EDITOR, "category": "text"});
+        let reply = daemon.call("applications.settings.update", change).await;
+        assert_eq!(reply["error"]["code"], "outcome-unknown", "{reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(!message.contains("cannot be saved"), "{message}");
         daemon.until_category(expected).await;
-        within(async {
-            while let Err(error) = daemon.set_category("browser").await {
-                assert!(error.to_string().contains("unavailable"), "{error}");
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await;
-        assert_eq!(daemon.category().await, "browser");
+        daemon.set_category("code").await.unwrap();
+        assert_eq!(daemon.category().await, "code");
         daemon.stop().await;
     }
 }

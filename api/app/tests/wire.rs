@@ -128,7 +128,7 @@ fn an_older_caller_reads_a_newer_daemon() -> Result<(), WireError> {
     }
     let event = r#"{"protocol":"app-api","version":2,"stream":"applications.changed","event":"moved","subscription_id":"s","data":7}"#;
     assert_eq!(Event::parse(event)?, None);
-    assert_eq!(ErrorCode::parse("outcome-unknown"), None);
+    assert_eq!(ErrorCode::parse("request-too-large"), None);
     let other = event.replace(r#""version":2"#, r#""version":3"#);
     assert!(matches!(
         Event::parse(&other),

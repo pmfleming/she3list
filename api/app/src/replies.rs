@@ -64,7 +64,7 @@ pub enum RequestKind {
 }
 
 /// Why the daemon refused. The framework around it adds codes of its own, such as
-/// `request-too-large`, `rejected-before-dispatch` and `outcome-unknown`.
+/// `request-too-large` and `rejected-before-dispatch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
     ValidationError,
@@ -75,6 +75,9 @@ pub enum ErrorCode {
     RequestNotFound,
     UnsupportedStream,
     SubscriptionUnavailable,
+    /// It may have been done, and nobody knows. The framework says the same when an answer
+    /// does not come. Read the state before anything is repeated.
+    OutcomeUnknown,
 }
 
 impl ErrorCode {
@@ -87,6 +90,7 @@ impl ErrorCode {
         Self::RequestNotFound,
         Self::UnsupportedStream,
         Self::SubscriptionUnavailable,
+        Self::OutcomeUnknown,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -99,6 +103,7 @@ impl ErrorCode {
             Self::RequestNotFound => "request-not-found",
             Self::UnsupportedStream => "unsupported-stream",
             Self::SubscriptionUnavailable => "subscription-unavailable",
+            Self::OutcomeUnknown => "outcome-unknown",
         }
     }
 

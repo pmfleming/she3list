@@ -61,7 +61,9 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 * **A write belongs to the daemon, not to the caller.** A batch that is on its way is kept
   until its end is known. If the caller goes away, or the outcome is unknown, the next
   call sends the same rows again.
-* **A preference is acknowledged when it is on disk**, and refused otherwise.
+* **A preference is acknowledged when it is on disk** and refused when it is not. If
+  nobody knows whether it is, the code is `outcome-unknown`: the daemon reads the database
+  again, and what it shows then is what is stored. Nobody should repeat the change unseen.
 * **A catalog in parts.** The first transaction deletes the row in `app__catalog`, the
   last one writes it. Whoever is stopped between them starts again with the difference.
 * **A history page takes two reads**: first the window, then the page, and the epoch once
@@ -171,7 +173,7 @@ the history has a gap there.
 | It is still being opened | `…::a_change_in_the_first_moments_waits_for_the_database` |
 | A save that was cut off | `…::a_catalog_that_was_cut_off_does_not_mix_with_the_next` |
 | No directory | `…::without_a_state_directory_the_history_says_so` |
-| A preference with an unknown outcome | `…::an_uncertain_preference_is_refused_and_read_again` |
+| A preference with an unknown outcome | `…::an_uncertain_preference_is_answered_as_such_and_read_again` |
 | A gap of several hours | `history::persistence_tests::a_gap_of_hours_is_stored_in_small_transactions`, `…::a_gap_whose_middle_fails_is_completed_later` |
 | Unknown outcomes and callers that go away | `…::a_write_with_an_unknown_outcome_is_neither_lost_nor_counted_twice`, `…::a_dropped_write_is_finished_by_the_next_one` |
 | History without the database | `…::without_the_database_nothing_is_recorded_and_the_history_goes_on_afterwards` |

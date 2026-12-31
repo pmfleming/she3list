@@ -26,6 +26,23 @@ fn not_saved(why: impl std::fmt::Display) -> anyhow::Error {
     anyhow::anyhow!("{}; preferences cannot be saved", catalog_unavailable(why))
 }
 
+/// A change that may or may not be stored. It must not be told as a refusal.
+#[derive(Debug)]
+pub(crate) struct OutcomeUnknown(String);
+
+impl std::fmt::Display for OutcomeUnknown {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "outcome unknown: the preference may have been stored; what is shown in a moment \
+             is what is stored: {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for OutcomeUnknown {}
+
 impl ApplicationService {
     pub fn persistence(&self) -> Persistence {
         self.storage.state()
@@ -151,7 +168,8 @@ impl ApplicationService {
     }
 
     /// Change one preference. It is acknowledged when it is on disk and refused when it
-    /// cannot get there, never acknowledged and then lost.
+    /// cannot get there, never acknowledged and then lost. If nobody knows, the error is an
+    /// [`OutcomeUnknown`], and the caretaker reads what is there.
     pub(super) async fn store_preference(
         &self,
         target_id: String,
@@ -182,6 +200,7 @@ impl ApplicationService {
                 .await
                 .map_err(|error| match error {
                     store::WriteError::Unavailable(error) => not_saved(reason(&error)),
+                    store::WriteError::Uncertain(why) => OutcomeUnknown(why).into(),
                     other => not_saved(other),
                 })?;
             let mut held = software.lock().await;

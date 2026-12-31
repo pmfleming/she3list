@@ -19,7 +19,7 @@ use shelllist_daemon_core::{
 };
 use store::NotDone;
 
-use crate::service::ApplicationService;
+use crate::service::{ApplicationService, OutcomeUnknown};
 
 pub struct ApiService {
     applications: Arc<ApplicationService>,
@@ -140,7 +140,14 @@ impl Handler for ApiService {
                 workspace_id: settings.workspace_id,
                 new_workspace: settings.new_workspace,
             })
-            .map_err(|error| (ErrorCode::ValidationError, error.to_string()))
+            .map_err(|error| {
+                let code = if error.is::<OutcomeUnknown>() {
+                    ErrorCode::OutcomeUnknown
+                } else {
+                    ErrorCode::ValidationError
+                };
+                (code, error.to_string())
+            })
     }
 
     async fn persistence(

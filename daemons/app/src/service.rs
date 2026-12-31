@@ -41,6 +41,7 @@ mod software;
 mod watcher;
 mod workspaces;
 use operations::OperationRegistry;
+pub(crate) use persistence::OutcomeUnknown;
 
 pub use app_api::params::{
     ApplicationAction, EnergyOverviewParams, ExecuteParams, QueryParams, ResourceHistoryParams,

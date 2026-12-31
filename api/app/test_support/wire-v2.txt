@@ -13,6 +13,7 @@ reply cancel-operation	{"data":{"cancelled":"operation-example","kind":"operatio
 reply cancel-subscription	{"data":{"cancelled":"subscription-example","kind":"subscription"},"ok":true,"protocol":"app-api","version":2}
 error daemon-unavailable	{"error":{"code":"daemon-unavailable","message":"Example daemon-unavailable","retryable":false},"ok":false,"protocol":"app-api","version":2}
 error operation-failed	{"error":{"code":"operation-failed","message":"Example operation-failed","retryable":false},"ok":false,"protocol":"app-api","version":2}
+error outcome-unknown	{"error":{"code":"outcome-unknown","message":"Example outcome-unknown","retryable":false},"ok":false,"protocol":"app-api","version":2}
 error request-not-found	{"error":{"code":"request-not-found","message":"Example request-not-found","retryable":false},"ok":false,"protocol":"app-api","version":2}
 error stale-state	{"error":{"code":"stale-state","message":"Example stale-state","retryable":false},"ok":false,"protocol":"app-api","version":2}
 error subscription-unavailable	{"error":{"code":"subscription-unavailable","message":"Example subscription-unavailable","retryable":false},"ok":false,"protocol":"app-api","version":2}
