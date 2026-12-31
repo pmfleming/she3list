@@ -64,6 +64,12 @@
 //! thread. For content that is a file, [`params::FileSelection`] sends only the path. The
 //! D-Bus method `Publish` takes bytes, without JSON around them.
 //!
+//! What should change, with a new method beside the old one: a caller hands over a large text
+//! as an open file or as the path of a private one, as it does for files today, and the line
+//! carries only the MIME type, the size and the digest. Then nobody holds the text more than
+//! once, and the limit of a request can fall from 128 MiB to that of ordinary messages.
+//! For the same reason `entry.edit.commit` need not send back the text it was just given.
+//!
 //! # Changing a message
 //!
 //! The other side may be older: the QML shell reads the same socket, and a daemon can
