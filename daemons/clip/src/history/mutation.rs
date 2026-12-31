@@ -698,6 +698,28 @@ mod tests {
         store.shutdown().unwrap();
     }
 
+    /// The edit is committed by then, so this is told along with it.
+    #[test]
+    fn an_edit_says_that_a_copy_of_the_content_before_is_left() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = made_up(directory.path());
+        let store = backend.store().unwrap();
+        let large = "made-up ".repeat(20_000);
+        let entry = store.insert("text/plain", large.as_bytes()).unwrap();
+        let contents = directory.path().join("store/history.db-contents");
+        let content = files_in(contents).remove(0);
+        std::fs::remove_file(&content).unwrap();
+        std::fs::create_dir(&content).unwrap();
+        let edited = backend
+            .replace_sync(&entry.id, entry.revision, "text/plain", b"made-up new")
+            .unwrap();
+        assert_eq!(edited.entry.entry.preview, "made-up new");
+        let left = ". A copy of the content before is left, which is tried again: ";
+        let message = edited.publication_message;
+        assert!(message.contains(left), "{message}");
+        store.shutdown().unwrap();
+    }
+
     /// Whatever cannot be removed, everything else is.
     #[test]
     fn a_wipe_and_a_start_clean_every_place_even_if_one_fails() {
@@ -807,9 +829,9 @@ mod tests {
         janitor.await.unwrap();
     }
 
-    /// Nothing made from an entry may be readable for others, not even for a moment.
+    /// Nothing made from an entry is readable for others. This looks when all is written.
     #[test]
-    fn new_folders_and_thumbnails_are_private_from_the_start() {
+    fn new_folders_and_the_files_in_them_are_private() {
         use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         // As they are on a desktop where the daemon runs for the first time.
