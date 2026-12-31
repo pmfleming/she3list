@@ -3,6 +3,7 @@ mod archive;
 mod contents;
 mod database;
 mod engine;
+mod erase;
 mod files;
 mod prepared;
 mod replacement;
@@ -10,6 +11,7 @@ mod schema;
 mod search;
 mod upgrade;
 pub use archive::ImportReport;
+pub use erase::Erasures;
 pub use search::Search;
 pub(crate) use search::searched_text;
 #[cfg(test)]
@@ -30,6 +32,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
+    time::Duration,
 };
 
 pub const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
@@ -166,6 +169,10 @@ impl Drop for Inner {
 }
 impl HistoryStore {
     pub fn open(path: &Path) -> BackendResult<Self> {
+        Self::start(path, true)
+    }
+    /// Without `erases`, deleted rows leave their bytes in the file. Nothing else differs.
+    fn start(path: &Path, erases: bool) -> BackendResult<Self> {
         let path = path.to_owned();
         let (sender, receiver) = mpsc::sync_channel::<Job>(QUEUE_CAPACITY);
         let (ready, initialized) = mpsc::sync_channel(1);
@@ -173,7 +180,10 @@ impl HistoryStore {
             .name("clipboard-storage".into())
             .spawn(move || {
                 let mut db = match database::Database::open(&path) {
-                    Ok(db) => {
+                    Ok(mut db) => {
+                        if !erases {
+                            db.leave_deleted_bytes();
+                        }
                         let _ = ready.send(Ok(db.contents()));
                         db
                     }
@@ -182,8 +192,17 @@ impl HistoryStore {
                         return Ok(());
                     }
                 };
-                for job in receiver {
-                    job(&mut db);
+                loop {
+                    let job = match db.erase_in() {
+                        Some(Duration::ZERO) => Err(mpsc::RecvTimeoutError::Timeout),
+                        Some(wait) => receiver.recv_timeout(wait),
+                        None => receiver.recv().map_err(Into::into),
+                    };
+                    match job {
+                        Ok(job) => job(&mut db),
+                        Err(mpsc::RecvTimeoutError::Timeout) => db.erase(),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
                 }
                 db.shutdown()
             })
@@ -212,7 +231,7 @@ impl HistoryStore {
         }
     }
     pub fn open_configured(config: &Config) -> BackendResult<Self> {
-        Self::open(Self::configured_path(config)?)
+        Self::start(Self::configured_path(config)?, !config.leave_deleted_bytes)
     }
     pub fn configured_path(config: &Config) -> BackendResult<&Path> {
         let path = config.history.as_deref();
@@ -482,6 +501,10 @@ impl HistoryStore {
     pub fn wipe(&self) -> BackendResult<()> {
         self.forget_searches();
         self.call_mut(|db| db.wipe())
+    }
+    /// What was overwritten in the file, and whether that is still to come.
+    pub fn erasures(&self) -> BackendResult<Erasures> {
+        self.call(|db| Ok(db.erasures()))
     }
     pub fn shutdown(&self) -> BackendResult<()> {
         self.inner.shutdown()

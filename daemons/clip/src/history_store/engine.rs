@@ -143,6 +143,17 @@ impl Engine {
         Ok(())
     }
 
+    /// The first pages of all tables and indexes but the schema itself.
+    pub fn roots(&self) -> BackendResult<Vec<u32>> {
+        self.rows(
+            "SELECT rootpage FROM sqlite_schema WHERE rootpage IS NOT NULL AND rootpage<>0",
+            (),
+        )?
+        .iter()
+        .map(|row| unsigned(row, 0))
+        .collect()
+    }
+
     pub fn exec(&self, sql: &str, params: impl IntoParams) -> BackendResult<u64> {
         block_on(async { self.conn.prepare_cached(sql).await?.execute(params).await })
             .map_err(operation_error)

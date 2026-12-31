@@ -2,6 +2,7 @@ use super::{
     ArtifactRecord, InlineEchoRecord, MAX_ENTRY_BYTES, StorePolicy,
     contents::{Contents, same},
     engine::{Engine, in_range, integer, sql_int, text, unsigned},
+    erase::Schedule,
     files::{
         Owner, SIDECARS, exists_unfollowed, open_private, protect_sidecars, secure_directory,
         sidecar,
@@ -35,10 +36,12 @@ const TEXT_TIME: Duration = Duration::from_millis(8);
 
 /// What the history holds, kept along so that no write has to count.
 #[derive(Clone, Copy, Default)]
-struct Held {
+pub(super) struct Held {
     regular: u64,
     favorites: u64,
     bytes: u64,
+    /// The file may still have bytes of deleted rows; see [`super::erase`].
+    pub(super) residue: bool,
 }
 impl Held {
     fn of(&mut self, favorite: bool) -> &mut u64 {
@@ -52,16 +55,17 @@ impl Held {
 
 pub(super) struct Database {
     /// `None` only after a failure to open the file again, which also blocks.
-    engine: Option<Engine>,
+    pub(super) engine: Option<Engine>,
     _owner: Owner,
-    path: PathBuf,
+    pub(super) path: PathBuf,
     contents: Contents,
     pub(super) blocked: bool,
     /// The entry last put on the clipboard (captured, or restored by us); not
     /// merely the newest row. A deleted current entry leaves nothing current.
     /// Seeded from the newest row at open, since the clipboard outlives restarts.
     current: Option<String>,
-    held: Held,
+    pub(super) held: Held,
+    pub(super) schedule: Schedule,
     /// Content files whose rows the running transaction deletes, and those that
     /// could not be removed after an earlier one.
     doomed: Vec<String>,
@@ -127,6 +131,7 @@ impl Database {
             blocked: false,
             current: None,
             held: Held::default(),
+            schedule: Schedule::default(),
             doomed: Vec::new(),
         };
         db.count()?;
@@ -136,6 +141,7 @@ impl Database {
         db.current = db.newest()?;
         db.policy()?;
         db.revision()?;
+        db.want_erased();
         protect_sidecars(path)?;
         Ok(db)
     }
@@ -144,7 +150,10 @@ impl Database {
         self.contents.clone()
     }
     fn count(&mut self) -> BackendResult<()> {
-        let mut held = Held::default();
+        let mut held = Held {
+            residue: self.scalar("SELECT residue FROM store_meta WHERE id=1", ())? != 0,
+            ..Held::default()
+        };
         for row in self.rows(
             "SELECT favorite,count(*),coalesce(sum(byte_size),0) FROM entries GROUP BY favorite",
             (),
@@ -192,7 +201,7 @@ impl Database {
         }
         Ok(())
     }
-    fn engine(&self) -> BackendResult<&Engine> {
+    pub(super) fn engine(&self) -> BackendResult<&Engine> {
         let engine = self.engine.as_ref();
         engine.ok_or_else(|| BackendError::unavailable("History database is closed"))
     }
@@ -249,7 +258,7 @@ impl Database {
         result
     }
     /// One statement in its own transaction.
-    fn write(&mut self, sql: &str, params: impl IntoParams) -> BackendResult<()> {
+    pub(super) fn write(&mut self, sql: &str, params: impl IntoParams) -> BackendResult<()> {
         self.transaction(|db| db.exec(sql, params).map(drop))
     }
     fn bump(&self) -> BackendResult<u64> {
@@ -296,7 +305,9 @@ impl Database {
             }
             db.retain(&policy, None)?;
             db.bump().map(drop)
-        })
+        })?;
+        self.want_erased();
+        Ok(())
     }
     fn set_policy(&self, policy: &StorePolicy) -> BackendResult<()> {
         self.engine()?.set_policy(policy)
@@ -734,6 +745,7 @@ impl Database {
             db.exec("DELETE FROM entry_artifacts WHERE entry_id=?1", [id])?;
             db.exec("UPDATE entries SET revision=?1,mime=?2,byte_size=?3,digest=?4,preview=?5,kind=?6,resolved_mime=?7,searchable=?8,file=NULL,echo_source_id=NULL WHERE id=?9", params![sql_int(revision), new.mime.as_str(), sql_int(new.size), new.digest.as_slice(), new.preview.as_str(), new.kind, new.resolved_mime.as_str(), i64::from(new.searchable), id])?;
             db.exec("UPDATE entries SET echo_source_id=NULL WHERE echo_source_id=?1", [id])?;
+            db.leave_residue()?;
             db.write_content(id, new, &body)?;
             db.held.bytes = db.held.bytes - old.byte_size + new.size as u64;
             db.retain(&policy, Some(id))?;
@@ -746,6 +758,7 @@ impl Database {
         {
             file.keep();
         }
+        self.want_erased();
         result
     }
     pub(super) fn favorite(&mut self, id: &str, expected: u64, value: bool) -> BackendResult<()> {
@@ -800,6 +813,7 @@ impl Database {
             }
             db.bump().map(drop)
         })?;
+        self.want_erased();
         if self.doomed.is_empty() {
             return Ok(());
         }
@@ -842,6 +856,7 @@ impl Database {
             ));
         }
         self.held = Held::default();
+        self.nothing_to_erase();
         self.current = None;
         self.doomed.clear();
         self.contents.sweep(&HashSet::new()).map(drop)
@@ -856,11 +871,19 @@ impl Database {
         if rows.is_empty() {
             return Ok(());
         }
+        self.leave_residue()?;
         for row in &rows {
             self.exec("DELETE FROM entries WHERE n=?1", [integer(row, 0)?])?;
             *self.held.of(integer(row, 1)? != 0) -= 1;
             self.held.bytes -= unsigned::<u64>(row, 2)?;
             self.doomed.extend(optional(row, 3)?);
+        }
+        Ok(())
+    }
+    fn leave_residue(&mut self) -> BackendResult<()> {
+        if !self.held.residue {
+            self.exec("UPDATE store_meta SET residue=1 WHERE id=1", ())?;
+            self.held.residue = true;
         }
         Ok(())
     }
@@ -989,6 +1012,7 @@ impl Database {
                 "Fenced history storage cannot confirm clean shutdown",
             ));
         }
+        self.erase_rest();
         self.write("UPDATE effective_policy SET admission=0 WHERE id=1", ())?;
         self.engine()?.checkpoint()?;
         protect_sidecars(&self.path)
@@ -1179,6 +1203,7 @@ mod tests {
         assert!(!db.blocked && db.doomed.is_empty());
         assert_eq!(db.revision().unwrap(), revision);
         assert_eq!((db.held.regular, db.held.bytes), (held.regular, held.bytes));
+        assert!(!db.held.residue);
         assert_eq!(bytes(&db, &small.id), b"small");
         assert_eq!(bytes(&db, &large.id), text.as_bytes());
         db.shutdown().unwrap();

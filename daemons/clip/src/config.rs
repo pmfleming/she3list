@@ -28,6 +28,9 @@ pub struct Config {
     /// Gets the images that are pasted as files. Without it they cannot be.
     pub generated_images: Option<PathBuf>,
     pub image_editor: ImageEditorCommand,
+    /// Do not overwrite what deleted entries leave in the database file. Off unless
+    /// `CLIP_DAEMON_LEAVE_DELETED_BYTES` is `1`.
+    pub leave_deleted_bytes: bool,
 }
 
 impl Config {
@@ -42,6 +45,8 @@ impl Config {
             cache_dir: resolve_xdg_root(XdgRoot::Cache).map(|it| it.join("clip-daemon")),
             generated_images: home.map(|it| it.join("Pictures/Screenshots/clipboard-history")),
             image_editor: image_editor(),
+            leave_deleted_bytes: env::var_os("CLIP_DAEMON_LEAVE_DELETED_BYTES")
+                .is_some_and(|value| value == "1"),
         }
     }
 }
