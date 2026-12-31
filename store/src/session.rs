@@ -179,6 +179,22 @@ pub(crate) fn marked(layout: &Layout) -> bool {
     files::present(&layout.marker()).unwrap_or(false)
 }
 
+/// Why a process does not join the others yet.
+///
+/// The engine finds the commit of a writer that died before it had entered it
+/// into the shared index, empties that index, and builds it again for everybody
+/// (0.8.4). Whoever reads meanwhile misses pages that are only in the log. And
+/// if this process died before the index was complete, the next checkpoint
+/// would copy what is in the index and throw the rest of the log away:
+/// committed transactions would be gone, and no check would notice.
+///
+/// So a process that has the file open cleans up first (`turns::relieve`).
+/// After that there is nothing to rebuild, but readers are kept away all the
+/// same.
+const UNFINISHED: &str = "a writer was killed; waiting until a process that has the database \
+                          open has cleaned up after it";
+const READING: &str = "waiting until nobody reads the database";
+
 fn look(main: &Path) -> io::Result<MainFile> {
     if files::present(main)? {
         let log = beside(main, "-wal");
@@ -217,7 +233,7 @@ pub(crate) fn open(
     let _gate =
         Lock::exclusive_within(&layout.gate(), config.open_wait, &stopping)?.ok_or_else(busy)?;
     // All of this happens under the gate, so the two attempts cannot race.
-    let _turn =
+    let turn =
         Lock::exclusive_within(&layout.turn(), config.open_wait, &stopping)?.ok_or_else(busy)?;
     let mut exclusive = Lock::exclusive(&layout.session())?;
     let session = if exclusive.is_some() {
@@ -249,11 +265,21 @@ pub(crate) fn open(
                 tracing::info!(?check, took = ?started.elapsed(), "database checked");
             }
             Action::Open { clear_marker } => {
+                let alone = session == Session::Exclusive;
+                if !alone && turn.noted()? {
+                    return Err(NotOpened::new(Waiting::Opening, UNFINISHED));
+                }
+                // Writers wait for the turn meanwhile, so not for too long.
+                let _nobody_reads =
+                    Lock::exclusive_within(&layout.readers(), config.busy_wait / 2, &stopping)?
+                        .ok_or_else(|| NotOpened::new(Waiting::Opening, READING))?;
                 let attempt = || {
                     engine::contained(|| config.faults.fail(Fault::OpenPanics))?;
                     let database = open_main(&main)?;
-                    if session == Session::Exclusive {
+                    if alone {
                         settle_in(layout, &database, version)?;
+                        // The log is empty, whatever the last writer left.
+                        turn.note(false)?;
                     }
                     let connections = (0..CONNECTIONS)
                         .map(|_| database.connect())

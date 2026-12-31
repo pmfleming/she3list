@@ -349,6 +349,11 @@ impl Drop for Lock {
     }
 }
 
+/// The note in a lock's file, whoever has the lock.
+pub(crate) fn noted(path: &Path) -> io::Result<bool> {
+    Lock(private_file(path, Create::IfMissing)?).noted()
+}
+
 /// Write a small record so that readers see the old one or the new one.
 pub(crate) fn write_record(path: &Path, lines: &[(&str, String)]) -> io::Result<()> {
     let temporary = beside(path, &format!(".{}.tmp", std::process::id()));

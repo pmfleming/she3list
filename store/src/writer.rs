@@ -9,7 +9,7 @@ use crate::{
     engine::{self, Connection, Output},
     error::{EngineError, WriteError},
     faults::Fault,
-    files::{self, Lock},
+    files::{self, Layout, Lock},
     guard::{self, Allowed},
     live::Live,
     namespaces::{self, NotPrepared},
@@ -274,7 +274,15 @@ impl Writer {
 
     /// Empty the log when it is time to.
     fn tidy(&self, connection: &Connection) -> Option<Leave> {
-        match turns::tidy(
+        self.maintain(connection, turns::tidy)
+    }
+
+    fn maintain(
+        &self,
+        connection: &Connection,
+        work: fn(&Connection, &Layout, Duration) -> Result<(), EngineError>,
+    ) -> Option<Leave> {
+        match work(
             connection,
             &self.shared.layout,
             self.shared.config.busy_wait,
@@ -310,6 +318,9 @@ impl Writer {
                 Ok(()) => Leave::Recover(reason.into()),
                 Err(error) => Leave::Reopen(error.to_string()),
             });
+        }
+        if let Some(leave) = self.maintain(connection, turns::relieve) {
+            return Some(leave);
         }
         for index in 0..self.upkeep.len() {
             let (registration, core) = self.registration(index);
