@@ -266,7 +266,13 @@ impl HistoryStore {
         let changes = writes.then(|| self.inner.changes.clone());
         let (sender, receiver) = mpsc::sync_channel(1);
         let job: Job = Box::new(move |db| {
-            let result = db.open_again().and_then(|()| f(db));
+            let result = if db.blocked {
+                Err(BackendError::uncertain(
+                    "History storage is fenced; restart required",
+                ))
+            } else {
+                f(db)
+            };
             if let Some(changes) = changes {
                 changes.send_replace(());
             }
