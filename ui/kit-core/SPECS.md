@@ -132,7 +132,12 @@ These are not for the owner to judge. They say that small parts behave as their 
 
 ## What the translator makes of the core
 
-The core was shaped to what Charon and Aeneas accept, as measured on this machine. `@@RESULT@@`
+The core was shaped to what Charon and Aeneas accept, as measured on this machine. On 31 December 2026 the whole core went through in one run of about eight minutes: 20,704 lines of Lean, no errors, and Lean 4.38.0-rc2 accepts the file. That shows that the core can be reasoned about. It proves none of the contracts.
+
+```
+charon cargo --preset=aeneas --start-from kit_core::core --dest-file k.llbc -- --no-default-features
+aeneas -backend lean -warnings-as-errors -namespace kit_core -dest lean k.llbc
+```
 
 Rules the code keeps for this, so that nobody undoes them while tidying up:
 
