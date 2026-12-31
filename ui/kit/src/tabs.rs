@@ -165,7 +165,7 @@ impl RenderOnce for Tabs {
             .border_t_1()
             .border_color(colours.hairline)
             .children(tabs)
-            .children(key.map(|key| {
+            .children(key.filter(|_| count > 1).map(|key| {
                 div()
                     .opacity(if leads { 1. } else { 0.35 })
                     .child(Chip::new(key, colours.ink_soft).lit(lit && leads))
