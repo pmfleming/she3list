@@ -295,6 +295,92 @@ fn canary_a_dead_writers_spilled_pages_stop_the_next() {
     assert!(!survives("ON", &[]), "the fault is gone");
 }
 
+/// Why a panic is not proof of damage. A writer killed halfway through a large
+/// transaction that spilled makes the next one panic, once. The same process
+/// then tries again with new handles and finds a sound database, with every
+/// committed row and nothing of the dead transaction. When this fails because
+/// nothing panics any more, `insist` in `src/session.rs` may accept a panic as
+/// an answer; the canary above names the rest.
+#[test]
+fn canary_a_sound_database_panics_once_after_a_large_write_was_killed() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("a.db");
+    let (_database, connection) = filled(&path, 100, true);
+    connection.execute("PRAGMA cache_size=-1024").unwrap();
+    connection.execute("BEGIN IMMEDIATE").unwrap();
+    let body = "y".repeat(16 << 10);
+    for index in 1000..1256 {
+        let sql = format!("INSERT INTO a__t VALUES({index},'{body}',0)");
+        connection.execute(sql).unwrap();
+    }
+    let image = root.path().join("b.db");
+    crash(&path, &image);
+    let write = |id: i32| {
+        let database = open(&image, OpenFlags::default(), true).unwrap();
+        let connection = database.connect().unwrap();
+        connection
+            .execute(format!("INSERT INTO a__t VALUES({id},'next',0)"))
+            .unwrap();
+        cell(&connection, "PRAGMA integrity_check")
+    };
+    let panic = std::panic::catch_unwind(|| write(5000)).expect_err("the fault is gone");
+    let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(
+        message.contains("must increase monotonically"),
+        "another panic: {message}"
+    );
+    let again = std::panic::catch_unwind(|| write(5001)).expect("only once");
+    assert_eq!(again, "ok");
+    let database = open(&image, OpenFlags::default(), true).unwrap();
+    let connection = database.connect().unwrap();
+    let count = |which: &str| {
+        let sql = format!("SELECT count(*) FROM a__t WHERE id {which}");
+        cell(&connection, &sql)
+    };
+    assert_eq!(count("< 100"), "100", "committed before");
+    assert_eq!(count("BETWEEN 1000 AND 1255"), "0", "never committed");
+    assert_eq!(count("= 5001"), "1");
+    // Its frames were on disk when the engine panicked: a COMMIT that panics
+    // has an unknown outcome, and may well have succeeded.
+    assert_eq!(count("= 5000"), "1");
+}
+
+/// A process that opened the database after a crash, and so read the log
+/// itself, frees the reader slots of its own running transactions whenever it
+/// makes another connection. The transaction panics when it ends, and until
+/// then a checkpoint elsewhere does not see it. When this is fixed, `live.rs`
+/// may connect whenever it likes: then delete `connecting` in `src/turns.rs`
+/// and `Opened::connections` in `src/session.rs`.
+#[test]
+fn canary_connecting_frees_the_reader_slots_of_the_same_process() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("a.db");
+    let (_database, _connection) = filled(&path, 10, true);
+    let survives = |name: &str, connect_meanwhile: bool| {
+        let image = root.path().join(name);
+        crash(&path, &image);
+        // As `check_main` does, so that the engine reads the log.
+        std::fs::remove_file(format!("{}-tshm", image.display())).unwrap();
+        std::panic::catch_unwind(|| {
+            let database = open(&image, OpenFlags::default(), true).unwrap();
+            let reader = database.connect().unwrap();
+            let second = (!connect_meanwhile).then(|| database.connect().unwrap());
+            reader.execute("BEGIN").unwrap();
+            assert_eq!(cell(&reader, "SELECT count(*) FROM a__t"), "10");
+            let second = second.unwrap_or_else(|| database.connect().unwrap());
+            reader.execute("ROLLBACK").unwrap();
+            drop(second);
+        })
+        .map_err(|panic| panic.downcast_ref::<String>().cloned().unwrap_or_default())
+    };
+    assert_eq!(survives("b.db", false), Ok(()), "the workaround works");
+    let message = survives("c.db", true).expect_err("the fault is gone");
+    assert!(
+        message.contains("reader slot released by non-owner"),
+        "another panic: {message}"
+    );
+}
+
 /// The async wrapper runs a whole statement inside one poll, so a timeout
 /// around it interrupts nothing. When that changes, `src/engine.rs` can use
 /// the wrapper instead of `turso::core`.
