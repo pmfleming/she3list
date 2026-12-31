@@ -563,7 +563,7 @@ fn a_countdown_starts_when_the_one_before_it_ran_out() {
         assert_eq!((e.state(), e.seconds_left()), (StateId(2), Some(98)));
         all.push(e);
     }
-    assert!(all.iter().all(|e| *e == all[0]));
+    assert!(all.iter().all(|e| Some(e) == all.first()));
 }
 
 /// While the engine waits for a drawing its clock stands still. The next input

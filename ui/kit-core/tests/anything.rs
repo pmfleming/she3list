@@ -564,7 +564,7 @@ fn user(r: &mut R) -> Input {
                 chosen: sel(r),
             }
         }
-        20 | 21 | 22 => Input::Typed {
+        20..=22 => Input::Typed {
             text: text(r),
             chosen: sel(r),
         },
