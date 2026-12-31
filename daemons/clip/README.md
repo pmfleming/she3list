@@ -77,8 +77,9 @@ physical-device power-loss or real-login test.
 
 - **A wipe** makes a new, empty database, and removes the old one with its log, all content
   files, thumbnails, staged pictures and generated images. When it has answered, nothing of
-  the history is in a file of the daemon. If something could not be removed, it answers
-  with an error and tries again at the next start.
+  the history is in a file of the daemon. If something could not be removed, all the rest
+  still is; it answers with an error and tries again at the next start. A generated image
+  that is less than a minute old by then goes a minute later.
 - **Deleting an entry** removes its row and its content file before the answer. Its bytes in
   the database file are overwritten with zeros afterwards: a second after the last of
   several deletions, five seconds after the first at the latest. If the daemon is killed

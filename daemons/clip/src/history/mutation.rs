@@ -1,5 +1,6 @@
 use super::{
     HistoryBackend,
+    artifacts::{ArtifactRegistry, GRACE},
     content::{MAX_THUMBNAIL_BYTES, ResolvedContent, ResolvedImage, read_edited_image},
     operation::{
         OperationCompletion, OperationControl, private_directory, private_file, unique_path,
@@ -205,11 +206,12 @@ impl HistoryBackend {
     }
     /// What an earlier run could not remove any more.
     pub(super) fn remove_leftovers(&self) -> BackendResult<()> {
-        self.clear_staged()?;
-        self.remove_lost_thumbnails()
+        // Each is tried, whatever becomes of the other.
+        let staged = self.clear_staged();
+        staged.and(self.remove_lost_thumbnails())
     }
     pub(super) fn cleanup_artifacts(&self) -> BackendResult<OperationResult> {
-        let removed = cleanup_backend(self)?;
+        let removed = cleanup(self, |images| images.reconcile(GRACE))?;
         Ok(crate::model::completed(
             "cleanup",
             &format!("Clipboard caches cleared; {removed} unreferenced generated files removed"),
@@ -220,20 +222,24 @@ impl HistoryBackend {
         self.store()?.wipe()?;
         // The history is gone for good, but these files have parts of it too. What cannot be
         // removed now is tried again at the next start.
-        cleanup_backend(self)
-            .and_then(|_| self.artifact_registry()?.clear_all())
-            .map_err(|error| {
-                operation_error(format!(
-                    "The history is wiped, but files made from it are left: {error}"
-                ))
-            })?;
+        cleanup(self, ArtifactRegistry::clear_all).map_err(|error| {
+            operation_error(format!(
+                "The history is wiped, but files made from it are left: {error}"
+            ))
+        })?;
         Ok(crate::model::completed("wipe", "Clipboard history cleared"))
     }
 }
-fn cleanup_backend(backend: &HistoryBackend) -> BackendResult<usize> {
-    super::content::clear_cache(&backend.config)?;
-    backend.clear_staged()?;
-    backend.artifact_registry()?.reconcile()
+/// Remove the thumbnails, the staged pictures, and with `images` the generated ones. A failure
+/// is reported, but keeps none of the others from being removed.
+fn cleanup(
+    backend: &HistoryBackend,
+    images: impl FnOnce(&ArtifactRegistry) -> BackendResult<usize>,
+) -> BackendResult<usize> {
+    let cache = super::content::clear_cache(&backend.config);
+    let staged = backend.clear_staged();
+    let images = backend.artifact_registry().and_then(|it| images(&it));
+    cache.and(staged).and(images)
 }
 async fn run_annotation(
     backend: HistoryBackend,
@@ -461,7 +467,7 @@ mod tests {
         let content = super::resolved_content("image/png", &png, 1024);
         let file = super::prepare_image_file(&backend, &content, &png).unwrap();
         assert!(file.starts_with(folder("images").unwrap()));
-        super::cleanup_backend(&backend).unwrap();
+        backend.cleanup_artifacts().unwrap();
         assert!(!folder("cache").unwrap().exists() && !edit.input.exists());
 
         let nowhere = super::HistoryBackend::from_store(store.clone());
@@ -633,6 +639,99 @@ mod tests {
         store.insert("text/plain", b"made-up").unwrap();
         assert!(files_in(contents).is_empty());
         store.shutdown().unwrap();
+    }
+
+    /// Whatever cannot be removed, everything else is.
+    #[test]
+    fn a_wipe_and_a_start_clean_every_place_even_if_one_fails() {
+        for broken in ["cache", "run/clip-daemon", "images"] {
+            let directory = tempfile::tempdir().unwrap();
+            let backend = made_up(directory.path());
+            let store = backend.store().unwrap();
+            let png = picture(5);
+            let entry = store.insert("image/png", &png).unwrap();
+            let thumbnail = backend.thumbnail_sync(&entry.id, None, 64).unwrap().path;
+            let staged = backend
+                .stage_annotation(&entry.id, None, 1 << 20)
+                .unwrap()
+                .input;
+            let content = super::resolved_content("image/png", &png, 1 << 20);
+            let image = {
+                let image = super::prepare_image_file(&backend, &content, &png).unwrap();
+                let registry = backend.artifact_registry().unwrap();
+                registry
+                    .register(&image, &entry.id, "image/png", &png)
+                    .unwrap();
+                image.into_owned()
+            };
+            let places = [
+                ("cache", std::path::PathBuf::from(thumbnail)),
+                ("run/clip-daemon", staged),
+                ("images", image),
+            ];
+            // What stands in the way: a file where a folder should be, or a folder that
+            // nobody may change.
+            let place = directory.path().join(broken);
+            let may = |mode| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&place, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            if broken == "images" {
+                may(0o500);
+            } else {
+                std::fs::rename(&place, place.with_extension("aside")).unwrap();
+                std::fs::write(&place, b"not a folder").unwrap();
+            }
+            let error = backend.wipe_entries().unwrap_err().to_string();
+            assert!(error.contains("files made from it are left"), "{error}");
+            for (name, file) in &places {
+                assert_eq!(
+                    file.exists(),
+                    broken == "images" && *name == broken,
+                    "{broken}: {name}"
+                );
+            }
+            if broken == "images" {
+                may(0o700);
+            }
+            store.shutdown().unwrap();
+            if broken == "run/clip-daemon" {
+                // The same for what a crash left, at the next start.
+                let left = &places[0].1;
+                std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+                std::fs::write(left, b"made-up").unwrap();
+                drop((store, backend));
+                made_up(directory.path());
+                assert!(!left.exists());
+            }
+        }
+    }
+
+    /// A kill in the middle of a wipe: the history is gone, but not yet a generated image,
+    /// which is too young to be removed at the next start. Nothing is written after that.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_generated_image_of_a_wiped_history_goes_without_another_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = made_up(directory.path());
+        let store = backend.store().unwrap();
+        let png = picture(5);
+        let entry = store.insert("image/png", &png).unwrap();
+        let content = super::resolved_content("image/png", &png, 1 << 20);
+        let image = super::prepare_image_file(&backend, &content, &png).unwrap();
+        let registry = backend.artifact_registry().unwrap();
+        store.wipe().unwrap();
+        registry
+            .register(&image, &entry.id, "image/png", &png)
+            .unwrap();
+        let grace = std::time::Duration::from_secs(1);
+        let janitor = tokio::spawn(backend.clone().maintain(grace));
+        let start = std::time::Instant::now();
+        while image.exists() {
+            assert!(start.elapsed().as_secs() < 60);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        store.shutdown().unwrap();
+        janitor.await.unwrap();
     }
 
     #[test]

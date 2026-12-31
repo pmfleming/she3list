@@ -9,11 +9,11 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
 
-pub(super) const GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const GRACE: Duration = Duration::from_secs(60);
 
 pub(super) struct ArtifactRegistry {
     store: HistoryStore,
@@ -110,29 +110,29 @@ impl ArtifactRegistry {
         Ok(())
     }
     /// Each pass is bounded; SQL excludes ALL live references, independent of UI paging.
-    /// Files younger than `GRACE` are kept, so a just-generated file can be published.
-    pub fn reconcile(&self) -> BackendResult<usize> {
-        self.prune(unix_time().saturating_sub(GRACE.as_secs()))
+    /// Files younger than `grace` are kept, so a just-generated file can be published.
+    pub fn reconcile(&self, grace: Duration) -> BackendResult<usize> {
+        self.prune(unix_time().saturating_sub(grace.as_secs()))
     }
     pub fn clear_all(&self) -> BackendResult<usize> {
         self.clear_active_selection()?;
-        let mut removed = 0;
-        // Each pass forgets what it looked at, so there is an end.
-        while !self.store.artifact_candidates(u64::MAX, 1)?.is_empty() {
-            removed += self.prune(u64::MAX)?;
-        }
-        Ok(removed)
+        self.prune(u64::MAX)
     }
+    /// Remove all that no entry refers to. The registry is bounded, so one pass has them all.
+    /// A failure is reported, but keeps none of the others from being removed.
     fn prune(&self, before: u64) -> BackendResult<usize> {
         let active = self.active.lock().map_err(|_| super::lock_error())?.clone();
-        let mut removed = 0;
-        for record in self.store.artifact_candidates(before, 128)? {
+        let (mut removed, mut result) = (0, Ok(()));
+        for record in self.store.artifact_candidates(before, usize::MAX)? {
             if active.as_deref() == Some(Path::new(&record.path)) {
                 continue;
             }
-            removed += usize::from(self.remove(&record)?);
+            match self.remove(&record) {
+                Ok(unlinked) => removed += usize::from(unlinked),
+                Err(error) => result = result.and(Err(error)),
+            }
         }
-        Ok(removed)
+        result.map(|()| removed)
     }
     /// Unlink a still-owned file, then forget its record either way. When
     /// ownership is no longer provable the metadata is forgotten but nothing is

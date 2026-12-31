@@ -190,32 +190,37 @@ impl HistoryBackend {
         searches.unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn reconcile_artifacts(&self) -> BackendResult<usize> {
-        self.remove_lost_thumbnails()?;
-        self.artifact_registry()?.reconcile()
+    fn reconcile_artifacts(&self, grace: Duration) -> BackendResult<usize> {
+        let thumbnails = self.remove_lost_thumbnails();
+        thumbnails.and(self.artifact_registry()?.reconcile(grace))
     }
 
     /// Remove generated files that history no longer references. Runs after
     /// history changes, and once more after the grace period that protects
     /// newly generated files, instead of on every query.
     pub async fn maintain_artifacts(self) {
+        self.maintain(artifacts::GRACE).await;
+    }
+    async fn maintain(self, grace: Duration) {
         let Ok(store) = self.store() else { return };
         let mut changes = store.subscribe_changes();
-        let mut retry = Some(tokio::time::Instant::now());
+        let later = || tokio::time::Instant::now() + grace + Duration::from_secs(1);
+        // At the start too: a wipe that was killed may have left a file just generated.
+        let mut again = Some(later());
         loop {
-            let deadline =
-                retry.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86_400));
-            tokio::select! {
-                changed = changes.changed() => {
-                    if changed.is_err() { return; }
-                    retry = Some(tokio::time::Instant::now() + artifacts::GRACE + Duration::from_secs(1));
-                }
-                () = tokio::time::sleep_until(deadline), if retry.is_some() => retry = None,
-            }
-            match run_backend!(self, reconcile_artifacts()) {
+            match run_backend!(self, reconcile_artifacts(grace)) {
                 Ok(_) => {}
                 Err(error) if error.kind == BackendErrorKind::Unavailable => return,
                 Err(error) => tracing::warn!(%error, "Generated-file reconciliation failed"),
+            }
+            tokio::select! {
+                changed = changes.changed() => {
+                    if changed.is_err() { return; }
+                    again = Some(later());
+                }
+                () = tokio::time::sleep_until(again.unwrap_or_else(later)), if again.is_some() => {
+                    again = None;
+                }
             }
         }
     }
