@@ -385,3 +385,28 @@ async fn measure_recorded_while_watched() -> Result<()> {
 async fn measure_recorded_in_the_background() -> Result<()> {
     recorded(false, Duration::from_secs(660)).await
 }
+
+/// How long a panel counts as watching that hangs and reads nothing any more: until the
+/// buffer of its connection is full and a write to it has waited too long.
+#[tokio::test]
+#[ignore = "waits for a full buffer, up to an hour"]
+async fn measure_a_watcher_that_hangs() -> Result<()> {
+    let session = Session::start(true).await?;
+    let connections = process(&session)?.join("fd");
+    let open = || anyhow::Ok(fs::read_dir(&connections)?.count());
+    let mut peer = Peer::open(&session).await?;
+    let streams = json!({"op": "subscribe", "streams": [app_api::stream::RESOURCES]});
+    peer.request(streams).await?;
+    let (before, began) = (open()?, Instant::now());
+    while open()? >= before {
+        anyhow::ensure!(began.elapsed() < Duration::from_secs(3600), "still open");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let lasted = began.elapsed();
+    let mut heard = 0;
+    while peer.event(app_api::stream::RESOURCES).await.is_ok() {
+        heard += 1;
+    }
+    println!("between hanging and the end: {lasted:?}, {heard} events in the buffer");
+    Ok(())
+}

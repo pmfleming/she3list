@@ -2,6 +2,7 @@
 use crate::support::{self, Session};
 use anyhow::{Context, Result, ensure};
 use app_api::stream;
+use futures::StreamExt;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use tokio::{
@@ -422,6 +423,52 @@ async fn the_usage_is_read_often_only_while_a_watcher_is_connected() -> Result<(
     sleep(PAUSE).await;
     watch(&mut panel).await?;
     let next = reading(&mut panel).await?;
+    assert!(next <= last + 2, "{last}, then {next}");
+    Ok(())
+}
+
+/// The same over D-Bus, where the bus says that the connection has ended.
+#[tokio::test]
+async fn a_watcher_on_the_bus_counts_until_its_connection_ends() -> Result<()> {
+    async fn watch(connection: &zbus::Connection) -> Result<zbus::proxy::SignalStream<'static>> {
+        let proxy = zbus::Proxy::new(
+            connection,
+            app_api::BUS_NAME,
+            app_api::OBJECT_PATH,
+            app_api::INTERFACE,
+        );
+        let proxy = proxy.await?;
+        let events = proxy.receive_signal("Event").await?;
+        let reply: String = proxy.call("Subscribe", &(vec![stream::RESOURCES],)).await?;
+        let reply: Value = serde_json::from_str(&reply)?;
+        ensure!(reply["ok"] == true, "{reply}");
+        Ok(events)
+    }
+    async fn reading(events: &mut zbus::proxy::SignalStream<'_>) -> Result<u64> {
+        loop {
+            let event = timeout(support::DEADLINE, events.next()).await?;
+            let event = event.context("the stream ended")?;
+            let (_, event): (String, String) = event.body().deserialize()?;
+            let event: Value = serde_json::from_str(&event)?;
+            if event["event"] == "changed" {
+                return event["data"]["revision"].as_u64().context("revision");
+            }
+        }
+    }
+    let session = Session::start(true).await?;
+    // The start asked for something, and that counts for 15 s.
+    sleep(Duration::from_secs(16)).await;
+    let panel = session.other_connection().await?;
+    let mut events = watch(&panel).await?;
+    let first = reading(&mut events).await?;
+    assert_eq!(reading(&mut events).await?, first + 1);
+    let last = reading(&mut events).await?;
+    drop(events);
+    panel.close().await?;
+    sleep(Duration::from_secs(7)).await;
+
+    let panel = session.other_connection().await?;
+    let next = reading(&mut watch(&panel).await?).await?;
     assert!(next <= last + 2, "{last}, then {next}");
     Ok(())
 }
