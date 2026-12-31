@@ -65,6 +65,7 @@
         fileset = lib.fileset.unions [
           ./Cargo.lock
           ./Cargo.toml
+          ./checks
           ./design
           ./ui
         ];

@@ -1814,6 +1814,7 @@ name = "gallery"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-net",
  "env_logger",
  "futures",
  "gpui",
@@ -1823,7 +1824,6 @@ dependencies = [
  "platform",
  "rustix",
  "serde_json",
- "tokio",
  "wayland-client",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
@@ -3319,6 +3319,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "neighbour"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "zbus 6.5.0",
+]
+
+[[package]]
 name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4076,7 +4084,10 @@ name = "platform"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-io",
+ "async-net",
  "futures",
+ "futures-lite",
  "gpui",
  "log",
  "raw-window-handle",
@@ -4084,7 +4095,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "tokio",
  "uuid",
  "wayland-backend",
  "wayland-client",
