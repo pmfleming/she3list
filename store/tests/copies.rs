@@ -426,3 +426,42 @@ async fn large_contents_are_asked_for() {
     let error = store.namespace("alpha").ready().err().unwrap();
     assert!(error.detail.contains("large contents"), "{error}");
 }
+
+/// A new engine first makes a copy. If it cannot read that, a person is asked,
+/// and the copy does not lie about until somebody answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_cannot_be_read_is_not_left() {
+    for copies in [Copies::Snapshots, Copies::OnlyDamaged, Copies::Never] {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let snapshots = root.path().join("snapshots");
+        let _ = std::fs::remove_dir_all(&snapshots);
+        let main = main_file(root.path());
+        damage_file(&main).unwrap();
+        std::fs::write(root.path().join("she3list.alpha.engine"), "version=0.7.0\n").unwrap();
+        let store = start(root.path(), alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::OtherEngine);
+        assert_eq!(holding(root.path(), SECRET), [main], "{copies:?}");
+        assert!(store.shutdown(SOON).await);
+        let left = std::fs::read_dir(&snapshots).unwrap();
+        let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["she3list.alpha.lock"], "{copies:?}");
+    }
+}
+
+/// The same with a snapshot that fails its check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_that_fails_is_not_left() {
+    let test = store::testing::TestStore::new(alpha(Copies::Snapshots));
+    let handle = ready(&test.store, "alpha").await;
+    add(&handle, "alpha", SECRET).await.unwrap();
+    test.faults.once(Fault::DamageSnapshot);
+    assert!(test.store.snapshot().await.result.is_err());
+    let main = test.store.health().files[0].path.clone();
+    let directory = main.parent().unwrap().join("snapshots");
+    let left = std::fs::read_dir(directory).unwrap();
+    let left = left.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let left: Vec<_> = left.filter(|name| name.contains("partial")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
