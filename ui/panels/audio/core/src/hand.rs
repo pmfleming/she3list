@@ -629,6 +629,8 @@ impl Model {
         };
         let hand = Hand {
             beside: None,
+            // What was told while the pointer held it still counts for one not moved.
+            level: if hand.moved { hand.level } else { hand.was },
             ..hand
         };
         self.hand = Some(hand);

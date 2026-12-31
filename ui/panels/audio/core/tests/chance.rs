@@ -1010,8 +1010,10 @@ proptest! {
                         wish,
                         Wish::Level | Wish::Send | Wish::Bluetooth
                     );
-                    // From what was typed a step can lead to the level that is set.
-                    let typed = then.hand.is_some_and(|it| it.typed.is_some());
+                    // From what was typed a step can lead to the level that is set, and one
+                    // to where it waits.
+                    let waits = |m: &Model| m.hand.is_some_and(|it| it.typed.is_some());
+                    let typed = waits(&then) || waits(&m);
                     let follows = !turn.asks.is_empty()
                         || typed && m.hand != then.hand
                         || !turn.says.is_empty()
