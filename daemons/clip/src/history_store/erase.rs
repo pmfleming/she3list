@@ -263,3 +263,176 @@ impl Walk<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_lite::future::block_on;
+    use std::path::Path;
+
+    async fn numbers(connection: &turso::Connection, sql: &str) -> Vec<i64> {
+        let mut rows = connection.query(sql, ()).await.unwrap();
+        let mut result = Vec::new();
+        while let Some(row) = rows.next().await.unwrap() {
+            result.push(row.get(0).unwrap());
+        }
+        result
+    }
+
+    /// Change the database at `path` with `f`, close it, and give back its root pages.
+    fn change(path: &Path, f: impl AsyncFnOnce(&turso::Connection)) -> Vec<u32> {
+        block_on(async {
+            let database = turso::Builder::new_local(path.to_str().unwrap())
+                .with_io(turso::IoBackend::Syscall)
+                .build()
+                .await
+                .unwrap();
+            let connection = database.connect().unwrap();
+            f(&connection).await;
+            let mut rows = connection
+                .query("PRAGMA integrity_check", ())
+                .await
+                .unwrap();
+            let row = rows.next().await.unwrap().unwrap();
+            assert_eq!(row.get::<String>(0).unwrap(), "ok");
+            drop(rows);
+            let mut rows = connection
+                .query("PRAGMA wal_checkpoint(TRUNCATE)", ())
+                .await
+                .unwrap();
+            assert_eq!(
+                rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+                0
+            );
+            drop(rows);
+            let roots = "SELECT rootpage FROM sqlite_schema WHERE rootpage<>0";
+            let roots = numbers(&connection, roots).await;
+            roots.into_iter().map(|root| root as u32).collect()
+        })
+    }
+    fn open(path: &Path) -> File {
+        File::options().read(true).write(true).open(path).unwrap()
+    }
+
+    /// Rows of every size come and go in a made-up order, the same in every run. After each
+    /// round only the texts of rows that are still there may be in the file, and the engine
+    /// must find it sound.
+    #[test]
+    fn nothing_of_a_deleted_row_is_left_and_the_rest_is_intact() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("made-up.db");
+        let mut state = 11_u64;
+        let mut random = move |below: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % below
+        };
+        change(&path, async |it| {
+            for sql in [
+                "CREATE TABLE a(n INTEGER PRIMARY KEY, text TEXT, bytes BLOB)",
+                "CREATE INDEX a_text ON a(text)",
+                "CREATE TABLE b(name TEXT PRIMARY KEY, n INTEGER)",
+            ] {
+                it.execute(sql, ()).await.unwrap();
+            }
+        });
+        let mut next = 0_i64;
+        for round in 0..12 {
+            let mut erased_any = false;
+            let roots = change(&path, async |it| {
+                it.execute("BEGIN", ()).await.unwrap();
+                for _ in 0..60 {
+                    next += 1;
+                    let size = match random(5) {
+                        0 => random(60_000),
+                        1 | 2 => random(5000),
+                        _ => random(100),
+                    };
+                    let text = format!("<{next}>").repeat(1 + random(40) as usize);
+                    let bytes = format!("[{next}]")
+                        .repeat(1 + size as usize / 5)
+                        .into_bytes();
+                    it.execute(
+                        "INSERT INTO a VALUES(?1,?2,?3)",
+                        turso::params![next, text.as_str(), bytes],
+                    )
+                    .await
+                    .unwrap();
+                    it.execute("INSERT INTO b VALUES(?1,?2)", turso::params![text, next])
+                        .await
+                        .unwrap();
+                }
+                let kept = random(3);
+                for table in ["a", "b"] {
+                    let sql = format!("DELETE FROM {table} WHERE (n*7+{round})%3>{kept}");
+                    erased_any |= it.execute(&sql, ()).await.unwrap() > 0;
+                }
+                it.execute("COMMIT", ()).await.unwrap();
+            });
+            let erased = erase_free_space(&open(&path), &roots).unwrap();
+            assert!(erased > 0 || !erased_any, "round {round}");
+            assert_eq!(erase_free_space(&open(&path), &roots).unwrap(), 0);
+
+            let mut living = Vec::new();
+            change(&path, async |it| {
+                living = numbers(it, "SELECT n FROM a").await;
+                let bytes = numbers(it, "SELECT sum(length(bytes)) FROM a").await;
+                assert!(bytes.len() == 1);
+            });
+            let file = std::fs::read(&path).unwrap();
+            for (open, close) in [(b'<', b'>'), (b'[', b']')] {
+                for part in file.split(|byte| *byte == open).skip(1) {
+                    let Some(end) = part.iter().position(|byte| *byte == close) else {
+                        continue;
+                    };
+                    // A number that a page boundary cuts is not one.
+                    let Some(n) = std::str::from_utf8(&part[..end])
+                        .ok()
+                        .and_then(|it| it.parse::<i64>().ok())
+                    else {
+                        continue;
+                    };
+                    assert!(living.contains(&n), "round {round}: row {n} is left");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_understood_is_not_touched() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("made-up.db");
+        let roots = change(&path, async |it| {
+            it.execute("CREATE TABLE a(n INTEGER PRIMARY KEY, bytes BLOB)", ())
+                .await
+                .unwrap();
+            for n in 0..50 {
+                it.execute("INSERT INTO a VALUES(?1,zeroblob(3000))", [n])
+                    .await
+                    .unwrap();
+            }
+            it.execute("DELETE FROM a WHERE n>20", ()).await.unwrap();
+        });
+        let good = std::fs::read(&path).unwrap();
+        // Without the root of a table its pages belong to nothing.
+        assert!(erase_free_space(&open(&path), &[]).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), good);
+        let page = (roots[0] as usize - 1) * 4096;
+        for (at, value) in [
+            (0, b'X'),
+            (31, 0),
+            (page, 7),
+            (page + 8, 0xff),
+            (page + 4, 0xff),
+        ] {
+            let mut bad = good.clone();
+            bad[at] = value;
+            std::fs::write(&path, &bad).unwrap();
+            assert!(erase_free_space(&open(&path), &roots).is_err(), "byte {at}");
+            assert_eq!(std::fs::read(&path).unwrap(), bad);
+        }
+        std::fs::write(&path, &good[..good.len() - 100]).unwrap();
+        assert!(erase_free_space(&open(&path), &roots).is_err());
+    }
+}

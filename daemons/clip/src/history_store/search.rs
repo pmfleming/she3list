@@ -472,7 +472,217 @@ impl Finder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        history_store::{StorePolicy, contents::INLINE_BYTES},
+        model::HistoryQuery,
+    };
+    use futures_lite::future::block_on;
+    use std::time::{Duration, Instant};
 
+    fn store() -> (tempfile::TempDir, HistoryStore) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = HistoryStore::open(&directory.path().join("history.db")).unwrap();
+        let policy = StorePolicy {
+            admission: true,
+            ..StorePolicy::default()
+        };
+        store.apply_policy(policy).unwrap();
+        (directory, store)
+    }
+    fn page(store: &HistoryStore, text: &str) -> (usize, Vec<String>) {
+        let page = store.query(HistoryQuery {
+            query: text.into(),
+            generation: 0,
+            offset: 0,
+            limit: 200,
+            collapse_self_echoes: false,
+        });
+        let page = page.unwrap();
+        (
+            page.total,
+            page.entries.into_iter().map(|it| it.preview).collect(),
+        )
+    }
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    /// Keeps the storage thread busy until it is dropped.
+    fn hold(store: &HistoryStore) -> std::sync::mpsc::Sender<()> {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (entered, begun) = std::sync::mpsc::channel();
+        let store = store.clone();
+        thread::spawn(move || {
+            let _ = store.call(move |_| {
+                entered.send(()).unwrap();
+                let _ = wait.recv();
+                Ok(())
+            });
+        });
+        begun.recv().unwrap();
+        release
+    }
+
+    /// Every search says what looking at all contents would say, also while the history
+    /// changes between them and with what the searches before found out.
+    #[test]
+    fn a_search_agrees_with_looking_at_everything() {
+        let (_directory, store) = store();
+        let words = ["Apfel", "birne", "KIRSCHE", "ÄPFEL", "straße", "日本", "pf"];
+        let mut contents = Vec::new();
+        for n in 0..60_usize {
+            let mut text = format!("{n} {} {}", words[n % 7], words[n * n % 5]);
+            if n % 9 == 0 {
+                text += &" fill".repeat(INLINE_BYTES / 5);
+                text += words[n % 4];
+            }
+            let entry = store.insert("text/plain", text.as_bytes()).unwrap();
+            if n % 13 == 0 {
+                store.favorite(&entry.id, entry.revision, true).unwrap();
+            }
+            contents.push((n % 13 == 0, entry.preview, text.to_lowercase()));
+        }
+        let expected = |contents: &[(bool, String, String)], text: &str| {
+            let text = text.to_lowercase();
+            let of = |pinned: bool| contents.iter().rev().filter(move |it| it.0 == pinned);
+            let found: Vec<_> = of(true)
+                .chain(of(false))
+                .filter(|it| it.2.contains(&text))
+                .map(|it| it.1.clone())
+                .collect();
+            (found.len(), found)
+        };
+        for text in [
+            "p", "pf", "pfe", "pfel", "Pfel k", "RSCH", "Ä", "ß", "日", "5", "fill", "none",
+        ] {
+            assert_eq!(page(&store, text), expected(&contents, text), "{text}");
+        }
+        for n in 0..5 {
+            let text = format!("later {n} pf");
+            let entry = store.insert("text/plain", text.as_bytes()).unwrap();
+            contents.push((false, entry.preview, text));
+            for text in ["pf", "later", "fill", "pfel"] {
+                assert_eq!(page(&store, text), expected(&contents, text), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_across_the_parts_of_a_file_is_found() {
+        let (_directory, store) = store();
+        for (n, before) in [CHUNK_BYTES - 3, CHUNK_BYTES, 2 * CHUNK_BYTES + 5]
+            .into_iter()
+            .enumerate()
+        {
+            let content = [
+                &vec![b'.'; before][..],
+                format!("NÄDEL{n}").as_bytes(),
+                b"...",
+            ]
+            .concat();
+            store.insert("text/plain", &content).unwrap();
+            for text in [format!("nädel{n}"), format!("del{n}..."), format!("..nä")] {
+                assert!(page(&store, &text).0 > 0, "{text}");
+            }
+            assert_eq!(page(&store, &format!("nädel{n}")).0, 1);
+        }
+        assert_eq!(page(&store, "nädel9").0, 0);
+    }
+
+    #[test]
+    fn the_first_page_is_there_before_the_search_is_over() {
+        let (_directory, store) = store();
+        for n in 0..3 * LISTED {
+            store
+                .insert("text/plain", format!("made-up {n}").as_bytes())
+                .unwrap();
+        }
+        let search = store.search("made-up", false).unwrap();
+        block_on(search.found(1));
+        let first = store.search_page(&search, 0, 10).unwrap().unwrap();
+        assert_eq!(first.entries.len(), 10);
+        assert_eq!(
+            first.entries[0].preview,
+            format!("made-up {}", 3 * LISTED - 1)
+        );
+        assert!(first.found >= 10 && first.found <= first.searched);
+        assert_eq!(first.entries_total, 3 * LISTED);
+        block_on(search.found(usize::MAX));
+        let all = store.search_page(&search, 0, 10).unwrap().unwrap();
+        assert!(all.complete);
+        assert_eq!((all.found, all.searched), (3 * LISTED, 3 * LISTED));
+        assert_eq!(all.entries, first.entries);
+        // The same search again is the one that is finished.
+        let again = store.search(" made-up ", false).unwrap();
+        assert!(Arc::ptr_eq(&again.0, &search.0));
+    }
+
+    #[test]
+    fn a_dropped_search_stops_and_what_it_knows_is_kept() {
+        let (_directory, store) = store();
+        for n in 0..2 * LISTED {
+            store
+                .insert("text/plain", format!("made-up {n}").as_bytes())
+                .unwrap();
+        }
+        let search = store.search("made", false).unwrap();
+        block_on(search.found(1));
+        let busy = hold(&store);
+        let looked_through = search.0.progress.borrow().searched;
+        drop(search);
+        drop(busy);
+        let recent = || store.recent();
+        until("the thread has gone", || {
+            Arc::strong_count(&recent().0[0].verdicts) == 1
+        });
+        let known = recent().0[0].verdicts.entries().len();
+        assert!(known >= looked_through && known > 0);
+        assert!(known < 2 * LISTED, "it did not go on to the end");
+        assert_eq!(page(&store, "made").0, 2 * LISTED);
+    }
+
+    #[test]
+    fn a_change_begins_a_running_search_again() {
+        let (_directory, store) = store();
+        for n in 0..LISTED + 50 {
+            store
+                .insert("text/plain", format!("made-up {n}").as_bytes())
+                .unwrap();
+        }
+        let search = store.search("made-up", false).unwrap();
+        store.insert("text/plain", b"made-up newest").unwrap();
+        block_on(search.found(usize::MAX));
+        let found = store.search_page(&search, 0, 1).unwrap().unwrap();
+        assert_eq!(found.found, LISTED + 51);
+        assert_eq!(found.entries[0].preview, "made-up newest");
+        assert_eq!(found.revision, store.revision().unwrap());
+        // A finished one does not begin again: its pages end, and the next search is new.
+        store.insert("text/plain", b"made-up again").unwrap();
+        assert!(store.search_page(&search, 0, 1).unwrap().is_none());
+        assert_eq!(page(&store, "made-up").0, LISTED + 52);
+    }
+
+    #[test]
+    fn a_wipe_and_the_end_of_the_store_end_every_search() {
+        let (_directory, store) = store();
+        for n in 0..LISTED {
+            store
+                .insert("text/plain", format!("made-up {n}").as_bytes())
+                .unwrap();
+        }
+        let search = store.search("made-up", false).unwrap();
+        block_on(search.found(1));
+        store.wipe().unwrap();
+        assert!(store.recent().0.is_empty());
+        assert_eq!(page(&store, "made-up").0, 0);
+        let search = store.search("else", false).unwrap();
+        store.shutdown().unwrap();
+        block_on(search.found(usize::MAX));
+        assert!(store.search("else", false).is_err());
+    }
     #[test]
     fn the_case_of_letters_does_not_matter_and_everything_else_does() {
         for (text, content, has) in [

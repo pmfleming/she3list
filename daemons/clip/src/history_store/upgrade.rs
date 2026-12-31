@@ -271,3 +271,235 @@ fn integer(value: &Value) -> BackendResult<i64> {
         _ => Err(invalid_data("Unexpected value in an old history")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        history_store::{HistoryStore, files::sidecar},
+        model::HistoryQuery,
+    };
+    use std::{fs, io::Read, os::unix::fs::PermissionsExt, path::PathBuf};
+
+    const DATABASE: &[u8] = include_bytes!("../../test_support/history-v2/history.db.gz");
+    const LOG: &[u8] = include_bytes!("../../test_support/history-v2/history.db-wal.gz");
+
+    fn unpacked(bytes: &[u8]) -> Vec<u8> {
+        let mut result = Vec::new();
+        let mut reader = flate2::read::GzDecoder::new(bytes);
+        reader.read_to_end(&mut result).unwrap();
+        result
+    }
+    /// The old history as its daemon left it when it was killed.
+    fn old_history(directory: &Path) -> PathBuf {
+        let path = directory.join("history.db");
+        fs::write(&path, unpacked(DATABASE)).unwrap();
+        fs::write(sidecar(&path, "-wal"), unpacked(LOG)).unwrap();
+        path
+    }
+    fn found(store: &HistoryStore, text: &str) -> Vec<(bool, String, Vec<u8>)> {
+        let query = HistoryQuery {
+            query: text.into(),
+            generation: 0,
+            offset: 0,
+            limit: 100,
+            collapse_self_echoes: false,
+        };
+        let page = store.query(query).unwrap();
+        page.entries
+            .iter()
+            .map(|entry| {
+                let stored = store.get(&entry.id, Some(entry.revision)).unwrap();
+                assert_eq!(stored.bytes.len() as u64, entry.byte_size);
+                (entry.favorite, stored.mime, stored.bytes)
+            })
+            .collect()
+    }
+    /// All that is in the folder, as one text to look through.
+    fn on_disk(directory: &Path) -> Vec<u8> {
+        let mut all = Vec::new();
+        for file in fs::read_dir(directory).unwrap() {
+            let path = file.unwrap().path();
+            if path.is_dir() {
+                all.extend(on_disk(&path));
+            } else {
+                all.extend(path.file_name().unwrap().as_encoded_bytes());
+                all.extend(fs::read(&path).unwrap());
+            }
+        }
+        all
+    }
+    fn assert_taken_over(path: &Path) {
+        let store = HistoryStore::open(path).unwrap();
+        let all = found(&store, "");
+        let starts: Vec<(bool, &str, &[u8], usize)> = all
+            .iter()
+            .map(|(favorite, mime, bytes)| {
+                (
+                    *favorite,
+                    mime.as_str(),
+                    &bytes[..bytes.len().min(18)],
+                    bytes.len(),
+                )
+            })
+            .collect();
+        let expected: Vec<(bool, &str, &[u8], Option<usize>)> = vec![
+            (true, "text/plain", b"made-up pinned ent", None),
+            (false, "text/plain", b"made-up newest ent", None),
+            (
+                false,
+                "application/octet-stream",
+                &all[2].2[..18],
+                Some(80_000),
+            ),
+            (false, "text/uri-list", b"file:///nonexisten", None),
+            (
+                false,
+                "application/octet-stream",
+                b"\0\xff\r\nbinary",
+                Some(10),
+            ),
+            (false, "image/png", b"made-up image byte", None),
+            (false, "text/plain", b"made-up large entr", Some(65_535)),
+            (false, "text/plain", b"made-up large entr", Some(70_020)),
+            (false, "text/plain", b"made-up first entr", None),
+        ];
+        assert_eq!(starts.len(), expected.len());
+        for (is, expected) in starts.iter().zip(expected) {
+            assert_eq!((is.0, is.1, is.2), (expected.0, expected.1, expected.2));
+            assert_eq!(is.3, expected.3.unwrap_or(is.3));
+        }
+        assert!(all[7].2.ends_with(b" tail-of-large-entry"));
+        for (text, count) in [
+            ("αβγ", 1),
+            ("tail-of-large", 2),
+            ("write-ahead", 1),
+            ("image", 2),
+        ] {
+            assert_eq!(found(&store, text).len(), count, "{text}");
+        }
+        assert_eq!(store.artifacts().unwrap().len(), 1);
+        assert_eq!(store.artifact_references().unwrap().len(), 1);
+        assert_eq!(store.inline_echoes().unwrap().len(), 1);
+        assert!(!store.policy().unwrap().admission);
+
+        let directory = path.parent().unwrap();
+        let contents = sidecar(path, "-contents");
+        let files: Vec<_> = fs::read_dir(&contents)
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(files.len(), 2, "one for each content above 64 KiB");
+        for file in files {
+            let mode = file.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let mode = fs::metadata(&contents).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        store.shutdown().unwrap();
+        drop(store);
+        let left = on_disk(directory);
+        for gone in [
+            "deletedmarker",
+            "search_grams",
+            "search_content",
+            "-ready",
+            "-new",
+        ] {
+            assert!(find(&left, gone.as_bytes()).is_none(), "{gone} is left");
+        }
+    }
+
+    #[test]
+    fn a_history_with_an_index_is_taken_over_whole_and_only_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = old_history(directory.path());
+        assert!(find(&on_disk(directory.path()), b"deletedmarker").is_some());
+        assert_taken_over(&path);
+        let before = fs::read(&path).unwrap();
+        assert_taken_over(&path);
+        assert_eq!(fs::read(&path).unwrap().len(), before.len());
+    }
+
+    /// The history without its log, as after a clean stop, and marked as the layout before.
+    #[test]
+    fn the_first_layout_is_taken_over_like_the_second() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.db");
+        for version in [2, 1] {
+            let mut bytes = unpacked(DATABASE);
+            assert_eq!(bytes[60..64], [0, 0, 0, 2]);
+            bytes[63] = version;
+            fs::write(&path, bytes).unwrap();
+            let _ = fs::remove_file(sidecar(&path, "-wal"));
+            let store = HistoryStore::open(&path).unwrap();
+            assert_eq!(found(&store, "").len(), 5, "layout {version}");
+            assert_eq!(found(&store, "pinned").len(), 1);
+            store.shutdown().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_crash_at_any_step_leaves_one_whole_history() {
+        let done = tempfile::tempdir().unwrap();
+        let new = old_history(done.path());
+        HistoryStore::open(&new).unwrap().shutdown().unwrap();
+        // Before the decision there is a part of the new file, with contents nobody names;
+        // after it, any part of the old one may still be there.
+        for (step, removed) in [
+            ("new", &[][..]),
+            ("ready", &[]),
+            ("ready", &["-wal"]),
+            ("ready", &["-wal", ""]),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = old_history(directory.path());
+            let contents = sidecar(&path, "-contents");
+            fs::create_dir(&contents).unwrap();
+            for file in fs::read_dir(sidecar(&new, "-contents")).unwrap() {
+                let file = file.unwrap();
+                fs::copy(file.path(), contents.join(file.file_name())).unwrap();
+            }
+            let bytes = fs::read(&new).unwrap();
+            if step == "new" {
+                fs::write(sidecar(&path, "-new"), &bytes[..bytes.len() / 2]).unwrap();
+                fs::write(sidecar(&path, "-new-wal"), b"part of a log").unwrap();
+            } else {
+                fs::write(sidecar(&path, "-ready"), bytes).unwrap();
+            }
+            for suffix in removed {
+                fs::remove_file(sidecar(&path, suffix)).unwrap();
+            }
+            assert_taken_over(&path);
+        }
+    }
+
+    /// A page is changed only where the schema names the index, so what someone copied
+    /// stays as it was, even a statement like that one.
+    #[test]
+    fn a_copied_statement_is_not_the_index() {
+        let copied = [b"CREATE INDEX search_grams ON search_content ", INDEX].concat();
+        let mut page = vec![0; 4096];
+        page[0] = TABLE_LEAF;
+        page[1000..1000 + copied.len()].copy_from_slice(&copied);
+        let mut shown = vec![0; page.len()];
+        let context = PageCodecContext::new(5, core::PageLocation::Database);
+        WithoutIndex
+            .decode_page(context, &page, &mut shown)
+            .unwrap();
+        assert_eq!(shown, page);
+    }
+
+    #[test]
+    fn only_a_history_of_an_earlier_layout_is_taken_over() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("history.db");
+        for (at, value) in [(63, 9), (71, 0)] {
+            let mut bytes = unpacked(DATABASE);
+            bytes[at] = value;
+            fs::write(&path, &bytes).unwrap();
+            assert!(HistoryStore::open(&path).is_err());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+}
