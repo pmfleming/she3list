@@ -52,9 +52,11 @@ function acts() { const s = P.cfg.states.map(s => s.id), has = id => !!el().quer
   R.put('i', 'act', ...a); if (a[0] === 'fold') P.fold(!!a[1]); else if (a[0] === 'edit') { P.edit(a[1], !!a[2]); refresh(); } else { P[a[0]](...a.slice(1)); if (a[0] !== 'say') refresh(); } done(); }
 const K = ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'ArrowRight', 'Tab', 'Tab', 'Tab', 'Tab', 'Enter', 'Enter', 'Enter', 'Escape', 'Escape', ' ', 'Backspace', 'Delete', 'Home', 'End', 'PageDown', 'F1', 'F2', 'F3', 'F4', 'F5', 'F7', '1', '2', '5', '9', '0', '.', '/', 'l', 'm', 'a', 'p', 'z'];
 R.see(P);
-for (let n = 0; n < STEPS; n++) { const w = rnd(100);
+/* The original can leave an edit open while the marker is in the search (ENGINE.md, question 18). The crate leaves it. The trace ends before that step. */
+for (let n = 0; n < STEPS; n++) { const w = rnd(100), mark = R.log.length;
   if (rnd(70) === 0) { const s = of(P.cfg.states).id; R.put('i', 'reset', s); P.reset(); P.show(s, true); el().focus(); done(); }
   if (P.S.focus === 'search' && rnd(3) === 0) press(of(['Escape', 'Escape', 'Backspace', 'ArrowDown', 'ArrowDown', 'l', 'm', 'a']));
   else if (w < 58) press(of(K), rnd(10) === 0 ? 'S' : ''); else if (w < 70) press(of(['a', 'b', 'c', 'd', 'g', 'h', 'k', 'l', 'n', 'o', 'q', 'r', 't', 'v', 'w', 'x', 'y', 'z', 'Enter', 'Delete', 'F5', '7']), 'A'); else if (w < 73) press(of(['s', 'u', 'Tab', 'Tab', 'Enter']), rnd(3) ? 'C' : 'CS'); else if (w < 74) press('m', 'M');
-  else if (w < 82) clicks(); else if (w < 86) drags(); else if (w < 90) points(); else if (w < 97) { const t = of([1, 30, 79, 200, 400, 450, 500, 1000, 1000, 2600, 5000]); R.put('i', 'tick', t); R.advance(t); see(); } else acts(); }
+  else if (w < 82) clicks(); else if (w < 86) drags(); else if (w < 90) points(); else if (w < 97) { const t = of([1, 30, 79, 200, 400, 450, 500, 1000, 1000, 2600, 5000]); R.put('i', 'tick', t); R.advance(t); see(); } else acts();
+  if (P.S.edit && P.S.focus === 'search') { R.log.length = mark; break; } }
 out.push(R.dump());
