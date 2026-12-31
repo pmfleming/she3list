@@ -208,7 +208,8 @@ that everything on it stays in sight. The hand works on it in the same way.
 | digits | Type a level. It is only asked for with Enter. A digit that would lead above 100 begins a new number. |
 | Backspace | Takes the last digit back. |
 | Enter | Keeps it. |
-| Escape, Tab | Bring back what was there, the mute too. The engine tells a panel only that the field was left, not by which of the two keys. |
+| Escape | Brings back what was there, the mute too. |
+| Tab, Shift Tab | **Decided, and not built yet:** they will keep it, as Enter does, and go to the next field. Today they bring back what was there, as Escape does: the engine does that with every field that does something. See section 6, point 7. |
 | Alt Q, Alt L | 5% down or up, without taking it into the hand. With Shift the same: the engine does not tell a panel that Shift is held with Alt. |
 | The pointer | Takes the level at the wave under it. It has to be near a wave. Near the bright one, the level does not jump. Pulled far away from the waves, the level is what it was; it goes on when the pointer comes back. What is much louder waits until it lets go. |
 
@@ -358,7 +359,8 @@ goes up, `utc` is the clock on the wall and is only used for the times in *Messa
 | The last data stays when the daemon goes | `News::Down` | 1 s (`LOST_MS`), then the panel says so. Until then nothing can be asked. A daemon that only starts again is not noticed. |
 | What is heard is shown | the last `News::Heard` | 1.5 s (`HEARD_MS`), then the line is empty |
 
-A level in the hand goes to the daemon at once. While an answer is on its way nothing more
+A level in the hand goes to the daemon at once, unless it waits for Enter because it is much
+louder. While an answer is on its way nothing more
 is sent for that thing; the last level is sent when it comes. So the daemon never has more
 than one level of one thing to do, however fast the hand is.
 
@@ -422,7 +424,7 @@ quieter, louder and mute, words in their normal colour on an amber ground. Besid
 | Programs have the marks of their makers. | A sign for what a program is: a browser, a player, cards. | No company marks in this repository, as in Media. |
 | A seat has a tip under the pointer. | The line at the bottom says it. | The list and the seats say it in one place, and nothing covers the picture. |
 | The full technical name is shown beside the name. | It is found by the search, and not shown. | The page has no room for it that would not be read as a second title. |
-| Tab keeps a level. | Tab gives it back, as Escape does. | See "The level". |
+| Tab keeps a level. | Tab gives it back, as Escape does. | Not for long: the owner wants what the design has. It needs a change in the engine. See section 6, point 7. |
 | A command that has to wait for another one is pale meanwhile. | It stays as it is; a press says what is under way. | It lasts less than a second, and a button that goes pale for that long only flickers. |
 | While a level is in the hand its number is blue. | It keeps its colour until it is let go. | Blue means "asked for"; what is in the hand is what the hand says. |
 | Enter "saves" a level and a goal. | It "keeps" the one and "sends" the other. | A level is heard already; nothing is saved. |
@@ -431,23 +433,61 @@ quieter, louder and mute, words in their normal colour on an amber ground. Besid
 | Alt A opens the full mixer. | There is no such key, and no button for it. Nothing stands in its place: the row of buttons is one shorter. | The owner dropped it. |
 | The Bluetooth panel opens. | "There is no Bluetooth panel yet". | It is not there. |
 
-## 6. Questions for the owner
+## 6. What the owner decided
 
-1. **Alt B and Alt A act at once in the narrow list.** They open something else and change
-   nothing, and the design has them so. The decision was about quieter, louder and mute.
-   Shall these two need two presses as well?
-2. **What is louder than 100%?** The panel shows it and never asks for it. Do you want to
-   go above 100% from here, for a recording that is too quiet?
-3. **A socket with nothing in it is not listed**, as a device that is not connected. The
-   design had a setting for it. Is that what you meant?
-4. **A level is heard while it is moved.** With Escape it goes back, but it was loud for a
-   moment. End at once takes it to 100%. Is that right for headphones, or shall a jump of
-   more than, say, 30% wait for Enter?
-5. **Shall Alt W shut a microphone that only one program uses,** if that is not the one in
-   use? It shuts every one now.
-6. **Which program is the full mixer?** The old shell had it written down. The shell can
-   start it when somebody says which.
-7. **Tab brings a level back,** as Escape does. In a form Tab keeps what was typed. Would you
-   expect that here? It needs a change in the engine.
-8. **Steps of 5%** are those of the old shell. The volume keys are not part of this panel;
-   they should take the same steps.
+Eight questions were asked here. The owner answered them on 31 December 2026.
+
+1. **Shall Alt B in the narrow list need two presses, as quieter, louder and mute do?**
+   "No, at once". A key that only opens another view and changes no sound acts on the first
+   press. It was built so. (The question was about Alt A too, which is gone: see 6.)
+2. **Shall the panel go above 100%?** "No, 100% is the most". It was built so: a higher level
+   that something else has set is shown as it is, and never asked for.
+3. **Shall a socket with nothing in it be listed?** "A setting to show them". Built: see "An
+   empty socket" in section 1, and `audio.list.empty`. Still to be built elsewhere: the
+   daemon has to tell empty sockets (section 2), and somebody has to keep the settings of
+   panels.
+4. **Is it right that a level is heard while it is moved?** "Big jumps up wait for Enter".
+   Built: see "The level" in section 1, and `audio.level.leap`. What was decided on the way:
+   - *One move* is one request. Each may be at most 30% above what was asked last, or told. So
+     held arrows and a slow pull are heard all the way, and a press far away is not.
+   - While a jump waits, the number and a dashed wave show where it leads, the bright wave
+     what is heard, and the line says that Enter, or letting go, sets it.
+   - Escape then forgets it. Nothing was heard, and nothing is asked for.
+   - Escape after a level that was heard brings back the one before at once, also if that is
+     much louder.
+5. **Shall Alt W shut a microphone that only one program uses, if that is not the one in
+   use?** "Yes, off shuts every one". It was built so. The daemon still has to do it
+   (section 2): today's shuts only the one in use.
+6. **Which program is the full mixer?** "No mixer, drop Alt A". Done: the key, its button, its
+   words and its sign are gone. Nothing stands in their place.
+7. **Shall Tab keep a level, or bring back what was there?** "Tab keeps it and moves on". Tab
+   and Shift Tab will save what is in the hand and go to the next field; only Escape puts the
+   old value back. **Not built yet:** it needs the engine. What this panel needs of it:
+   - A field that does something (`Field::acts`) and whose value Tab saves. Today the engine
+     drops every such field on Tab (`EDIT-3` in `ui/kit-core/ENGINE.md`), so that going past
+     one does nothing. One more fact of the field would do, set for `LEVEL` alone.
+   - On Tab and Shift Tab in such a field: `Effect::Save(LEVEL, value)`, the same as on Enter,
+     with the field and its value as it is drawn; after the answer the marker goes to the next
+     field, or to the one before.
+   - On Escape: `Effect::Discarded(LEVEL)`, as now. The two effects then tell the keys apart,
+     and nothing has to say which key it was.
+   - Nothing else changes here. A save of the level already asks for a typed level and for a
+     jump that waits, so Tab will do that as Enter does.
+   - To call the level a field that does nothing (`acts: false`) is no way round. That was
+     tried: Tab keeps it and moves on, but the engine then takes it for a setting. It says
+     "Saving", steps over it for a while, and draws the value that it remembers although the
+     daemon has told another one.
+   - `ROUTE` and `PLAYS` stay as they are: Tab past a goal must not send a program, nor open
+     the page of one. The question was about the level only.
+8. **Are steps of 5% right?** "5%, and 1% with Shift". Built for the arrows in the open field.
+   Alt Q and Alt L take 5% with Shift too: the engine finds a command by its letter, and does
+   not tell the panel that Shift was down (`Effect::Command` has no word for it). **What the
+   volume keys must do,** which are not a part of this panel: louder and quieter by 5%, with
+   Shift by 1%; never above 100%, and not down to 100% by *louder* if it is above that, as today's daemon does;
+   *louder* and *quieter* end the mute of the output, and the mute key keeps the level. They
+   send `Want::Level` with the level and the mute in one request, or with today's daemon
+   `audio.adjust {delta_percent}` with 5, -5, 1 or -1, which it does already.
+
+Decided for every panel, and not built here: words are never coloured. Where there are amber
+words now, there will be normal ones with a small amber sign before them. That is done once,
+in the kit.
