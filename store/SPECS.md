@@ -25,10 +25,14 @@ tv explain <id>      one contract, its evidence and its history
 | `store.queue.turn_has_work` | `queue::next_turn` | STORE-QUEUE-4 |
 | `store.queue.turns_go_round` | `queue::next_turn` | STORE-QUEUE-5 |
 | `store.queue.busy_is_reported` | `queue::after_busy` | STORE-QUEUE-6 |
-| `store.recovery.only_alone_replaces` | `recovery::open_action` | STORE-RECOVERY-1 |
-| `store.recovery.only_unreadable_is_replaced` | `recovery::open_action` | STORE-RECOVERY-2 |
-| `store.recovery.nobody_joins` | `recovery::open_action` | STORE-RECOVERY-3 |
-| `store.recovery.first_opens_checked` | `recovery::open_action` | STORE-RECOVERY-4 |
+| `store.recovery.only_alone_replaces` | `recovery::open_action` | STORE-RECOVERY-1, changed, **not proved yet** |
+| `store.recovery.only_unreadable_is_replaced` | `recovery::open_action` | STORE-RECOVERY-2, changed, **not proved yet** |
+| `store.recovery.nothing_replaced_unasked` | `recovery::open_action` | new, **not proved yet** |
+| `store.recovery.done_as_chosen` | `recovery::open_action` | new, **not proved yet** |
+| `store.recovery.nobody_joins` | `recovery::open_action` | STORE-RECOVERY-3, changed, **not proved yet** |
+| `store.recovery.first_opens_checked` | `recovery::open_action` | STORE-RECOVERY-4, changed, **not proved yet** |
+| `store.recovery.asks_if_there_are_copies` | `recovery::on_damage` | new, **not proved yet** |
+| `store.recovery.only_the_open_question` | `recovery::consider` | new, **not proved yet** |
 | `store.recovery.alarms_are_bounded` | `recovery::suspect` | STORE-RECOVERY-5 |
 | `store.engine.same_or_out` | `recovery::engine_rule` | STORE-ENGINE-1 |
 | `store.engine.copy_before_upgrade` | `recovery::engine_rule` | STORE-ENGINE-2 |
@@ -58,8 +62,34 @@ tv explain <id>      one contract, its evidence and its history
 - **`store.commit.rolled_back`** promised that everything else is uncertain without
   stating it. It now does.
 
-The other 25 say the same as the draft, as one proposition each. The two about
-`directory::enter` came later, with the second storage layout, and wait for a proof.
+The two about `directory::enter` came later, with the second storage layout, and wait for
+a proof.
+
+## Changed on 31 December 2026
+
+The owner decided that nothing is replaced unless a person has chosen it, and that a
+namespace can do without snapshots. `recovery::open_action` therefore has two more
+arguments, what was `Chosen` and what the owner of the data laid down for `Damage`.
+
+- **`store.recovery.only_unreadable_is_replaced`** allows more than before: a file that a
+  check could not judge may be replaced too, if a person has chosen that. A sound or newer one
+  still never is.
+- **`store.recovery.only_alone_replaces`, `nobody_joins` and `first_opens_checked`** promise the
+  same as before, now for every choice as well.
+- **New**: `nothing_replaced_unasked` is the owner's decision itself, `done_as_chosen` that a
+  choice is not mistaken for another one, `only_the_open_question` that an answer counts only
+  for the question it was given to, and `asks_if_there_are_copies` who is not asked.
+- **`store.snapshot.empty_only_when_all_bad`** has the same statement and other words: the
+  database no longer starts empty because of that answer.
+
+What has to be proved or checked again:
+
+| Changed | In | Contracts on it |
+|---|---|---|
+| `open_action`, `replaces_file`; the types `MainFile` (`Gone`), `Check` (`Unclear`), `Action` | `recovery.rs` | the six on `open_action` |
+| `replacement`, `on_damage`, `consider`, `chosen_by`; the types `Chosen`, `Damage`, `Copies`, `Request`, `Answer` | `recovery.rs`, new | `asks_if_there_are_copies`, `only_the_open_question` |
+| `engine_rule`: one more case for `MainFile` | `recovery.rs` | `store.engine.same_or_out`, `store.engine.copy_before_upgrade`, same statements |
+| the type `Waiting` (`Choice`) | `lifecycle.rs` | the five `store.life` contracts, same statements and functions |
 
 ## What no contract covers
 
