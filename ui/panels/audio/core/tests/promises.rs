@@ -902,10 +902,22 @@ fn an_opening_waits_for_a_microphone_that_went() {
     let mut m = panel();
     m.wish(at(1), Wish::Gate);
     let turn = tell(&mut m, 2, gone());
-    assert_eq!((said(&turn), m.turning), (Some(&Word::NothingOpened), None));
+    let unsure = Word::GateUnsure(text("Desk"), true);
+    assert_eq!((turn.says, m.turning), (vec![unsure.clone()], None));
     assert_eq!(m.is_open(), Some(false));
     tell(&mut m, 3, room());
     assert_eq!(m.gate(id_of(&m, "Desk")), Gate::Unsure);
+
+    // Before the answer nobody knows that nothing was opened, whatever is told.
+    let mut m = panel();
+    m.wish(at(1), Wish::Gate);
+    let mut none = room();
+    none.microphone = None;
+    assert_eq!(tell(&mut m, 2, none).says, vec![]);
+    let mut other = gone();
+    other.microphone = Some(text("key Buds ear"));
+    let turn = tell(&mut m, 3, other);
+    assert_eq!((turn.says, m.adrift.len()), (vec![unsure], 1));
 
     // Two of them, one after the other, and the first one is in use again.
     let mut m = panel();

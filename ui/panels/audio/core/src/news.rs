@@ -259,10 +259,11 @@ impl Model {
         self.note_told_of_levels(&before);
         self.look_at_levels(turn);
         self.look_at_gate(turn);
-        if stops {
+        if let Some(name) = stops {
+            // What becomes of it is known only from the answer, if at all.
             turn.say(match self.first_in_doubt() {
                 Some(id) => Word::GateUnsure(self.name(id), true),
-                None => Word::NothingOpened,
+                None => Word::GateUnsure(name, true),
             });
         }
     }
@@ -676,8 +677,8 @@ impl Model {
     }
 
     /// Nothing is in doubt of a microphone that has gone, but an opening may still come.
-    /// `true` if it was just being opened.
-    fn let_go_of_openings(&mut self, before: &Before) -> bool {
+    /// The name of the one that was just being opened.
+    fn let_go_of_openings(&mut self, before: &Before) -> Option<Text> {
         let gates = std::mem::take(&mut self.unsure_gates);
         let mut i = 0;
         while i < gates.len() {
@@ -693,11 +694,11 @@ impl Model {
             i = i.saturating_add(1);
         }
         let Some(turning) = self.turning else {
-            return false;
+            return None;
         };
         match was(before, turning.id) {
-            Some(old) => self.let_opening_go(&old.told.key),
-            None => false,
+            Some(old) if self.let_opening_go(&old.told.key) => Some(copy(&old.told.name)),
+            _ => None,
         }
     }
 

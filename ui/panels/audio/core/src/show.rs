@@ -111,7 +111,8 @@ pub enum Word {
     Opened(Text, usize),
     /// So many microphones were shut; this was one of them.
     Shut(Text, usize),
-    /// The microphone in use changed before it was opened.
+    /// The microphone in use changed before it was opened, and the daemon says that it
+    /// opened none.
     NothingOpened,
     /// Opening it (`true`) or shutting it was refused.
     GateRefused(Text, bool),
