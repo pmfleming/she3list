@@ -34,6 +34,8 @@ pub struct Turning {
     pub ask: u32,
     /// The daemon says that it is done, but no message has shown it yet.
     pub said: bool,
+    /// It has told of the microphones since the request.
+    pub told: bool,
     /// When it ends at the latest.
     pub until: u64,
 }
@@ -155,6 +157,7 @@ impl Model {
             count: open.len(),
             ask: ask.number,
             said: false,
+            told: false,
             until: self.now.ms.saturating_add(ANSWER_MS),
         });
         turn.asks.push(ask);
@@ -213,8 +216,10 @@ impl Model {
                 let heard = self.listening_to(turning.id).len();
                 turn.say(Word::Opened(self.name(turning.id), heard));
             }
-        } else if turning.said && self.are_told_shut() {
+        } else if turning.said && turning.told && self.are_told_shut() {
             // Not before the answer: one that was just being opened is told as shut too.
+            // Nor by the answer alone: what was told before it may be older than an opening
+            // that nobody has confirmed.
             self.turning = None;
             self.unsure_gate = None;
             self.shut = self.now.ms.saturating_add(GUARD_MS);

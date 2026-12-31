@@ -184,6 +184,9 @@ impl Model {
         if let Some(reading) = &mut self.reading {
             reading.told = true;
         }
+        if let Some(turning) = &mut self.turning {
+            turning.told = true;
+        }
         let before = Before {
             open: self.gates(Gate::Open),
             output: self.output,

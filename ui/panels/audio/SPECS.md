@@ -330,7 +330,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.level.other` | A level in the hand is let go when the page shows another thing, or its thing goes. | P |
 | `audio.mute.apart` | Muted and 0% are told apart: muting keeps the level, and a level of 0 does not mute. | P |
 | `audio.mute.moves` | Moving the level of an output or a program ends its mute; that of a microphone never opens it. | P |
-| `audio.mic.known` | A microphone is called shut only if the daemon has told so and nothing says otherwise. | P |
+| `audio.mic.known` | A microphone is called shut only if the daemon has told so and nothing says otherwise. The answer to a request is not enough: a message that came after the request has to show it. | P |
 | `audio.mic.shut` | Shutting is never refused while a microphone is open or may be, and is about every microphone. | P |
 | `audio.mic.open` | Only the switch over the list opens a microphone, and only the one in use. | P |
 | `audio.mic.again` | A press right after a microphone was shut does not open it. | |

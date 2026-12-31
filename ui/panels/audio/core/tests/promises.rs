@@ -339,6 +339,25 @@ fn a_microphone_is_not_called_shut_without_knowing() {
     assert!(m.turning.is_none());
 }
 
+/// `audio.mic.known`, `audio.ask.truth`: that the daemon has done it is not yet that it is
+/// so.
+#[test]
+fn an_answer_alone_does_not_make_a_microphone_shut() {
+    let mut m = panel();
+    let id = id_of(&m, "Desk");
+    let open = m.wish(at(10), Wish::Gate);
+    m.hear(at(20), &answer(only(&open).number, Reply::Unknown));
+    // It is told as shut, but that is older than the opening.
+    let shut = m.wish(at(30), Wish::Gate);
+    let turn = done(&mut m, 40, &shut);
+    assert_eq!((turn.says, m.gate(id)), (vec![], Gate::Unsure));
+    let turn = m.clone().pass(at(40 + SHOW_MS));
+    assert!(matches!(said(&turn), Some(Word::GateUnsure(_, false))));
+    let turn = tell(&mut m, 50, room());
+    assert_eq!(said(&turn), Some(&Word::Shut(text("Desk"), 0)));
+    assert_eq!(m.gate(id), Gate::Shut);
+}
+
 /// `audio.mic.shut`
 #[test]
 fn every_microphone_can_be_shut_at_any_time() {
