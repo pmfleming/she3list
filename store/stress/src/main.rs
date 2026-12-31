@@ -45,6 +45,8 @@ struct Options {
     /// Size of the large transactions of worker 0 in MiB. 0: there are none.
     large_mib: usize,
     rounds: usize,
+    /// No new round after so many seconds.
+    limit: u64,
     case: String,
 }
 
@@ -52,7 +54,7 @@ const USAGE: &str = "usage: store-stress run [--layer engine|store] [--seconds N
 [--kill-every-ms N] [--stall-every-ms N] [--stall-ms N] [--damage-at SECONDS] [--seed N] \
 [--rows N] [--keep N] [--sync FULL|NORMAL|OFF] [--guard 1] [--dir PATH]
        store-stress large [--case survivor|joiner|cold|cleanup] [--large-mib N] [--rounds N] \
-[--seed N] [--dir PATH]";
+[--limit SECONDS] [--seed N] [--dir PATH]";
 
 impl Options {
     fn parse(arguments: &[String]) -> Self {
@@ -87,6 +89,7 @@ impl Options {
             guard: value("--guard", 0) > 0,
             large_mib: value("--large-mib", 0) as usize,
             rounds: value("--rounds", 20) as usize,
+            limit: value("--limit", 150),
             case: given("--case").map_or("cold", String::as_str).to_owned(),
         }
     }
@@ -172,7 +175,13 @@ fn main() -> ExitCode {
     }
 }
 
+/// End with the process that started this one, however that one ends.
+fn end_with_the_driver() {
+    let _ = rustix::process::set_parent_process_death_signal(Some(Signal::KILL));
+}
+
 fn worker(options: &Options) -> ExitCode {
+    end_with_the_driver();
     let mut ledger =
         Ledger::open(&options.directory, options.worker, options.keep).expect("ledger");
     let settings = Settings {

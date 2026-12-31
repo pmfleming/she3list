@@ -19,8 +19,7 @@ use crate::{
         LONG_PART, LONG_PARTS, Ledger, Rng, SHORT_PART, SHORT_PARTS, payload, payload_ok, read,
         tables,
     },
-    make_directory,
-    store_layer,
+    make_directory, store_layer,
 };
 use std::{
     collections::BTreeMap,
@@ -72,7 +71,10 @@ fn statements(tx: i64, mib: usize) -> Vec<Statement> {
     all.push(sql!(insert, tx, parts));
     if tx % KEEP == 0 {
         for table in [&body, &head] {
-            all.push(sql!(format!("DELETE FROM {table} WHERE tx < ?1"), tx - KEEP));
+            all.push(sql!(
+                format!("DELETE FROM {table} WHERE tx < ?1"),
+                tx - KEEP
+            ));
         }
     }
     all
@@ -220,6 +222,7 @@ fn watch(store: &Store, options: &Options, name: &str) {
 
 /// A process that has the file open and only reads, until killed.
 pub fn peek(options: &Options) -> ExitCode {
+    crate::end_with_the_driver();
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async {
         let store = Store::start(options.config(), Vec::new());
@@ -378,6 +381,7 @@ fn until(child: &mut Child, mut condition: impl FnMut() -> bool) -> bool {
 #[derive(Debug, Default)]
 #[allow(dead_code, reason = "printed")]
 struct Counts {
+    rounds: u32,
     kills: u32,
     /// The victim had the write turn: before, in or just after its COMMIT.
     in_a_turn: u32,
@@ -426,7 +430,12 @@ pub fn drive(options: &Options) -> ExitCode {
     let mut takes = [Duration::from_millis(20); 2];
     let mut big = options.spawn(0, rng.next());
     let mut last = 0;
+    let begun = Instant::now();
     for round in 0..options.rounds {
+        if begun.elapsed() > Duration::from_secs(options.limit) {
+            break;
+        }
+        counts.rounds += 1;
         let started = Instant::now();
         // The first round only measures.
         let whole = if round == 0 { 6 } else { rng.below(3) as i64 };
@@ -490,7 +499,9 @@ pub fn drive(options: &Options) -> ExitCode {
         }
         while cleanup && noted(options) && counts.kills_while_cleaning_up < 10_000 {
             let mut cleaner = options.spawn(1, rng.next());
-            let met = until(&mut cleaner, || readers_kept_out(options) || !noted(options));
+            let met = until(&mut cleaner, || {
+                readers_kept_out(options) || !noted(options)
+            });
             if met && noted(options) {
                 std::thread::sleep(Duration::from_micros(rng.below(30_000)));
             }
@@ -510,7 +521,10 @@ pub fn drive(options: &Options) -> ExitCode {
         }
         for name in ["last-recovery", "she3list.recover"] {
             if let Ok(text) = std::fs::read_to_string(options.data().join(name)) {
-                problems.push(format!("round {round}: {name}: {}", text.replace('\n', "; ")));
+                problems.push(format!(
+                    "round {round}: {name}: {}",
+                    text.replace('\n', "; ")
+                ));
             }
         }
         big = options.spawn(0, rng.next());
@@ -527,8 +541,8 @@ pub fn drive(options: &Options) -> ExitCode {
         }
     }
     println!(
-        "case={} large_mib={} rounds={} seed={} {counts:?}",
-        options.case, options.large_mib, options.rounds, options.seed
+        "case={} large_mib={} seed={} {counts:?}",
+        options.case, options.large_mib, options.seed
     );
     for (error, count) in bare {
         println!("bare engine: {count} x {error}");
