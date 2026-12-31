@@ -51,7 +51,10 @@ pub fn row(name: &str) -> RowId {
 }
 
 /// The panel's record.
+#[derive(Clone)]
 pub struct Garden {
+    /// What the engine has told since this was last emptied.
+    pub heard: Vec<Effect>,
     texts: Vec<String>,
     solo: bool,
     pub row: usize,
@@ -90,6 +93,7 @@ const PLAIN: Wording = Wording {
 impl Garden {
     pub fn new(solo: bool) -> Garden {
         Garden {
+            heard: vec![],
             texts: vec![String::new()],
             solo,
             row: 0,
@@ -639,6 +643,7 @@ impl Host for Garden {
     }
 
     fn hear(&mut self, engine: &Engine, effect: &Effect) -> Vec<Act> {
+        self.heard.push(effect.clone());
         match effect {
             Effect::Row(id) => {
                 self.row = id.0 as usize;
@@ -712,11 +717,14 @@ impl Host for Garden {
 
 /// The panel with its engine, a clock, and a text box that behaves like a
 /// browser's.
+#[derive(Clone)]
 pub struct Desk {
     pub engine: Engine,
     pub garden: Garden,
     pub now: u64,
     pub handled: Handled,
+    /// The last input.
+    pub last: Option<Input>,
 }
 
 impl Desk {
@@ -737,6 +745,7 @@ impl Desk {
             garden,
             now: 1000,
             handled: Handled::Used,
+            last: None,
         };
         if name != "main" && name != "solo" {
             desk.act(Act::Reset);
@@ -746,6 +755,7 @@ impl Desk {
     }
 
     pub fn input(&mut self, input: Input) -> Handled {
+        self.last = Some(input.clone());
         self.handled = drive(&mut self.engine, &mut self.garden, self.now, input);
         self.handled
     }

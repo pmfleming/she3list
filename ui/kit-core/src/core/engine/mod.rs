@@ -176,6 +176,8 @@ enum Then {
     SayLater(Say, Tone),
     /// Say this.
     SayNow(Say, Tone),
+    /// Say that this was left unchanged.
+    SayLeft(Left),
     /// Choose the first visible row if the chosen one is hidden.
     Reselect(Focus),
 }
@@ -202,6 +204,8 @@ pub struct Engine {
     memory: Memory,
     back: Option<StateId>,
     word: Option<Word>,
+    /// What the present input has left unchanged, if the bar was told so.
+    just_left: Option<Left>,
     /// Counts the messages.
     words: u32,
     pointed: Option<(Say, Tone)>,
@@ -298,6 +302,7 @@ impl Engine {
             memory: Memory::new(),
             back: None,
             word: None,
+            just_left: None,
             words: 0,
             pointed: None,
             lent: false,
@@ -323,6 +328,9 @@ impl Engine {
         let before = self.now;
         if now > self.now {
             self.now = now;
+        }
+        if matches!(self.awaits(), Awaits::Nothing) {
+            self.just_left = None;
         }
         let handled = match (self.awaits(), input) {
             (Awaits::Drawing(state), Input::Drawn(view)) => {
@@ -490,6 +498,7 @@ impl Engine {
                 }
             }
             Then::SayNow(say, tone) => self.say(say, tone),
+            Then::SayLeft(left) => self.say_left(left),
             Then::Reselect(to) => self.reselect(to),
         }
     }
@@ -552,6 +561,23 @@ impl Engine {
     /// What the panel remembers.
     pub fn memory(&self) -> &Memory {
         &self.memory
+    }
+
+    /// The message that stands for a while. The bar may say something more
+    /// important meanwhile.
+    pub fn message(&self) -> Option<&Word> {
+        match &self.word {
+            Some(w) => Some(w),
+            None => None,
+        }
+    }
+
+    /// The message that waits until the open question is answered.
+    pub fn held_back(&self) -> Option<&Say> {
+        match &self.later {
+            Some((say, _)) => Some(say),
+            None => None,
+        }
     }
 
     /// The seconds left of a countdown.

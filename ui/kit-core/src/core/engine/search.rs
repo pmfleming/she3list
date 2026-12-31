@@ -98,9 +98,20 @@ impl Engine {
                 } else {
                     to
                 };
+                // The drawing of that row covers what was just said, as in the
+                // original: question 20.
+                if let Some(l) = self.just_left.take() {
+                    self.tell(Effect::DraftLost(l.field));
+                }
                 self.pick_row(row, to);
             }
         }
+    }
+
+    /// Says that a changed field was left as it was.
+    pub(super) fn say_left(&mut self, left: Left) {
+        self.say(Say::Unchanged(left.name), Tone::Plain);
+        self.just_left = Some(left);
     }
 
     /// An edit that waited behind the settings and is given up now.
@@ -195,7 +206,7 @@ impl Engine {
             self.focus_list();
         }
         if let Some(l) = left {
-            self.say(Say::Unchanged(l.name), Tone::Plain);
+            self.say_left(l);
         }
     }
 
@@ -251,8 +262,7 @@ impl Engine {
     /// The settings are closed; the search goes on.
     pub(super) fn search_home(&mut self, lost: Option<Left>) {
         if let Some(l) = lost {
-            self.after
-                .push(Then::SayNow(Say::Unchanged(l.name), Tone::Plain));
+            self.after.push(Then::SayLeft(l));
         }
         self.mark_search();
         if is(self.panel.nothing, self.state) {

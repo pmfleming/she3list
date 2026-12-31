@@ -74,6 +74,12 @@ impl Engine {
 
     /// Shows a tab of the settings.
     pub(super) fn settings_tab(&mut self, tab: TabId) {
+        // The original takes the marker away from an open edit: question 19.
+        if self.is_changed() {
+            if let Some(id) = self.field_id() {
+                self.tell(Effect::DraftLost(id));
+            }
+        }
         let owner = self.owner();
         self.memory.keep_tab(owner, tab);
         self.view.open_tab = Some(tab);
@@ -114,8 +120,14 @@ impl Engine {
         match (open, said) {
             (Some(c), _) if self.edit.is_none() => {
                 self.say(Say::Unchanged(c.name), Tone::Plain);
+                if c.draft != c.before {
+                    self.just_left = Some(Left {
+                        field: c.field,
+                        name: c.name,
+                    });
+                }
             }
-            (_, Some(l)) => self.say(Say::Unchanged(l.name), Tone::Plain),
+            (_, Some(l)) => self.say_left(l),
             _ => {}
         }
     }

@@ -255,7 +255,7 @@ impl Engine {
             }
         } else if let Some(l) = left {
             if !self.asks() {
-                self.say(Say::Unchanged(l.name), Tone::Plain);
+                self.say_left(l);
             }
         }
     }
@@ -506,8 +506,7 @@ impl Engine {
             }
         }
         if let Some(l) = left {
-            self.todo
-                .push(Then::SayNow(Say::Unchanged(l.name), Tone::Plain));
+            self.todo.push(Then::SayLeft(l));
         }
         self.todo.push(Then::Answer);
         self.tell(Effect::Tab(t.id));
