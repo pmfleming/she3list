@@ -378,3 +378,21 @@ async fn a_panic_in_the_writer_is_survived() {
     test.faults.once(Fault::Panic);
     assert!(matches!(open.commit().await, Err(WriteError::Uncertain(_))));
 }
+
+/// What `large_writes` is for: a transaction of nearly the largest size that is
+/// allowed is stored, and all of it can be read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_transaction_is_stored_with_the_settings_for_it() {
+    let store = test_store(vec![notes("alpha", Overflow::Refuse).large_writes()]);
+    let alpha = ready(&store.store, "alpha").await;
+    let rows = (0..240).map(|index| {
+        let text = format!("{index} {}", "x".repeat(128 << 10));
+        sql!("INSERT INTO alpha__notes(body) VALUES (?1)", text)
+    });
+    let written = alpha.write(rows.collect()).await.unwrap();
+    assert_eq!(written.rows_changed, 240);
+    let sum = "SELECT count(*), sum(length(body)) FROM alpha__notes";
+    let rows = alpha.query(sql!(sum)).await.unwrap();
+    assert_eq!(rows[0].integer(0), Some(240));
+    assert!(rows[0].integer(1).unwrap() > 30 << 20);
+}

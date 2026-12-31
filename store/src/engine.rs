@@ -148,6 +148,13 @@ pub(crate) fn version() -> Result<&'static str, EngineError> {
     }
 }
 
+/// How much of the database a connection keeps in memory. The engine takes no
+/// less than 200 pages.
+pub(crate) fn set_cache(connection: &Connection, kib: u32) -> Result<(), EngineError> {
+    let sql = format!("PRAGMA cache_size=-{kib}");
+    run(connection, &sql, &[], None).map(drop)
+}
+
 /// Settings of the connection that writes. Reading them back proves that the
 /// engine took them.
 pub(crate) fn configure_writer(
@@ -163,10 +170,10 @@ pub(crate) fn configure_writer(
         // enough for memory, and a writer killed after spilling would leave
         // frames there that stop every other writer (turso#9005).
         "PRAGMA cache_spill=OFF",
-        &format!("PRAGMA cache_size=-{cache_kib}"),
     ] {
         run(connection, sql, &[], None)?;
     }
+    set_cache(connection, cache_kib)?;
     if integer(connection, "PRAGMA synchronous", &[])? != Some(2)
         || integer(connection, "PRAGMA foreign_keys", &[])? != Some(1)
     {
@@ -183,12 +190,7 @@ pub(crate) fn configure_reader(
     cache_kib: u32,
 ) -> Result<(), EngineError> {
     connection.set_busy_timeout(busy_wait);
-    run(
-        connection,
-        &format!("PRAGMA cache_size=-{cache_kib}"),
-        &[],
-        None,
-    )?;
+    set_cache(connection, cache_kib)?;
     run(connection, "PRAGMA query_only=1", &[], None).map(drop)
 }
 

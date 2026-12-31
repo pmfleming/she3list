@@ -37,6 +37,9 @@ pub(crate) struct Live {
     config: StoreConfig,
     layout: Layout,
     pub(crate) opened: Opened,
+    /// So that a test can ask the engine what it was given.
+    #[cfg(test)]
+    pub(crate) writer: std::sync::OnceLock<Connection>,
 }
 
 /// A lock whose holder panicked still guards sound data here: every change
@@ -113,6 +116,7 @@ impl Live {
         let idle = std::mem::take(&mut opened.connections);
         {
             let _reading = turns::reading(&layout, config.busy_wait)?;
+            engine::set_cache(&for_snapshots, config.read_cache_kib)?;
             for connection in &idle {
                 configure(connection, &config)?;
             }
@@ -126,6 +130,8 @@ impl Live {
             config,
             layout,
             opened,
+            #[cfg(test)]
+            writer: std::sync::OnceLock::new(),
         })
     }
 
@@ -300,5 +306,49 @@ fn recognise(connection: &Connection, expected: &Expected<'_>) -> Result<(), Unr
             }
         }
         _ => Err(ReadError::NoSuchNamespace(expected.name.to_owned()).into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Files, Overflow, Registration, Store, TableLimit, testing::quick_config};
+
+    /// What is set is what the engine has, for every connection of a running
+    /// store: the one that writes, those that read and the one for snapshots. The
+    /// engine counts in KiB, which it gives back as a negative number, or in
+    /// pages, of which 200 are the least.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_connection_has_the_cache_that_was_set() {
+        for files in [Files::PerNamespace, Files::Shared] {
+            for (kib, large, expected) in [(2048, true, (-65536, -2048)), (0, false, (-1024, 200))]
+            {
+                let root = tempfile::tempdir().expect("directory");
+                let mut config = quick_config(root.path());
+                (config.files, config.read_cache_kib) = (files, kib);
+                let mut own = Registration::new("alpha", "alpha", Overflow::Refuse)
+                    .migration("CREATE TABLE alpha__all(id INTEGER PRIMARY KEY) STRICT;")
+                    .limit(TableLimit::RefuseBeyond {
+                        table: "alpha__all",
+                        max_rows: 1,
+                    });
+                if large {
+                    own = own.large_writes();
+                }
+                let store = Store::start(config, vec![own]);
+                let namespace = store.namespace("alpha");
+                let ready = namespace.ready_within(Duration::from_secs(20)).await;
+                ready.expect("ready");
+                let live = store.parts[0].live().expect("open");
+                let cache = |connection: &Connection| {
+                    let size = engine::integer(connection, "PRAGMA cache_size", &[]);
+                    size.expect("a number").expect("one")
+                };
+                let readers: Vec<_> = locked(&live.idle).iter().map(cache).collect();
+                let writer = cache(live.writer.get().expect("the writer"));
+                let found = (writer, readers, cache(&live.for_snapshots));
+                assert_eq!(found, (expected.0, vec![expected.1; READERS], expected.1));
+            }
+        }
     }
 }

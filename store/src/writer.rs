@@ -429,12 +429,14 @@ impl Writer {
                 .iter()
                 .map(|slot| slot.registration.write_cache_kib)
                 .max();
-            let cache_kib = largest.unwrap_or(config.read_cache_kib).max(1);
+            let cache_kib = largest.unwrap_or(config.read_cache_kib);
             engine::configure_writer(&connection, config.busy_wait, cache_kib)?;
             connection
         };
         let file = opened.file;
         let live = Live::new(opened, config.clone(), shared.layout.clone())?;
+        #[cfg(test)]
+        let _ = live.writer.set(connection.clone());
         let live = Arc::new(live);
         shared.set_live(Some(Arc::clone(&live)));
         shared.attend(|inner| {
