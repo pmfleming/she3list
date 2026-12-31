@@ -228,18 +228,29 @@ pub const SCENES: [&str; 53] = {
     names
 };
 
+macro_rules! week {
+    ($more:literal) => {
+        concat!(
+            "past=-198:90,-190:22,-187:88,-177:15,-174:80,-161:20,-158:100,-146:30;",
+            "-131:28,-127:85,-115:18,-111:95,-99:35,-95:80,-85:12,-81:100,-67:25;",
+            "-52:24,-48:90,-36:20,-33:75,-22:15,-18:96,-9:40,-6:88,0:68 ",
+            $more
+        )
+    };
+}
+const WEEK: &str = week!("minutes");
+const WEEK_OF_SECONDS: &str = week!("seconds=20");
+
 /// What the design does not have.
-const OTHERS: [Scene; 9] = [
+const OTHERS: [Scene; 11] = [
     ("pastunknown", BATTERY, Sheet::First, "no-history"),
-    // A point for every quarter of an hour of seven days in use, as the daemon makes them.
-    (
-        "pastweek",
-        BATTERY,
-        Sheet::First,
-        "past=-198:90,-190:22,-187:88,-177:15,-174:80,-161:20,-158:100,-146:30;\
-         -131:28,-127:85,-115:18,-111:95,-99:35,-95:80,-85:12,-81:100,-67:25;\
-         -52:24,-48:90,-36:20,-33:75,-22:15,-18:96,-9:40,-6:88,0:68",
-    ),
+    // Seven days in use as the daemon keeps them: a point each minute of the last day, and
+    // one each quarter of an hour before it.
+    ("pastweek", BATTERY, Sheet::First, WEEK),
+    // The same, its last six hours.
+    ("pastminutes", BATTERY, Sheet::First, WEEK),
+    // A point each twenty seconds, which is too many.
+    ("pastthinned", BATTERY, Sheet::First, WEEK_OF_SECONDS),
     (
         "overdue",
         BATTERY,
@@ -400,7 +411,7 @@ fn goes_on(view: &mut View, scene: &str, words: &Words, cx: &mut Context<View>) 
         "confirmcal" => view.act(Act::Go(Goto::State(CALIBRATE)), cx),
         "confirmhib" => view.act(Act::Go(Goto::State(RESERVE)), cx),
         "ac" => view.act(Act::Edit(PLUGGED, false), cx),
-        "pastweek" => {
+        "pastweek" | "pastthinned" => {
             view.panel_mut().model.look_back(Range::Week);
             redraw(view, cx);
         }

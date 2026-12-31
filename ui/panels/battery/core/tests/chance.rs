@@ -23,6 +23,7 @@ use battery_core::news::Turn;
 use battery_core::past::{GAP, Range, Spot, span_of};
 use battery_core::seam::*;
 use battery_core::show::{Bottom, Failure, Wish, Word, health};
+use battery_core::thin;
 use battery_core::used::{Sums, sum};
 use common::*;
 use proptest::prelude::*;
@@ -1195,6 +1196,54 @@ proptest! {
                 let turn = m.clone().wish(start(), wish);
                 prop_assert!(turn.asks.iter().any(|ask| ask.want == Want::Spare));
             }
+        }
+    }
+}
+
+proptest! {
+    // Each of these has thousands of points.
+    #![proptest_config(ProptestConfig::with_cases(cases() / 40))]
+
+    /// `battery.past.window`: what stands out in an hour stays, however many points there
+    /// are, and nothing is made up.
+    #[test]
+    fn a_long_history_keeps_what_stands_out(
+        points in proptest::collection::vec(
+            (1..400i64, 0..101u32, -60_000..60_000i64, proptest::bool::weighted(0.98)),
+            thin::POINTS + 1..2 * thin::POINTS,
+        ),
+    ) {
+        let (mut at, mut used) = (START, 9_000 * HOUR);
+        let mut all: Vec<Point> = Vec::new();
+        for (seconds, percent, flow, follows) in points {
+            at += seconds * 1_000;
+            used += if follows { seconds * 1_000 } else { 0 };
+            all.push(Point { at, used, percent, flow: Some(flow), follows });
+        }
+        let kept = thin::thinned(all.clone());
+        prop_assert!(kept.len() <= thin::MOST);
+        prop_assert_eq!(kept.last(), all.last());
+        let begins = used - span_of(Range::Week);
+        let first = all.iter().rposition(|it| it.used < begins).unwrap_or(0);
+        let all = &all[first..];
+        prop_assert_eq!(kept.first(), all.first());
+        // Each is one that was told, and says whether it was off since the one before it.
+        let mut rest = all.iter();
+        for (place, point) in kept.iter().enumerate() {
+            let mut off = false;
+            let told = rest.by_ref().inspect(|it| off |= !it.follows).find(|it| it.at == point.at);
+            let follows = if place == 0 { point.follows } else { !off };
+            prop_assert_eq!(told.map(|it| Point { follows, ..*it }), Some(*point));
+        }
+        for hour in 0..=(used - begins) / HOUR {
+            let of = |points: &[Point]| {
+                let points = points.iter().filter(|it| (used - it.used) / HOUR == hour);
+                let points: Vec<_> = points.copied().collect();
+                let charge = points.iter().map(|it| it.percent);
+                let flow = points.iter().map(|it| it.flow);
+                (charge.clone().min(), charge.max(), flow.clone().min(), flow.max())
+            };
+            prop_assert_eq!(of(all), of(&kept), "{} hours ago", hour);
         }
     }
 }

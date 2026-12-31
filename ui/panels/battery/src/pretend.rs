@@ -5,7 +5,7 @@
 //! All of it is invented: the battery, its maker, its past, and the applications.
 
 use battery_core::charge::STILL;
-use battery_core::clock::{HOUR, MINUTE};
+use battery_core::clock::{DAY, HOUR, MINUTE};
 use battery_core::seam::{
     App, Ask, Battery, Block, Can, Does, Hold, Idle, Level, Levels, Lid, Limits, Mode, Modes, News,
     Outlook, Pack, PackId, Period, Phase, Point, Reply, Reserve, Rest, Sleep, Span, Sure, Told,
@@ -150,6 +150,37 @@ pub(crate) fn told_points(runs: &[Vec<(f64, f64, i64)>], now: i64) -> Vec<Point>
             });
             before = Some(at);
         }
+    }
+    all
+}
+
+/// More points between these, one each `every` milliseconds of the last `long` in use. The
+/// flow is never the same for long, and neither is it here.
+fn finer(points: &[Point], every: i64, long: i64) -> Vec<Point> {
+    let begins = points.last().map_or(0, |it| it.used - long);
+    let mut all: Vec<Point> = points.iter().take(1).copied().collect();
+    for two in points.windows(2) {
+        let (from, to) = (two[0], two[1]);
+        let long = to.used - from.used;
+        let count = if to.follows && to.used > begins {
+            (long / every).max(1)
+        } else {
+            1
+        };
+        let between = |a: i64, b: i64, n: i64| a + (b - a) * n / count;
+        all.extend((1..count).map(|n| {
+            let used = between(from.used, to.used, n);
+            let turns = (used / every) as f64;
+            let more = 1. + 0.3 * (turns * 0.61).sin() + 0.25 * (turns * 0.17).sin();
+            Point {
+                at: between(from.at, to.at, n),
+                used,
+                percent: between(from.percent.into(), to.percent.into(), n) as u32,
+                flow: to.flow.map(|flow| (flow as f64 * more) as i64),
+                follows: true,
+            }
+        }));
+        all.push(to);
     }
     all
 }
@@ -741,6 +772,13 @@ impl Pretend {
                 battery.packs.push(other);
             }
             "past" if value.is_empty() => self.points = Vec::new(),
+            // The history as the daemon keeps it: a point each minute of the last day.
+            "minutes" => self.points = finer(&self.points, MINUTE, DAY),
+            // Far more than it should have: a point each so many seconds of the whole week.
+            "seconds" => {
+                let every = numbers::<i64>(value, ' ')[0] * 1_000;
+                self.points = finer(&self.points, every, 7 * DAY);
+            }
             "past" => {
                 let full = battery.packs.iter().filter_map(|it| it.full).sum();
                 self.points = told_points(&runs(value, full), began);

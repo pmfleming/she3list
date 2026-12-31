@@ -18,10 +18,11 @@ use battery_core::levels::{Line, Rule, stop_within};
 use battery_core::model::{
     ANSWER_MS, GONE_MS, Kind, Model, PACKS, PAST_MS, Page, Row, SHOW_MS, WORK_MS, kind,
 };
-use battery_core::past::{POINTS, Range, Recorded, Spot};
+use battery_core::past::{Range, Recorded, Spot};
 use battery_core::seam::*;
 use battery_core::show::{BatteryEnd, Bottom, ByCharge, ModeEnd, RestEnd, Why, Wish, Word, health};
 use battery_core::text::{LONGEST, shorten};
+use battery_core::thin::{MOST, POINTS};
 use battery_core::used::{APPS, Sums, Who, percent_of, sum};
 use common::*;
 
@@ -294,8 +295,10 @@ fn a_bar_is_what_flowed() {
         ],
     );
     let bars: Vec<i64> = m.bars().iter().map(|bar| bar.flow).collect();
-    // The first one is of a stretch that is not whole.
-    assert_eq!(bars, [90_000, 30_000, -30_000]);
+    // The first one is of a stretch that is not whole. In the second one 40 W went in for
+    // twelve minutes, and 20 W for five.
+    let mean = (40_000 * 12 + 20_000 * 5) / 17;
+    assert_eq!(bars, [90_000, mean, -30_000]);
     assert_eq!(m.measure(), 120_000);
     past(&mut m, vec![point(60, 50, 40_000), point(50, 50, 60_000)]);
     assert_eq!(m.measure(), 60_000);
@@ -659,55 +662,144 @@ fn of_many_packs_two_are_shown() {
     assert_eq!(m.unshown, 0);
 }
 
-/// `battery.past.window`: a history of any length is held to so many points, and the axis
-/// is as long as without.
+/// Told at the first moment, as the history of a week.
+fn week_of(points: Vec<Point>) -> Model {
+    let mut m = Model::new(Range::Week, Period::Week);
+    let ask = number(&m.hear(start(), News::Told(told())));
+    m.hear(start(), News::Past { ask, points });
+    m
+}
+
+/// A point `minutes` ago, in use without a break.
+fn steady(minutes: i64, percent: u32, flow: i64) -> Point {
+    Point {
+        at: START - minutes * MINUTE,
+        used: 9_000 * HOUR - minutes * MINUTE,
+        percent,
+        flow: Some(flow),
+        follows: true,
+    }
+}
+
+/// `battery.past.window`: the history as the daemon keeps it, a point each minute of the
+/// last day and one each quarter of an hour before, is drawn whole.
 #[test]
-fn a_long_history_is_thinned() {
-    // One point a minute, for 70 days; it was off for a while two hours ago.
+fn a_dense_day_and_a_thin_week_are_kept_whole() {
+    let old = (24 * 4 + 1..=7 * 24 * 4).rev().map(|at| at * 15);
+    let new = (0..=24 * 60).rev();
+    let points = old.chain(new);
+    let points: Vec<Point> = points.map(|at| steady(at, 50, -9_000)).collect();
+    assert_eq!(points.len(), 2_017);
+    let mut m = week_of(points.clone());
+    assert_eq!(m.past.as_deref(), Some(&points[..]));
+    for (range, count) in [
+        (Range::Hours, 6 * 60 + 1),
+        (Range::Day, 24 * 60 + 1),
+        (Range::Week, points.len()),
+    ] {
+        m.look_back(range);
+        assert_eq!((m.spots().len(), m.line().len()), (count, count));
+    }
+}
+
+/// `battery.past.window`: a history of any length is held to so many points by its time, so
+/// that many points in one hour cost none of another, and what stands out stays.
+#[test]
+fn a_long_history_is_thinned_by_its_time() {
+    // For half an hour, 80 hours ago, it charged; and in the last quarter of an hour the
+    // daemon has told far more points than it should.
+    let charges = |at: i64| at == 80 * 60 || at == 80 * 60 - 15;
+    let week = (1..=7 * 24 * 4).rev().map(|at| at * 15);
+    let week = week.map(|at| {
+        if charges(at) {
+            steady(at, 90, 45_000)
+        } else {
+            steady(at, 40, -9_000)
+        }
+    });
+    let week: Vec<Point> = week.collect();
+    for more in [3_000, 100_000] {
+        let more = (1..=more).map(|at| {
+            let ms = 15 * MINUTE - at * 15 * MINUTE / more;
+            let (at, used) = (START - ms, 9_000 * HOUR - ms);
+            Point {
+                at,
+                used,
+                ..steady(0, 40, -9_000)
+            }
+        });
+        let points: Vec<Point> = week.iter().copied().chain(more).collect();
+        let m = week_of(points.clone());
+        let kept = m.past.as_deref().unwrap();
+        assert!(kept.len() < POINTS, "{}", kept.len());
+        assert!(
+            kept[..672] == week[..],
+            "nothing is lost of the other hours"
+        );
+        assert_eq!(kept.last(), points.last());
+        assert_eq!(m.line()[0].0, 7 * 24 * HOUR);
+        assert_eq!(m.line().iter().map(|it| it.1).max(), Some(9_000));
+        assert!(m.bars().iter().any(|it| it.flow > 0));
+    }
+}
+
+/// `battery.past.window`: a point each minute for 70 days. In each stretch the highest and
+/// the lowest charge and the strongest flows stay, and so do the ends of a time it was off.
+#[test]
+fn what_stands_out_in_a_long_history_stays() {
     let count = 100_000;
-    let points = |every: i64| -> Vec<Point> {
-        (0..=count / every)
-            .map(|at| Point {
-                at: START - (count - at * every) * MINUTE,
-                used: at * every * MINUTE,
-                percent: (at % 100) as u32,
-                flow: Some(-9_000),
-                follows: at * every != count - 121,
-            })
-            .collect()
-    };
-    let hears = |points| {
-        let mut m = Model::new(Range::Week, Period::Week);
-        let ask = number(&m.hear(start(), News::Told(told())));
-        m.hear(start(), News::Past { ask, points });
-        m
-    };
-    let mut m = hears(points(1));
+    let points: Vec<Point> = (0..=count)
+        .rev()
+        .map(|at| match at {
+            7_003 => steady(at, 91, -9_000),
+            7_002 => steady(at, 12, -9_000),
+            7_001 => steady(at, 50, 38_000),
+            7_000 => steady(at, 50, -41_000),
+            121 => Point {
+                follows: false,
+                ..steady(at, 44, -9_000)
+            },
+            _ => steady(at, 50, -9_000),
+        })
+        .collect();
+    let mut m = week_of(points.clone());
     let kept = m.past.clone().unwrap();
-    assert!(
-        (POINTS / 2..=POINTS + 1).contains(&kept.len()),
-        "{}",
-        kept.len()
-    );
-    assert_eq!(kept.last(), points(1).last());
+    assert!(kept.len() <= MOST, "{}", kept.len());
+    for ago in [7_003, 7_002, 7_001, 7_000, 122, 121, 0] {
+        let at = START - ago * MINUTE;
+        assert!(kept.iter().any(|it| it.at == at), "{ago}");
+    }
     assert_eq!(m.width(), 7 * 24 * HOUR);
-    // The gap is still there, once.
-    let off = |spots: Vec<Spot>| {
-        spots
-            .iter()
-            .filter(|it| matches!(it, Spot::Off { .. }))
-            .count()
-    };
-    assert_eq!(off(m.spots()), 1);
-    m.look_back(Range::Hours);
-    assert_eq!((m.width(), off(m.spots())), (6 * HOUR, 1));
+    // The gap is there, once, and as long as it was.
+    for range in [Range::Week, Range::Hours] {
+        m.look_back(range);
+        let spots = m.spots();
+        let off = spots.iter().filter_map(|it| match it {
+            Spot::Off { from, to, .. } => Some(to - from),
+            _ => None,
+        });
+        assert_eq!(off.collect::<Vec<_>>(), [MINUTE]);
+    }
     // One point each quarter of an hour is not too much: only what no window shows goes.
-    let told = points(15);
-    let m = hears(told.clone());
-    assert_eq!(
-        m.past.as_deref(),
-        Some(&told[told.len() - 7 * 24 * 4 - 2..])
-    );
+    let told: Vec<Point> = points.into_iter().step_by(15).collect();
+    let m = week_of(told.clone());
+    let from = told.len() - 7 * 24 * 4 - 2;
+    assert_eq!(m.past.as_deref(), Some(&told[from..]));
+}
+
+/// `battery.past.mean`: a bar is the mean over time. Where the daemon has told more points
+/// they do not count for more.
+#[test]
+fn many_points_in_one_hour_do_not_outweigh_another() {
+    let old = (1..=8).rev().map(|at| steady(120 + at * 15, 50, -20_000));
+    let new = (1..120).rev().map(|at| steady(at, 50, -5_000));
+    let mut m = week_of(old.chain(new).collect());
+    let mut told = told_with(|it| it.flow = Some(-5_000));
+    told.battery.as_mut().unwrap().newest = START;
+    m.hear(start(), News::Told(told));
+    let bars = m.bars();
+    assert_eq!(bars.len(), 1);
+    assert!((-13_500..=-11_500).contains(&bars[0].flow), "{bars:?}");
 }
 
 /// `battery.used.none`

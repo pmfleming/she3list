@@ -89,7 +89,9 @@ These are not states of the design, but have a picture as well (`scenes::MORE`):
 | Name | What it is |
 |---|---|
 | `pastunknown` | The history did not come: it is not known, which is not "nothing recorded". |
-| `pastweek` | Seven days of use with a point for every quarter of an hour, 675 in all. |
+| `pastweek` | Seven days of use as the daemon will keep them: a point each minute of the last day and one each quarter of an hour before, a little over 2,000 in all. |
+| `pastminutes` | The last six hours of the same, with their 360 points. |
+| `pastthinned` | A point each 20 seconds of a whole week, 30,000 in all, thinned. It must look like `pastweek`. |
 | `overdue` | It should have been empty by now, and no reading has said so yet: no way ahead is drawn. |
 | `levelunknown` | At which charge it hibernates is not known: "–", and it cannot be set. |
 | `nopacks`, `nopacklevels` | Nobody has told a pack, on *Health* and on *Levels*. |
@@ -274,7 +276,7 @@ these out.
 | Flow | `Battery::flow` | `power_watts`, `power_available`, `charging`, `state` | Milliwatts, plus for in. The daemon sends the amount without a direction; it goes out if `state` is `discharging`. `None` if `power_available` is `false`, or if it is plugged in, not charging and not discharging and the amount is not 0. |
 | The end of the way | `Battery::outlook` | `forecast.status`, `.target`, `.seconds` | `valid` is `Ends`, `estimating` is `Estimating`, all others are `Nothing`. |
 | **When it was read** | `Battery::read` | **missing** | The daemon sends a message only when something changed. A battery that stands still cannot be told from one that is not read any more. It needs `read_unix_ms`, and to send it at least once a minute. Until then the state `stale` cannot be shown. |
-| The packs | `Battery::packs` | `devices[]` | `vendor`, `model`, `serial`, `cycles`, `energy_now_wh`, `energy_full_wh`, `energy_full_design_wh` can each be missing. `energy_full_wh` of the whole is not told; the panel adds the packs up. |
+| The packs | `Battery::packs` | `devices[]` | `vendor`, `model`, `serial`, `cycles`, `energy_now_wh`, `energy_full_wh`, `energy_full_design_wh` can each be missing. `energy_full_wh` of the whole is not told, and the panel does not add it up: each pack has its own. |
 | Limits, asked and in force | `Pack::limits` | `devices[].protection`: `supported`, `desired_enabled`, `desired_start_percent`, `desired_end_percent`; `start_percent`, `end_percent`, `thresholds_verified` | `holds` is what the battery reports, if that is not what was asked. |
 | To 100% once; paused by the owner; whether it can be paused and calibrated | `Pack::once`, `paused`, `may_pause`, `may_calibrate` | `protection.charge_once_active`; `charge_behaviour == "inhibit-charge"`; `available_behaviours` | |
 | Being calibrated | `Pack::calibrates` | `operation.kind == "calibration"`, `.phase`, `.battery_id` | |
@@ -295,7 +297,7 @@ these out.
 | The countdown | `Sleep::counts` | `critical_battery.phase == "countdown"`, `remaining_seconds` | It comes every second. The panel counts by itself in between. |
 | That it was cancelled for this time | `Sleep::spared` | `critical_battery.phase == "cancelled"` | |
 | Idle times and the lid | `Told::idle` | `policy.battery`, `policy.plugged`, `same_profile`, `lid_action`; `available` | `hibernate_minutes` counts from suspending, not from the last key. `lid.available` may be `false` alone. |
-| The history | `News::Past` | `battery.history {hours: 168}` → `points[]` | The panel asks once for seven days and cuts the window itself: `active_time_ms` is the axis. **Missing:** `power_watts` has no direction; `charging` tells it, except for a computer that is plugged in and draining, whose bar then points the wrong way. A point is only made every 15 minutes, so the design's curve of six hours has 24 points. |
+| The history | `News::Past` | `battery.history {hours: 168}` → `points[]` | The panel asks once for seven days and cuts the window itself: `active_time_ms` is the axis. **Missing:** `power_watts` has no direction; `charging` tells it, except for a computer that is plugged in and draining, whose bar then points the wrong way. It must keep a point each minute of the last 24 hours and one each 15 minutes before (§5, 4); today it makes only the latter, so the design's curve of six hours has 24 points. The charge of a point is a whole per cent, which a point each minute draws as small stairs: with a digit more they are gone. |
 | That there are new points | `Battery::newest` | `history.latest_timestamp_ms` | |
 | Energy by app | `News::Used` | `applications.energyOverview {since_ms, limit}` of `app-daemon`: `total_energy_mwh`, `applications[]`, `energy_confidence` | `limit` 12; what is beyond them is "the rest". Pictures of the applications come from the launcher. **Missing:** that it is still being added up; an empty list with a total of 0 may be that or nothing used. |
 | Since when | the source works it out | `history.last_charge_timestamp_ms` | |
@@ -349,6 +351,9 @@ clock is from UTC where the owner is.
 - **A point** has the clock time at which it was read. It is shown with the present
   `offset`: after the clocks were changed the points before that are an hour off. No
   message tells the offset of the past.
+- **A bar** is the mean over time of the flow in its stretch: each point counts for the time
+  up to its neighbour, a minute at least and a quarter of an hour at most. Where the points
+  are denser they do not weigh more.
 - **The countdown** ends at a `ms`. A message moves the end only if it says something more
   than a second and a half away from what the panel counts, so that it never jumps back.
   When it ends, the panel does not hibernate: the daemon does.
@@ -373,13 +378,20 @@ A **list** from outside is held to what can be shown, where it is heard:
 - of the **applications** the 12 that used most have a name (`used::APPS`). What the others
   used is added up and is part of "Other", as "the rest";
 - of the **packs** the first 2 are shown (`model::PACKS`), in the tabs *Levels* and *Health*
-  and in the choice of limits. *Health* says how many more there are; their limits, their
-  health and a calibration of theirs are not shown. The charge, the flow and the end are
-  told for the whole battery and are right with any number of packs;
-- of the **history** the points of the last seven days in use are kept, with the one before
-  them. The daemon makes one every quarter of an hour, which are 672. If there are more than
-  1,500 (`past::POINTS`), only every second or third one and so on is kept, the last one
-  always. Time in which the computer was off between two that are kept is still shown.
+  and in the choice of limits. *Health* says how many more there are; their limits and
+  their health are not shown. The charge, the flow and the end are told for the whole battery
+  and are right with any number of packs. Nor is it shown that a third one is calibrated:
+  what is seen of it is only what it does to the whole. While it drains its pack the panel
+  says "Plugged in, draining" in amber, as if the charger were too weak, and Alt C offers to
+  calibrate the shown one;
+- of the **history** the points of the last seven days in use are kept, and the last one
+  before them, from which the line comes in. The daemon will keep one each minute of the last
+  24 hours and one each quarter of an hour before, 2,017 of a full week, and they are drawn
+  whole. Only of more than 2,500 (`thin::POINTS`) some are left out, by their time: of each
+  five minutes of the last day, and of each quarter of an hour before, stay the highest and
+  the lowest charge, the strongest flow in and out, and both ends of the longest time in which
+  the computer was off, and always the very first and the very last point. So no hour loses
+  anything because another one has too many, and at most 5,200 are left (`thin::MOST`).
 
 Neither is a setting that the daemons themselves would refuse: hibernating by itself outside
 1 to 20% or with a warning outside 30 to 300 seconds, and an idle time of more than seven
@@ -403,10 +415,10 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.end.levels` | The levels ahead are passed in the order of their charge, after now and not after the end. | P |
 | `battery.end.old` | From an old reading nothing is foretold. | P |
 | `battery.end.plugged` | A level is only shown ahead while the computer runs on battery. | P |
-| `battery.past.window` | The history has no point from outside its window, and none is lost inside, but for those that are too many (section 3). | P |
+| `battery.past.window` | The history has no point from outside its window, and none is lost inside. Of too many what stands out in each stretch of time stays (section 3). | P |
 | `battery.past.off` | Time in which the computer was off has no width. | P |
 | `battery.past.walk` | Every point, and every level ahead, can be walked to, and no step leaves them. | P |
-| `battery.past.mean` | A bar is never higher than the strongest flow in it, what went in never hides what went out, and every flow on the axis is in a bar. | P |
+| `battery.past.mean` | A bar is the mean over time. It is never higher than the strongest flow in it, what went in never hides what went out, and every flow on the axis is in a bar. | P |
 | `battery.limits.valid` | No limits are asked for but 0 ≤ resume < stop ≤ 100. | P |
 | `battery.limits.holds` | Until the battery has taken new limits, the old ones are told as those that hold. | |
 | `battery.limits.pack` | With several packs a limit is only asked for the one that is shown. What is in the hand belongs to its pack and goes with it, and the line says so. | P |

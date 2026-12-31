@@ -12,9 +12,9 @@ use crate::seam::{Point, Want};
 
 /// Now stands no farther behind the last point than this.
 pub const GAP: i64 = 1_200_000;
-/// So many points of a history are kept at most. The daemon makes one every quarter of an
-/// hour, which are 672 of a week.
-pub const POINTS: usize = 1_500;
+/// A point tells of so much time at most when a mean is taken: the daemon makes one at least
+/// each quarter of an hour.
+const EACH: i64 = 15_i64.saturating_mul(MINUTE);
 /// The axis is at least so long.
 pub const LEAST: i64 = HOUR;
 /// The flow that the bars reach the edge with, in milliwatts.
@@ -106,48 +106,6 @@ fn bin_of(range: Range) -> i64 {
     }
 }
 
-/// The points that are kept of these, which are in their order: those that the longest window
-/// can show, with the one before it, from which the line comes; and of more than [`POINTS`]
-/// only every second or third one and so on, with the last one always.
-pub fn thinned(all: Vec<Point>) -> Vec<Point> {
-    let Some(last) = all.last() else {
-        return all;
-    };
-    let begins = last.used.saturating_sub(span_of(Range::Week));
-    let mut first: usize = 0;
-    while let Some(next) = all.get(first.saturating_add(1)) {
-        if next.used >= begins {
-            break;
-        }
-        first = first.saturating_add(1);
-    }
-    let count = all.len().saturating_sub(first);
-    if first == 0 && count <= POINTS {
-        return all;
-    }
-    // One of so many is kept, counted from the last one.
-    let each = count.saturating_sub(1).checked_div(POINTS).unwrap_or(0);
-    let each = each.saturating_add(1);
-    let mut kept: Vec<Point> = Vec::new();
-    // It was off since the point that was kept last.
-    let mut off = false;
-    let mut i = first;
-    while let Some(point) = all.get(i) {
-        if !point.follows {
-            off = true;
-        }
-        let behind = all.len().saturating_sub(1).saturating_sub(i);
-        if behind.checked_rem(each) == Some(0) {
-            let mut point = *point;
-            point.follows = !off;
-            kept.push(point);
-            off = false;
-        }
-        i = i.saturating_add(1);
-    }
-    kept
-}
-
 /// The readings that count, see [`Model::reading`].
 struct Readings {
     /// So many of the points that were told.
@@ -156,21 +114,28 @@ struct Readings {
     last: Option<Point>,
 }
 
-/// Flows in one direction.
+/// Flows in one direction, each for as long as it counts.
 struct Flows {
+    /// Milliwatts times milliseconds.
     sum: i64,
-    count: i64,
+    /// Milliseconds.
+    time: i64,
 }
 
 impl Flows {
     fn none() -> Flows {
-        Flows { sum: 0, count: 0 }
+        Flows { sum: 0, time: 0 }
     }
 
-    fn add(&mut self, flow: i64) {
-        self.sum = self.sum.saturating_add(flow);
-        self.count = self.count.saturating_add(1);
+    fn add(&mut self, flow: i64, time: i64) {
+        self.sum = self.sum.saturating_add(flow.saturating_mul(time));
+        self.time = self.time.saturating_add(time);
     }
+}
+
+/// The longer one of the two.
+fn longer(a: i64, b: i64) -> i64 {
+    if a > b { a } else { b }
 }
 
 /// What there is of a history.
@@ -442,10 +407,11 @@ impl Model {
                     break;
                 }
                 let flow = point.flow.unwrap_or(0);
+                let time = self.time_of(&all, place, &point);
                 if flow > 0 {
-                    into.add(flow);
+                    into.add(flow, time);
                 } else if flow < 0 {
-                    out.add(flow);
+                    out.add(flow, time);
                 }
                 place = place.saturating_add(1);
             }
@@ -456,14 +422,29 @@ impl Model {
         bars
     }
 
+    /// How much time a reading tells of: up to the one before it or after it, whichever is
+    /// farther. Where the daemon has told more of them each counts for less.
+    fn time_of(&self, all: &Readings, place: usize, point: &Point) -> i64 {
+        let mut time = MINUTE;
+        if place > 0 {
+            if let Some(before) = self.reading(all, place.saturating_sub(1)) {
+                time = longer(time, point.used.saturating_sub(before.used));
+            }
+        }
+        if let Some(after) = self.reading(all, place.saturating_add(1)) {
+            time = longer(time, after.used.saturating_sub(point.used));
+        }
+        within(time, MINUTE, EACH)
+    }
+
     /// The bars of one stretch of time, up to two.
     fn bars_of(&self, from: i64, to: i64, into: &Flows, out: &Flows, bars: &mut Vec<Bar>) {
-        let both = into.count.saturating_add(out.count);
+        let both = into.time.saturating_add(out.time);
         let (mut in_by, mut out_by) = (both, both);
         if self.range == Range::Hours {
             // A short stretch: what was measured in it, not how long it lasted.
-            in_by = into.count;
-            out_by = out.count;
+            in_by = into.time;
+            out_by = out.time;
         }
         let up = into.sum.checked_div(in_by).unwrap_or(0);
         let down = out.sum.checked_div(out_by).unwrap_or(0);

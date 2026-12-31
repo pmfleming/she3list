@@ -20,5 +20,6 @@ pub mod past;
 pub mod seam;
 pub mod show;
 pub mod text;
+pub mod thin;
 pub mod used;
 pub mod wish;

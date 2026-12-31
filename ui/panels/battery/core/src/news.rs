@@ -8,12 +8,12 @@ use crate::levels::reserve_fits;
 use crate::model::{
     Errand, GONE_MS, Kind, Model, PACKS, Page, Row, SHOW_MS, Service, Trouble, kind,
 };
-use crate::past::thinned;
 use crate::seam::{
     Ask, Battery, Idle, News, Now, Outlook, Pack, Point, Reply, Reserve, Rest, Told, Want,
 };
 use crate::show::Word;
 use crate::text::shorten;
+use crate::thin::thinned;
 use crate::used::{Sums, sums_of};
 use crate::wish::tune_of;
 

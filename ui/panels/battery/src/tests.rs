@@ -835,6 +835,33 @@ fn the_history_is_read_with_keys_and_with_the_pointer() {
     assert_eq!(desk.asked(), []);
 }
 
+/// `battery.past.window`: a week as the daemon will keep it, with a point each minute of the
+/// last day, is drawn whole, and more is thinned.
+#[test]
+fn a_dense_history_is_drawn() {
+    let spots = |scene: &str, range| {
+        let app = TestAppContext::single();
+        let view = app.update(|cx| crate::open(scene, Instead::new(), cx));
+        let count = app.update(|cx| {
+            view.update(cx, |view, _| {
+                view.panel_mut().model.look_back(range);
+                view.panel().model.spots().len()
+            })
+        });
+        app.quit();
+        count
+    };
+    // 2,017 points, and the times in which it was off.
+    let week = spots("pastweek", battery_core::past::Range::Week);
+    assert!((2_010..=2_025).contains(&week), "{week}");
+    assert_eq!(spots("pastminutes", battery_core::past::Range::Hours), 361);
+    let thinned = spots("pastthinned", battery_core::past::Range::Week);
+    assert!(
+        (1_500..=battery_core::thin::MOST).contains(&thinned),
+        "{thinned}"
+    );
+}
+
 /// A week as the daemon records it is drawn whole, and is read point by point. More is
 /// thinned, and an energy or a battery without end does not make the panel longer.
 #[test]
@@ -871,7 +898,7 @@ fn a_week_is_drawn_and_no_list_is_without_end() {
     })
     .wait(400);
     let (many, more) = drawn(&desk);
-    assert!(many <= battery_core::past::POINTS + 2, "{many}");
+    assert!(many <= battery_core::thin::MOST + 2, "{many}");
     assert!(more <= marks * 3, "{more} marks, not {marks}");
     desk.keys("f9");
     assert!(
