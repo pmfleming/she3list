@@ -42,8 +42,7 @@ thread. `ui/gallery/tests/no_tokio.rs` checks the dependency tree of every crate
 here, so a new crate under `ui/` must be added to its list.
 
 The daemons do use tokio, and `cargo build --workspace` merges the features of
-all members.
-What that does to the shell depends on the crate. Each line was tried
+all members. What that does to the shell depends on the crate. Each line was tried
 on 31 December 2026:
 
 | A member turns on `tokio` in … | `cargo build -p gallery` | `cargo build --workspace` |
