@@ -532,6 +532,80 @@ fn one_change_at_a_time() {
     assert_eq!(only(&m.wish(at(6), Wish::Gate)).want, Want::Open);
 }
 
+/// `audio.ask.one`: today's daemon ends a mute with every step, so what Escape brings
+/// back takes two requests. They go one after the other.
+#[test]
+fn a_mute_comes_back_after_its_level() {
+    let today = |level, muted| {
+        let mut state = state(vec![output("Box"), microphone("Desk")], "Box", "Desk");
+        state.whole = false;
+        with(state, "Box", |it| (it.level, it.muted) = (Some(level), Some(muted)))
+    };
+    let back = || {
+        let mut m = panel_of(today(60, true));
+        m.take(at(0));
+        let turn = key(&mut m, down());
+        assert_eq!(only(&turn).want, Want::Step(-5));
+        done(&mut m, 1, &turn);
+        tell(&mut m, 2, today(55, false));
+        let turn = give_back(&mut m);
+        assert_eq!(only(&turn).want, Want::Step(5));
+        let turn = done(&mut m, 3, &turn);
+        assert_eq!(only(&turn).want, Want::Mute(true));
+        (m, turn)
+    };
+    let (mut m, turn) = back();
+    let id = id_of(&m, "Box");
+    tell(&mut m, 4, today(60, false));
+    assert!(m.wait(id).is_some(), "it is not muted yet");
+    done(&mut m, 5, &turn);
+    tell(&mut m, 6, today(60, true));
+    assert_eq!(m.wait(id), None);
+
+    // What becomes of the mute is said of the mute; the level holds.
+    let muting = Doing::Muting(id, true);
+    for reply in [Reply::Refused, Reply::Unknown] {
+        let (mut m, turn) = back();
+        let turn = m.hear(at(4), &answer(only(&turn).number, reply));
+        let word = match reply {
+            Reply::Refused => Word::NotDone(muting, text("Box"), vec![]),
+            _ => Word::NoAnswer(muting, text("Box"), vec![]),
+        };
+        assert_eq!((said(&turn), m.is_level_unsure(id)), (Some(&word), false));
+    }
+
+    // Only the mute has to come back.
+    let mut m = panel_of(today(60, true));
+    m.take(at(0));
+    let turn = key(&mut m, down());
+    done(&mut m, 1, &turn);
+    let turn = key(&mut m, up());
+    done(&mut m, 2, &turn);
+    tell(&mut m, 3, today(60, false));
+    assert_eq!(only(&give_back(&mut m)).want, Want::Mute(true));
+}
+
+/// `audio.mute.moves`, also right after Escape has asked for the mute again.
+#[test]
+fn a_level_moved_after_escape_sounds() {
+    let muted = || with(room(), "Box", |it| it.muted = Some(true));
+    let mut m = panel_of(muted());
+    m.take(at(0));
+    let turn = key(&mut m, down());
+    done(&mut m, 1, &turn);
+    tell(&mut m, 2, with(room(), "Box", |it| it.level = Some(55)));
+    let back = give_back(&mut m);
+    m.take(at(3));
+    key(&mut m, down());
+    let next = done(&mut m, 4, &back);
+    let level = |to, muted| Want::Level { to, muted };
+    assert_eq!(only(&next).want, level(55, Some(false)));
+    // And Escape brings back what the first one had brought back.
+    give_back(&mut m);
+    let last = done(&mut m, 5, &next);
+    assert_eq!(only(&last).want, level(60, Some(true)));
+}
+
 /// `audio.ask.offered`
 #[test]
 fn what_is_not_offered_is_not_asked() {

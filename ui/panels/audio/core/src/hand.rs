@@ -41,6 +41,19 @@ pub struct Hand {
     pub beside: Option<i64>,
 }
 
+/// How the mute is asked for that belongs to a level.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub enum Mutes {
+    /// In the same request, or not at all.
+    Within,
+    /// A daemon that is not whole ends the mute with every step. It is asked for once the
+    /// step is done.
+    Then,
+    /// That is the request on its way.
+    Now,
+}
+
 /// A level that was asked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "desk", derive(Debug))]
@@ -51,6 +64,8 @@ pub struct Wait {
     pub level: u32,
     /// And whether it shall be muted.
     pub muted: Option<bool>,
+    /// See [`Mutes`].
+    pub mutes: Mutes,
     /// The number of the last request about it.
     pub ask: u32,
     /// The level that request was about.
@@ -167,6 +182,7 @@ impl Model {
         turn: &mut Turn,
     ) {
         let level = settable(level);
+        let mut mutes = Mutes::Within;
         let want = if self.whole {
             Want::Level { to: level, muted }
         } else {
@@ -175,13 +191,24 @@ impl Model {
                 Some(wait) => wait.sent,
                 None => self.told_level(id).unwrap_or(level),
             };
-            Want::Step((level as i64).saturating_sub(from as i64))
+            if muted == Some(true) {
+                mutes = if from == level {
+                    Mutes::Now
+                } else {
+                    Mutes::Then
+                };
+            }
+            match mutes {
+                Mutes::Now => Want::Mute(true),
+                _ => Want::Step((level as i64).saturating_sub(from as i64)),
+            }
         };
         let ask = self.ask(Some(id), want);
         let wait = Wait {
             id,
             level,
             muted,
+            mutes,
             ask: ask.number,
             sent: level,
             said: false,
@@ -191,11 +218,6 @@ impl Model {
         };
         turn.asks.push(ask);
         self.put_wait(id, Some(wait));
-        if !self.whole && muted == Some(true) {
-            // A step has ended the mute.
-            let ask = self.ask(Some(id), Want::Mute(true));
-            turn.asks.push(ask);
-        }
         self.forget_unsure_level(id);
     }
 
@@ -245,6 +267,21 @@ impl Model {
             return false;
         };
         match reply {
+            Reply::Done if wait.mutes == Mutes::Then && !wait.again => {
+                let ask = self.ask(Some(wait.id), Want::Mute(true));
+                let next = Wait {
+                    mutes: Mutes::Now,
+                    ask: ask.number,
+                    until: self.now.ms.saturating_add(ANSWER_MS),
+                    ..wait
+                };
+                turn.asks.push(ask);
+                self.put_wait(wait.id, Some(next));
+            }
+            // Something else is wanted by now, whatever became of the mute.
+            _ if wait.mutes == Mutes::Now && wait.again => {
+                self.send_level(wait.id, wait.level, wait.muted, wait.tells, turn);
+            }
             Reply::Done => {
                 let said = Wait {
                     said: true,
@@ -257,6 +294,11 @@ impl Model {
                 } else {
                     self.look_at_levels(turn);
                 }
+            }
+            Reply::Refused if wait.mutes == Mutes::Now => {
+                self.put_wait(wait.id, None);
+                let doing = Doing::Muting(wait.id, true);
+                turn.say(Word::NotDone(doing, self.name(wait.id), Vec::new()));
             }
             Reply::Refused => {
                 self.put_wait(wait.id, None);
@@ -272,6 +314,12 @@ impl Model {
     /// Nobody knows whether a level holds.
     fn doubt_level(&mut self, wait: &Wait, turn: &mut Turn) {
         self.put_wait(wait.id, None);
+        if wait.mutes == Mutes::Now {
+            // The level holds; the mute may.
+            let doing = Doing::Muting(wait.id, true);
+            turn.say(Word::NoAnswer(doing, self.name(wait.id), Vec::new()));
+            return;
+        }
         self.drop_hand(wait.id);
         self.forget_unsure_level(wait.id);
         self.unsure_levels.push(UnsureLevel {
@@ -379,7 +427,7 @@ impl Model {
             id,
             level,
             was: level,
-            was_muted: self.muted(id),
+            was_muted: self.wanted_mute(id),
             call,
             typed: None,
             moved: false,
@@ -401,12 +449,22 @@ impl Model {
         why.is_some()
     }
 
+    /// Whether it is muted, or will be once what was asked with its level is done.
+    fn wanted_mute(&self, id: ThingId) -> Option<bool> {
+        if let Some(wait) = self.wait(id) {
+            if wait.muted.is_some() {
+                return wait.muted;
+            }
+        }
+        self.muted(id)
+    }
+
     /// Whether moving a level has to end a mute: that of a microphone never does.
     fn ends_mute(&self, id: ThingId) -> Option<bool> {
         if self.kind(id) == Some(Kind::Microphone) {
             return None;
         }
-        if self.muted(id) == Some(false) {
+        if self.muted(id) == Some(false) && self.wanted_mute(id) != Some(true) {
             None
         } else {
             Some(false)

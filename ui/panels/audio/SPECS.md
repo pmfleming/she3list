@@ -273,7 +273,7 @@ until a message shows the change.
 |---|---|---|---|
 | Read everything | `Want::Read` | the snapshot | A method that reads anew, tells the state and then answers. An older state must never come after a newer one: nothing in it says how old it is. |
 | A level | `Want::Level` | **missing** | One exact level for any thing, by its name, together with its mute, in one step. |
-| Louder or quieter | `Want::Step` | `audio.adjust {delta_percent}` | Used only while the daemon is not whole. It has the output in use only, and always ends the mute. |
+| Louder or quieter | `Want::Step` | `audio.adjust {delta_percent}` | Used only while the daemon is not whole. It has the output in use only, and always ends the mute. To bring back a level that was muted takes a second request after this one. |
 | Mute an output or a program | `Want::Mute` | `audio.setMuted {muted}` | Only of the output in use. |
 | Shut every microphone | `Want::Shut` | `audio.setInputMuted {muted: true}` | It shuts only the one in use. **Another one that is open stays open.** |
 | Open the one in use | `Want::Open` | `audio.setInputMuted {muted: false}` | It should name the microphone, so that a change in between cannot open another one. |
@@ -337,7 +337,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.list.here` | Only what is connected has a row, and it has one. | P |
 | `audio.list.order` | The device in use is the first of its kind; the others keep their places. | P |
 | `audio.list.chosen` | The chosen thing is one of those in the list, and there is one whenever the list has any. | P |
-| `audio.ask.one` | One change is under way at a time, beside the microphone's and the levels. | P |
+| `audio.ask.one` | One change is under way at a time, beside the microphone's and the levels. Every request is followed until it is shown or refused; if a level needs two, the second goes after the answer to the first. | P |
 | `audio.ask.offered` | A command that is offered does something, and one that is not offered sends nothing and says why. | P |
 | `audio.ask.truth` | That something is done is said only when the daemon has told it. | |
 | `audio.ask.end` | Everything that is under way comes to an end, also when no answer comes. | P |
