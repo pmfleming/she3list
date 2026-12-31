@@ -92,6 +92,11 @@
           ) (daemon.${output} or { })
         ) daemons;
 
+      api = import ./api {
+        inherit lib;
+        inherit (framework.buildersFor pkgs) buildRustPackage;
+      };
+
       ui = import ./ui {
         inherit pkgs;
         inherit (framework) toolchain;
@@ -126,6 +131,7 @@
       checks.${system} =
         framework.checks
         // publish "checks"
+        // api.checks
         // ui.checks
         // {
           inherit (packages)

@@ -1,5 +1,8 @@
 //! Rust-only routing and durable launch receipts. Recovery never starts a process.
-use crate::{model::OperationResult, settings::ApplicationSettings};
+use crate::{
+    model::{OperationResult, status},
+    settings::ApplicationSettings,
+};
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -125,7 +128,7 @@ impl Record {
 }
 
 fn settled(result: &OperationResult) -> bool {
-    !matches!(result.status.as_str(), "accepted" | "running")
+    !matches!(result.status.as_str(), status::ACCEPTED | status::RUNNING)
 }
 
 /// Settled records stay as long as `RecentResults` keeps operation status:
@@ -350,7 +353,7 @@ impl LaunchJournal {
             .values()
             // A completed launch can also have lost its final release reply.
             // Fresh admissions may race startup recovery; leave those alone.
-            .filter(|r| !matches!(r.result.status.as_str(), "accepted" | "running"))
+            .filter(|r| !matches!(r.result.status.as_str(), status::ACCEPTED | status::RUNNING))
             .filter_map(|r| r.reservation.clone())
             .collect();
         self.save().await?;

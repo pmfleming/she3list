@@ -1,46 +1,27 @@
 use std::sync::Arc;
 
-use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
-use shelllist_daemon_core::{ApiError as EnvelopeError, ApiIdentity, error as error_envelope};
-
-use crate::{
+use app_api::{
+    methods::{Handler, Request},
     model::{
         ApplicationEnergyOverview, ApplicationPage, ApplicationResourceHistory, OperationResult,
     },
-    protocol::{
-        self,
-        methods::{OperationStatusParams, Request},
-        replies::{ErrorCode, Settings},
-    },
-    service::{
-        ApplicationService, EnergyOverviewParams, ExecuteParams, QueryParams,
+    params::{
+        CatalogParams, EnergyOverviewParams, ExecuteParams, OperationStatusParams, QueryParams,
         ResourceHistoryParams, UpdateSettingsParams,
     },
+    replies::{self, ErrorCode, Settings},
+    software::Snapshot,
 };
+use serde_json::Value;
+use shelllist_daemon_core::CallError;
 
-pub const PROTOCOL: &str = protocol::NAME;
-pub const VERSION: u8 = protocol::VERSION;
-pub const BUS_NAME: &str = "org.laufan.AppDaemon";
-pub const OBJECT_PATH: &str = "/org/laufan/AppDaemon";
-pub const INTERFACE: &str = "org.laufan.AppDaemon2";
-const API: ApiIdentity = ApiIdentity::new(PROTOCOL, VERSION as u32);
+use crate::service::ApplicationService;
 
 pub struct ApiService {
     applications: Arc<ApplicationService>,
 }
 
 impl ApiService {
-    pub(crate) async fn catalog(
-        &self,
-        params: crate::software::CatalogParams,
-        _owner: Option<String>,
-    ) -> Result<crate::software::Snapshot, ApiError> {
-        self.applications
-            .software_catalog(params.refresh)
-            .await
-            .map_err(|e| (ErrorCode::DaemonUnavailable, format!("{e:#}")))
-    }
     pub fn new(applications: Arc<ApplicationService>) -> Self {
         Self { applications }
     }
@@ -53,20 +34,47 @@ impl ApiService {
     ) -> Value {
         let _permit = match self.applications.request_permit().await {
             Ok(permit) => permit,
-            Err(error) => return self::error(ErrorCode::DaemonUnavailable, error.to_string()),
+            Err(error) => return replies::error(ErrorCode::DaemonUnavailable, error.to_string()),
         };
         tracing::debug!(%method, "app-api request started");
         let request = match Request::decode(method, params) {
             Ok(request) => request,
-            Err(error) => return error_response(error),
+            Err(CallError::UnknownMethod) => return unsupported_method(method),
+            Err(CallError::Params(error)) => {
+                return replies::error(ErrorCode::ValidationError, error.to_string());
+            }
         };
-        request
-            .dispatch(self, owner)
+        match request.dispatch(self, owner).await {
+            Ok(reply) => replies::success(reply),
+            Err((code, message)) => replies::error(code, message),
+        }
+    }
+}
+
+pub(crate) fn unsupported_method(method: &str) -> Value {
+    replies::error(
+        ErrorCode::UnsupportedMethod,
+        format!("Unsupported app-api method: {method}"),
+    )
+}
+
+type ApiError = (ErrorCode, String);
+
+impl Handler for ApiService {
+    type Error = ApiError;
+
+    async fn catalog(
+        &self,
+        params: CatalogParams,
+        _owner: Option<String>,
+    ) -> Result<Snapshot, ApiError> {
+        self.applications
+            .software_catalog(params.refresh)
             .await
-            .map_or_else(error_response, success)
+            .map_err(|e| (ErrorCode::DaemonUnavailable, format!("{e:#}")))
     }
 
-    pub(crate) async fn query(
+    async fn query(
         &self,
         params: QueryParams,
         _owner: Option<String>,
@@ -77,15 +85,11 @@ impl ApiService {
             .map_err(|error| (ErrorCode::DaemonUnavailable, error.to_string()))
     }
 
-    pub(crate) async fn revision(
-        &self,
-        _params: Value,
-        _owner: Option<String>,
-    ) -> Result<u64, ApiError> {
+    async fn revision(&self, _params: Value, _owner: Option<String>) -> Result<u64, ApiError> {
         Ok(self.applications.revision().await)
     }
 
-    pub(crate) async fn history(
+    async fn history(
         &self,
         params: ResourceHistoryParams,
         _owner: Option<String>,
@@ -96,7 +100,7 @@ impl ApiService {
             .map_err(history_error)
     }
 
-    pub(crate) async fn energy_overview(
+    async fn energy_overview(
         &self,
         params: EnergyOverviewParams,
         _owner: Option<String>,
@@ -107,7 +111,7 @@ impl ApiService {
             .map_err(history_error)
     }
 
-    pub(crate) async fn refresh(
+    async fn refresh(
         &self,
         params: QueryParams,
         owner: Option<String>,
@@ -116,7 +120,7 @@ impl ApiService {
         self.query(params, owner).await
     }
 
-    pub(crate) async fn update_settings(
+    async fn update_settings(
         &self,
         params: UpdateSettingsParams,
         _owner: Option<String>,
@@ -135,7 +139,7 @@ impl ApiService {
             .map_err(|error| (ErrorCode::ValidationError, error.to_string()))
     }
 
-    pub(crate) async fn operation_status(
+    async fn operation_status(
         &self,
         params: OperationStatusParams,
         owner: Option<String>,
@@ -151,7 +155,7 @@ impl ApiService {
             })
     }
 
-    pub(crate) async fn execute(
+    async fn execute(
         &self,
         params: ExecuteParams,
         owner: Option<String>,
@@ -170,8 +174,6 @@ impl ApiService {
     }
 }
 
-pub(crate) type ApiError = (ErrorCode, String);
-
 fn history_error(error: anyhow::Error) -> ApiError {
     let code = if error.is::<crate::history::InvalidHistoryQuery>() {
         ErrorCode::ValidationError
@@ -179,26 +181,4 @@ fn history_error(error: anyhow::Error) -> ApiError {
         ErrorCode::DaemonUnavailable
     };
     (code, format!("{error:#}"))
-}
-
-pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
-    serde_json::from_value(value).map_err(|error| (ErrorCode::ValidationError, error.to_string()))
-}
-
-pub fn success(data: impl Serialize) -> Value {
-    shelllist_daemon_core::success(
-        API,
-        serde_json::to_value(data).expect("serializable app-api reply"),
-    )
-}
-
-fn error_response((code, message): ApiError) -> Value {
-    error_envelope(
-        API,
-        EnvelopeError::new(code.as_str(), message).with_retryable(false),
-    )
-}
-
-pub fn error(code: ErrorCode, message: String) -> Value {
-    error_response((code, message))
 }

@@ -1,27 +1,19 @@
-//! One declaration binds live DTOs, handler dispatch, schemas, policies and replies.
-use super::{
-    replies::{ErrorCode, Reply, Settings},
-    stream,
-};
+//! One declaration binds the types, names, schemas, policies and replies of a method.
+//! The daemon implements [`Handler`]; a caller names the unit struct of the method.
 use crate::{
-    api::{ApiError, ApiService, decode},
     model::{
         ApplicationEnergyOverview, ApplicationPage, ApplicationResourceHistory, OperationResult,
     },
-    service::{
-        ApplicationAction, EnergyOverviewParams, ExecuteParams, QueryParams, ResourceHistoryParams,
-        UpdateSettingsParams,
+    params::{
+        ApplicationAction, CatalogParams, EnergyOverviewParams, ExecuteParams,
+        OperationStatusParams, QueryParams, ResourceHistoryParams, UpdateSettingsParams,
     },
+    replies::{Reply, Settings},
+    software::Snapshot,
+    stream,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use shelllist_daemon_core::{ExecutionMode, MethodPolicy, Sensitivity};
-
-#[derive(Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct OperationStatusParams {
-    pub operation_id: String,
-}
 
 const READ: MethodPolicy = MethodPolicy::new(
     ExecutionMode::Read,
@@ -39,13 +31,12 @@ const OPERATION: MethodPolicy = MethodPolicy {
     )
 };
 
-shelllist_daemon_core::declare_methods! {
-    api: ApiService, error: ApiError, reply: Reply,
-    decode: decode, unsupported: |name| (ErrorCode::UnsupportedMethod, format!("Unsupported app-api method: {name}"));
+shelllist_daemon_core::declare_api! {
+    reply: Reply;
     Catalog {
-        name: "applications.catalog", params: crate::software::CatalogParams, result: crate::software::Snapshot, handler: catalog,
+        name: "applications.catalog", params: CatalogParams, result: Snapshot, handler: catalog,
         reply: |catalog| Reply::Catalog { catalog }, response_key: "catalog",
-        policy: READ, stream: stream::CATALOG, example: crate::software::CatalogParams::default(),
+        policy: READ, stream: stream::CATALOG, example: CatalogParams::default(),
     }
     Query {
         name: "applications.query", params: QueryParams, result: ApplicationPage, handler: query,

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use app_daemon::api::{BUS_NAME, INTERFACE, OBJECT_PATH};
+use app_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
 use futures::StreamExt;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};

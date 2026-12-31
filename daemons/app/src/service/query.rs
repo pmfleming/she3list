@@ -1,6 +1,6 @@
 use std::{borrow::Cow, cmp::Ordering, collections::HashMap};
 
-use serde::{Deserialize, Serialize};
+pub(crate) use app_api::params::QueryParams;
 
 use crate::{
     catalog::{Catalog, CatalogEntry},
@@ -11,22 +11,6 @@ use crate::{
     resources::ResourceSnapshot,
     settings::{ApplicationSettings, SettingsStore, inferred_category},
 };
-
-#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
-pub struct QueryParams {
-    #[serde(default)]
-    pub query: String,
-    #[serde(default)]
-    pub category: String,
-    #[serde(default)]
-    pub generation: u64,
-    #[serde(default = "default_limit")]
-    pub limit: usize,
-}
-
-const fn default_limit() -> usize {
-    500
-}
 
 pub(super) fn combined_revision(
     catalog: &Catalog,

@@ -1,5 +1,5 @@
 use super::{ExecuteParams, action::PreparedAction};
-use crate::model::OperationResult;
+use crate::model::{OperationResult, status};
 use shelllist_daemon_core::{OperationLimits, OwnedOperation, OwnedOperations, RecentResults};
 use std::{
     future::Future,
@@ -129,7 +129,7 @@ impl super::ApplicationService {
         let accepted = super::action::operation_result(
             format!("operation-{}", launch_key(params.request_id.as_deref())?),
             &params,
-            "accepted",
+            status::ACCEPTED,
             "Operation accepted".into(),
             None,
         );
@@ -195,7 +195,7 @@ impl super::ApplicationService {
         mut accepted: OperationResult,
         error: &anyhow::Error,
     ) -> anyhow::Result<OperationResult> {
-        accepted.status = "failed".into();
+        accepted.status = status::FAILED.into();
         accepted.message = error.to_string();
         accepted.revision += 1;
         self.launch_journal.lock().await.update(&accepted).await?;
@@ -203,10 +203,10 @@ impl super::ApplicationService {
     }
 
     async fn run_operation(&self, action: PreparedAction, mut result: OperationResult) {
-        result.status = "running".into();
+        result.status = status::RUNNING.into();
         result.message = "Operation running".into();
         if !self.publish_running(result.clone()).await {
-            result.status = "failed".into();
+            result.status = status::FAILED.into();
             result.message =
                 "Launch progress could not be persisted; no launch was attempted".into();
             if let Some(result) = self.operations.lock().await.finish(result) {
@@ -222,7 +222,7 @@ impl super::ApplicationService {
         match action.execute(self, &result.id).await {
             Ok(outcome) => outcome.apply(&mut result),
             Err(error) => {
-                result.status = "failed".into();
+                result.status = status::FAILED.into();
                 result.message = error.to_string();
             }
         }
@@ -299,7 +299,7 @@ fn record_cancelled(
     active.value.abort.abort();
     let mut result = active.value.result;
     result.revision += 1;
-    result.status = "cancelled".into();
+    result.status = status::CANCELLED.into();
     result.message = "Operation cancelled".into();
     if let Some(close) = &mut result.close {
         close.status = "unknown".into();

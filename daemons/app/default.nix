@@ -11,13 +11,16 @@
     pname = "app-daemon";
     version = "0.1.0";
     cargoPackages = [ "app-daemon" ];
-    members = [ "daemons/app" ];
+    members = [
+      "daemons/app"
+      "api/app"
+    ];
     files = pkgs.lib.fileset.unions [
       ./Cargo.toml
       ./src
       ./tests
-      ./test_support
       ./benches
+      ../../api/app
     ];
     nativeBuildInputs = [ pkgs.makeWrapper ];
     nativeCheckInputs = [

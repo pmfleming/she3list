@@ -4,6 +4,7 @@ use super::{
         DiskBreakdown, DiskFile, DiskFileId, IoCounters, MemoryUsage, ProcessFiles, ProcessIo,
     },
 };
+use crate::model::Acquisition;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,

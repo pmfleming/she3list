@@ -16,12 +16,8 @@ mod owned_store;
 mod ownership;
 mod platform;
 mod process;
-pub mod projection;
-pub mod protocol;
 pub mod resources;
 pub mod service;
 pub mod settings;
 pub mod software;
 mod store_recovery;
-#[cfg(test)]
-mod wire_text;

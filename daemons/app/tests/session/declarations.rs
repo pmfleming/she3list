@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use app_daemon::protocol::{self, methods::Method};
+use app_api::{fixtures, methods::Method};
 use serde_json::{Value, json};
 
 use super::support::{Session, raw_call};
@@ -8,14 +8,16 @@ use super::support::{Session, raw_call};
 async fn every_declared_method_reaches_its_typed_handler_on_the_private_bus() -> Result<()> {
     let mut session = Session::start(true).await?;
     let proxy = session.proxy().await?;
-    let registry = protocol::registry()?;
-    let replies = protocol::reply_contract_fixture();
-    let frozen: Value = serde_json::from_str(include_str!("../../test_support/app-api-v1.json"))?;
+    let registry = app_api::registry();
+    let replies = fixtures::reply_contract_fixture();
+    let frozen: Value = serde_json::from_str(include_str!(
+        "../../../../api/app/test_support/app-api-v1.json"
+    ))?;
     assert_eq!(registry, frozen["registry"]);
-    assert_eq!(protocol::contract_fixture()?, frozen);
-    let events = protocol::event_contract_fixture();
+    assert_eq!(fixtures::contract_fixture()?, frozen);
+    let events = fixtures::event_contract_fixture();
     assert_eq!(events["gap"]["event"], "gap");
-    assert_eq!(events["gap"]["stream"], protocol::stream::OPERATION);
+    assert_eq!(events["gap"]["stream"], app_api::stream::OPERATION);
     assert_eq!(events["gap"]["data"]["dropped_events"], "4");
     assert_eq!(events["gap"]["subscription_id"], "subscription-example");
     assert!(events["gap"].get("dropped_events").is_none());
@@ -30,14 +32,14 @@ async fn every_declared_method_reaches_its_typed_handler_on_the_private_bus() ->
             }
         }
     }
-    shelllist_daemon_core::validate_unique_names(protocol::METHODS).map_err(anyhow::Error::msg)?;
+    shelllist_daemon_core::validate_unique_names(app_api::METHODS).map_err(anyhow::Error::msg)?;
     let mut operation_id = String::new();
     for entry in registry["methods"].as_array().context("method registry")? {
         let name = entry["name"].as_str().context("wire name")?;
         let method = Method::parse(name).context("declared method")?;
         let example = &replies[name];
-        assert_eq!(example["protocol"], protocol::NAME);
-        assert_eq!(example["version"], protocol::VERSION);
+        assert_eq!(example["protocol"], app_api::NAME);
+        assert_eq!(example["version"], app_api::VERSION);
         assert_eq!(example["ok"], true, "{name}: {example}");
         assert!(
             example["data"].get(method.response_key()).is_some(),
@@ -57,8 +59,8 @@ async fn every_declared_method_reaches_its_typed_handler_on_the_private_bus() ->
             params["operation_id"] = json!(operation_id);
         }
         let response = raw_call(&proxy, name, &params.to_string()).await?;
-        assert_eq!(response["protocol"], protocol::NAME);
-        assert_eq!(response["version"], protocol::VERSION);
+        assert_eq!(response["protocol"], app_api::NAME);
+        assert_eq!(response["version"], app_api::VERSION);
         assert_eq!(response["ok"], true, "{name}: {response}");
         let body = response["data"].as_object().context("reply body")?;
         assert_eq!(body.len(), 1);

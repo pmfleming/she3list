@@ -1,5 +1,5 @@
 //! Made-up values with every optional part present and no two numbers alike.
-use crate::{model::*, projection::MetricAvailability, protocol::replies::Settings, software::*};
+use crate::{model::*, projection::MetricAvailability, replies::Settings, software::*};
 
 fn compute() -> ComputeUsage {
     ComputeUsage {
@@ -140,7 +140,7 @@ fn record() -> Record {
     }
 }
 
-pub(super) fn snapshot() -> Snapshot {
+pub fn snapshot() -> Snapshot {
     Snapshot {
         revision: 11,
         observed_at: 12,
@@ -152,7 +152,7 @@ pub(super) fn snapshot() -> Snapshot {
     }
 }
 
-pub(super) fn page() -> ApplicationPage {
+pub fn page() -> ApplicationPage {
     ApplicationPage {
         revision: 21,
         generation: 22,
@@ -205,7 +205,7 @@ pub(super) fn page() -> ApplicationPage {
     }
 }
 
-pub(super) fn history() -> ApplicationResourceHistory {
+pub fn history() -> ApplicationResourceHistory {
     let availability = ResourceAvailability {
         cpu: true,
         network_bytes: true,
@@ -280,7 +280,7 @@ pub(super) fn history() -> ApplicationResourceHistory {
     }
 }
 
-pub(super) fn energy() -> ApplicationEnergyOverview {
+pub fn energy() -> ApplicationEnergyOverview {
     ApplicationEnergyOverview {
         total_energy_label: "1.3 Wh".into(),
         since_ms: 801,
@@ -299,7 +299,7 @@ pub(super) fn energy() -> ApplicationEnergyOverview {
     }
 }
 
-pub(super) fn operation(status: &str) -> OperationResult {
+pub fn operation(status: &str) -> OperationResult {
     OperationResult {
         revision: 3,
         close: Some(CloseObservation {
@@ -324,7 +324,7 @@ pub(super) fn operation(status: &str) -> OperationResult {
     }
 }
 
-pub(super) fn settings() -> Settings {
+pub fn settings() -> Settings {
     Settings {
         target_id: "org.example.Alpha.desktop".into(),
         category: "code".into(),

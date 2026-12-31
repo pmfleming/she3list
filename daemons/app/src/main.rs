@@ -1,7 +1,8 @@
 use std::io::IsTerminal;
 
 use anyhow::Result;
-use app_daemon::{client, daemon, protocol};
+use app_api::fixtures;
+use app_daemon::{client, daemon};
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
@@ -49,11 +50,11 @@ async fn main() -> Result<()> {
         Command::Client => client::run().await,
         Command::Debug { command } => {
             let value = match command {
-                DebugCommand::ProtocolRegistry => protocol::registry()?,
-                DebugCommand::ContractFixture => protocol::contract_fixture()?,
-                DebugCommand::ResourceContractFixture => protocol::resource_contract_fixture()?,
-                DebugCommand::EventContractFixture => protocol::event_contract_fixture(),
-                DebugCommand::ReplyContractFixture => protocol::reply_contract_fixture(),
+                DebugCommand::ProtocolRegistry => app_api::registry(),
+                DebugCommand::ContractFixture => fixtures::contract_fixture()?,
+                DebugCommand::ResourceContractFixture => fixtures::resource_contract_fixture()?,
+                DebugCommand::EventContractFixture => fixtures::event_contract_fixture(),
+                DebugCommand::ReplyContractFixture => fixtures::reply_contract_fixture(),
             };
             println!("{}", serde_json::to_string_pretty(&value)?);
             Ok(())

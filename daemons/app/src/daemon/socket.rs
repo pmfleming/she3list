@@ -1,6 +1,7 @@
 //! In-process ingress through the same admitted service methods as D-Bus.
-use super::{AppDaemon, OBJECT_PATH};
+use super::AppDaemon;
 use anyhow::Result;
+use app_api::{OBJECT_PATH, SOCKET};
 use shelllist_daemon_tokio::{
     JsonlListener, JsonlSocketConfig, SocketSession, TextJsonlService, TextService,
 };
@@ -66,7 +67,7 @@ pub(super) async fn listen(
 ) -> Result<()> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for the app socket"))?;
-    JsonlListener::bind(std::path::Path::new(&runtime), "app-daemon")
+    JsonlListener::bind(std::path::Path::new(&runtime), SOCKET)
         .await?
         .serve(
             Arc::new(Service::new(&connection).await?),

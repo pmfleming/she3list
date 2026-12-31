@@ -81,7 +81,7 @@ async fn exact_result_limit_and_one_byte_over_on_socket_bridge_and_dbus() -> Res
         .dispatch_owned("applications.query", params.clone(), Some("fixture".into()))
         .await;
     applications.shutdown().await;
-    let limit = crate::protocol::methods::Method::parse("applications.query")
+    let limit = app_api::methods::Method::parse("applications.query")
         .context("query method")?
         .policy()
         .result_bytes;
@@ -91,24 +91,27 @@ async fn exact_result_limit_and_one_byte_over_on_socket_bridge_and_dbus() -> Res
     let applications = ApplicationService::with_fixture_catalog(catalog()).await;
     let subscriptions = Arc::new(OwnedTaskRegistry::default());
     let daemon = AppDaemon {
-        boundary: ServiceBoundary::new(shelllist_daemon_core::ApiIdentity::new(
-            api::PROTOCOL,
-            api::VERSION as u32,
-        )),
+        boundary: ServiceBoundary::new(app_api::API),
         api: Arc::new(api::ApiService::new(applications.clone())),
         applications: applications.clone(),
         subscriptions: subscriptions.clone(),
     };
     let (mut bus, address) = private_bus::start("dbus-daemon", root.path(), DEADLINE).await?;
     let service = zbus::connection::Builder::address(address.as_str())
-        .name(api::BUS_NAME)
-        .serve_at(api::OBJECT_PATH, daemon)
+        .name(app_api::BUS_NAME)
+        .serve_at(app_api::OBJECT_PATH, daemon)
         .build()
         .await?;
     let client = zbus::connection::Builder::address(address.as_str())
         .build()
         .await?;
-    let proxy = zbus::Proxy::new(&client, api::BUS_NAME, api::OBJECT_PATH, api::INTERFACE).await?;
+    let proxy = zbus::Proxy::new(
+        &client,
+        app_api::BUS_NAME,
+        app_api::OBJECT_PATH,
+        app_api::INTERFACE,
+    )
+    .await?;
     let listener = JsonlListener::bind(&root.path().join("run"), "app-daemon").await?;
     let (stop, stopped) = oneshot::channel();
     let task = tokio::spawn(listener.serve(

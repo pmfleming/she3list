@@ -8,11 +8,12 @@ use std::collections::BTreeMap;
 #[serde(transparent)]
 pub struct MetricAvailability(pub BTreeMap<String, bool>);
 impl MetricAvailability {
-    pub(crate) fn empty() -> Self {
+    /// No statement about any metric; it is left out of the message.
+    pub fn empty() -> Self {
         Self(BTreeMap::new())
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 }
@@ -21,8 +22,9 @@ impl Default for MetricAvailability {
         ResourceAvailability::default().project()
     }
 }
-impl crate::model::ResourceAvailability {
-    pub(crate) fn project(&self) -> MetricAvailability {
+impl ResourceAvailability {
+    /// The names of the metrics that each capability covers.
+    pub fn project(&self) -> MetricAvailability {
         let groups: &[(&[&str], bool)] = &[
             (
                 &[

@@ -167,7 +167,7 @@ pub(super) async fn large_catalog(session: &Session) -> Result<(usize, String)> 
     let params = json!({"query":"large.desktop","limit":1,"generation":0});
     let baseline = support::call(&proxy, "applications.query", params.clone()).await?;
     ensure!(baseline["ok"] == true, "baseline query");
-    let policy = app_daemon::protocol::methods::Method::parse("applications.query")
+    let policy = app_api::methods::Method::parse("applications.query")
         .context("query policy")?
         .policy();
     let limit = policy.result_bytes;

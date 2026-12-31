@@ -8,7 +8,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize};
 use tokio::{
     sync::{Mutex, Notify, RwLock, Semaphore, broadcast, watch},
     time,
@@ -41,9 +40,11 @@ mod watcher;
 mod workspaces;
 use operations::OperationRegistry;
 
-pub use action::{ApplicationAction, ExecuteParams};
+pub use app_api::params::{
+    ApplicationAction, EnergyOverviewParams, ExecuteParams, QueryParams, ResourceHistoryParams,
+    UpdateSettingsParams,
+};
 use identity::{group_windows, resolve_target};
-pub use query::QueryParams;
 use query::{combined_revision, page, target_revision};
 
 #[derive(Debug)]
@@ -857,57 +858,6 @@ async fn sample_resources(service: &ApplicationService, sampler: &mut ResourceSa
     if changed {
         service.publish_state().await;
     }
-}
-
-#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
-pub struct UpdateSettingsParams {
-    pub target_id: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "category_patch"
-    )]
-    pub category: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub new_workspace: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub autostart: Option<bool>,
-}
-
-fn category_patch<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(deserializer).map(Some)
-}
-
-#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
-pub struct ResourceHistoryParams {
-    pub target_id: String,
-    #[serde(default)]
-    pub since_ms: Option<u64>,
-    /// Freeze the selected window across pages and its statistical summary.
-    #[serde(default)]
-    pub until_ms: Option<u64>,
-    /// Opaque cursor returned as `next_cursor` by the previous page.
-    #[serde(default)]
-    pub cursor: Option<String>,
-    #[serde(default = "default_history_limit")]
-    pub limit: usize,
-}
-
-const fn default_history_limit() -> usize {
-    1_000
-}
-
-#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
-pub struct EnergyOverviewParams {
-    pub since_ms: u64,
-    #[serde(default = "default_energy_limit")]
-    pub limit: usize,
-}
-
-const fn default_energy_limit() -> usize {
-    20
 }
 
 #[cfg(test)]

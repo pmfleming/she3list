@@ -1,8 +1,8 @@
 use crate::{
     metrics::{add_counter, available_label, merge_label, rounded},
     model::{
-        ComputeUsage, HistoricalResourceUsage, NetworkUsage, ResourceAvailability,
-        ResourceHistoryPoint, ResourcePeaks, ResourceUsage, StorageUsage,
+        ComputeUsage, HistoricalResourceUsage, NetworkUsage, Observed, Peaks, ResourceAvailability,
+        ResourceHistoryPoint, ResourcePeaks, ResourceUsage, StorageUsage, WithRates,
     },
 };
 
@@ -201,7 +201,7 @@ impl PendingPoint {
             duration_ms: self.duration_ms,
             resources: HistoricalResourceUsage {
                 availability: self.availability,
-                metric_availability: crate::projection::MetricAvailability::empty(),
+                metric_availability: crate::model::MetricAvailability::empty(),
                 compute: self.compute.finish(duration),
                 storage: self.storage.finish(duration),
                 network: self.network.finish(duration),

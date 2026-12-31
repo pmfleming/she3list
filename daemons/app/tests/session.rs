@@ -13,7 +13,7 @@ mod socket;
 mod support;
 
 use anyhow::{Context, Result};
-use app_daemon::api::{BUS_NAME, INTERFACE, OBJECT_PATH};
+use app_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
 use serde_json::json;
 use support::{Session, accept, call, cancel, events, operation, raw_call, running, stopped};
 
