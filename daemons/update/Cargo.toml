@@ -1,6 +1,3 @@
-[workspace]
-members = ["crates/shelllist-update-status", "crates/shelllist-update-session", "crates/shelllist-update-store"]
-
 [package]
 name = "update-worker"
 version = "0.3.0"

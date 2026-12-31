@@ -443,7 +443,7 @@ mod tests {
     #[test]
     fn named_workspace_capture_is_published_without_a_synthetic_id() {
         let capture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../daemon-framework/crates/shelllist-hyprland/tests/fixtures/0.57.1/named.json"
+            "../../../../../framework/crates/shelllist-hyprland/tests/fixtures/0.57.1/named.json"
         ))
         .unwrap();
         let state = parse_snapshot(

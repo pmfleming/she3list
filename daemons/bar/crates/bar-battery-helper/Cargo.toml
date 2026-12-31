@@ -8,8 +8,8 @@ license = "MIT"
 [dependencies]
 anyhow = "1"
 bar-battery-helper-api = { path = "../bar-battery-helper-api" }
-shelllist-daemon-core = { path = "../../../daemon-framework/crates/shelllist-daemon-core" }
-shelllist-daemon-tokio = { path = "../../../daemon-framework/crates/shelllist-daemon-tokio" }
+shelllist-daemon-core = { path = "../../../../framework/crates/shelllist-daemon-core" }
+shelllist-daemon-tokio = { path = "../../../../framework/crates/shelllist-daemon-tokio" }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

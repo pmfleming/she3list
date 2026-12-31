@@ -35,12 +35,12 @@ rustix = { version = "1", features = ["fs", "net", "process", "rand"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 schemars = "1.2.3"
-shelllist-daemon-core = { version = "0.1.0", path = "../../../daemon-framework/crates/shelllist-daemon-core" }
-shelllist-daemon-tokio = { version = "0.1.0", path = "../../../daemon-framework/crates/shelllist-daemon-tokio" }
-shelllist-search = { version = "0.1.0", path = "../../../daemon-framework/crates/shelllist-search" }
-shelllist-hyprland = { version = "0.1.0", path = "../../../daemon-framework/crates/shelllist-hyprland" }
-shelllist-update-session = { path = "../../../update-daemon/crates/shelllist-update-session" }
-shelllist-update-status = { path = "../../../update-daemon/crates/shelllist-update-status" }
+shelllist-daemon-core = { version = "0.1.0", path = "../../../../framework/crates/shelllist-daemon-core" }
+shelllist-daemon-tokio = { version = "0.1.0", path = "../../../../framework/crates/shelllist-daemon-tokio" }
+shelllist-search = { version = "0.1.0", path = "../../../../framework/crates/shelllist-search" }
+shelllist-hyprland = { version = "0.1.0", path = "../../../../framework/crates/shelllist-hyprland" }
+shelllist-update-session = { path = "../../../update/crates/shelllist-update-session" }
+shelllist-update-status = { path = "../../../update/crates/shelllist-update-status" }
 tokio = { version = "1", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tempfile = "3"
 tzf-rs = { version = "2.1.3", default-features = false, features = ["bundled"] }
@@ -57,7 +57,7 @@ bar-battery-helper = { path = "../bar-battery-helper" }
 # Foreign-SQLite fixtures for agenda maintenance refusal tests only.
 rusqlite = { version = "0.32", features = ["bundled"] }
 # Producer-to-reader tests link the actual worker, never its privileged entrypoint.
-update-worker = { path = "../../../update-daemon" }
+update-worker = { path = "../../../update" }
 tokio = { version = "1", features = ["test-util"] }
 wayland-server = "0.31"
 zbus = { version = "6.5", default-features = false, features = ["p2p"] }

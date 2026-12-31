@@ -769,7 +769,7 @@ mod workspace_tests {
     #[test]
     fn named_placement_uses_address_even_when_the_display_name_changes() {
         let capture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../daemon-framework/crates/shelllist-hyprland/tests/fixtures/0.57.1/named.json"
+            "../../../../framework/crates/shelllist-hyprland/tests/fixtures/0.57.1/named.json"
         ))
         .unwrap();
         let mut window: Client = serde_json::from_value(capture["activewindow"].clone()).unwrap();
