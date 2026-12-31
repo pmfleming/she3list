@@ -664,3 +664,38 @@ async fn an_empty_start_that_fails_goes_on_without_a_question() {
         assert!(!record.reason.contains("missing"), "{record:?}");
     }
 }
+
+/// An empty start was written down, and then the process died before it had
+/// touched the file. Whoever is asked about that file, and wants to look again,
+/// has not agreed to an empty start.
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_does_not_finish_what_has_touched_nothing() {
+    for copies in WITHOUT {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let main = main_file(root.path());
+        let begun = root.path().join("she3list.alpha.recovering");
+        std::fs::write(&begun, "at_ms=5\nreason=a bad page\n").unwrap();
+        let faults = Faults::default();
+        (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+        let mut config = config(root.path()).with_faults(&faults);
+        (config.retry, config.poll) = (Duration::from_secs(60), Duration::from_secs(60));
+        let store = Store::start(config, alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::Unclear);
+        damage_file(&main).unwrap();
+        let before = std::fs::read(&main).unwrap();
+        let again = answer(&store, "alpha", found.found_ms, Request::TryAgain).await;
+        let Err(NotDone::StillBroken(found)) = again else {
+            panic!("{copies:?}: {again:?}");
+        };
+        assert_eq!(found.problem, Problem::Damaged);
+        assert!(std::fs::read(&main).unwrap() == before, "{copies:?}");
+        assert!(store.shutdown(SOON).await);
+        let store = start(root.path(), alpha(copies));
+        assert_eq!(broken(&store, "alpha").await.problem, Problem::Damaged);
+        assert!(std::fs::read(&main).unwrap() == before, "{copies:?}");
+        choose(&store, "alpha", Request::StartEmpty).await;
+        assert_eq!(store.health().last_recovery.unwrap().reason, "a bad page");
+    }
+}

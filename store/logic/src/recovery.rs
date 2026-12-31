@@ -340,12 +340,24 @@ pub enum Begun {
 /// now or before the last restart, and has not answered.
 #[contract(
     id = "store.recovery.asked_is_waited_for",
-    promise = "Once a person has been asked about a database, nothing takes its place until he has answered, whatever the owner has laid down for damage.",
+    promise = "Once a person has been asked about a database, nothing takes its place until he has answered, whatever the owner has laid down for damage. Only a replacement that has already removed it is finished.",
     statement = r#"
-        ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
+        ∀ (b : recovery.Begun) (s : recovery.Session) (m : Bool) (f : recovery.MainFile)
+            (c : recovery.Check) (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
+          b = .No ∨ (b = .Unasked ∧ f = .Present) →
+            recovery.choice_now none true b f = .ok w → recovery.open_action s m f c w d = .ok a →
+              recovery.replaces_file a = .ok true → a = .Create ∧ f = .Absent
+    "#,
+    tier = T4,
+)]
+#[contract(
+    id = "store.recovery.trying_again_leaves_the_file",
+    promise = "Whoever asks to try again never has a database replaced that is there, also if a replacement was written down before and has not touched it.",
+    statement = r#"
+        ∀ (asked m : Bool) (b : recovery.Begun) (s : recovery.Session) (c : recovery.Check)
             (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
-          recovery.choice_now none true .No f = .ok w → recovery.open_action s m f c w d = .ok a →
-            recovery.replaces_file a = .ok true → a = .Create ∧ f = .Absent
+          recovery.choice_now (some .TryAgain) asked b .Present = .ok w →
+            recovery.open_action s m .Present c w d = .ok a → recovery.replaces_file a = .ok false
     "#,
     tier = T4,
 )]
@@ -353,17 +365,21 @@ pub fn choice_now(request: Option<Request>, asked: bool, begun: Begun, file: Mai
     match (request, begun, file) {
         (Some(Request::RestoreSnapshot), _, _) => Chosen::Restore,
         (Some(Request::StartEmpty), _, _) => Chosen::Empty,
-        // What was begun is finished, also if somebody asks to try again.
+        // The database goes first, so nothing has happened to it yet, or it was
+        // put back. The later choice counts.
+        (Some(Request::TryAgain), _, MainFile::Present) => Chosen::Keep,
+        // The place is empty, or nobody has chosen anything else since. What was
+        // begun is finished.
         (_, Begun::Chosen(earlier), _) => chosen_by(earlier),
-        (_, Begun::Unasked, _) => Chosen::Nothing,
         (Some(Request::TryAgain), Begun::No, _) => Chosen::Keep,
-        (None, Begun::No, _) => {
+        (None, Begun::No, _) | (None, Begun::Unasked, MainFile::Present) => {
             if asked {
                 Chosen::Keep
             } else {
                 Chosen::Nothing
             }
         }
+        (_, Begun::Unasked, _) => Chosen::Nothing,
     }
 }
 
@@ -572,6 +588,43 @@ mod tests {
             let unanswered = |asked| choice_now(None, asked, Begun::No, file);
             assert_eq!(unanswered(true), Chosen::Keep);
             assert_eq!(unanswered(false), Chosen::Nothing);
+        }
+    }
+
+    /// What was begun is finished, unless somebody has chosen something else
+    /// since, and to look again is something else while the database is there.
+    #[test]
+    fn the_latest_choice_counts() {
+        use Request::{RestoreSnapshot, StartEmpty, TryAgain};
+        let earlier = [
+            Begun::No,
+            Begun::Unasked,
+            Begun::Chosen(RestoreSnapshot),
+            Begun::Chosen(StartEmpty),
+        ];
+        for (file, asked, begun) in FILES.into_iter().flat_map(|file| {
+            [true, false]
+                .into_iter()
+                .flat_map(move |asked| earlier.map(|begun| (file, asked, begun)))
+        }) {
+            let now = |request| choice_now(request, asked, begun, file);
+            assert_eq!(now(Some(RestoreSnapshot)), Chosen::Restore);
+            assert_eq!(now(Some(StartEmpty)), Chosen::Empty);
+            if file == MainFile::Present || begun == Begun::No {
+                assert_eq!(now(Some(TryAgain)), Chosen::Keep);
+            } else {
+                assert_eq!(now(Some(TryAgain)), now(None));
+            }
+            match begun {
+                Begun::Chosen(earlier) => assert_eq!(now(None), chosen_by(earlier)),
+                Begun::Unasked if file != MainFile::Present => {
+                    assert_eq!(now(None), Chosen::Nothing);
+                }
+                Begun::No | Begun::Unasked => {
+                    let waits = [Chosen::Nothing, Chosen::Keep][usize::from(asked)];
+                    assert_eq!(now(None), waits);
+                }
+            }
         }
     }
 

@@ -107,6 +107,22 @@ impl RecoveryRecord {
         files::write_record(&layout.recovering(), &lines)
     }
 
+    /// The person wants to look again instead of what he had chosen before, and
+    /// that has not touched the database yet. A restart does not go back to it.
+    fn take_back(mut self, layout: &Layout) -> io::Result<()> {
+        if self.chosen.is_none() || Self::placed(&layout.recovering())? {
+            return Ok(());
+        }
+        self.chosen = None;
+        self.keep(layout, false)
+    }
+
+    /// Whether the new database was about to be put in place, or already is.
+    fn placed(begun: &Path) -> io::Result<bool> {
+        let placed = |(name, _): &(String, String)| name == PLACING;
+        Ok(files::read_record(begun)?.iter().any(placed))
+    }
+
     /// The database can be opened, so a recovery that was begun has ended.
     /// Usually there was none.
     fn finish(layout: &Layout) -> io::Result<()> {
@@ -117,8 +133,7 @@ impl RecoveryRecord {
         if !files::present(&begun)? {
             return Ok(());
         }
-        let placed = |(name, _): &(String, String)| name == PLACING;
-        if files::read_record(&begun)?.iter().any(placed) {
+        if Self::placed(&begun)? {
             fs::rename(&begun, layout.last_recovery())?;
         } else {
             // It ended before it had replaced anything, and the file is sound.
@@ -512,6 +527,9 @@ pub(crate) fn open(
     };
     let asked = wish.asked || files::present(&layout.asked())?;
     let mut chosen = choice_now(request, asked, earlier, look(layout)?);
+    if let (Chosen::Keep, Some(begun)) = (chosen, &begun) {
+        begun.clone().take_back(layout)?;
+    }
     let mut distrusted = wish.distrusted;
     let (mut check, mut problem) = (Check::NotDone, Problem::Unclear);
     let mut why = String::new();

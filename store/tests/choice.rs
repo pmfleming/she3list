@@ -887,3 +887,46 @@ async fn a_fence_stays_if_the_namespace_is_rejected() {
     assert_eq!(why.why, Why::Disabled(store::Refusal::SchemaNewer));
     assert_eq!(namespace.state(), Some(State::Fenced));
 }
+
+/// An empty start was chosen, and could not even begin. To look again is a later
+/// choice, so the earlier one is over, also for the next process.
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_takes_an_earlier_choice_back() {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path(), alpha());
+    add(&ready(&store, "alpha").await, "alpha", "one")
+        .await
+        .unwrap();
+    assert!(store.shutdown(SOON).await);
+    let main = main_file(root.path());
+    fold(&main);
+    let faults = Faults::default();
+    faults.always(Fault::CheckPanics);
+    let config = || {
+        let mut config = config(root.path()).with_faults(&faults);
+        (config.retry, config.poll) = (Duration::from_secs(60), Duration::from_secs(60));
+        config
+    };
+    let store = Store::start(config(), alpha());
+    let found = broken(&store, "alpha").await;
+    // No name for the damaged file can be written down.
+    let obstacle = PathBuf::from(format!("{}.moving", main.display()));
+    std::fs::create_dir(&obstacle).unwrap();
+    let failed = answer(&store, "alpha", found.found_ms, Request::StartEmpty).await;
+    let Err(NotDone::StillBroken(found)) = failed else {
+        panic!("{failed:?}");
+    };
+    std::fs::remove_dir(&obstacle).unwrap();
+    let before = std::fs::read(&main).unwrap();
+    let again = answer(&store, "alpha", found.found_ms, Request::TryAgain).await;
+    let same = || std::fs::read(&main).is_ok_and(|now| now == before);
+    assert!(matches!(again, Err(NotDone::StillBroken(_))), "{again:?}");
+    assert!(same(), "at once");
+    assert!(store.shutdown(SOON).await);
+    let store = Store::start(config(), alpha());
+    broken(&store, "alpha").await;
+    assert!(same(), "at the next start");
+    faults.clear();
+    let handle = choose(&store, "alpha", Request::TryAgain).await;
+    assert_eq!(bodies(&handle, "alpha").await, ["one"]);
+}
