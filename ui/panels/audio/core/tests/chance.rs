@@ -562,17 +562,28 @@ const MICROPHONES: [&str; 2] = ["Desk", "Buds ear"];
 /// What the panel, the daemon or somebody else does.
 #[derive(Debug, Clone, Copy)]
 enum Step {
-    /// The switch, F5 or Alt K.
+    /// A key: the switch, F5, Alt K, Alt O, or a level.
     Wish(Wish),
+    /// Another page. The third is no microphone.
+    Choose(usize),
     /// The daemon comes to the next request.
     Does(Done),
-    /// One of its answers arrives.
+    /// Something that is on its way arrives: an answer, a state, or both.
     Arrives(usize),
     /// Everything is told as it is.
     Tells,
-    /// Somebody else opens or shuts the headset's microphone.
-    Elsewhere(bool),
-    Goes,
+    /// The same, but it is long on its way.
+    Reads,
+    /// Somebody else opens or shuts a microphone,
+    Elsewhere(usize, bool),
+    /// uses another one,
+    Uses(usize),
+    /// or takes one away, or brings it, open or shut.
+    Moves(usize, bool),
+    /// Nobody can tell any more how it stands, or somebody can again.
+    Hides(usize),
+    /// The daemon is gone. What it was asked may be done all the same.
+    Down(bool),
     Wait(u64),
 }
 
@@ -583,7 +594,7 @@ enum Done {
     Told,
     /// And answers, but does not tell.
     Untold,
-    /// It says so, but it is not true yet. What it told since it was asked, if anything,
+    /// It says so, but it is not true. What it told since it was asked, if anything,
     /// has to be true at its word: see the table of requests in `SPECS.md`.
     Wrongly,
     /// Nobody hears whether it did, and it did (`true`) or not.
@@ -592,125 +603,282 @@ enum Done {
 }
 
 fn a_step() -> impl Strategy<Value = Step> {
+    let wait = prop_oneof![Just(700u64), Just(2000), Just(5000), Just(10_000)];
+    let which = || 0..2usize;
     prop_oneof![
-        4 => Just(Step::Wish(Wish::Gate)),
+        5 => Just(Step::Wish(Wish::Gate)),
         2 => Just(Step::Wish(Wish::Read)),
         2 => Just(Step::Wish(Wish::Check)),
-        6 => prop_oneof![
+        1 => Just(Step::Wish(Wish::Use)),
+        1 => Just(Step::Wish(Wish::Quieter)),
+        1 => Just(Step::Wish(Wish::Louder)),
+        2 => (0..3usize).prop_map(Step::Choose),
+        8 => prop_oneof![
             Just(Done::Told),
             Just(Done::Untold),
             Just(Done::Wrongly),
             any::<bool>().prop_map(Done::Silently),
             Just(Done::Refused),
         ].prop_map(Step::Does),
-        6 => (0..3usize).prop_map(Step::Arrives),
+        8 => (0..3usize).prop_map(Step::Arrives),
         1 => Just(Step::Tells),
-        1 => any::<bool>().prop_map(Step::Elsewhere),
-        1 => Just(Step::Goes),
-        2 => prop_oneof![Just(700u64), Just(2000), Just(5000), Just(10_000)].prop_map(Step::Wait),
+        1 => Just(Step::Reads),
+        1 => (which(), any::<bool>()).prop_map(|(at, open)| Step::Elsewhere(at, open)),
+        1 => which().prop_map(Step::Uses),
+        1 => (which(), any::<bool>()).prop_map(|(at, open)| Step::Moves(at, open)),
+        1 => which().prop_map(Step::Hides),
+        1 => any::<bool>().prop_map(Step::Down),
+        2 => wait.prop_map(Step::Wait),
     ]
 }
 
-/// A daemon, and the microphones as they really are.
-struct Truth {
+/// The microphones as they really are.
+#[derive(Debug, Clone, Copy)]
+struct Real {
+    here: [bool; 2],
     open: [bool; 2],
-    asked: Vec<Ask>,
-    /// The answers on their way, and what is told before each.
-    answers: Vec<(u32, Reply, Option<[bool; 2]>)>,
+    known: [bool; 2],
+    level: [i64; 2],
+    used: Option<usize>,
+}
+
+/// A daemon that has them.
+struct Truth {
+    /// One that is not whole knows only the microphone in use, and opens whichever that is.
+    whole: bool,
+    real: Real,
+    /// What it was asked, and whether anybody still hears the answer.
+    asked: Vec<(Ask, bool)>,
+    /// What is on its way: an answer, a state that is told before it, or one of them.
+    sent: Vec<(Option<(u32, Reply)>, Option<Real>)>,
     /// It has told how it is since the microphones were to be shut.
     told: bool,
 }
 
 impl Truth {
-    fn new() -> Self {
-        Self {
+    fn new(whole: bool) -> Self {
+        let real = Real {
+            here: [true; 2],
             open: [false; 2],
-            asked: Vec::new(),
-            answers: Vec::new(),
+            known: [true; 2],
+            level: [50; 2],
+            used: Some(0),
+        };
+        let (asked, sent) = (Vec::new(), Vec::new());
+        Self {
+            whole,
+            real,
+            asked,
+            sent,
             told: false,
         }
     }
 
-    fn state(open: [bool; 2]) -> State {
-        let state = with(room(), MICROPHONES[0], |it| it.muted = Some(!open[0]));
-        with(state, MICROPHONES[1], |it| it.muted = Some(!open[1]))
+    fn state(&self, real: Real) -> State {
+        let mut state = room();
+        for (at, name) in MICROPHONES.iter().enumerate() {
+            state = with(state, name, |it| {
+                it.muted = real.known[at].then_some(!real.open[at]);
+                it.level = Some(real.level[at]);
+            });
+        }
+        state.microphone = real
+            .used
+            .map(|at| text(&format!("key {}", MICROPHONES[at])));
+        let away = |at: usize| !real.here[at] || !self.whole && real.used != Some(at);
+        if away(0) {
+            state = without(state, &["Desk"]);
+        }
+        if away(1) {
+            state = without(state, &["Buds", "Buds ear"]);
+        }
+        state.whole = self.whole;
+        state
+    }
+
+    /// Those that the panel can have heard of, and that are open.
+    fn open(&self) -> [bool; 2] {
+        [0, 1].map(|at| {
+            let told = self.whole || self.real.used == Some(at);
+            self.real.here[at] && told && self.real.open[at]
+        })
     }
 
     /// Everything is told as it is. What was read before and is still on its way is not
     /// told after that: states come in their order.
     fn tells(&mut self, m: &mut Model, ms: u64) -> Turn {
-        for (_, _, told) in &mut self.answers {
-            *told = told.map(|_| self.open);
+        for (_, state) in &mut self.sent {
+            *state = state.map(|_| self.real);
         }
         self.told = true;
-        tell(m, ms, Self::state(self.open))
+        tell(m, ms, self.state(self.real))
     }
 
     fn step(&mut self, m: &mut Model, ms: &mut u64, step: Step) -> Turn {
         match step {
             Step::Wish(wish) => return m.wish(at(*ms), wish),
+            Step::Choose(at) => {
+                let name = ["Desk", "Buds ear", "Box"][at];
+                let found = m.things.iter().find(|it| it.told.name == text(name));
+                if let Some(id) = found.map(|it| it.id) {
+                    return m.choose(common::at(*ms), id);
+                }
+            }
             Step::Wait(by) => *ms += by,
             Step::Tells => return self.tells(m, *ms),
-            Step::Elsewhere(open) => {
-                self.open[1] = open;
+            Step::Reads => self.sent.push((None, Some(self.real))),
+            Step::Elsewhere(at, open) => {
+                self.real.open[at] = open;
                 return self.tells(m, *ms);
             }
-            Step::Goes => {
-                // What was asked for is forgotten, and so are the answers.
-                (self.asked, self.answers) = (Vec::new(), Vec::new());
+            Step::Uses(at) => {
+                if self.real.here[at] {
+                    self.real.used = Some(at);
+                }
+                return self.tells(m, *ms);
+            }
+            Step::Moves(at, open) => {
+                let real = &mut self.real;
+                real.here[at] = !real.here[at];
+                real.open[at] = open;
+                if !real.used.is_some_and(|it| real.here[it]) {
+                    real.used = (0..2).find(|it| real.here[*it]);
+                }
+                return self.tells(m, *ms);
+            }
+            Step::Hides(at) => {
+                self.real.known[at] = !self.real.known[at];
+                return self.tells(m, *ms);
+            }
+            Step::Down(forgets) => {
+                self.sent = Vec::new();
+                if forgets {
+                    self.asked = Vec::new();
+                }
+                for (_, heard) in &mut self.asked {
+                    *heard = false;
+                }
                 return m.hear(at(*ms), &News::Down);
             }
-            Step::Arrives(n) if n < self.answers.len() => {
-                let (ask, reply, told) = self.answers.remove(n);
-                let mut turn = Turn::nothing();
-                if let Some(open) = told {
-                    for (_, _, older) in &mut self.answers[..n] {
-                        *older = older.map(|_| open);
-                    }
-                    // One that the panel has given up is news like any other.
-                    self.told |= m.reading.is_none_or(|it| it.ask != ask);
-                    turn = tell(m, *ms, Self::state(open));
-                }
-                let more = m.hear(at(*ms), &answer(ask, reply));
-                turn.says.extend(more.says);
-                turn.asks.extend(more.asks);
-                return turn;
-            }
+            Step::Arrives(n) if n < self.sent.len() => return self.arrives(m, *ms, n),
             Step::Does(how) if !self.asked.is_empty() => return self.does(m, *ms, how),
             _ => {}
         }
         m.pass(at(*ms))
     }
 
+    fn arrives(&mut self, m: &mut Model, ms: u64, n: usize) -> Turn {
+        let (reply, state) = self.sent.remove(n);
+        let mut turn = Turn::nothing();
+        if let Some(real) = state {
+            for (_, older) in &mut self.sent[..n] {
+                *older = older.map(|_| real);
+            }
+            // One that the panel does not wait for is news like any other.
+            let ask = reply.map(|(ask, _)| ask);
+            self.told |= ask.is_none() || m.reading.map(|it| it.ask) != ask;
+            turn = tell(m, ms, self.state(real));
+        }
+        if let Some((ask, reply)) = reply {
+            let more = m.hear(at(ms), &answer(ask, reply));
+            turn.says.extend(more.says);
+            turn.asks.extend(more.asks);
+        }
+        turn
+    }
+
     fn does(&mut self, m: &mut Model, ms: u64, how: Done) -> Turn {
-        let ask = self.asked.remove(0);
+        let (ask, heard) = self.asked.remove(0);
         if ask.want == Want::Read {
-            self.answers
-                .push((ask.number, Reply::Done, Some(self.open)));
+            if heard {
+                let reply = Some((ask.number, Reply::Done));
+                self.sent.push((reply, Some(self.real)));
+            }
             return m.pass(at(ms));
         }
-        // Nor does it say so wrongly while a reading is on its way that the panel has given
-        // up: nobody could tell that from news.
+        // It does not say so wrongly while a state is on its way that the panel takes for
+        // news: nobody could tell.
         let read = m.reading.map(|it| it.ask);
-        let mut answers = self.answers.iter();
-        let given_up = answers.any(|(ask, _, told)| told.is_some() && Some(*ask) != read);
-        let wrongly = how == Done::Wrongly && !self.told && !given_up;
-        if !wrongly && !matches!(how, Done::Refused | Done::Silently(false)) {
-            match ask.want {
-                Want::Open => self.open[0] = true,
-                Want::Shut => self.open = [false; 2],
-                other => panic!("{other:?} was asked for"),
-            }
+        let mut sent = self.sent.iter();
+        let news = sent.any(|(reply, state)| state.is_some() && reply.map(|it| it.0) != read);
+        let wrongly = how == Done::Wrongly && !self.told && !news;
+        let mut done = !matches!(how, Done::Refused | Done::Silently(false));
+        if done && !wrongly {
+            done = self.is_done(&ask);
         }
         let reply = match how {
             Done::Silently(_) => Reply::Unknown,
-            Done::Refused => Reply::Refused,
-            _ => Reply::Done,
+            _ if done => Reply::Done,
+            _ => Reply::Refused,
         };
-        self.answers.push((ask.number, reply, None));
+        if heard {
+            self.sent.push((Some((ask.number, reply)), None));
+        }
         match how {
             Done::Told => self.tells(m, ms),
             _ => m.pass(at(ms)),
+        }
+    }
+
+    /// Does it, if it can.
+    fn is_done(&mut self, ask: &Ask) -> bool {
+        let real = &mut self.real;
+        let named = MICROPHONES.map(|name| text(&format!("key {name}")));
+        let named = named.iter().position(|key| *key == ask.key);
+        let used = real.used;
+        match ask.want {
+            Want::Open => {
+                let hit = used.filter(|_| !self.whole || used == named);
+                if let Some(at) = hit {
+                    real.open[at] = true;
+                }
+                hit.is_some()
+            }
+            Want::Shut => {
+                for at in 0..2 {
+                    if self.whole || used == Some(at) {
+                        real.open[at] = false;
+                    }
+                }
+                true
+            }
+            Want::Use => {
+                let new = named.filter(|at| real.here[*at]);
+                if let Some(at) = new {
+                    // All of them: the new one, and the one before.
+                    real.open = [false; 2];
+                    real.used = Some(at);
+                }
+                new.is_some()
+            }
+            Want::Level { to, .. } => {
+                if let Some(at) = named {
+                    real.level[at] = i64::from(to);
+                }
+                named.is_some()
+            }
+            Want::Step(_) => false,
+            ref other => panic!("{other:?} was asked for"),
+        }
+    }
+
+    /// Whether a word calls a microphone shut that is open.
+    fn is_wrong(&self, word: &Word) -> bool {
+        let open = self.open();
+        let one = |name: &audio_core::text::Text| {
+            let mut all = MICROPHONES.iter().zip(open);
+            all.any(|(it, open)| open && *name == text(it))
+        };
+        match word {
+            Word::Shut(..) | Word::MusicBack(false) => open != [false; 2],
+            Word::GateIs(name, false) | Word::ShutElsewhere(name) => one(name),
+            Word::ListensWith {
+                name, open: false, ..
+            } => one(name),
+            Word::LevelIs { name, gate, .. } => *gate == Some(Gate::Shut) && one(name),
+            // Its microphone is named by the headset.
+            Word::Came(_, true) => open[1],
+            _ => false,
         }
     }
 }
@@ -895,34 +1063,34 @@ proptest! {
 
     /// `audio.mic.known`, `audio.ask.truth`, `audio.ask.doubt`: a daemon that really has two
     /// microphones, but answers late, not at all, or wrongly, and does not always tell what
-    /// it has done. None of them is called shut while it is open.
+    /// it has done, while others open and shut them, use them and take them away. None of
+    /// them is called shut while it is open, by nothing that is shown or said.
     #[test]
-    fn no_open_microphone_is_called_shut(steps in proptest::collection::vec(a_step(), 1..60)) {
-        let mut m = panel();
-        let mut desk = Truth::new();
+    fn no_open_microphone_is_called_shut(
+        whole in proptest::bool::weighted(0.6),
+        steps in proptest::collection::vec(a_step(), 1..80),
+    ) {
+        let mut desk = Truth::new(whole);
+        let mut m = panel_of(desk.state(desk.real));
         let mut ms = 0;
         for step in &steps {
             ms += 20;
             let turn = desk.step(&mut m, &mut ms, *step);
             for word in &turn.says {
-                let says_shut = matches!(word, Word::Shut(..) | Word::MusicBack(false));
-                prop_assert!(!says_shut || desk.open == [false; 2], "after {step:?}: {word:?}");
-                if let Word::GateIs(name, false) = word {
-                    let at = MICROPHONES.iter().position(|it| *name == text(it));
-                    prop_assert!(!desk.open[at.unwrap()], "after {step:?}: {word:?}");
-                }
+                prop_assert!(!desk.is_wrong(word), "after {step:?}: {word:?}");
             }
             for ask in turn.asks {
                 if ask.want == Want::Shut {
                     desk.told = false;
                 }
-                desk.asked.push(ask);
+                desk.asked.push((ask, true));
             }
-            for (name, open) in MICROPHONES.iter().zip(desk.open) {
-                let shut = m.gate(id_of(&m, name)) == Gate::Shut;
+            for (name, open) in MICROPHONES.iter().zip(desk.open()) {
+                let mut all = m.things.iter().filter(|it| it.told.name == text(name));
+                let shut = all.any(|it| m.gate(it.id) == Gate::Shut);
                 prop_assert!(!shut || !open, "after {step:?}: {name} is open");
             }
-            prop_assert!(m.is_open() != Some(false) || desk.open == [false; 2]);
+            prop_assert!(m.is_open() != Some(false) || desk.open() == [false; 2]);
         }
     }
 
