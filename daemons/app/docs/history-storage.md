@@ -42,7 +42,7 @@ things.
 | The figures of every application are read | once a minute | every 2 s |
 | A point of the history is about | 1 minute | 15 s |
 | The energy of an application is kept for | each minute | each minute |
-| It is written to disk | every 5 minutes, or before a question about the past is answered | when it is finished |
+| It is written to disk | before it is 5 minutes old, or before a question about the past is answered | when it is finished |
 
 A question (`applications.query`, `history` or `energyOverview`) and a launch also make the
 daemon read every 2 s, for 15 s, so that the live values are fresh. They do not change what
@@ -70,7 +70,7 @@ processor time is too high).
 | Written, first hour in an empty file | 46 MB | 9 MB | 84 MB |
 | Written, average of a day | 75 MB | 21 MB | not measured |
 | Processor time for storing, average of a day | 6 s | 3 s | 13 s, first hour |
-| Transactions | 60 | 12 | 240 |
+| Transactions | 60 | 14 | 240 |
 
 **A day in the file: 88 MB instead of 325 MB** (23 hours and forty applications, with the
 energy and the indexes), if nobody watches. The file does not grow with longer use, apart
@@ -78,7 +78,7 @@ from energy, which is kept for a week.
 
 Before, a reading once a minute was split into four points that said the same. That made the
 file large; most of the writing came from the number of transactions, because each one
-changes a page or more for each application. So five minutes are stored together. Before, a
+changes a page or more for each application. So four or five minutes are stored together. Before, a
 question of the launcher also made the daemon store every 15 s, and now it writes nothing:
 in 40 s with a question every 10 s it was 1.3 MB, and is 368 bytes.
 
