@@ -99,7 +99,8 @@ codes in `replies.rs`; the module in `modules!`; the methods in `typed!` of
 `tests/wire.rs`. A test fails for each of these that is forgotten. In the daemon, the entry in
 `protocol.rs` becomes `method_entry("…")`, and a new table gets a line in `Route::find` of `api.rs`.
 A test asks each daemon who serves every method of its tables. It also sends those that refuse
-wrong parameters before they do anything; the others, such as `powerSleep.suspend`, would act.
+wrong parameters before they do anything. The others it does not send, because most of them would
+act, such as `powerSleep.suspend`.
 
 ## The other small crates of `bar`
 
