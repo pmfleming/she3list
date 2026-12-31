@@ -929,7 +929,6 @@ fn share(stops: &[ruler::Stop], value: i64, min: i64, max: i64) -> f32 {
 impl<P: Looks> Render for PanelView<P> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_in(window, cx);
-        self.panel.seen(&self.engine);
         let this = cx.entity();
         let listener = this.clone();
         let reporter = Reporter::new(move |event, _, cx| {

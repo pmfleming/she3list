@@ -534,6 +534,7 @@ impl<P: Looks> PanelView<P> {
                 _ => {}
             }
         }
+        self.panel.seen(&self.engine);
         self.fill_boxes(cx);
         self.scroll_for(fresh);
         let width = layout::width(self.engine.view().shape, self.engine.is_shut());
