@@ -26,7 +26,7 @@ use std::{
 use store_logic::{
     lifecycle::Waiting,
     recovery::{
-        Action, Check, Chosen, Copies, EngineRule, MainFile, Request, Session, chosen_by,
+        Action, Check, Chosen, Copies, Damage, EngineRule, MainFile, Request, Session, chosen_by,
         engine_rule, on_damage, open_action,
     },
     snapshot::{Choice, Snapshot, Verdict, choose},
@@ -504,7 +504,7 @@ pub(crate) fn open(
         (check, problem, why) = (Check::Unclear, Problem::OtherEngine, unread);
     }
     let mut refusals = 0;
-    let damage = on_damage(layout.copies);
+    let mut damage = on_damage(layout.copies);
     let ask = |problem, passing, why: String| NotOpened {
         finding: Some(Finding {
             problem,
@@ -658,8 +658,9 @@ pub(crate) fn open(
                     let why = format!("{why}; the recovery could not be finished: {error}");
                     ask(problem, true, why)
                 })?;
-                // It was for the file that is gone now, and is not repeated.
-                chosen = Chosen::Nothing;
+                // It was for the file that is gone now, and is not repeated. If
+                // the new one is damaged as well, the file is not the problem.
+                (chosen, damage) = (Chosen::Nothing, Damage::Ask);
                 if done {
                     (check, distrusted, refusals) = (Check::NotDone, false, 0);
                 }

@@ -465,3 +465,32 @@ async fn a_snapshot_that_fails_is_not_left() {
     let left: Vec<_> = left.filter(|name| name.contains("partial")).collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// A disk on which even a new database is damaged. It is replaced once, and then
+/// a person is asked, instead of one empty file after the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_database_that_is_damaged_too_is_not_replaced() {
+    for copies in WITHOUT {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let faults = Faults::default();
+        faults.always(Fault::CheckErrs);
+        let store = Store::start(config(root.path()).with_faults(&faults), alpha(copies));
+        // Without their logs.
+        let set_aside = || {
+            let all = store.health().set_aside;
+            let log = |path: &&PathBuf| path.to_string_lossy().ends_with("-wal");
+            all.len() - all.iter().filter(log).count()
+        };
+        until("a person is asked, or it goes on", || {
+            store.namespace("alpha").broken().is_some() || set_aside() > 3
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::Damaged);
+        assert_eq!(set_aside(), usize::from(copies == Copies::OnlyDamaged));
+        faults.clear();
+        choose(&store, "alpha", Request::TryAgain).await;
+    }
+}
