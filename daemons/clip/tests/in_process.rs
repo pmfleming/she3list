@@ -12,8 +12,8 @@ use std::{
 
 use clip_api::{
     API, Call, ClientMessage, ServerMessage,
-    methods::{GetSettings, HistoryQuery},
-    params::QueryParams,
+    methods::{GetSettings, HistoryQuery, SetPaused, WipeCommit, WipePrepare},
+    params::{PauseParams, QueryParams, WipeParams},
     read_result,
 };
 use clip_daemon::{
@@ -135,10 +135,78 @@ async fn start_ask_stop() {
     }
 
     // A stop from before the start is not lost.
-    clip_daemon::run(config, std::future::ready(()))
+    clip_daemon::run(config.clone(), std::future::ready(()))
         .await
         .unwrap();
     HistoryStore::open(&database).unwrap().shutdown().unwrap();
+
+    // A damaged history is the person's to decide about: the daemon runs without, says so,
+    // and touches nothing, however often it starts.
+    let whole = std::fs::read(&database).unwrap();
+    let folder = database.parent().unwrap();
+    let content = folder.join("history.db-contents");
+    std::fs::write(content.join("0".repeat(32)), "made-up content").unwrap();
+    for damaged in [
+        Some(b"no history at all".as_slice()),
+        Some(&whole[..9000]),
+        None,
+    ] {
+        match damaged {
+            Some(bytes) => std::fs::write(&database, bytes).unwrap(),
+            None => std::fs::remove_file(&database).unwrap(),
+        }
+        let before = files(folder);
+        for _ in 0..2 {
+            let (stop, stopped) = oneshot::channel();
+            let daemon = tokio::spawn(clip_daemon::run(config.clone(), async {
+                let _ = stopped.await;
+            }));
+            let mut stream = tokio::io::BufReader::new(loop {
+                match UnixStream::connect(&socket).await {
+                    Ok(stream) => break stream,
+                    Err(_) if !daemon.is_finished() => sleep(Duration::from_millis(10)).await,
+                    Err(_) => panic!("the daemon ended: {:?}", daemon.await),
+                }
+            });
+            let health = ask::<GetSettings>(&mut stream, &json!({})).await;
+            let error = health.retention.error.unwrap();
+            assert!(error.contains("history is damaged"), "{error}");
+            assert!(health.retention.effective.is_none());
+            let refused = refusal::<HistoryQuery>(&mut stream, &QueryParams::default()).await;
+            assert!(refused.contains("history-unavailable"), "{refused}");
+            assert!(refused.contains("history is damaged"), "{refused}");
+            // Not even if the person wants to record, or to wipe.
+            let paused = PauseParams {
+                paused: false,
+                private_mode: false,
+            };
+            refusal::<SetPaused>(&mut stream, &paused).await;
+            let challenge = ask::<WipePrepare>(&mut stream, &json!({})).await;
+            let wipe = WipeParams {
+                challenge_id: challenge.id,
+                response: clip_api::WIPE.into(),
+            };
+            let refused = refusal::<WipeCommit>(&mut stream, &wipe).await;
+            assert!(refused.contains("history is damaged"), "{refused}");
+            stop.send(()).unwrap();
+            daemon.await.unwrap().unwrap();
+            assert_eq!(files(folder), before);
+        }
+    }
+}
+
+/// Every file of the history, with its content.
+fn files(folder: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut all = std::collections::BTreeMap::new();
+    for file in std::fs::read_dir(folder).unwrap() {
+        let path = file.unwrap().path();
+        if path.is_dir() {
+            all.extend(files(&path));
+        } else {
+            all.insert(path.clone(), std::fs::read(path).unwrap());
+        }
+    }
+    all
 }
 
 fn remember(database: &Path, text: &str) {
@@ -161,6 +229,32 @@ where
     C::Params: Serialize,
     C::Result: DeserializeOwned,
 {
+    match answer::<C>(stream, params).await {
+        Ok(result) => result,
+        Err(refused) => panic!("{refused}"),
+    }
+}
+
+async fn refusal<C: Call>(
+    stream: &mut tokio::io::BufReader<UnixStream>,
+    params: &C::Params,
+) -> String
+where
+    C::Params: Serialize,
+    C::Result: DeserializeOwned,
+{
+    let refused = answer::<C>(stream, params).await.err();
+    refused.expect(C::NAME)
+}
+
+async fn answer<C: Call>(
+    stream: &mut tokio::io::BufReader<UnixStream>,
+    params: &C::Params,
+) -> Result<C::Result, String>
+where
+    C::Params: Serialize,
+    C::Result: DeserializeOwned,
+{
     let request = ClientMessage::call::<C>("1", params, None).unwrap();
     let line = serde_json::to_string(&request).unwrap() + "\n";
     stream.get_mut().write_all(line.as_bytes()).await.unwrap();
@@ -169,7 +263,7 @@ where
     match ServerMessage::parse(&line).unwrap() {
         ServerMessage::Response {
             result: Ok(reply), ..
-        } => read_result::<C>(API, reply.get()).unwrap(),
+        } => read_result::<C>(API, reply.get()).map_err(|error| format!("{error:?}")),
         other => panic!("{other:?}"),
     }
 }

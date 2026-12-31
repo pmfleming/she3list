@@ -379,7 +379,7 @@ impl Run {
                     match self.contents.read(file, entry.size) {
                         Ok(file) => self.in_file(file)?,
                         Err(error) => {
-                            // It may just have been deleted. If not, the next start will.
+                            // It may just have been deleted. If not, it is lost.
                             self.ask(Some(revision), |_| Ok(()))?;
                             tracing::warn!(%error, "A clipboard entry cannot be searched");
                             false

@@ -10,7 +10,9 @@ use super::{
     replacement, upgrade,
 };
 use crate::{
-    backend::{BackendError, BackendResult, EntryTarget, invalid_data, operation_error},
+    backend::{
+        BackendError, BackendErrorKind, BackendResult, EntryTarget, invalid_data, operation_error,
+    },
     model::{EntrySummary, HistoryPage, HistoryQuery, kind_from_label},
 };
 use std::{
@@ -87,11 +89,24 @@ pub(super) struct Passed {
 }
 
 impl Database {
+    /// Open the history, or begin one where there is none. What is damaged is refused, and
+    /// left as it is: only the person decides what becomes of it.
     pub(super) fn open(path: &Path) -> BackendResult<Self> {
         secure_directory(path)?;
         let owner = Owner::acquire(path)?;
+        Self::open_owned(path, owner).map_err(|error| match error.kind {
+            BackendErrorKind::InvalidData => BackendError::damaged(error.to_string()),
+            _ => error,
+        })
+    }
+    fn open_owned(path: &Path, owner: Owner) -> BackendResult<Self> {
         replacement::finish(path)?;
         replacement::begin(path)?;
+        if !exists_unfollowed(path)? && has_parts(path)? {
+            return Err(BackendError::damaged(
+                "The history database is gone, but its contents are there",
+            ));
+        }
         let (file, created) = open_private(path)?;
         let empty = !created && file.metadata().map_err(operation_error)?.len() == 0;
         protect_sidecars(path)?;
@@ -112,6 +127,12 @@ impl Database {
         // A non-empty file is never reinitialized, whatever it contains.
         let fresh =
             created || (empty && engine.scalar("SELECT count(*) FROM sqlite_schema", ())? == 0);
+        // A wipe removes the contents, and a first start has none.
+        if fresh && has_contents(path)? {
+            return Err(BackendError::damaged(
+                "The history database is empty, but its contents are there",
+            ));
+        }
         // Check identity before executing any schema or policy mutations.
         if !fresh {
             engine.identify()?;
@@ -157,33 +178,25 @@ impl Database {
         self.held = held;
         Ok(())
     }
-    /// Make rows and content files agree: an entry whose file is missing or was cut short
-    /// cannot be used any more, and a file without an entry is left of a crash.
+    /// Remove the content files without an entry, which a crash leaves. An entry whose file
+    /// is missing or was cut short stays, and so does what is left of the file: it cannot be
+    /// used, but it is not for us to delete.
     fn match_files(&mut self) -> BackendResult<()> {
         let mut named = HashSet::new();
-        let mut lost = Vec::new();
+        let mut lost = 0;
         for row in self.rows(
-            "SELECT n,file,byte_size FROM entries WHERE file IS NOT NULL",
+            "SELECT file,byte_size FROM entries WHERE file IS NOT NULL",
             (),
         )? {
-            let (file, size) = (text(&row, 1)?, unsigned(&row, 2)?);
-            if self.contents.read(&file, size).is_ok() {
-                named.insert(file);
-            } else {
-                lost.push(integer(&row, 0)?);
-            }
+            let (file, size) = (text(&row, 0)?, unsigned(&row, 1)?);
+            lost += usize::from(self.contents.read(&file, size).is_err());
+            named.insert(file);
         }
-        if !lost.is_empty() {
+        if lost > 0 {
             tracing::warn!(
-                entries = lost.len(),
-                "Clipboard entries without their content file are removed"
+                entries = lost,
+                "Clipboard entries have lost their content file and cannot be used"
             );
-            self.transaction(|db| {
-                for n in lost {
-                    db.delete("n=?1", [n])?;
-                }
-                db.bump().map(drop)
-            })?;
         }
         let left = self.contents.sweep(&named)?;
         if left > 0 {
@@ -516,10 +529,11 @@ impl Database {
         if known.is_none() && policy.max_entries == 0 {
             return Err(no_capacity());
         }
-        known
-            .and_then(|(_, id, file)| Some((id, file?)))
-            .map(|(id, file)| Ok((id, self.contents.read(&file, new.size as u64)?)))
-            .transpose()
+        // An entry that has lost its content is not known to be the same.
+        Ok(known.and_then(|(_, id, file)| {
+            let file = self.contents.read(&file?, new.size as u64);
+            Some((id, file.ok()?))
+        }))
     }
     /// The content was found to be that of the entry `id`. `None` if that has changed.
     pub(super) fn observe(
@@ -581,10 +595,13 @@ impl Database {
                         params![n, bytes.as_slice()],
                     )? == 1
                 }
-                (Body::File(pending), Some(file)) => same(
-                    self.contents.read(&file, new.size as u64)?,
-                    pending.read(new.size as u64)?,
-                )?,
+                (Body::File(pending), Some(file)) => {
+                    match self.contents.read(&file, new.size as u64) {
+                        Ok(file) => same(file, pending.read(new.size as u64)?)?,
+                        // It has lost its content, so this is a new entry.
+                        Err(_) => false,
+                    }
+                }
                 _ => false,
             };
             if equal {
@@ -1056,7 +1073,8 @@ pub(super) fn reset(path: &Path) -> BackendResult<Option<PathBuf>> {
     }
     let _owner = Owner::acquire(path)?;
     replacement::finish(path)?;
-    if !exists_unfollowed(path)? {
+    let exists = exists_unfollowed(path)?;
+    if !exists && !has_parts(path)? {
         return Ok(None);
     }
     let stamp = std::time::SystemTime::now()
@@ -1075,8 +1093,23 @@ pub(super) fn reset(path: &Path) -> BackendResult<Option<PathBuf>> {
             fs::rename(&side, sidecar(&backup, suffix)).map_err(operation_error)?;
         }
     }
-    fs::rename(path, &backup).map_err(operation_error)?;
+    if exists {
+        fs::rename(path, &backup).map_err(operation_error)?;
+    }
     Ok(Some(backup))
+}
+/// Whether there is a content file, whatever the database says.
+fn has_contents(path: &Path) -> BackendResult<bool> {
+    match fs::read_dir(sidecar(path, CONTENTS)) {
+        Ok(mut files) => Ok(files.next().is_some()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(operation_error(error)),
+    }
+}
+/// Whether there is anything of a history beside the database itself.
+fn has_parts(path: &Path) -> BackendResult<bool> {
+    let log = fs::symlink_metadata(sidecar(path, "-wal"));
+    Ok(log.is_ok_and(|log| log.len() > 0) || has_contents(path)?)
 }
 /// Remove everything that [`reset`] has ever moved aside. The first failure is reported, and
 /// the others are removed all the same.
@@ -1340,14 +1373,13 @@ mod tests {
                 .unwrap();
             sidecar(&path, CONTENTS).join(text(&rows[0], 0).unwrap())
         };
-        let revision = db.revision().unwrap();
         let (gone, short) = (named(&db, &large[0].id), named(&db, &large[1].id));
         db.shutdown().unwrap();
         drop(db);
-        fs::remove_file(gone).unwrap();
+        fs::remove_file(&gone).unwrap();
         fs::OpenOptions::new()
             .write(true)
-            .open(short)
+            .open(&short)
             .unwrap()
             .set_len(69_999)
             .unwrap();
@@ -1356,12 +1388,105 @@ mod tests {
         contents.write(b"written before a crash").unwrap().keep();
 
         let mut db = Database::open(&path).unwrap();
-        assert!(db.summary(&large[0].id, None).is_err());
-        assert!(db.summary(&large[1].id, None).is_err());
+        // Nothing is deleted by itself but what never was an entry.
+        assert_eq!(files(&db), 2);
+        assert_eq!(fs::metadata(&short).unwrap().len(), 69_999);
         assert_eq!(bytes(&db, &large[2].id), "c".repeat(70_000).as_bytes());
-        assert_eq!(files(&db), 1);
-        assert_eq!(db.revision().unwrap(), revision + 1);
+        for (lost, letter) in large.iter().zip(["a", "b"]) {
+            db.summary(&lost.id, Some(lost.revision)).unwrap();
+            assert!(db.get(&lost.id, None, None).is_err());
+            // The same content copied again is a new entry, and the lost one is no obstacle.
+            let text = letter.repeat(70_000);
+            db.policy()
+                .map(|it| StorePolicy {
+                    admission: true,
+                    ..it
+                })
+                .and_then(|it| db.apply_policy(it))
+                .unwrap();
+            let expected = db.expect(&Prepared::new("text/plain", text.as_bytes()));
+            assert!(expected.unwrap().is_none());
+            let again = insert(&mut db, text.as_bytes()).unwrap();
+            assert_ne!(again.id, lost.id);
+            assert_eq!(bytes(&db, &again.id), text.as_bytes());
+        }
         db.shutdown().unwrap();
+    }
+
+    /// Damage is told apart from what may pass, and nothing happens to it.
+    #[test]
+    fn a_damaged_history_is_refused_and_left_as_it_is() {
+        let made = tempfile::tempdir().unwrap();
+        let mut db = admitting(&made.path().join("history.db"));
+        for n in 0..300 {
+            insert(&mut db, format!("made-up {n} ").repeat(200).as_bytes()).unwrap();
+        }
+        insert(&mut db, &[b'a'; 70_000]).unwrap();
+        db.shutdown().unwrap();
+        drop(db);
+        type Damage = fn(&Path);
+        let cases: [(&str, Damage); 8] = [
+            ("gone", |it| fs::remove_file(it).unwrap()),
+            ("empty", |it| fs::write(it, b"").unwrap()),
+            ("cut to half a page", |it| {
+                fs::write(it, &fs::read(it).unwrap()[..2048]).unwrap();
+            }),
+            ("cut to a few pages", |it| {
+                fs::write(it, &fs::read(it).unwrap()[..4096 * 5]).unwrap();
+            }),
+            ("other header", |it| {
+                let mut bytes = fs::read(it).unwrap();
+                bytes[..16].fill(b'x');
+                fs::write(it, bytes).unwrap();
+            }),
+            ("zeros", |it| {
+                let length = fs::read(it).unwrap().len();
+                fs::write(it, vec![0; length]).unwrap();
+            }),
+            ("first page", |it| {
+                let mut bytes = fs::read(it).unwrap();
+                bytes[100..4096].fill(0x5a);
+                fs::write(it, bytes).unwrap();
+            }),
+            ("all other pages", |it| {
+                let mut bytes = fs::read(it).unwrap();
+                bytes[4096..].fill(0x5a);
+                fs::write(it, bytes).unwrap();
+            }),
+        ];
+        for (name, damage) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("history.db");
+            let contents = sidecar(&path, CONTENTS);
+            fs::copy(made.path().join("history.db"), &path).unwrap();
+            fs::create_dir(&contents).unwrap();
+            for file in fs::read_dir(made.path().join("history.db-contents")).unwrap() {
+                let file = file.unwrap();
+                fs::copy(file.path(), contents.join(file.file_name())).unwrap();
+            }
+            damage(&path);
+            let before = fs::read(&path).ok();
+            // As the daemon opens it, on a thread, as the engine may panic.
+            let error = crate::history_store::HistoryStore::open(&path);
+            let error = error.err().expect(name);
+            assert_eq!(error.kind, BackendErrorKind::Damaged, "{name}: {error}");
+            assert_eq!(fs::read(&path).ok(), before, "{name}");
+            assert_eq!(fs::read_dir(contents).unwrap().count(), 1, "{name}");
+        }
+        // Whoever wants a new one can have it.
+        for gone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("history.db");
+            admitting(&path).shutdown().unwrap();
+            fs::write(sidecar(&path, CONTENTS).join("made-up"), b"made-up").unwrap();
+            if gone {
+                fs::remove_file(&path).unwrap();
+            }
+            let aside = reset(&path).unwrap().unwrap();
+            assert!(sidecar(&aside, CONTENTS).join("made-up").exists());
+            assert_eq!(aside.exists(), !gone);
+            Database::open(&path).unwrap().shutdown().unwrap();
+        }
     }
 
     #[test]

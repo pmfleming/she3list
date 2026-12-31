@@ -44,6 +44,8 @@ pub enum BackendErrorKind {
     InvalidData,
     OperationFailed,
     Busy,
+    /// What is stored is no history, or not a whole one. Nothing was done to it.
+    Damaged,
 }
 
 impl BackendErrorKind {
@@ -55,6 +57,7 @@ impl BackendErrorKind {
             Self::InvalidData => ErrorCode::InvalidEntry,
             Self::OperationFailed => ErrorCode::OperationFailed,
             Self::Busy => ErrorCode::Busy,
+            Self::Damaged => ErrorCode::HistoryUnavailable,
         }
     }
 }
@@ -95,6 +98,10 @@ impl BackendError {
 
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::new(BackendErrorKind::NotFound, message)
+    }
+
+    pub fn damaged(message: impl Into<String>) -> Self {
+        Self::new(BackendErrorKind::Damaged, message)
     }
 
     pub fn stale(message: impl Into<String>) -> Self {

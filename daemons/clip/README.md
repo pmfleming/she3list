@@ -95,8 +95,22 @@ physical-device power-loss or real-login test.
   disk helps. Archives of `export-history` are the person's own copies, and no wipe touches
   them.
 
-Unknown schemas, foreign files, unsafe paths and corruption fail closed. There is
-no automatic destructive reset and no lossless rollback path. A store of schema 1 or 2 is
+### A damaged history
+
+If the history is found damaged when the daemon starts (an unknown schema, a cut off or
+changed file, or contents without their database), nothing is deleted, replaced or moved, and
+**the daemon runs without a history**: publishing and settings work, nothing is recorded, and
+everything about the history is refused as `history-unavailable` with the reason, also a wipe.
+`settings.get` has it in `retention.error`, subscribers get `unavailable`, and the log says it
+once. This stays so until the person has decided and the daemon starts again; `reset-store`
+moves the damaged store aside. If the database is only busy, or the disk fails to read or
+write, the daemon ends with an error, and systemd starts it again.
+
+What only shows later, in a part of the file that no start reads, is an error of the
+request that needs it. An entry whose content file is missing or was cut short stays in the
+list. It cannot be used, and only the person deletes it.
+
+There is no lossless rollback path. A store of schema 1 or 2 is
 copied into a new one of schema 3 when it is opened, and then removed. `export-history` and `import-history` carry content,
 MIME type and favorites over, but not ids. Newly committed history must
 still survive ordinary restarts.

@@ -10,8 +10,9 @@ checkpoint, and releases ownership. Terminal shutdown failures remain latched.
 The worker uses Turso 0.8.4, syscall I/O, FULL synchronous durability and foreign keys. The
 database and sidecars live inside a private owned directory. The nofollow, single-link owner
 lock remains held until the connection closes. An empty main file with no schema objects (a
-crashed first start) is initialized; unknown identities, modified schemas, and corrupt
-databases fail closed.
+crashed first start) is initialized; unknown identities, modified schemas, corrupt
+databases, and contents without a database are refused as damaged and left as they are. The
+daemon then runs without a history.
 For anything else, `export-history` writes an engine-independent JSON Lines
 archive (0600, never overwriting), `reset-store` moves the store aside without
 deleting it (a later wipe does), and `import-history` re-adds an archive under the current retention
@@ -31,8 +32,8 @@ depends on where it is.
   row.
 * **Deleting:** the row is committed as deleted, then the file is removed. A crash between
   the two leaves a file without a row as well.
-* **At every start** files that no row names are removed, and so are rows whose file is
-  missing or has another length.
+* **At every start** files that no row names are removed, but only if there is a database that
+  could name them. A row whose file is missing or has another length stays, and so does the file.
 * **Reading:** the storage thread only opens the file. The caller reads it once, and a
   deletion meanwhile takes nothing away from that.
 

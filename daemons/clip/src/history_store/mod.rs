@@ -192,7 +192,8 @@ impl HistoryStore {
             .map_err(crate::backend::operation_error)?;
         match initialized
             .recv()
-            .map_err(|_| BackendError::unavailable("History worker failed during startup"))?
+            // The engine may panic over a damaged file.
+            .map_err(|_| BackendError::damaged("History worker failed during startup"))?
         {
             Ok(contents) => Ok(Self {
                 inner: Arc::new(Inner {

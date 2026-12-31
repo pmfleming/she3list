@@ -95,7 +95,11 @@ impl HistoryBackend {
         ))
     }
     pub(super) fn selection_changed(&self) -> BackendResult<()> {
-        self.artifact_registry()?.clear_active_selection()
+        *self
+            .active_artifact
+            .lock()
+            .map_err(|_| super::lock_error())? = None;
+        Ok(())
     }
     pub(super) fn save_image_file(
         &self,

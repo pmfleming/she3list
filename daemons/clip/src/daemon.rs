@@ -288,13 +288,19 @@ async fn emit_event(
 
 /// The whole daemon, from opening the history to closing it, on the session bus and the
 /// socket. Ends in good order once `stop` is ready, and with an error if the history can
-/// no longer be trusted; a restart recovers it.
+/// no longer be trusted; a restart recovers it. One that is damaged at the start is left as
+/// it is, and the daemon runs without.
 ///
 /// `stop` is first looked at when the daemon answers, so it must keep a stop from before.
 pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     let folders = config.clone();
     let opened = tokio::task::spawn_blocking(move || HistoryBackend::open(&folders));
-    let backend = Arc::new(opened.await??);
+    let backend = match opened.await? {
+        Err(damage) if damage.kind == crate::backend::BackendErrorKind::Damaged => {
+            return run_without_history(config, damage, stop).await;
+        }
+        opened => Arc::new(opened?),
+    };
     // Opening/validating storage must finish before capture can be admitted.
     let store_backend = backend.clone();
     let store = tokio::task::spawn_blocking(move || store_backend.store()).await??;
@@ -322,6 +328,24 @@ pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     // and releases the database only after capture has stopped.
     let drained = backend.shutdown().await.map_err(anyhow::Error::from);
     result.and(stopped).and(drained)
+}
+/// The person decides what becomes of a damaged history. Until then it stays as it is, and
+/// nothing is recorded. Whoever asks for the history is told why there is none.
+async fn run_without_history(
+    config: Config,
+    damage: crate::backend::BackendError,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    let backend = Arc::new(HistoryBackend::without_history(&config, &damage));
+    let reason = backend
+        .store()
+        .err()
+        .map_or_else(String::new, |it| it.to_string());
+    tracing::error!(%reason, "clip-daemon starts without a history");
+    let settings = crate::settings::SettingsManager::without_history(config.settings, reason);
+    let api = Arc::new(ApiService::with_settings(backend.clone(), settings));
+    let result = serve(api, config.runtime_dir, stop, std::future::pending()).await;
+    result.and(backend.shutdown().await.map_err(Into::into))
 }
 pub async fn run_with_capture(
     config: Config,

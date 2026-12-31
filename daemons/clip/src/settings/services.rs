@@ -1,4 +1,6 @@
 //! Direct policy access to the embedded store; no external service control.
+use std::borrow::Cow;
+
 use async_trait::async_trait;
 
 use crate::history_store::{HistoryStore, StorePolicy};
@@ -35,15 +37,22 @@ impl PolicyControl for HistoryStore {
     }
 }
 
-pub(super) struct Unavailable;
+/// There is no store, for this reason.
+pub(super) struct Unavailable(pub Cow<'static, str>);
+
+impl Default for Unavailable {
+    fn default() -> Self {
+        Self("History store is unavailable".into())
+    }
+}
 
 #[async_trait]
 impl PolicyControl for Unavailable {
     async fn policy(&self) -> Result<StorePolicy, String> {
-        Err("History store is unavailable".into())
+        Err(self.0.clone().into())
     }
     async fn apply(&self, _: StorePolicy) -> Result<(), String> {
-        Err("History store is unavailable".into())
+        Err(self.0.clone().into())
     }
     async fn close(&self) -> Result<(), String> {
         // API-only fixtures have no attached store to admit writes.

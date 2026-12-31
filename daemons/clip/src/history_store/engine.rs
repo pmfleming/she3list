@@ -30,8 +30,8 @@ impl Engine {
                 .with_io(turso::IoBackend::Syscall)
                 .build(),
         )
-        .map_err(operation_error)?;
-        let conn = database.connect().map_err(operation_error)?;
+        .map_err(engine_error)?;
+        let conn = database.connect().map_err(engine_error)?;
         Ok(Self {
             conn,
             _database: database,
@@ -78,7 +78,7 @@ impl Engine {
 
     pub fn initialize(&self) -> BackendResult<()> {
         self.exec("BEGIN IMMEDIATE", ())?;
-        block_on(self.conn.execute_batch(SCHEMA)).map_err(operation_error)?;
+        block_on(self.conn.execute_batch(SCHEMA)).map_err(engine_error)?;
         self.exec(&format!("PRAGMA application_id={APP_ID}"), ())?;
         self.exec(&format!("PRAGMA user_version={SCHEMA_VERSION}"), ())?;
         self.exec("COMMIT", ()).map(drop)
@@ -144,7 +144,7 @@ impl Engine {
 
     pub fn exec(&self, sql: &str, params: impl IntoParams) -> BackendResult<u64> {
         block_on(async { self.conn.prepare_cached(sql).await?.execute(params).await })
-            .map_err(operation_error)
+            .map_err(engine_error)
     }
 
     pub fn rows(&self, sql: &str, params: impl IntoParams) -> BackendResult<Vec<Row>> {
@@ -157,7 +157,7 @@ impl Engine {
             }
             Ok::<_, turso::Error>(result)
         })
-        .map_err(operation_error)
+        .map_err(engine_error)
     }
 
     pub fn scalar(&self, sql: &str, params: impl IntoParams) -> BackendResult<i64> {
@@ -165,6 +165,17 @@ impl Engine {
         rows.first()
             .ok_or_else(|| invalid_data("Missing history metadata"))
             .and_then(|r| integer(r, 0))
+    }
+}
+
+/// Whether the file is damaged is known only to the engine. It has no name of its own for a
+/// file that was cut off.
+fn engine_error(error: turso::Error) -> BackendError {
+    let message = error.to_string();
+    match error {
+        turso::Error::Corrupt(_) | turso::Error::NotAdb(_) => BackendError::damaged(message),
+        _ if message.contains("short read") => BackendError::damaged(message),
+        _ => operation_error(message),
     }
 }
 
@@ -191,10 +202,10 @@ pub(super) fn in_range<T: TryFrom<i64>>(value: i64) -> BackendResult<T> {
     T::try_from(value).map_err(|_| invalid_data("Stored history value is out of range"))
 }
 pub(super) fn text(row: &Row, index: usize) -> BackendResult<String> {
-    row.get(index).map_err(operation_error)
+    row.get(index).map_err(engine_error)
 }
 pub(super) fn integer(row: &Row, index: usize) -> BackendResult<i64> {
-    row.get(index).map_err(operation_error)
+    row.get(index).map_err(engine_error)
 }
 pub(super) fn unsigned<T: TryFrom<i64>>(row: &Row, index: usize) -> BackendResult<T> {
     in_range(integer(row, index)?)

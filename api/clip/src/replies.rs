@@ -302,6 +302,8 @@ pub enum ErrorCode {
     /// The caller asked for another text meanwhile, so nobody waits for this answer.
     Superseded,
     SearchFailed,
+    /// There is no history to ask, and the message says why. If it is damaged, nothing is
+    /// recorded, and it stays as it is until the person has decided about it.
     HistoryUnavailable,
     OperationUnknown,
     SettingsError,

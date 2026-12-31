@@ -112,9 +112,11 @@ pub struct HistoryBackend {
     transaction: Arc<Mutex<()>>,
     operation_gate: Arc<tokio::sync::Mutex<()>>,
     closed: Arc<AtomicBool>,
-    /// `None` only for a detached backend (tests of operations/selection); it
-    /// never falls back to opening the user's real history.
+    /// `None` if the history is damaged, and for a detached backend (tests of
+    /// operations/selection); it never falls back to opening the user's real history.
     storage: Option<HistoryStore>,
+    /// Why there is no history.
+    damage: Option<Arc<str>>,
     operations: Arc<Operations>,
     active_artifact: Arc<Mutex<Option<PathBuf>>>,
     selection: SelectionService,
@@ -135,6 +137,17 @@ impl HistoryBackend {
         Ok(backend)
     }
 
+    /// For a history that is damaged: everything that needs none works, everything else is
+    /// refused with the reason, and no file of the history is touched.
+    pub fn without_history(config: &Config, damage: &BackendError) -> Self {
+        Self {
+            config: Arc::new(config.clone()),
+            operations: Arc::new(Operations::new(config.image_editor.clone())),
+            damage: Some(damage.to_string().into()),
+            ..Self::default()
+        }
+    }
+
     fn ensure_running(&self) -> BackendResult<()> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(BackendError::unavailable("Clipboard backend is shut down"));
@@ -152,7 +165,10 @@ impl HistoryBackend {
             let _transaction = backend.transaction.lock().map_err(|_| lock_error())?;
             // Worker shutdown closes submissions, drains accepted requests,
             // persists closed admission and checkpoints. It is idempotent.
-            backend.store()?.shutdown()
+            match &backend.storage {
+                Some(store) => store.shutdown(),
+                None => Ok(()),
+            }
         })
         .await
     }
@@ -168,7 +184,12 @@ impl HistoryBackend {
     pub fn store(&self) -> BackendResult<HistoryStore> {
         self.storage
             .clone()
-            .ok_or_else(|| BackendError::unavailable("No history store is attached"))
+            .ok_or_else(|| match &self.damage {
+                Some(damage) => BackendError::damaged(format!(
+                    "The clipboard history is damaged. Nothing is recorded, and nothing was changed: {damage}"
+                )),
+                None => BackendError::unavailable("No history store is attached"),
+            })
     }
 
     fn artifact_registry(&self) -> BackendResult<ArtifactRegistry> {
@@ -427,6 +448,10 @@ impl ClipboardBackend for HistoryBackend {
         }
     }
     fn history_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        if self.damage.is_some() {
+            // It stays as it is, so there is nothing to look for again and again.
+            return Some(tokio::sync::watch::channel(()).1);
+        }
         self.store().ok().map(|store| store.subscribe_changes())
     }
     async fn change_token(&self) -> BackendResult<u64> {
@@ -749,6 +774,31 @@ mod tests {
             backend.change_token().await.unwrap()
         );
         assert!(backend.details(&old.id, 100).await.is_err());
+        backend.shutdown().await.unwrap();
+    }
+
+    /// What needs no history works without one, and what needs it says why there is none.
+    #[tokio::test]
+    async fn a_damaged_history_is_no_reason_not_to_publish() {
+        let damage = BackendError::damaged("made-up damage");
+        let mut backend = HistoryBackend::without_history(&Config::default(), &damage);
+        let recorder = Arc::new(Recorder::default());
+        backend.selection = SelectionService::with_publisher(recorder.clone());
+        let published = backend.publish("text/plain", b"made-up".to_vec(), 1024);
+        assert_eq!(published.await.unwrap().action, "publish");
+        assert_eq!(recorder.0.lock().unwrap().len(), 1);
+        for refused in [
+            backend.change_token().await.map(drop),
+            backend
+                .mutate("", None, BackendMutation::Wipe)
+                .await
+                .map(drop),
+        ] {
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.kind, BackendErrorKind::Damaged);
+            assert!(refused.to_string().contains("made-up damage"), "{refused}");
+        }
+        assert!(!backend.status().await.available);
         backend.shutdown().await.unwrap();
     }
 

@@ -14,7 +14,8 @@ In short:
    namespace. A store directory of its own is not needed.
 4. **One thing has to change to keep a wipe a wipe**: how everything is deleted at once. The
    store does not offer that yet. See [Deleted has to mean deleted](#deleted-has-to-mean-deleted).
-5. **The daemon has to learn to run without its history.** Today it does not start.
+5. **The daemon has to learn to get its history back.** It runs without one already, if that is
+   damaged at the start, but only a new start looks again.
 
 ## Today
 
@@ -112,8 +113,8 @@ Built as described in [the store of today](../src/history_store/README.md#conten
   names it is written, so it needs no temporary name. A name does not tell what is inside, and
   the same content is not stored twice because the digest is looked up first.
 * `match_files` makes rows and files agree at the start. With the store that has to happen
-  **at every `ready` after a pause**. Rows whose file is missing are removed there; that is
-  right as long as the namespace has no snapshots.
+  **at every `ready` after a pause**. A row whose file is missing
+  stays; only a file without a row is removed.
 * The limit of all bytes together stays with the daemon; the store counts rows only.
 
 This also opens the way to handing content to a caller as a path or an open file instead
@@ -136,9 +137,8 @@ nobody cleans up the images in the user's picture folder.
 
 A clipboard history holds passwords and private messages. The store copies the file of a
 namespace every six hours and keeps five copies, unless the namespace asks for none. **Decided:
-the clipboard asks for none.** The setting is `Copies::Never` or `Copies::OnlyDamaged`, which
-keeps a damaged file under another name. **Which of the two is still open and with the
-owner.**
+the clipboard asks for none.** What becomes of a damaged file is asked each time, see below, so
+neither `Copies::Never` nor `Copies::OnlyDamaged` may decide it alone.
 
 Turso does not overwrite what it deletes. The text of a deleted row stays in the unused parts
 of the file until something else is written there; `tests/turso_facts.rs` fails once that
@@ -196,8 +196,10 @@ Settings are in `settings.json`, not in the database, and stay.
 
 ## What must work without the store
 
-**Today nothing does:** if the history cannot be opened, `run` ends and there is no socket.
-That is the largest change in behaviour. It should be:
+If the history is **damaged** at the start, the daemon runs without it today:
+`HistoryBackend::without_history`. If it cannot be opened for another reason, or an uncertain write
+closed it, `run` ends with an error and systemd starts the daemon again. With the store there is no
+new start in between. It should be:
 
 * **Works:** putting text, images and files on the clipboard (`publishText`,
   `publishFiles`, D-Bus `Publish`), also as sensitive content, which never touches the
@@ -225,7 +227,8 @@ In `tests/turso_storage.rs` unless another place is named.
 | Revisions and limits | `favorites_revisions_and_retention_limits_are_transactional` |
 | Only our own images are deleted, also after a restart | `artifact_ownership_references_and_cleanup_survive_restart_and_wipe` |
 | A write that failed leaves nothing | `history_store::database::tests::a_failed_change_keeps_entries_files_counters_and_revision` |
-| Rows and content files agree after a start | `history_store::database::tests::rows_and_files_are_matched_at_the_next_start` |
+| Rows and content files after a start: nothing is deleted but files without a row | `history_store::database::tests::rows_and_files_are_matched_at_the_next_start` |
+| A damaged history is refused, stays as it is, and the daemon runs without | `history_store::database::tests::a_damaged_history_is_refused_and_left_as_it_is`, `history::tests::a_damaged_history_is_no_reason_not_to_publish`, `tests/in_process.rs` |
 | A wipe leaves no byte; a kill in the middle of it, of a deletion or of the takeover leaves all or nothing | all of `tests/turso_wipe.rs` |
 | Pictures made from an entry go with it | `history::mutation::tests::deleting_and_wiping_take_the_pictures_along` |
 | An uncertain write closes the store | `history_store::database::tests::uncertain_transaction_outcomes_fence_until_restart_recovery` |
@@ -242,7 +245,7 @@ These go with the file: `corrupt_and_wrong_identity_files_are_never_reinitialize
 and the test of index plans in `history_store::database::tests`.
 
 Not covered yet, to be written before the move: every point of "Works" above with a store
-that never opens; a store that comes back while the daemon runs, also with recording
+that never opens, of which only publishing and settings are; a store that comes back while the daemon runs, also with recording
 paused; and favorites through export and import into the new store.
 
 ## Decided by the owner (31 December 2026)
@@ -253,11 +256,13 @@ paused; and favorites through export and import into the new store.
   it. The limit of 100,000 entries stays. Built.
 - **Contents above 64 KiB are kept as files** beside the database, with their digest in
   it. Built.
-- **No snapshots for the history**, so a wipe leaves nothing behind. If the file is
-  damaged, the history starts empty. There are none today, and a wipe leaves nothing
-  behind today. The setting comes with the move, and until then a damaged file is refused
-  and `reset-store` starts a new one. A store directory of its own, as this said before, is
+- **No snapshots for the history**, so a wipe leaves nothing behind. There are none
+  today. A store directory of its own, as this said before, is
   not needed: every namespace has a file of its own now.
+- **A damaged history is asked about each time.** Neither deleted nor kept aside by itself:
+  the daemon starts with no history, the panel shows the choice (delete, keep aside, try
+  again), and until then nothing is recorded or replaced. Built is that it starts without one, says
+  why, and touches nothing. The question itself comes with the store.
 - **Nothing is carried over** from the old history, also not the pinned entries. No importer was
   built. What this daemon itself recorded is kept until the move.
 - **Only a wipe cleans.** Deleting one entry or some takes them out of the history, and

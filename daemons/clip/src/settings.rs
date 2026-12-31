@@ -86,7 +86,7 @@ impl SettingsManager {
             path,
             transaction: AsyncMutex::new(()),
             stopping: AtomicBool::new(false),
-            policy: Arc::new(services::Unavailable),
+            policy: Arc::new(services::Unavailable::default()),
             capture: Arc::new(crate::capture::Unavailable),
         }
     }
@@ -124,7 +124,7 @@ impl SettingsManager {
             path: None,
             transaction: AsyncMutex::new(()),
             stopping: AtomicBool::new(false),
-            policy: Arc::new(services::Unavailable),
+            policy: Arc::new(services::Unavailable::default()),
             capture: Arc::new(crate::capture::Unavailable),
         }
     }
@@ -144,6 +144,14 @@ impl SettingsManager {
         Self {
             capture,
             policy: Arc::new(store),
+            ..Self::load(path)
+        }
+    }
+
+    /// For a daemon whose history is damaged. Nothing can be recorded, and `reason` says why.
+    pub(crate) fn without_history(path: Option<PathBuf>, reason: String) -> Self {
+        Self {
+            policy: Arc::new(services::Unavailable(reason.into())),
             ..Self::load(path)
         }
     }
