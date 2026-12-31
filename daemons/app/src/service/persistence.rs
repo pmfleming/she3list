@@ -59,8 +59,9 @@ impl ApplicationService {
     /// it may hold something else now, and store the catalog. `false`: try again later.
     pub(super) async fn settle_persistence(&self) -> bool {
         self.storage.unfence();
-        let state = self.storage.state();
         self.persistence_changes.send_if_modified(|last| {
+            // In here, so that of two who tell it the last one has looked last.
+            let state = self.storage.state();
             let changed = *last != state;
             *last = state;
             changed

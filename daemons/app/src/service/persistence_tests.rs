@@ -603,3 +603,34 @@ async fn a_database_that_comes_back_by_itself_is_read_again() {
         daemon.stop().await;
     }
 }
+
+/// Two tell the shell about the database: the one who is late must not say what was true
+/// before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_messenger_tells_what_is_true_when_it_is_heard() {
+    let directory = tempfile::tempdir().unwrap();
+    let faults = Faults::default();
+    faults.always(Fault::Open);
+    let config = config(directory.path()).with_faults(&faults);
+    let service = ApplicationService::build_with(Storage::start(Some(config)));
+    let changes = service.subscribe_persistence();
+    let messenger = {
+        // Whoever reads the state holds up whoever wants to change it.
+        let reading = changes.borrow();
+        let late = Arc::clone(&service);
+        let messenger = tokio::spawn(async move { late.settle_persistence().await });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!messenger.is_finished());
+        faults.clear();
+        let began = std::time::Instant::now();
+        while service.storage.ready().is_err() {
+            assert!(began.elapsed() < LONG);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(reading);
+        messenger
+    };
+    within(messenger).await.unwrap();
+    assert_eq!(changes.borrow().state, State::Ready);
+    service.shutdown().await;
+}
