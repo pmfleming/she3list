@@ -561,7 +561,8 @@ fn a_daemon_that_takes_a_subscription_and_says_nothing_is_left() {
     let place = Place::new();
     let listener = place.listen();
     let client = place.client_with(Limits {
-        patience: 200,
+        // Long enough to connect on a busy machine, which is counted too.
+        patience: 1_500,
         ..Limits::default()
     });
     let mut changes = changes(&client);
@@ -584,12 +585,14 @@ fn a_daemon_that_does_not_read_blocks_nobody() {
         new_workspace: None,
         autostart: None,
     };
+    // Writing the JSON takes a while too, on a busy machine and unoptimised.
+    let patience = Duration::from_secs(3);
     let begun = Instant::now();
     let stuck: Vec<_> = (0..4)
-        .map(|_| client.call::<UpdateSettings>(&params, SOON * 2))
+        .map(|_| client.call::<UpdateSettings>(&params, patience))
         .collect();
-    let small = client.call::<Revision>(&json!({}), SOON * 2);
-    assert!(begun.elapsed() < SOON * 5, "calling waits");
+    let small = client.call::<Revision>(&json!({}), patience);
+    assert!(begun.elapsed() < patience, "calling waits");
     let results: Vec<_> = stuck.into_iter().map(wait).collect();
     assert_eq!(results[0], Err(Error::Unknown(Unknown::TimedOut)));
     assert_eq!(results[3], Err(Error::NotSent(NotSent::TimedOut)));

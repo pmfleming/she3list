@@ -28,7 +28,7 @@ use app_api::model::ApplicationPage;
 use app_api::params::{OperationStatusParams, QueryParams};
 use app_api::replies::ErrorCode;
 use app_api::{API, SOCKET, stream};
-use client::{Client, Error, NotSent, Options, Presence, Subscription, Update, Why};
+use client::{Client, Error, Limits, NotSent, Options, Presence, Subscription, Update, Why};
 use futures_lite::future::{block_on, or};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
@@ -229,7 +229,12 @@ fn the_real_daemon_comes_goes_and_comes_back() {
     session.install("first");
 
     // The shell is there before the daemon.
-    let (client, work) = Client::new(Options::new(API, session.socket()));
+    // Its daemons live for seconds only, and the pauses would grow with each.
+    let limits = Limits {
+        steady: 500,
+        ..Limits::default()
+    };
+    let (client, work) = Client::new(Options::new(API, session.socket()).limits(limits));
     std::thread::spawn(move || block_on(work));
     let mut changes = client.subscribe(&[stream::APPLICATIONS, stream::OPERATION], Event::parse);
     let away = |why| move |it: &Update<_>| matches!(it, Update::Away(it) if *it == why);
