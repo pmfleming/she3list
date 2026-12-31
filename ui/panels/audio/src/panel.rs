@@ -1431,10 +1431,10 @@ fn walk_key(key: Key) -> Option<Walk> {
 }
 
 /// A key for a level.
-fn level_key(key: Key, far: bool) -> Option<LevelKey> {
+fn level_key(key: Key, fine: bool) -> Option<LevelKey> {
     Some(match key {
-        Key::Up | Key::Right => LevelKey::Step { up: true, far },
-        Key::Down | Key::Left => LevelKey::Step { up: false, far },
+        Key::Up | Key::Right => LevelKey::Step { up: true, fine },
+        Key::Down | Key::Left => LevelKey::Step { up: false, fine },
         Key::Home => LevelKey::Least,
         Key::End => LevelKey::Most,
         Key::Backspace => LevelKey::Back,

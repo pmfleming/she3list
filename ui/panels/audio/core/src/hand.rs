@@ -5,7 +5,7 @@
 //! the last of it is sent when the answer comes. So the daemon never has a queue, and the
 //! last level that was wanted is the last one that is asked for.
 
-use crate::level::{FAR, MOST, STEP, louder, quieter, settable, shorter, typed};
+use crate::level::{FINE, MOST, STEP, louder, quieter, settable, shorter, typed};
 use crate::model::{ANSWER_MS, Doing, Model, SHOW_MS, UnsureLevel};
 use crate::news::Turn;
 use crate::seam::{Kind, Now, Reply, ThingId, Want};
@@ -98,12 +98,12 @@ pub struct Wait {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "desk", derive(Debug))]
 pub enum LevelKey {
-    /// Louder or quieter, by a step or by four.
+    /// Louder or quieter, by 5% or by 1%.
     Step {
         /// Louder.
         up: bool,
         /// With Shift.
-        far: bool,
+        fine: bool,
     },
     /// 0%.
     Least,
@@ -551,13 +551,13 @@ impl Model {
             Some(typed) => typed,
             None => hand.level,
         };
-        let by = |far: bool| if far && self.whole { FAR } else { STEP };
+        let by = |fine: bool| if fine { FINE } else { STEP };
         match key {
             // Louder than it can be set here: it stays as it is. Only a mute ends.
             LevelKey::Step { up: true, .. }
                 if hand.typed.is_none() && from >= MOST && !self.is_quiet(hand.id) => {}
-            LevelKey::Step { up: true, far } => self.move_to(louder(from, by(far)), turn),
-            LevelKey::Step { up: false, far } => self.move_to(quieter(from, by(far)), turn),
+            LevelKey::Step { up: true, fine } => self.move_to(louder(from, by(fine)), turn),
+            LevelKey::Step { up: false, fine } => self.move_to(quieter(from, by(fine)), turn),
             LevelKey::Least => self.move_to(0, turn),
             LevelKey::Most => self.move_to(MOST, turn),
             LevelKey::Digit(digit) => {
@@ -742,7 +742,7 @@ impl Model {
         }
         if let Some(hand) = &self.hand {
             if hand.id == id {
-                self.press(LevelKey::Step { up, far: false }, turn);
+                self.press(LevelKey::Step { up, fine: false }, turn);
                 return;
             }
         }

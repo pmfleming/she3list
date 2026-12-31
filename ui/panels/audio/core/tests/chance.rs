@@ -158,7 +158,7 @@ fn a_touch() -> impl Strategy<Value = Option<Touch>> {
 
 fn a_key() -> impl Strategy<Value = LevelKey> {
     prop_oneof![
-        5 => any::<[bool; 2]>().prop_map(|[up, far]| LevelKey::Step { up, far }),
+        5 => any::<[bool; 2]>().prop_map(|[up, fine]| LevelKey::Step { up, fine }),
         1 => Just(LevelKey::Least),
         1 => Just(LevelKey::Most),
         4 => (0..10u32).prop_map(LevelKey::Digit),

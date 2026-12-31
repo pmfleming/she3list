@@ -200,14 +200,14 @@ pub fn key(m: &mut Model, key: LevelKey) -> Turn {
 pub fn up() -> LevelKey {
     LevelKey::Step {
         up: true,
-        far: false,
+        fine: false,
     }
 }
 
 pub fn down() -> LevelKey {
     LevelKey::Step {
         up: false,
-        far: false,
+        fine: false,
     }
 }
 

@@ -121,9 +121,9 @@ fn the_hand_does_not_lower_what_is_above_100_by_itself() {
         m
     };
     let mut m = held(false);
-    for far in [false, true] {
+    for fine in [false, true] {
         assert_eq!(
-            key(&mut m, LevelKey::Step { up: true, far }),
+            key(&mut m, LevelKey::Step { up: true, fine }),
             Turn::nothing()
         );
     }
@@ -145,6 +145,28 @@ fn the_hand_does_not_lower_what_is_above_100_by_itself() {
         only(&key(&mut held(true), up())).want,
         Want::Level { to, muted }
     );
+}
+
+/// `audio.level.step`: 5%, and 1% with Shift, for every daemon.
+#[test]
+fn a_step_is_5_and_with_shift_1() {
+    for whole in [true, false] {
+        for (up, fine, to) in [
+            (true, false, 65),
+            (false, false, 55),
+            (true, true, 61),
+            (false, true, 59),
+        ] {
+            let mut m = panel_of(State { whole, ..room() });
+            m.take(at(0));
+            let want = only(&key(&mut m, LevelKey::Step { up, fine })).want.clone();
+            match want {
+                Want::Level { to: asked, .. } if whole => assert_eq!(asked, to),
+                Want::Step(by) if !whole => assert_eq!(60 + by, i64::from(to)),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
 }
 
 /// `audio.level.typed`

@@ -648,8 +648,8 @@ fn enter_opens_the_page_then_takes_the_level_and_then_keeps_it() {
 #[test]
 fn escape_gives_the_level_back() {
     let mut desk = Desk::open();
-    desk.keys("alt-t shift-down").wait(200).keys("up").wait(200);
-    assert_eq!(desk.levels(), [65, 70]);
+    desk.keys("alt-t down").wait(200).keys("shift-up").wait(200);
+    assert_eq!(desk.levels(), [80, 81]);
     desk.keys("escape").wait(200);
     assert_eq!((desk.open_field(), desk.levels()), (None, vec![85]));
     assert_eq!(desk.level(SPEAKER), Some(85));
@@ -1208,7 +1208,9 @@ fn todays_daemon_has_steps_and_mutes() {
     assert_eq!(desk.asked(), [("speaker".into(), Want::Step(-5))]);
     desk.wait(200);
     assert_eq!(desk.level(SPEAKER), Some(80));
-    desk.keys("alt-u").wait(500);
+    desk.keys("alt-t shift-up");
+    assert_eq!(desk.asked(), [("speaker".into(), Want::Step(1))]);
+    desk.wait(200).keys("enter alt-u").wait(500);
     assert_eq!(desk.asked(), [("speaker".into(), Want::Mute(true))]);
     desk.choose(MIC).keys("alt-q");
     assert_eq!(desk.says(), "The service gives no level for it");

@@ -182,13 +182,13 @@ that everything on it stays in sight. The hand works on it in the same way.
 | Hand or key | What it does |
 |---|---|
 | Alt T, or Enter on the marked field | Takes the level into the hand. |
-| ← ↓, → ↑ | 5% down, 5% up. With Shift 20%. |
+| ← ↓, → ↑ | 5% down, 5% up. With Shift 1%. |
 | Home, End | 0%, 100%. |
 | digits | Type a level. It is only asked for with Enter. A digit that would lead above 100 begins a new number. |
 | Backspace | Takes the last digit back. |
 | Enter | Keeps it. |
 | Escape, Tab | Bring back what was there, the mute too. The engine tells a panel only that the field was left, not by which of the two keys. |
-| Alt Q, Alt L | 5% down or up, without taking it into the hand. |
+| Alt Q, Alt L | 5% down or up, without taking it into the hand. With Shift the same: the engine does not tell a panel that Shift is held with Alt. |
 | The pointer | Takes the level at the wave under it. It has to be near a wave. Near the bright one, the level does not jump. Pulled far away from the waves, the level is what it was; it goes on when the pointer comes back. |
 
 A level is heard while it is moved. Moving the level of an output or a program ends its
@@ -338,7 +338,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 |---|---|---|
 | `audio.level.unknown` | A level that was not told, or cannot be true, is shown as not known, never as 0. | P |
 | `audio.level.range` | The panel never asks for less than 0% or more than 100%. | P |
-| `audio.level.step` | Louder never makes it quieter and quieter never louder, also above 100%. | P |
+| `audio.level.step` | A step is 5%, and 1% with Shift. Louder never makes it quieter and quieter never louder, also above 100%. | P |
 | `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. | P |
 | `audio.level.hand` | What the daemon tells does not move a level that the hand has moved. One that was only taken follows. | P |
 | `audio.level.back` | Escape asks for the level and the mute that were there before, or for those that somebody else has set since. A level that was above 100% comes back to 100%. | |

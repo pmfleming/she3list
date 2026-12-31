@@ -204,8 +204,11 @@ fn build(scene: &str, instead: Instead, cx: &mut Context<View>) -> View {
         "editing" => {
             view.act(Act::Edit(LEVEL, true), cx);
             // From 85% to 60%.
-            for far in [true, false] {
-                let down = LevelKey::Step { up: false, far };
+            for _ in 0..5 {
+                let down = LevelKey::Step {
+                    up: false,
+                    fine: false,
+                };
                 let panel = view.panel_mut();
                 let now = panel.now();
                 panel.model.level_key(now, down);

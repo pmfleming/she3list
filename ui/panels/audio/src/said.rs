@@ -550,7 +550,7 @@ impl Voice<'_> {
             Why::Shutting => "Shutting already",
             Why::InUse => "In use already",
             Why::NotYet => "The service does not pass this on yet",
-            Why::OnlySteps => "The service only knows steps of 5 yet: use the arrows",
+            Why::OnlySteps => "The service only knows steps yet: use the arrows",
             Why::IsProgram => "A program: Alt E sends it",
             Why::IsMicrophone => "A microphone: Alt W",
             Why::NotBluetooth => "Not a Bluetooth device",
@@ -639,7 +639,7 @@ impl Voice<'_> {
         self.say(match () {
             () if microphone => "How well it hears · or type it",
             () if muted => "Moving it ends the mute",
-            () if !model.whole => "Steps of 5 · heard at once",
+            () if !model.whole => "Steps of 5%, with Shift 1%",
             () if heard => "Heard at once · or type it",
             () => "Nothing plays · or type it",
         })

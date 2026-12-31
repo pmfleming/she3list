@@ -25,7 +25,7 @@ pub enum Why {
     InUse,
     /// The daemon cannot do that yet.
     NotYet,
-    /// The daemon knows only steps of 5.
+    /// The daemon knows only steps.
     OnlySteps,
     /// It is a program. Alt E sends it.
     IsProgram,

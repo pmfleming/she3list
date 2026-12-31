@@ -10,7 +10,7 @@ pub const MOST: u32 = 100;
 /// One step.
 pub const STEP: u32 = 5;
 /// One with Shift.
-pub const FAR: u32 = 20;
+pub const FINE: u32 = 1;
 /// Above this a number is taken for a mistake. `PipeWire` itself goes up to 1000%, but
 /// every mixer ends long before this.
 pub const ODD: i64 = 400;
