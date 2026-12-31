@@ -449,3 +449,19 @@ async fn an_impatient_caller_changes_nothing() {
     let handle = namespace.ready().unwrap();
     assert_eq!(bodies(&handle, "alpha").await, ["old"]);
 }
+
+/// What the tests of services use, many times over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_is_broken_on_demand() {
+    for round in 0..10 {
+        let test = test_store(alpha());
+        let handle = ready(&test.store, "alpha").await;
+        add(&handle, "alpha", "old").await.unwrap();
+        test.store.snapshot().await.result.unwrap();
+        add(&handle, "alpha", "new").await.unwrap();
+        let found = test.break_database("alpha").await;
+        assert_eq!(found.problem, Problem::Damaged, "{round}");
+        let handle = choose(&test.store, "alpha", Request::RestoreSnapshot).await;
+        assert_eq!(bodies(&handle, "alpha").await, ["old"], "{round}");
+    }
+}
