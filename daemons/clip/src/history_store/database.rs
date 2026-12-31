@@ -102,13 +102,21 @@ impl Database {
     fn open_owned(path: &Path, owner: Owner) -> BackendResult<Self> {
         replacement::finish(path)?;
         replacement::begin(path)?;
-        if !exists_unfollowed(path)? && has_parts(path)? {
-            return Err(BackendError::damaged(
-                "The history database is gone, but its contents are there",
-            ));
+        // From the files alone: an engine throws away the log of an empty file. A new history
+        // gets its name only when it is whole, so an empty one never is a new one.
+        let length = length_of(path)?;
+        if length.unwrap_or(0) == 0 {
+            if has_parts(path)? {
+                let what = if length.is_some() { "empty" } else { "gone" };
+                return Err(BackendError::damaged(format!(
+                    "The history database is {what}, but its log or its contents are there"
+                )));
+            }
+            Engine::create(&replacement::begin(path)?)?.close()?;
+            replacement::decide(path)?;
+            replacement::finish(path)?;
         }
-        let (file, created) = open_private(path)?;
-        let empty = !created && file.metadata().map_err(operation_error)?.len() == 0;
+        let (file, _) = open_private(path)?;
         protect_sidecars(path)?;
         let engine = match Engine::connect(path, file) {
             Ok(engine) => engine,
@@ -121,26 +129,9 @@ impl Database {
                 Engine::connect(path, open_private(path)?.0)?
             }
         };
-        // A crash during first start can leave an empty main file, possibly with a
-        // WAL holding only uncommitted frames. With no schema objects it holds no
-        // data, so finish initializing it rather than refusing to start forever.
-        // A non-empty file is never reinitialized, whatever it contains.
-        let fresh =
-            created || (empty && engine.scalar("SELECT count(*) FROM sqlite_schema", ())? == 0);
-        // A wipe removes the contents, and a first start has none.
-        if fresh && has_contents(path)? {
-            return Err(BackendError::damaged(
-                "The history database is empty, but its contents are there",
-            ));
-        }
         // Check identity before executing any schema or policy mutations.
-        if !fresh {
-            engine.identify()?;
-        }
+        engine.identify()?;
         engine.require_durability()?;
-        if fresh {
-            engine.initialize()?;
-        }
         engine.validate_schema()?;
         let mut db = Self {
             engine: Some(engine),
@@ -1108,8 +1099,18 @@ fn has_contents(path: &Path) -> BackendResult<bool> {
 }
 /// Whether there is anything of a history beside the database itself.
 fn has_parts(path: &Path) -> BackendResult<bool> {
-    let log = fs::symlink_metadata(sidecar(path, "-wal"));
-    Ok(log.is_ok_and(|log| log.len() > 0) || has_contents(path)?)
+    let log = |suffix| length_of(&sidecar(path, suffix));
+    Ok(log("-wal")?.is_some_and(|it| it > 0)
+        || log("-journal")?.is_some_and(|it| it > 0)
+        || has_contents(path)?)
+}
+/// How long the file is, if there is one. A link is not followed.
+fn length_of(path: &Path) -> BackendResult<Option<u64>> {
+    match fs::symlink_metadata(path) {
+        Ok(file) => Ok(Some(file.len())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(operation_error(error)),
+    }
 }
 /// Remove everything that [`reset`] has ever moved aside. The first failure is reported, and
 /// the others are removed all the same.
@@ -1413,21 +1414,70 @@ mod tests {
         db.shutdown().unwrap();
     }
 
+    /// Every file in `folder` with its bytes, but for the lock of the owner.
+    fn everything(folder: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut all = std::collections::BTreeMap::new();
+        for file in fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            if path.is_dir() {
+                all.extend(everything(&path));
+                all.insert(path, None);
+            } else if path.extension().is_none_or(|it| it != "lock") {
+                all.insert(path.clone(), Some(fs::read(path).unwrap()));
+            }
+        }
+        all
+    }
+    fn copied(from: &Path, to: &Path) {
+        for (path, bytes) in everything(from) {
+            let to = to.join(path.strip_prefix(from).unwrap());
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            match bytes {
+                Some(bytes) => fs::write(to, bytes).unwrap(),
+                None => fs::create_dir_all(to).unwrap(),
+            }
+        }
+    }
+
     /// Damage is told apart from what may pass, and nothing happens to it.
     #[test]
     fn a_damaged_history_is_refused_and_left_as_it_is() {
         let made = tempfile::tempdir().unwrap();
-        let mut db = admitting(&made.path().join("history.db"));
+        let path = made.path().join("history.db");
+        let mut db = admitting(&path);
         for n in 0..300 {
             insert(&mut db, format!("made-up {n} ").repeat(200).as_bytes()).unwrap();
         }
         insert(&mut db, &[b'a'; 70_000]).unwrap();
         db.shutdown().unwrap();
         drop(db);
+        let mut db = admitting(&path);
+        for n in 0..20 {
+            insert(&mut db, format!("later {n} ").repeat(200).as_bytes()).unwrap();
+        }
+        // As a kill leaves it: what was written last is only in the log.
+        let killed = tempfile::tempdir().unwrap();
+        copied(made.path(), killed.path());
+        assert!(
+            fs::metadata(sidecar(&killed.path().join("history.db"), "-wal"))
+                .unwrap()
+                .len()
+                > 0
+        );
+        db.shutdown().unwrap();
+        drop(db);
         type Damage = fn(&Path);
-        let cases: [(&str, Damage); 8] = [
+        let cases: [(&str, Damage); 10] = [
             ("gone", |it| fs::remove_file(it).unwrap()),
             ("empty", |it| fs::write(it, b"").unwrap()),
+            ("gone, no contents", |it| {
+                fs::remove_file(it).unwrap();
+                fs::remove_dir_all(sidecar(it, CONTENTS)).unwrap();
+            }),
+            ("empty, no contents", |it| {
+                fs::write(it, b"").unwrap();
+                fs::remove_dir_all(sidecar(it, CONTENTS)).unwrap();
+            }),
             ("cut to half a page", |it| {
                 fs::write(it, &fs::read(it).unwrap()[..2048]).unwrap();
             }),
@@ -1454,24 +1504,41 @@ mod tests {
                 fs::write(it, bytes).unwrap();
             }),
         ];
-        for (name, damage) in cases {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("history.db");
-            let contents = sidecar(&path, CONTENTS);
-            fs::copy(made.path().join("history.db"), &path).unwrap();
-            fs::create_dir(&contents).unwrap();
-            for file in fs::read_dir(made.path().join("history.db-contents")).unwrap() {
-                let file = file.unwrap();
-                fs::copy(file.path(), contents.join(file.file_name())).unwrap();
+        for (from, log) in [(&made, false), (&killed, true)] {
+            for (name, damage) in cases {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("history.db");
+                copied(from.path(), dir.path());
+                damage(&path);
+                let before = everything(dir.path());
+                if !log && name.ends_with("no contents") {
+                    // Nothing at all is left that anyone could lose.
+                    Database::open(&path).unwrap().shutdown().unwrap();
+                    continue;
+                }
+                if log && name == "first page" {
+                    // The log has that page too, so nothing is lost.
+                    let db = Database::open(&path).unwrap();
+                    assert_eq!(db.held.regular, 321);
+                    db.engine().unwrap().validate_schema().unwrap();
+                    continue;
+                }
+                for _ in 0..2 {
+                    // As the daemon opens it, on a thread, as the engine may panic.
+                    let opened = crate::history_store::HistoryStore::open(&path);
+                    let after = everything(dir.path());
+                    let changed: Vec<_> = before
+                        .keys()
+                        .chain(after.keys())
+                        .filter(|it| before.get(*it) != after.get(*it))
+                        .collect();
+                    assert!(changed.is_empty(), "{name}, log {log}: {changed:?}");
+                    let error = opened
+                        .err()
+                        .unwrap_or_else(|| panic!("{name}, log {log}: opened"));
+                    assert_eq!(error.kind, BackendErrorKind::Damaged, "{name}: {error}");
+                }
             }
-            damage(&path);
-            let before = fs::read(&path).ok();
-            // As the daemon opens it, on a thread, as the engine may panic.
-            let error = crate::history_store::HistoryStore::open(&path);
-            let error = error.err().expect(name);
-            assert_eq!(error.kind, BackendErrorKind::Damaged, "{name}: {error}");
-            assert_eq!(fs::read(&path).ok(), before, "{name}");
-            assert_eq!(fs::read_dir(contents).unwrap().count(), 1, "{name}");
         }
         // Whoever wants a new one can have it.
         for gone in [false, true] {
