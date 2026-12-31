@@ -212,6 +212,17 @@ Disagreements between the engine and the written design, and places where the en
 
 In Q7, Q12, Q13, Q15, Q17 and Q18 the crate does something else than `kit.js`. In all others it does the same.
 
+### Decided by the owner (31 December 2026)
+
+- **Q4, Escape.** Escape in a panel's list, with nothing open, closes the panel. Escape
+  always leads one step outwards: out of an edit, out of the search, out of the page,
+  out of the panel. This differs from `kit.js`, which does nothing there.
+- **Three contracts the engine broke** (`kit.draft.not_lost`, `kit.focus.in_sight`,
+  `kit.time.cut`): the engine changes in all three. See `SPECS.md`, "Three promises the
+  code does not keep".
+- The other questions of this table are still with the owner. Most can be judged by
+  trying the gallery.
+
 ### Small differences without a rule behind them
 
 - While a panel takes one save after another and the same field is saved twice, `kit.js` ends the look of "queued" at the time of the first save. The crate ends it when the second begins.

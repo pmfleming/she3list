@@ -256,3 +256,16 @@ that never opens; a store that comes back while the daemon runs, also with recor
 paused; a content file that is missing, cut short or without a row; a wipe interrupted
 half way; favorites through export and import into the new store; and the time of a search
 over the largest history that is allowed.
+
+## Decided by the owner (31 December 2026)
+
+- **The full-text index goes.** Search stays a search for a piece of text, with the same
+  results.
+- **Search runs in the background.** It shows the first page at once and goes on behind
+  it. The limit of 100,000 entries stays.
+- **Contents above 64 KiB are kept as files** beside the database, with their digest in
+  it.
+- **No snapshots for the history.** It has a store directory of its own with snapshots
+  off, so a wipe leaves nothing behind. If the file is damaged, the history starts
+  empty.
+- **Nothing is carried over** from the old history, also not the pinned entries.

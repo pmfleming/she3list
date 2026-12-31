@@ -322,3 +322,27 @@ tried on random events in `core/tests/chance.rs`.
 11. **What on a small screen?** With 720 pixels in height the line of time and its two
     buttons lie below the edge until the page is scrolled, because the picture keeps its
     size. Alt T scrolls there by itself. Should the picture shrink?
+
+### Answers of the owner (31 December 2026)
+
+The numbers are those of the questions above. "As built" means nothing changes. The
+full list of decisions is in `docs/decisions.md`.
+
+1. Yes. The media keys act on the player that has the bar. As built.
+2. Remember both, for each player: the pin and the chosen buttons come back when the
+   player starts again. The daemon has to keep them.
+3. "No news" is shown only after the connection to the daemon broke. The daemon sends
+   no sign of life. A panel holds its last data for about a second before it says that
+   the daemon is away.
+4. A stopped player shows as paused. As built.
+5. A player that does not obey gets the line at the bottom. As built.
+6. Yes. The daemon fetches the picture and keeps it; the shell never asks the network.
+   A switch turns this off, and it is on by default.
+7. Alt K stays. As built.
+8. A warning has an amber ground and words in their normal colour, in every panel. The
+   panel's own look for this (`Looks::amber`) goes.
+9. A long title is cut after two lines and shown whole in a tip, in every panel. The
+   shared frame changes to this.
+10. No company marks. A player gets a sign for what it plays. As built.
+11. Yes. On a low screen the picture gets smaller until the line of time and its
+    buttons are in sight without scrolling.

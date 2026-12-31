@@ -355,6 +355,30 @@ program for several processes on one file, and the choice itself (150 lines). Th
 8 % of the code, but the part that is hardest to get right. If the decision is for the
 shared file, about 250 lines go, including the choice.
 
+### What the owner decided (31 December 2026)
+
+**A file for each namespace**, "with the hope to combine them if Turso becomes reliable
+on many writers and many readers". So:
+
+- The layout with a file for each namespace becomes the default.
+- The shared-file layout, its contracts and the canary tests for the engine's faults
+  stay in the repository. A canary fails when a release of the engine mends its fault,
+  which tells how near combining is. No contract is retired.
+- Combining later needs a program that copies every namespace into one file. It is
+  written when the canaries go quiet.
+- Nobody reads a file beside its writer. `nm-daemon debug logs` always asks the daemon;
+  with the daemon stopped there are no logs. For `update`, the observations server
+  does all the writing, and the short-lived commands send to it.
+- The writing connection gets a cache of its own, 64 MiB where a daemon writes large
+  batches; the reading connections keep 1 MiB.
+- A file that cannot be opened is never replaced by the store on its own. The shell
+  tells the person and offers three choices: restore the last snapshot, start with an
+  empty file, or wait.
+- A namespace can do without snapshots. The clipboard uses that, so that a wipe leaves
+  nothing behind; a damaged history then starts empty.
+- Contents above 64 KiB of the clipboard are kept as files beside the database, so its
+  largest entries no longer need one large transaction.
+
 ## Engine versions
 
 - Turso and all its engine crates are pinned to `=0.8.4`; pinning `turso` alone
