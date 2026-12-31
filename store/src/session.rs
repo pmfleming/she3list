@@ -27,7 +27,7 @@ use store_logic::{
     lifecycle::Waiting,
     recovery::{
         About, Action, Begun, Check, Chosen, Damage, EngineRule, MainFile, Request, Session,
-        choice_now, deletes, engine_rule, is_over, on_damage, open_action,
+        choice_now, deletes, deletes_now, engine_rule, is_over, on_damage, open_action,
     },
     snapshot::{Choice, Snapshot, Verdict, choose},
 };
@@ -68,6 +68,14 @@ impl RecoveryRecord {
     }
 }
 
+/// What the latest recovery has kept because a person was told so, although the
+/// namespace may keep nothing by now.
+pub(crate) fn kept_as_told(layout: &Layout) -> io::Result<Vec<PathBuf>> {
+    let last = Report::read_from(layout, &layout.last_recovery())?;
+    let last = last.map(|(report, _)| report).filter(|last| last.stays);
+    Ok(last.map_or_else(Vec::new, |last| last.record.moved_aside))
+}
+
 /// The report of a recovery from its beginning on, with what only the store has
 /// to know to finish it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -79,14 +87,30 @@ struct Report {
     about: Option<Option<Mark>>,
     /// The old database has gone, and the new one is being put in its place.
     placing: bool,
+    /// What the person was told when he chose: the old database is deleted, or
+    /// it is kept under another name. `None`: nobody has chosen.
+    told: Option<bool>,
+    /// The old database is kept because of that, in a namespace that by now may
+    /// keep nothing.
+    stays: bool,
+}
+
+/// What a person has chosen, and what he was told would become of the old
+/// database.
+#[derive(Clone, Copy)]
+struct Chose {
+    request: Request,
+    deletes: bool,
 }
 
 impl Report {
     /// The report of a recovery that begins now, or goes on after the process
     /// that began it was killed.
-    fn begin(layout: &Layout, reason: &str) -> io::Result<Self> {
+    fn begin(layout: &Layout, reason: &str, choice: Option<Chose>) -> io::Result<Self> {
         let mut report = Self::read(layout)?.unwrap_or_default();
         report.placing = false;
+        report.told = choice.map(|choice| choice.deletes);
+        report.record.chosen = choice.map(|choice| choice.request);
         if report.about.is_none() || files::present(&layout.main())? {
             report.about = Some(Mark::of(&layout.main()));
         }
@@ -107,11 +131,18 @@ impl Report {
             ("at_ms", record.at_ms.to_string()),
             ("reason", record.reason.clone()),
         ];
-        for (set, name) in [(self.placing, "placing"), (record.deleted, "deleted")] {
-            if set {
-                lines.push((name, "1".into()));
-            }
+        let set = [
+            (self.placing, "placing"),
+            (self.stays, "stays"),
+            (record.deleted, "deleted"),
+        ];
+        for (_, name) in set.iter().filter(|(set, _)| *set) {
+            lines.push((name, "1".into()));
         }
+        let told = self
+            .told
+            .map(|deletes| if deletes { "deleted" } else { "kept" });
+        lines.extend(told.map(|told| ("told", told.into())));
         if let Some(about) = self.about {
             let mark = about.map_or_else(|| "missing".into(), |mark| mark.to_string());
             lines.push(("about", mark));
@@ -172,6 +203,7 @@ impl Report {
         if self.record.chosen.take().is_none() {
             return Ok(());
         }
+        self.told = None;
         self.keep(layout)
     }
 
@@ -187,11 +219,16 @@ impl Report {
         if !files::present(&begun)? {
             return Ok(());
         }
-        if Self::read(layout)?.is_some_and(|report| report.placing) {
-            fs::rename(&begun, layout.last_recovery())?;
-        } else {
+        match Self::read(layout)?.filter(|report| report.placing) {
+            Some(mut report) => {
+                if report.told == Some(false) && deletes(layout.copies, report.record.chosen) {
+                    report.stays = true;
+                    report.keep(layout)?;
+                }
+                fs::rename(&begun, layout.last_recovery())?;
+            }
             // It ended before it had replaced anything.
-            fs::remove_file(&begun)?;
+            None => fs::remove_file(&begun)?,
         }
         files::sync_directory(&layout.directory)
     }
@@ -227,6 +264,8 @@ impl Report {
                 }
                 "reason" => record.reason = value,
                 "placing" => report.placing = true,
+                "stays" => report.stays = true,
+                "told" => report.told = Some(value == "deleted"),
                 "about" if value == "missing" => report.about = Some(None),
                 "about" => report.about = value.parse().ok().map(Some),
                 "chosen" => {
@@ -420,12 +459,12 @@ fn insist<T>(mut look: impl FnMut() -> Result<T, EngineError>) -> Result<T, Engi
 }
 
 /// Write down that a person is asked, so that nothing is replaced without his
-/// answer after a restart either.
+/// answer after a restart either. Also where damage is always asked about: at
+/// the next start, something else may be laid down.
 pub(crate) fn note_question(layout: &Layout) -> io::Result<()> {
-    let (Damage::StartEmpty, false) = (on_damage(layout.copies), files::present(&layout.asked())?)
-    else {
+    if files::present(&layout.asked())? {
         return Ok(());
-    };
+    }
     let at_ms = files::now_ms().to_string();
     files::write_record(&layout.asked(), &[("at_ms", at_ms)])
 }
@@ -608,9 +647,20 @@ pub(crate) fn open(
         Some(begun) => (begun.record.chosen).map_or(Begun::Unasked, Begun::Chosen),
     };
     // The choice that a replacement carries out, and that the report names.
-    let choice = request
-        .filter(|request| *request != Request::TryAgain)
-        .or_else(|| begun.as_ref().and_then(|begun| begun.record.chosen));
+    let choice = match (
+        request.filter(|request| *request != Request::TryAgain),
+        &begun,
+    ) {
+        (Some(request), _) => Some(Chose {
+            request,
+            deletes: deletes(layout.copies, Some(request)),
+        }),
+        (None, Some(begun)) => begun.record.chosen.map(|request| Chose {
+            request,
+            deletes: deletes_now(begun.told, layout.copies, Some(request)),
+        }),
+        (None, None) => None,
+    };
     let asked = wish.asked || files::present(&layout.asked())?;
     let mut chosen = choice_now(request, asked, earlier, look(layout)?);
     if let (Chosen::Keep, Some(begun)) = (chosen, &begun) {
@@ -768,7 +818,7 @@ pub(crate) fn open(
             Action::Create => container::create(layout)?,
             Action::Restore | Action::StartEmpty => {
                 let done = match action {
-                    Action::Restore => restore(layout, &why, &config.faults),
+                    Action::Restore => restore(layout, &why, choice, &config.faults),
                     _ => {
                         let choice = choice.filter(|_| chosen == Chosen::Empty);
                         start_empty(layout, &why, choice, &config.faults)
@@ -956,19 +1006,23 @@ pub(crate) fn pick(layout: &Layout) -> Result<Picked, EngineError> {
 ///
 /// The process may be killed at any moment. The next one finds what was chosen
 /// and the report of this one, and begins again.
-fn restore(layout: &Layout, reason: &str, faults: &Faults) -> Result<bool, EngineError> {
-    let mut report = Report::begin(layout, reason)?;
+fn restore(
+    layout: &Layout,
+    reason: &str,
+    choice: Option<Chose>,
+    faults: &Faults,
+) -> Result<bool, EngineError> {
+    let mut report = Report::begin(layout, reason, choice)?;
     let picked = pick(layout)?;
     let Some(snapshot) = picked.good else {
         if files::present(&layout.recovering())? {
             // Begun, and impossible to finish: so somebody has to choose again.
             // What was moved has to be in the report all the same.
-            report.record.chosen = None;
+            (report.record.chosen, report.told) = (None, None);
             report.keep(layout)?;
         }
         return Ok(false);
     };
-    report.record.chosen = Some(Request::RestoreSnapshot);
     clear_the_place(layout, &mut report, faults)?;
     for path in &picked.damaged {
         reject_snapshot(layout, &mut report, path)?;
@@ -981,16 +1035,15 @@ fn restore(layout: &Layout, reason: &str, faults: &Faults) -> Result<bool, Engin
     conclude(layout, &report, faults)
 }
 
-/// The same with an empty database. The snapshots stay. `chosen`: what a person
+/// The same with an empty database. The snapshots stay. `choice`: what a person
 /// has asked for, if he has.
 fn start_empty(
     layout: &Layout,
     reason: &str,
-    chosen: Option<Request>,
+    choice: Option<Chose>,
     faults: &Faults,
 ) -> Result<bool, EngineError> {
-    let mut report = Report::begin(layout, reason)?;
-    report.record.chosen = chosen;
+    let mut report = Report::begin(layout, reason, choice)?;
     clear_the_place(layout, &mut report, faults)?;
     report.record.restored_from_ms = None;
     report.record.at_ms = files::now_ms();
@@ -1010,7 +1063,7 @@ fn clear_the_place(
 ) -> Result<(), EngineError> {
     // The rows of a snapshot may name some of them.
     let contents_too = report.record.chosen != Some(Request::RestoreSnapshot);
-    let delete = deletes(layout.copies, report.record.chosen);
+    let delete = deletes_now(report.told, layout.copies, report.record.chosen);
     report.record.deleted |= delete;
     report.keep(layout)?;
     faults.fail(Fault::RecoveryPanicsAtTheStart)?;
@@ -1098,7 +1151,8 @@ mod tests {
                 ..RecoveryRecord::default()
             },
             about: Some(Mark::of(root.path())),
-            placing: false,
+            told: Some(false),
+            ..Report::default()
         };
         report.keep(&layout)?;
         assert_eq!(Report::read(&layout)?, Some(report));

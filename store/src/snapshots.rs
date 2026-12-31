@@ -9,6 +9,7 @@ use crate::{
     error::EngineError,
     faults::{Fault, Faults},
     files::{self, Create, Layout, Lock, SIDE_FILES, beside},
+    session,
 };
 use std::{
     fs, io,
@@ -268,7 +269,8 @@ pub(crate) fn discard(copy: &Path) -> io::Result<()> {
 
 /// The namespace takes no snapshots. Delete those from before that was laid
 /// down, the one that a new engine began with, and, if nothing at all may be
-/// kept, the databases that were set aside.
+/// kept, the databases that were set aside. Only what the latest recovery kept
+/// under this very rule, because a person had been told so before, stays.
 pub(crate) fn forget(layout: &Layout) -> io::Result<()> {
     if layout.copies == Copies::Snapshots {
         return Ok(());
@@ -279,8 +281,11 @@ pub(crate) fn forget(layout: &Layout) -> io::Result<()> {
     discard(&layout.partial_snapshot())?;
     files::remove(&layout.last_snapshot())?;
     if layout.copies == Copies::Never {
+        let promised = session::kept_as_told(layout)?;
         for place in [layout.directory.clone(), layout.snapshots()] {
-            for path in files::set_aside_in(layout, &place)? {
+            let mut found = files::set_aside_in(layout, &place)?;
+            found.retain(|path| !promised.contains(path));
+            for path in found {
                 files::remove_member(&path)?;
             }
         }

@@ -114,6 +114,25 @@ pub fn deletes(copies: Copies, chosen: Option<Request>) -> bool {
     }
 }
 
+/// The same for a replacement that is carried out now. `told`: what the person
+/// who chose it was told, perhaps under another rule.
+#[contract(
+    id = "store.recovery.done_as_told",
+    promise = "Whoever was told that the old database is deleted, or that it is kept, gets exactly that, whatever is laid down by the time it is done.",
+    statement = r#"
+        ∀ (told : Bool) (c : recovery.Copies) (r : Option recovery.Request),
+          recovery.deletes_now (some told) c r = .ok told ∧
+            recovery.deletes_now none c r = recovery.deletes c r
+    "#,
+    tier = T4,
+)]
+pub fn deletes_now(told: Option<bool>, copies: Copies, chosen: Option<Request>) -> bool {
+    match told {
+        Some(told) => told,
+        None => deletes(copies, chosen),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Run the full integrity check, then ask again.
@@ -973,6 +992,22 @@ mod tests {
         for world in seen {
             assert!(world.damaged && !world.begun, "{world:?}");
             assert!(!world.at.contains(&At::Replacing) && !world.at.contains(&At::Using));
+        }
+    }
+
+    #[test]
+    fn what_was_told_is_done() {
+        for copies in KINDS {
+            for chosen in [
+                None,
+                Some(Request::StartEmpty),
+                Some(Request::DeleteAndStartEmpty),
+            ] {
+                assert!(deletes_now(Some(true), copies, chosen));
+                assert!(!deletes_now(Some(false), copies, chosen));
+                let laid_down = deletes(copies, chosen);
+                assert_eq!(deletes_now(None, copies, chosen), laid_down);
+            }
         }
     }
 

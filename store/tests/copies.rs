@@ -1168,3 +1168,81 @@ async fn a_choice_that_has_touched_nothing_is_finished() {
         }
     }
 }
+
+/// The question is open, and the next version of the service lays down another
+/// rule. Whoever was asked has still not answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_outlives_the_rule_it_was_asked_under() {
+    let all = || [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS);
+    for (first, second) in all().flat_map(|first| all().map(move |second| (first, second))) {
+        let case = format!("{first:?}, then {second:?}");
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), first).await;
+        let main = main_file(root.path());
+        damage_file(&main).unwrap();
+        let faults = Faults::default();
+        // Under every rule a person is asked about this.
+        faults.always(Fault::CheckPanics);
+        let store = Store::start(config(root.path()).with_faults(&faults), alpha(first));
+        broken(&store, "alpha").await;
+        assert!(store.shutdown(SOON).await);
+        let before = std::fs::read(&main).unwrap();
+        let store = start(root.path(), alpha(second));
+        let namespace = store.namespace("alpha");
+        until("it is looked at", || {
+            namespace.broken().is_some() || namespace.ready().is_ok()
+        })
+        .await;
+        assert!(namespace.broken().is_some(), "{case}");
+        assert!(std::fs::read(&main).unwrap() == before, "{case}");
+        assert!(store.health().last_recovery.is_none(), "{case}");
+    }
+}
+
+/// The person was told that the old database is kept, or that it is deleted. The
+/// process dies, and the next version has another rule. It does what he was told.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_person_was_told_is_what_is_done() {
+    let empty = Request::StartEmpty;
+    for (first, request, second, deletes) in [
+        (Copies::AskEachTime, empty, Copies::Never, false),
+        (Copies::OnlyDamaged, empty, Copies::Never, false),
+        (Copies::Snapshots, empty, Copies::Never, false),
+        (Copies::Never, empty, Copies::AskEachTime, true),
+        (Copies::Never, empty, Copies::OnlyDamaged, true),
+        (
+            Copies::AskEachTime,
+            Request::DeleteAndStartEmpty,
+            Copies::Snapshots,
+            true,
+        ),
+    ] {
+        for fault in [
+            Fault::RecoveryPanicsAtTheStart,
+            Fault::RecoveryPanicsBetweenFiles,
+            Fault::RecoveryPanicsHalfway,
+            Fault::RecoveryPanicsAtTheEnd,
+        ] {
+            let case = format!("{first:?} {request:?}, then {second:?}, {fault:?}");
+            let root = tempfile::tempdir().unwrap();
+            with_secret(root.path(), first).await;
+            damage_file(&main_file(root.path())).unwrap();
+            chosen_and_killed(root.path(), first, request, fault).await;
+            // Not only until the next start.
+            for number in 0..2 {
+                let store = start(root.path(), alpha(second));
+                let handle = ready(&store, "alpha").await;
+                assert!(bodies(&handle, "alpha").await.is_empty(), "{case}");
+                let health = store.health();
+                let record = health.last_recovery.unwrap();
+                assert_eq!(record.deleted, deletes, "{case}, start {number}");
+                assert_eq!(record.chosen, Some(request), "{case}");
+                assert_eq!(record.moved_aside.is_empty(), deletes, "{case}");
+                let left = holding(root.path(), SECRET);
+                assert_eq!(left.len(), usize::from(!deletes), "{case}, start {number}");
+                assert!(left.iter().all(|path| health.set_aside.contains(path)));
+                assert!(store.shutdown(SOON).await);
+            }
+        }
+    }
+}

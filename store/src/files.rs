@@ -113,7 +113,7 @@ impl Layout {
         self.named("recovering")
     }
     /// Exists from the moment when a person is asked about the database until it
-    /// can be opened again. Only where damage is not always asked about.
+    /// can be opened again.
     pub(crate) fn asked(&self) -> PathBuf {
         self.named("asked")
     }
