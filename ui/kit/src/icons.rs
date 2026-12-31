@@ -3,7 +3,7 @@
 use gpui::{Img, IntoElement, Pixels, Rgba, Styled as _, StyledImage as _, Svg, canvas, img, svg};
 
 use crate::chart::{Mark, Paint, Step, paint, scaled};
-use crate::tokens::Hue;
+use crate::tokens::{Hue, battery};
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 
@@ -64,7 +64,7 @@ impl Fill {
         match self {
             Self::Good => Hue::Sage.rgba(),
             Self::Low => Hue::Sand.rgba(),
-            Self::Critical => gpui::rgba(0xd9a5_9fff),
+            Self::Critical => battery::CRITICAL,
             Self::Quiet => Hue::Stone.rgba(),
         }
     }
@@ -84,12 +84,11 @@ pub struct Cell {
 impl Cell {
     /// On a ground of 32 pixels.
     fn marks(self) -> Vec<Mark> {
-        let flat = |value: u32| Paint::Flat(gpui::rgba(value));
         let high = 20. * f32::from(self.percent.min(100)) / 100.;
         let fill = Paint::Flat(self.fill.ink());
         let mut marks = vec![
-            Mark::Box([11.5, 1.5, 9., 4.], 1.5, flat(0x9a99_9eff)),
-            Mark::Box([6.5, 4., 19., 26.], 4.5, flat(0x4a4f_57ff)),
+            Mark::Box([11.5, 1.5, 9., 4.], 1.5, Paint::Flat(battery::CAP)),
+            Mark::Box([6.5, 4., 19., 26.], 4.5, Paint::Flat(battery::CASE)),
             Mark::Box([9.5, 27. - high, 13., high], high.min(3.) / 2., fill),
         ];
         if self.charges {
@@ -103,7 +102,7 @@ impl Cell {
             let mut steps: Vec<_> = bolt.into_iter().map(Step::Line).collect();
             steps[0] = Step::To(bolt[0]);
             steps.extend([Step::Line((16.5, 15.)), Step::Close]);
-            marks.push(Mark::Fill(steps, flat(0xf4f5_faff)));
+            marks.push(Mark::Fill(steps, Paint::Flat(battery::BOLT)));
         }
         marks
     }

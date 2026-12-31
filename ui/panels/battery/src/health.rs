@@ -4,8 +4,9 @@ use battery_core::seam::Pack;
 use battery_core::show::health;
 use kit::chart::{From, Letters, Mark, Paint, Pen, Wide};
 use kit::theme::mix;
+use kit::tokens::battery::{HOLLOW, ON_CHARGE};
 use kit::tokens::{Hue, Palette};
-use kit::vessel::{HOLLOW, ON_CHARGE, hatched, number};
+use kit::vessel::{hatched, number};
 use kit_core::desk::words::string;
 
 use crate::board::{Cut, GAP, HIGH, Spot, WIDE, in_two, tile, words};

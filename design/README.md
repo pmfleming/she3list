@@ -2,7 +2,7 @@
 
 | Path | What it is |
 |---|---|
-| `tokens.toml` | Colours, type, spacing, corners, elevation, motion and sizes. The only source: `ui/kit/build.rs` generates `kit::tokens` from it. |
+| `tokens.toml` | Colours (also those of a drawn battery), type, spacing, corners, elevation, motion and sizes. The only source: `ui/kit/build.rs` generates `kit::tokens` from it. |
 | `icons/sign/` | Line signs on a 24-unit grid (`left`, `right` and `enter`: 12), stroke 2, for settings and actions. Drawn in the colour of the text beside them. |
 | `icons/art/` | Flat coloured pictures on a 32-unit grid, for things. Drawn as they are. `bud-right` is `bud` mirrored, because GPUI cannot mirror a picture; `blades` is the large fan of the design's gauges, on a grid of its own. |
 | `font/` | Roboto Flex and its licence. |

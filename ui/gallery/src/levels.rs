@@ -12,8 +12,9 @@ use kit::lane::{self, Aside, Handle, Lane, Ruler, like_another};
 use kit::question::{Picture, Piece};
 use kit::seam::Reporter;
 use kit::theme::{mix, palette};
+use kit::tokens::battery::CRITICAL;
 use kit::tokens::{Hue, radius};
-use kit::vessel::{CRITICAL, Level, Stamp, UNIT, Vessel, Zone, unit_in};
+use kit::vessel::{Level, Stamp, UNIT, Vessel, Zone, unit_in};
 use kit::{Art, Cell, Fill, Sign};
 
 use crate::scenes::sheet;
@@ -87,7 +88,7 @@ fn history(id: u32, cx: &App) -> ChartData {
                 name: "15:42".into(),
                 miles: vec![
                     mile((0.57, 20.), Sign::Low, Hue::Sand.rgba(), false),
-                    mile((0.88, 10.), Sign::Critical, CRITICAL.0, false),
+                    mile((0.88, 10.), Sign::Critical, CRITICAL, false),
                     mile((1.07, 4.), Sign::Flake, Hue::Steel.rgba(), true),
                 ],
             }),
@@ -171,13 +172,13 @@ pub fn levels(window: &mut Window, cx: &mut App) -> AnyElement {
             level(22., 326., sand),
             Level {
                 held: true,
-                ..level(10., 424., CRITICAL.0)
+                ..level(10., 424., CRITICAL)
             },
             level(8., 524., steel),
         ],
         zones: vec![
             zone(10., 22., sand, 0.5, 0.42),
-            zone(0., 10., CRITICAL.1, 0.6, 0.5),
+            zone(0., 10., CRITICAL, 0.6, 0.5),
             zone(0., 8., steel, 0.4, 0.75),
             zone(70., 80., Hue::Teal.rgba(), 0.28, 0.),
         ],
@@ -213,7 +214,7 @@ pub fn levels(window: &mut Window, cx: &mut App) -> AnyElement {
         ],
         alarms: vec![
             off(level(20., 326., sand)),
-            off(level(20., 424., CRITICAL.0)),
+            off(level(20., 424., CRITICAL)),
             off(level(4., 524., steel)),
         ],
         shut: Some(90.),

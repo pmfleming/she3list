@@ -7,8 +7,8 @@ use battery_core::show::Band;
 use gpui::Rgba;
 use kit::chart::{From, Letters, Mark, Paint, Pen, Step, Wide, slice};
 use kit::theme::mix;
+use kit::tokens::battery::{CRITICAL, HOLLOW};
 use kit::tokens::{Hue, Palette};
-use kit::vessel::{CRITICAL, HOLLOW};
 use kit::{Art, Sign};
 
 use crate::board::{Spot, WIDE, between, tile, words};
@@ -113,7 +113,7 @@ pub fn ground(voice: Voice, mode: Mode, colours: &Palette, wide: Wide) -> Vec<Ma
     };
     let sand = ink(low.on, Hue::Sand.rgba());
     line(low.at, over_low, Sign::Low, sand, pen(low.on));
-    let red = ink(critical.on, CRITICAL.0);
+    let red = ink(critical.on, CRITICAL);
     line(
         critical.at,
         over_critical,

@@ -15,6 +15,7 @@ use crate::icons::Sign;
 use crate::seam::{Id, Part, Reporter, Spot as On};
 use crate::theme::mix;
 use crate::tokens::Palette;
+use crate::tokens::battery::{HOLLOW, ON_CHARGE};
 
 /// The top of what is inside.
 const TOP: f32 = 40.;
@@ -197,21 +198,6 @@ impl Default for Vessel {
 
 const NUMBER: Letters = Letters::new(34., 650.);
 const SMALL: Letters = Letters::new(18., 650.);
-/// What is inside an empty battery.
-pub const HOLLOW: Rgba = rgb(0x14, 0x16, 0x1b);
-/// Nearly empty: the colour of its level, and of what is under it.
-pub const CRITICAL: (Rgba, Rgba) = (rgb(0xd0, 0x9a, 0x90), rgb(0xc9, 0x8f, 0x86));
-/// Letters on what fills it.
-pub const ON_CHARGE: Rgba = rgb(0x1b, 0x24, 0x30);
-
-const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
-    Rgba {
-        r: r as f32 / 255.,
-        g: g as f32 / 255.,
-        b: b as f32 / 255.,
-        a: 1.,
-    }
-}
 
 fn faded(ink: Rgba, a: f32) -> Rgba {
     Rgba { a, ..ink }

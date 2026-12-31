@@ -7,8 +7,9 @@ use battery_core::model::Model;
 use battery_core::seam::{Does, Mode};
 use kit::Sign;
 use kit::chart::{Area, From, Letters, Mark, Paint, Pen, Wide};
+use kit::tokens::battery::CRITICAL;
 use kit::tokens::{Hue, Palette};
-use kit::vessel::{self, CRITICAL, Level, Stamp, Vessel, Zone as Part};
+use kit::vessel::{self, Level, Stamp, Vessel, Zone as Part};
 
 use crate::board::{Spot, WIDE, between, holds, tile, words};
 use crate::ids::{self, LIMITS, LOW, RESERVE_AT};
@@ -234,7 +235,7 @@ fn vessel(model: &Model, rows: &Rows, high: f32) -> Option<Vessel> {
         }
     };
     part(levels.low.on, critical, low, sand, 0.5, 0.42);
-    part(levels.critical.on, 0., critical, CRITICAL.1, 0.6, 0.5);
+    part(levels.critical.on, 0., critical, CRITICAL, 0.6, 0.5);
     part(hibernates, 0., hibernate, steel, 0.4, 0.75);
     let holds = model.holds().filter(|_| count);
     let holds = holds.map(|(resume, stop)| (resume as f32, stop as f32));
@@ -283,7 +284,7 @@ fn vessel(model: &Model, rows: &Rows, high: f32) -> Option<Vessel> {
     }
     let mut alarms = vec![
         level(Line::Low, sand, levels.low.on, false),
-        level(Line::Critical, CRITICAL.0, levels.critical.on, false),
+        level(Line::Critical, CRITICAL, levels.critical.on, false),
     ];
     if reserve.is_some() {
         alarms.push(level(Line::Hibernate, steel, hibernates, false));
@@ -319,7 +320,7 @@ pub fn ground(voice: Voice, colours: &Palette, wide: Wide) -> Vec<Mark> {
         (Line::Stop, Sign::Stops, "Stop", quiet(Hue::Teal)),
         (Line::Resume, Sign::Bolt, "Resume", quiet(Hue::Sage)),
         (Line::Low, Sign::Low, "Low", Hue::Sand.rgba()),
-        (Line::Critical, Sign::Critical, "Critical", CRITICAL.0),
+        (Line::Critical, Sign::Critical, "Critical", CRITICAL),
         (Line::Hibernate, Sign::Flake, "Hibernate", Hue::Steel.rgba()),
     ];
     for (line, sign, name, ink) in names {

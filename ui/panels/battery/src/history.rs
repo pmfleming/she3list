@@ -11,8 +11,8 @@ use kit::chart::{
     Ahead, Bars, ChartData, From, Joined, Letters, Looked, Margins, Mark, Mile, Paint, Plan,
     Present,
 };
+use kit::tokens::battery::CRITICAL;
 use kit::tokens::{Hue, Palette};
-use kit::vessel::CRITICAL;
 
 use crate::board::{Spot, WIDE, tile, words};
 use crate::ids::MOMENT;
@@ -48,7 +48,7 @@ fn size(voice: Voice) -> (f32, f32) {
 fn sign_of(mile: &Coming, colours: &Palette) -> (Sign, Rgba) {
     match mile.mile {
         Which::Low => (Sign::Low, Hue::Sand.rgba()),
-        Which::Critical => (Sign::Critical, CRITICAL.0),
+        Which::Critical => (Sign::Critical, CRITICAL),
         Which::Hibernate => (Sign::Flake, Hue::Steel.rgba()),
         Which::End => {
             let sign = match mile.percent {
