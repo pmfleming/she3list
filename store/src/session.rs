@@ -67,7 +67,7 @@ impl RecoveryRecord {
     /// The report of a recovery that begins now, or goes on after the process
     /// that began it was killed.
     fn begin(layout: &Layout, reason: &str) -> io::Result<Self> {
-        let mut record = Self::read_from(&layout.recovering())?.unwrap_or_else(|| Self {
+        let mut record = Self::read_begun(layout)?.unwrap_or_else(|| Self {
             reason: reason.to_owned(),
             ..Self::default()
         });
@@ -130,7 +130,10 @@ impl RecoveryRecord {
     fn finish(layout: &Layout) -> io::Result<()> {
         // Also without a report: earlier versions left notes about moves behind.
         files::forget_move(&layout.main())?;
-        files::forget_moves(&layout.snapshots(), &layout.snapshot_prefix())?;
+        // The database is sound, whatever is the matter with their directory.
+        if let Err(error) = files::forget_moves(layout) {
+            tracing::error!(%error, "the snapshots cannot be looked at");
+        }
         let begun = layout.recovering();
         if !files::present(&begun)? {
             return Ok(());
@@ -146,13 +149,31 @@ impl RecoveryRecord {
 
     /// The latest recovery, whichever process did it.
     pub(crate) fn read(layout: &Layout) -> Option<Self> {
-        Self::read_from(&layout.last_recovery()).ok().flatten()
+        let last = Self::read_from(layout, &layout.last_recovery());
+        Some(last.ok()??.0)
     }
 
-    /// `None`: there is none, or it does not say when it was written.
-    fn read_from(path: &Path) -> io::Result<Option<Self>> {
+    /// The report of a recovery that has begun and not ended.
+    fn read_begun(layout: &Layout) -> io::Result<Option<Self>> {
+        let Some((mut record, foreign)) = Self::read_from(layout, &layout.recovering())? else {
+            return Ok(None);
+        };
+        for path in foreign {
+            let path = path.display();
+            tracing::error!(%path, "a report names what the store has not set aside");
+            let more = format!("; its report named {path}, which is not the store's and stays");
+            record.reason.push_str(&more);
+        }
+        Ok(Some(record))
+    }
+
+    /// `None`: there is none, or it does not say when it was written. What was
+    /// moved aside may be deleted later because it is named here, so a path that
+    /// the store itself cannot have written is left out, and returned apart.
+    fn read_from(layout: &Layout, path: &Path) -> io::Result<Option<(Self, Vec<PathBuf>)>> {
         let mut record = Self::default();
         let mut at_ms = None;
+        let mut foreign = Vec::new();
         for (name, value) in files::read_record(path)? {
             match name.as_str() {
                 "at_ms" => at_ms = value.parse().ok(),
@@ -164,12 +185,20 @@ impl RecoveryRecord {
                 "restored_from_ms" => record.restored_from_ms = value.parse().ok(),
                 "last_write_ms" => record.last_write_ms = value.parse().ok(),
                 "deleted" => record.deleted = true,
-                "moved_aside" => record.moved_aside.push(value.into()),
-                "bad_snapshot" => record.bad_snapshots.push(value.into()),
+                "moved_aside" | "bad_snapshot" => {
+                    let named = PathBuf::from(value);
+                    if !files::is_set_aside(layout, &named) {
+                        foreign.push(named);
+                    } else if name == "moved_aside" {
+                        record.moved_aside.push(named);
+                    } else {
+                        record.bad_snapshots.push(named);
+                    }
+                }
                 _ => {}
             }
         }
-        Ok(at_ms.map(|at_ms| Self { at_ms, ..record }))
+        Ok(at_ms.map(|at_ms| (Self { at_ms, ..record }, foreign)))
     }
 }
 
@@ -515,7 +544,7 @@ pub(crate) fn open(
     let alone = session == Session::Exclusive;
     let main = layout.main();
     let begun = if alone {
-        RecoveryRecord::read_from(&layout.recovering())?
+        RecoveryRecord::read_begun(layout)?
     } else {
         None
     };
@@ -548,7 +577,7 @@ pub(crate) fn open(
         finding: Some(Finding {
             problem,
             mark: Mark::of(&main),
-            last_write_ms: RecoveryRecord::read_from(&layout.recovering())
+            last_write_ms: RecoveryRecord::read_begun(layout)
                 .ok()
                 .flatten()
                 .and_then(|begun| begun.last_write_ms)
@@ -945,7 +974,7 @@ fn clear_the_place(
         record.keep(layout, false)
     })?;
     // Whoever began may have been killed before it had said what it moved.
-    for path in files::interrupted_moves(&layout.snapshots(), &layout.snapshot_prefix())? {
+    for path in files::interrupted_moves(layout)? {
         reject_snapshot(layout, record, &path)?;
     }
     faults.fail(Fault::RecoveryPanicsHalfway)
@@ -1023,10 +1052,7 @@ mod tests {
             ..RecoveryRecord::default()
         };
         record.keep(&layout, false)?;
-        assert_eq!(
-            RecoveryRecord::read_from(&layout.recovering())?,
-            Some(record)
-        );
+        assert_eq!(RecoveryRecord::read_begun(&layout)?, Some(record));
         Ok(())
     }
 

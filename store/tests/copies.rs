@@ -952,3 +952,98 @@ async fn a_change_of_mind_deletes_what_was_moved_already() {
         assert!(record.deleted && record.moved_aside.is_empty());
     }
 }
+
+/// A report that names files which the store did not set aside: elsewhere, with
+/// another name, on a way through a link, or a link itself. None of them is
+/// touched, whatever the report says, and the person hears of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_what_the_store_set_aside_is_deleted() {
+    for (copies, request) in [
+        (Copies::Never, None),
+        (Copies::AskEachTime, Some(Request::DeleteAndStartEmpty)),
+    ] {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = elsewhere.path().join("she3list.alpha.db.unreadable-5");
+        let precious = outside.join("precious");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(&precious, "mine").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let main = main_file(root.path());
+        damage_file(&main).unwrap();
+        let inside = |name: &str| {
+            let path = root.path().join(name);
+            std::fs::write(&path, "not the store's").unwrap();
+            path
+        };
+        let others = [
+            inside("letter"),
+            inside("she3list.beta.db.unreadable-5"),
+            inside("she3list.alpha.db.unreadable-5.txt"),
+        ];
+        let link = root.path().join("way");
+        std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+        let linked = root.path().join("she3list.alpha.db.unreadable-6-contents");
+        std::os::unix::fs::symlink(&outside, &linked).unwrap();
+        let own = root.path().join("she3list.alpha.db.unreadable-7");
+        std::fs::write(&own, SECRET).unwrap();
+        let back = root
+            .path()
+            .join("..")
+            .join(elsewhere.path().file_name().unwrap())
+            .join("she3list.alpha.db.unreadable-5");
+        let mut named = vec![
+            outside.clone(),
+            link.join(outside.file_name().unwrap()),
+            back,
+        ];
+        named.extend_from_slice(&others);
+        named.extend([linked, own.clone()]);
+        let mut report = String::from("at_ms=5\nreason=damage\n");
+        for path in &named {
+            report.push_str(&format!("moved_aside={}\n", path.display()));
+        }
+        std::fs::write(root.path().join("she3list.alpha.recovering"), report).unwrap();
+
+        let store = start(root.path(), alpha(copies));
+        if let Some(request) = request {
+            choose(&store, "alpha", request).await;
+        }
+        ready(&store, "alpha").await;
+        assert_eq!(std::fs::read(&precious).unwrap(), b"mine", "{copies:?}");
+        for path in &others {
+            assert!(path.exists(), "{copies:?}: {}", path.display());
+        }
+        assert!(!own.exists(), "{copies:?}");
+        let record = store.health().last_recovery.unwrap();
+        assert!(record.reason.contains("letter"), "{record:?}");
+        assert!(record.deleted && record.moved_aside.is_empty());
+    }
+}
+
+/// The directory of the snapshots is a link to somewhere else. What is there is
+/// not the store's, even if it has the names.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_deleted_through_a_link() {
+    for copies in NO_SNAPSHOTS {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let names = [
+            "she3list.alpha-0000000000005.db",
+            "she3list.alpha-0000000000005.db.unreadable-7",
+        ]
+        .map(|name| elsewhere.path().join(name));
+        for name in &names {
+            std::fs::write(name, "mine").unwrap();
+        }
+        let snapshots = root.path().join("snapshots");
+        let _ = std::fs::remove_dir_all(&snapshots);
+        std::os::unix::fs::symlink(elsewhere.path(), &snapshots).unwrap();
+        let store = start(root.path(), alpha(copies));
+        ready(&store, "alpha").await;
+        for name in &names {
+            assert!(name.exists(), "{copies:?}: {}", name.display());
+        }
+    }
+}

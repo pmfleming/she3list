@@ -127,6 +127,14 @@ impl Layout {
     pub(crate) fn snapshot_prefix(&self) -> String {
         format!("{}-", self.stem())
     }
+    /// What the name of a finished snapshot says between that and its end.
+    pub(crate) fn snapshot_named<'a>(&self, name: &'a str) -> Option<&'a str> {
+        let named = name.strip_prefix(&self.snapshot_prefix())?;
+        let named = named.strip_suffix(".db")?;
+        named
+            .starts_with(|first: char| first.is_ascii_digit())
+            .then_some(named)
+    }
     pub(crate) fn partial_snapshot(&self) -> PathBuf {
         self.plain(&self.snapshots(), "partial.db")
     }
@@ -169,6 +177,18 @@ pub(crate) fn length(path: &Path) -> u64 {
     fs::symlink_metadata(path).map_or(0, |meta| meta.len())
 }
 
+/// What is in a directory of the store: nothing if it is missing. Never through
+/// a link, because then the names in it are not the store's, whatever they look
+/// like.
+pub(crate) fn entries(directory: &Path) -> io::Result<Vec<PathBuf>> {
+    if !present(directory)? {
+        return Ok(Vec::new());
+    }
+    own_directory(directory)?;
+    let entries = fs::read_dir(directory)?;
+    entries.map(|entry| Ok(entry?.path())).collect()
+}
+
 /// Which file has a name, and how it looks. Enough to notice that it was
 /// replaced or changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +223,11 @@ pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(path)?;
+    own_directory(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+fn own_directory(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
         return Err(unsafe_file(
@@ -210,7 +235,7 @@ pub(crate) fn private_directory(path: &Path) -> io::Result<()> {
             "must be a directory owned by this user, not a symlink",
         ));
     }
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -313,6 +338,27 @@ fn aside(main: &Path, stamp: i64, suffix: &str) -> PathBuf {
     beside(main, &format!("{SET_ASIDE}{stamp}{suffix}"))
 }
 
+/// Of what a name is that `aside` has made: of a database or a snapshot.
+fn set_aside_from(name: &str) -> Option<&str> {
+    let (main, rest) = name.rsplit_once(SET_ASIDE)?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let known = digits > 0 && whole_set().any(|suffix| suffix == &rest[digits..]);
+    known.then_some(main)
+}
+
+/// Whether the store itself has given this name to something that it moved
+/// aside for this layout, in the place where it does that. A path that was read
+/// from anywhere is deleted only if this holds. The path is compared as it is
+/// written: nothing is looked up, so no link can lead away from there.
+pub(crate) fn is_set_aside(layout: &Layout, path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let (Some(place), Some(from)) = (path.parent(), name.and_then(set_aside_from)) else {
+        return false;
+    };
+    (place == layout.directory && layout.main().file_name() == Some(from.as_ref()))
+        || (place == layout.snapshots() && layout.snapshot_named(from).is_some())
+}
+
 /// What exists of a set that was moved aside.
 fn set_aside(main: &Path, stamp: i64) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
@@ -328,7 +374,8 @@ fn set_aside(main: &Path, stamp: i64) -> io::Result<Vec<PathBuf>> {
 /// The name of the set whose move was begun and not finished.
 fn begun_move(main: &Path) -> io::Result<Option<i64>> {
     let mut lines = read_record(&beside(main, MOVING))?.into_iter();
-    Ok(lines.find_map(|(name, value)| (name == "stamp").then(|| value.parse().ok())?))
+    let stamp = lines.find_map(|(name, value)| (name == "stamp").then(|| value.parse().ok())?);
+    Ok(stamp.filter(|stamp: &i64| *stamp >= 0))
 }
 
 /// Choose the name of a set, and write it down until all of it has moved. If
@@ -369,29 +416,23 @@ fn move_one(main: &Path, stamp: i64, suffix: &str) -> io::Result<bool> {
     Ok(there)
 }
 
-/// Databases in this directory whose names begin with `prefix` and whose move
-/// has begun and was not finished. It may not even have moved the first file.
-fn begun_moves(directory: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(directory) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        entries => entries?,
+/// Snapshots whose move has begun and was not finished. It may not even have
+/// moved the first file.
+fn begun_moves(layout: &Layout) -> io::Result<Vec<PathBuf>> {
+    let moving = |path: PathBuf| {
+        let name = path.file_name()?.to_str()?.strip_suffix(MOVING)?;
+        layout.snapshot_named(name)?;
+        Some(path.with_file_name(name))
     };
-    let mut found = Vec::new();
-    for entry in entries {
-        let name = entry?.file_name();
-        let name = name.to_str().and_then(|name| name.strip_suffix(MOVING));
-        if let Some(name) = name.filter(|name| name.starts_with(prefix)) {
-            found.push(directory.join(name));
-        }
-    }
-    Ok(found)
+    let all = entries(&layout.snapshots())?;
+    Ok(all.into_iter().filter_map(moving).collect())
 }
 
 /// Those that were moved aside by a process that was killed before it had said
 /// so.
-pub(crate) fn interrupted_moves(directory: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn interrupted_moves(layout: &Layout) -> io::Result<Vec<PathBuf>> {
     let mut found = Vec::new();
-    for path in begun_moves(directory, prefix)? {
+    for path in begun_moves(layout)? {
         if !present(&path)? {
             found.push(path);
         }
@@ -485,22 +526,12 @@ fn may_be_missing(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// Everything that was moved aside, now or earlier: databases, their side files
-/// and snapshots.
-pub(crate) fn all_set_aside(layout: &Layout) -> Vec<PathBuf> {
-    let main = layout.main();
-    let main = main.file_name().unwrap_or_default().to_string_lossy();
-    let own = |path: &PathBuf| {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        name.contains(SET_ASIDE)
-            && (name.starts_with(&*main) || name.starts_with(&layout.snapshot_prefix()))
-    };
-    [layout.directory.clone(), layout.snapshots()]
-        .into_iter()
-        .flat_map(|directory| fs::read_dir(directory).into_iter().flatten())
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(own)
-        .collect()
+/// What was moved aside in one of the two directories where that is done, now or
+/// earlier: databases and their side files, or snapshots.
+pub(crate) fn set_aside_in(layout: &Layout, directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = entries(directory)?;
+    found.retain(|path| is_set_aside(layout, path));
+    Ok(found)
 }
 
 /// A move that was not finished will not be: there is a database again. What
@@ -509,9 +540,9 @@ pub(crate) fn forget_move(main: &Path) -> io::Result<()> {
     remove(&beside(main, MOVING))
 }
 
-/// The same for all of them in this directory.
-pub(crate) fn forget_moves(directory: &Path, prefix: &str) -> io::Result<()> {
-    for path in begun_moves(directory, prefix)? {
+/// The same for the snapshots.
+pub(crate) fn forget_moves(layout: &Layout) -> io::Result<()> {
+    for path in begun_moves(layout)? {
         forget_move(&path)?;
     }
     Ok(())
@@ -827,6 +858,66 @@ mod tests {
         assert!(unheard.is_err() && !present(&main)?);
         assert_eq!((moved(&main)?, moved(&main)?), (first, Vec::new()));
         Ok(())
+    }
+
+    /// Whatever has a name that the store gives, where the store gives it, and
+    /// nothing else.
+    #[test]
+    fn the_store_knows_what_it_has_set_aside() {
+        let layout = |only| Layout {
+            directory: "/data/store".into(),
+            only,
+            copies: Copies::Never,
+            with_contents: true,
+        };
+        for only in [None, Some("alpha")] {
+            let layout = layout(only);
+            let main = layout.main();
+            let snapshot = layout.snapshots().join(format!(
+                "{}0000000000005-before-turso-0.7.0.db",
+                layout.snapshot_prefix()
+            ));
+            for path in [&main, &snapshot] {
+                for suffix in whole_set() {
+                    assert!(is_set_aside(&layout, &aside(path, 5, suffix)));
+                }
+                for wrong in [
+                    "",
+                    "-wal",
+                    ".moving",
+                    ".unreadable-",
+                    ".unreadable--5",
+                    ".unreadable-x",
+                    ".unreadable-5.txt",
+                    ".unreadable-5-walk",
+                    ".unreadable-5/inside",
+                    ".unreadable-5/..",
+                    ".old.unreadable-5",
+                ] {
+                    let path = beside(path, wrong);
+                    assert!(!is_set_aside(&layout, &path), "{}", path.display());
+                }
+            }
+            for (from, to) in [
+                (&main, layout.snapshots()),
+                (&snapshot, "/data/store".into()),
+            ] {
+                let name = aside(from, 5, "");
+                let elsewhere = to.join(name.file_name().expect("a name"));
+                assert!(!is_set_aside(&layout, &elsewhere));
+            }
+            for path in [
+                "/data/store/.unreadable-5",
+                "/data/store/she3list.beta.db.unreadable-5",
+                "/data/store/snapshots/../she3list.alpha.db.unreadable-5",
+                "/data/other/she3list.alpha.db.unreadable-5",
+                "she3list.alpha.db.unreadable-5",
+                "",
+                "/",
+            ] {
+                assert!(!is_set_aside(&layout, path.as_ref()), "{path}");
+            }
+        }
     }
 
     /// The name of a finished move is not given to files that came later.
