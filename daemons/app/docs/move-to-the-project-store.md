@@ -211,6 +211,7 @@ the history has a gap there.
 | A preference with an unknown outcome | `…::an_uncertain_preference_is_answered_as_such_and_read_again` |
 | A gap of several hours | `history::persistence_tests::a_gap_of_hours_is_stored_in_small_transactions`, `…::a_gap_whose_middle_fails_is_completed_later` |
 | A batch for a history that has begun empty since | `…::a_batch_for_a_database_that_is_gone_brings_nothing_of_it_back` |
+| A batch that always fails | `…::a_batch_that_always_fails_does_not_end_the_history` |
 | Unknown outcomes and callers that go away | `…::a_write_with_an_unknown_outcome_is_neither_lost_nor_counted_twice`, `…::a_dropped_write_is_finished_by_the_next_one` |
 | History without the database | `…::without_the_database_nothing_is_recorded_and_the_history_goes_on_afterwards` |
 | Age limits, plans of the queries | `…::retention_deletes_resource_and_energy_rows_that_are_too_old`, `…::range_queries_use_indexes` |

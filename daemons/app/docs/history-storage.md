@@ -116,6 +116,11 @@ whether they are there. If they are not, it makes them anew from what is stored.
 whole values and not increases, so nothing counts twice, and nothing of a file that was
 replaced comes back.
 
+A batch that fails is sent again at each pass, and no new figures are recorded behind it. If
+it failed at least three times in ten minutes or more it is given up, with an error in the
+journal: up to 512 points are lost, and the history goes on. A full disk that is noticed
+sooner costs a gap only.
+
 Without the database measuring goes on and nothing is recorded. `applications.history` and
 `applications.energyOverview` answer `daemon-unavailable` with the reason and never an
 empty history. A wrong window or cursor is a `validation-error`.

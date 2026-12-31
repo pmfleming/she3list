@@ -545,3 +545,31 @@ async fn a_batch_for_a_database_that_is_gone_brings_nothing_of_it_back() -> anyh
     assert_ne!(fixture.sql(epoch).await[0].text(0), old.as_deref());
     Ok(())
 }
+
+/// One batch that the database never takes does not keep everything after it away.
+#[tokio::test]
+async fn a_batch_that_always_fails_does_not_end_the_history() -> anyhow::Result<()> {
+    let (fixture, mut store) = history().await;
+    let t = (now_milliseconds() / 60_000 - 5) * 60_000;
+    store.record("app", t + 1000, 1.0, &usage()).await?;
+    fixture.faults.always(Fault::Write);
+    // Once or twice may be anything, so nothing is given up yet.
+    for _ in 0..2 {
+        assert!(store.flush(true).await.is_err());
+    }
+    assert!(store.sending.is_some());
+    let given_up = async {
+        while store.sending.is_some() {
+            assert!(store.flush(true).await.is_err());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(LONG, given_up).await?;
+    fixture.faults.clear();
+    store.record("app", t + 61_000, 1.0, &usage()).await?;
+    store.flush(true).await?;
+    let page = store.query_window("app", None, None, None, 10).await?;
+    assert_eq!(page.points.len(), 1);
+    assert_eq!(page.points[0].timestamp_ms, t + 61_000);
+    Ok(())
+}
