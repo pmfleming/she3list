@@ -306,6 +306,7 @@ fn line(record: &LogRecord, json: bool) -> String {
         if record.cut {
             value["cut"] = true.into();
         }
+        value.sort_all_objects();
         return value.to_string();
     }
     let mut line = crate::logging::format_record(&Record {

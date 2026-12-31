@@ -192,8 +192,16 @@ fn connect_failure_code(reason: &ConnectFailureReason) -> Result<String> {
     Ok(value.as_str().unwrap_or("unknown").to_string())
 }
 
-fn print_pretty_json<T: Serialize + ?Sized>(value: &T, context: &'static str) -> Result<()> {
-    let text = serde_json::to_string_pretty(value).map_err(|error| {
+fn print_pretty_json(value: &Value, context: &'static str) -> Result<()> {
+    println!("{}", pretty(value, context)?);
+    Ok(())
+}
+
+/// With sorted keys, also in a build whose `serde_json` keeps the order of insertion.
+fn pretty(value: &Value, context: &'static str) -> Result<String> {
+    let mut value = value.clone();
+    value.sort_all_objects();
+    serde_json::to_string_pretty(&value).map_err(|error| {
         DomainError::new(
             ErrorCode::InternalError,
             ErrorOperation::SerializeResponse,
@@ -201,7 +209,20 @@ fn print_pretty_json<T: Serialize + ?Sized>(value: &T, context: &'static str) ->
             format!("{context}: {error}"),
         )
         .with_cause(error.into())
-    })?;
-    println!("{text}");
-    Ok(())
+        .into()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    /// Only a build with `serde_json/preserve_order` can fail here.
+    #[test]
+    fn printed_keys_are_sorted() {
+        let value = json!({"b": [{"d": 1, "c": 2}], "a": null});
+        let text = super::pretty(&value, "a test").unwrap();
+        let compact: String = text.split_whitespace().collect();
+        assert_eq!(compact, r#"{"a":null,"b":[{"c":2,"d":1}]}"#);
+    }
 }
