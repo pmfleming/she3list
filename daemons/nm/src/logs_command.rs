@@ -50,9 +50,12 @@ pub(crate) fn print(
 
     let mut pages = Vec::new();
     let mut left = options.limit;
+    let mut newest = None;
     while left > 0 {
         params.limit = left.min(MAX_LOG_RECORDS);
         let page = daemon.page(&params)?;
+        // Of the first page: the others are older.
+        newest = newest.or(Some(page.newest));
         left -= u32::try_from(page.records.len())?.min(left);
         params.before = page.records.first().map(|record| record.id);
         let last = !page.more || page.records.is_empty();
@@ -61,7 +64,6 @@ pub(crate) fn print(
             break;
         }
     }
-    let mut last = pages.first().and_then(|page| page.last()).map(|it| it.id);
     for page in pages.iter().rev() {
         if !write(page, options.json, output)? {
             return Ok(());
@@ -73,9 +75,10 @@ pub(crate) fn print(
 
     (params.before, params.limit) = (None, MAX_LOG_RECORDS);
     loop {
-        params.after = Some(last.unwrap_or(0));
+        // Also what did not match has been looked at.
+        params.after = Some(newest.unwrap_or(0));
         let page = daemon.page(&params)?;
-        last = page.records.last().map(|it| it.id).or(last);
+        newest = Some(page.newest);
         if !write(&page.records, options.json, output)? {
             return Ok(());
         }

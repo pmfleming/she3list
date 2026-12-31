@@ -412,7 +412,7 @@ pub struct LogsParams {
     /// Only records with this text in the target, message or fields. Case is ignored.
     pub contains: Option<String>,
     /// Only records after the one with this id, the oldest of them first: to follow the
-    /// log, call again with the last id.
+    /// log, call again with the [`newest`](crate::replies::LogPage::newest) of the reply.
     pub after: Option<i64>,
     /// Only records before the one with this id: to go back, call again with the first
     /// id. Not together with `after`.

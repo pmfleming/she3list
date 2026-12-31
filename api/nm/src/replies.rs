@@ -361,6 +361,10 @@ pub struct LogPage {
     /// There are more records in the direction that was asked for: before the first one
     /// here, or after the last one when the call had `after`.
     pub more: bool,
+    /// The id of the newest record that the daemon looked at for this page, whether it
+    /// matched or not; 0 without any. To follow the log, call again with it as `after`.
+    /// Less than the `after` of the call: the log has been started anew, and so have its ids.
+    pub newest: i64,
 }
 
 /// It may name networks, access points and pages. It has no secret.

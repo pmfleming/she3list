@@ -19,12 +19,14 @@ use crate::error::ErrorOperation;
 const APPLICATION_ID: i64 = 0x6e6d_6c67;
 const SCHEMA_VERSION: i64 = 1;
 const RETENTION_MS: i64 = 14 * 24 * 60 * 60 * 1000;
-const MAX_ROWS: i64 = 200_000;
+pub(crate) const MAX_ROWS: i64 = 200_000;
 const PRUNE_INTERVAL_MS: i64 = 60 * 60 * 1000;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// A page is one line on the socket. These count its JSON text.
 const MAX_PAGE_BYTES: usize = 900 * 1024;
 const MAX_RECORD_BYTES: usize = 64 * 1024;
+/// How many ids one step of a reading covers. In between, new records are written.
+const STEP: i64 = 10_000;
 /// JSON writes a control character as six bytes.
 const CUT_MESSAGE_BYTES: usize = 8 * 1024;
 const COLUMNS: &str = "timestamp_ms,run_ms,level,target,message,fields";
@@ -57,6 +59,55 @@ enum From {
     Before(i64),
     /// The oldest after this row.
     After(i64),
+}
+
+/// A page in the making: see [`LogStore::read_on`].
+#[derive(Debug)]
+pub(crate) struct Reading {
+    query: Query,
+    page: LogPage,
+    bytes: usize,
+    started: bool,
+    done: bool,
+}
+
+impl Reading {
+    pub(crate) fn new(query: Query) -> Self {
+        Self {
+            query,
+            page: LogPage {
+                records: Vec::new(),
+                more: false,
+                newest: 0,
+            },
+            bytes: 0,
+            started: false,
+            done: false,
+        }
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// Oldest record first.
+    pub(crate) fn into_page(mut self) -> LogPage {
+        if matches!(self.query.from, From::Before(_)) {
+            self.page.records.reverse();
+        }
+        self.page
+    }
+
+    /// False when the page is full, and the record is one of the next page.
+    fn add(&mut self, record: LogRecord, bytes: usize) -> bool {
+        self.bytes += bytes;
+        self.page.more =
+            self.page.records.len() == self.query.limit as usize || self.bytes > MAX_PAGE_BYTES;
+        if !self.page.more {
+            self.page.records.push(record);
+        }
+        !self.page.more
+    }
 }
 
 impl TryFrom<LogsParams> for Query {
@@ -301,11 +352,24 @@ impl LogStore {
         self.protect_sidecars()
     }
 
-    /// One page, oldest record first.
-    pub(crate) async fn read(&self, query: &Query) -> Result<LogPage> {
-        let (compare, order, row) = match query.from {
-            From::Before(row) => ("<", "DESC", row),
-            From::After(row) => (">", "ASC", row),
+    /// Looks at the next [`STEP`] ids for the page, matching or not, so that a filter
+    /// without a match does not keep the writer from its work.
+    pub(crate) async fn read_on(&self, reading: &mut Reading) -> Result<()> {
+        // Two queries, because the engine finds only a single MIN or MAX by the key.
+        let first = integer(&self.connection, "SELECT COALESCE(MIN(id),0) FROM logs").await?;
+        let last = integer(&self.connection, "SELECT COALESCE(MAX(id),0) FROM logs").await?;
+        let query = &reading.query;
+        let (lowest, highest, order) = match query.from {
+            From::After(row) => {
+                let row = row.max(first - 1);
+                let highest = last.min(row.saturating_add(STEP));
+                (row.saturating_add(1), highest, "ASC")
+            }
+            From::Before(row) => {
+                let row = row.min(last + 1);
+                let lowest = first.max(row.saturating_sub(STEP));
+                (lowest, row.saturating_sub(1), "DESC")
+            }
         };
         // instr() takes the text literally: no wildcard surprises.
         let mut rows = self
@@ -313,25 +377,20 @@ impl LogStore {
             .query(
                 format!(
                     "SELECT id,{COLUMNS} FROM logs \
-                     WHERE id {compare} ?1 AND timestamp_ms >= ?2 AND level <= ?3 \
-                       AND (?4 = '' OR instr(lower(target || ' ' || message || ' ' || fields), ?4) > 0) \
-                     ORDER BY id {order} LIMIT ?5"
+                     WHERE id BETWEEN ?1 AND ?2 AND timestamp_ms >= ?3 AND level <= ?4 \
+                       AND (?5 = '' OR instr(lower(target || ' ' || message || ' ' || fields), ?5) > 0) \
+                     ORDER BY id {order}"
                 ),
                 params_from_iter([
-                    Value::Integer(row),
+                    Value::Integer(lowest),
+                    Value::Integer(highest),
                     Value::Integer(query.since_ms),
                     Value::Integer(query.max_level),
                     Value::Text(query.contains.clone()),
-                    // One more than asked for tells whether there are more.
-                    Value::Integer(i64::from(query.limit) + 1),
                 ]),
             )
             .await?;
-        let mut page = LogPage {
-            records: Vec::new(),
-            more: false,
-        };
-        let mut bytes = 0;
+        let mut full = false;
         while let Some(row) = rows.next().await? {
             let record = Record {
                 timestamp_ms: row.get(1)?,
@@ -341,18 +400,30 @@ impl LogStore {
                 message: row.get(5)?,
                 fields: row.get(6)?,
             };
-            let (record, length) = for_page(row.get(0)?, record)?;
-            bytes += length;
-            page.more = page.records.len() == query.limit as usize || bytes > MAX_PAGE_BYTES;
-            if page.more {
+            let (record, bytes) = for_page(row.get(0)?, record)?;
+            if !reading.add(record, bytes) {
+                full = true;
                 break;
             }
-            page.records.push(record);
         }
-        if matches!(query.from, From::Before(_)) {
-            page.records.reverse();
+        match &mut reading.query.from {
+            From::After(row) => {
+                *row = highest;
+                reading.done = full || highest >= last;
+                // The rest of a full page is looked at with the next one.
+                let shown = reading.page.records.last().filter(|_| full);
+                reading.page.newest = shown.map_or(highest, |it| it.id);
+            }
+            From::Before(row) => {
+                *row = lowest;
+                reading.done = full || lowest <= first;
+                if !reading.started && lowest <= highest {
+                    reading.page.newest = highest;
+                }
+            }
         }
-        Ok(page)
+        reading.started = true;
+        Ok(())
     }
 
     /// Fold the WAL into the database on a clean exit.
@@ -378,11 +449,12 @@ impl LogStore {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{LogStore, MAX_PAGE_BYTES, MAX_ROWS, RETENTION_MS, Record, sidecar};
+    use super::{LogStore, MAX_PAGE_BYTES, MAX_ROWS, RETENTION_MS, Reading, Record, STEP, sidecar};
     use nm_api::params::{LogLevel, LogsParams};
     use nm_api::replies::LogPage;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
+    use std::time::{Duration, Instant};
 
     pub(crate) struct Directory(pub(crate) PathBuf);
     impl Directory {
@@ -421,8 +493,143 @@ pub(crate) mod tests {
         }
     }
 
-    async fn page(store: &LogStore, params: LogsParams) -> LogPage {
-        store.read(&params.try_into().unwrap()).await.unwrap()
+    pub(crate) async fn page(store: &LogStore, params: LogsParams) -> LogPage {
+        steps(store, params).await.0
+    }
+
+    /// The page, and in how many steps it was read.
+    async fn steps(store: &LogStore, params: LogsParams) -> (LogPage, i64) {
+        let mut reading = Reading::new(params.try_into().unwrap());
+        let mut steps = 0;
+        while !reading.is_done() {
+            store.read_on(&mut reading).await.unwrap();
+            steps += 1;
+        }
+        (reading.into_page(), steps)
+    }
+
+    /// The unoptimised engine needs minutes for all rows. The ids go as far with fewer, and a
+    /// reading goes by the ids. The package is tested optimised, with every row.
+    const ROWS: i64 = if cfg!(debug_assertions) {
+        MAX_ROWS / 100
+    } else {
+        MAX_ROWS
+    };
+
+    /// Fills an empty log with ids up to the most rows it keeps.
+    pub(crate) async fn fill(store: &LogStore) {
+        const GAP: i64 = MAX_ROWS / ROWS;
+        let columns = super::COLUMNS;
+        let first = format!("INSERT INTO logs(id,{columns}) VALUES (?,1,1,3,'t','filler','{{}}')");
+        store.connection.execute(first, [GAP]).await.unwrap();
+        let copy = format!(
+            "INSERT INTO logs(id,{columns}) SELECT id + ?,{columns} FROM logs WHERE id <= ?"
+        );
+        let mut rows = 1;
+        while rows < ROWS {
+            let more = rows.min(ROWS - rows);
+            let range = [rows * GAP, more * GAP];
+            store
+                .connection
+                .execute(copy.as_str(), range)
+                .await
+                .unwrap();
+            rows += more;
+        }
+    }
+
+    /// Follows a full log with a filter that nothing matches, as `debug logs --follow` does.
+    #[tokio::test]
+    async fn what_was_looked_at_without_a_match_is_not_looked_at_again() {
+        let directory = Directory::new();
+        let mut store = LogStore::open(&directory.database()).await.unwrap();
+        fill(&store).await;
+        let rare = |after| LogsParams {
+            contains: Some("rare".into()),
+            after,
+            ..everything()
+        };
+        let start = Instant::now();
+        for from in [None, Some(0)] {
+            let (page, steps) = steps(&store, rare(from)).await;
+            assert_eq!((page.records.len(), page.more), (0, false));
+            assert_eq!(
+                (page.newest, steps),
+                (MAX_ROWS, MAX_ROWS / STEP),
+                "{from:?}"
+            );
+        }
+        let searched = start.elapsed() / 2;
+
+        // The best of a few, because a busy machine can hold up any one of them.
+        let mut again = Duration::MAX;
+        for _ in 0..10 {
+            let start = Instant::now();
+            let (page, steps) = steps(&store, rare(Some(MAX_ROWS))).await;
+            again = again.min(start.elapsed());
+            assert_eq!((page.newest, steps), (MAX_ROWS, 1));
+        }
+        println!("all rows: {searched:?}, what is new: {again:?}");
+        assert!(again < searched / 4, "{again:?} of {searched:?}");
+
+        store
+            .append(&[record(2, 3, "a rare one"), record(3, 3, "filler")], 3)
+            .await
+            .unwrap();
+        for from in [Some(MAX_ROWS), Some(0), None] {
+            // A match on the other side of many steps is found all the same.
+            let page = page(&store, rare(from)).await;
+            assert_eq!(page.records.len(), 1, "{from:?}");
+            assert_eq!(page.records[0].id, MAX_ROWS + 1);
+            assert_eq!((page.newest, page.more), (MAX_ROWS + 2, false));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_page_says_up_to_where_it_looked() {
+        let directory = Directory::new();
+        let mut store = LogStore::open(&directory.database()).await.unwrap();
+        for (after, before) in [
+            (None, None),
+            (Some(0), None),
+            (Some(7), None),
+            (None, Some(7)),
+        ] {
+            let params = LogsParams {
+                after,
+                before,
+                ..everything()
+            };
+            assert_eq!(page(&store, params).await.newest, 0, "nothing is there");
+        }
+        let written = [3, 5, 3, 5].map(|level| record(1, level, "it"));
+        store.append(&written, 1).await.unwrap();
+        type Case = (Option<i64>, Option<i64>, u32, i64);
+        let cases: [Case; 11] = [
+            (None, None, 500, 4),
+            (None, None, 1, 4),
+            (None, Some(4), 1, 3),
+            (None, Some(1), 1, 0),
+            (Some(0), None, 1, 1),
+            (Some(0), None, 2, 4),
+            (Some(3), None, 1, 4),
+            (Some(4), None, 1, 4),
+            // Of a log that is gone: these ids are not given yet.
+            (Some(9), None, 1, 4),
+            (Some(i64::MAX), None, 1, 4),
+            (None, Some(i64::MIN), 1, 0),
+        ];
+        for (after, before, limit, newest) in cases {
+            let params = LogsParams {
+                level: LogLevel::Info,
+                after,
+                before,
+                limit,
+                ..everything()
+            };
+            let page = page(&store, params).await;
+            assert_eq!(page.newest, newest, "{after:?} {before:?} {limit}");
+        }
     }
 
     async fn messages(store: &LogStore, params: LogsParams) -> Vec<String> {

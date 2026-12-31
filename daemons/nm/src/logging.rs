@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,7 @@ use nm_api::params::LogsParams;
 use nm_api::replies::LogPage;
 
 use crate::error::{DomainError, ErrorCode, ErrorOperation, ErrorSource};
-use crate::log_store::{LogStore, Query, Record};
+use crate::log_store::{LogStore, Query, Reading, Record};
 
 /// Records waiting for the writer. Logging never blocks the daemon: beyond this
 /// they are counted and dropped.
@@ -33,11 +33,20 @@ const BATCH: usize = 512;
 const BATCH_WAIT: Duration = Duration::from_secs(1);
 /// For a page of the log. A busy disk can take a while.
 const READ_WAIT: Duration = Duration::from_secs(20);
+/// Between two looks whether a full queue has room.
+const ROOM_WAIT: Duration = Duration::from_millis(10);
 
 enum Message {
     Record(Record),
-    Read(Query, SyncSender<Result<LogPage>>),
+    Read(Ask),
     Stop,
+}
+
+/// One step of a reading. The writer does it only while somebody waits for it.
+struct Ask {
+    reading: Reading,
+    until: Instant,
+    reply: SyncSender<Result<Reading>>,
 }
 
 /// Writes out what is still queued when dropped.
@@ -69,13 +78,41 @@ pub struct Logs(SyncSender<Message>);
 impl Logs {
     /// Waits for the page, which also has what was logged just before.
     pub(crate) fn read(&self, params: LogsParams) -> Result<LogPage> {
-        let query = Query::try_from(params)?;
-        let (reply, page) = sync_channel(1);
-        self.0
-            .send(Message::Read(query, reply))
-            .map_err(|_| anyhow!("the log has ended"))?;
-        page.recv_timeout(READ_WAIT)
-            .context("wait for the log database")?
+        self.read_until(params, Instant::now() + READ_WAIT)
+    }
+
+    /// The writer has the records of between two steps in its queue first, so a long
+    /// reading does not make it drop any.
+    fn read_until(&self, params: LogsParams, until: Instant) -> Result<LogPage> {
+        let mut reading = Reading::new(Query::try_from(params)?);
+        while !reading.is_done() {
+            let (reply, answer) = sync_channel(1);
+            self.ask(Ask {
+                reading,
+                until,
+                reply,
+            })?;
+            reading = answer
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .context("wait for the log database")??;
+        }
+        Ok(reading.into_page())
+    }
+
+    fn ask(&self, ask: Ask) -> Result<()> {
+        let until = ask.until;
+        let mut message = Message::Read(ask);
+        loop {
+            match self.0.try_send(message) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Disconnected(_)) => return Err(anyhow!("the log has ended")),
+                Err(TrySendError::Full(_)) if Instant::now() >= until => {
+                    return Err(anyhow!("the log database is too busy"));
+                }
+                Err(TrySendError::Full(back)) => message = back,
+            }
+            std::thread::sleep(ROOM_WAIT);
+        }
     }
 }
 
@@ -195,9 +232,9 @@ impl Sink {
         Self::File(open_default_log_file(fallback).ok())
     }
 
-    fn read(&self, query: &Query, fallback: &Path) -> Result<LogPage> {
+    fn read_on(&self, mut reading: Reading, fallback: &Path) -> Result<Reading> {
         match self {
-            Self::Store(store) => block_on(store.read(query)),
+            Self::Store(store) => block_on(store.read_on(&mut reading)).map(|()| reading),
             Self::File(_) => Err(no_logs(Some(fallback))),
         }
     }
@@ -241,8 +278,8 @@ fn write_records(
             };
             match message {
                 Ok(Message::Record(record)) => batch.push(record),
-                Ok(Message::Read(query, reply)) => {
-                    asked = Some((query, reply));
+                Ok(Message::Read(ask)) => {
+                    asked = Some(ask);
                     break;
                 }
                 Err(RecvTimeoutError::Timeout) => break,
@@ -270,8 +307,8 @@ fn write_records(
         if !batch.is_empty() {
             sink.write(&batch, database, fallback);
         }
-        if let Some((query, reply)) = asked {
-            let _ = reply.send(sink.read(&query, fallback));
+        if let Some(ask) = asked.filter(|ask| Instant::now() < ask.until) {
+            let _ = ask.reply.send(sink.read_on(ask.reading, fallback));
         }
     }
     if let Sink::Store(store) = sink
@@ -453,20 +490,23 @@ fn format_timestamp(timestamp_ms: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{BATCH, format_record, format_timestamp, store_layer};
-    use crate::log_store::tests::{Directory, everything};
-    use crate::log_store::{LogStore, Record};
+    use super::{
+        Ask, BATCH, Logs, Message, QUEUE, Reading, format_record, format_timestamp, store_layer,
+    };
+    use crate::log_store::tests::{Directory, everything, fill, page};
+    use crate::log_store::{LogStore, MAX_ROWS, Record};
     use futures::executor::block_on;
-    use nm_api::params::LogLevel;
+    use nm_api::params::{LogLevel, LogsParams};
     use nm_api::replies::LogRecord;
+    use std::sync::mpsc::sync_channel;
+    use std::time::{Duration, Instant};
     use tracing_subscriber::layer::SubscriberExt;
 
     fn stored(directory: &Directory) -> Vec<LogRecord> {
         let store = block_on(LogStore::open(&directory.database())).unwrap();
-        let mut query = everything();
-        query.after = Some(0);
-        let page = block_on(store.read(&query.try_into().unwrap())).unwrap();
-        page.records
+        let mut params = everything();
+        params.after = Some(0);
+        block_on(page(&store, params)).records
     }
 
     #[test]
@@ -484,6 +524,78 @@ mod tests {
         });
         drop(guard);
         assert!(logs.read(everything()).is_err(), "it has ended");
+    }
+
+    #[test]
+    fn reading_a_full_log_loses_no_record() {
+        let directory = Directory::new();
+        block_on(async { fill(&LogStore::open(&directory.database()).await.unwrap()).await });
+        let fallback = directory.0.join("fallback.log");
+        let (layer, guard) = store_layer(directory.database(), fallback).unwrap();
+        let logs = guard.logs();
+        let nothing = || LogsParams {
+            contains: Some("no such text".into()),
+            after: Some(0),
+            ..everything()
+        };
+        // More than the queue holds, during as many readings as there is time for.
+        let written = 2 * i64::try_from(QUEUE).unwrap();
+        let reader = std::thread::spawn({
+            let logs = logs.clone();
+            move || {
+                let mut slowest = Duration::ZERO;
+                loop {
+                    let start = Instant::now();
+                    let page = logs.read(nothing()).unwrap();
+                    slowest = slowest.max(start.elapsed());
+                    if page.newest >= MAX_ROWS + written {
+                        return slowest;
+                    }
+                }
+            }
+        });
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), || {
+            for index in 0..written {
+                tracing::info!(index, "new");
+                // No faster than the writer, which is slow without optimisation: a page
+                // comes after what was logged before it.
+                if index % 1024 == 0 {
+                    logs.read(everything()).unwrap();
+                }
+            }
+        });
+        let slowest = reader.join().unwrap();
+        assert!(slowest < super::READ_WAIT, "{slowest:?}");
+        let lost = LogsParams {
+            contains: Some("records were dropped".into()),
+            ..everything()
+        };
+        assert_eq!(logs.read(lost).unwrap().records, []);
+    }
+
+    #[test]
+    fn nothing_is_read_for_a_caller_that_has_given_up() {
+        let directory = Directory::new();
+        let fallback = directory.0.join("fallback.log");
+        let (_layer, guard) = store_layer(directory.database(), fallback).unwrap();
+        let (reply, answer) = sync_channel(1);
+        let late = Ask {
+            reading: Reading::new(everything().try_into().unwrap()),
+            until: Instant::now(),
+            reply,
+        };
+        guard.sender.send(Message::Read(late)).unwrap();
+        assert!(answer.recv().is_err(), "it was read all the same");
+        assert!(guard.logs().read(everything()).is_ok());
+    }
+
+    #[test]
+    fn a_full_queue_holds_a_caller_only_until_its_time_is_over() {
+        let (sender, _receiver) = sync_channel(1);
+        sender.send(Message::Stop).unwrap();
+        let until = Instant::now() + Duration::from_millis(50);
+        let error = Logs(sender).read_until(everything(), until).unwrap_err();
+        assert_eq!(error.to_string(), "the log database is too busy");
     }
 
     #[test]

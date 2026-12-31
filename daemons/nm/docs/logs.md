@@ -25,12 +25,14 @@ The method `daemon.logs` gives one page, oldest record first:
 ```
 
 ```json
-{"logs":{"more":true,"records":[{"id":812,"timestamp_ms":1762000000300,"run_ms":1762000000000,
+{"logs":{"more":true,"newest":812,"records":[{"id":812,"timestamp_ms":1762000000300,"run_ms":1762000000000,
   "level":"warn","target":"nm_daemon::connect","message":"…","fields":{"ssid":"Example"},"cut":false}]}}
 ```
 
 - Without a cursor it has the newest records. `before` with the first `id` of a page gives the
-  one before it. `after` with the last `id` gives what came since, which is how to follow.
+  one before it. `after` with `newest` gives what came since, which is how to follow.
+- `newest` is the last record that the daemon looked at, matching or not, so nothing is
+  searched twice. When it is less than your `after`, the log was started anew: begin at 0.
 - `more` says whether there are others in that direction. Go by it and not by the number of
   records: a page has at most 500 and stays below 1 MiB.
 - A record of more than 64 KiB comes without its `fields` and with the first 8 KiB of its
@@ -51,7 +53,8 @@ points and probe URLs, never secrets: redact them before sharing.
 ## Writing
 
 One thread owns the database, and reads it for `daemon.logs` too, so a page has what was
-logged just before. It sleeps until something is logged and writes in
+logged just before. It reads in steps of 10,000 records and writes in between, so a long
+search does not hold it up. It sleeps until something is logged and writes in
 batches of up to a second, so an unclean exit can lose the last second. Logging
 never blocks the daemon: if the queue fills, records are dropped and counted in
 a warning.
