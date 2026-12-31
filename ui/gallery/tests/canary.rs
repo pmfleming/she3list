@@ -13,7 +13,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use gpui::{Font, FontWeight, TextRun, font, px};
+use gpui::{
+    AppContext as _, Context, Entity, Focusable as _, Font, FontWeight, InteractiveElement as _,
+    IntoElement, Modifiers, ParentElement as _, Render, StatefulInteractiveElement as _,
+    Styled as _, TestAppContext, TextRun, Window, div, font, point, px,
+};
+use kit::text_field::TextField;
 
 /// The folder of a package that is part of this build.
 fn package(name: &str) -> PathBuf {
@@ -207,5 +212,93 @@ fn variable_weights_are_still_ignored() {
         width(900.),
         "GPUI applies the weights of a variable font. Load RobotoFlex.ttf in \
          ui/kit/src/assets.rs and delete design/font/instances.sh and what it made"
+    );
+}
+
+#[test]
+fn pictures_cannot_be_mirrored() {
+    let file = package("gpui").join("src/elements/img.rs");
+    lacks(
+        &std::fs::read_to_string(file).unwrap(),
+        &["ransformation"],
+        "delete design/icons/art/bud-right.svg and mirror `Art::Bud` where it is used",
+    );
+}
+
+/// A part of the page, and how often GPUI said that the pointer is on it.
+struct Moving {
+    under_the_pointer: bool,
+    heard: usize,
+}
+
+impl Render for Moving {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let left = if self.under_the_pointer { 0. } else { 200. };
+        let part = div()
+            .id("part")
+            .absolute()
+            .left(px(left))
+            .size(px(50.))
+            .on_hover(cx.listener(|this, on: &bool, _, _| this.heard += usize::from(*on)));
+        div().size_full().child(part)
+    }
+}
+
+/// The engine must hear only of a pointer that moves. What a key scrolls under one
+/// that rests must not speak.
+#[gpui::test]
+fn what_is_drawn_under_a_resting_pointer_is_hovered(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| Moving {
+        under_the_pointer: false,
+        heard: 0,
+    });
+    cx.simulate_mouse_move(point(px(25.), px(25.)), None, Modifiers::none());
+    assert_eq!(view.read_with(cx, |it, _| it.heard), 0);
+    view.update(cx, |it, cx| {
+        it.under_the_pointer = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |it, _| it.heard),
+        1,
+        "GPUI's on_hover waits for the pointer to move. Try it in `Reporter::attach` of \
+         ui/kit/src/seam.rs instead of on_mouse_move, and in `on_hand` of ui/frame"
+    );
+}
+
+/// Two text fields. Any key puts the focus into the second.
+struct Two(Entity<TextField>, Entity<TextField>);
+
+impl Render for Two {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let next = self.1.focus_handle(cx);
+        div()
+            .size_full()
+            .capture_key_down(move |_, window, cx| window.focus(&next, cx))
+            .child(self.0.clone())
+            .child(self.1.clone())
+    }
+}
+
+#[gpui::test]
+fn a_character_goes_to_the_field_that_was_drawn_with_the_focus(cx: &mut TestAppContext) {
+    cx.update(|cx| kit::init(cx).unwrap());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let two = Two(cx.new(TextField::new), cx.new(TextField::new));
+        window.focus(&two.0.focus_handle(cx), cx);
+        two
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("x");
+    let texts = view.read_with(cx, |two, cx| {
+        let text = |field: &Entity<TextField>| field.read(cx).text().to_owned();
+        (text(&two.0), text(&two.1))
+    });
+    assert_eq!(
+        texts,
+        ("x".to_owned(), String::new()),
+        "a character follows the focus at once. Let GPUI bring it to the field instead of \
+         `TextField::take_key` in `on_key` of ui/frame/src/view.rs"
     );
 }

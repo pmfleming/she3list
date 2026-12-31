@@ -8,6 +8,10 @@ layer-shell windows on Hyprland.
 | `design/` | Tokens, icons and the font, and where they come from. |
 | `ui/platform` | Everything between GPUI and Hyprland: bars, panels, the keyboard, global shortcuts, monitors. |
 | `ui/kit` | The components. Plain data in, events out. |
+| `ui/kit-core` | The keyboard engine: every rule about keys, focus, drafts, questions and messages. Pure Rust without dependencies, see its `ENGINE.md`. |
+| `ui/frame` | Joins the two: `PanelView` is a whole panel in the shared frame. |
+| `ui/sample` | A panel about made-up things, in each of the 22 states of the design's shared frame. |
+| `ui/shell` | The shell process, `she3list`: a bar on every monitor, and the sample panel. |
 | `ui/gallery` | Every component in every state with made-up data, the screenshot tests and the canaries. |
 | `ui/nested` | Tests against a real Hyprland that runs without a screen, cut off from the desktop. |
 | `checks/neighbour` | Stands in for the daemons until they are in the workspace. Then delete it. |
@@ -15,15 +19,37 @@ layer-shell windows on Hyprland.
 ## How the pieces fit
 
 ```text
-design/ ──build.rs──► kit ──events──► kit-core (decides) ──plain data──► kit
-                       │
-gallery, shell ────────┼──► platform ──► GPUI, Hyprland
+            keys, presses, texts           inputs
+   GPUI ─────────────────────────► frame ─────────► kit-core (decides)
+    ▲                               │  ◄─────────      │ effects
+    │        plain data             │    state         ▼
+   kit ◄────────────────────────────┘               the panel (sample): its record,
+    ▲                                               its words, its pictures
+    └── design/ by build.rs
+
+shell ──► frame, sample, platform ──► GPUI, Hyprland
+gallery ► kit, sample
 ```
 
 - **The kit does not decide.** It draws what it is given and reports what was
   pressed, pointed at or typed. What a press means, where the focus goes, drafts
-  and modes belong to `kit-core`. `ui/kit/src/seam.rs` lists what has to be
+  and modes belong to `kit-core`. `ui/kit/src/seam.rs` lists what is
   connected, type by type.
+- **The frame does not decide either.** It turns GPUI's events into the engine's
+  inputs and draws the engine's state. If the screen does something the engine did
+  not say, that is a fault in `ui/frame`, and the parity test is there to find it.
+  What it adds is what the engine cannot know: the time, the width of words, code
+  points for bytes, scrolling, and which text box has GPUI's focus.
+- **A panel** implements three traits: the engine's `Host` (draw a state, hear
+  what happened) and `Texts` (its words), and the frame's `Looks` (signs, pictures,
+  the order of its cards). `ui/sample/src/gear.rs` is the example to copy.
+- **The shell runs once** for each compositor. It holds a lock on
+  `$XDG_RUNTIME_DIR/she3list-<display>.lock` for as long as it lives; the system
+  lets go of it whatever way the process ends. A second start says so and ends with
+  status 3. `she3list toggle`, `open`, `close`, `status` and `quit` ask the running one.
+  `status` never tells what was typed.
+- **The daemons are not connected yet.** `ui/shell/src/daemons.rs` says where their
+  typed clients go, and by what way their messages reach a panel.
 - **Nobody takes the keyboard by accident.** A window that wants the keyboard
   needs a `KeyboardPermit`, and that exists only when `SHE3LIST_KEYBOARD=take` is
   set. The unit that starts the finished shell sets it. A program started by hand
@@ -39,7 +65,8 @@ The shell has no tokio in it. Sockets run on GPUI's executors through `async-net
 and `async-io`, which GPUI's Linux layer uses itself. D-Bus is zbus 6 with its own
 runtime (`default-rt`). `platform::events::listen` brings messages to GPUI's
 thread. `ui/gallery/tests/no_tokio.rs` checks the dependency tree of every crate
-here, so a new crate under `ui/` must be added to its list.
+here, so a new crate under `ui/` must be added to its list. It also checks that
+`kit-core` depends on nothing.
 
 The daemons do use tokio, and `cargo build --workspace` merges the features of
 all members. What that does to the shell depends on the crate. Each line was tried
@@ -68,13 +95,15 @@ nix run .#gallery -- frame      # shows one; stop it with Ctrl+C
 ```
 
 The window lets keys and presses through. With `SHE3LIST_KEYBOARD=take` it takes
-the keyboard, and Escape or a press outside closes it.
+the keyboard, and Escape or a press outside closes it. The scenes called `state-…`
+are the sample panel; with the keyboard they can be used, not only looked at.
 
 ## Tests
 
 ```sh
-./dev cargo test -p kit -p platform -p gallery   # everything without a compositor
+./dev cargo test --workspace                     # everything without a compositor
 ./dev cargo build -p gallery --bins --examples
+./dev cargo build -p shell
 nix develop .#nested -c ui/nested/run            # against a nested Hyprland, about a minute
 nix flake check                                  # format, clippy and the tests, as packages
 ```
@@ -85,6 +114,12 @@ The flake builds the dependencies by themselves and keeps them. The first
 
 - **Components** are tested with `#[gpui::test]`: what they report, and all of the
   text field.
+- **Parity** (`ui/frame/tests/parity`) puts a panel into a GPUI window and works it
+  with real keys, a real pointer and GPUI's clock, with the bare engine beside it.
+  After every step both engines must be the same down to their private state, must
+  have told their panel the same things in the same order, and what is drawn must
+  be what the engine says. It runs all tables of `kit-core`'s own checks, a set for
+  the mouse, and random play. A failure names the step.
 - **Screenshots** need no compositor and no graphics card. GPUI draws each scene
   on the processor (Mesa's lavapipe, chosen by the flake) and the test compares it
   with `ui/gallery/pictures`. After a change that is meant to be seen:
@@ -92,9 +127,15 @@ The flake builds the dependencies by themselves and keeps them. The first
   pictures that changed before you commit them. A new Mesa may move a few pixels.
   `nix flake check` has no fonts but ours, so it also finds a character that
   Roboto Flex lacks.
+- **The design's own pictures** cannot be here: its pages were drawn with real data.
+  Whoever has them can compare. `tests/reference.rs` describes the folder.
+  `SHE3LIST_REFERENCE=folder ./dev cargo test -p gallery --test reference -- --nocapture`
+  prints how much of each state differs and draws where, into that folder. Without
+  the variable it says that it was skipped. Keep the folder outside the repository.
 - **Nested tests** use the host's Hyprland binary inside a sandbox with its own
   D-Bus, `/tmp`, processes and network. `ui/nested/run panel text` runs only those
-  two, `STAND=path` tests another build. The driver that types refuses to run
+  two, `STAND=path` tests another build of the stand and `SHE3LIST=path` one of the
+  shell. `shell`, `once` and `shell-looks` test the shell itself. The driver that types refuses to run
   outside the sandbox.
 
 ## Remove when upstream has …
@@ -114,11 +155,14 @@ source or watches its behaviour, so also check that the new thing does what we n
 | Clipping to round corners | `Status::rounded_right` and the frame's own corners in `kit/src/frame.rs` | `clipping_is_square` |
 | Telling an input method that a field is a password | `accepts_text_input` in `kit/src/text_field.rs` switches the method off | `input_methods_are_not_told_about_passwords` |
 | Input methods in its pop-ups | We do not use its pop-ups | `popup.sh` |
+| Hover reports only when the pointer moves | `Reporter::attach` in `kit/src/seam.rs` and `on_hand` in `frame/src/view.rs` | `what_is_drawn_under_a_resting_pointer_is_hovered` |
+| A character for the field that a key has just opened | `TextField::take_key`, called by `on_key` in `frame/src/view.rs` | `a_character_goes_to_the_field_that_was_drawn_with_the_focus` |
+| Mirrored pictures | `design/icons/art/bud-right.svg` | `pictures_cannot_be_mirrored` |
 | A text field, a scrollbar, tabs | `kit/src/{text_field,buffer,scroll,tabs}.rs` | `no_new_elements` |
 
 One thing is Hyprland's: it offers the same global shortcut to two programs and
 sends each press to both, though the protocol promises an error (`shortcuts.sh`,
-"the second copy"). The shell must see to it that it runs once.
+"the second copy"). So the shell sees to it that it runs once (`once.sh`).
 
 These have no test, so look at them when GPUI moves:
 
@@ -126,16 +170,19 @@ These have no test, so look at them when GPUI moves:
   drawn frames (`panel.rs`, `grab.rs`). Otherwise the panel may not get the keyboard.
 - Focus events reach only the active window, so the text field notices by itself
   while drawing that it lost the focus (`was_focused`).
+- A tooltip stands at the pointer. The design has it under the button.
 - GPUI hands over Tab as text when nobody used the key; the field ignores it.
 
 ## Gaps still open
 
 | Gap | What it needs |
 |---|---|
-| Multi-line editor | The buffer handles one line. Needs wrapped layout, moving by line, and scrolling to the caret. Several times the work of the single-line field. |
-| Charts, ring gauges | Nothing in GPUI. Draw with `canvas`, as `Work::Running` does. |
-| Slider, number stepper, segmented choice, icon picker | Not built. Rows, buttons and the scroll area are there to build them from; the seam already has the parts `Less`, `More` and `Option`. |
-| Contents of questions and sheets, toasts | Only the place is there: `Frame::over`. |
+| Closing with Escape from the list | A question for the owner. In the list the engine keeps Escape: it folds the page, and after that does nothing. Only an empty search, or a panel without rows, passes it on to the shell. `shell.sh` has it as a canary. |
+| Multi-line editor | A note is shown in lines, and written on one line with `¶` for the ends. The buffer handles one line. Needs wrapped layout, moving by line, and scrolling to the caret. Several times the work of the single-line field. |
+| Charts | Nothing in GPUI. The fans' curve in `ui/sample/src/vents.rs` is a drawing for that one place. |
+| Toasts on the screen | The kit draws one (`kit/src/toast.rs`). No window shows it yet. |
+| The log of all panels | A panel asks for it with `FrameEvent::OpenLog`; the shell only writes that down. |
+| Telling that a draft was lost | `FrameEvent::DraftLost` reaches the shell, which only writes it down. See question 1 in `ui/kit-core/ENGINE.md`. |
 | Dragging the scrollbar | The design has an indicator only. |
 | Light colours | The design has none. |
 | Input methods that read or delete the text around the caret | GPUI does not pass it on (`input_methods_cannot_see_the_text_around`). |
@@ -158,21 +205,30 @@ any of them; the nested tests cannot provoke them.
 Needs a person at the real keyboard. In a terminal, with a free key:
 
 ```sh
-hyprctl eval 'hl.bind("SUPER + F9", hl.dsp.global("she3list-stand:panel"))'
-SHE3LIST_KEYBOARD=take target/debug/examples/stand run
+./dev cargo build -p shell
+hyprctl eval 'hl.bind("SUPER + F9", hl.dsp.global("she3list:panel"))'
+SHE3LIST_KEYBOARD=take target/debug/she3list
 ```
 
-The panel now takes the keyboard while it is open. Escape closes it.
+A strip with one button now lies over the lower edge of every monitor, and over a
+bar that is there. It moves no window. The panel takes the keyboard while it is
+open. A press outside closes it; so does Escape in the empty search (press Up on
+the first row to get there).
 
-1. Type with the real keyboard, also dead keys and an input method if you use one.
-2. Press outside. The window there gets the keyboard back.
-3. Plug a monitor in and out. It gets a bar, and loses it.
-4. Plug a mouse in. Its first press counts.
-5. Lock and unlock the screen. The bar still answers, and `top` shows the program idle.
-6. Suspend and wake. Look for black or garbled windows.
-7. Look at the text at the laptop's own scale.
+1. Work the sample panel by keyboard alone. `ui/kit-core/ENGINE.md` has the rules,
+   and its section 14 the questions that only its owner can answer by trying.
+2. Type with the real keyboard, also dead keys and an input method if you use one.
+3. Press outside. The window there gets the keyboard back.
+4. Plug a monitor in and out. It gets a bar, and loses it.
+5. Plug a mouse in. Its first press counts.
+6. Lock and unlock the screen. The bar still answers, and `top` shows the program idle.
+7. Suspend and wake. Look for black or garbled windows.
+8. Look at the text at the laptop's own scale.
+9. Pull the sliders with the mouse and the touchpad, and turn the wheel over lists.
+10. Hold Alt: the keys light up, and go out when it is let go or another window is
+    chosen.
 
-Then `target/debug/examples/stand quit` and
+Then `target/debug/she3list quit` and
 `hyprctl eval 'hl.unbind("SUPER + F9")'`.
 
 ## Upgrading
@@ -183,8 +239,9 @@ and `flake.lock` record what was built.
 ```sh
 nix flake update                   # the newest stable Rust, Hyprland tools, Mesa
 ./dev cargo update                 # the newest versions the requirements allow
-./dev cargo test -p kit -p platform -p gallery --no-fail-fast
+./dev cargo test --workspace --no-fail-fast
 ./dev cargo build -p gallery --bins --examples
+./dev cargo build -p shell
 nix develop .#nested -c ui/nested/run
 ```
 
@@ -198,6 +255,7 @@ What a failure means:
 | Compiling `platform` | GPUI's window or platform interface changed. |
 | Compiling `kit` | GPUI's elements, text or input handling changed. |
 | `canary`, or a nested check called "canary" | Good news: a workaround has become unnecessary. |
+| `parity` | The way of an event from GPUI to the engine changed, or what is drawn after it. |
 | `screenshots` | Something looks different. Compare the pictures in `target/tmp/gallery`. |
 | `no_tokio` | A dependency brought tokio in. |
 | `bus` with `--workspace` only | A daemon's features reached the shell's zbus. |
