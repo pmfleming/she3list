@@ -237,7 +237,8 @@ enum Hit {
 }
 /// What the files say about putting a new database into the place of the old one.
 fn replacing(history: &Path) -> Hit {
-    if history.join("history.db-ready").exists() {
+    let decided = ["history.db-ready", "history.db-wiped"];
+    if decided.iter().any(|it| history.join(it).exists()) {
         Hit::Decided
     } else if history.join("history.db-new").exists() {
         Hit::Begun

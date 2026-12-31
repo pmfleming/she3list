@@ -140,7 +140,7 @@ impl Old {
         // Closed before the exchange: the engine must not hold the old file any longer.
         drop(self);
         new.close()?;
-        let decided = replacement::decide(path);
+        let decided = replacement::decide(path, replacement::READY);
         if decided
             .as_ref()
             .map_or_else(BackendError::is_uncertain, |()| true)

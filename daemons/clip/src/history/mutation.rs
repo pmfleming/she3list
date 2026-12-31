@@ -8,7 +8,9 @@ use super::{
     run_blocking,
 };
 use crate::{
-    backend::{BackendResult, EntryTarget, invalid_data as invalid_entry, operation_error},
+    backend::{
+        BackendError, BackendResult, EntryTarget, invalid_data as invalid_entry, operation_error,
+    },
     model::{EntryKind, OperationResult, status},
     selection::{effective_limit, read_path, validate_size},
 };
@@ -240,15 +242,31 @@ impl HistoryBackend {
         self.searches().last.clear();
         let wiped = self.store()?.wipe();
         self.searches().last.clear();
-        // These files have parts of the history too, so they go whatever became of the store.
-        // What cannot be removed now is tried again at the next start.
-        let cleaned = cleanup(self, ArtifactRegistry::clear_all).map_err(|error| {
-            operation_error(format!(
-                "The history is wiped, but files made from it are left: {error}"
-            ))
-        });
-        wiped.and(cleaned)?;
-        Ok(crate::model::completed("wipe", "Clipboard history cleared"))
+        let (mut left, unfinished) = match wiped {
+            Ok(left) => (left, None),
+            Err(error) if error.is_uncertain() => (Vec::new(), Some(error)),
+            // The history is as it was, so everything made from it stays too.
+            Err(error) => return Err(error),
+        };
+        // These files have parts of the history too. What cannot be removed now is tried again
+        // at the next start.
+        if let Err(error) = cleanup(self, ArtifactRegistry::clear_all) {
+            left.push(format!("A file made from the history is left: {error}"));
+        }
+        let left = (!left.is_empty()).then(|| left.join(". "));
+        if let Some(error) = unfinished {
+            return Err(BackendError::uncertain(match left {
+                Some(left) => format!("{error}. {left}"),
+                None => error.to_string(),
+            }));
+        }
+        let message = match left {
+            Some(_) => "The history is wiped, but not everything of it is gone",
+            None => "Clipboard history cleared",
+        };
+        let mut result = crate::model::completed("wipe", message);
+        result.warning = left;
+        Ok(result)
     }
 }
 /// Remove the thumbnails, the staged pictures, and with `images` the generated ones. A failure
@@ -555,12 +573,12 @@ mod tests {
         let cache = folder("cache").unwrap();
         std::fs::rename(&cache, folder("aside").unwrap()).unwrap();
         std::fs::write(&cache, b"not a folder").unwrap();
-        let error = backend.wipe_entries().unwrap_err().to_string();
-        assert!(error.contains("files made from it are left"), "{error}");
+        let error = backend.wipe_entries().unwrap().warning.unwrap();
+        assert!(error.contains("made from the history is left"), "{error}");
         assert_eq!(backend.store().unwrap().artifacts().unwrap(), []);
         std::fs::remove_file(&cache).unwrap();
         std::fs::rename(folder("aside").unwrap(), &cache).unwrap();
-        backend.wipe_entries().unwrap();
+        assert_eq!(backend.wipe_entries().unwrap().warning, None);
         assert!(!staged.input.exists() && !cache.exists());
         backend.store().unwrap().shutdown().unwrap();
     }
@@ -776,8 +794,10 @@ mod tests {
                 std::fs::rename(&place, place.with_extension("aside")).unwrap();
                 std::fs::write(&place, b"not a folder").unwrap();
             }
-            let error = backend.wipe_entries().unwrap_err().to_string();
-            assert!(error.contains("The history is wiped, but"), "{error}");
+            let wiped = backend.wipe_entries().unwrap();
+            assert!(wiped.message.contains("is wiped, but"), "{}", wiped.message);
+            let error = wiped.warning.unwrap();
+            assert!(error.contains("is left"), "{error}");
             for (name, file) in &places {
                 assert_eq!(
                     file.exists(),
@@ -890,16 +910,53 @@ mod tests {
             all.sort();
             all
         };
-        let error = backend.wipe_entries().unwrap_err().to_string();
-        assert!(error.contains("The history is wiped, but"), "{error}");
+        let wiped = backend.wipe_entries().unwrap();
+        assert!(wiped.message.contains("is wiped, but"), "{}", wiped.message);
+        let error = wiped.warning.unwrap();
+        assert!(error.contains("is left"), "{error}");
         assert!(error.contains("reset-7-contents"), "{error}");
         assert_eq!(store.artifacts().unwrap(), []);
         assert_eq!(left(), expected(&[&stuck]));
         // The next one tries again.
         std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
-        backend.wipe_entries().unwrap();
+        assert_eq!(backend.wipe_entries().unwrap().warning, None);
         assert_eq!(left(), expected(&[]));
         assert!(elsewhere.join("kept").exists());
+        store.shutdown().unwrap();
+    }
+
+    /// Until it is decided that the history goes, nothing goes.
+    #[test]
+    fn a_wipe_that_fails_early_has_removed_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("store");
+        let backend = made_up(directory.path());
+        let store = backend.store().unwrap();
+        let entry = store.insert("image/png", &picture(400)).unwrap();
+        let thumbnail = backend.thumbnail_sync(&entry.id, None, 64).unwrap().path;
+        let staged = backend.stage_annotation(&entry.id, None, 1 << 26).unwrap();
+        std::fs::write(folder.join("history.db.reset-1"), b"made-up").unwrap();
+        // Something has the name that the new history gets when it is decided.
+        let taken = ["history.db-ready", "history.db-wiped"].map(|it| folder.join(it));
+        for taken in &taken {
+            std::fs::create_dir(taken).unwrap();
+            std::fs::write(taken.join("made-up"), b"made-up").unwrap();
+        }
+        let error = backend.wipe_entries().unwrap_err();
+        assert!(!error.is_uncertain(), "{error}");
+        assert!(folder.join("history.db.reset-1").exists());
+        assert!(!folder.join("history.db-new").exists());
+        assert!(std::path::Path::new(&thumbnail).exists() && staged.input.exists());
+        // The history goes on, and can be wiped once nothing is in the way.
+        assert_eq!(store.get(&entry.id, None).unwrap().bytes, picture(400));
+        store.insert("text/plain", b"later").unwrap();
+        for taken in &taken {
+            std::fs::remove_dir_all(taken).unwrap();
+        }
+        assert_eq!(backend.wipe_entries().unwrap().warning, None);
+        assert!(!folder.join("history.db.reset-1").exists());
+        assert!(!std::path::Path::new(&thumbnail).exists() && !staged.input.exists());
+        assert!(store.summary(&entry.id, None).is_err());
         store.shutdown().unwrap();
     }
 

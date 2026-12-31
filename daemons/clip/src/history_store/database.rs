@@ -132,7 +132,9 @@ impl Database {
         }
     }
     fn open_owned(path: &Path) -> BackendResult<Self> {
-        replacement::finish(path)?;
+        if let Err(error) = finish(path)? {
+            tracing::warn!(%error, "A wiped clipboard history is not gone completely");
+        }
         replacement::begin(path)?;
         // From the files alone: an engine throws away the log of an empty file. A new history
         // gets its name only when it is whole, so an empty one never is a new one.
@@ -146,7 +148,7 @@ impl Database {
             }
             protect_sidecars(path)?;
             Engine::create(&replacement::begin(path)?)?.close()?;
-            replacement::decide(path)?;
+            replacement::decide(path, replacement::READY)?;
             replacement::finish(path)?;
         }
         let (file, _) = open_private(path)?;
@@ -878,13 +880,54 @@ impl Database {
         })
     }
     /// Delete everything but the policy, the revision and the records of generated files,
-    /// also what [`reset`] has moved aside.
+    /// also what [`reset`] has moved aside. Returns what is left all the same. After an error
+    /// nothing is wiped, unless that is uncertain.
     ///
     /// The history is not emptied but replaced by a new file, which takes as long for a
     /// hundred thousand entries as for one, and leaves no freed pages. Once the
     /// replacement is decided, a crash cannot keep it from being finished.
-    pub(super) fn wipe(&mut self) -> BackendResult<()> {
+    pub(super) fn wipe(&mut self) -> BackendResult<Vec<String>> {
         self.ensure_open()?;
+        let decided = self
+            .prepare_wipe()
+            .and_then(|()| replacement::decide(&self.path, replacement::WIPED));
+        if let Err(error) = decided {
+            if error.is_uncertain() {
+                return Err(self.fence(&format!(
+                    "The history is perhaps wiped; restart required: {error}"
+                )));
+            }
+            if let Err(error) = replacement::begin(&self.path) {
+                tracing::warn!(%error, "Files of a wipe that did not happen are left");
+            }
+            return Err(error);
+        }
+        // From here on the history is wiped, whatever else fails.
+        self.engine = None;
+        let aside = finish(&self.path).map_err(|error| {
+            self.fence(&format!(
+                "The history is wiped, but not yet completely; restart required: {error}"
+            ))
+        })?;
+        self.held = Held::default();
+        self.current = None;
+        self.doomed.clear();
+        let swept = self.contents.sweep(&HashSet::new()).map(drop);
+        match Engine::reopen(&self.path) {
+            Ok(engine) => self.engine = Some(engine),
+            Err(error) => {
+                return Err(self.fence(&format!(
+                    "The history is wiped, but the new one cannot be opened; restart required: {error}"
+                )));
+            }
+        }
+        let left = [aside, swept].into_iter().filter_map(Result::err);
+        Ok(left
+            .map(|error| format!("A file with contents of the history is left: {error}"))
+            .collect())
+    }
+    /// The file that a wipe puts in the place of the history, closed.
+    fn prepare_wipe(&self) -> BackendResult<()> {
         let engine = Engine::create(&replacement::begin(&self.path)?)?;
         engine.set_policy(&self.policy()?)?;
         for record in self.artifacts()? {
@@ -897,34 +940,7 @@ impl Database {
                 self.scalar("SELECT sequence FROM store_meta WHERE id=1", ())?
             ],
         )?;
-        engine.close()?;
-        // Before the decision, so that no crash can leave a finished wipe with any of them.
-        let aside = remove_aside(&self.path);
-        let replaced = replacement::decide(&self.path).and_then(|()| {
-            self.engine = None;
-            replacement::finish(&self.path)
-        });
-        if replaced.is_err() {
-            return Err(self.fence("The history could not be wiped completely; restart required"));
-        }
-        self.held = Held::default();
-        self.current = None;
-        self.doomed.clear();
-        // From here on the history is wiped, whatever else fails.
-        let swept = self.contents.sweep(&HashSet::new()).map(drop);
-        match Engine::reopen(&self.path) {
-            Ok(engine) => self.engine = Some(engine),
-            Err(error) => {
-                return Err(self.fence(&format!(
-                    "The history is wiped, but the new one cannot be opened; restart required: {error}"
-                )));
-            }
-        }
-        aside.and(swept).map_err(|error| {
-            operation_error(format!(
-                "The history is wiped, but a file with a content of it is left: {error}"
-            ))
-        })
+        engine.close()
     }
     /// Delete the entries that `which` selects, and doom their files. Row by row: for a
     /// list or a subquery the engine reads the whole table.
@@ -1123,7 +1139,8 @@ pub(super) fn reset(path: &Path) -> BackendResult<Option<PathBuf>> {
         return Ok(None);
     }
     let _owner = Owner::acquire(path)?;
-    replacement::finish(path)?;
+    // If that was a wipe and something is left of it, the next one tries again.
+    let _ = finish(path)?;
     let exists = exists_unfollowed(path)?;
     if !exists && !has_parts(path)? {
         return Ok(None);
@@ -1148,6 +1165,18 @@ pub(super) fn reset(path: &Path) -> BackendResult<Option<PathBuf>> {
         fs::rename(path, &backup).map_err(operation_error)?;
     }
     Ok(Some(backup))
+}
+/// Finish a replacement that was decided. If it was a wipe, what [`reset`] moved aside goes
+/// first, so that no crash can leave that behind a finished wipe; whether it all went is the
+/// inner result.
+fn finish(path: &Path) -> BackendResult<BackendResult<()>> {
+    let aside = if replacement::is_wipe(path)? {
+        remove_aside(path)
+    } else {
+        Ok(())
+    };
+    replacement::finish(path)?;
+    Ok(aside)
 }
 /// Whether there is a content file, whatever the database says.
 fn has_contents(path: &Path) -> BackendResult<bool> {
@@ -1472,6 +1501,29 @@ mod tests {
             assert_eq!(bytes(&db, &again.id), text.as_bytes());
         }
         db.shutdown().unwrap();
+    }
+
+    /// A crash right after the decision: the next start does the rest of the wipe.
+    #[test]
+    fn a_wipe_that_was_only_decided_is_finished_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        for by_reset in [false, true] {
+            let mut db = admitting(&path);
+            insert(&mut db, &[b'a'; 70_000]).unwrap();
+            db.prepare_wipe().unwrap();
+            replacement::decide(&path, replacement::WIPED).unwrap();
+            fs::write(sidecar(&path, ".reset-1-wal"), b"made-up").unwrap();
+            drop(db);
+            if by_reset {
+                assert!(reset(&path).unwrap().is_some());
+            }
+            let mut db = Database::open(&path).unwrap();
+            assert_eq!((db.held.regular, files(&db)), (0, 0));
+            assert!(!sidecar(&path, ".reset-1-wal").exists());
+            assert!(!sidecar(&path, "-wiped").exists());
+            db.shutdown().unwrap();
+        }
     }
 
     /// Every file in `folder` with its bytes, but for the lock of the owner.

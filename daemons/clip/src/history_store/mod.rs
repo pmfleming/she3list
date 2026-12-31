@@ -483,7 +483,9 @@ impl HistoryStore {
     pub fn clear_current(&self) -> BackendResult<()> {
         self.call_mut(|db| db.clear_current())
     }
-    pub fn wipe(&self) -> BackendResult<()> {
+    /// Returns what is left all the same. After an error nothing is wiped, unless that is
+    /// uncertain.
+    pub fn wipe(&self) -> BackendResult<Vec<String>> {
         self.forget_searches();
         let wiped = self.call_mut(|db| db.wipe());
         // Again: until then a search could still begin and find something.
