@@ -158,3 +158,34 @@ async fn a_daemon_killed_during_a_large_write_loses_nothing_it_confirmed() -> Re
     }
     session.shutdown().await
 }
+
+/// Nothing is carried over from the databases of the earlier version, and nobody opens,
+/// moves or deletes them.
+#[tokio::test]
+async fn the_files_of_the_earlier_version_are_left_alone() -> Result<()> {
+    let mut session = Session::start(true).await?;
+    session.shutdown().await?;
+    let directory = session.state_path("app-daemon");
+    ensure!(!directory.exists(), "nothing is written there any more");
+    fs::create_dir(&directory)?;
+    let files = [
+        "software-catalog-turso-v1.db",
+        "resource-history-turso-v1.db",
+        "resource-history-turso-v1.db-wal",
+    ]
+    .map(|name| directory.join(name));
+    for file in &files {
+        fs::write(file, "what the person had before")?;
+    }
+    session.start_after_shutdown().await?;
+    let mut peer = Peer::open(&session).await?;
+    let stored = set_category(&mut peer, "ok.desktop", "media").await?;
+    ensure!(stored["ok"] == true, "{stored}");
+    drop(peer);
+    session.shutdown().await?;
+    for file in &files {
+        assert_eq!(fs::read(file)?, b"what the person had before");
+    }
+    assert_eq!(fs::read_dir(&directory)?.count(), files.len());
+    Ok(())
+}

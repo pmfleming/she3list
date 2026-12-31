@@ -458,3 +458,41 @@ async fn range_queries_use_indexes() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "measures, see docs/move-to-the-project-store.md"]
+async fn measure_the_history_after_a_day_held_up() -> anyhow::Result<()> {
+    let (fixture, mut store) = history().await;
+    let end = now_milliseconds() / 60_000 * 60_000;
+    let mut usage = usage();
+    usage.measurement.coverage = 1.0;
+    usage.storage.disk_read_bytes = 9_000_000_003;
+    usage.energy.energy_mwh = 50.0;
+    let apps: Vec<_> = (0..10)
+        .map(|index| format!("org.example.App{index}.desktop"))
+        .collect();
+    let samples = || apps.iter().map(|id| (id.as_str(), &usage));
+    store
+        .record_batch(end - 86_400_000, 15.0, samples())
+        .await?;
+    store.record_batch(end, 86_400.0, samples()).await?;
+    fixture.storage.print_times("a day of ten applications");
+    for pass in 1..=20 {
+        store
+            .record_batch(end + pass * 15_000, 15.0, samples())
+            .await?;
+    }
+    fixture.storage.print_times("an ordinary pass");
+    for table in ["resource", "energy"] {
+        let rows = match table {
+            "resource" => {
+                fixture
+                    .sql("SELECT count(*),avg(length(payload)) FROM app__resource_points")
+                    .await
+            }
+            _ => fixture.sql("SELECT count(*) FROM app__energy_points").await,
+        };
+        println!("{table}: rows, mean bytes: {rows:?}");
+    }
+    Ok(())
+}

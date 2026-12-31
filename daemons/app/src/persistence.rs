@@ -59,6 +59,9 @@ pub(crate) struct Storage {
     namespace: Option<Namespace>,
     /// Goes up when what is in the database may not be what was read from it.
     generation: AtomicU64,
+    /// How long each write took, for the measurements.
+    #[cfg(test)]
+    times: std::sync::Mutex<Vec<Duration>>,
 }
 
 impl Storage {
@@ -69,6 +72,8 @@ impl Storage {
             namespace: store.as_ref().map(|store| store.namespace(NAMESPACE)),
             store,
             generation: AtomicU64::new(1),
+            #[cfg(test)]
+            times: std::sync::Mutex::default(),
         })
     }
 
@@ -120,7 +125,11 @@ impl Storage {
         let ready = self.ready()?;
         // Whoever stops waiting does not hear of an uncertain write. The next one who asks
         // is told that the namespace is fenced, and the caretaker opens it again.
+        #[cfg(test)]
+        let began = std::time::Instant::now();
         let result = ready.write(statements).await;
+        #[cfg(test)]
+        self.times.lock().unwrap().push(began.elapsed());
         if let Err(WriteError::Uncertain(why)) = &result {
             tracing::warn!(%why, "nobody knows whether a write was stored; reading again");
             self.reopen();
@@ -296,6 +305,19 @@ pub(crate) mod testing {
         pub(crate) async fn snapshot(&self) {
             let store = self.store.as_ref().unwrap();
             store.snapshot().await.result.unwrap();
+        }
+
+        /// Say how long the writes since the last call took, and forget them.
+        pub(crate) fn print_times(&self, what: &str) {
+            let mut times = std::mem::take(&mut *self.times.lock().unwrap());
+            times.sort();
+            println!(
+                "{what}: {} transactions, {:?} together, median {:?}, longest {:?}",
+                times.len(),
+                times.iter().sum::<Duration>(),
+                times[times.len() / 2],
+                times[times.len() - 1]
+            );
         }
     }
 

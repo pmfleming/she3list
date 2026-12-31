@@ -189,3 +189,30 @@ async fn a_catalog_that_was_stored_half_is_completed() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "measures, see docs/move-to-the-project-store.md"]
+async fn measure_the_largest_catalog() -> Result<()> {
+    let fixture = Fixture::new().await;
+    let long = "A description as long as an ordinary one is. ".repeat(6);
+    fn records(name: &str) -> impl Iterator<Item = Record> {
+        (0..MOST_RECORDS).map(move |index| record(index, name))
+    }
+    // What `update-worker` may say at most.
+    let worker = Observations {
+        tools: vec![serde_json::json!({"tool": "x".repeat((2 << 20) - 200)})],
+        ..Default::default()
+    };
+    save(&fixture.storage, &catalog(1, records(&long)), &worker).await?;
+    fixture
+        .storage
+        .print_times("8192 programs and a full observation, all new");
+    save(&fixture.storage, &catalog(2, records("Changed")), &worker).await?;
+    fixture.storage.print_times("8192 programs, all changed");
+    let rows = "SELECT sum(length(payload)),max(length(payload)) FROM app__applications";
+    println!(
+        "bytes of all programs, and of the largest: {:?}",
+        fixture.sql(rows).await
+    );
+    Ok(())
+}

@@ -6,7 +6,7 @@ use app_api::{
 };
 use serde_json::{Value, json};
 
-use super::support::Session;
+use super::support::{Session, call};
 
 /// What a caller reads from a live reply, written again: nothing may be lost.
 fn again(method: Method, text: &str) -> Result<String, WireError> {
@@ -50,6 +50,17 @@ async fn every_declared_method_reaches_its_typed_handler_on_the_private_bus() ->
         }
     }
     shelllist_daemon_core::validate_unique_names(app_api::METHODS).map_err(anyhow::Error::msg)?;
+    // On a busy disk the history can come later than the daemon.
+    tokio::time::timeout(super::support::DEADLINE, async {
+        loop {
+            let now = call(&proxy, "applications.persistence", json!({})).await?;
+            if now["data"]["persistence"]["state"] == "ready" {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
     let mut operation_id = String::new();
     for entry in registry["methods"].as_array().context("method registry")? {
         let name = entry["name"].as_str().context("wire name")?;

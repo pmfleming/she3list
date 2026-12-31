@@ -216,7 +216,13 @@ async fn a_store_that_comes_back_while_the_daemon_runs_gets_the_catalog() {
     let faults = Faults::default();
     faults.always(Fault::Open);
     let daemon = Daemon::start_on(Arc::new(tempfile::tempdir().unwrap()), faults).await;
-    daemon.until(State::Without).await;
+    within(async {
+        let mut changes = daemon.service.subscribe_persistence();
+        let failed = |now: &Persistence| now.detail != "the database is being opened";
+        changes.wait_for(failed).await.unwrap();
+    })
+    .await;
+    assert_eq!(daemon.service.persistence().state, State::Without);
     daemon.runs_without_its_database().await;
     daemon.faults.clear();
     daemon.until(State::Ready).await;
@@ -368,7 +374,10 @@ async fn starting_empty_forgets_everything_and_keeps_the_old_file() {
 #[tokio::test]
 async fn trying_again_replaces_nothing_and_takes_a_database_that_was_put_back() {
     let directory = used(true).await;
-    let sound = std::fs::read(database(directory.path())).unwrap();
+    // The last writes may still be in the file beside the database.
+    let beside = directory.path().join("she3list.app.db-wal");
+    let sound = [database(directory.path()), beside]
+        .map(|file| (std::fs::read(&file).unwrap_or_default(), file));
     break_file(directory.path(), Problem::Damaged);
     let daemon = Daemon::start_on(directory, Faults::default()).await;
     let question = daemon.until(State::Broken).await.question.unwrap();
@@ -378,7 +387,9 @@ async fn trying_again_replaces_nothing_and_takes_a_database_that_was_put_back() 
     let file = std::fs::read(database(daemon.directory.path())).unwrap();
     assert!(file.starts_with(b"not a database"), "nothing was replaced");
     // The person puts a copy of their own back and says so.
-    std::fs::write(database(daemon.directory.path()), sound).unwrap();
+    for (data, file) in sound {
+        std::fs::write(file, data).unwrap();
+    }
     let reply = daemon.choose(still.id, Choice::TryAgain).await;
     assert_eq!(reply["ok"], true, "{reply}");
     daemon.until(State::Ready).await;
