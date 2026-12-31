@@ -2,7 +2,7 @@
 
 use tv_policy::{
     Category, CodeHash, ContentHash, Evidence, Hashes, Record, StatementHash, TestKind, Tier,
-    ToolchainHash,
+    ToolchainHash, TrustedModel,
 };
 
 macro_rules! text_enum {
@@ -49,6 +49,19 @@ text_enum! {
         KernelTranscript = "kernel_transcript",
         AxiomList = "axiom_list",
         BoundedReport = "bounded_report",
+        /// A hand-written Lean model, as a human signs it.
+        Model = "model",
+        /// Definitions or harness code that a statement relies on.
+        Definitions = "definitions",
+        /// The statements as Lean theorems without proofs.
+        LeanSpecification = "lean_specification",
+        /// Another generated Lean file.
+        LeanSource = "lean_source",
+        /// What `tv` asked a checker to check.
+        CheckRequest = "check_request",
+        /// The checker's own verdict.
+        CheckResult = "check_result",
+        CheckLog = "check_log",
     }
 }
 
@@ -64,12 +77,16 @@ text_enum! {
     CheckResult {
         Passed = "passed",
         Failed = "failed",
+        /// The checker cannot handle the item. That is not a refutation.
+        Unsupported = "unsupported",
     }
 }
 
 text_enum! {
     SubjectKind {
         Proof = "proof",
+        /// A bounded-check harness.
+        Harness = "harness",
         Test = "test",
     }
 }
@@ -112,7 +129,7 @@ pub struct Spec {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Approval {
-    /// The hash of a statement document or of a retirement document.
+    /// The hash of a statement, retirement or model document.
     pub statement: StatementHash,
     pub approver: String,
     pub signature: String,
@@ -124,6 +141,8 @@ pub struct Proof {
     pub spec_id: String,
     pub hashes: Hashes,
     pub document: ContentHash,
+    /// Where the file was, for people.
+    pub location: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,18 +165,22 @@ pub struct Check {
     pub hashes: Hashes,
     pub result: CheckResult,
     pub axioms: Vec<String>,
+    pub models: Vec<TrustedModel>,
     pub detail: String,
-    pub document: Option<ContentHash>,
+    /// Everything the run left behind, by file name.
+    pub documents: Vec<(String, ContentHash)>,
 }
 
 impl Check {
-    pub fn record(&self) -> Record {
-        Record {
+    /// `None` for a check that gave no verdict.
+    pub fn record(&self) -> Option<Record> {
+        (self.result != CheckResult::Unsupported).then(|| Record {
             evidence: self.evidence,
             hashes: self.hashes,
             passed: self.result == CheckResult::Passed,
             axioms: self.axioms.clone(),
-        }
+            models: self.models.clone(),
+        })
     }
 }
 
@@ -211,6 +234,7 @@ impl Test {
                 },
                 passed: self.result == TestResult::Passed,
                 axioms: Vec::new(),
+                models: Vec::new(),
             })
             .collect()
     }
@@ -228,6 +252,8 @@ pub struct Review {
     pub explained_by: Option<String>,
     pub state: ReviewState,
     pub reviewer: Option<String>,
+    /// When it was reviewed. The ledger sets this.
+    pub reviewed_at: Option<String>,
 }
 
 /// A row with the date the ledger gave it.

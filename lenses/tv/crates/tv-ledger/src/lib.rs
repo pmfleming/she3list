@@ -17,7 +17,7 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use turso::{Row, Value};
-use tv_policy::{Category, ContentHash, Hashes, StatementHash};
+use tv_policy::{Category, ContentHash, Hashes, StatementHash, TrustedModel};
 
 pub use rows::{
     Approval, CategorySource, Check, CheckResult, CheckSubject, Dated, Document, DocumentKind,
@@ -25,7 +25,7 @@ pub use rows::{
 };
 
 const SCHEMA: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')";
 
 /// An open ledger. One process at a time may hold it.
@@ -67,13 +67,6 @@ impl Cells<'_> {
             .map_err(|_| anyhow!("the ledger holds an unknown value: {text:?}"))
     }
 
-    fn optional_parse<T: FromStr>(&self, index: usize) -> Result<Option<T>> {
-        match self.optional_text(index)? {
-            Some(_) => self.parse(index).map(Some),
-            None => Ok(None),
-        }
-    }
-
     fn integer(&self, index: usize) -> Result<i64> {
         match self.0.get_value(index)? {
             Value::Integer(number) => Ok(number),
@@ -96,6 +89,14 @@ impl Cells<'_> {
             toolchain: self.parse(first + 2)?,
         })
     }
+}
+
+fn trusted_model(line: &str) -> Result<TrustedModel> {
+    let parsed = line
+        .split_once(' ')
+        .and_then(|(hash, name)| Some((hash.parse().ok()?, name.to_owned())));
+    let (hash, name) = parsed.with_context(|| format!("the ledger holds no model in {line:?}"))?;
+    Ok(TrustedModel { name, hash })
 }
 
 impl Ledger {
@@ -314,10 +315,15 @@ impl Ledger {
 
     // Proofs
 
+    /// Stores a proof and puts it in force: it comes last in [`Self::proofs`].
     pub async fn add_proof(&self, proof: &Proof) -> Result<ProofId> {
         ensure!(
             self.document(proof.document).await?.is_some(),
             "store the proof document before the proof"
+        );
+        ensure!(
+            !proof.location.is_empty(),
+            "a proof says where it came from"
         );
         let key = vec![
             text(&proof.spec_id),
@@ -326,14 +332,17 @@ impl Ledger {
             text(proof.hashes.toolchain),
             text(proof.document),
         ];
+        let mut row = key.clone();
+        row.push(text(&proof.location));
         self.execute(
             &format!(
                 "INSERT INTO proof (spec_id, statement_hash, code_hash, toolchain_hash, \
-                 document_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5, {NOW}) \
+                 document_hash, location, seq, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, \
+                 (SELECT COALESCE(MAX(seq), 0) + 1 FROM proof), {NOW}) \
                  ON CONFLICT (spec_id, statement_hash, code_hash, toolchain_hash, document_hash) \
-                 DO NOTHING"
+                 DO UPDATE SET location = excluded.location, seq = excluded.seq"
             ),
-            key.clone(),
+            row,
         )
         .await?;
         let rows = self
@@ -347,12 +356,13 @@ impl Ledger {
         Ok(ProofId(Cells(row).integer(0)?))
     }
 
-    /// The proofs of a specification, oldest first.
+    /// The proofs of a specification. The last one for a set of hashes is the one
+    /// in force.
     pub async fn proofs(&self, spec_id: &str) -> Result<Vec<Dated<(ProofId, Proof)>>> {
         let rows = self
             .query(
-                "SELECT id, statement_hash, code_hash, toolchain_hash, document_hash, created_at \
-                 FROM proof WHERE spec_id = ?1 ORDER BY id",
+                "SELECT id, statement_hash, code_hash, toolchain_hash, document_hash, location, \
+                 created_at FROM proof WHERE spec_id = ?1 ORDER BY seq",
                 vec![text(spec_id)],
             )
             .await?;
@@ -363,9 +373,10 @@ impl Ledger {
                     spec_id: spec_id.to_owned(),
                     hashes: cells.hashes(1)?,
                     document: cells.parse(4)?,
+                    location: cells.text(5)?,
                 };
                 Ok(Dated {
-                    at: cells.text(5)?,
+                    at: cells.text(6)?,
                     row: (ProofId(cells.integer(0)?), proof),
                 })
             })
@@ -398,6 +409,22 @@ impl Ledger {
                 .all(|a| !a.is_empty() && !a.contains('\n')),
             "an axiom name is empty or spans lines"
         );
+        ensure!(
+            check
+                .documents
+                .iter()
+                .all(|(name, _)| !name.is_empty() && !name.contains('\n')),
+            "a document of a check has no proper name"
+        );
+        let models: Vec<String> = check
+            .models
+            .iter()
+            .map(|model| format!("{} {}", model.hash, model.name))
+            .collect();
+        ensure!(
+            models.iter().all(|line| !line.contains('\n')),
+            "the name of a model spans lines"
+        );
         let subject = match proof {
             Some(id) => format!("proof {id}"),
             None => format!("harness {}", harness.unwrap_or_default()),
@@ -411,15 +438,16 @@ impl Ledger {
             &check.hashes.code.to_string(),
             &check.hashes.toolchain.to_string(),
         ]);
+        let transaction = self.connection.unchecked_transaction().await?;
         self.execute(
             &format!(
                 "INSERT INTO \"check\" (key, spec_id, evidence, proof_id, harness, checker, \
                  checker_version, statement_hash, code_hash, toolchain_hash, result, axioms, \
-                 detail, document_hash, checked_at) \
+                 models, detail, checked_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, {NOW}) \
                  ON CONFLICT (key) DO UPDATE SET checker_version = excluded.checker_version, \
-                 result = excluded.result, axioms = excluded.axioms, detail = excluded.detail, \
-                 document_hash = excluded.document_hash, checked_at = excluded.checked_at"
+                 result = excluded.result, axioms = excluded.axioms, models = excluded.models, \
+                 detail = excluded.detail, checked_at = excluded.checked_at"
             ),
             vec![
                 text(key),
@@ -434,11 +462,37 @@ impl Ledger {
                 text(check.hashes.toolchain),
                 text(check.result),
                 text(check.axioms.join("\n")),
+                text(models.join("\n")),
                 text(&check.detail),
-                optional(check.document),
             ],
         )
-        .await
+        .await?;
+        self.execute(
+            "DELETE FROM check_document WHERE check_key = ?1",
+            vec![text(key)],
+        )
+        .await?;
+        for (name, hash) in &check.documents {
+            self.execute(
+                "INSERT INTO check_document (check_key, name, document_hash) VALUES (?1, ?2, ?3)",
+                vec![text(key), text(name), text(hash)],
+            )
+            .await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    async fn check_documents(&self, key: &str) -> Result<Vec<(String, ContentHash)>> {
+        let rows = self
+            .query(
+                "SELECT name, document_hash FROM check_document WHERE check_key = ?1 ORDER BY name",
+                vec![text(key)],
+            )
+            .await?;
+        rows.iter()
+            .map(|row| Ok((Cells(row).text(0)?, Cells(row).parse(1)?)))
+            .collect()
     }
 
     /// The checks of a specification, oldest first.
@@ -446,36 +500,41 @@ impl Ledger {
         let rows = self
             .query(
                 "SELECT evidence, proof_id, harness, checker, checker_version, statement_hash, \
-                 code_hash, toolchain_hash, result, axioms, detail, document_hash, checked_at \
+                 code_hash, toolchain_hash, result, axioms, detail, checked_at, models, key \
                  FROM \"check\" WHERE spec_id = ?1 ORDER BY checked_at, key",
                 vec![text(spec_id)],
             )
             .await?;
-        rows.iter()
-            .map(|row| {
-                let cells = Cells(row);
-                let subject = match cells.optional_text(2)? {
-                    Some(harness) => CheckSubject::Harness(harness),
-                    None => CheckSubject::Proof(ProofId(cells.integer(1)?)),
-                };
-                let check = Check {
-                    spec_id: spec_id.to_owned(),
-                    evidence: cells.parse(0)?,
-                    subject,
-                    checker: cells.text(3)?,
-                    checker_version: cells.text(4)?,
-                    hashes: cells.hashes(5)?,
-                    result: cells.parse(8)?,
-                    axioms: cells.text(9)?.lines().map(str::to_owned).collect(),
-                    detail: cells.text(10)?,
-                    document: cells.optional_parse(11)?,
-                };
-                Ok(Dated {
-                    at: cells.text(12)?,
-                    row: check,
-                })
-            })
-            .collect()
+        let mut checks = Vec::new();
+        for row in &rows {
+            let cells = Cells(row);
+            let subject = match cells.optional_text(2)? {
+                Some(harness) => CheckSubject::Harness(harness),
+                None => CheckSubject::Proof(ProofId(cells.integer(1)?)),
+            };
+            let check = Check {
+                spec_id: spec_id.to_owned(),
+                evidence: cells.parse(0)?,
+                subject,
+                checker: cells.text(3)?,
+                checker_version: cells.text(4)?,
+                hashes: cells.hashes(5)?,
+                result: cells.parse(8)?,
+                axioms: cells.text(9)?.lines().map(str::to_owned).collect(),
+                detail: cells.text(10)?,
+                models: cells
+                    .text(12)?
+                    .lines()
+                    .map(trusted_model)
+                    .collect::<Result<_>>()?,
+                documents: self.check_documents(&cells.text(13)?).await?,
+            };
+            checks.push(Dated {
+                at: cells.text(11)?,
+                row: check,
+            });
+        }
+        Ok(checks)
     }
 
     // Tests
@@ -583,7 +642,7 @@ impl Ledger {
 
     // Reviews
 
-    /// Gives a proof or test its card. An existing card keeps its explanation
+    /// Gives a proof, harness or test its card. An existing card keeps its explanation
     /// and review; its category changes only while nobody has reviewed it.
     pub async fn add_card(
         &self,
@@ -646,7 +705,7 @@ impl Ledger {
         let rows = self
             .query(
                 "SELECT subject_kind, subject, subject_hash, category, category_source, \
-                 explanation, explained_by, state, reviewer FROM review \
+                 explanation, explained_by, state, reviewer, reviewed_at FROM review \
                  ORDER BY subject_kind, subject, subject_hash",
                 vec![],
             )
@@ -664,6 +723,7 @@ impl Ledger {
                     explained_by: cells.optional_text(6)?,
                     state: cells.parse(7)?,
                     reviewer: cells.optional_text(8)?,
+                    reviewed_at: cells.optional_text(9)?,
                 })
             })
             .collect()

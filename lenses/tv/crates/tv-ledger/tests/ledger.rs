@@ -2,12 +2,12 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use tempfile::TempDir;
-use tv_ledger::hashing::{code_hash, statement_hash, toolchain_hash};
+use tv_ledger::hashing::{code_hash, content_hash, statement_hash, toolchain_hash};
 use tv_ledger::{
     CategorySource, Check, CheckResult, CheckSubject, DocumentKind, Ledger, Proof, ReviewState,
     Spec, SubjectKind, Test, TestLink, TestResult,
 };
-use tv_policy::{Category, Evidence, Hashes, TestKind, Tier};
+use tv_policy::{Category, Evidence, Hashes, TestKind, Tier, TrustedModel};
 
 async fn ledger() -> Result<(TempDir, PathBuf, Ledger)> {
     let directory = tempfile::tempdir()?;
@@ -35,7 +35,11 @@ fn check(subject: CheckSubject, hashes: Hashes, result: CheckResult) -> Check {
         result,
         axioms: vec!["propext".into(), "Quot.sound".into()],
         detail: "ok".into(),
-        document: None,
+        models: vec![TrustedModel {
+            name: "alloc.vec.Vec.pop".into(),
+            hash: hashes.statement,
+        }],
+        documents: vec![("result.json".into(), content_hash(b"{}"))],
     }
 }
 
@@ -57,6 +61,7 @@ async fn rows_survive_reopening() -> Result<()> {
         spec_id: spec.id.clone(),
         hashes: hashes(1),
         document,
+        location: "proofs/Kit/Proof.lean".into(),
     };
     let id = ledger.add_proof(&proof).await?;
     assert_eq!(ledger.add_proof(&proof).await?, id, "ingested once");
@@ -106,10 +111,38 @@ async fn a_check_must_match_its_proof() -> Result<()> {
             spec_id: "kit.a".into(),
             hashes: hashes(1),
             document,
+            location: "proofs/Kit/Proof.lean".into(),
         })
         .await?;
     let other = check(CheckSubject::Proof(id), hashes(2), CheckResult::Passed);
     assert!(ledger.record_check(&other).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_proof_that_is_recorded_again_is_back_in_force() -> Result<()> {
+    let (_directory, _path, ledger) = ledger().await?;
+    let mut ids = Vec::new();
+    for text in ["one", "two", "one"] {
+        let document = ledger
+            .put_document(DocumentKind::Proof, text.as_bytes())
+            .await?;
+        let proof = Proof {
+            spec_id: "kit.a".into(),
+            hashes: hashes(1),
+            document,
+            location: "proofs/Kit/Proof.lean".into(),
+        };
+        ids.push(ledger.add_proof(&proof).await?);
+    }
+    assert_eq!(ids[0], ids[2]);
+    let order: Vec<_> = ledger
+        .proofs("kit.a")
+        .await?
+        .iter()
+        .map(|p| p.row.0)
+        .collect();
+    assert_eq!(order, [ids[1], ids[0]]);
     Ok(())
 }
 
@@ -182,6 +215,8 @@ async fn a_review_outlives_a_new_run_and_a_changed_test_needs_a_new_one() -> Res
     card.category = Category::Invariant;
     card.category_source = CategorySource::Reviewer;
     ledger.update_card(&card).await?;
+    card.reviewed_at = ledger.reviews().await?.remove(0).reviewed_at;
+    assert!(card.reviewed_at.is_some());
     ledger
         .record_tests(&run("one", Category::Behaviour))
         .await?;

@@ -25,8 +25,8 @@ CREATE TABLE IF NOT EXISTS spec (
     updated_at      TEXT NOT NULL
 );
 
--- A human signature over a statement hash, or over the hash of a retirement
--- document. The row counts only if the signature verifies.
+-- A human signature over the hash of a statement, retirement or model document.
+-- The row counts only if the signature verifies.
 CREATE TABLE IF NOT EXISTS approval (
     statement_hash  TEXT NOT NULL,
     approver        TEXT NOT NULL,
@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS approval (
     PRIMARY KEY (statement_hash, approver)
 );
 
+-- `seq` grows with every recording, so the proof in force is the one with the
+-- highest `seq`, also when an older text is recorded again. `location` says where
+-- the file was, relative to the proof repository's parent.
 CREATE TABLE IF NOT EXISTS proof (
     id              INTEGER PRIMARY KEY,
     spec_id         TEXT NOT NULL,
@@ -42,12 +45,15 @@ CREATE TABLE IF NOT EXISTS proof (
     code_hash       TEXT NOT NULL,
     toolchain_hash  TEXT NOT NULL,
     document_hash   TEXT NOT NULL,
+    location        TEXT NOT NULL,
+    seq             INTEGER NOT NULL,
     created_at      TEXT NOT NULL,
     UNIQUE (spec_id, statement_hash, code_hash, toolchain_hash, document_hash)
 );
 
 -- The latest result of one checker on one proof or harness, for one set of
--- hashes.
+-- hashes. `models` lists the hand-written models that the result rests on, as
+-- lines of a hash and a name.
 CREATE TABLE IF NOT EXISTS "check" (
     key              TEXT PRIMARY KEY,
     spec_id          TEXT NOT NULL,
@@ -61,11 +67,19 @@ CREATE TABLE IF NOT EXISTS "check" (
     toolchain_hash   TEXT NOT NULL,
     result           TEXT NOT NULL,
     axioms           TEXT NOT NULL,
+    models           TEXT NOT NULL,
     detail           TEXT NOT NULL,
-    document_hash    TEXT,
     checked_at       TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS check_spec ON "check" (spec_id);
+
+-- Everything a check left behind: the verdict, the logs, the generated Lean.
+CREATE TABLE IF NOT EXISTS check_document (
+    check_key      TEXT NOT NULL,
+    name           TEXT NOT NULL,
+    document_hash  TEXT NOT NULL,
+    PRIMARY KEY (check_key, name)
+);
 
 -- The latest result of one test for one set of hashes. A test that names a
 -- specification has one row per specification.
@@ -86,7 +100,7 @@ CREATE TABLE IF NOT EXISTS test (
 );
 CREATE INDEX IF NOT EXISTS test_spec ON test (spec_id);
 
--- One card per version of a proof or test. A changed test gets a new,
+-- One card per version of a proof, harness or test. A changed one gets a new,
 -- unreviewed card.
 CREATE TABLE IF NOT EXISTS review (
     subject_kind     TEXT NOT NULL,
