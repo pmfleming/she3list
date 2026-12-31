@@ -44,6 +44,11 @@ package-acceptance package:
 benchmark-history:
     cargo run --locked --release --example turso_benchmark
 
+# Searching and copying in a made-up history of 100,000 entries, about 300 MB on disk.
+benchmark-search folder="../../target/search-benchmark":
+    test -e {{quote(folder)}} || cargo run --locked --release --example search_benchmark -- make {{quote(folder)}}
+    cargo run --locked --release --example search_benchmark -- run {{quote(folder)}}
+
 contract:
     cargo run --locked -- debug protocol-registry
 
