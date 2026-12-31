@@ -32,11 +32,19 @@ struct Target {
 
 type Key = (String, u64);
 
-/// The statements that store these buckets.
+/// The statements that store some buckets, and by what one sees that they are stored.
 ///
 /// They say what each row is afterwards, and never "add this to it". So the same
-/// statements can be sent again when nobody knows whether they were stored.
-pub(super) async fn plan(storage: &Storage, buckets: &[Bucket]) -> Result<Vec<Statement>> {
+/// statements can be sent again to the same database.
+pub(super) struct Plan {
+    pub(super) statements: Vec<Statement>,
+    /// The epoch and the last point of each application afterwards. A new epoch is random,
+    /// and without a new one there is a new last point.
+    targets: Vec<(String, String, u64)>,
+    energy: Vec<(Key, f64)>,
+}
+
+pub(super) async fn plan(storage: &Storage, buckets: &[Bucket]) -> Result<Plan> {
     let mut targets = targets(storage, buckets).await?;
     let (mut points, mut energy) = stored(storage, buckets, &targets).await?;
     let mut statements = Vec::with_capacity(buckets.len() + targets.len());
@@ -51,18 +59,51 @@ pub(super) async fn plan(storage: &Storage, buckets: &[Bucket]) -> Result<Vec<St
             }
         }
     }
-    for (id, target) in targets {
-        if let (Some(epoch), Some(latest)) = (target.epoch, target.latest) {
-            statements.push(sql!(
-                "INSERT INTO app__cursor_epochs(target_id,epoch,last_ms) VALUES (?1,?2,?3) \
-                 ON CONFLICT(target_id) DO UPDATE SET epoch=excluded.epoch, last_ms=excluded.last_ms",
-                id,
-                epoch,
-                timestamp(latest)?,
-            ));
-        }
+    let targets: Vec<_> = targets
+        .into_iter()
+        .filter_map(|(id, target)| Some((id, target.epoch?, target.latest?)))
+        .collect();
+    for (id, epoch, latest) in &targets {
+        statements.push(sql!(
+            "INSERT INTO app__cursor_epochs(target_id,epoch,last_ms) VALUES (?1,?2,?3) \
+             ON CONFLICT(target_id) DO UPDATE SET epoch=excluded.epoch, last_ms=excluded.last_ms",
+            id.as_str(),
+            epoch.as_str(),
+            timestamp(*latest)?,
+        ));
     }
-    Ok(statements)
+    let energy = energy.into_iter();
+    let energy = energy.map(|(key, point)| (key, point.energy_mwh)).collect();
+    Ok(Plan {
+        statements,
+        targets,
+        energy,
+    })
+}
+
+/// Whether the database holds what this plan leaves behind. A write with an unknown outcome
+/// may have been stored, and then its buckets must not be added once more.
+pub(super) async fn is_stored(storage: &Storage, plan: &Plan) -> Result<bool> {
+    let mut wanted = Vec::with_capacity(plan.targets.len() + plan.energy.len());
+    for (id, epoch, latest) in &plan.targets {
+        wanted.push(sql!(
+            "SELECT 1 FROM app__cursor_epochs WHERE target_id=?1 AND epoch=?2 AND last_ms=?3",
+            id.as_str(),
+            epoch.as_str(),
+            timestamp(*latest)?,
+        ));
+    }
+    for ((id, time), energy) in &plan.energy {
+        wanted.push(sql!(
+            "SELECT 1 FROM app__energy_points \
+             WHERE target_id=?1 AND timestamp_ms=?2 AND energy_mwh=?3",
+            id.as_str(),
+            timestamp(*time)?,
+            *energy,
+        ));
+    }
+    let found = read(storage, wanted).await?;
+    Ok(found.iter().all(|rows| !rows.is_empty()))
 }
 
 async fn targets(storage: &Storage, buckets: &[Bucket]) -> Result<HashMap<String, Target>> {

@@ -370,6 +370,28 @@ pub(crate) mod testing {
             self.storage.store.as_ref().unwrap().health().namespaces[0].counts
         }
 
+        /// Damage the database, and choose as a person does who wants to begin again.
+        pub(crate) async fn start_empty(&self) {
+            let file = self.directory.path().join("she3list.app.db");
+            let garbage = self.directory.path().join("garbage");
+            std::fs::write(&garbage, "not a database".repeat(1000)).unwrap();
+            std::fs::rename(&garbage, &file).unwrap();
+            let mut changes = self.storage.changes().unwrap();
+            let asked = async {
+                loop {
+                    changes.borrow_and_update();
+                    if let Some(question) = self.storage.state().question {
+                        return question.id;
+                    }
+                    changes.changed().await.unwrap();
+                }
+            };
+            let question = tokio::time::timeout(LONG, asked).await.unwrap();
+            let choice = Choice::StartEmpty;
+            let answer = Choose { question, choice };
+            self.storage.choose(answer).await.unwrap();
+        }
+
         /// Close the database, as a restart does, and give the directory back.
         pub(crate) async fn close(self) -> Arc<tempfile::TempDir> {
             self.storage.shutdown(LONG).await;

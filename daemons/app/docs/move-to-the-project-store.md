@@ -59,8 +59,9 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
   again. That is safe because this process is the only writer and the lock on the history
   is held over reading and writing.
 * **A write belongs to the daemon, not to the caller.** A batch that is on its way is kept
-  until its end is known. If the caller goes away, or the outcome is unknown, the next
-  call sends the same rows again.
+  until its end is known. If the caller goes away, the next call sends the same rows again.
+  If the database may be another one, or the outcome is unknown, it looks first: what is
+  stored is not added again, and what belongs to a database that is gone does not come back.
 * **A preference is acknowledged when it is on disk** and refused when it is not. If
   nobody knows whether it is, the code is `outcome-unknown`: the daemon reads the database
   again, and what it shows then is what is stored. Nobody should repeat the change unseen.

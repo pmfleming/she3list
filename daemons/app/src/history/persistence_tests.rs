@@ -505,3 +505,31 @@ async fn measure_the_history_after_a_day_held_up() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// A batch says what the rows are, with what was stored before in them. When the person
+/// has started empty meanwhile, that must not come back.
+#[tokio::test]
+async fn a_batch_for_a_database_that_is_gone_brings_nothing_of_it_back() -> anyhow::Result<()> {
+    let (fixture, mut store) = history().await;
+    let t = (now_milliseconds() / 60_000 + 2) * 60_000;
+    store.record("app", t + 1000, 1.0, &usage()).await?;
+    store.flush(true).await?;
+    let epoch = "SELECT epoch FROM app__cursor_epochs";
+    let old = fixture.sql(epoch).await[0].text(0).map(str::to_owned);
+    store.record("app", t + 2000, 1.0, &usage()).await?;
+    fixture.faults.once(Fault::Write);
+    assert!(store.flush(true).await.is_err());
+    fixture.start_empty().await;
+    store.flush(true).await?;
+    let page = store.query_window("app", None, None, None, 10).await?;
+    let found: Vec<_> = page
+        .points
+        .iter()
+        .map(|p| (p.timestamp_ms - t, p.duration_ms, p.resources.energy_mwh))
+        .collect();
+    assert_eq!(found, [(2000, 1000, 1.0)]);
+    let totals = store.energy_totals(t, t + 60_000).await?;
+    assert_eq!(totals[0].energy_mwh, 1.0);
+    assert_ne!(fixture.sql(epoch).await[0].text(0), old.as_deref());
+    Ok(())
+}

@@ -7,7 +7,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use store::{ReadError, Statement, WriteError};
+use store::{ReadError, WriteError};
 
 use crate::{
     metrics::{available_label, merge_label, rounded},
@@ -102,9 +102,15 @@ pub struct History {
     pending: PendingBuckets,
     /// Finished and not stored yet, oldest first. Empty unless a write failed.
     finished: VecDeque<Bucket>,
-    /// The transaction that is on its way, kept until it is known to be stored. It says
-    /// what the rows are, not what to add, so it can be sent twice.
-    sending: Option<Vec<Statement>>,
+    sending: Option<Sending>,
+}
+
+/// The transaction that is on its way, kept until it is known to be stored.
+struct Sending {
+    buckets: Vec<Bucket>,
+    plan: storage::Plan,
+    /// What the plan was made from, see [`Storage::generation`].
+    generation: u64,
 }
 
 impl History {
@@ -157,26 +163,44 @@ impl History {
     }
 
     /// Store the finished buckets, a transaction for every [`BATCH_BUCKETS`].
+    ///
+    /// A plan says what the rows are, not what to add, so it can be sent twice. But it has
+    /// in it what was stored when it was made: for another database another one is made.
     async fn save(&mut self) -> anyhow::Result<()> {
         loop {
-            if let Some(sending) = &self.sending {
-                let result = self.storage.write(sending.clone()).await;
-                if let Err(error) = result {
-                    if refused(&error) {
-                        tracing::error!(%error, "a part of the resource history is lost");
-                        self.sending = None;
-                    }
-                    anyhow::bail!("resource history unavailable: {error}");
+            let generation = self.storage.generation();
+            let Some(sending) = &mut self.sending else {
+                if self.finished.is_empty() {
+                    return Ok(());
                 }
-                self.sending = None;
+                let count = self.finished.len().min(BATCH_BUCKETS);
+                let batch = &self.finished.make_contiguous()[..count];
+                let plan = storage::plan(&self.storage, batch).await?;
+                self.sending = Some(Sending {
+                    buckets: self.finished.drain(..count).collect(),
+                    plan,
+                    generation,
+                });
+                continue;
+            };
+            if sending.generation != generation {
+                if storage::is_stored(&self.storage, &sending.plan).await? {
+                    self.sending = None;
+                } else {
+                    sending.plan = storage::plan(&self.storage, &sending.buckets).await?;
+                    sending.generation = generation;
+                }
+                continue;
             }
-            if self.finished.is_empty() {
-                return Ok(());
+            let result = self.storage.write(sending.plan.statements.clone()).await;
+            if let Err(error) = result {
+                if refused(&error) {
+                    tracing::error!(%error, "a part of the resource history is lost");
+                    self.sending = None;
+                }
+                anyhow::bail!("resource history unavailable: {error}");
             }
-            let count = self.finished.len().min(BATCH_BUCKETS);
-            let batch = &self.finished.make_contiguous()[..count];
-            self.sending = Some(storage::plan(&self.storage, batch).await?);
-            self.finished.drain(..count);
+            self.sending = None;
         }
     }
 
