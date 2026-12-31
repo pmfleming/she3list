@@ -21,6 +21,7 @@ use tv_contract::contract;
 tv_contract::require_overflow_checks!();
 
 pub mod commit;
+pub mod directory;
 pub mod lifecycle;
 pub mod log;
 pub mod migration;
