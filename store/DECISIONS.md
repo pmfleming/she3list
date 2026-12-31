@@ -406,6 +406,26 @@ in Turso"), when the computer was busier; expect both. A write of 31 MiB needs a
 210 MiB of memory at its peak with either cache, because uncommitted pages stay in
 memory anyway.
 
+**The store leaves the memory allocator to the program.** Until 31 December 2026 it turned
+on the feature `mimalloc` of `turso`, which replaces the allocator of the whole process, and
+the tables above were measured with it. In a first measurement of the `app` daemon it had 60
+MB of memory after the start with that feature and 39 MB without; and a program that has an
+allocator of its own did not compile (`tests/allocator.rs`). Both side by side, on a RAM disk
+and a busy computer, the medians of two writes in rows of 1,000 bytes in both layouts, in
+milliseconds:
+
+| Transaction | 1 MiB cache, `mimalloc` | 1 MiB cache, without | 64 MiB cache, `mimalloc` | 64 MiB cache, without |
+|---|---|---|---|---|
+| 1 MiB | 71 to 86 | 65 to 76 | 69 to 75 | 67 to 72 |
+| 4 MiB | 360 to 370 | 389 to 411 | 251 to 287 | 259 to 296 |
+| 8 MiB | 751 to 855 | 978 to 1,015 | 533 to 582 | 477 to 739 |
+| 16 MiB | 2,357 to 2,753 | 4,333 to 4,567 | 1,035 to 1,135 | 1,035 to 1,099 |
+
+So it helps only where a large write meets the small cache, which is what
+`Registration::large_writes()` is for. The stress runs and the store's own tests take as
+long without it, and their processes need less memory at the peak. A program that wants it
+all the same names it itself.
+
 **What to set**, in either layout (decided by the owner on 31 December 2026):
 
 - For services with large writes (`clip`, `bar`'s agenda, `app`, `update`):
