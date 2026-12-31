@@ -49,13 +49,15 @@ pub fn stands_at(hay: &[Letter], needle: &[Letter], at: usize) -> bool {
 /// The first place where `needle` stands in `hay`.
 pub fn index_of(hay: &[Letter], needle: &[Letter]) -> Option<usize> {
     let mut at = 0;
-    while at <= hay.len() {
-        if stands_at(hay, needle, at) {
-            return Some(at);
+    while !stands_at(hay, needle, at) {
+        // Not `at <= hay.len()` as the loop's condition: a counter that stops at
+        // its end would never pass the longest text there can be.
+        if at >= hay.len() {
+            return None;
         }
         at = at.saturating_add(1);
     }
-    None
+    Some(at)
 }
 
 /// Are the two texts the same?
