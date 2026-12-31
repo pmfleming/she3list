@@ -182,7 +182,12 @@ fn some_told() -> impl Strategy<Value = Told> {
         proptest::bool::weighted(0.2),
         proptest::bool::weighted(0.2),
         proptest::option::weighted(0.15, some_rest()),
-        (any::<bool>(), 0..25u32, 0..400u32),
+        // Most of them can be.
+        some((
+            any::<bool>(),
+            prop_oneof![9 => 1..21u32, 1 => 0..200u32],
+            prop_oneof![9 => 30..301u32, 1 => 0..400u32],
+        )),
         proptest::option::weighted(0.25, prop_oneof![9 => 0..90u32, 1 => Just(u32::MAX)]),
         (any::<bool>(), any::<bool>()),
     )
@@ -197,11 +202,7 @@ fn some_told() -> impl Strategy<Value = Told> {
                 }),
                 doing,
                 password: password && doing.is_some(),
-                reserve: Reserve {
-                    on: reserve.0,
-                    at: reserve.1,
-                    warn: reserve.2,
-                },
+                reserve: reserve.map(|(on, at, warn)| Reserve { on, at, warn }),
                 counts,
                 spared,
             },
@@ -230,7 +231,9 @@ fn some_told() -> impl Strategy<Value = Told> {
 }
 
 fn some_span() -> impl Strategy<Value = Span> {
-    let minutes = || prop_oneof![one(&STEPS), Just(0u32), 1..11_000u32];
+    // One in a hundred cannot be.
+    let odd = prop_oneof![99 => 1..=MOST as u32, 1 => any::<u32>()].boxed();
+    let minutes = move || prop_oneof![one(&STEPS), Just(0u32), odd.clone()];
     (minutes(), minutes()).prop_map(|(suspend, more)| Span { suspend, more })
 }
 
@@ -521,6 +524,10 @@ fn times_are_true(m: &Model) -> Result<(), TestCaseError> {
             }
         }
         // battery.known.absurd
+        prop_assert!(m.reserve().is_none_or(|it| reserve_fits(&it)));
+        let can_be = |it: &Span| span(pair(it)).is_some();
+        let times = m.times();
+        prop_assert!(times.is_none_or(|it| can_be(&it.battery) && can_be(&it.plugged)));
         prop_assert!(battery.percent <= 100 && battery.read <= m.now.utc.max(battery.read));
         prop_assert!(battery.flow.is_none_or(|flow| flow.abs() <= 1_000_000));
         for pack in &battery.packs {

@@ -356,7 +356,7 @@ impl Model {
             }
         }
         match &self.sleep {
-            Some(sleep) => Some(sleep.reserve),
+            Some(sleep) => sleep.reserve,
             None => None,
         }
     }

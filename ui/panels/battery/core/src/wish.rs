@@ -1,11 +1,11 @@
 //! What the owner wants: why it cannot be done now, or what is asked for it.
 
 use crate::charge::Zone;
-use crate::idle::{MOST, is_soon, pair};
+use crate::idle::{can_be, is_soon, pair};
 use crate::levels::{levels_fit, limits_rule, reserve_fits};
 use crate::model::{Count, Kind, Model, Trouble, kind};
 use crate::news::Turn;
-use crate::seam::{Can, Idle, Mode, Now, Rest, Span, Tune, Tunes, Want};
+use crate::seam::{Can, Idle, Mode, Now, Rest, Tune, Tunes, Want};
 use crate::show::{Failure, Why, Wish, Word};
 
 /// How a switch of the hardware stands.
@@ -271,6 +271,8 @@ impl Model {
                     Some(Why::Cannot(Rest::Hibernate))
                 } else if self.is_busy(Kind::Reserve) {
                     Some(Why::Saving)
+                } else if self.reserve().is_none() {
+                    Some(Why::NotKnown)
                 } else if !reserve_fits(reserve) {
                     Some(Why::NoNumber)
                 } else {
@@ -524,9 +526,4 @@ impl Model {
             }
         }
     }
-}
-
-/// Can the daemon take these times?
-fn can_be(span: &Span) -> bool {
-    span.suspend as i64 <= MOST && span.more as i64 <= MOST
 }

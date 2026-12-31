@@ -473,6 +473,7 @@ impl Voice<'_> {
             Why::NoTune => "This computer does not have it",
             Why::NoIdle => "Automatic sleep is not available",
             Why::NoNumber => "That cannot be",
+            Why::NotKnown => "Not known how it is set",
             Why::Unanswered => "No answer yet · retry or drop",
             Why::Resting(rest) => {
                 let doing = self.say(match rest {
@@ -639,7 +640,7 @@ impl Voice<'_> {
     fn old(&self, age: i64) -> String {
         let read = self.fill("Read {}", &[&self.ago(age)]);
         let more = match self.model.reserve_guard() {
-            Guard::Cannot | Guard::Off => "F5 reads again",
+            Guard::Cannot | Guard::Off | Guard::NotKnown => "F5 reads again",
             _ => "hibernating waits",
         };
         self.both(read, self.say(more))
@@ -725,7 +726,7 @@ impl Voice<'_> {
                 let at = model.reserve().map_or(0, |it| it.at);
                 self.fill("hibernates at {}%", &[&at.to_string()])
             }
-            Guard::Off | Guard::Cannot => String::new(),
+            Guard::Off | Guard::Cannot | Guard::NotKnown => String::new(),
         };
         self.both(stops, more)
     }
@@ -841,6 +842,9 @@ impl Voice<'_> {
             .filter(|it| it.on && model.battery.is_some());
         let first = match reserve {
             Some(reserve) => self.fill("At {}%", &[&reserve.at.to_string()]),
+            None if model.reserve_guard() == Guard::NotKnown => {
+                self.say("At a low battery: not known")
+            }
             None => self.say("Not at a low battery"),
         };
         let second = match total(pair) {
@@ -1173,12 +1177,15 @@ impl Voice<'_> {
     pub fn reserve(&self, at: Option<u32>) -> String {
         let model = self.model;
         let Some(mut reserve) = model.reserve() else {
-            return self.cannot(Rest::Hibernate);
+            return match model.reserve_guard() {
+                Guard::NotKnown => self.why(Why::NotKnown),
+                _ => self.cannot(Rest::Hibernate),
+            };
         };
         reserve.at = at.unwrap_or(reserve.at);
         let level = reserve.at.to_string();
         let but = match model.guard(&reserve) {
-            Guard::Cannot => return self.cannot(Rest::Hibernate),
+            Guard::Cannot | Guard::NotKnown => return self.cannot(Rest::Hibernate),
             Guard::On => return self.fill("Hibernates at {}%", &[&level]),
             Guard::Off => "off",
             Guard::Blocked => "blocked now",

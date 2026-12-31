@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use battery_core::model::{GONE_MS, Kind, Page as Sheet, Row};
 use battery_core::seam::{
-    Ask, Block, Hold, Mode, News, PackId, Point, Reply, Rest, Span, Used, Want,
+    Ask, Block, Can, Hold, Mode, News, PackId, Point, Reply, Rest, Span, Used, Want,
 };
 use frame::PanelView;
 use gpui::{
@@ -843,6 +843,35 @@ fn a_tab_that_is_gone_is_not_opened_again() {
     assert_eq!(desk.place(), (lock, Sheet::Levels));
 }
 
+/// A level that no daemon can have set is shown as not known. The others go on.
+#[test]
+fn a_level_that_is_not_known_is_not_offered() {
+    let mut desk = Desk::open();
+    desk.keys("f7").change(|it| {
+        let reserve = it.told.sleep.reserve.as_mut().unwrap();
+        reserve.at = 150;
+    });
+    desk.click(&field(RESERVE_ON));
+    assert_eq!(desk.says(), "Not known how it is set");
+    let warns = desk.look(|it| {
+        let view = it.engine().view();
+        let field = &view.fields[view.any_field(WARN).unwrap()];
+        matches!(field.control, Control::Number { value: None, .. }) && field.off
+    });
+    assert!(warns);
+    assert!(desk.bounds(&grip(RESERVE_AT, 0)).is_none());
+    assert_eq!(desk.asked(), []);
+    desk.pull(&grip(LOW, 0), (0., -54.));
+    let asked = desk.asked();
+    assert!(matches!(asked[..], [Want::Levels(it)] if it.low.at == 30));
+    desk.wait(700).change(|it| {
+        it.told.sleep.reserve.as_mut().unwrap().at = 5;
+    });
+    desk.click(&field(RESERVE_ON));
+    let asked = desk.asked();
+    assert!(matches!(asked[..], [Want::Reserve(it)] if !it.on && it.at == 5));
+}
+
 /// A field that the daemon refuses goes back to what holds, also where the marker is.
 #[test]
 fn what_is_refused_goes_back() {
@@ -991,7 +1020,7 @@ const PULLS: &[&str] = &[
 /// Something the daemon tells at random.
 fn news(chance: &mut Chance, desk: &mut Desk) {
     let afternoon = Pretend::afternoon();
-    let what = chance.below(17);
+    let what = chance.below(19);
     println!("  news {what}");
     let number = chance.below(101) as u32;
     match what {
@@ -1050,6 +1079,17 @@ fn news(chance: &mut Chance, desk: &mut Desk) {
         11 => it.used = afternoon.used,
         12 => it.points.clear(),
         13 => it.points = afternoon.points,
+        17 => {
+            it.told.sleep.reserve = match it.told.sleep.reserve {
+                Some(_) => None,
+                None => afternoon.told.sleep.reserve,
+            }
+        }
+        18 => {
+            let can = [Can::Yes, Can::Asks, Can::No];
+            it.told.sleep.suspend = can[number as usize % 3];
+            it.told.sleep.hibernate = can[number as usize / 3 % 3];
+        }
         _ => {
             if let Some(battery) = &mut it.told.battery {
                 match what {

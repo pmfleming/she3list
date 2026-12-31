@@ -111,11 +111,11 @@ pub fn sleep() -> Sleep {
         block: None,
         doing: None,
         password: false,
-        reserve: Reserve {
+        reserve: Some(Reserve {
             on: true,
             at: 4,
             warn: 60,
-        },
+        }),
         counts: None,
         spared: false,
     }
@@ -283,7 +283,7 @@ pub fn done(told: &mut Told, want: &Want) {
                 battery.levels = *levels;
             }
         }
-        Want::Reserve(reserve) => told.sleep.reserve = *reserve,
+        Want::Reserve(reserve) => told.sleep.reserve = Some(*reserve),
         Want::Idle(idle) => told.idle = Some(*idle),
         Want::Awake(on) => told.sleep.awake = *on,
         Want::Spare => (told.sleep.counts, told.sleep.spared) = (None, true),

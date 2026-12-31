@@ -71,9 +71,7 @@ pub fn signs(low: u32, critical: u32, reserve: u32) -> [f32; 3] {
 pub fn ground(voice: Voice, mode: Mode, colours: &Palette, wide: Wide) -> Vec<Mark> {
     let model = voice.model;
     let mut marks = vec![tile([0., 0., WIDE, high(voice.high)], colours)];
-    let (Some(battery), Some(levels), Some(reserve)) =
-        (&model.battery, model.levels(), model.reserve())
-    else {
+    let (Some(battery), Some(levels)) = (&model.battery, model.levels()) else {
         return marks;
     };
     if model.is_mode_odd() {
@@ -96,8 +94,9 @@ pub fn ground(voice: Voice, mode: Mode, colours: &Palette, wide: Wide) -> Vec<Ma
             wide,
         ));
     }
-    let (low, critical) = (levels.low, levels.critical);
-    let [over_low, over_critical, over_reserve] = signs(low.at, critical.at, reserve.at);
+    let (low, critical, reserve) = (levels.low, levels.critical, model.reserve());
+    let [over_low, over_critical, over_reserve] =
+        signs(low.at, critical.at, reserve.map_or(0, |it| it.at));
     let ink = |on, ink| if on { ink } else { colours.ink_faint };
     let mut line = |percent, over: f32, sign, sign_ink, pen| {
         let (top, foot) = (y - 20., y + h + 8.);
@@ -122,7 +121,8 @@ pub fn ground(voice: Voice, mode: Mode, colours: &Palette, wide: Wide) -> Vec<Ma
         red,
         pen(critical.on),
     );
-    if reserve.on && model.guard(&reserve) != Guard::Cannot {
+    let reserve = reserve.filter(|it| it.on && model.guard(it) != Guard::Cannot);
+    if let Some(reserve) = reserve {
         let steel = Hue::Steel.rgba();
         let pen = Pen::dashes(2.5, (4., 5.), steel);
         line(reserve.at, over_reserve, Sign::Flake, steel, pen);

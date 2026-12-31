@@ -8,6 +8,7 @@
 
 use std::cell::Cell;
 
+use battery_core::charge::Guard;
 use battery_core::draft::{Draft, Key as Move};
 use battery_core::idle::Hand;
 use battery_core::levels::{Line, WARN_HIGH, WARN_LOW};
@@ -988,7 +989,7 @@ impl Battery {
     }
 
     fn level_fields(&mut self, all: &mut Vec<Field>) {
-        let (Some(levels), Some(reserve)) = (self.model.levels(), self.model.reserve()) else {
+        let Some(levels) = self.model.levels() else {
             return;
         };
         let on = Zone::Tab(LEVELS);
@@ -1062,27 +1063,39 @@ impl Battery {
             let it = field(w, does, name, on, control).help(w, "What happens then");
             all.push(it.off(off));
         }
-        self.reserve_fields(reserve, all);
+        self.reserve_fields(self.model.reserve(), all);
     }
 
-    fn reserve_fields(&mut self, reserve: Reserve, all: &mut Vec<Field>) {
+    /// What is not known is drawn, but nobody can use it.
+    fn reserve_fields(&mut self, reserve: Option<Reserve>, all: &mut Vec<Field>) {
         let on = Zone::Tab(LEVELS);
-        let cannot = self.model.cannot_hibernate();
-        let cannot = cannot.then(|| self.voice().cannot(Rest::Hibernate));
+        let cannot = match self.model.reserve_guard() {
+            Guard::Cannot => Some(self.voice().cannot(Rest::Hibernate)),
+            Guard::NotKnown => Some(self.voice().why(Why::NotKnown)),
+            _ => None,
+        };
         let cannot = cannot.map(|it| self.words.keep(it));
         let help = self.voice().reserve(None);
         let it = self.own(RESERVE_AT, "Hibernate", LEVELS, help, false);
         all.push(it.off(cannot));
         let w = &mut self.words;
-        let mut it = field(w, RESERVE_ON, "", on, switch(reserve.on))
+        let is_on = reserve.is_some_and(|it| it.on);
+        let mut it = field(w, RESERVE_ON, "Hibernate", on, switch(is_on))
             .help(w, "Saves your work before it is empty")
             .off(cannot);
-        it.name = w.sentence("Hibernate at {}%", &[&reserve.at.to_string()]);
+        if let Some(reserve) = reserve {
+            it.name = w.sentence("Hibernate at {}%", &[&reserve.at.to_string()]);
+        }
         it.acts = true;
         all.push(it);
-        let off = (!reserve.on).then(|| w.label("Hibernating at a level is off"));
+        let off = (!is_on).then(|| w.label("Hibernating at a level is off"));
         let (low, high) = (i64::from(WARN_LOW), i64::from(WARN_HIGH));
-        let warn = number(i64::from(reserve.warn), low, high, 10);
+        let warn = Control::Number {
+            value: reserve.map(|it| i64::from(it.warn)),
+            min: low,
+            max: high,
+            step: 10,
+        };
         let it = field(w, WARN, "Warns before", on, warn)
             .unit(w, " s")
             .help(w, "Time to cancel it · 30 to 300 s")

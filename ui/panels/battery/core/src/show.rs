@@ -94,6 +94,8 @@ pub enum Why {
     NoIdle,
     /// The number cannot be.
     NoNumber,
+    /// What is set now is not known.
+    NotKnown,
     /// No answer came the last time.
     Unanswered,
     /// This is under way.
@@ -550,7 +552,8 @@ impl Model {
     pub fn reserve_guard(&self) -> Guard {
         match self.reserve() {
             Some(reserve) => self.guard(&reserve),
-            None => Guard::Cannot,
+            None if self.cannot_hibernate() => Guard::Cannot,
+            None => Guard::NotKnown,
         }
     }
 

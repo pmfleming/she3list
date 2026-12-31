@@ -1091,3 +1091,33 @@ fn what_is_due_by_now_does_not_come() {
     assert!(!m.is_old() && m.ahead().is_empty());
     assert_eq!(m.left(), Some(0));
 }
+
+/// `battery.known.absurd`
+#[test]
+fn what_no_daemon_can_have_set_is_not_known() {
+    let usual = sleep().reserve.unwrap();
+    for odd in [
+        Reserve { at: 150, ..usual },
+        Reserve { at: 0, ..usual },
+        Reserve { warn: 10, ..usual },
+    ] {
+        let mut told = told();
+        told.sleep.reserve = Some(odd);
+        let mut m = panel_of(told);
+        assert_eq!(m.reserve(), None, "{odd:?}");
+        assert!(!m.is_spared());
+        assert!(m.ahead().iter().all(|a| a.mile != Mile::Hibernate));
+        m.hold_line(Line::Hibernate);
+        assert_eq!(m.draft, None);
+        let reserve = Wish::Reserve(usual);
+        assert_eq!(m.why(reserve), Some(Why::NotKnown));
+        assert_eq!(m.why(Wish::Levels(levels())), None);
+    }
+    let mut told = told();
+    told.idle.as_mut().unwrap().battery.suspend = 20_000;
+    let mut m = panel_of(told);
+    assert_eq!(m.times(), None);
+    m.hold_idle(false, Hand::Suspend);
+    assert_eq!(m.draft, None);
+    assert_eq!(m.why(Wish::Idle(idle())), Some(Why::NoIdle));
+}

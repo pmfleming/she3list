@@ -214,11 +214,11 @@ impl Pretend {
                     block: None,
                     doing: None,
                     password: false,
-                    reserve: Reserve {
+                    reserve: Some(Reserve {
                         on: true,
                         at: 4,
                         warn: 60,
-                    },
+                    }),
                     counts: None,
                     spared: false,
                 },
@@ -359,7 +359,9 @@ impl Pretend {
             return;
         };
         let sleep = &mut self.told.sleep;
-        let reserve = sleep.reserve;
+        let Some(reserve) = sleep.reserve else {
+            return;
+        };
         let low = battery.percent <= reserve.at && !battery.plugged;
         if !low {
             sleep.spared = false;
@@ -444,7 +446,7 @@ impl Pretend {
                 self.switch();
             }
             Want::Reserve(reserve) => {
-                self.told.sleep.reserve = reserve;
+                self.told.sleep.reserve = Some(reserve);
                 self.told.sleep.spared = false;
                 self.guard(now);
             }
@@ -739,11 +741,11 @@ impl Pretend {
         match (name, modes) {
             ("reserve", _) => {
                 let parts: Vec<_> = value.split(':').collect();
-                sleep.reserve = Reserve {
+                sleep.reserve = Some(Reserve {
                     at: numbers(parts[0], ' ')[0],
                     warn: numbers(parts[1], ' ')[0],
                     on: parts.get(2) != Some(&"off"),
-                };
+                });
             }
             ("mode", Some(modes)) => {
                 let (on, picked) = value.split_once(':').unwrap_or((value, value));

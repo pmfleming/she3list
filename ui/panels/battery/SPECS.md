@@ -268,7 +268,7 @@ these out.
 | Keep awake | `Sleep::awake` | `keep_awake` | |
 | Who blocks sleep | `Sleep::block` | `inhibitors[]` with `sleep` in `what` and `block` or `block-weak` in `mode` | The first that is not the shell's own. `why` is a sentence of the application. |
 | Locking and sleeping under way | `Sleep::doing` | `operation.action`, `.phase` | `requested`, `dispatching`, `accepted`, `preparing`, `returned` are under way. `unknown` becomes `Reply::Unknown`. **Missing:** that it waits for a password. |
-| Hibernating by itself | `Sleep::reserve` | `SleepPolicyState.policy.critical_battery`: `enabled`, `percent`, `grace_seconds` | |
+| Hibernating by itself | `Sleep::reserve` | `SleepPolicyState.policy.critical_battery`: `enabled`, `percent`, `grace_seconds` | `None` if it is not known. |
 | The countdown | `Sleep::counts` | `critical_battery.phase == "countdown"`, `remaining_seconds` | It comes every second. The panel counts by itself in between. |
 | That it was cancelled for this time | `Sleep::spared` | `critical_battery.phase == "cancelled"` | |
 | Idle times and the lid | `Told::idle` | `policy.battery`, `policy.plugged`, `same_profile`, `lid_action`; `available` | `hibernate_minutes` counts from suspending, not from the last key. `lid.available` may be `false` alone. |
@@ -338,6 +338,14 @@ shown as "Watts not known", "–" or left out, and is never counted as 0. A char
 is not told by the daemon and is taken for 100. A flow of more than 1000 W, a forecast of
 more than 1000 hours, a full charge of nothing and a point that is later than now are not
 believed: they count as not told.
+
+Neither is a setting that the daemons themselves would refuse: hibernating by itself outside
+1 to 20% or with a warning outside 30 to 300 seconds, and an idle time of more than seven
+days. The daemons take each of these two settings as a whole, so nothing in it can be changed
+while a part of it is not known: then the whole setting counts as not known, is shown as that,
+and is not offered. Nothing else waits for it. Low and critical are not left out in this way,
+for the modes and the pictures hang on them: a level above 100 is taken for 100, and a
+critical one above low for low.
 
 ## 4. What the panel promises
 

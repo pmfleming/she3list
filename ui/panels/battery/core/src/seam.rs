@@ -284,8 +284,8 @@ pub struct Sleep {
     pub doing: Option<Rest>,
     /// It waits for a password.
     pub password: bool,
-    /// Hibernating by itself.
-    pub reserve: Reserve,
+    /// Hibernating by itself. `None` if it is not known how that is set.
+    pub reserve: Option<Reserve>,
     /// So many seconds until it does.
     pub counts: Option<u32>,
     /// It was cancelled for this time.

@@ -60,6 +60,11 @@ pub fn is_soon(pair: Pair) -> bool {
     total(pair) <= MOST
 }
 
+/// Can the daemon have these times?
+pub fn can_be(span: &Span) -> bool {
+    span.suspend as i64 <= MOST && span.more as i64 <= MOST
+}
+
 /// The times of a pair, if the daemon takes them.
 pub fn span(pair: Pair) -> Option<Span> {
     if pair.suspend < 0 || pair.more < 0 || pair.suspend > MOST || pair.more > MOST {

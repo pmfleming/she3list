@@ -2,8 +2,12 @@
 
 use crate::charge::Zone;
 use crate::clock::between;
+use crate::idle::can_be;
+use crate::levels::reserve_fits;
 use crate::model::{Errand, GONE_MS, Kind, Model, Page, Row, SHOW_MS, Service, Trouble, kind};
-use crate::seam::{Ask, Battery, News, Now, Outlook, Pack, Point, Reply, Rest, Told, Used, Want};
+use crate::seam::{
+    Ask, Battery, Idle, News, Now, Outlook, Pack, Point, Reply, Reserve, Rest, Told, Used, Want,
+};
 use crate::show::Word;
 use crate::wish::tune_of;
 
@@ -94,6 +98,23 @@ fn believe(battery: &mut Battery, now: i64) {
             believe_pack(pack);
         }
         i = i.saturating_add(1);
+    }
+}
+
+/// Hibernating by itself, if a daemon can have set it so. It is asked for as a whole: with
+/// one number that is not known none of it can be changed, and none is shown as known.
+fn believe_reserve(told: Option<Reserve>) -> Option<Reserve> {
+    match told {
+        Some(reserve) if reserve_fits(&reserve) => Some(reserve),
+        _ => None,
+    }
+}
+
+/// The idle times, if a daemon can have set them. They too are asked for as a whole.
+fn believe_idle(told: Option<Idle>) -> Option<Idle> {
+    match told {
+        Some(idle) if can_be(&idle.battery) && can_be(&idle.plugged) => Some(idle),
+        _ => None,
     }
 }
 
@@ -336,8 +357,10 @@ impl Model {
         self.battery = battery;
         self.modes = told.modes;
         let counts = told.sleep.counts;
-        self.sleep = Some(told.sleep);
-        self.idle = told.idle;
+        let mut sleep = told.sleep;
+        sleep.reserve = believe_reserve(sleep.reserve);
+        self.sleep = Some(sleep);
+        self.idle = believe_idle(told.idle);
         self.acts = told.dozes;
         self.settle();
         let counted = self.count.is_some();
@@ -496,7 +519,7 @@ impl Model {
                 None => false,
             },
             Want::Reserve(reserve) => match &self.sleep {
-                Some(sleep) => sleep.reserve == *reserve,
+                Some(sleep) => sleep.reserve == Some(*reserve),
                 None => false,
             },
             Want::Idle(idle) => self.idle == Some(*idle),

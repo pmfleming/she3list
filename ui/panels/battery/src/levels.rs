@@ -116,9 +116,9 @@ pub fn lines_of(id: FieldId) -> &'static [Line] {
     }
 }
 
-/// All lines on the battery with their charges, from the top.
+/// All lines on the battery with their charges, from the top. One whose charge is not known
+/// has no place there.
 fn lines(model: &Model) -> Vec<(Line, u32)> {
-    let limits = model.limits().is_some();
     let all = [
         Line::Stop,
         Line::Resume,
@@ -127,7 +127,7 @@ fn lines(model: &Model) -> Vec<(Line, u32)> {
         Line::Hibernate,
     ];
     let all = all.into_iter();
-    all.filter(|line| limits || !matches!(line, Line::Stop | Line::Resume))
+    all.filter(|line| model.level_at(*line).is_some())
         .map(|line| (line, model.line_at(line).unwrap_or(0)))
         .collect()
 }
@@ -203,8 +203,8 @@ fn vessel(model: &Model, rows: &Rows, high: f32) -> Option<Vessel> {
     let at = |line| model.line_at(line).unwrap_or(0) as f32;
     let held = model.line_held();
     let count = model.limits_count();
-    let reserve = model.reserve()?;
-    let hibernates = reserve.on && !model.cannot_hibernate();
+    let reserve = model.reserve();
+    let hibernates = reserve.is_some_and(|it| it.on) && !model.cannot_hibernate();
     let asked = count && model.holds().is_some();
     let level = |line, ink, on, asked| Level {
         at: at(line),
@@ -283,15 +283,18 @@ fn vessel(model: &Model, rows: &Rows, high: f32) -> Option<Vessel> {
     } else if hibernates {
         stamp(Sign::Flake, 0., hibernate, 0.);
     }
+    let mut alarms = vec![
+        level(Line::Low, sand, levels.low.on, false),
+        level(Line::Critical, CRITICAL.0, levels.critical.on, false),
+    ];
+    if reserve.is_some() {
+        alarms.push(level(Line::Hibernate, steel, hibernates, false));
+    }
     Some(Vessel {
         unit: vessel::unit_in(high),
         charge: battery.percent,
         limits,
-        alarms: vec![
-            level(Line::Low, sand, levels.low.on, false),
-            level(Line::Critical, CRITICAL.0, levels.critical.on, false),
-            level(Line::Hibernate, steel, hibernates, false),
-        ],
+        alarms,
         zones,
         stamps,
         shut: count.then_some(to),

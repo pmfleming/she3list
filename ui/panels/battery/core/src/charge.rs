@@ -84,6 +84,8 @@ pub enum Zone {
 pub enum Guard {
     /// The computer cannot.
     Cannot,
+    /// It can, but it is not known whether and where it will.
+    NotKnown,
     /// It is off.
     Off,
     /// Something blocks it.
@@ -294,10 +296,21 @@ impl Model {
             Guard::Off
         } else if sleep.awake || sleep.block.is_some() {
             Guard::Blocked
-        } else if sleep.spared && self.count.is_none() && reserve.at == sleep.reserve.at {
+        } else if sleep.spared && self.count.is_none() && self.spares(reserve) {
             Guard::Spared
         } else {
             Guard::On
+        }
+    }
+
+    /// Is this the level at which it was cancelled?
+    fn spares(&self, reserve: &Reserve) -> bool {
+        match &self.sleep {
+            Some(sleep) => match sleep.reserve {
+                Some(told) => told.at == reserve.at,
+                None => false,
+            },
+            None => false,
         }
     }
 
