@@ -81,6 +81,17 @@ These contracts are in the code as they were meant, and are not proved, because 
 | `kit.focus.in_sight` | A state that starts in the search, with the marker there. A command leads to the same state, and the panel now draws the search box asleep. The marker stays in a search that is not open. |
 | `kit.time.cut` | A question counts down one second and then leads to another question that counts down a hundred. If the clock goes to 3 s in one piece, the second question has 100 s left. If it goes to 1.5 s first and then to 3 s, it has 99 s left. The second countdown starts at the time of the drawing, and that is the end of the piece, not the moment the first one ran out. |
 
+### What the owner decided (31 December 2026)
+
+In all three the engine changes and the contract stays as it is written. Until the
+engine is changed and the proofs are run again, the three stay unproved.
+
+| Contract | Decision |
+|---|---|
+| `kit.draft.not_lost` | A second F1 does not overwrite what already waits behind the log. The draft is still there when the log is left. |
+| `kit.focus.in_sight` | When the search box goes to sleep, the marker moves to the first thing that can be used, as it does when any other field goes to sleep. |
+| `kit.time.cut` | A countdown that follows another starts at the moment the first one ran out, however the clock's steps arrive. |
+
 ## What is deliberately not promised
 
 - **That the marker stays in sight whatever the panel does.** A panel can fold its page or open a field nobody sees (question 10 in `ENGINE.md`).

@@ -365,3 +365,22 @@ are tested in `src/wave.rs`, `src/land.rs` and `ui/kit/src/chart`, without a win
 8. **Who drew the design's weather signs?** They are used here as the design has them, and
    it does not say. Please confirm it before the repository is published, together with
    the others in `design/README.md`.
+
+### Answers of the owner (31 December 2026)
+
+The numbers are those of the questions above. "As built" means nothing changes. The
+full list of decisions is in `docs/decisions.md`.
+
+1. The daemon sends the next change of a clock together with the offset after it, and
+   the panel goes on counting across the change.
+2. The name is looked up. The daemon asks, behind a switch that is on by default.
+3. An old forecast is shown, marked with its hour, for as long as it still covers the
+   present hour. There is no other age limit.
+4. F5 says the truth: when the stored forecast is still fresh, the panel says from
+   when it is, and not that forecasts were read. The daemon is not asked more often.
+5. 24 hours are enough. As built.
+6. Yes. A place that is only looked at gets its weather; the daemon drops it again if
+   the place is not saved.
+7. On a low screen the picture is shown whole and smaller. As built.
+8. The weather signs were drawn for this design, like its other icons, and are
+   published under this repository's licence (`design/README.md`).
