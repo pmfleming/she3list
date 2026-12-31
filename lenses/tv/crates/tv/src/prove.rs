@@ -18,9 +18,11 @@ use crate::scan::{Scan, SpecNow};
 use crate::tools::Program;
 use crate::workspace::{Package, Workspace};
 
-/// The repository with the proofs, looked for beside every folder above the
-/// workspace.
-const PROOFS: &str = "she3list-proofs";
+/// The folder with the proofs, looked for in the workspace and in every folder
+/// above it.
+const PROOFS: &str = "proofs";
+/// What tells it from another folder of that name: the Lean project's own file.
+const LAKE_FILE: &str = "lakefile.toml";
 
 #[derive(Default)]
 pub struct Summary {
@@ -43,7 +45,7 @@ pub struct Prover<'a> {
     pub ledger: &'a Ledger,
     pub lean: LeanKernel,
     pub kani: KaniBounded,
-    /// The proof repository. Without one, it is looked for.
+    /// The folder with the proofs. Without one, it is looked for.
     pub proofs: Option<PathBuf>,
 }
 
@@ -313,14 +315,17 @@ impl Prover<'_> {
                 .root
                 .ancestors()
                 .map(|d| d.join(PROOFS))
-                .find(|d| d.is_dir())
+                .find(|d| d.join(LAKE_FILE).is_file())
                 .with_context(|| {
-                    format!("there is no {PROOFS} near the workspace; name it with --proofs")
+                    format!(
+                        "there is no {PROOFS}/{LAKE_FILE} in the workspace or above it; \
+                         name the folder with --proofs"
+                    )
                 })?,
         };
         folder
             .canonicalize()
-            .with_context(|| format!("there is no proof repository at {}", folder.display()))
+            .with_context(|| format!("there are no proofs at {}", folder.display()))
     }
 }
 
@@ -332,11 +337,11 @@ fn hashes(now: &SpecNow, toolchain: &str) -> Hashes {
     }
 }
 
-/// Where a proof is, for people: `she3list-proofs/FocusSample/Proof.lean`.
+/// Where a proof is, for people: `proofs/FocusSample/Proof.lean`.
 /// Without the folders above, which can hold the name of a user.
 fn location(file: &Path, folder: &Path) -> String {
-    let repository = folder.parent().and_then(Path::parent);
-    repository
+    let above = folder.parent().and_then(Path::parent);
+    above
         .and_then(|above| file.strip_prefix(above).ok())
         .unwrap_or(file)
         .display()
@@ -379,8 +384,8 @@ fn kind(name: &str) -> DocumentKind {
     }
 }
 
-/// Puts the generated files into the proof repository, so that a proof can be
-/// written against them. Nothing reads them back.
+/// Puts the generated files into the folder with the proofs, so that a proof can
+/// be written against them. Nothing reads them back.
 fn publish(out: &Path, folder: &Path) -> Result<()> {
     let mut wanted = BTreeSet::new();
     for (name, path) in documents_in(out)? {

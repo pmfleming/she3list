@@ -339,3 +339,27 @@ async fn an_unsigned_model_behind_a_proof_fails() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn the_proofs_are_looked_for_in_the_folders_above_the_code() {
+    const NONE: &str = "there is no proofs/lakefile.toml in the workspace or above it";
+    let fixture = Fixture::with(LIB);
+    fixture.tv(&["prove"]).breaks_with(NONE);
+    // Another folder of the same name is not taken for it.
+    fixture.write("ws/proofs/notes.txt", "");
+    fixture.tv(&["prove"]).breaks_with(NONE);
+
+    let no_tools = |arguments: &[&str]| {
+        let text = fixture.tv(arguments).breaks_with("toolchain");
+        assert!(!text.contains("proofs"), "{text}");
+    };
+    fixture.write("proofs/lakefile.toml", "");
+    no_tools(&["prove"]);
+    // One that is named is used wherever it is and whatever is in it.
+    fixture.write("elsewhere/notes.txt", "");
+    let elsewhere = fixture.path("elsewhere");
+    no_tools(&["prove", "--proofs", elsewhere.to_str().expect("UTF-8")]);
+    fixture
+        .tv(&["prove", "--proofs", "missing"])
+        .breaks_with("there are no proofs at missing");
+}

@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use crate::common::{Fixture, Run};
 
 const PROOF: &str = include_str!("undo_proof.lean");
-const PROOF_FILE: &str = "she3list-proofs/UndoSample/Proof.lean";
+const PROOF_FILE: &str = "proofs/UndoSample/Proof.lean";
 const MODEL: &str = "alloc.vec.Vec.pop";
 const LOCK: &str = "lenses/tv/toolchain/flake.lock";
 const UNDO: &str = "undo.newest_first";
@@ -105,7 +105,7 @@ fn a_proved_function_passes_and_its_documents_are_in_the_ledger() {
     for part in [
         "It rests on the hand-written model alloc.vec.Vec.pop",
         "The statement gets its meaning from specs/undo.lean.",
-        "from she3list-proofs/UndoSample/Proof.lean was stored",
+        "from proofs/UndoSample/Proof.lean was stored",
         "proof undo.newest_first (behaviour, unreviewed)",
     ] {
         assert!(text.contains(part), "no {part:?} in:\n{text}");
@@ -391,7 +391,7 @@ fn some_theorems_pass_while_others_are_missing() {
         &format!("{lib}{float}"),
     );
     fixture.write(
-        "she3list-proofs/FocusSample/Proof.lean",
+        "proofs/FocusSample/Proof.lean",
         "import FocusSample.Model\nopen Aeneas Aeneas.Std Result\nnamespace focus_sample\n\n\
          theorem contract_focus_next_total : ∀ (cur len : Std.Usize),\n    \
          ∃ r, focus_next cur len = .ok r ∧ (0 < len.val → r.val < len.val) := by\n  \

@@ -67,8 +67,8 @@ enum Command {
     Prove {
         /// Only these specifications
         ids: Vec<String>,
-        /// The repository with the proofs
-        /// [default: she3list-proofs beside a folder above the workspace]
+        /// The folder with the proofs
+        /// [default: proofs in the workspace or a folder above it]
         #[arg(long, env = "TV_PROOFS", value_name = "DIRECTORY")]
         proofs: Option<PathBuf>,
     },
