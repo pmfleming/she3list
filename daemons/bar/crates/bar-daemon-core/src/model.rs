@@ -6,6 +6,11 @@ pub(crate) use crate::activity::model::ActivityState;
 pub(crate) use bar_api::activity::location::{
     AcceptedLocation, LocationControl, LocationSource, TimezoneState,
 };
+pub(crate) use bar_api::power::battery::{
+    BatteryDeviceState, BatteryHistoryPoint, BatteryHistoryState, BatteryOperationState,
+    BatteryPolicyState, BatteryProfileAction, BatteryProtectionState, BatteryState, ChargeForecast,
+    EnergyBin, EnergyHistory,
+};
 pub(crate) use bar_api::status::media::{
     MediaContentType, MediaContentTypeSource, MediaControlMode, MediaPlayer, MediaSource,
     MediaSourceService, MediaState,
@@ -141,212 +146,12 @@ pub(crate) struct PowerProfileHold {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct BatteryState {
-    #[serde(default)]
-    pub display: serde_json::Value,
-    pub available: bool,
-    pub native_path: String,
-    pub percentage: u8,
-    pub state: String,
-    pub charging: bool,
-    pub plugged: bool,
-    pub power_watts: f64,
-    #[serde(default)]
-    pub power_available: bool,
-    pub time_to_empty_seconds: u64,
-    pub time_to_full_seconds: u64,
-    pub health_percent: Option<u8>,
-    pub cycles: Option<u32>,
-    pub warning: bool,
-    pub critical: bool,
-    pub policy: BatteryPolicyState,
-    pub operation: BatteryOperationState,
-    pub protection: BatteryProtectionState,
-    pub devices: Vec<BatteryDeviceState>,
-    pub history: BatteryHistoryState,
-    #[serde(default)]
-    pub forecast: ChargeForecast,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct BatteryHistoryState {
-    pub retention_days: u8,
-    pub last_charge_timestamp_ms: u64,
-    pub latest_timestamp_ms: u64,
-    /// Time represented by the graph after periods when the daemon was not
-    /// observing the laptop have been removed.
-    pub active_duration_ms: u64,
-    pub points: Vec<BatteryHistoryPoint>,
-    /// Latest observation, including readings between persisted history buckets.
-    #[serde(default)]
-    pub current_point: Option<BatteryHistoryPoint>,
-    #[serde(default)]
-    pub energy: EnergyHistory,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct EnergyHistory {
-    pub bars: Vec<EnergyBin>,
-    pub maximum: f64,
-    pub total_wh: f64,
-    pub interval_ms: u64,
-    pub active_duration_ms: u64,
-    pub observed_ms: u64,
-}
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct EnergyBin {
-    pub x0: f64,
-    pub x1: f64,
-    pub value: f64,
-    pub observed_ms: u64,
-}
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ChargeForecast {
-    #[serde(default)]
-    pub duration_label: String,
-    pub limit: Option<u8>,
-    pub target: u8,
-    pub percentage: u8,
-    pub seconds: f64,
-    pub estimating: bool,
-    pub status: String,
-    pub approximate: bool,
-    pub scope: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct BatteryHistoryPoint {
-    /// Wall-clock time, retained for labels and tooltips.
-    pub timestamp_ms: u64,
-    /// X coordinate on the compact, active-only graph timescale.
-    pub active_time_ms: u64,
-    /// Whether a line may be drawn from the preceding point. False marks a
-    /// daemon restart, suspend, shutdown, or other observation gap.
-    pub continuous: bool,
-    /// One of `charging`, `discharging`, or `holding`.
-    pub mode: String,
-    pub percentage: u8,
-    pub power_watts: f64,
-    pub power_valid: Option<bool>,
-    pub time_to_full_seconds: Option<u64>,
-    pub charging: bool,
-    pub plugged: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct BatteryOperationState {
-    pub kind: String,
-    pub battery_id: String,
-    pub phase: String,
-    pub started_unix_ms: u64,
-    pub expires_unix_ms: u64,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum BatteryProfileAction {
-    KeepCurrent,
-    #[default]
-    PowerSaver,
-    Balanced,
-    Performance,
-}
-
-impl BatteryProfileAction {
-    pub(crate) const fn profile(self) -> Option<&'static str> {
-        match self {
-            Self::KeepCurrent => None,
-            Self::PowerSaver => Some("power-saver"),
-            Self::Balanced => Some("balanced"),
-            Self::Performance => Some("performance"),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub(crate) struct BatteryAutomationState {
     pub level: String,
     pub status: String,
     pub profile: String,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct BatteryPolicyState {
-    pub warning_percent: u8,
-    pub critical_percent: u8,
-    pub notify_warning: bool,
-    pub notify_critical: bool,
-    pub warning_profile: BatteryProfileAction,
-    pub critical_profile: BatteryProfileAction,
-    pub recovery_margin_percent: u8,
-    pub notify_when_full: bool,
-    /// Legacy compatibility summary; new clients use the per-level actions.
-    pub auto_power_saver: bool,
-}
-
-impl Default for BatteryPolicyState {
-    fn default() -> Self {
-        Self {
-            warning_percent: 25,
-            critical_percent: 12,
-            notify_warning: true,
-            notify_critical: true,
-            warning_profile: BatteryProfileAction::PowerSaver,
-            critical_profile: BatteryProfileAction::PowerSaver,
-            recovery_margin_percent: 3,
-            notify_when_full: true,
-            auto_power_saver: true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct BatteryDeviceState {
-    #[serde(default)]
-    pub display: serde_json::Value,
-    pub id: String,
-    pub vendor: String,
-    pub model: String,
-    pub serial: String,
-    pub present: bool,
-    pub percentage: u8,
-    pub state: String,
-    pub power_watts: f64,
-    pub energy_now_wh: Option<f64>,
-    pub energy_full_wh: Option<f64>,
-    pub energy_full_design_wh: Option<f64>,
-    pub voltage_volts: Option<f64>,
-    pub health_percent: Option<u8>,
-    pub cycles: Option<u32>,
-    pub protection: BatteryProtectionState,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct BatteryProtectionState {
-    pub supported: bool,
-    pub backend: String,
-    pub managed: bool,
-    pub enabled: bool,
-    pub start_percent: Option<u8>,
-    pub end_percent: Option<u8>,
-    pub desired_start_percent: Option<u8>,
-    pub desired_end_percent: Option<u8>,
-    pub desired_enabled: bool,
-    pub thresholds_verified: bool,
-    pub charge_once_active: bool,
-    pub supports_start: bool,
-    pub supports_end: bool,
-    pub supports_charge_behaviour: bool,
-    pub charge_behaviour: Option<String>,
-    pub available_behaviours: Vec<String>,
     pub error: Option<String>,
 }
 

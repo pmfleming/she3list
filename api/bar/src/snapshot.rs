@@ -8,6 +8,7 @@ use crate::{
     Published,
     activity::{ActivityState, location::TimezoneState},
     events,
+    power::battery::BatteryState,
     replies::success,
     status::{
         audio::AudioState, brightness::BrightnessState, media::MediaState,
@@ -63,6 +64,7 @@ macro_rules! states {
 states! {
     Activity(ActivityState) in activity, stream::ACTIVITY;
     Audio(AudioState) in audio, stream::AUDIO, schema;
+    Battery(BatteryState) in battery, stream::BATTERY;
     Brightness(BrightnessState) in brightness, stream::BRIGHTNESS, schema;
     Media(MediaState) in media, stream::MEDIA;
     OsdHardware(OsdHardwareState) in osd_hardware, stream::OSD_HARDWARE;

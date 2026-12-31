@@ -106,7 +106,9 @@ pub(crate) fn refuse(method: &str, error: CallError) -> Value {
         CallError::Params(error) if method.starts_with("agenda.") => {
             bar_api::replies::error(ErrorCode::AgendaError, error.to_string())
         }
-        CallError::Params(error) if method.starts_with("audio.") => {
+        CallError::Params(error)
+            if method.starts_with("audio.") || method.starts_with("battery.operation.") =>
+        {
             bar_api::replies::error(ErrorCode::ValidationError, error.to_string())
         }
         CallError::Params(error) => bar_api::replies::error(
@@ -346,17 +348,17 @@ pub fn registry() -> Value {
             method_entry("audio.setInputMuted"),
             method_entry("brightness.adjust"),
             method_entry("brightness.set"),
-            { "name": "battery.history", "params": {}, "optional_params": {"hours": "6, 24 or 168 observed hours; default 6"}, "result": "history" },
-            { "name": "battery.operation.start", "params": { "method": "battery.setProtection", "params": { "battery_id": "BAT0", "enabled": true } }, "result": "operation", "execution": { "mode": "operation", "ack_budget_ms": 1000, "budget_ms": 300000, "owner_scoped": true, "replay": "never" } },
-            { "name": "battery.operation.status", "params": { "operation_id": "battery-operation-1" }, "result": "operation" },
-            { "name": "battery.operation.cancel", "params": { "operation_id": "battery-operation-1" }, "result": "operation", "cancellation": "intent-not-rollback" },
-            { "name": "battery.setThresholds", "params": { "battery_id": "BAT0", "start_percent": 75, "end_percent": 80 }, "result": "battery" },
-            { "name": "battery.setProtection", "params": { "battery_id": "BAT0", "enabled": true, "start_percent": 75, "end_percent": 80 }, "result": "battery" },
-            { "name": "battery.chargeOnce", "params": { "battery_id": "BAT0" }, "result": "battery" },
-            { "name": "battery.setChargingInhibited", "params": { "battery_id": "BAT0", "enabled": true }, "result": "battery" },
-            { "name": "battery.startCalibration", "params": { "battery_id": "BAT0" }, "result": "battery" },
-            { "name": "battery.cancelCalibration", "params": { "battery_id": "BAT0" }, "result": "battery" },
-            { "name": "battery.setAlertPolicy", "params": { "warning_percent": 25, "critical_percent": 12, "notify_when_full": true, "notify_warning": true, "notify_critical": true, "warning_profile": "power-saver", "critical_profile": "power-saver" }, "result": "battery" },
+            method_entry("battery.history"),
+            method_entry("battery.operation.start"),
+            method_entry("battery.operation.status"),
+            method_entry("battery.operation.cancel"),
+            method_entry("battery.setThresholds"),
+            method_entry("battery.setProtection"),
+            method_entry("battery.chargeOnce"),
+            method_entry("battery.setChargingInhibited"),
+            method_entry("battery.startCalibration"),
+            method_entry("battery.cancelCalibration"),
+            method_entry("battery.setAlertPolicy"),
             control_wire::contract::<control_wire::ProfileRequest, crate::model::PowerProfileState>("powerProfile.set", "power_profile", json!({"profile": "balanced"})),
             control_wire::contract::<Value, crate::model::PowerProfileState>("powerProfile.resumeAutomatic", "power_profile", json!({})),
             control_wire::contract::<control_wire::EnabledRequest, crate::model::PowerProfileState>("powerProfile.setBatteryAware", "power_profile", json!({"enabled": true})),

@@ -9,7 +9,9 @@ use bar_api::{
     API, Call, ClientMessage, ClientRequest, ServerMessage, Snapshot, State, WireError, activity,
     events::{self, Event},
     fixtures::FROZEN_TEXT,
-    method_entry, methods, read_body, read_result,
+    method_entry, methods,
+    power::{battery, operations},
+    read_body, read_result,
     replies::{Cancelled, ErrorCode, Subscribed, error, read_snapshot, success},
     snapshot, status, stream,
 };
@@ -130,6 +132,17 @@ typed!(
     activity::MarkDays,
     activity::ReadReceipt,
     activity::ReadSchedule,
+    battery::BatteryHistory,
+    battery::SetThresholds,
+    battery::SetProtection,
+    battery::ChargeOnce,
+    battery::SetChargingInhibited,
+    battery::StartCalibration,
+    battery::CancelCalibration,
+    battery::SetAlertPolicy,
+    operations::Start,
+    operations::Status,
+    operations::Cancel,
 );
 
 fn typed(name: &str) -> Option<&'static Method> {
@@ -142,7 +155,6 @@ const LATER_STREAMS: &[&str] = &[
     stream::WORKSPACES,
     stream::WORKAREA,
     stream::COMPOSITOR,
-    stream::BATTERY,
     stream::POWER_PROFILE,
     stream::POWER_SLEEP,
     stream::SLEEP_POLICY,
@@ -362,7 +374,7 @@ fn an_older_caller_reads_a_newer_daemon() -> Result<(), WireError> {
     assert_eq!(Event::parse(event)?, None);
     let stream = event.replace("media.changed", "new.changed");
     assert_eq!(Event::parse(&stream.replace("moved", "changed"))?, None);
-    assert_eq!(ErrorCode::parse("outcome-unknown"), None);
+    assert_eq!(ErrorCode::parse("newer-code"), None);
     let other = event.replace(r#""version":2"#, r#""version":3"#);
     assert!(matches!(
         Event::parse(&other),
@@ -385,5 +397,35 @@ fn the_example_of_every_method_is_a_call() {
             })+
         };
     }
-    examples!(snapshot, status, activity);
+    examples!(snapshot, status, activity, battery, operations);
+}
+
+#[test]
+fn a_finished_operation_has_the_answer_of_its_method() {
+    let read = |name: &str| {
+        let line = frozen().find(|it| it.name.ends_with(name)).expect(name);
+        read_result::<operations::Status>(API, line.text).unwrap()
+    };
+    let limited = read("operationFinished.battery.setProtection.limited");
+    let changed = limited.result::<battery::SetProtection>().unwrap().unwrap();
+    assert!(!changed.operation.unwrap().verified);
+    let unknown = read("operationUnknown").result::<battery::SetProtection>();
+    let Some(Err(WireError::Refused(refusal))) = unknown else {
+        panic!("{unknown:?}");
+    };
+    let code = ErrorCode::parse(&refusal.code);
+    assert_eq!(code, Some(ErrorCode::OutcomeUnknown));
+    let running = read_result::<operations::Cancel>(
+        API,
+        frozen()
+            .find(|it| it.name.ends_with("operationCancelled"))
+            .unwrap()
+            .text,
+    );
+    assert!(
+        running
+            .unwrap()
+            .result::<battery::SetProtection>()
+            .is_none()
+    );
 }

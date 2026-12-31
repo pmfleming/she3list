@@ -43,6 +43,21 @@ codes! {
     LocationError = "location-error",
     /// Of every method `agenda.*`, also when its parameters are wrong.
     AgendaError = "agenda-error",
+    /// The state could not be read after a change that may have been made.
+    BatteryRefreshFailed = "battery-refresh-failed",
+    BatteryConfigFailed = "battery-config-failed",
+    BatteryStateFailed = "battery-state-failed",
+    BatteryUnavailable = "battery-unavailable",
+    BatteryNotPlugged = "battery-not-plugged",
+    BatteryProtectionUnsupported = "battery-protection-unsupported",
+    BatteryOperationUnsupported = "battery-operation-unsupported",
+    BatteryOperationActive = "battery-operation-active",
+    BatteryOperationInactive = "battery-operation-inactive",
+    BatteryOperationFailed = "battery-operation-failed",
+    OperationActive = "operation-active",
+    OperationNotFound = "operation-not-found",
+    /// It may have been done or not. Read the state before trying again.
+    OutcomeUnknown = "outcome-unknown",
     ActivityQueryFailed = "activity-query-failed",
     TodoCreateFailed = "todo-create-failed",
     TodoCompleteFailed = "todo-complete-failed",

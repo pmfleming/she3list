@@ -104,6 +104,9 @@ impl Lines {
                 && value["data"].as_object().unwrap().len() == 1;
             let method = if snapshot {
                 Some("bar.snapshot")
+            } else if path.starts_with("battery.operationFinished.") {
+                // The method that is named there is the one that was started.
+                Some("battery.operation.status")
             } else {
                 method
             };
@@ -373,7 +376,7 @@ fn full() -> BarSnapshot {
     let mut second = battery.devices[0].clone();
     second.id = "BAT1".into();
     second.present = false;
-    second.display = Value::Null;
+    second.display = None;
     second.energy_now_wh = None;
     second.energy_full_wh = None;
     second.energy_full_design_wh = None;

@@ -82,6 +82,7 @@ pub mod component;
 pub mod events;
 pub mod fixtures;
 pub mod params;
+pub mod power;
 pub mod publication;
 pub mod replies;
 pub mod snapshot;
@@ -136,4 +137,10 @@ macro_rules! modules {
     };
 }
 
-modules!(snapshot, status, activity);
+modules!(
+    snapshot,
+    status,
+    activity,
+    power::battery,
+    power::operations
+);

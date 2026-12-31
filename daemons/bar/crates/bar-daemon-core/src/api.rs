@@ -8,7 +8,7 @@ use crate::{
     protocol,
     state::StateStore,
 };
-use bar_api::{SnapshotParams, status, stream};
+use bar_api::{SnapshotParams, power, status, stream};
 use serde_json::Value;
 
 macro_rules! request {
@@ -40,6 +40,7 @@ mod sleep;
 mod tests;
 mod updates;
 
+pub(crate) use self::battery::apply_policy;
 use self::{
     activity::ActivityApi, battery::BatteryApi, effects::DesktopEffects,
     notifications::NotificationApi,
@@ -231,7 +232,9 @@ impl ApiService {
 
     async fn route_power(&self, method: &str, params: Value) -> Value {
         match method {
-            method if method.starts_with("battery.") => self.battery.dispatch(method, params).await,
+            method if power::battery::Method::parse(method).is_some() => {
+                answer!(power::battery, &self.battery, method, params)
+            }
             "powerProfile.set" => self.effects.power_profile_set(params).await,
             "powerProfile.resumeAutomatic" => self.effects.power_profile_resume_automatic().await,
             "powerProfile.setBatteryAware" => {
