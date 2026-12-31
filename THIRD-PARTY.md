@@ -15,7 +15,7 @@ A patch falls under the licence of the program it changes.
 | `daemons/clip/packaging/satty-toolbar-layout.patch` | Satty | MPL-2.0 |
 | `daemons/nm/nix/networkmanager-fix-paths.patch` | NetworkManager. The patch comes from nixpkgs (MIT) and was moved to a newer version. | GPL-2.0-or-later |
 
-The Hypridle and Satty patches carry no notice of their own.
+Only the GeoClue files carry a notice of their own; the Hypridle, Satty and NetworkManager files have none.
 
 ## Files taken over
 
@@ -39,7 +39,7 @@ documentation. The packages `shell` and `gallery` do not install that text yet.
 
 | Data | Where | Licence |
 |---|---|---|
-| `tzf-dist`: time zone borders made from OpenStreetMap | `bar-location-daemon` | ODbL-1.0 for the data, [notice](daemons/bar/packaging/licenses/timezone-boundaries.md) and [text](daemons/bar/packaging/licenses/ODbL-1.0.txt) |
+| `tzf-dist`: time zone borders made from OpenStreetMap | `bar-location-daemon`, and through `bar-daemon-core` the other programs of the `bar-daemon` package | ODbL-1.0 for the data, [notice](daemons/bar/packaging/licenses/timezone-boundaries.md) and [text](daemons/bar/packaging/licenses/ODbL-1.0.txt) |
 | `webpki-roots`: Mozilla's root certificates | every program that makes TLS connections with it | CDLA-Permissive-2.0, [text](daemons/bar/packaging/licenses/CDLA-Permissive-2.0.txt) |
 
 `bar-daemon` installs both notices under `share/licenses/bar-daemon`.
