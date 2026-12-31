@@ -51,7 +51,9 @@ pub struct FieldLook {
     /// Its own picture reaches further out than the lines around it, with room for
     /// the ring.
     pub wide: bool,
-    /// Its own picture has all the room of the page, see [`Block::Picture`].
+    /// Its own picture has all the room of the page, see [`Block::Picture`], or the
+    /// place it has on a [`Block::Stage`]. A switch there has its sign beside it and no
+    /// name.
     pub page: bool,
     /// Its options are tiles with a small bar in each, see [`Looks::strip`].
     pub tiles: bool,
@@ -248,6 +250,11 @@ pub enum Block {
     Shelf(Vec<CommandId>),
     /// Large figures side by side.
     Gauges(Vec<Gauge>),
+    /// The page is one picture, so wide and so high, and these fields stand on it, each
+    /// with its left, its top, its width and its height. What lies under them is
+    /// [`Looks::scene`]. Where there is less room, all of it gets smaller. The fields are
+    /// pictures of the panel with [`FieldLook::page`], or switches with it.
+    Stage((f32, f32), Vec<(FieldId, [f32; 4])>),
     /// What is picked, with commands beside it.
     Picked(Vec<Piece>, Vec<CommandId>),
     /// The page has nothing but this picture and these words.
@@ -358,6 +365,12 @@ pub trait Looks: Host + Texts + 'static {
 
     /// The picture of a page with [`Block::Still`].
     fn still(&self, _: &Engine, _: &App) -> AnyElement {
+        gpui::Empty.into_any_element()
+    }
+
+    /// What lies under the fields of a page with [`Block::Stage`]. It gets the room of
+    /// the whole picture, which may be smaller than it was meant.
+    fn scene(&self, _: &Engine, _: &App) -> AnyElement {
         gpui::Empty.into_any_element()
     }
 

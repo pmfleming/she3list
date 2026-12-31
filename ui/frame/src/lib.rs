@@ -22,6 +22,7 @@
 mod draw;
 pub mod looks;
 pub mod parts;
+mod stage;
 pub mod text;
 mod view;
 pub mod words;

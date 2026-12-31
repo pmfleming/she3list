@@ -282,7 +282,7 @@ impl<P: Looks> PanelView<P> {
         // It has all the room under the head, and nothing to scroll.
         let fills = matches!(
             look.blocks[..],
-            [Block::Nothing(..) | Block::Picture(_) | Block::Still]
+            [Block::Nothing(..) | Block::Picture(_) | Block::Still | Block::Stage(..)]
         );
         let pick = |ids: Vec<CommandId>| ids.into_iter().filter_map(|id| self.button_of(id));
         for block in look.blocks {
@@ -314,6 +314,7 @@ impl<P: Looks> PanelView<P> {
                 .into_any_element(),
                 Block::Nothing(pieces, text) => Nothing { pieces, text }.into_any_element(),
                 Block::Bones => PageBones.into_any_element(),
+                Block::Stage(natural, places) => self.stage(natural, places, reporter, cx),
                 Block::Picture(id) => {
                     let Some(place) = self.engine.view().field_place(id, false) else {
                         continue;
@@ -451,7 +452,7 @@ impl<P: Looks> PanelView<P> {
 
     // ---- A field ----
 
-    fn field(&self, place: usize, reporter: &Reporter, cx: &App) -> AnyElement {
+    pub(crate) fn field(&self, place: usize, reporter: &Reporter, cx: &App) -> AnyElement {
         let field = &self.engine.view().fields[place];
         let look = self.panel.field(field.id);
         let on = self.engine.focus() == Focus::Field && self.engine.field_place() == Some(place);
@@ -544,6 +545,12 @@ impl<P: Looks> PanelView<P> {
                     lit: false,
                 };
                 let switch = Switch::new(data, reporter);
+                if look.page {
+                    let name = kit::sign(look.sign, size::SIGN, palette(cx).ink_soft);
+                    let both = div().flex().size_full().items_center().justify_center();
+                    let both = both.gap(px(14.)).child(name).child(switch);
+                    return (FieldShape::Page, both.into_any_element());
+                }
                 if look.key.is_empty() {
                     return (FieldShape::End, switch.into_any_element());
                 }
