@@ -40,14 +40,23 @@ async fn snapshots_are_periodic_limited_and_verified() {
             .filter(|path| !path.ends_with("partial.db"))
             .collect()
     };
+    // However slow the machine is, there is an attempt again and again. So the
+    // time limit is for each attempt, and their number is limited as well.
     let mut seen = std::collections::BTreeSet::new();
-    until("several rounds", || {
-        let now = list();
-        assert!(now.len() <= 3, "{now:?}");
-        seen.extend(now);
-        seen.len() >= 5
-    })
-    .await;
+    let mut attempts = std::collections::BTreeSet::new();
+    while seen.len() < 5 {
+        let before = attempts.len();
+        until("another attempt at a snapshot", || {
+            let now = list();
+            assert!(now.len() <= 3, "{now:?}");
+            seen.extend(now);
+            let last = stores[0].health().last_snapshot;
+            attempts.extend(last.map(|last| last.attempted_ms));
+            attempts.len() > before || seen.len() >= 5
+        })
+        .await;
+        assert!(attempts.len() < 30, "{seen:?} {attempts:?}");
+    }
     let stamps: Vec<i64> = seen
         .iter()
         .map(|path| {
