@@ -305,7 +305,7 @@ Each request has a number; the answer comes back with it.
 | The levels | `Want::Levels` | `battery.setAlertPolicy {…}` | See "one switch for a level". |
 | Hibernate by itself | `Want::Reserve` | `powerSleep.setCriticalPolicy {enabled, percent, grace_seconds}` | |
 | Idle times, lid | `Want::Idle` | `powerSleep.setPolicy {…}` | The whole policy at once. |
-| Lock, suspend, hibernate | `Want::Lock`, `Suspend`, `Hibernate` | `powerSleep.lock`, `.suspend`, `.hibernate` | |
+| Lock, suspend, hibernate | `Want::Rest(Rest)`: `Lock`, `Suspend`, `Hibernate` | `powerSleep.lock`, `.suspend`, `.hibernate` | |
 | Keep awake | `Want::Awake` | `powerSleep.setKeepAwake {enabled}` | |
 | Do not hibernate this time | `Want::Spare` | `powerSleep.cancelCritical` | |
 

@@ -155,7 +155,8 @@ pub struct Battery {
     /// The time of the last point of its history. The history is asked for again when
     /// this changes.
     pub newest: i64,
-    /// Its parts, at least one.
+    /// Its parts. There can be none, if nobody has told any, and more than are shown, see
+    /// [`PACKS`](crate::model::PACKS).
     pub packs: Vec<Pack>,
     /// Its levels.
     pub levels: Levels,
