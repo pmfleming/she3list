@@ -598,9 +598,41 @@ fn what_is_not_confirmed_is_shown_so_until_it_is_read() {
     assert_eq!(refused(&mut m, 3, Wish::Louder), Why::Unsure);
     let turn = m.wish(at(4), Wish::Check);
     assert_eq!(only(&turn).want, Want::Read);
+    // The answer alone says nothing about the level.
+    let mut early = m.clone();
+    done(&mut early, 5, &turn);
+    assert_eq!(early.end(early.this().unwrap()), End::Unsure(Some(60)));
+    tell(&mut m, 5, room());
     let turn = done(&mut m, 5, &turn);
     assert!(matches!(said(&turn), Some(Word::LevelIs { level: 60, .. })));
     assert_eq!(m.end(m.this().unwrap()), End::Level(Some(60)));
+}
+
+/// `audio.mic.known`, `audio.ask.doubt`: what was read before says nothing about after.
+#[test]
+fn only_a_later_reading_ends_a_doubt() {
+    let mut m = panel();
+    let id = id_of(&m, "Desk");
+    let read = m.wish(at(100), Wish::Read);
+    let open = m.wish(at(200), Wish::Gate);
+    m.hear(at(300), &answer(only(&open).number, Reply::Unknown));
+    // That is how it was at 100.
+    tell(&mut m, 400, room());
+    done(&mut m, 400, &read);
+    assert_eq!((m.gate(id), m.is_open()), (Gate::Unsure, None));
+    let read = m.wish(at(500), Wish::Check);
+    tell(&mut m, 600, room());
+    let turn = done(&mut m, 600, &read);
+    assert_eq!(said(&turn), Some(&Word::GateIs(text("Desk"), false)));
+    assert_eq!(m.gate(id), Gate::Shut);
+
+    // The same for a level.
+    let read = m.wish(at(1000), Wish::Read);
+    let level = m.wish(at(1001), Wish::Louder);
+    m.hear(at(1002), &answer(only(&level).number, Reply::Unknown));
+    tell(&mut m, 1003, room());
+    done(&mut m, 1003, &read);
+    assert_eq!(m.end(m.this().unwrap()), End::Unsure(Some(60)));
 }
 
 // ---- What others do ----

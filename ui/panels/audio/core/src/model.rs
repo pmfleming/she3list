@@ -94,6 +94,8 @@ pub struct Errand {
 pub struct Reading {
     /// The number of the request.
     pub ask: u32,
+    /// The daemon has told everything since.
+    pub told: bool,
     /// When the panel gives up.
     pub until: u64,
 }
@@ -106,6 +108,9 @@ pub struct UnsureGate {
     pub id: ThingId,
     /// It was to be opened.
     pub open: bool,
+    /// The number of the last request when that became so. Only a reading that was asked
+    /// for later says how it is.
+    pub after: u32,
 }
 
 /// A level was asked for, and nobody knows whether it holds.
@@ -116,6 +121,8 @@ pub struct UnsureLevel {
     pub id: ThingId,
     /// Which.
     pub level: u32,
+    /// As in [`UnsureGate`].
+    pub after: u32,
 }
 
 /// What happened to the programs that played on a device that went.
@@ -208,6 +215,12 @@ pub struct Model {
     pub last_thing: u32,
     /// The number of the last request.
     pub last_ask: u32,
+}
+
+/// Was this request made after that one? Their numbers begin anew some day.
+pub(crate) fn is_later(ask: u32, than: u32) -> bool {
+    let by = ask.wrapping_sub(than);
+    by > 0 && by < 1 << 31
 }
 
 /// Where a thing stands in a list.

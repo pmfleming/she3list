@@ -271,7 +271,7 @@ until a message shows the change.
 
 | The panel asks | In the core | The daemon's method | What is missing |
 |---|---|---|---|
-| Read everything | `Want::Read` | the snapshot | A method that reads anew and then answers. |
+| Read everything | `Want::Read` | the snapshot | A method that reads anew, tells the state and then answers. An older state must never come after a newer one: nothing in it says how old it is. |
 | A level | `Want::Level` | **missing** | One exact level for any thing, by its name, together with its mute, in one step. |
 | Louder or quieter | `Want::Step` | `audio.adjust {delta_percent}` | Used only while the daemon is not whole. It has the output in use only, and always ends the mute. |
 | Mute an output or a program | `Want::Mute` | `audio.setMuted {muted}` | Only of the output in use. |
@@ -341,7 +341,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.ask.offered` | A command that is offered does something, and one that is not offered sends nothing and says why. | P |
 | `audio.ask.truth` | That something is done is said only when the daemon has told it. | |
 | `audio.ask.end` | Everything that is under way comes to an end, also when no answer comes. | P |
-| `audio.ask.doubt` | What was asked and not confirmed is shown as not confirmed until it is read again or told. | |
+| `audio.ask.doubt` | What was asked and not confirmed is shown as not confirmed until the daemon tells a change of it, or everything was read again. A reading that was asked for before does not count. | |
 | `audio.lost.grace` | For one second after the daemon has gone the last data stays and nothing is asked; then the panel says that it does not answer. | P |
 | `audio.keys.guard` | A key that comes just after the device in use has changed does nothing but say so; only shutting a microphone works. | P |
 | `audio.calls.first` | A microphone that would drop a headset to call quality says so before it is used. | |

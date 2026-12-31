@@ -255,6 +255,7 @@ impl Model {
         self.unsure_level = Some(UnsureLevel {
             id: wait.id,
             level: wait.level,
+            after: self.last_ask,
         });
         turn.say(Word::LevelUnsure(self.name(wait.id), wait.level));
     }

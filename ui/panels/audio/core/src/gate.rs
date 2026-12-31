@@ -193,6 +193,7 @@ impl Model {
         self.unsure_gate = Some(UnsureGate {
             id: turning.id,
             open: turning.open,
+            after: self.last_ask,
         });
         turn.say(Word::GateUnsure(self.name(turning.id), turning.open));
     }

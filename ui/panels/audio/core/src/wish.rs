@@ -275,6 +275,7 @@ impl Model {
                 let ask = self.ask(None, Want::Read);
                 self.reading = Some(Reading {
                     ask: ask.number,
+                    told: false,
                     until: self.now.ms.saturating_add(READ_MS),
                 });
                 turn.asks.push(ask);

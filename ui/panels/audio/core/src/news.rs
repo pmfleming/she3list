@@ -4,8 +4,8 @@ use crate::gate::Gate;
 use crate::hand::Hand;
 use crate::level::known;
 use crate::model::{
-    Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LOST_MS, Model, SHOW_MS, Service, Thing,
-    Went, holds, is, place_in, with_key, with_some_key,
+    Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LOST_MS, Model, Reading, SHOW_MS, Service, Thing,
+    Went, holds, is, is_later, place_in, with_key, with_some_key,
 };
 use crate::seam::{Ask, Kind, News, Now, Reply, State, ThingId, Told};
 use crate::show::Word;
@@ -163,6 +163,7 @@ impl Model {
             self.unsure_gate = Some(crate::model::UnsureGate {
                 id: turning.id,
                 open: turning.open,
+                after: self.last_ask,
             });
         }
         self.errand = None;
@@ -180,6 +181,9 @@ impl Model {
         self.service = Service::Well;
         self.whole = state.whole;
         self.settings = state.settings;
+        if let Some(reading) = &mut self.reading {
+            reading.told = true;
+        }
         let before = Before {
             open: self.gates(Gate::Open),
             output: self.output,
@@ -534,13 +538,8 @@ impl Model {
             if reading.ask == ask {
                 self.reading = None;
                 if reply == Reply::Done {
-                    let doubted = self.unsure_gate.is_some() || self.unsure_level.is_some();
-                    let gate = self.unsure_gate.take();
-                    let level = self.unsure_level.take();
                     turn.say(Word::Read);
-                    if doubted {
-                        self.say_what_was_doubted(gate, level, turn);
-                    }
+                    self.end_doubts(reading, turn);
                 } else {
                     turn.say(Word::NotRead);
                 }
@@ -585,13 +584,24 @@ impl Model {
         }
     }
 
-    /// After reading: how it is with what was not confirmed.
-    fn say_what_was_doubted(
-        &self,
-        gate: Option<crate::model::UnsureGate>,
-        level: Option<crate::model::UnsureLevel>,
-        turn: &mut Turn,
-    ) {
+    /// After reading: how it is with what was not confirmed. A reading that was asked for
+    /// before something became doubtful may have been told of what was before that.
+    fn end_doubts(&mut self, reading: Reading, turn: &mut Turn) {
+        if !reading.told {
+            return;
+        }
+        let mut level = None;
+        if let Some(unsure) = self.unsure_level {
+            if is_later(reading.ask, unsure.after) {
+                level = self.unsure_level.take();
+            }
+        }
+        let mut gate = None;
+        if let Some(unsure) = self.unsure_gate {
+            if is_later(reading.ask, unsure.after) {
+                gate = self.unsure_gate.take();
+            }
+        }
         if let Some(unsure) = level {
             if let Some(level) = self.told_level(unsure.id) {
                 turn.say(Word::LevelIs {
