@@ -1243,3 +1243,26 @@ fn resume_stays_below_a_hundred_whatever_stop_is() {
     assert_eq!((draft.resume, draft.stop), (Some(99), Some(500)));
     assert_eq!(m.rule(), Some(Rule::Stop));
 }
+
+/// `battery.clock.quiet`: the energy of the other period waited for this answer.
+#[test]
+fn the_other_period_is_asked_for_as_soon_as_this_one_is_answered() {
+    let mut m = panel();
+    let turn = m.turn_to(start(), Row::Battery, Page::Used);
+    let ask = number(&turn);
+    m.since(Period::Charge);
+    let turn = m.hear(after(10), answer(ask, Reply::Unknown));
+    assert_eq!(want(&turn), Want::Used(Period::Charge));
+}
+
+/// `battery.ask.end`: an answer about something else leaves a request as it is.
+#[test]
+fn an_answer_of_another_kind_is_none() {
+    let mut m = panel();
+    let turn = m.turn_to(start(), Row::Battery, Page::Used);
+    let ask = number(&turn);
+    let past = m.past.clone();
+    let points = Vec::new();
+    m.hear(after(10), News::Past { ask, points });
+    assert!(m.is_busy(Kind::Used) && m.past == past);
+}

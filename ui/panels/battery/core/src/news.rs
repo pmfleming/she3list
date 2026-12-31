@@ -247,13 +247,13 @@ impl Model {
         match news {
             News::Told(told) => self.hear_told(told, &mut turn),
             News::Past { ask, points } => {
-                if self.take_answer(ask).is_some() {
+                if self.take_answer(ask, Kind::Past).is_some() {
                     self.past = Some(believe_past(&points, self.now.utc));
                     self.settle_draft();
                 }
             }
             News::Used { ask, used } => {
-                if let Some(errand) = self.take_answer(ask) {
+                if let Some(errand) = self.take_answer(ask, Kind::Used) {
                     if let Want::Used(period) = errand.ask.want {
                         self.used = Some((period, used));
                         self.used_at = Some(self.now.ms);
@@ -320,11 +320,12 @@ impl Model {
         turn.says = Some(Word::Gone);
     }
 
-    /// Takes the request with this number out of the list, if it still waits.
-    fn take_answer(&mut self, ask: u32) -> Option<Errand> {
-        match self.place_of(ask) {
-            Some(place) => self.take_errand(place),
-            None => None,
+    /// Takes the request with this number out of the list, if it still waits and was one of
+    /// this kind. What answers something else is no answer.
+    fn take_answer(&mut self, ask: u32, of: Kind) -> Option<Errand> {
+        match (self.place_of(ask), self.errand(of)) {
+            (Some(place), Some(errand)) if errand.ask.number == ask => self.take_errand(place),
+            _ => None,
         }
     }
 
@@ -464,6 +465,8 @@ impl Model {
             (Want::Used(period), _) => {
                 self.used = Some((period, Used::Failed));
                 self.used_at = Some(self.now.ms);
+                // Perhaps another period is shown by now.
+                self.look_at_sums(turn);
             }
             (_, Reply::Done) => turn.says = Some(Word::Done(want)),
             (_, Reply::Refused) => self.fail(want, false, turn),
