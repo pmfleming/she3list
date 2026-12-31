@@ -3,13 +3,6 @@
 Quality measurements guide design review; they are not targets to game by adding forwarding modules.
 The verified gates in `rqlens.toml` remain authoritative. There is no hosted CI, and no
 flake check runs them: run the scripts below by hand.
-See the [five-stage follow-up](quality-stages.md) for the latest changes and evidence.
-The [media ownership and fixture reuse review](quality-review-3f18c38.md) records the
-previous measurements, trade-offs and analyzer partial-evidence gate failure.
-The [borrowing and locality review](quality-review-ff1b2c1.md) records the previous pass.
-Earlier evidence is recorded in the [ownership and duplication review](quality-review-1e4e70b.md),
-the [committed-RQLens quality pass](quality-pass-64a587d.md)
-and the [domain simplification review](quality-review.md).
 
 ## Full-fixture evidence
 
@@ -26,8 +19,8 @@ These tests use private services, not the running desktop. Both are marked
 The runner selects `--include-ignored`, checks both fixture names actually pass,
 and rejects nonzero ignored counts. Missing prerequisites and test failures fail
 rather than skip. `verification.include_ignored = true` now gives RQLens the same
-selection for tests, correctness runs and coverage; this requires the local RQLens
-follow-up described in [quality-stages.md](quality-stages.md). The dedicated fixture
+selection for tests, correctness runs and coverage; this requires an RQLens that
+knows the option. The dedicated fixture
 runner still verifies prerequisite availability, fixture names and zero ignored tests.
 
 Each invocation writes a new `target/quality-fixtures.*` directory with the exact
@@ -107,8 +100,6 @@ protocol XML and test fixtures participate in content fingerprints. Keep this
 opt-in restricted to trusted projects. Existing fan-out baselines have not been
 raised; incomplete/stale architecture evidence still fails the configured gate.
 The gate needs a RustQualityLens revision containing this option and resolver fix.
-See [the sleep follow-up review](sleep-quality-review.md) for the latest measured
-changes, including aggregate complexity/leverage trade-offs.
 
 The `webpki-roots` CA-root data uses CDLA-Permissive-2.0, accepted in `deny.toml`.
 Its license text is retained in `packaging/licenses/` and installed with Nix binary
