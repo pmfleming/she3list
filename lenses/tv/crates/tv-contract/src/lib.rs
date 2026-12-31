@@ -31,6 +31,8 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod overflow;
+
 use proc_macro::TokenStream;
 
 /// States what a function or an inline module promises.
@@ -84,6 +86,35 @@ pub fn module_contract(args: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn verifies(args: TokenStream, item: TokenStream) -> TokenStream {
     tv_contract_syntax::expand_verifies(args.into(), item.into()).into()
+}
+
+/// Refuses to compile the crate that contains it unless overflow checks are on.
+/// Takes nothing and expands to nothing.
+///
+/// A proof is about code that stops at an overflow. Only the root of a workspace
+/// can set `overflow-checks`, so a proved crate cannot rely on its own manifest:
+/// this asks the compiler that is compiling it.
+///
+/// ```
+/// tv_contract::require_overflow_checks!();
+/// # fn main() {}
+/// ```
+///
+/// It reads the command line of the compiler. `rustdoc` and editors expand
+/// macros too, but produce no program, so there it accepts everything.
+#[proc_macro]
+pub fn require_overflow_checks(input: TokenStream) -> TokenStream {
+    let problem = if input.is_empty() {
+        overflow::problem(std::env::args_os())
+    } else {
+        Some("`require_overflow_checks!` takes no arguments")
+    };
+    match problem {
+        None => TokenStream::new(),
+        Some(message) => format!("::core::compile_error!({message:?});")
+            .parse()
+            .unwrap_or_default(),
+    }
 }
 
 /// The attribute in every position it is meant for. This is a documentation test
