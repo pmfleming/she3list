@@ -9,6 +9,8 @@ layer-shell windows on Hyprland.
 | `ui/platform` | Everything between GPUI and Hyprland: bars, panels, the keyboard, global shortcuts, monitors. |
 | `ui/kit` | The components. Plain data in, events out. |
 | `ui/kit-core` | The keyboard engine: every rule about keys, focus, drafts, questions and messages. Pure Rust without dependencies, see its `ENGINE.md`. |
+| `ui/client` | The connection to a daemon: typed requests and events, on `async-io`. No GPUI in it. |
+| `ui/client-gpui` | Between that and a panel: answers and events on GPUI's thread. |
 | `ui/frame` | Joins the two: `PanelView` is a whole panel in the shared frame. |
 | `ui/sample` | A panel about made-up things, in each of the 22 states of the design's shared frame. |
 | `ui/shell` | The shell process, `she3list`: a bar on every monitor, and the sample panel. |
@@ -47,8 +49,8 @@ gallery ► kit, sample
   lets go of it whatever way the process ends. A second start says so and ends with
   status 3. `she3list toggle`, `open`, `close`, `status` and `quit` ask the running one.
   `status` never tells what was typed.
-- **The daemons are not connected yet.** `ui/shell/src/daemons.rs` says where their
-  typed clients go, and by what way their messages reach a panel.
+- **No panel is connected to its daemon yet.** What it takes is there, see "Talking to a
+  daemon". `ui/shell/src/daemons.rs` says where the connections go.
 - **Nobody takes the keyboard by accident.** A window that wants the keyboard
   needs a `KeyboardPermit`, and that exists only when `SHE3LIST_KEYBOARD=take` is
   set. The unit that starts the finished shell sets it. A program started by hand
@@ -95,6 +97,86 @@ Tried on 31 December 2026: with `-p platform -p shelllist-daemon-tokio`, five te
 the framework fail that compare messages byte for byte. So a daemon and a crate from
 here never go into the same `cargo build` that is installed, nor `cargo test`.
 
+## Talking to a daemon
+
+`client::Client` is one connection to one daemon, for any crate in `api/`. `client-gpui`
+has what a panel needs on top of it: a `Daemon`, which the shell starts and keeps, and a
+`Line`, which the panel's `Source` holds.
+
+```rust
+// In the shell, once for each daemon. The daemons take few connections: share it.
+let apps = Daemon::start(Options::new(app_api::API, session_socket(app_api::SOCKET)?), cx);
+
+// Where the panel's view is made. `tell` is the panel's own function for news.
+let view = cx.weak_entity();
+let tell = move |news, cx: &mut App| {
+    let _ = view.update(cx, |view, cx| panel::tell(view, &news, cx));
+};
+let line = Line::new(&apps, tell, cx);
+
+// In the source. Neither waits.
+line.follow(&[stream::APPLICATIONS], Event::parse, |line, update| …);
+line.ask::<methods::Refresh>(&params, Duration::from_secs(5), |result| Some(News::…));
+```
+
+`ui/client-gpui/tests/source.rs` is a whole panel with such a source, to copy from.
+Reading, JSON and types are worked on in the background; only `news` and the panel run on
+GPUI's thread. A flood of events leaves time for everything else there.
+
+**A subscription** says everything a panel has to know, in this order:
+
+| `Update` | What it means | What the panel does |
+|---|---|---|
+| `Began` | The daemon has taken the subscription, for the first time or after it was away. | Read the state. What was known is out of date. |
+| `Event` | An event. Some daemons say only that something has changed. | As its `api` crate says. A daemon's own `gap` event is one of these and means the same as `Missed`. |
+| `Missed` | So many events were lost: more than 256 or 4 MiB were unread, or one could not be read. | Read the state. The events that follow are newer. |
+| `Away` | There is no daemon, with the reason. | Show "down". Nothing to do: the client goes on trying. |
+| `Refused` | The daemon does not give this stream. It is asked again after 1 to 60 seconds. | Show "down". |
+
+Ask for the state at `Began` and not before, or a change in between is lost.
+
+**A request** has a deadline and ends once. It is never sent twice.
+
+| `Error` | What it means |
+|---|---|
+| `NotSent` | It was certainly not done: no daemon, too many requests, too large, the time was up before its turn, or the daemon turned it away unread. |
+| `Unknown` | It may have been done: the time was up, or the connection went after it was sent. Read the state before anything is repeated. |
+| `Refused` | The daemon says no, with a code that the `api` crate knows. |
+| `Unreadable` | It was answered, but the answer does not fit the type. |
+
+Without a daemon a request fails at once. Dropping a request takes it back if it is not
+sent yet; otherwise the daemon goes on with it and the answer is ignored. When a
+connection ends, a daemon also ends the operations that were started on it, and nobody can
+ask for their status afterwards.
+
+**When the daemon is away** the client tries again after 0.1 seconds, then 0.2, up to
+every 10, and starts from the first pause only after a connection that held for 10
+seconds. `Line::hurry` tries soon; call it when the panel opens. A restart therefore shows
+as `Away` for a moment. A daemon of another version is `Away` too: the client keeps the
+connection without using it, and notices by its end that another daemon has come.
+
+**Limits** are in `client::Limits`: 8 requests with the daemon (more are turned away
+there), 64 waiting, 1 MiB for a request, 32 MiB for a line. The client always goes on
+reading, whatever the panels do, because a daemon ends a connection that is not read for 5
+seconds.
+
+**To test a panel against a real daemon**, build the daemon in a call of its own and tell
+the test where it is. `ui/client/tests/real_daemon.rs` makes a session for it: a temporary
+folder, a private bus and a played Hyprland. Never point a test at the sockets in the real
+`$XDG_RUNTIME_DIR`.
+
+```sh
+nix develop -c cargo build --locked -p app-daemon
+SHE3LIST_APP_DAEMON=$PWD/target/debug/app-daemon \
+    ./dev cargo test --locked -p client --test real_daemon -- --nocapture
+nix build .#checks.x86_64-linux.ui-client-real-daemon    # the same in the build sandbox
+```
+
+A test without a daemon plays one on a thread, with the functions the daemons make their
+lines with: `ui/client/tests/fake.rs` and `ui/client-gpui/tests/source.rs`. For the next
+daemon, add its `api` crate to `[dev-dependencies]` there and to `common` in
+`ui/default.nix`.
+
 ## The gallery
 
 ```sh
@@ -110,12 +192,12 @@ are the sample panel; with the keyboard they can be used, not only looked at.
 
 ```sh
 # Everything without a compositor:
-./dev cargo test -p frame -p gallery -p kit -p kit-core -p platform -p sample -p shell
+./dev cargo test -p client -p client-gpui -p frame -p gallery -p kit -p kit-core -p platform -p sample -p shell
 ./dev cargo build -p gallery --bins --examples
 ./dev cargo build -p shell
 nix develop .#nested -c ui/nested/run            # against a nested Hyprland, about a minute
 # Format, clippy and the tests, as packages:
-nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons}
+nix build .#checks.x86_64-linux.ui-{format,clippy,tests,beside-daemons,client-real-daemon}
 ```
 
 The flake builds the dependencies by themselves and keeps them. The first
@@ -249,7 +331,7 @@ and `flake.lock` record what was built.
 ```sh
 nix flake update                   # the newest Rust overlay, Hyprland tools, Mesa
 ./dev cargo update                 # the newest versions the requirements allow
-./dev cargo test --no-fail-fast -p frame -p gallery -p kit -p kit-core -p platform -p sample -p shell
+./dev cargo test --no-fail-fast -p client -p client-gpui -p frame -p gallery -p kit -p kit-core -p platform -p sample -p shell
 ./dev cargo build -p gallery --bins --examples
 ./dev cargo build -p shell
 nix develop .#nested -c ui/nested/run
