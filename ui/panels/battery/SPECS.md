@@ -250,7 +250,8 @@ list, where Enter presses the large button. A guard holds from then on: as long 
 **no key asks the daemon for anything**, whatever key it is, Enter with Ctrl or Shift, Space,
 or a Tab or an arrow and then Enter. It does nothing but say why, "Automatic sleep is not
 available · nothing saved". Only a key that names its own target acts: an F key, any key with
-Alt, and a letter with Ctrl. For an open field and a question the line says it as soon as they are gone.
+Alt, and a letter with Ctrl. For an open field and a question the line says it as soon as they
+are gone.
 
 What has the marker is known by its name **and by what acting on it would ask of the daemon**
 (`Battery::would_ask`). A question that news rewrites, a button that is for another pack by now
@@ -272,9 +273,10 @@ The guard ends
 A key that was kept does not end it, and neither does one that has moved nothing. So the first
 Enter is kept however late it comes, and one that is held or pressed again and again is kept
 until there were two seconds without it. Letters may still be typed into the search, whatever it
-finds then, and Escape closes the panel; neither ends the guard. Something that was there for two seconds has been seen, and is what the next
-key is meant for: after "Try again" that is so when the daemon is back. The frame watches all
-this (`ui/frame/src/meant.rs`) for every panel that asks for it (`Looks::lost`).
+finds then, and Escape closes the panel; neither ends the guard. Something that was there for
+two seconds has been seen, and is what the next key is meant for: after "Try again" that is so
+when the daemon is back. The frame watches all this (`ui/frame/src/meant.rs`) for every panel
+that asks for it (`Looks::lost`, `Looks::asks`).
 
 ### The settings
 
