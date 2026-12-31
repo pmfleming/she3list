@@ -26,6 +26,8 @@ use kit_core::core::input::Act;
 use kit_core::desk::Host;
 use kit_core::desk::words::{Texts, string};
 
+use crate::meant::Meant;
+
 /// How a field looks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldLook {
@@ -411,6 +413,16 @@ pub trait Looks: Host + Texts + 'static {
     /// now. A key ends it too.
     fn over(&mut self, _: Option<(FieldId, Grip)>) -> bool {
         false
+    }
+
+    /// This is not there any more, and it was not the owner who took it away. A key was
+    /// pressed that was meant for it. A panel that gives an answer keeps the key: nothing is
+    /// done with it, and the answer says why. The engine gets it otherwise.
+    ///
+    /// Keys with Alt, Ctrl or Meta do not come here, and Tab neither: they do the same
+    /// wherever the marker is.
+    fn lost(&mut self, _: Meant) -> Option<Vec<Act>> {
+        None
     }
 
     /// What Enter does, in a word. The name of the command, unless there is a

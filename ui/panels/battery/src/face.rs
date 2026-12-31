@@ -5,11 +5,11 @@ use battery_core::model::{Kind, Page as Sheet, Row as Which};
 use battery_core::seam::{Can, Does, Lid, Rest};
 use battery_core::show::{ModeEnd, RestEnd};
 use battery_core::used::Sums;
-use frame::Looks;
 use frame::looks::{
     Block, CommandLook, FieldLook, HeadLook, HeadingLook, Line, ListLook, PageLook, Placed,
     QuestionLook, Stands,
 };
+use frame::{Looks, Meant};
 use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, SharedString, Styled as _};
 use gpui::{div, px};
 use kit::chart::{Chart, Drawing, Letters, Mark, measured};
@@ -783,6 +783,10 @@ impl Looks for Battery {
 
     fn clock(&mut self, now: u64) {
         self.at(now);
+    }
+
+    fn lost(&mut self, meant: Meant) -> Option<Vec<Act>> {
+        Some(vec![self.says_lost(meant)])
     }
 
     fn next_due(&self) -> Option<u64> {

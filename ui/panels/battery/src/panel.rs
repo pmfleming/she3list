@@ -21,6 +21,7 @@ use battery_core::seam::{
 use battery_core::show::{Bottom, Why, Wish};
 use battery_core::used::Sums;
 use battery_core::wish::tune_of;
+use frame::Meant;
 use frame::parts::*;
 use frame::text::{folded, folded_letters};
 use frame::words::{Instead, Words};
@@ -1286,6 +1287,7 @@ impl Battery {
             acts.push(Act::Keep(row_id(row)));
         }
         if !stays && (self.state != home || self.chosen != row) {
+            (self.open, self.held) = (None, None);
             // Not `Show`: that would take the marker out of the search.
             acts.push(Act::Go(Goto::State(home)));
             return acts;
@@ -1453,7 +1455,78 @@ impl Battery {
     /// The daemon has told something.
     pub(crate) fn hears(&mut self, news: News) -> Vec<Act> {
         let turn = self.model.hear(self.now(), news);
-        self.after(vec![turn])
+        self.after_news(vec![turn])
+    }
+
+    /// The same as [`Self::after`], for what the owner has not done. When it takes away the
+    /// field that is open, or the question, the line says so at once.
+    fn after_news(&mut self, turns: Vec<Turn>) -> Vec<Act> {
+        let was = match (self.state, self.open) {
+            (CALIBRATE | RESERVE, _) => Some(Meant::Question(self.state)),
+            (_, Some(MOMENT | APPS)) | (_, None) => None,
+            (_, Some(id)) => Some(Meant::Field(id)),
+        };
+        let mut acts = self.after(turns);
+        let is_gone = match was {
+            Some(Meant::Question(_)) => !self.is_asking(),
+            _ => self.open.is_none(),
+        };
+        let says = |act: &Act| matches!(act, Act::Say(..));
+        if let Some(was) = was.filter(|_| is_gone && !acts.iter().any(says)) {
+            acts.push(self.says_lost(was));
+        }
+        acts
+    }
+
+    /// What the owner was at is not there any more: why, and that nothing came of it. For a
+    /// key that was meant for it.
+    pub(crate) fn says_lost(&mut self, meant: Meant) -> Act {
+        let text = match meant {
+            Meant::Field(id) => self.lost_field(id),
+            Meant::Question(state) => {
+                let why = self.model.why(match state {
+                    RESERVE => Wish::Rest(Rest::Hibernate),
+                    _ => Wish::Calibrate,
+                });
+                let why = why.map(|why| self.voice().why(why));
+                self.words.fill(
+                    "{} · nothing done",
+                    &[&why.unwrap_or_else(|| self.is_over())],
+                )
+            }
+            Meant::Row(_) | Meant::Nothing => {
+                let row = self.voice().row(self.model.row);
+                self.words.fill("{} is chosen now · nothing done", &[&row])
+            }
+        };
+        self.say(text, Tone::Why)
+    }
+
+    /// Why a field is gone, and that nothing was saved.
+    fn lost_field(&mut self, id: FieldId) -> String {
+        let view = self.see(self.state);
+        let field = view.fields.iter().find(|it| it.id == id);
+        let why = field.filter(|it| it.off).and_then(|it| it.why);
+        let why = match why {
+            Some(why) => self.words.text(why),
+            None => self.is_over(),
+        };
+        let sentence = match id {
+            // These are only read.
+            MOMENT | APPS => "{} · nothing done",
+            _ => "{} · nothing saved",
+        };
+        self.words.fill(sentence, &[&why])
+    }
+
+    /// Why something is not on the page any more, when nothing else is known of it.
+    fn is_over(&self) -> String {
+        let voice = self.voice();
+        match self.home() {
+            MAIN if self.model.battery.is_none() => voice.why(Why::NoBattery),
+            MAIN => voice.say("It has changed"),
+            _ => voice.why(Why::Down),
+        }
     }
 
     /// The panel is opened: as a list, with the battery chosen.
@@ -1805,7 +1878,7 @@ impl Battery {
             turns.push(self.model.hear(self.now(), news));
         }
         turns.push(self.model.pass(self.now()));
-        self.after(turns)
+        self.after_news(turns)
     }
 }
 
@@ -1919,7 +1992,7 @@ impl Host for Battery {
             }
             Effect::Changed(_, Value::Own(value)) if *value == LET_GO => return self.redrawn(),
             // Enter on a number that cannot be: it stays in the hand, and the line says why.
-            Effect::Invalid(id) if is_own(*id) => return vec![Act::Edit(*id, true)],
+            Effect::Invalid(id) => return vec![Act::Edit(*id, true)],
             Effect::OwnKey { key, shift, .. } => {
                 if let Some(key) = move_key(*key)
                     && self.model.key(key, *shift)

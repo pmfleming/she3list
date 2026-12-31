@@ -229,6 +229,15 @@ their size and move closer together (`board.rs`, `Looks::room`).
 **Long names**, of an application or of a maker, are cut after two lines, and a tip shows
 them whole.
 
+**What is taken away.** News can take away what the owner is at: the field that is open or
+has the marker, the question, the chosen row. The marker then goes elsewhere, often to the
+list, where Enter presses the large button. So the next Enter, Space or Escape does nothing
+but say why, "Automatic sleep is not available · nothing saved", and so do the digits and
+arrows that come within two seconds of it. For an open field and a question the line says it
+as soon as they are gone. Tab, a key with Alt and the hand do what they always do, for they
+say themselves what they are for. The frame watches this (`Looks::lost`) for every panel that
+asks for it.
+
 ### The settings
 
 *General*: what History and Energy open with (kept until the shell ends), and what cannot be used here, each struck
@@ -423,6 +432,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.clock.back` | A clock that is set, back or forward, breaks nothing. | P |
 | `battery.down.moment` | A daemon that is back within a second was never missed: what it told stays, and nothing is asked in between. | P |
 | `battery.down.quiet` | While the daemon does not answer nothing is asked but to read again. | P |
+| `battery.key.meant` | A key that was meant for a field, a question or a row which news has taken away asks for nothing, wherever the marker is by then, and the line says why. | V |
 | `battery.page.same` | The record, the engine and the screen show the same after everything that can happen. | V |
 | `slider.value.back` | A value on a line leads to a place, and that place back to the value. | D P |
 | `slider.grips.apart` | No place on a slider with several handles belongs to two of them, and every handle can be taken. | D P |

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use battery_core::model::{GONE_MS, Kind, Page as Sheet, Row};
 use battery_core::seam::{
-    Ask, Block, Can, Does, Hold, Lid, Mode, News, PackId, Period, Point, Reply, Rest, Span, Sure,
-    Used, Want,
+    Ask, Block, Can, Does, Hold, Lid, Mode, News, PackId, Period, Phase, Point, Reply, Reserve,
+    Rest, Span, Sure, Used, Want,
 };
 use battery_core::used::Sums;
 use frame::looks;
@@ -22,7 +22,7 @@ use gpui::{
 use kit::tokens::DARK;
 use kit_core::core::engine::Focus;
 use kit_core::core::field::Control;
-use kit_core::core::ids::{FieldId, Label, StateId};
+use kit_core::core::ids::{FieldId, Label, RowId, StateId};
 use kit_core::core::view::{Chord, View};
 use kit_core::desk::words::{Texts as _, letters, sentence};
 
@@ -67,6 +67,23 @@ struct Desk {
     view: Entity<Panel>,
     daemon: Rc<RefCell<Pretend>>,
     asked: Rc<RefCell<Vec<Want>>>,
+    /// What the next key was meant for when the owner touched the panel last.
+    meant: Meant,
+}
+
+/// What a key is meant for: what has the marker.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Meant {
+    Field(FieldId),
+    Question(StateId),
+    Row(Option<RowId>),
+}
+
+impl Meant {
+    /// Is it not there any more, so that a key would go to something else?
+    fn is_gone(self, now: Self) -> bool {
+        self != now && self != Self::Row(None) && now != Self::Row(None)
+    }
 }
 
 impl Drop for Desk {
@@ -153,6 +170,7 @@ impl Desk {
             view,
             daemon,
             asked,
+            meant: Meant::Row(None),
         };
         // The history and the energy have come.
         desk.wait(400);
@@ -176,13 +194,42 @@ impl Desk {
             if stroke.modifiers == Modifiers::default() && stroke.key.len() == 1 {
                 stroke.key_char = Some(stroke.key.clone());
             }
+            // Alt and the keys with an F say themselves what they do.
+            let plain = !stroke.modifiers.alt && !stroke.key.starts_with('f');
+            let (was, now) = (self.meant, self.means());
+            let before = self.asked.borrow().len();
             self.cx().update(|window, cx| {
                 window.dispatch_keystroke(stroke, cx);
             });
             self.app.run_until_parked();
             self.check(key);
+            if plain && was.is_gone(now) {
+                // `battery.key.meant`
+                let asked: Vec<_> = self.asked.borrow()[before..].to_vec();
+                let asks = asked.iter().any(|it| !only_reads(it));
+                assert!(
+                    !asks,
+                    "{key} was meant for {was:?}, which is gone: {asked:?}"
+                );
+            }
+            self.meant = self.means();
         }
         self
+    }
+
+    /// What has the marker now.
+    fn means(&self) -> Meant {
+        self.look(|it| {
+            let engine = it.engine();
+            match (engine.view().question.is_some(), engine.focus()) {
+                (true, _) => Meant::Question(engine.state()),
+                (_, Focus::Field) => match engine.field_id() {
+                    Some(id) => Meant::Field(id),
+                    None => Meant::Row(None),
+                },
+                _ => Meant::Row(engine.selected()),
+            }
+        })
     }
 
     /// Lets so many milliseconds pass, in steps in which a daemon would notice.
@@ -248,6 +295,7 @@ impl Desk {
         self.cx().simulate_click(at, Modifiers::default());
         self.app.run_until_parked();
         self.check(selector);
+        self.meant = self.means();
         self
     }
 
@@ -296,6 +344,7 @@ impl Desk {
         self.cx().simulate_mouse_up(at(1.), left, none);
         self.app.run_until_parked();
         self.check("letting go");
+        self.meant = self.means();
         self
     }
 
@@ -1264,6 +1313,155 @@ fn what_is_refused_goes_back() {
     assert!(on);
 }
 
+/// A number that cannot be stays open, whatever the daemon tells then, and Escape brings
+/// back the one that holds.
+#[test]
+fn a_number_that_is_refused_stays_in_the_hand() {
+    let mut desk = Desk::with("reserve=4:60:on");
+    desk.keys("f7").mark(WARN).keys("enter 4 enter");
+    assert_eq!(desk.edits(), Some(WARN));
+    assert_eq!(desk.says(), "Takes 30 to 300 seconds");
+    desk.change(|it| it.told.modes = None);
+    assert_eq!(desk.edits(), Some(WARN));
+    desk.keys("4 0 enter");
+    let reserve = Reserve {
+        on: true,
+        at: 4,
+        warn: 40,
+    };
+    assert_eq!(desk.asked(), [Want::Reserve(reserve)]);
+    desk.wait(400).keys("enter 4 enter escape");
+    assert_eq!(desk.look(|it| it.panel().model.reserve()), Some(reserve));
+    assert_eq!((desk.edits(), desk.asked()), (None, vec![]));
+}
+
+/// `battery.key.meant`: an open field goes, and the marker with it to the list, where Enter would press the
+/// large button of the row.
+#[test]
+fn a_key_that_was_meant_for_a_field_that_is_gone_asks_nothing() {
+    type Goes = fn(&mut Pretend);
+    let dozes: Goes = |it| it.told.dozes = false;
+    let idle: Goes = |it| it.told.idle = None;
+    let hibernates: Goes = |it| it.told.sleep.hibernate = Can::No;
+    let calibrates: Goes = |it| it.battery().packs[0].calibrates = Some(Phase::Draining);
+    let used: Goes = |it| it.used = [Used::Failed, Used::Failed];
+    let full = "charge=74 plugged flow=0";
+    for (with, row, tab, id, typed, goes, wait) in [
+        ("", "row-5", "right", ON_BATTERY, "enter left", dozes, 0),
+        ("", "row-6", "right", ON_BATTERY, "enter left", idle, 0),
+        (
+            "reserve=4:60:on",
+            "row-0",
+            "f7",
+            RESERVE_AT,
+            "enter 6",
+            hibernates,
+            0,
+        ),
+        (full, "row-2", "f7", LIMITS, "enter up", calibrates, 0),
+        ("", "row-0", "f8", APPS, "enter down", used, 61_000),
+        // Not only an open one: a switch flips with the same key.
+        (
+            "reserve=4:60:on",
+            "row-0",
+            "f7",
+            RESERVE_ON,
+            "tab shift-tab",
+            hibernates,
+            0,
+        ),
+    ] {
+        for key in ["enter", "space"] {
+            let mut desk = Desk::with(with);
+            desk.click(row).keys(tab).wait(400).mark(id).keys(typed);
+            desk.asked();
+            desk.change(goes).wait(wait);
+            let why = desk.says();
+            desk.keys(key);
+            assert_eq!(desk.asked(), [], "{id:?}");
+            assert!(
+                desk.says().contains(" · nothing "),
+                "{id:?}: {}",
+                desk.says()
+            );
+            // A field that was open says so at once.
+            let read = id == APPS || id == RESERVE_ON;
+            assert!(read || desk.says() == why, "{id:?}: {why}");
+        }
+    }
+}
+
+/// Only what was on its way is kept: then the keys do again what they always do.
+#[test]
+fn only_the_keys_that_were_on_their_way_are_kept() {
+    let suspend = || vec![Want::Rest(Rest::Suspend)];
+    let gone = |keys: &str| {
+        let mut desk = Desk::open();
+        desk.click("row-5")
+            .keys("right")
+            .mark(ON_BATTERY)
+            .keys(keys);
+        desk.change(|it| it.told.dozes = false);
+        assert_eq!(
+            desk.says(),
+            "Automatic sleep is not available · nothing saved"
+        );
+        desk
+    };
+    let mut desk = gone("enter 4");
+    // The rest of the number does not look for a row, and Escape does not close the panel.
+    desk.keys("5 backspace left").wait(1_500).keys("5 enter");
+    assert_eq!((desk.rows().len(), desk.asked()), (7, vec![]));
+    assert_eq!(desk.place().0, Row::Rest(Rest::Suspend));
+    desk.keys("enter");
+    assert_eq!(desk.asked(), suspend());
+
+    // Later they are not a part of it any more.
+    let mut desk = gone("enter 4");
+    desk.wait(3_000).keys("up enter");
+    assert_eq!(desk.asked(), [Want::Rest(Rest::Lock)]);
+
+    // An Enter is, however long that takes.
+    let mut desk = gone("enter 4");
+    desk.wait(60_000).keys("enter");
+    assert_eq!(desk.asked(), []);
+
+    // Alt says by itself what it does.
+    let mut desk = gone("enter 4");
+    desk.keys("alt-u");
+    assert_eq!(desk.asked(), suspend());
+
+    // So does the hand.
+    let mut desk = gone("enter 4");
+    desk.click("row-5").keys("enter");
+    assert_eq!(desk.asked(), suspend());
+}
+
+/// The same with the chosen row and with a question.
+#[test]
+fn an_enter_that_was_meant_for_a_row_or_a_question_that_is_gone_asks_nothing() {
+    let mut desk = Desk::open();
+    desk.change(|it| it.told.battery = None).keys("enter");
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.says(), "Lock is chosen now · nothing done");
+    desk.keys("enter");
+    assert_eq!(desk.asked(), [Want::Rest(Rest::Lock)]);
+
+    let mut desk = Desk::with("charge=74 plugged flow=0");
+    desk.keys("right alt-c");
+    assert_eq!(desk.state(), CALIBRATE);
+    desk.change(|it| it.battery().plugged = false);
+    assert_eq!(
+        (desk.state(), desk.says()),
+        (MAIN, "Plug in first · nothing done".into())
+    );
+    desk.keys("enter");
+    assert_eq!(
+        (desk.asked(), desk.says()),
+        (vec![], "Plug in first · nothing done".into())
+    );
+}
+
 // ---- At random ----
 
 struct Chance(u64);
@@ -1390,22 +1588,20 @@ const PULLS: &[&str] = &[
     "grip-11-0",
 ];
 
-/// A choice of the open page is opened, moved, and perhaps the daemon tells something that
-/// has to do with it.
+/// A field of the open page is opened, moved, and perhaps the daemon tells something that
+/// has to do with it. Enter comes then, and was meant for that field.
 fn choose(chance: &mut Chance, desk: &mut Desk) {
-    let choices = desk.look(|it| {
+    let fields = desk.look(|it| {
         let (engine, view) = (it.engine(), it.engine().view());
-        let picks = view.fields.iter().enumerate().filter(|(at, field)| {
-            let pick = matches!(field.control, Control::Pick { .. });
-            pick && !field.off && engine.field_seen(*at)
-        });
-        picks.map(|(_, field)| field.id).collect::<Vec<_>>()
+        let fields = view.fields.iter().enumerate();
+        let fields = fields.filter(|(at, field)| !field.off && engine.field_seen(*at));
+        fields.map(|(_, field)| field.id).collect::<Vec<_>>()
     });
-    if choices.is_empty() {
+    if fields.is_empty() {
         return;
     }
-    let id = *chance.of(&choices);
-    println!("  choice {id:?}");
+    let id = *chance.of(&fields);
+    println!("  opens {id:?}");
     // The marker does not come out of a question, nor past something that is open.
     desk.keys("escape");
     for _ in 0..20 {
@@ -1416,22 +1612,26 @@ fn choose(chance: &mut Chance, desk: &mut Desk) {
     }
     desk.keys("enter");
     for _ in 0..chance.below(4) {
-        let key = *chance.of(&["left", "right"]);
+        let key = *chance.of(&["left", "right", "up", "down", "4"]);
         println!("  {key}");
         desk.keys(key);
     }
-    let about = *chance.of(&[6, 8, 16, 18, 18, 21, 99]);
+    let about = *chance.of(&[5, 6, 7, 8, 10, 16, 17, 18, 18, 21, 22, 99]);
     if about < 99 {
         hear(about, chance, desk);
     }
-    if about == 21 {
+    if about == 10 || about == 21 {
         desk.wait(61_000);
+    }
+    if chance.below(3) > 0 {
+        println!("  enter");
+        desk.keys("enter");
     }
 }
 
 /// Something the daemon tells at random.
 fn news(chance: &mut Chance, desk: &mut Desk) {
-    hear(chance.below(22), chance, desk);
+    hear(chance.below(23), chance, desk);
 }
 
 fn hear(what: u64, chance: &mut Chance, desk: &mut Desk) {
@@ -1522,6 +1722,14 @@ fn hear(what: u64, chance: &mut Chance, desk: &mut Desk) {
                     14 => battery.percent = number,
                     19 => battery.packs.clear(),
                     20 => battery.flow = Some(i64::MAX),
+                    22 => {
+                        if let Some(pack) = battery.packs.first_mut() {
+                            pack.calibrates = match pack.calibrates {
+                                Some(_) => None,
+                                None => Some(Phase::Draining),
+                            };
+                        }
+                    }
                     15 => {
                         battery.plugged = !battery.plugged;
                         battery.flow = Some(if battery.plugged { 20_000 } else { -9_000 });

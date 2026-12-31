@@ -27,6 +27,7 @@ use kit_core::desk::words::{letters, string};
 use kit_core::desk::{Host, begin, drive};
 
 use crate::looks::Looks;
+use crate::meant::{Aim, By, Late};
 use crate::text;
 
 /// What the frame tells the window it is in.
@@ -99,6 +100,7 @@ pub struct PanelView<P: Looks> {
     pub(crate) places: Rc<RefCell<HashMap<u32, Bounds<Pixels>>>>,
     pub(crate) revealed: HashSet<u32>,
     seen: Seen,
+    aim: Aim,
     pub(crate) to_show: ToShow,
     width: Pixels,
     timer: Option<Task<()>>,
@@ -207,6 +209,7 @@ impl<P: Looks> PanelView<P> {
             places: Rc::default(),
             revealed: HashSet::new(),
             seen: Seen::default(),
+            aim: Aim::default(),
             to_show: ToShow::default(),
             width: px(0.),
             timer: None,
@@ -283,6 +286,7 @@ impl<P: Looks> PanelView<P> {
     /// Hands an input to the engine and brings the screen up to its answer.
     fn input(&mut self, input: Input, cx: &mut Context<Self>) -> Handled {
         self.pointed_is_old = !matches!(input, Input::Point(_));
+        let by = By::of(&input);
         let now = self.now(cx);
         self.panel.clock(now);
         let mut heard = Heard {
@@ -291,8 +295,27 @@ impl<P: Looks> PanelView<P> {
         };
         let handled = drive(&mut self.engine, &mut heard, now, input);
         let effects = heard.effects;
+        self.aim.after(by, now, &self.engine);
         self.follow(effects, cx);
         handled
+    }
+
+    /// Does the panel keep this key, as what it was meant for is gone?
+    fn is_kept(&mut self, press: Press, cx: &mut Context<Self>) -> bool {
+        let now = self.now(cx);
+        let late = self.aim.is_late(now, press, self.engine.focus());
+        let (Late::More(meant) | Late::Last(meant)) = late else {
+            return false;
+        };
+        self.panel.clock(now);
+        let Some(acts) = self.panel.lost(meant) else {
+            return false;
+        };
+        for act in acts {
+            self.input(Input::Act(act), cx);
+        }
+        self.aim.kept(late, now, &self.engine);
+        true
     }
 
     // ---- Keys and texts ----
@@ -306,7 +329,11 @@ impl<P: Looks> PanelView<P> {
     ) -> KeyAnswer {
         let key = KeyPress::from(event);
         self.over(None, cx);
-        let handled = self.input(Input::Key(press(key)), cx);
+        let press = press(key);
+        if self.is_kept(press, cx) {
+            return KeyAnswer::Used;
+        }
+        let handled = self.input(Input::Key(press), cx);
         let to_shell = match handled {
             Handled::Used | Handled::NotNow => return KeyAnswer::Used,
             Handled::ToText => false,
