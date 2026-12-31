@@ -417,6 +417,32 @@ fn a_microphone_that_is_told_again_stays_in_doubt() {
     assert_eq!((m.gate(id), m.is_open()), (Gate::Unsure, None));
 }
 
+/// `audio.ask.doubt`: what the daemon tells first after it was gone may have been read
+/// before it came to what was asked.
+#[test]
+fn an_opening_stays_in_doubt_when_the_daemon_comes_back() {
+    let gone = |state: State, back: u64| {
+        let mut m = panel_of(state);
+        m.wish(at(1), Wish::Gate);
+        m.hear(at(2), &News::Down);
+        tell(&mut m, back, room());
+        m
+    };
+    for back in [3, 3 + LOST_MS] {
+        let mut m = gone(room(), back);
+        let id = id_of(&m, "Desk");
+        assert_eq!((m.gate(id), m.is_open()), (Gate::Unsure, None));
+        let read = m.wish(at(2000), Wish::Check);
+        tell(&mut m, 2001, room());
+        done(&mut m, 2002, &read);
+        assert_eq!(m.gate(id), Gate::Shut);
+    }
+    // One that was to be shut can only be shut by that.
+    let open = with(room(), "Desk", |it| it.muted = Some(false));
+    let m = gone(open, 3);
+    assert_eq!(m.gate(id_of(&m, "Desk")), Gate::Shut);
+}
+
 /// `audio.mic.known`: from the request on it may be open.
 #[test]
 fn a_microphone_that_is_being_opened_is_not_called_shut() {

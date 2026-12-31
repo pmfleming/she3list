@@ -66,6 +66,21 @@ impl Model {
         });
     }
 
+    /// Those that were to be opened.
+    pub(crate) fn openings_in_doubt(&self) -> Vec<UnsureGate> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.unsure_gates.len() {
+            if let Some(unsure) = self.unsure_gates.get(i) {
+                if unsure.open {
+                    out.push(*unsure);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        out
+    }
+
     /// It is known again how it stands.
     fn forget_unsure_gate(&mut self, id: ThingId) {
         let mut left = Vec::new();

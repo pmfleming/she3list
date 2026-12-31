@@ -222,8 +222,9 @@ impl Model {
             self.note_what_came(&before, turn);
             self.guard_changes(&before, turn);
         } else {
-            // What was not known before may have happened long ago.
-            self.unsure_gates = Vec::new();
+            // What was not known before may have happened long ago. But an opening may
+            // still come: the request outlives the connection.
+            self.unsure_gates = self.openings_in_doubt();
             self.unsure_levels = Vec::new();
             self.went = None;
         }
