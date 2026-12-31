@@ -132,6 +132,9 @@ ones marked **decided by the owner** are settled.
     `cargo test` runs for one package at a time, in that package's folder. In one
     call for all, Cargo would merge their features, and code would be tested that is
     never installed: GPUI's would change the order of keys in what the daemons send.
+    A package may name the Cargo profile its tests need, with `test-profile` in
+    `[package.metadata.tv]`. The store does: its tests need an optimised engine, and
+    the daemons, which use the same engine, keep Cargo's defaults.
 36. **Each checkout builds in its own directory.** Cargo gives two checkouts of the
     same package the same file names. With a shared `CARGO_TARGET_DIR`, Cargo ran
     one checkout's test program for the other, and broken code passed. If the

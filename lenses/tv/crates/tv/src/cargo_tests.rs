@@ -101,6 +101,9 @@ fn cargo_test(workspace: &Workspace, package: &Package, selection: &str) -> Comm
         .arg("--target-dir")
         .arg(workspace.build_directory())
         .current_dir(&package.directory);
+    if let Some(profile) = &package.test_profile {
+        command.args(["--profile", profile]);
+    }
     command
 }
 
@@ -379,6 +382,11 @@ impl Checker for CargoTests {
         let manifest: toml::Table = toml::from_str(&manifest)?;
         if let Some(profile) = manifest.get("profile") {
             entries.push(("profile".to_owned(), profile.to_string()));
+        }
+        for package in workspace.members() {
+            if let Some(profile) = &package.test_profile {
+                entries.push((format!("test-profile {}", package.name), profile.clone()));
+            }
         }
         for name in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS"] {
             if let Ok(value) = std::env::var(name) {

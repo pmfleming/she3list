@@ -16,6 +16,9 @@ turso = { workspace = true, features = ["mimalloc"] }
 [dev-dependencies]
 tempfile = "3.27"
 
+[package.metadata.tv]
+test-profile = "store"
+
 [lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"

@@ -94,7 +94,7 @@ crate's locks. Look at a snapshot instead.
 There is no `cargo` on the path; the development shell of the repository has it:
 
 ```text
-nix develop -c cargo test --release -p store -p store-logic -p store-stress
+nix develop -c cargo test --profile store -p store -p store-logic -p store-stress
 ```
 
 A stress run with real processes, killed at random, judged afterwards:

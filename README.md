@@ -40,8 +40,8 @@ nix develop -c cargo test --locked -p update-worker -p shelllist-update-session 
     -p shelllist-update-status -p shelllist-update-store
 nix develop -c cargo test --locked -p 'bar-*'
 
-# Store: optimised, because the engine is very slow otherwise
-nix develop -c cargo test --release --locked -p store -p store-logic -p store-stress
+# Store: a profile that optimises the engine, which is too slow otherwise
+nix develop -c cargo test --profile store --locked -p store -p store-logic -p store-stress
 
 # User interface
 ./dev cargo test --locked -p frame -p gallery -p kit -p kit-core -p platform -p sample -p shell

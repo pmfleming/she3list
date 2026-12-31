@@ -31,6 +31,15 @@ struct RawPackage {
     manifest_path: PathBuf,
     edition: String,
     targets: Vec<RawTarget>,
+    #[serde(default)]
+    metadata: serde_json::Value,
+}
+
+/// `[package.metadata.tv]` in a package's manifest.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct Settings {
+    test_profile: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -142,6 +151,8 @@ pub struct Package {
     pub member: bool,
     pub directory: PathBuf,
     pub targets: Vec<Target>,
+    /// The Cargo profile its tests are built with, if not the usual one.
+    pub test_profile: Option<String>,
     /// Identity, edition and enabled features.
     summary: String,
 }
@@ -243,7 +254,14 @@ impl Workspace {
                 .parent()
                 .context("a manifest has no directory")?
                 .to_owned();
+            let settings = match raw.metadata.get("tv") {
+                Some(settings) => Settings::deserialize(settings).with_context(|| {
+                    format!("{}: [package.metadata.tv] is unreadable", raw.name)
+                })?,
+                None => Settings::default(),
+            };
             packages.push(Package {
+                test_profile: settings.test_profile,
                 member: metadata.workspace_members.contains(&raw.id),
                 summary: format!(
                     "{} local edition={} features={features}",

@@ -37,6 +37,9 @@ store = { path = ".", features = ["testing"] }
 tempfile = "3.27"
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "sync", "time"] }
 
+[package.metadata.tv]
+test-profile = "store"
+
 [lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"

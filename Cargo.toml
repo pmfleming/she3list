@@ -84,11 +84,20 @@ tv-policy = { path = "lenses/tv/crates/tv-policy" }
 # states its own; the crates under ui/ all have the same ones.
 
 # Profiles hold for the whole workspace, and the daemons are built with Cargo's own
-# defaults, in every profile. So a setting here names one package that no daemon
-# uses; never use `package."*"` or a setting for a whole profile.
+# defaults, in every profile. So a setting for dev or release names one package that no
+# daemon uses; never use `package."*"` or a setting for the whole profile there.
 #
 # The proofs of these two are about numbers that refuse to overflow, and so must be
 # every build of them. `bench` inherits from release and `test` from dev.
+# Unoptimised, Turso needs longer for a write than the store allows it. The daemons use
+# Turso too, so this is a profile that only the tests of the store ask for:
+# `cargo test --profile store`. It is dev in everything else.
+[profile.store]
+inherits = "dev"
+
+[profile.store.package."*"]
+opt-level = 2
+
 [profile.release.package]
 kit-core = { overflow-checks = true }
 store-logic = { overflow-checks = true }

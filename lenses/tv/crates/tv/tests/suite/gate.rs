@@ -254,3 +254,21 @@ fn a_shared_build_directory_does_not_mix_two_checkouts() {
     good.tv(&["test"]).succeeds();
     broken.tv(&["test"]).fails_with("1 failed");
 }
+
+#[test]
+fn a_package_can_name_the_profile_of_its_tests() {
+    let lib = "#[test] fn quick() { assert!(!cfg!(debug_assertions)); }";
+    let fixture = Fixture::with(lib);
+    fixture.tv(&["test"]).fails_with("1 failed");
+    let manifest = fixture.read("ws/Cargo.toml");
+    let profile = "[profile.quick]\ninherits = \"dev\"\ndebug-assertions = false\n";
+    let with = |setting: &str| {
+        let text = format!("{manifest}[package.metadata.tv]\n{setting} = \"quick\"\n{profile}");
+        fixture.write("ws/Cargo.toml", &text);
+        fixture.tv(&["test"])
+    };
+    with("test-profile").succeeds();
+    let misspelt = with("test-profil");
+    assert_ne!(misspelt.code, Some(0));
+    assert!(misspelt.text.contains("test-profil"), "{}", misspelt.text);
+}
