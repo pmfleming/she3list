@@ -93,7 +93,7 @@ impl<P: Looks> PanelView<P> {
                 Some(chip) => Some(chip.into()),
                 None => chip(command.key),
             },
-            asleep: command.asleep.then(|| match command.why {
+            asleep: (command.asleep || look.dim).then(|| match command.why {
                 Some(why) => self.words(why),
                 None => SharedString::default(),
             }),
@@ -111,7 +111,7 @@ impl<P: Looks> PanelView<P> {
 
     // ---- The list ----
 
-    fn list_head(&self, reporter: &Reporter) -> ListHead {
+    fn list_head(&self, looking: bool, reporter: &Reporter) -> ListHead {
         let look = self.engine.look();
         let mut head = ListHead {
             search: self.search.clone(),
@@ -119,7 +119,7 @@ impl<P: Looks> PanelView<P> {
             inside: Vec::new(),
             switch: None,
             buttons: Vec::new(),
-            busy: look.turning,
+            busy: look.turning || looking,
             lit: self.engine.keys_are_lit(),
             reporter: reporter.clone(),
         };
@@ -196,13 +196,17 @@ impl<P: Looks> PanelView<P> {
                 continue;
             }
             let count = match heading.number {
+                _ if look.uncounted => None,
                 Some(number) => Some(number.to_string().into()),
                 None => look.count.clone(),
             };
-            items.push(match look.busy {
-                true => Item::Looking(look.name.clone()),
-                false => Item::Heading(look.name.clone(), count),
-            });
+            // Rows that need no heading have none.
+            if !look.name.is_empty() {
+                items.push(match look.busy {
+                    true => Item::Looking(look.name.clone()),
+                    false => Item::Heading(look.name.clone(), count),
+                });
+            }
             let under = |row: &&&_| {
                 let row: &kit_core::core::find::Row = row;
                 row.heading == at as u32
@@ -822,7 +826,8 @@ impl<P: Looks> PanelView<P> {
         let main = self.commands().find(|command| command.primary)?;
         let word = self.panel.enter(&self.engine);
         let word = word.unwrap_or_else(|| self.words(main.name));
-        Some((word, !main.asleep))
+        let dim = self.panel.command(main.id).dim;
+        (!word.is_empty()).then_some((word, !main.asleep && !dim))
     }
 
     fn status(&self, window: &Window) -> StatusData {
@@ -961,6 +966,10 @@ impl<P: Looks> Render for PanelView<P> {
         let tabs = self.tabs(&reporter);
         let look = self.panel.list(&self.engine);
         let mut rows = None;
+        let looking = match &look {
+            ListLook::Rows(headings) => headings.iter().any(|it| it.busy),
+            _ => false,
+        };
         let list = match look {
             ListLook::None => None,
             ListLook::Rows(headings) => {
@@ -977,7 +986,7 @@ impl<P: Looks> Render for PanelView<P> {
                 Frame::alone(page, status)
             }
             (Some(list), page) => {
-                let frame = Frame::new(self.list_head(&reporter), list, status);
+                let frame = Frame::new(self.list_head(looking, &reporter), list, status);
                 match page {
                     Some(page) => frame.page(page, tabs),
                     None => frame,

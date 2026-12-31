@@ -191,8 +191,8 @@ impl RenderOnce for PagePicture {
             .flex()
             .flex_1()
             .min_h_0()
-            .pt(space::HAIR)
-            .px(space::PAGE)
+            .pt(px(4.))
+            .px(px(16.))
             .pb(space::GAP)
             .child(self.0)
     }

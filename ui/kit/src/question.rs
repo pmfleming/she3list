@@ -30,6 +30,8 @@ pub enum Piece {
     Link(Hue),
     /// The link between them is cut.
     Cut,
+    /// The one before it goes into the one after it.
+    Into,
     /// How many seconds are left, and which share of all.
     Left(u32, f32),
     /// More of the same: `+2`.
@@ -88,6 +90,7 @@ impl RenderOnce for Picture {
                 .child(sign(name, px(28.), colours.ink_faint))
                 .into_any_element(),
             Piece::Link(hue) => dots(hue.rgba()).into_any_element(),
+            Piece::Into => sign(Sign::Arrow, px(24.), colours.ink_soft).into_any_element(),
             Piece::Cut => {
                 let line = || {
                     div()

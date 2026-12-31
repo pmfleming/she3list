@@ -112,6 +112,9 @@ pub struct CommandLook {
     pub accent: bool,
     /// What stands on it in the place of its key.
     pub chip: Option<&'static str>,
+    /// It looks as if it could not be used, although a press on it is taken: the panel
+    /// answers that itself.
+    pub dim: bool,
 }
 
 impl From<Sign> for CommandLook {
@@ -126,6 +129,7 @@ impl From<Sign> for CommandLook {
             hidden: false,
             accent: false,
             chip: None,
+            dim: false,
         }
     }
 }
@@ -143,6 +147,8 @@ pub struct HeadingLook {
     pub busy: bool,
     /// So many grey rows stand under it, for those that are not there yet.
     pub bones: u8,
+    /// It never says how many rows follow.
+    pub uncounted: bool,
 }
 
 /// What the list shows.

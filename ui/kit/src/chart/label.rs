@@ -22,6 +22,11 @@ impl Area {
             && other.top < self.bottom + room
     }
 
+    /// Is this place in it?
+    pub fn holds(&self, (x, y): (f32, f32)) -> bool {
+        x >= self.left && x <= self.right && y >= self.top && y <= self.bottom
+    }
+
     /// Does it lie in the other one?
     pub fn is_in(&self, other: &Self) -> bool {
         self.left >= other.left
