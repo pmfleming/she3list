@@ -851,3 +851,39 @@ async fn an_unclear_file_is_looked_at_again() {
     let health = store.health();
     assert!(health.last_recovery.is_none() && health.set_aside.is_empty());
 }
+
+/// The file that is there now cannot be used: a newer version of the service
+/// wrote it. Then the request has failed, he hears why, and the fence stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fence_stays_if_the_namespace_is_rejected() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let newer =
+        notes("alpha", Overflow::Refuse).migration("CREATE INDEX alpha__i ON alpha__notes(body);");
+    let store = start(elsewhere.path(), vec![newer]);
+    ready(&store, "alpha").await;
+    assert!(store.shutdown(SOON).await);
+    fold(&main_file(elsewhere.path()));
+
+    let root = tempfile::tempdir().unwrap();
+    let faults = Faults::default();
+    let mut config = config(root.path()).with_faults(&faults);
+    // Nothing but the request makes the store look again.
+    (config.retry, config.poll) = (Duration::from_secs(60), Duration::from_secs(60));
+    let store = Store::start(config, alpha());
+    let handle = ready(&store, "alpha").await;
+    faults.once(Fault::CommitUnheard);
+    let uncertain = add(&handle, "alpha", "perhaps").await;
+    assert!(matches!(uncertain, Err(store::WriteError::Uncertain(_))));
+    until("the file is open again", || store.health().open).await;
+    (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+    store.request_check("a look").unwrap();
+    let found = broken(&store, "alpha").await;
+    std::fs::rename(main_file(elsewhere.path()), main_file(root.path())).unwrap();
+    let namespace = store.namespace("alpha");
+    let failed = namespace.recover(found.found_ms, Request::TryAgain).await;
+    let Err(NotDone::Unavailable(why)) = failed else {
+        panic!("{failed:?}");
+    };
+    assert_eq!(why.why, Why::Disabled(store::Refusal::SchemaNewer));
+    assert_eq!(namespace.state(), Some(State::Fenced));
+}

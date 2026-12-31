@@ -616,29 +616,17 @@ impl Writer {
             let why = Why::Waiting(waiting);
             shared.settle(Err(Unavailable { why, detail }.into()));
         };
-        let settled = |event: Event, detail: &str| {
+        // A fenced namespace stays fenced, but whoever has asked hears why.
+        let rejected = |refusal: Refusal, detail: String| {
+            shared.event(index, Event::Rejected(refusal), &detail);
             if asked {
-                let because = "the service asked for a recovery";
-                shared.event(index, Event::ReopenRequested, because);
-                shared.event(index, Event::OwnershipTaken, because);
-            }
-            shared.event(index, event, detail);
-            if asked {
-                let result = {
-                    let inner = shared.inner();
-                    let slot = &inner.slots[index];
-                    if lifecycle::usable(slot.core) {
-                        Ok(())
-                    } else {
-                        Err(slot.unavailable().into())
-                    }
-                };
-                shared.settle(result);
+                let why = Why::Disabled(refusal);
+                shared.settle(Err(Unavailable { why, detail }.into()));
             }
         };
         let fault = shared.inner().slots[index].fault.clone();
         if let Some(fault) = fault {
-            settled(Event::Rejected(Refusal::RegistrationInvalid), &fault);
+            rejected(Refusal::RegistrationInvalid, fault);
             return None;
         }
         if self.upkeep[index].ownership.is_none() {
@@ -682,10 +670,18 @@ impl Writer {
                 )
             });
         match prepared {
-            Ok(()) => settled(Event::Prepared, ""),
-            Err(NotPrepared::Rejected(refusal, detail)) => {
-                settled(Event::Rejected(refusal), &detail);
+            Ok(()) => {
+                if asked {
+                    let because = "the service asked for a recovery";
+                    shared.event(index, Event::ReopenRequested, because);
+                    shared.event(index, Event::OwnershipTaken, because);
+                }
+                shared.event(index, Event::Prepared, "");
+                if asked {
+                    shared.settle(Ok(()));
+                }
             }
+            Err(NotPrepared::Rejected(refusal, detail)) => rejected(refusal, detail),
             Err(NotPrepared::Later(error)) => {
                 if let Some(reason) = error.alarm() {
                     return Some(Leave::Recover(reason));
