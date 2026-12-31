@@ -86,7 +86,7 @@ LLVM source-line coverage decreased from **69.29% (17,254/24,901)** to
 **67.77% (16,367/24,152)**, a **1.52 percentage-point** decrease. These totals
 include authored test code, so the denominator changes as tests are removed;
 they are not a production-only or branch-coverage guarantee. The final suite
-remains above CI's 40% line-coverage floor. Some removed helper and legacy paths
+remains above the 40% line-coverage floor of `just coverage`. Some removed helper and legacy paths
 now have less direct coverage; the suite is smaller, not coverage-equivalent.
 
 VM checks and the three existing opt-in tests were **not executed** in this

@@ -98,7 +98,7 @@ facades, new lint suppressions, or policy exemptions were added.
   cover these paths; no unresolved-reference exclusions were introduced.
 - `packaging/hypridle/` is the shared package/patch definition used by Shelllist and
   the new `managedHypridle` flake package. The dev shell and package checks export
-  `HYPRIDLE_TEST_BIN`; CI coverage includes the native fixture automatically.
+  `HYPRIDLE_TEST_BIN`; the package check includes the native fixture automatically.
 - Sandbox validation exposed two hidden host dependencies: the test now owns its
   D-Bus configuration and home/config directories, and the Hypridle patch honors
   the selected `--config` file instead of looking up an unrelated host default.

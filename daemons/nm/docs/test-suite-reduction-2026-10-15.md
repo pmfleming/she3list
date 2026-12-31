@@ -77,7 +77,7 @@ All Rust changes are within test modules/fixtures. Production prefixes and the
 post-test production suffix in `daemon_secret/session.rs` were verified unchanged.
 Only test-fixture counters gained visibility to support assertions in the native
 agent test. Production behavior, dependencies, protocol snapshots, Python tests,
-Nix checks and CI policy are unchanged. Rust files under `src` and `test_support`
+The Nix checks are unchanged. Rust files under `src` and `test_support`
 are **1,223 physical lines shorter** (39,050 → 37,827).
 
 ## Validation and coverage tradeoffs
@@ -92,7 +92,7 @@ are **1,223 physical lines shorter** (39,050 → 37,827).
   working-copy framework**.
 
 LLVM line coverage changes from **70.52% (18,170/25,764)** to
-**68.73% (17,119/24,908)**: a **1.80 percentage-point decrease**, still above CI's
+**68.73% (17,119/24,908)**: a **1.80 percentage-point decrease**, still above the
 40% floor. These totals include authored test code; both numerator and denominator
 change. This is **not** a production-only or branch-coverage equivalence claim.
 Diagnostic version/nmcli paths, private cache eviction/notification bookkeeping,

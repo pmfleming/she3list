@@ -1,7 +1,8 @@
 # Quality policy
 
 Quality measurements guide design review; they are not targets to game by adding forwarding modules.
-The verified gates in `rqlens.toml` and CI remain authoritative.
+The verified gates in `rqlens.toml` remain authoritative. There is no hosted CI, and no
+flake check runs them: run the scripts below by hand.
 See the [five-stage follow-up](quality-stages.md) for the latest changes and evidence.
 The [media ownership and fixture reuse review](quality-review-3f18c38.md) records the
 previous measurements, trade-offs and analyzer partial-evidence gate failure.
@@ -12,7 +13,7 @@ and the [domain simplification review](quality-review.md).
 
 ## Full-fixture evidence
 
-Use the same runner locally and in CI, from this checkout:
+Use this runner, from this checkout:
 
 ```sh
 ../daemon-framework/tools/local-build develop . --command bash tools/quality-fixtures.sh test
@@ -45,7 +46,7 @@ cargo build --locked --manifest-path ../rust-quality-lens/Cargo.toml --bin rqlen
 ../daemon-framework/tools/local-build develop . --command bash tools/quality-evidence.sh
 ```
 
-This is also the CI runner. It collects full-fixture coverage, `rqlens verify` and all
+It collects full-fixture coverage, `rqlens verify` and all
 standard measurements before checking practice failures, test failures, partial/stale
 evidence and the configured architecture rules. Each run has a derived `rqlens.toml`:
 only the project-root/output paths change, with parsed equality checking every other
@@ -96,7 +97,7 @@ policy/layouts, work-area observation, and nested power/update modules. `StateSt
 may reference state types owned by policy/work-area modules; it must not invoke
 system effects.
 
-The earlier architecture CI baseline ran `measure architecture-rules` and `check`
+The earlier architecture baseline ran `measure architecture-rules` and `check`
 with RustQualityLens's generated-symbol fix. At that revision, all **774 references**
 resolve locally; the three configured rules have **zero violations**, complete
 evidence, and a passing policy check. The previous 14 unresolved Wayland references
@@ -105,7 +106,7 @@ explicitly trusts this checkout and dependencies to execute build-time code;
 protocol XML and test fixtures participate in content fingerprints. Keep this
 opt-in restricted to trusted projects. Existing fan-out baselines have not been
 raised; incomplete/stale architecture evidence still fails the configured gate.
-CI must use a RustQualityLens revision containing this option and resolver fix.
+The gate needs a RustQualityLens revision containing this option and resolver fix.
 See [the sleep follow-up review](sleep-quality-review.md) for the latest measured
 changes, including aggregate complexity/leverage trade-offs.
 

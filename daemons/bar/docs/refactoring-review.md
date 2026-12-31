@@ -82,8 +82,8 @@ baselines in `quality-policy.md` were not silently raised to match today's graph
   No existing tests were removed. Added summary-selection and transaction-failure
   coverage, and strengthened state-projection/DND response assertions.
 - Changed-line coverage against `HEAD`, including the prior audit fixes, is 82%.
-  CI now includes the isolated PipeWire test supplied by the dev shell; it uses
-  a private socket and virtual devices, not host audio. The 80% gate is unchanged.
+  The Nix package check includes the isolated PipeWire test; it uses a private
+  socket and virtual devices, not host audio. Nothing checks the 80% automatically.
 - Architecture measurement reports zero violations but remains **partial** due
   to seven unresolved generated Wayland references. This is not an architecture
   gate pass; the existing limitation was not waived or hidden.

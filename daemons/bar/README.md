@@ -334,7 +334,7 @@ bash tools/quality-fixtures.sh coverage
 nix build --no-link ../..#bar-daemon
 ```
 
-Nix package checks and CI run all default-feature tests, including the ignored
+The Nix check `bar-daemon` runs all default-feature tests, including the ignored
 PipeWire and native idle fixtures. The native test uses a private Wayland display, test-owned D-Bus
 configuration, mock logind, and an isolated home; it cannot suspend the host.
 The patched Hypridle package is shared with Shelllist, not separately vendored:

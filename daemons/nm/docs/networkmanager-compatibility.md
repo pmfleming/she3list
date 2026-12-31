@@ -40,8 +40,8 @@ of full historical reproducibility.
 ../daemon-framework/tools/local-build build --attr checks.x86_64-linux.migration . --no-link
 ```
 
-A Linux builder with KVM is required. CI enables KVM on its disposable runner and
-limits Nix build concurrency. Missing KVM is a failed prerequisite, not a passed
+A Linux builder with KVM is required. There is no hosted CI: somebody runs these
+checks by name on such a machine. Missing KVM is a failed prerequisite, not a passed
 or silently skipped integration gate.
 
 ## What the gates exercise

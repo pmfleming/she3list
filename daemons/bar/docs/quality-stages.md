@@ -69,13 +69,13 @@ all timestamp overflow sites; strict all-target Clippy and the full-fixture runn
 
 ## 5. Fresh, full-fixture quality evidence
 
-Add `tools/quality-evidence.sh` and use it in CI. It retains the existing private
+Add `tools/quality-evidence.sh`, which is run by hand. It retains the existing private
 fixture runner, then executes verification, every standard measurement and the strict
 practice/test/partial/architecture gate. Independent collection continues after errors;
 failed runs retain logs and reports but never receive an outer `complete.txt` marker.
 Each run uses a copied executable and a fresh output directory. A derived config changes
 only root/output paths, verified by parsed equality; policy thresholds, test selection and
-architecture rules remain intact. Runner and CI sources participate in fingerprints.
+architecture rules remain intact. Runner sources participate in fingerprints.
 Eleven Python contract tests cover fixture selection and orchestration, failed commands,
 partial policy, path quoting, config preservation, binary replacement and output reuse.
 
@@ -83,7 +83,7 @@ RQLens companion commit **`36a2ae1`** adds opt-in `verification.include_ignored`
 verification, correctness, LLVM coverage and repeated tests, including sanitizer/Miri
 commands when enabled. Compile-only discovery and doctests retain their own selection.
 This project enables it so analyzer evidence includes the same native fixtures as the
-explicit runner. **Publish/use this RQLens commit or newer alongside the CI/config change.**
+explicit runner. **Publish/use this RQLens commit or newer alongside the config change.**
 The analyzer was built and tested from an isolated committed worktree to avoid consuming
 concurrent compiler-backend edits. Its ordinary test suite and strict all-target Clippy
 pass; four optional analyzer integration/live tests remain ignored, not certified.

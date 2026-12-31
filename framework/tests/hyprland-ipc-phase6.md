@@ -27,7 +27,7 @@ The private compositor test now:
 supply the opt-in release gate. Nix supplies the exact Rust toolchain and Weston
 test applications. The script resolves an existing Wayland parent, isolates all
 command effects in child compositors and puts Cargo outputs in a writable cache
-when using immutable Nix source. Renderer acceptance stays outside default CI.
+when using immutable Nix source. Renderer acceptance stays outside the flake's checks.
 
 Validation on 2026-11-05: framework formatting, warning-denied workspace/all-target
 clippy and full locked workspace tests passed (30 Hyprland unit tests). The direct

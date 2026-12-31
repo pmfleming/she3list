@@ -4,7 +4,6 @@ fingerprint_inputs = [
   "protocols", "test_support", "docs/activity.example.json",
   "tools/quality-fixtures.sh", "tools/test_quality_fixtures.py",
   "tools/quality-evidence.sh", "tools/test_quality_evidence.py",
-  ".github/workflows/quality.yml",
 ]
 # source_roots is optional; Cargo workspace and local path packages are discovered automatically.
 output_dir = "target/analysis"
@@ -36,7 +35,7 @@ public_api = false
 feature_matrix = false
 # Optional behavioral evidence (requires cargo-mutants):
 mutation = false
-# Set above 1 in CI to detect order-dependent or intermittent failures.
+# Set above 1 to detect order-dependent or intermittent failures.
 flaky_test_runs = 1
 # Behavioral safety checks are opt-in and usually run on nightly:
 fuzz_targets = []

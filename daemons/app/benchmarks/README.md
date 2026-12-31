@@ -10,7 +10,7 @@ the global allocator. It enables `allocation-counter`, which measures allocation
 on the calling thread. Timing and allocation phases are separate, but both use
 that allocator; compare runs with the same compiler, feature, profile, and host.
 Setup and warmup are outside measurements. The warm disk cache is fully populated
-before timing. No runtime performance thresholds are enforced on noisy CI hosts.
+before timing. No check enforces runtime performance thresholds.
 
 `baseline.json` records three release runs. Each latency phase has 500 iterations,
 followed by 500 allocation-count iterations; allocation counts were identical in
