@@ -128,6 +128,7 @@ fn run_debug_command(command: DebugCommand) -> Result<()> {
             &crate::Config::from_environment(),
             &options,
             &mut std::io::stdout().lock(),
+            &mut std::io::stderr(),
         ),
         DebugCommand::Diagnose { json } => with_nm(|nm| crate::diagnose::print_diagnosis(nm, json)),
         DebugCommand::ContractFixture => crate::contract::print_shelllist_contract_fixture(),

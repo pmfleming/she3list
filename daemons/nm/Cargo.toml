@@ -19,7 +19,7 @@ nm-api = { path = "../../api/nm" }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }
 shelllist-daemon-tokio = { path = "../../framework/crates/shelllist-daemon-tokio" }
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["event", "fs", "process"] }
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time", "process"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }

@@ -1,5 +1,5 @@
 //! The daemon as a library call: no binary and no signal, with the made-up NetworkManager.
-use std::time::Duration;
+use std::{io::BufRead as _, time::Duration};
 
 use anyhow::{Context as _, Result, ensure};
 use nm_api::{
@@ -15,6 +15,7 @@ use tokio::{
     sync::oneshot,
     time::sleep,
 };
+use tracing_subscriber::layer::SubscriberExt as _;
 
 use crate::{
     Config,
@@ -175,11 +176,133 @@ async fn read_the_log(config: Config) -> Result<()> {
 
 async fn printed(config: &Config, options: LogsOptions) -> Result<Vec<String>> {
     let config = config.clone();
+    let (reader, mut output) = std::io::pipe()?;
+    let lines = tokio::task::spawn_blocking(|| {
+        std::io::BufReader::new(reader)
+            .lines()
+            .collect::<std::io::Result<_>>()
+    });
     tokio::task::spawn_blocking(move || {
-        let mut output = Vec::new();
-        crate::logs_command::print(&config, &options, &mut output)?;
-        let text = String::from_utf8(output)?;
-        Ok(text.lines().map(str::to_owned).collect())
+        crate::logs_command::print(&config, &options, &mut output, &mut std::io::sink())
     })
-    .await?
+    .await??;
+    Ok(lines.await?.context("read the output")?)
+}
+
+/// `debug logs --follow` goes on with the next daemon on the same log.
+#[test]
+fn the_command_follows_the_log_into_the_next_daemon() -> Result<()> {
+    isolated_on_bus(
+        concat!(
+            module_path!(),
+            "::the_command_follows_the_log_into_the_next_daemon"
+        ),
+        |bus| {
+            let _fake = FakeNm::on_bus(bus, [])?;
+            tokio::runtime::Handle::current().block_on(follow_a_restart(Config::from_environment()))
+        },
+    )
+}
+
+/// One run of the daemon, with a log of its own as in a process of its own.
+struct Run {
+    say: Box<dyn Fn(&str)>,
+    log: crate::logging::LogGuard,
+    stop: oneshot::Sender<()>,
+    daemon: tokio::task::JoinHandle<Result<()>>,
+}
+
+impl Run {
+    async fn start(mut config: Config) -> Result<Self> {
+        let (layer, log) =
+            crate::logging::store_layer(config.log_database(), config.default_log_file())?;
+        let subscriber = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
+        config.logs = Some(log.logs());
+        let socket = config.runtime_dir.as_ref().context("a runtime folder")?;
+        let socket = socket.join("nm-daemon.sock");
+        let (stop, stopped) = oneshot::channel::<()>();
+        let daemon = tokio::spawn(crate::run(config, async {
+            let _ = stopped.await;
+        }));
+        while UnixStream::connect(&socket).await.is_err() {
+            ensure!(!daemon.is_finished(), "the daemon ended");
+            sleep(Duration::from_millis(5)).await;
+        }
+        Ok(Self {
+            say: Box::new(move |what| {
+                tracing::dispatcher::with_default(&subscriber, || tracing::info!("{what}"));
+            }),
+            log,
+            stop,
+            daemon,
+        })
+    }
+
+    /// Logs one more when nobody can ask for it any more.
+    async fn stop(self, last: &str) -> Result<()> {
+        self.stop
+            .send(())
+            .ok()
+            .context("the daemon does not listen")?;
+        self.daemon.await??;
+        (self.say)(last);
+        drop(self.log);
+        Ok(())
+    }
+}
+
+async fn follow_a_restart(config: Config) -> Result<()> {
+    let first = Run::start(config.clone()).await?;
+    (first.say)("wanted: 1");
+
+    let (reader, mut output) = std::io::pipe()?;
+    let (sender, mut lines) = tokio::sync::mpsc::unbounded_channel();
+    let reader = tokio::task::spawn_blocking(move || -> Result<()> {
+        // Then the output is closed.
+        for line in std::io::BufReader::new(reader).lines().take(5) {
+            sender.send(line?)?;
+        }
+        Ok(())
+    });
+    let command = tokio::task::spawn_blocking({
+        let config = config.clone();
+        move || -> Result<String> {
+            let options = LogsOptions {
+                since: None,
+                level: LogLevel::Debug,
+                grep: Some("WANTED".into()),
+                limit: 500,
+                follow: true,
+                json: false,
+            };
+            let mut notes = Vec::new();
+            crate::logs_command::print(&config, &options, &mut output, &mut notes)?;
+            Ok(String::from_utf8(notes)?)
+        }
+    });
+    let mut expect = async |number: i32| {
+        let line = lines.recv().await.context("the command has ended")?;
+        ensure!(line.ends_with(&format!("wanted: {number}")), "{line}");
+        Ok(())
+    };
+    expect(1).await?;
+    (first.say)("wanted: 2");
+    expect(2).await?;
+    first.stop("wanted: 3").await?;
+
+    let second = Run::start(config).await?;
+    (second.say)("wanted: 4");
+    expect(3).await?;
+    expect(4).await?;
+    (second.say)("wanted: 5");
+    expect(5).await?;
+    // Nobody reads any more: it ends while the daemon runs on and says nothing.
+    reader.await??;
+    let notes = command.await??;
+    second.stop("").await?;
+    ensure!(
+        notes == "nm-daemon has stopped. Waiting for it to start again.\n",
+        "{notes}"
+    );
+    Ok(())
 }

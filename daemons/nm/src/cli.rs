@@ -261,7 +261,8 @@ pub struct LogsOptions {
     /// At most this many of the newest matches.
     #[arg(long, default_value_t = 500)]
     pub limit: u32,
-    /// Keep printing new records until interrupted, or until the daemon stops.
+    /// Keep printing new records until interrupted. When the daemon stops, wait for it to
+    /// start again and carry on from there.
     #[arg(long)]
     pub follow: bool,
     /// One JSON object per line.

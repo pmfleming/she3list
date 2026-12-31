@@ -14,7 +14,15 @@ nm-daemon debug logs --json                  # one object per line, for jq
 
 The command asks the running daemon, over its socket. **With the daemon stopped there are no
 logs to see:** the command says `nm-daemon is not running` and ends with status 1. Nobody
-opens the database beside the daemon. `--follow` ends when the daemon stops. Times are UTC.
+opens the database beside the daemon. Times are UTC.
+
+`--follow` prints new records until Ctrl-C, or until nobody reads its output. The daemon has
+to run when the command starts. When it stops later, the command says
+`nm-daemon has stopped. Waiting for it to start again.` on stderr, connects again by itself and
+carries on after the last record it has seen: nothing twice, and also what the old daemon
+logged while it ended. It gives up, with a message and status 1, when the daemon that comes
+back cannot give its log: one from before `daemon.logs` (`Restart it.`), or one that logs into
+a text file.
 
 ## Reading as a program
 
