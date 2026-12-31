@@ -510,7 +510,8 @@ async fn a_snapshot_is_of_one_moment() {
     }
     let mut config = config(root.path());
     config.snapshots_kept = 100;
-    let store = Store::start(config, vec![pair]);
+    // The first write has 9 MB.
+    let store = Store::start(config, vec![pair.large_writes()]);
     let handle = ready(&store, "pair").await;
     let both = |count: usize| -> Vec<store::Statement> {
         let text = "x".repeat(3000);

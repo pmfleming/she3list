@@ -268,7 +268,8 @@ async fn tables_stay_within_their_limits() {
             table: "kept__rows",
             max_rows: 3,
         });
-    let test = test_store(vec![logs, kept]);
+    // 5,000 rows at once.
+    let test = test_store(vec![logs.large_writes(), kept]);
     let logs = ready(&test.store, "logs").await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
