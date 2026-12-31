@@ -3,7 +3,7 @@
 //! These tests run with the feature `preserve_order` of `serde_json`, as a build beside
 //! GPUI has it; see `Cargo.toml`. In `bar-daemon-core`,
 //! `src/daemon/subscriptions/wire_text.rs` compares the same text without the feature.
-use std::{any::TypeId, sync::LazyLock};
+use std::{any::TypeId, path::Path, sync::LazyLock};
 
 use bar_api::{
     API, Call, CallError, ClientMessage, ClientRequest, Component, NoParams, Publication,
@@ -251,8 +251,8 @@ const LATER_STREAMS: &[&str] = &[
 #[test]
 fn everything_is_typed_or_planned() {
     assert!(TYPED.iter().map(|it| it.name).eq(methods()));
-    // The contract has every method of the daemons. So this finds a table that is missing
-    // in `modules!`, which is missing in `methods()` too.
+    // Each method in the contract has a type or is of a family that is still to move. So a
+    // family that moved has to leave `LATER_METHODS`.
     for it in frozen().filter(|it| it.kind == "registry" && it.of == "method") {
         let name = it.name.rsplit(' ').next().unwrap();
         let later = LATER_METHODS.iter().any(|family| name.starts_with(family));
@@ -279,6 +279,41 @@ fn everything_is_typed_or_planned() {
             );
         }
     }
+}
+
+/// `modules!` is written by hand, and what it does not name is missing in [`methods`] too.
+#[test]
+fn every_file_with_a_table_is_in_the_list_of_modules() {
+    fn tables(folder: &Path, module: &str, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = match path.file_stem().unwrap().to_str().unwrap() {
+                "mod" => module.to_owned(),
+                name if module.is_empty() => name.to_owned(),
+                name => format!("{module}::{name}"),
+            };
+            if path.is_dir() {
+                tables(&path, &name, found);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut code = text.lines().filter(|it| !it.trim_start().starts_with("//"));
+            if code.any(|it| it.contains("declare_api! {")) {
+                found.push(name);
+            }
+        }
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    tables(&source, "", &mut found);
+    found.sort();
+
+    let text = std::fs::read_to_string(source.join("lib.rs")).unwrap();
+    let (_, list) = text.split_once("\nmodules!(").unwrap();
+    let (list, _) = list.split_once(");").unwrap();
+    let mut listed: Vec<&str> = list.split(',').map(str::trim).collect();
+    listed.sort();
+    assert_eq!(found, listed);
 }
 
 #[test]
