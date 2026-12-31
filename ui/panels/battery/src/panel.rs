@@ -196,6 +196,8 @@ pub struct Battery {
     touched: bool,
     /// A field that shows what held when it was opened. It gets what holds now.
     stale: Option<FieldId>,
+    /// The line may still say that nothing was done or saved.
+    says_nothing: bool,
     pub(crate) pointed: Option<Pointed>,
     /// What the history and the energy open with.
     pub(crate) first: (Range, Period),
@@ -336,6 +338,7 @@ impl Battery {
             open: None,
             touched: false,
             stale: None,
+            says_nothing: false,
             pointed: None,
             first,
             source,
@@ -1463,10 +1466,13 @@ impl Battery {
         let refused = turn.asks.is_empty();
         let mut acts = self.after(vec![turn]);
         if self.model.last != was && !refused {
-            // Whatever was said last is over, that nothing was done for example: the line says
-            // what is under way. A question that is still open lets only this tone through.
+            // Whatever was said last is over: the line says what is under way.
             acts.push(Act::Quiet);
-            acts.push(Act::Say(Said::Own(self.rest), Tone::Why, Some(1)));
+            if std::mem::take(&mut self.says_nothing) {
+                // It would go on saying that nothing was done. A question that is still open
+                // lets only this tone through.
+                acts.push(Act::Say(Said::Own(self.rest), Tone::Why, Some(1)));
+            }
         }
         acts
     }
@@ -1527,6 +1533,7 @@ impl Battery {
                 self.words.fill("{} is chosen now · nothing done", &[&row])
             }
         };
+        self.says_nothing = true;
         self.say(text, Tone::Why)
     }
 
