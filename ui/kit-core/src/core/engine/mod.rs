@@ -874,7 +874,17 @@ impl Engine {
         self.gesture
     }
 
-    /// An open edit that is kept somewhere and can still come back.
+    /// An open edit that the open question lies over. `carried` does not name it
+    /// while a command has another one in hand.
+    pub fn covered(&self) -> Option<&Carried> {
+        match &self.behind {
+            Some(Behind { open: Some(c), .. }) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// An open edit that is kept somewhere and can still come back: the first of
+    /// what is in hand, behind a question, the settings and the log.
     pub fn carried(&self) -> Option<&Carried> {
         if let Some(c) = &self.in_hand {
             return Some(c);

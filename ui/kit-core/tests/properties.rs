@@ -454,12 +454,13 @@ fn is_told(e: &Engine, id: FieldId, name: Label) -> bool {
     kept || e.held_back().is_some_and(tells)
 }
 
-/// Every edit that waits behind something.
+/// Every edit that waits: in hand, behind a question, the settings or the log.
+/// Only the first two can be hidden behind another one in `carried`.
 fn waiting(e: &Engine) -> impl Iterator<Item = &Carried> {
     let memory = e.memory();
     let log = memory.log.as_ref().and_then(|b| b.open.as_ref());
-    let all = e.carried().into_iter().chain(&memory.settings.open);
-    all.chain(log)
+    let first = e.carried().into_iter().chain(e.covered());
+    first.chain(&memory.settings.open).chain(log)
 }
 
 /// The rule of the design: never throw a draft away without a word. Where the

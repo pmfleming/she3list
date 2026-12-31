@@ -798,12 +798,13 @@ fn so(what: bool, why: &str) -> Result<(), String> {
 
 // ---- drafts ----
 
-/// Every edit that waits behind something.
+/// Every edit that waits: in hand, behind a question, the settings or the log.
+/// Only the first two can be hidden behind another one in `carried`.
 fn waiting(e: &Engine) -> Vec<&Carried> {
     let memory = e.memory();
     let log = memory.log.as_ref().and_then(|b| b.open.as_ref());
-    let all = e.carried().into_iter().chain(&memory.settings.open);
-    all.chain(log).collect()
+    let first = e.carried().into_iter().chain(e.covered());
+    first.chain(&memory.settings.open).chain(log).collect()
 }
 
 /// Every changed value that nobody has saved.
@@ -873,6 +874,12 @@ fn is_on_purpose(e: &Engine, input: &Input) -> bool {
 #[test]
 fn no_draft_is_lost_in_silence() {
     walk(600_000, |before, after, input, told| {
+        // A question takes over what is in hand, so it never hides what lies
+        // beneath the question.
+        so(
+            after.covered().is_none() || after.covered() == after.carried(),
+            "an edit in hand hides the one beneath the question",
+        )?;
         if is_on_purpose(before, input) {
             return Ok(());
         }
