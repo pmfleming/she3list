@@ -228,13 +228,19 @@ pub struct EnergyBin {
 }
 
 /// How far back from the last observation.
-// Refusals call this type `Request`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, expecting = "struct Request")]
-pub struct HistoryRequest {
-    /// One of [`HOURS`]; without a value, the first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hours: Option<u16>,
+pub use history_request::Request as HistoryRequest;
+
+// Refusals name this type.
+mod history_request {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Request {
+        /// One of [`super::HOURS`]; without a value, the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub hours: Option<u16>,
+    }
 }
 
 pub const HOURS: [u16; 3] = [6, 24, 168];
