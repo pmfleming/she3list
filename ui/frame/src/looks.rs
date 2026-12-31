@@ -462,6 +462,11 @@ pub trait Looks: Host + Texts + 'static {
     /// engine at hand.
     fn seen(&self, _: &Engine) {}
 
+    /// How much height the body of a page has, before it is drawn. For a panel whose
+    /// pictures get smaller on a low screen, so that the controls stay in sight. What
+    /// is higher scrolls.
+    fn room(&self, _high: f32) {}
+
     /// What time it is, before anything happens. In the engine's time.
     fn clock(&mut self, _now: u64) {}
 

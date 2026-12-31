@@ -41,6 +41,9 @@ use kit_core::desk::words;
 use crate::looks::{Block, FIELD_NAME, Line, ListLook, Looks, Placed, READ_NAME, Stands};
 use crate::view::PanelView;
 
+/// What stands over and under the body of a page: its head, its tabs, and the air between.
+const AROUND_BODY: f32 = 197.;
+
 /// The words of a key on its chip: the letter alone for Alt, for its chip stands on
 /// a button that Alt lights.
 fn chip(chord: Chord) -> Option<SharedString> {
@@ -1026,6 +1029,8 @@ impl<P: Looks> Render for PanelView<P> {
             listener.update(cx, |view, cx| view.on_event(event, cx));
         });
         let status = self.status(window);
+        self.panel
+            .room(f32::from(window.viewport_size().height) - AROUND_BODY);
         let page = (self.engine.page_seen()).then(|| self.page(&reporter, cx));
         let tabs = self.tabs(&reporter);
         let look = self.panel.list(&self.engine);
