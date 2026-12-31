@@ -1,0 +1,21 @@
+[package]
+name = "tv-ledger"
+description = "The verification ledger: Turso schema, typed API and hashing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0.102"
+sha2 = "0.10.9"
+turso = { version = "=0.8.3", default-features = false }
+tv-policy.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27"
+tokio = { version = "1.54", features = ["macros", "rt"] }
