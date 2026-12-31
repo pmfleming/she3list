@@ -381,6 +381,176 @@ fn canary_connecting_frees_the_reader_slots_of_the_same_process() {
     );
 }
 
+/// Databases on which a writer was killed after it had written its COMMIT to
+/// the log and before it entered it into the shared index. A process that
+/// opens such a file finds that commit, empties the index, and builds it again
+/// for everybody. The two canaries below show what that does to a process that
+/// has the file open already. When both are fixed, delete `UNFINISHED`,
+/// `READING` and what uses them in `session::open`, and `turns::relieve`.
+struct Killed {
+    root: tempfile::TempDir,
+    /// The same number of commits for one victim after the other.
+    commits: Vec<Vec<u8>>,
+}
+
+/// Every row says "old" in the database file and "new" in the log.
+const ROWS: usize = 12_000;
+
+impl Killed {
+    fn new(victims: usize) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("a.db");
+        let (_database, writer) = filled(&path, 0, true);
+        writer.wal_auto_actions_disable();
+        let text = "x".repeat(1000);
+        writer.execute("BEGIN").unwrap();
+        for id in 0..ROWS {
+            let sql = format!("INSERT INTO a__t VALUES({id},'old {text}',0)");
+            writer.execute(sql).unwrap();
+        }
+        writer.execute("COMMIT").unwrap();
+        rows(&writer, "PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+        writer
+            .execute(format!("UPDATE a__t SET v='new {text}'"))
+            .unwrap();
+        crash(&path, &root.path().join("image.db"));
+        let mut length = std::fs::metadata(log(&path)).unwrap().len() as usize;
+        let commits = (0..victims).map(|victim| {
+            let id = 2 * ROWS + victim;
+            let sql = format!("INSERT INTO a__t VALUES({id},'more',0)");
+            writer.execute(sql).unwrap();
+            let bytes = std::fs::read(log(&path)).unwrap();
+            let commit = bytes[length..].to_vec();
+            length = bytes.len();
+            commit
+        });
+        let commits = commits.collect();
+        Self { root, commits }
+    }
+
+    /// The database before the next writer comes, and a connection to it.
+    fn survivor(&self, name: &str) -> (std::path::PathBuf, Arc<Database>, Arc<Connection>) {
+        let path = self.root.path().join(name);
+        crash(&self.root.path().join("image.db"), &path);
+        let database = open(&path, OpenFlags::default(), true).unwrap();
+        let connection = database.connect().unwrap();
+        connection.wal_auto_actions_disable();
+        (path, database, connection)
+    }
+}
+
+fn log(path: &Path) -> String {
+    format!("{}-wal", path.display())
+}
+
+fn append(path: &Path, bytes: &[u8]) {
+    let mut file = std::fs::File::options()
+        .append(true)
+        .open(log(path))
+        .unwrap();
+    std::io::Write::write_all(&mut file, bytes).unwrap();
+}
+
+/// Another process that opens the file and ends.
+fn join(path: &Path) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "joining_process"])
+        .env("TURSO_FACTS_JOIN", path)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// Not a test: what `join` runs.
+#[test]
+fn joining_process() {
+    if let Some(path) = std::env::var_os("TURSO_FACTS_JOIN") {
+        let database = open(Path::new(&path), OpenFlags::default(), true).unwrap();
+        drop(database.connect().unwrap());
+    }
+}
+
+/// Until the index is complete, a transaction that is reading misses pages
+/// that are only in the log, and gets older ones from the database file.
+#[test]
+fn canary_a_process_that_joins_makes_readers_miss_the_log() {
+    let killed = Killed::new(40);
+    let (path, _database, reader) = killed.survivor("b.db");
+    reader.execute("PRAGMA cache_size=10").unwrap();
+    let read = |id: usize| {
+        let sql = format!("SELECT substr(v,1,3) FROM a__t WHERE id={id}");
+        cell(&reader, &sql)
+    };
+    for commit in &killed.commits {
+        reader.execute("BEGIN").unwrap();
+        assert_eq!(read(0), "new");
+        append(&path, commit);
+        let mut other = join(&path);
+        let (mut id, mut wrong) = (0, 0);
+        while other.try_wait().unwrap().is_none() {
+            id = (id + 1009) % ROWS;
+            wrong += usize::from(read(id) == "old");
+        }
+        reader.execute("ROLLBACK").unwrap();
+        if wrong > 0 {
+            return;
+        }
+    }
+    panic!("the fault is gone");
+}
+
+/// If the process that joins is killed as well, the index stays incomplete.
+/// The next checkpoint copies what is in the index and throws the log away:
+/// everything else that was committed since the last checkpoint is gone, and
+/// the integrity check finds nothing wrong.
+#[test]
+fn canary_a_half_built_index_loses_what_was_committed() {
+    // The number of entries, and the last committed frame (Turso 0.8.4).
+    let index = |path: &Path| {
+        use std::os::unix::fs::FileExt as _;
+        let mut bytes = [0; 24];
+        std::fs::File::open(format!("{}-tshm", path.display()))
+            .unwrap()
+            .read_exact_at(&mut bytes, 40)
+            .unwrap();
+        let entries = u32::from_ne_bytes(bytes[..4].try_into().unwrap());
+        let committed = u64::from_ne_bytes(bytes[16..].try_into().unwrap());
+        (u64::from(entries), committed)
+    };
+    let killed = Killed::new(1);
+    for attempt in 0..40 {
+        let (path, _database, survivor) = killed.survivor(&format!("c{attempt}.db"));
+        let whole = "SELECT count(*) FROM a__t WHERE v LIKE 'new%'";
+        assert_eq!(cell(&survivor, whole), ROWS.to_string());
+        append(&path, &killed.commits[0]);
+        let (before, _) = index(&path);
+        let mut other = join(&path);
+        while index(&path).0 >= before && other.try_wait().unwrap().is_none() {}
+        other.kill().unwrap();
+        other.wait().unwrap();
+        let (entries, committed) = index(&path);
+        if entries >= committed {
+            continue;
+        }
+        // What the next writer does after a kill, in `turns::clean_up`.
+        for sql in [
+            "BEGIN IMMEDIATE",
+            "ROLLBACK",
+            "PRAGMA wal_checkpoint(TRUNCATE)",
+        ] {
+            rows(&survivor, sql).unwrap();
+        }
+        assert_eq!(cell(&survivor, "PRAGMA integrity_check"), "ok");
+        assert_ne!(
+            cell(&survivor, whole),
+            ROWS.to_string(),
+            "the fault is gone"
+        );
+        return;
+    }
+    panic!("the fault is gone");
+}
+
 /// The async wrapper runs a whole statement inside one poll, so a timeout
 /// around it interrupts nothing. When that changes, `src/engine.rs` can use
 /// the wrapper instead of `turso::core`.
