@@ -1539,6 +1539,8 @@ impl Battery {
         match meant {
             _ if self.home() != MAIN => want(Wish::Read),
             Meant::Nothing => String::new(),
+            // Enter leaves the settings, wherever the list is.
+            Meant::Row(_) if self.state == PREFS => String::new(),
             Meant::Row(row) => want(Self::act_of(row_of(row))),
             Meant::Question(CALIBRATE) => want(Wish::Calibrate),
             Meant::Question(_) => {

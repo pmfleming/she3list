@@ -29,7 +29,7 @@ use kit_core::desk::words::{Texts as _, letters, sentence};
 
 use crate::ids::*;
 use crate::levels::{self, Taken};
-use crate::panel::{Battery, tab_of};
+use crate::panel::{Battery, is_own, tab_of};
 use crate::pretend::Pretend;
 use crate::said::LIDS;
 use crate::source::Source;
@@ -68,11 +68,10 @@ struct Desk {
     view: Entity<Panel>,
     daemon: Rc<RefCell<Pretend>>,
     asked: Rc<RefCell<Vec<Want>>>,
-    /// What the next key was meant for when the owner touched the panel last.
-    meant: Meant,
+    onlooker: Onlooker,
 }
 
-/// What a key is meant for: what has the marker.
+/// What has the marker.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Meant {
     Field(FieldId),
@@ -80,10 +79,149 @@ enum Meant {
     Row(Option<RowId>),
 }
 
-impl Meant {
-    /// Is it not there any more, so that a key would go to something else?
-    fn is_gone(self, now: Self) -> bool {
-        self != now && self != Self::Row(None) && now != Self::Row(None)
+/// The same with what can be read there of what a key would do.
+#[derive(Debug, Clone, PartialEq)]
+struct Under(Meant, String);
+
+/// So long after a loss, or after the last key that did nothing, a key is meant for what is
+/// gone, in milliseconds. News that comes with the clock is seen up to a [`STEP`] later than
+/// it came, so nothing is said about what is nearer to it than that.
+const STILL: u64 = 2_000;
+/// The clock goes on by so much at once.
+const STEP: u64 = 250;
+
+/// Somebody who looks over the owner's shoulder, sees the screen, the clock, and who does
+/// what, and knows the promise `battery.key.meant`. It asks nothing of the frame's guard, so
+/// that the two can contradict each other.
+struct Onlooker {
+    /// What the owner means.
+    meant: Under,
+    /// What there is, and since when.
+    under: Under,
+    since: u64,
+    loss: Option<Loss>,
+}
+
+#[derive(Clone, Copy)]
+struct Loss {
+    /// When it was, or when the last key came that did nothing.
+    at: u64,
+    /// One of them was Enter, Space or Escape, and the owner has read the line.
+    read: bool,
+}
+
+/// What a key says itself of what it is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Stroke {
+    /// All: Alt with a letter, and the F keys.
+    Name,
+    /// Nothing, and it is the last of several.
+    Enter,
+    /// The same, but in the search it is a letter.
+    Space,
+    /// The same, but it leaves what is still there, and closes the panel from a row.
+    Escape,
+    /// It goes to the search, or to the open field. So it may do something, but asks nothing.
+    Letter,
+    Other,
+}
+
+impl Stroke {
+    fn of(stroke: &Keystroke) -> Self {
+        let key = stroke.key.as_str();
+        match key {
+            _ if stroke.modifiers.alt || key.starts_with('f') && key.len() > 1 => Self::Name,
+            "enter" => Self::Enter,
+            "space" => Self::Space,
+            "escape" => Self::Escape,
+            _ if key.len() == 1 => Self::Letter,
+            _ => Self::Other,
+        }
+    }
+}
+
+impl Onlooker {
+    /// The owner knows what there is.
+    fn sees(under: Under, now: u64) -> Self {
+        Self {
+            meant: under.clone(),
+            under,
+            since: now,
+            loss: None,
+        }
+    }
+
+    /// Must a key do nothing now that does not say what it is for?
+    fn forbids(&self, now: u64) -> bool {
+        self.loss
+            .is_some_and(|it| !it.read || now + STEP < it.at + STILL)
+    }
+
+    /// Something has come, or time has passed.
+    fn news(&mut self, is: Under, now: u64) {
+        if !self.forbids(now) {
+            (self.meant, self.loss) = (self.under.clone(), None);
+        }
+        if is == self.under {
+            return;
+        }
+        // What has been there for long is what the owner means. If nobody can say whether that
+        // was long enough, nothing is forbidden.
+        let there = now - self.since;
+        if there >= STILL {
+            self.meant = self.under.clone();
+        }
+        let clear = there + STEP < STILL || there >= STILL + STEP;
+        let row = matches!(self.meant.0, Meant::Row(_)) && is.0 == Meant::Row(None);
+        let gone = self.meant != is && !row && clear;
+        self.loss = gone.then_some(Loss {
+            at: now,
+            read: false,
+        });
+        if !clear {
+            self.meant = is.clone();
+        }
+        (self.under, self.since) = (is, now);
+    }
+
+    /// The owner has pressed a key, and now this is there.
+    fn key(&mut self, stroke: Stroke, focus: (bool, bool), is: Under, now: u64) {
+        let (searched, edits) = focus;
+        let Some(loss) = self.loss.filter(|_| self.forbids(now)) else {
+            *self = Self::sees(is, now);
+            return;
+        };
+        let soon = now + STEP < loss.at + STILL;
+        let row = matches!(self.meant.0, Meant::Row(_));
+        let passes = match stroke {
+            Stroke::Letter => true,
+            Stroke::Space => row && searched,
+            Stroke::Escape => row || self.meant.0 == self.under.0,
+            Stroke::Other => edits,
+            _ => false,
+        };
+        let ends = match stroke {
+            Stroke::Name => is.0 != self.under.0,
+            Stroke::Enter | Stroke::Space | Stroke::Escape if !passes => {
+                self.meant = is.clone();
+                self.loss = Some(Loss {
+                    at: now,
+                    read: true,
+                });
+                false
+            }
+            _ if !soon => is != self.under,
+            _ if passes => false,
+            _ => {
+                self.loss = Some(Loss { at: now, ..loss });
+                false
+            }
+        };
+        if ends {
+            *self = Self::sees(is, now);
+        } else if is != self.under {
+            (self.under, self.since) = (is, now);
+        }
     }
 }
 
@@ -171,8 +309,10 @@ impl Desk {
             view,
             daemon,
             asked,
-            meant: Meant::Row(None),
+            onlooker: Onlooker::sees(Under(Meant::Row(None), String::new()), 0),
         };
+        // The owner has seen it from the beginning.
+        desk.onlooker = Onlooker::sees(desk.under(), 0);
         // The history and the energy have come.
         desk.wait(400);
         desk.asked();
@@ -195,25 +335,35 @@ impl Desk {
             if stroke.modifiers == Modifiers::default() && stroke.key.len() == 1 {
                 stroke.key_char = Some(stroke.key.clone());
             }
-            // Alt and the keys with an F say themselves what they do.
-            let plain = !stroke.modifiers.alt && !stroke.key.starts_with('f');
-            let (was, now) = (self.meant, self.means());
+            let kind = Stroke::of(&stroke);
+            let searched = self.focus() == Focus::Search;
+            let now = self.now();
+            let forbids = self.onlooker.forbids(now) && kind != Stroke::Name;
             let before = self.asked.borrow().len();
             self.cx().update(|window, cx| {
                 window.dispatch_keystroke(stroke, cx);
             });
             self.app.run_until_parked();
             self.check(key);
-            if plain && was.is_gone(now) {
+            if forbids {
                 // `battery.key.meant`
+                let (was, is) = (&self.onlooker.meant, &self.onlooker.under);
                 let asked: Vec<_> = self.asked.borrow()[before..].to_vec();
                 let asks = asked.iter().any(|it| !only_reads(it));
                 assert!(
                     !asks,
-                    "{key} was meant for {was:?}, which is gone: {asked:?}"
+                    "{key} was meant for {was:?}, and there is {is:?}: {asked:?}"
                 );
+                if key.ends_with("enter") {
+                    assert!(
+                        self.says().contains(" · nothing "),
+                        "{key}: {}",
+                        self.says()
+                    );
+                }
             }
-            self.meant = self.means();
+            let (is, edits) = (self.under(), self.edits().is_some());
+            self.onlooker.key(kind, (searched, edits), is, now);
         }
         self
     }
@@ -233,14 +383,85 @@ impl Desk {
         })
     }
 
+    /// The same with what the owner reads there of what a key would do. What a drawing says
+    /// is taken from the engine, as it is on the screen.
+    fn under(&mut self) -> Under {
+        let means = self.means();
+        let edits = self.edits().is_some();
+        let view = self.view.clone();
+        let reads = self.app.update(|cx| {
+            view.update(cx, |it, _| {
+                let (state, pack) = (it.engine().state(), it.panel().model.pack);
+                let fresh = it.panel_mut().fresh(state);
+                let (panel, view) = (it.panel(), it.engine().view());
+                let name = |id| {
+                    let command = view.commands.iter().find(|it| it.id == id);
+                    command.map(|it| panel.text(it.name)).unwrap_or_default()
+                };
+                match means {
+                    // Of one pack it does not say which.
+                    Meant::Question(CALIBRATE) => format!("{pack:?}"),
+                    Meant::Question(_) => {
+                        // "Counts down at once: 18% now": the number is only news.
+                        let says = panel.text(view.question.unwrap().says);
+                        let says = says.split(':').next().unwrap_or_default();
+                        format!("{says}, {}", name(YES))
+                    }
+                    Meant::Row(_) if state == PREFS => String::new(),
+                    Meant::Row(Some(row)) if row_of(row) == Row::Battery => {
+                        let charges = name(GO).starts_with("Charge");
+                        format!("{pack:?} {charges}")
+                    }
+                    Meant::Row(_) => name(GO),
+                    Meant::Field(id) => {
+                        let shown = |view: &View| {
+                            let field = &view.fields[view.any_field(id)?];
+                            Some((panel.text(field.name), field.control.value()))
+                        };
+                        match (shown(view), edits) {
+                            (Some((_, Value::Switch(false))), _) if id == RESERVE_ON => {
+                                "a question".into()
+                            }
+                            (Some((name, Value::Switch(on))), _) => format!("{name}: {on}"),
+                            (_, false) if id == LIMITS => format!("the limits of {pack:?}"),
+                            (_, false) => "opens".into(),
+                            (_, true) if [MOMENT, APPS].contains(&id) => "is read".into(),
+                            (_, true) if is_own(id) => format!("{:?}", panel.model.draft_want()),
+                            // Enter on what holds already does nothing.
+                            (now, true) if now == shown(&fresh) => "nothing".into(),
+                            (now, true) => format!("{now:?}"),
+                        }
+                    }
+                }
+            })
+        });
+        Under(means, reads)
+    }
+
+    fn now(&self) -> u64 {
+        self.app.read(|cx| self.view.read(cx).now(cx))
+    }
+
+    /// The onlooker sees what came without the owner.
+    fn looks_on(&mut self) {
+        let (is, now) = (self.under(), self.now());
+        self.onlooker.news(is, now);
+    }
+
+    /// The hand has done something with what there is.
+    fn hand_did(&mut self) {
+        self.onlooker = Onlooker::sees(self.under(), self.now());
+    }
+
     /// Lets so many milliseconds pass, in steps in which a daemon would notice.
     fn wait(&mut self, by: u64) -> &mut Self {
         let mut left = by;
         while left > 0 {
-            let step = left.min(250);
+            let step = left.min(STEP);
             let clock = self.app.executor();
             clock.advance_clock(Duration::from_millis(step));
             self.app.run_until_parked();
+            self.looks_on();
             left -= step;
         }
         // What is due stays ahead. Otherwise the panel would wake without an end.
@@ -258,6 +479,7 @@ impl Desk {
         let view = self.view.clone();
         (self.app).update(|cx| view.update(cx, |view, cx| crate::tell(view, news, cx)));
         self.app.run_until_parked();
+        self.looks_on();
         self.check("news");
         self
     }
@@ -296,7 +518,7 @@ impl Desk {
         self.cx().simulate_click(at, Modifiers::default());
         self.app.run_until_parked();
         self.check(selector);
-        self.meant = self.means();
+        self.hand_did();
         self
     }
 
@@ -345,7 +567,7 @@ impl Desk {
         self.cx().simulate_mouse_up(at(1.), left, none);
         self.app.run_until_parked();
         self.check("letting go");
-        self.meant = self.means();
+        self.hand_did();
         self
     }
 
@@ -1887,6 +2109,9 @@ const KEYS: &[&str] = &[
     "enter",
     "enter",
     "enter",
+    "ctrl-enter",
+    "shift-enter",
+    "4",
     "escape",
     "tab",
     "shift-tab",
@@ -2030,9 +2255,80 @@ fn choose(chance: &mut Chance, desk: &mut Desk) {
     desk.keys(key);
 }
 
+/// Keys that were on their way when news came. None of them says what it is for.
+const LATE: &[&str] = &[
+    "enter",
+    "enter",
+    "enter",
+    "ctrl-enter",
+    "space",
+    "tab",
+    "shift-tab",
+    "ctrl-tab",
+    "down",
+    "up",
+    "left",
+    "right",
+    "4",
+];
+
+/// The owner is at a question, a switch, a number or a row, news comes that has to do with
+/// it, and then some keys.
+fn aim(chance: &mut Chance, desk: &mut Desk) {
+    // Out of whatever is open.
+    desk.keys("escape escape");
+    let (keys, all): (&[&str], &[u64]) = match chance.below(5) {
+        0 => (&["alt-c"], &[15, 16, 22, 5, 19]),
+        1 => (&["f7", "field-12", "enter"], &[24, 24, 18, 5, 14]),
+        2 => (&["f7", "field-12"], &[24, 24, 18]),
+        3 => (&["f7", "field-11"], &[24, 18, 17, 5]),
+        _ => (&["enter"], &[5, 25, 16, 6]),
+    };
+    for key in keys {
+        match key.strip_prefix("field-") {
+            Some(id) => {
+                let id = FieldId(id.parse().unwrap());
+                for _ in 0..12 {
+                    if desk.look(|it| it.engine().field_id()) == Some(id) {
+                        break;
+                    }
+                    desk.keys("tab");
+                }
+            }
+            None => _ = desk.keys(key),
+        }
+    }
+    hear(*chance.of(all), chance, desk);
+    for _ in 0..=chance.below(3) {
+        let key = *chance.of(LATE);
+        println!("  late {key}");
+        desk.keys(key);
+        if chance.below(4) == 0 {
+            desk.wait(*chance.of(&[250, 1_500]));
+        }
+    }
+}
+
+/// Where a round begins: the computer, and what the owner has done. A panel that has just
+/// been opened is far from most of what can be asked for.
+const STARTS: &[(&str, &[&str])] = &[
+    ("", &[]),
+    ("", &["row-5", "right"]),
+    ("charge=74 plugged flow=0", &["row-6", "right"]),
+    ("charge=18 reserve=4:60:off", &["f7"]),
+    (
+        "charge=74 flow=-9000 reserve=4:60:on limits=60-80:on",
+        &["f7"],
+    ),
+    (
+        "charge=74 plugged flow=0 two=24100/26000/19800/26000",
+        &["f7"],
+    ),
+];
+
 /// Something the daemon tells at random.
 fn news(chance: &mut Chance, desk: &mut Desk) {
-    hear(chance.below(24), chance, desk);
+    hear(chance.below(26), chance, desk);
 }
 
 fn hear(what: u64, chance: &mut Chance, desk: &mut Desk) {
@@ -2093,6 +2389,15 @@ fn hear(what: u64, chance: &mut Chance, desk: &mut Desk) {
                 battery.levels.low.does = Does::Use(modes[number as usize % 3]);
             }
         }
+        // Hibernating by itself is set by somebody else.
+        24 => {
+            if let Some(reserve) = &mut it.told.sleep.reserve {
+                match number % 3 {
+                    0 => reserve.at = 1 + number / 5,
+                    _ => reserve.on = !reserve.on,
+                }
+            }
+        }
         8 => {
             it.told.idle = match it.told.idle {
                 Some(_) => None,
@@ -2134,6 +2439,10 @@ fn hear(what: u64, chance: &mut Chance, desk: &mut Desk) {
             if let Some(battery) = &mut it.told.battery {
                 match what {
                     14 => battery.percent = number,
+                    25 => {
+                        let limits = battery.packs.iter_mut().filter_map(|it| it.limits.as_mut());
+                        limits.for_each(|it| it.on = !it.on);
+                    }
                     19 => battery.packs.clear(),
                     20 => battery.flow = Some(i64::MAX),
                     22 => {
@@ -2174,11 +2483,20 @@ fn play(quarter: u64) {
     let from: u64 = from + quarter * many;
     for round in from..from + many {
         let mut chance = Chance(round.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-        let mut desk = Desk::open();
-        println!("round {round}");
+        let (with, first) = *chance.of(STARTS);
+        let mut desk = Desk::with(with);
+        println!("round {round}: {with:?}, {first:?}");
+        for step in first {
+            if step.starts_with("row-") {
+                desk.click(step);
+            } else {
+                desk.keys(step);
+            }
+        }
         for _ in 0..60 {
-            match chance.below(21) {
+            match chance.below(23) {
                 20 => choose(&mut chance, &mut desk),
+                21 | 22 => aim(&mut chance, &mut desk),
                 0..=10 => {
                     let key = *chance.of(KEYS);
                     println!("  {key}");
