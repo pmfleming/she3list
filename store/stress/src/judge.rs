@@ -190,13 +190,14 @@ fn judge_worker(
     let known: BTreeSet<i64> = claims.committed.iter().copied().collect();
     let unsure: BTreeSet<i64> = claims.unsure.iter().copied().collect();
     if let Expect::Everything { lost } = expect {
-        // Deletion happens in transactions divisible by 16 that were kept.
+        // Deletion happens in transactions divisible by `every` that were kept.
+        let (keep, every) = options.keeps(worker);
         let cut = known
             .iter()
             .chain(unsure.intersection(&found))
-            .filter(|tx| **tx % 16 == 0)
+            .filter(|tx| **tx % every == 0)
             .max()
-            .map_or(i64::MIN, |tx| tx - options.keep);
+            .map_or(i64::MIN, |tx| tx - keep);
         for tx in known.iter().filter(|tx| **tx >= cut && !found.contains(tx)) {
             let at = claims.committed_at.get(tx).copied().unwrap_or(0);
             if lost.is_some_and(|(from, to)| from < at && at <= to) {

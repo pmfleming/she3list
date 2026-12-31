@@ -57,21 +57,48 @@ pub(crate) fn begin(
     let left = || limit.saturating_sub(started.elapsed());
     let (turn, unfinished) = WriteTurn::take(layout, limit)?;
     if unfinished {
-        // A writer that died while committing leaves entries in the shared
-        // index that make the engine of the next one panic, and removing them
-        // can hide committed pages from readers (turso#9005). So nobody reads
-        // meanwhile.
-        let _alone = Lock::exclusive_within(&layout.readers(), left(), || false)?
-            .ok_or(EngineError::Busy)?;
-        tracing::warn!("cleaning up after a writer that did not finish");
-        connection.set_busy_timeout(left());
-        engine::run(connection, "BEGIN IMMEDIATE", &[], None)?;
-        engine::run(connection, "ROLLBACK", &[], None)?;
-        engine::empty_log(connection)?;
+        clean_up(connection, layout, left())?;
     }
     connection.set_busy_timeout(left());
     engine::run(connection, "BEGIN IMMEDIATE", &[], None)?;
     Ok(turn)
+}
+
+/// A writer that died while committing leaves entries in the shared index that
+/// make the engine of the next one panic, and removing them can hide committed
+/// pages from readers (turso#9005). So nobody reads meanwhile. The caller has
+/// the write turn.
+fn clean_up(connection: &Connection, layout: &Layout, limit: Duration) -> Result<(), EngineError> {
+    let _alone =
+        Lock::exclusive_within(&layout.readers(), limit, || false)?.ok_or(EngineError::Busy)?;
+    tracing::warn!("cleaning up after a writer that did not finish");
+    connection.set_busy_timeout(limit);
+    engine::run(connection, "BEGIN IMMEDIATE", &[], None)?;
+    engine::run(connection, "ROLLBACK", &[], None)?;
+    engine::empty_log(connection)
+}
+
+/// Clean up after a dead writer although there is nothing to write. A process
+/// that wants to open the file waits for this (`session::open`).
+pub(crate) fn relieve(
+    connection: &Connection,
+    layout: &Layout,
+    limit: Duration,
+) -> Result<(), EngineError> {
+    // The note is also there while somebody is writing. Then there is no turn
+    // to be had, and nothing to do.
+    if !files::noted(&layout.turn())? {
+        return Ok(());
+    }
+    let (turn, unfinished) = match WriteTurn::take(layout, Duration::ZERO) {
+        Err(EngineError::Busy) => return Ok(()),
+        taken => taken?,
+    };
+    if unfinished {
+        clean_up(connection, layout, limit)?;
+    }
+    turn.finish();
+    Ok(())
 }
 
 /// Keep checkpoints away while reading.

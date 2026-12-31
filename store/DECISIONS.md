@@ -35,16 +35,75 @@ So the crate has two locks of its own (`src/turns.rs`):
   Automatic checkpoints are off; the writer empties the log at 4 MiB if nobody
   reads, and insists at 32 MiB.
 
-The holder of the write turn leaves a note in the lock's file. If it dies, the next
-writer finds the note and cleans the shared index first, with readers kept out.
-Without that, a writer killed while committing can make every later writer panic
-(turso#9005).
+The holder of the write turn leaves a note in the lock's file. If it dies, somebody
+who has the file open finds the note, at his next write or his next look (`poll`),
+and cleans the shared index first, with readers kept out. Without that, a writer
+killed while committing can make every later writer panic (turso#9005). Until it has
+happened, no other process joins; see "Killed in a large transaction".
 
 **How far to trust it.** Good enough for this project's few small writes, given
 these locks, snapshots and services that work without a database. The evidence is
 testing, not proof, and the multi-process mode is marked experimental by its
 authors. The tests kill processes; they do not cut the power. If it ever fails in
 use, go to one file per namespace, below, where Turso runs in its normal mode.
+
+That trust was once misplaced: 4,668 random kills had found nothing, and then aimed
+ones found three ways to lose or mix up committed data without a message (below).
+They are closed, and nothing has been found since. But each was silent, and nobody
+can say that there is no fourth. One file per namespace would remove the whole class.
+
+### Killed in a large transaction
+
+`store-stress large` kills a process that writes transactions of 1 to 31 MiB, two
+times in three just after its COMMIT is on disk and before it counts. It does so
+with others reading and writing, with a new process joining readers, with nobody
+left, and again while somebody cleans up or joins. Five faults of Turso 0.8.4 matter
+here. Each has a canary in `tests/turso_facts.rs`. The last three lost or mixed up
+committed data in this crate until 31 December 2026, and none of them needs a large
+transaction; a large one only makes the moment longer.
+
+1. **Entries of a dead writer make the next one panic** ("shared WAL frame ids must
+   increase monotonically"). This crate was not affected. The bare engine gets there
+   by spilling pages of an open transaction into the log, which `cache_spill=OFF`
+   prevents, or by a kill inside COMMIT, after which the note makes somebody clean up.
+   With the clean-up switched off, 20 kills at 8 MiB gave 4 such panics.
+2. **Connecting frees the reader slots of the same process** ("reader slot released by
+   non-owner"), if that process read the log itself when it opened the file. The
+   crate connected whenever it needed a reader, and panicked now and then.
+3. **Connecting forgets what other processes committed.** If the same process was the
+   first to open the file, it also replaces the shared index by its own, and the next
+   checkpoint throws the others' commits away. One cold start after a kill and then
+   an ordinary snapshot was enough.
+4. **A process that joins makes the others read old pages.** It finds the dead
+   writer's commit in the log, empties the shared index and builds it again. Whoever
+   reads in those milliseconds sees two states in one transaction.
+5. **If that process is killed as well, committed transactions are lost**: the index
+   stays incomplete, and the next checkpoint copies what is in it and truncates the
+   log.
+
+The integrity check says `ok` after 3 and 5. What the crate does:
+
+- **All connections of a process are made when it opens the file**, under the gate,
+  the write turn and the read lock: four for reading, one for snapshots, one for
+  writing. More reads at once wait. If one cannot be used again, the file is closed
+  and opened again. One process has one `Store` for a directory; a second is refused.
+- **A process does not join while the note is there.** It waits until one that has the
+  file open has cleaned up, at most `poll` plus `retry` (7 s) if they are well. If they
+  are all stopped it waits for them, and says so.
+
+| Transaction | Unfixed crate: kills of the writer | Runs that lost confirmed data | Panics | Fixed crate: kills of the writer | Lost, torn, panics |
+|---|---|---|---|---|---|
+| 1 MiB | 204 | 1 of 10 | 0 | 200 | 0 |
+| 2 MiB | 202 | 1 of 10 | 0 | 196 | 0 |
+| 4 MiB | 204 | 1 of 10 | 2 | 173 | 0 |
+| 8 MiB | 183 | 0 of 10 | 7 | 131 | 0 |
+| 16 MiB | 141 | 1 of 10 | 6 | 103 | 0 |
+| 31 MiB | 68 | 0 of 10 | 0 | 65 | 0 |
+
+The fixed crate was also killed 322 times while cleaning up and 259 times while
+joining. Losses were seen only where a joining process was killed too. Four runs of
+the unfixed crate at 16 and 31 MiB ran out of time without a result, and in one at 8
+MiB a joining process reported damage that was not there.
 
 **What one stuck process can do to the others.** The first and the last are tested
 with SIGSTOP; the two in the middle follow from the design:
@@ -77,7 +136,11 @@ Three smaller choices:
 - A missing database is restored if there is a snapshot, not replaced by an empty
   one.
 - The main file is moved aside before its log, so an interruption cannot leave a
-  database that opens without its last writes.
+  database that opens without its last writes. All files of a set get one name plus
+  their suffix, `she3list.db.unreadable-<time>-wal` for the log, because the engine
+  finds a log by the name of its database. `she3list.db.moving` keeps that name until
+  the last file has moved, so that whoever continues uses the same one.
+- Damage has to be found twice, each time with new handles, before a file is moved.
 
 Turso trusts its shared index after a crash even if the log is damaged (turso#12615,
 open). So a process that is alone deletes `-tshm` first, and Turso then reads and
@@ -130,8 +193,19 @@ that makes ATTACH across files atomic was found.
   a migration, the first read inside a transaction fails with "Database schema
   changed". The crate looks at the schema outside the transaction and reads again.
   Writes are not affected.
-- **The engine can panic** on a damaged file. Panics are caught. One in the writer
-  fences the namespace being served, and the file is opened again.
+- **The engine can panic**, on a damaged file and, on 0.8.4, on a sound one. So a
+  panic is caught and never counts as proof of damage. Everybody closes the file, it
+  is looked at up to three times with new handles, and if the engine still panics
+  the store stays unavailable and the file stays where it is. The price: of 1,158
+  damaged pages that were tried, 8 made the check panic every time. Such a database
+  is not restored by itself; somebody has to move it away. A panic during COMMIT is an
+  uncertain write; the transaction may well be stored.
+- **Large transactions are slow.** With pages kept in a cache of 1 MiB, the time grows
+  with the square of the size: 4 MiB in rows of 1,000 bytes took 0.5 to 3.2 s, 8 MiB
+  2 to 14 s, on a busy computer. In rows of 64 KiB, 8 MiB took about 1 s and 31 MiB 4
+  to 19 s. `transaction_limit` is 1 s by default, so many transactions far below the
+  32 MiB allowance are refused with `TimedOut`. A larger `cache_kib` helps: with 64
+  MiB, 31 MiB in long rows took under 1 s.
 
 **Wrong or unworkable in the plan**: a shared file without locks of our own, as
 above. "One writer, reads go around it" holds, except that nobody reads while the

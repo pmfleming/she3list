@@ -117,10 +117,7 @@ pub(crate) fn take(
     }
     let made = make(layout, connection, keep, faults);
     drop(lock);
-    let damaged = match &made {
-        Err(EngineError::Unreadable(message)) => Some(message.clone()),
-        _ => None,
-    };
+    let damaged = made.as_ref().err().and_then(EngineError::alarm);
     let record = SnapshotRecord {
         attempted_ms,
         result: made.map_err(|error| error.to_string()),

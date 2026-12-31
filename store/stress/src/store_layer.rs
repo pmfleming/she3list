@@ -31,7 +31,7 @@ pub fn config(directory: &Path) -> StoreConfig {
     config
 }
 
-fn registration(worker: usize) -> Registration {
+pub fn registration(worker: usize) -> Registration {
     let (head, body) = tables(worker);
     let create = format!(
         "CREATE TABLE {head}(tx INTEGER PRIMARY KEY, rows INTEGER NOT NULL) STRICT;
@@ -58,7 +58,7 @@ fn registration(worker: usize) -> Registration {
 /// Run until killed or told to stop. `damaged` says that the driver destroys
 /// the database, so that others may be seen going back to a snapshot.
 pub fn work(
-    directory: &Path,
+    config: StoreConfig,
     ledger: &mut Ledger,
     settings: &Settings,
     damaged: bool,
@@ -69,7 +69,7 @@ pub fn work(
         .build()
         .map_err(|error| error.to_string())?;
     runtime.block_on(async {
-        let store = Store::start(config(directory), vec![registration(settings.worker)]);
+        let store = Store::start(config, vec![registration(settings.worker)]);
         let result = write(&store, ledger, settings, damaged).await;
         let ended = store.shutdown(Duration::from_secs(20)).await;
         result?;
@@ -266,6 +266,24 @@ pub fn hold(directory: &Path) {
         for statement in statements(0, 1, 3, 1) {
             open.execute(statement).await.expect("write");
         }
+        println!("ready");
+        tokio::time::sleep(Duration::from_secs(600)).await;
+    });
+}
+
+/// Commit one transaction to `w0`, say so, and keep the store open.
+pub fn commit(directory: &Path, tx: i64) {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let store = Store::start(config(directory), vec![registration(0)]);
+        let namespace = store.namespace("w0");
+        let ready = namespace.ready_within(Duration::from_secs(30)).await;
+        let statements = statements(0, tx, 3, 1000);
+        ready
+            .expect("ready")
+            .write(statements)
+            .await
+            .expect("write");
         println!("ready");
         tokio::time::sleep(Duration::from_secs(600)).await;
     });

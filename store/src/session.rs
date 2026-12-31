@@ -5,17 +5,20 @@
 use crate::{
     config::StoreConfig,
     container,
-    engine::{self, Database, Mode},
+    engine::{self, Connection, Database, Mode},
     error::EngineError,
-    faults::Fault,
+    faults::{Fault, Faults},
     files::{self, Create, Layout, Lock, SIDE_FILES, beside},
+    live::{CONNECTIONS, locked},
     snapshots,
 };
 use std::{
+    collections::BTreeMap,
     fs, io,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    time::Instant,
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 use store_logic::{
     lifecycle::Waiting,
@@ -82,11 +85,72 @@ impl RecoveryRecord {
 }
 
 pub(crate) struct Opened {
-    pub(crate) database: Database,
+    /// All that this process will ever have. On 0.8.4 the process that opened
+    /// the file first replaces the shared index of the log, whenever it makes
+    /// another connection, by what it knows itself. What other processes have
+    /// committed is missing there, and the next checkpoint throws it away. It
+    /// also frees the reader slots of its own running transactions.
+    pub(crate) connections: Vec<Connection>,
+    // Kept for as long as the connections.
+    _database: Database,
     /// Which file this is, to notice when the name points to another one.
     pub(crate) file: (u64, u64),
     // Dropped after the database.
     _session: Lock,
+    _only: Only,
+}
+
+/// The directories this process has open, or has closed without the engine
+/// letting go. A second store on the same one, or the engine's old view of it,
+/// would make connections when the process has some already.
+static IN_USE: Mutex<BTreeMap<PathBuf, Holder>> = Mutex::new(BTreeMap::new());
+
+enum Holder {
+    Store,
+    Engine(engine::Trace),
+}
+
+struct Only {
+    directory: Option<PathBuf>,
+    database: Option<engine::Trace>,
+}
+
+impl Only {
+    fn one(config: &StoreConfig, layout: &Layout) -> Result<Self, NotOpened> {
+        let mut only = Self {
+            directory: None,
+            database: None,
+        };
+        if config.several_in_one_process {
+            return Ok(only);
+        }
+        let directory = fs::canonicalize(&layout.directory)?;
+        let mut in_use = locked(&IN_USE);
+        let refusal = match in_use.get(&directory) {
+            Some(Holder::Store) => "this process has the database open already, in another store",
+            Some(Holder::Engine(trace)) if trace.is_alive() => {
+                "the engine did not let go of the closed database; restart this process"
+            }
+            Some(Holder::Engine(_)) | None => {
+                in_use.insert(directory.clone(), Holder::Store);
+                only.directory = Some(directory);
+                return Ok(only);
+            }
+        };
+        Err(NotOpened::new(Waiting::Unavailable, refusal))
+    }
+}
+
+impl Drop for Only {
+    fn drop(&mut self) {
+        if let Some(directory) = self.directory.take() {
+            let mut in_use = locked(&IN_USE);
+            match self.database.take().filter(engine::Trace::is_alive) {
+                Some(trace) => in_use.insert(directory, Holder::Engine(trace)),
+                None => in_use.remove(&directory),
+            };
+        }
+    }
 }
 
 impl Opened {
@@ -96,7 +160,7 @@ impl Opened {
     }
 }
 
-fn identity(path: &Path) -> io::Result<(u64, u64)> {
+pub(crate) fn identity(path: &Path) -> io::Result<(u64, u64)> {
     let meta = fs::symlink_metadata(path)?;
     Ok((meta.dev(), meta.ino()))
 }
@@ -104,15 +168,56 @@ fn identity(path: &Path) -> io::Result<(u64, u64)> {
 pub(crate) struct NotOpened {
     pub(crate) waiting: Waiting,
     pub(crate) detail: String,
+    /// This process has asked everybody to close the file for a check.
+    pub(crate) alarmed: bool,
+}
+
+impl NotOpened {
+    pub(crate) fn new(waiting: Waiting, detail: impl Into<String>) -> Self {
+        Self {
+            waiting,
+            detail: detail.into(),
+            alarmed: false,
+        }
+    }
 }
 
 impl<E: Into<EngineError>> From<E> for NotOpened {
     fn from(error: E) -> Self {
-        Self {
-            waiting: Waiting::Unavailable,
-            detail: error.into().to_string(),
-        }
+        Self::new(Waiting::Unavailable, error.into().to_string())
     }
+}
+
+/// How often a file is looked at before it is judged.
+const LOOKS: u32 = 3;
+
+/// Look at a file until the answer is certain, each time with new handles.
+///
+/// One success is enough. Damage has to be found twice: an error that goes away
+/// by itself must not cost a good database. A panic proves nothing, so if the
+/// engine keeps panicking the answer is that panic, and nobody replaces the
+/// file because of it.
+fn insist<T>(mut look: impl FnMut() -> Result<T, EngineError>) -> Result<T, EngineError> {
+    let mut finds = 0;
+    let mut panic = String::new();
+    for number in 1..=LOOKS {
+        match look() {
+            Err(EngineError::Unreadable(message)) => {
+                tracing::warn!(number, message, "damage found");
+                finds += 1;
+                if finds == 2 {
+                    return Err(EngineError::Unreadable(message));
+                }
+            }
+            Err(EngineError::Panicked(message)) => {
+                tracing::warn!(number, message, "the engine panicked");
+                panic = message;
+            }
+            certain => return certain,
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err(EngineError::Panicked(panic))
 }
 
 /// Ask every process to close the database so that it can be checked.
@@ -133,6 +238,22 @@ pub(crate) fn raise_marker(layout: &Layout, reason: &str) -> io::Result<()> {
 pub(crate) fn marked(layout: &Layout) -> bool {
     files::present(&layout.marker()).unwrap_or(false)
 }
+
+/// Why a process does not join the others yet.
+///
+/// The engine finds the commit of a writer that died before it had entered it
+/// into the shared index, empties that index, and builds it again for everybody
+/// (0.8.4). Whoever reads meanwhile misses pages that are only in the log. And
+/// if this process died before the index was complete, the next checkpoint
+/// would copy what is in the index and throw the rest of the log away:
+/// committed transactions would be gone, and no check would notice.
+///
+/// So a process that has the file open cleans up first (`turns::relieve`).
+/// After that there is nothing to rebuild, but readers are kept away all the
+/// same.
+const UNFINISHED: &str = "a writer was killed; waiting until a process that has the database \
+                          open has cleaned up after it";
+const READING: &str = "waiting until nobody reads the database";
 
 fn look(main: &Path) -> io::Result<MainFile> {
     if files::present(main)? {
@@ -164,15 +285,16 @@ pub(crate) fn open(
 ) -> Result<Opened, NotOpened> {
     config.faults.fail(Fault::Open)?;
     files::private_directory(&layout.directory)?;
+    let mut only = Only::one(config, layout)?;
     let version = engine::version()?;
-    let busy = || NotOpened {
-        waiting: Waiting::Unavailable,
-        detail: "another process has been opening or recovering the database for too long".into(),
+    let busy = || {
+        let detail = "another process has been opening or recovering the database for too long";
+        NotOpened::new(Waiting::Unavailable, detail)
     };
     let _gate =
         Lock::exclusive_within(&layout.gate(), config.open_wait, &stopping)?.ok_or_else(busy)?;
     // All of this happens under the gate, so the two attempts cannot race.
-    let _turn =
+    let turn =
         Lock::exclusive_within(&layout.turn(), config.open_wait, &stopping)?.ok_or_else(busy)?;
     let mut exclusive = Lock::exclusive(&layout.session())?;
     let session = if exclusive.is_some() {
@@ -190,7 +312,7 @@ pub(crate) fn open(
         match open_action(session, marker, file, check) {
             Action::CheckFile => {
                 let started = Instant::now();
-                match check_main(&main) {
+                match insist(|| check_main(&main, &config.faults)) {
                     Ok(()) => check = Check::Sound,
                     Err(EngineError::Unreadable(message)) => {
                         (check, why) = (Check::Unreadable, message);
@@ -204,14 +326,30 @@ pub(crate) fn open(
                 tracing::info!(?check, took = ?started.elapsed(), "database checked");
             }
             Action::Open { clear_marker } => {
-                let opened = open_main(&main).and_then(|database| {
-                    if session == Session::Exclusive {
+                let alone = session == Session::Exclusive;
+                if !alone && turn.noted()? {
+                    return Err(NotOpened::new(Waiting::Opening, UNFINISHED));
+                }
+                // Writers wait for the turn meanwhile, so not for too long.
+                let _nobody_reads =
+                    Lock::exclusive_within(&layout.readers(), config.busy_wait / 2, &stopping)?
+                        .ok_or_else(|| NotOpened::new(Waiting::Opening, READING))?;
+                let mut attempt = || {
+                    engine::contained(|| config.faults.fail(Fault::OpenPanics))?;
+                    let database = open_main(&main)?;
+                    only.database = Some(database.trace());
+                    if alone {
                         settle_in(layout, &database, version)?;
+                        // The log is empty, whatever the last writer left.
+                        turn.note(false)?;
                     }
-                    Ok(database)
-                });
-                match opened {
-                    Ok(database) => {
+                    let connections = (0..CONNECTIONS)
+                        .map(|_| database.connect())
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok((database, connections))
+                };
+                match insist(&mut attempt) {
+                    Ok((database, connections)) => {
                         if clear_marker {
                             fs::remove_file(layout.marker())?;
                         }
@@ -220,19 +358,28 @@ pub(crate) fn open(
                             None => Lock::shared(&layout.session())?,
                         };
                         return Ok(Opened {
-                            database,
+                            connections,
+                            _database: database,
                             file: identity(&main)?,
                             _session: held.ok_or_else(busy)?,
+                            _only: only,
                         });
                     }
-                    Err(EngineError::Unreadable(message)) => match session {
-                        Session::Exclusive => (check, why) = (Check::Unreadable, message),
-                        Session::Shared => {
-                            raise_marker(layout, &message)?;
-                            return Err(stand_back(&message));
+                    Err(error) => match (session, error.alarm()) {
+                        // The check has just found the file sound, so this
+                        // alone cannot condemn it. Check again.
+                        (Session::Exclusive, Some(reason)) => {
+                            (check, why) = (Check::NotDone, reason);
                         }
+                        (Session::Shared, Some(reason)) => {
+                            raise_marker(layout, &reason)?;
+                            return Err(NotOpened {
+                                alarmed: true,
+                                ..stand_back(&reason)
+                            });
+                        }
+                        (_, None) => return Err(error.into()),
                     },
-                    Err(error) => return Err(error.into()),
                 }
             }
             Action::RestoreOrCreate | Action::MoveAsideAndRestore => {
@@ -251,17 +398,14 @@ pub(crate) fn open(
                 return Err(stand_back(reason));
             }
             Action::LeaveAlone => {
-                return Err(NotOpened {
-                    waiting: Waiting::Unavailable,
-                    detail: container::NEWER.into(),
-                });
+                return Err(NotOpened::new(Waiting::Unavailable, container::NEWER));
             }
         }
     }
-    Err(NotOpened {
-        waiting: Waiting::Unavailable,
-        detail: format!("recovery did not lead to a sound database: {why}"),
-    })
+    Err(NotOpened::new(
+        Waiting::Unavailable,
+        format!("several attempts did not lead to a usable database: {why}"),
+    ))
 }
 
 /// Keep engine versions apart. Everyone who shares the file runs the same one,
@@ -272,10 +416,7 @@ fn meet_engine(layout: &Layout, session: Session, version: &str) -> Result<(), N
         .into_iter()
         .find(|(name, _)| name == "version")
         .map_or_else(|| "of unknown version".into(), |(_, value)| value);
-    let refuse = |detail| NotOpened {
-        waiting: Waiting::OtherEngine,
-        detail,
-    };
+    let refuse = |detail: String| NotOpened::new(Waiting::OtherEngine, detail);
     match engine_rule(session, look(&layout.main())?, recorded == version) {
         EngineRule::Go => Ok(()),
         EngineRule::Refuse => Err(refuse(format!(
@@ -296,10 +437,10 @@ fn meet_engine(layout: &Layout, session: Session, version: &str) -> Result<(), N
                  ({message}); go back to that version, or ask for a recovery"
             ))),
             Err(EngineError::Other(message)) if message == container::NEWER => Ok(()),
-            Err(error) => Err(NotOpened {
-                waiting: Waiting::Unavailable,
-                detail: format!("no snapshot before the change to Turso {version}: {error}"),
-            }),
+            Err(error) => Err(NotOpened::new(
+                Waiting::Unavailable,
+                format!("no snapshot before the change to Turso {version}: {error}"),
+            )),
         },
     }
 }
@@ -316,10 +457,7 @@ fn settle_in(layout: &Layout, database: &Database, version: &str) -> Result<(), 
 }
 
 fn stand_back(detail: &str) -> NotOpened {
-    NotOpened {
-        waiting: Waiting::Recovery,
-        detail: detail.to_owned(),
-    }
+    NotOpened::new(Waiting::Recovery, detail)
 }
 
 fn open_main(main: &Path) -> Result<Database, EngineError> {
@@ -331,7 +469,9 @@ fn open_main(main: &Path) -> Result<Database, EngineError> {
 }
 
 /// The whole check, by a process that is alone with the file.
-fn check_main(main: &Path) -> Result<(), EngineError> {
+fn check_main(main: &Path, faults: &Faults) -> Result<(), EngineError> {
+    engine::contained(|| faults.fail(Fault::CheckPanics))?;
+    faults.fail(Fault::CheckErrs)?;
     // Turso believes what its shared index says about the log even when nobody
     // is left who kept it up to date (tursodatabase/turso#12615). Without the
     // index it reads the log itself and verifies every frame.
@@ -365,7 +505,7 @@ fn recover(layout: &Layout, reason: &str) -> Result<(), EngineError> {
     let restored = loop {
         match choose(&candidates) {
             Choice::Check(index) => {
-                candidates[index].verdict = match snapshots::verify(&found[index].path) {
+                candidates[index].verdict = match insist(|| snapshots::verify(&found[index].path)) {
                     Ok(()) => Verdict::Good,
                     Err(EngineError::Unreadable(message)) => {
                         tracing::error!(path = %found[index].path.display(), %message, "bad snapshot");

@@ -80,7 +80,17 @@ snapshot that passes its check, and records what was lost. Before a new Turso
 version first opens the file, it is copied and the copy is verified.
 
 It never repairs, resets or deletes a database. Rejected files stay beside the
-new one as `*.unreadable-<time>` until somebody removes them.
+new one until somebody removes them: `she3list.db.unreadable-<time>`, and with the
+same beginning its log, `...-wal`. To look at one, copy both and open the copy; the
+last transactions may be in the log only.
+
+If the engine crashes on the file every time, nobody can tell whether the file is
+damaged. Then the store stays unavailable, says so in its health, and leaves the file
+alone. To give up that file, stop the services and move `she3list.db` and everything
+that begins with `she3list.db-` elsewhere: the next start restores the snapshot.
+
+A service that starts just after another one was killed while writing may wait some
+seconds, until one of the running services has cleaned up.
 
 **It never opens, reads, moves or deletes the files of the earlier daemons.** It
 touches only the directory it is given. Do not give it a directory that holds
@@ -101,6 +111,13 @@ A stress run with real processes, killed at random, judged afterwards:
 
 ```text
 cargo run --release -p store-stress -- run --layer store --seconds 60 --workers 9 --kill-every-ms 200
+```
+
+The same with large transactions, killed at the worst moment; the cases are
+`survivor`, `joiner`, `cold` and `cleanup`:
+
+```text
+cargo run --release -p store-stress -- large --case joiner --large-mib 16 --rounds 25
 ```
 
 `--layer engine` does the same without this crate, and shows why it has locks of

@@ -197,7 +197,7 @@ fn migrate(
             guard::check(sql, registration.name, Allowed::Migrate)
         })
         .map_err(|error| match error {
-            EngineError::Unreadable(_) => NotPrepared::Later(error),
+            EngineError::Unreadable(_) | EngineError::Panicked(_) => NotPrepared::Later(error),
             other => NotPrepared::Rejected(
                 Refusal::MigrationFailed,
                 format!("migration {}: {other}", migration.version),

@@ -213,7 +213,9 @@ async fn damage_at_run_time_is_judged_by_a_check() {
     faults.once(Fault::Damage);
     let error = add(&handle, "alpha", "two").await.unwrap_err();
     assert!(matches!(error, WriteError::Failed(_)), "{error:?}");
-    let handle = ready_again(&store).await;
+    // The one who is told of the damage is not told that the store is ready
+    // before the file has been checked.
+    let handle = ready(&store, "alpha").await;
     assert_eq!(bodies(&handle, "alpha").await, ["one"]);
     assert!(store.health().set_aside.is_empty(), "the file was sound");
     assert!(!root.path().join("she3list.recover").exists());
@@ -228,13 +230,10 @@ async fn damage_at_run_time_is_judged_by_a_check() {
             .is_some_and(|record| record.restored_from_ms.is_some())
     })
     .await;
-    assert_eq!(bodies(&ready_again(&store).await, "alpha").await, ["one"]);
-}
-
-async fn ready_again(store: &Store) -> store::Ready {
-    // The first look may still see the state from before the alarm.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    ready(store, "alpha").await
+    assert_eq!(
+        bodies(&ready(&store, "alpha").await, "alpha").await,
+        ["one"]
+    );
 }
 
 /// A process that keeps crying wolf gives up instead of stopping the others
@@ -245,20 +244,17 @@ async fn endless_false_alarms_end() {
     let faults = Faults::default();
     let store = Store::start(quick_config(root.path()).with_faults(&faults), alpha());
     faults.always(Fault::Damage);
-    for _ in 0..200 {
-        if store.health().detail.contains("does not confirm") {
-            break;
-        }
-        if let Ok(handle) = store.namespace("alpha").ready() {
-            let _ = add(&handle, "alpha", "x").await;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    // Three times the file is checked, found sound and opened again.
+    for alarm in 1..=4 {
+        let handle = ready(&store, "alpha").await;
+        let error = add(&handle, "alpha", "x").await.unwrap_err();
+        assert!(matches!(error, WriteError::Failed(_)), "{alarm}: {error:?}");
     }
-    assert!(
-        store.health().detail.contains("does not confirm"),
-        "{:?}",
-        store.health()
-    );
+    until("it gives up", || {
+        store.health().detail.contains("does not confirm")
+    })
+    .await;
+    assert!(store.namespace("alpha").ready().is_err());
     let other = start(root.path(), vec![notes("beta", Overflow::Refuse)]);
     add(&ready(&other, "beta").await, "beta", "unaffected")
         .await
@@ -364,4 +360,204 @@ async fn files_are_private_and_links_are_refused() {
         std::fs::symlink_metadata(&main).unwrap().is_symlink(),
         "left in place"
     );
+}
+
+/// A sound database with one committed row that a snapshot has, and one that
+/// only the live file has.
+async fn worth_keeping(root: &Path) -> Vec<u8> {
+    let store = start(root, alpha());
+    let handle = ready(&store, "alpha").await;
+    add(&handle, "alpha", "in the snapshot").await.unwrap();
+    store.snapshot().await.result.unwrap();
+    add(&handle, "alpha", "only in the live file")
+        .await
+        .unwrap();
+    assert!(store.shutdown(SOON).await);
+    std::fs::read(main_file(root)).unwrap()
+}
+
+const KEPT: [&str; 2] = ["in the snapshot", "only in the live file"];
+
+/// An engine panic, or an error that goes away, is no reason to replace the
+/// database: not in the check, and not when it is opened for use.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fault_that_goes_away_costs_nothing() {
+    for (fault, times) in [
+        (Fault::CheckPanics, 1),
+        (Fault::CheckPanics, 2),
+        (Fault::CheckErrs, 1),
+        (Fault::OpenPanics, 1),
+        (Fault::OpenPanics, 2),
+        // One full round of attempts fails, then the file is checked again.
+        (Fault::OpenPanics, 4),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        worth_keeping(root.path()).await;
+        let before = std::fs::metadata(main_file(root.path())).unwrap().ino();
+        let faults = Faults::default();
+        for _ in 0..times {
+            faults.once(fault);
+        }
+        let store = Store::start(quick_config(root.path()).with_faults(&faults), alpha());
+        let handle = ready(&store, "alpha").await;
+        assert_eq!(bodies(&handle, "alpha").await, KEPT, "{fault:?}");
+        add(&handle, "alpha", "and on it goes").await.unwrap();
+        let health = store.health();
+        assert!(health.last_recovery.is_none(), "{fault:?} {health:?}");
+        assert!(health.set_aside.is_empty(), "{fault:?} {health:?}");
+        let after = std::fs::metadata(main_file(root.path())).unwrap().ino();
+        assert_eq!(before, after, "{fault:?}: the same file");
+    }
+}
+
+/// If the engine panics every time, nobody knows whether the file is sound.
+/// Then there is no store, and the file stays exactly as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn while_the_engine_panics_the_file_is_left_alone() {
+    for fault in [Fault::CheckPanics, Fault::OpenPanics] {
+        let root = tempfile::tempdir().unwrap();
+        let before = worth_keeping(root.path()).await;
+        let faults = Faults::default();
+        faults.always(fault);
+        let store = Store::start(quick_config(root.path()).with_faults(&faults), alpha());
+        until("it is reported", || {
+            store.health().detail.contains("the engine panicked")
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let health = store.health();
+        assert!(!health.open && store.namespace("alpha").ready().is_err());
+        assert!(health.last_recovery.is_none() && health.set_aside.is_empty());
+        if fault == Fault::CheckPanics {
+            assert_eq!(std::fs::read(main_file(root.path())).unwrap(), before);
+        }
+        faults.clear();
+        assert_eq!(bodies(&ready(&store, "alpha").await, "alpha").await, KEPT);
+        assert!(store.health().last_recovery.is_none());
+    }
+}
+
+/// A process that cannot join the others asks for a check a few times. After
+/// that it gives up, and the others keep their database.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_that_cannot_join_does_not_disturb_for_ever() {
+    let root = tempfile::tempdir().unwrap();
+    let first = start(root.path(), alpha());
+    add(&ready(&first, "alpha").await, "alpha", "one")
+        .await
+        .unwrap();
+    let faults = Faults::default();
+    faults.once(Fault::OpenPanics);
+    let beta = || vec![notes("beta", Overflow::Refuse)];
+    let second = Store::start(quick_config(root.path()).with_faults(&faults), beta());
+    add(&ready(&second, "beta").await, "beta", "joined")
+        .await
+        .unwrap();
+    assert!(first.health().open, "nobody was disturbed");
+    assert!(second.shutdown(SOON).await);
+
+    faults.always(Fault::OpenPanics);
+    let second = Store::start(quick_config(root.path()).with_faults(&faults), beta());
+    // When the first process closes the file, the second may be the one that
+    // opens it alone; that attempt fails as well and disturbs nobody.
+    until("it gives up", || {
+        second.health().detail.contains("does not confirm")
+    })
+    .await;
+    // Nobody raises an alarm any more. The first process takes the last one
+    // back when it has the file again.
+    let marker = root.path().join("she3list.recover");
+    until("the first has the file again", || {
+        !marker.exists() && first.health().open
+    })
+    .await;
+    let handle = ready(&first, "alpha").await;
+    assert_eq!(bodies(&handle, "alpha").await, ["one"]);
+    assert!(first.health().last_recovery.is_none());
+    assert!(first.health().set_aside.is_empty());
+}
+
+/// A set that was moved aside opens as it was, with the rows that are only in
+/// its log.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_set_aside_still_has_its_log() {
+    let root = tempfile::tempdir().unwrap();
+    worth_keeping(root.path()).await;
+    // Damage has to be found twice before a file is replaced.
+    let faults = Faults::default();
+    faults.once(Fault::CheckErrs);
+    faults.once(Fault::CheckErrs);
+    let store = Store::start(quick_config(root.path()).with_faults(&faults), alpha());
+    let handle = ready(&store, "alpha").await;
+    assert_eq!(bodies(&handle, "alpha").await, KEPT[..1]);
+    let moved = store.health().last_recovery.unwrap().moved_aside;
+    let log = format!("{}-wal", moved[0].display());
+    assert!(moved.contains(&PathBuf::from(&log)), "{moved:?}");
+
+    // Look at a copy, once with its log and once without.
+    let copy = root.path().join("copy.db");
+    let rows = |with_log: bool| {
+        use turso::core::{Database, OpenOptions, SqliteDialect, UnixIO};
+        std::fs::copy(&moved[0], &copy).unwrap();
+        let copied_log = root.path().join("copy.db-wal");
+        let _ = std::fs::remove_file(&copied_log);
+        if with_log {
+            std::fs::copy(&log, copied_log).unwrap();
+        }
+        let io = std::sync::Arc::new(UnixIO::new().unwrap());
+        let options = OpenOptions::new(std::sync::Arc::new(SqliteDialect));
+        let database = Database::open(io, copy.to_str().unwrap(), options).unwrap();
+        let connection = database.connect().unwrap();
+        let mut query = connection
+            .prepare("SELECT body FROM alpha__notes ORDER BY id")
+            .ok()?;
+        let rows = query.run_collect_rows().unwrap();
+        Some(
+            rows.iter()
+                .map(|row| row[0].to_string())
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(rows(true).unwrap(), KEPT);
+    assert_ne!(rows(false).unwrap_or_default(), KEPT, "the log mattered");
+}
+
+/// Many reads at once, long ones among them, while others write and take
+/// snapshots. No connection may be made while another one is reading.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reads_writes_and_snapshots_overlap() {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path(), alpha());
+    let handle = ready(&store, "alpha").await;
+    fill(&handle, "kept").await;
+    let reader = || {
+        store.reader(store::ReadOnly {
+            name: "alpha",
+            identity: "alpha",
+            versions: 1..=1,
+        })
+    };
+    let long = "SELECT count(*) FROM alpha__notes a, alpha__notes b WHERE a.body < b.body";
+    let mut reads = Vec::new();
+    for _ in 0..8 {
+        let reader = reader();
+        reads.push(tokio::spawn(async move {
+            for _ in 0..5 {
+                reader.query(sql!(long)).await.expect("read");
+                // This one fails, and its connection is used again.
+                let wrong = reader.query(sql!("SELECT nothing FROM alpha__notes"));
+                assert!(matches!(wrong.await, Err(store::ReadError::Failed(_))));
+            }
+        }));
+    }
+    for number in 0..5 {
+        add(&handle, "alpha", &format!("while reading {number}"))
+            .await
+            .unwrap();
+        store.snapshot().await.result.unwrap();
+    }
+    for read in reads {
+        read.await.unwrap();
+    }
+    assert!(store.health().open);
 }

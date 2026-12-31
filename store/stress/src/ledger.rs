@@ -42,11 +42,21 @@ fn hash(worker: usize, tx: i64, part: i64) -> u64 {
     rng.next()
 }
 
+/// The parts of a large transaction. Their numbers say how long they are.
+pub const LONG_PARTS: i64 = 1 << 30;
+pub const LONG_PART: usize = 64 << 10;
+pub const SHORT_PARTS: i64 = 1 << 29;
+pub const SHORT_PART: usize = 2000;
+
 /// A payload nobody else could have written, of a length that varies from a few
-/// bytes to several pages.
+/// bytes to several pages, or is fixed for the parts of a large transaction.
 pub fn payload(worker: usize, tx: i64, part: i64) -> String {
     let hash = hash(worker, tx, part);
-    let length = if hash.is_multiple_of(37) {
+    let length = if part >= LONG_PARTS {
+        LONG_PART
+    } else if part >= SHORT_PARTS {
+        SHORT_PART
+    } else if hash.is_multiple_of(37) {
         9000
     } else {
         (hash % 400) as usize

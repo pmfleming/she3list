@@ -42,15 +42,13 @@ pub(crate) fn identify(connection: &Connection) -> Result<(), EngineError> {
             "the store version is missing".into(),
         ));
     }
-    for probe in [
-        "SELECT name,identity,version,updated_ms FROM store__namespaces LIMIT 0",
-        "SELECT namespace,version,applied_ms FROM store__migrations LIMIT 0",
-        "SELECT id,version,since_ms FROM store__engines LIMIT 0",
-    ] {
-        engine::run(connection, probe, &[], None).map_err(|error| match error {
-            EngineError::Other(message) => EngineError::Unreadable(message),
-            other => other,
-        })?;
+    // Asked by name: a query that fails may do so for reasons of its own.
+    let own = "SELECT count(*) FROM sqlite_schema WHERE type='table' \
+               AND name IN ('store__namespaces','store__migrations','store__engines')";
+    if engine::integer(connection, own, &[])? != Some(3) {
+        return Err(EngineError::Unreadable(
+            "the store's own tables are missing".into(),
+        ));
     }
     Ok(())
 }
