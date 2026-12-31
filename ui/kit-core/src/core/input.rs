@@ -6,7 +6,7 @@ use super::find::Row;
 use super::ids::{CommandId, FieldId, OptionId, RowId, StateId, TabId};
 use super::ruler::Point;
 use super::say::{Say, Tone};
-use super::text::{Selection, Text};
+use super::text::{Letter, Selection, Text};
 use super::view::{Goto, Homes, View};
 
 /// A key.
@@ -14,7 +14,7 @@ use super::view::{Goto, Homes, View};
 #[cfg_attr(feature = "desk", derive(Debug))]
 pub enum Key {
     /// A character, the space among them.
-    Char(char),
+    Char(Letter),
     /// Enter
     Enter,
     /// Esc

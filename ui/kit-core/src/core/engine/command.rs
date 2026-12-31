@@ -3,7 +3,8 @@
 use super::{Effect, Engine, Focus, Goto, Label, Left, Say, StateId, Then, Tone};
 use crate::core::field::{Control, Zone, copied, wrong_part};
 use crate::core::ids::CommandId;
-use crate::core::plain::{at, is};
+use crate::core::plain::{around, at, is, place_in};
+use crate::core::text::Letter;
 use crate::core::view::{Chord, Place, Role};
 
 /// Something a key can reach.
@@ -24,7 +25,7 @@ pub(super) enum Hit {
 }
 
 /// The letter that drops a failed save.
-const DROP: char = 'z';
+const DROP: Letter = 0x7a;
 
 impl Engine {
     /// What wears this key and can be seen. During a question only the
@@ -440,12 +441,8 @@ impl Engine {
         let (id, name, zone, value) = (f.id, f.name, f.zone, f.control.value());
         let owner = self.owner_of(zone);
         self.memory.keep(owner, id, value);
-        let say = if kept {
-            Say::TheirsKept
-        } else {
-            Say::Unchanged(name)
-        };
-        self.todo.push(Then::SayNow(say, Tone::Ok));
+        self.todo
+            .push(Then::SayNow(says_dropped(kept, name), Tone::Ok));
         self.todo.push(Then::Answer);
         self.tell(if kept {
             Effect::TheirsKept(id)
@@ -518,50 +515,81 @@ impl Engine {
 
     /// Ctrl+Tab: the next tab that is awake, or the one before.
     pub(super) fn next_tab(&mut self, forward: bool) {
-        let seen = self.page_seen();
-        let mut awake: Vec<usize> = Vec::new();
-        let mut on: Option<usize> = None;
-        let mut why: Option<Label> = None;
+        let awake = if self.page_seen() {
+            self.awake_tabs()
+        } else {
+            Vec::new()
+        };
+        if awake.len() < 2 {
+            if let Some(why) = self.why_a_tab_sleeps() {
+                self.say(Say::Own(why), Tone::Why);
+                return;
+            }
+        }
+        if awake.is_empty() {
+            return;
+        }
+        let next = next_in_ring(self.open_among(&awake), awake.len(), forward);
+        if let Some(place) = at(&awake, next) {
+            self.open_tab(place);
+        }
+    }
+
+    /// The tabs that can be opened, by place.
+    fn awake_tabs(&self) -> Vec<usize> {
+        let mut out = Vec::new();
         let mut i = 0;
         while i < self.view.tabs.len() {
             if let Some(t) = self.view.tabs.get(i) {
-                if t.asleep.is_some() {
-                    if why.is_none() {
-                        why = t.asleep;
-                    }
-                } else if seen {
-                    if is(self.view.open_tab, t.id) {
-                        on = Some(awake.len());
-                    }
-                    awake.push(i);
+                if t.asleep.is_none() {
+                    out.push(i);
                 }
             }
             i = i.saturating_add(1);
         }
-        let count = awake.len();
-        if count < 2 && why.is_some() {
-            self.say_why(why);
-            return;
-        }
-        if count == 0 {
-            return;
-        }
-        let last = count.saturating_sub(1);
-        let next = match (on, forward) {
-            (None, true) => 0,
-            (None, false) => last.saturating_sub(1),
-            (Some(n), true) => {
-                if n >= last {
-                    0
-                } else {
-                    n.saturating_add(1)
+        out
+    }
+
+    /// Why the first sleeping tab sleeps.
+    fn why_a_tab_sleeps(&self) -> Option<Label> {
+        let mut i = 0;
+        while i < self.view.tabs.len() {
+            if let Some(t) = self.view.tabs.get(i) {
+                if t.asleep.is_some() {
+                    return t.asleep;
                 }
             }
-            (Some(0), false) => last,
-            (Some(n), false) => n.saturating_sub(1),
-        };
-        if let Some(place) = at(&awake, next) {
-            self.open_tab(place);
+            i = i.saturating_add(1);
         }
+        None
+    }
+
+    /// Where the open tab stands among these.
+    fn open_among(&self, tabs: &[usize]) -> Option<usize> {
+        let Some(id) = self.view.open_tab else {
+            return None;
+        };
+        match self.view.tab_place(id) {
+            Some(place) => place_in(tabs, place),
+            None => None,
+        }
+    }
+}
+
+/// The tab after this one, or the one before. If none is open, "before"
+/// leads to the last but one, as in the original.
+fn next_in_ring(now: Option<usize>, count: usize, forward: bool) -> usize {
+    match now {
+        None if !forward => count.saturating_sub(2),
+        _ => around(now, count, forward),
+    }
+}
+
+/// What the bar says when a failed save is dropped, or theirs is kept.
+fn says_dropped(kept: bool, name: Label) -> Say {
+    if kept {
+        Say::TheirsKept
+    } else {
+        Say::Unchanged(name)
     }
 }

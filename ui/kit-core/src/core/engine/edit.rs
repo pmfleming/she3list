@@ -151,6 +151,14 @@ impl Engine {
         }
     }
 
+    /// Its name.
+    fn left_name(&self) -> Option<Label> {
+        match self.left_word() {
+            Some(l) => Some(l.name),
+            None => None,
+        }
+    }
+
     /// Flips a switch and saves it.
     pub(super) fn flip(&mut self, place: usize) {
         if !self.is_ready(place) {
@@ -274,10 +282,7 @@ impl Engine {
             return;
         }
         let name = f.name;
-        let after = match self.left_word() {
-            Some(l) => Some(l.name),
-            None => None,
-        };
+        let after = self.left_name();
         let says = if f.secret || f.control.is_note() {
             Say::Saved { after, name }
         } else {

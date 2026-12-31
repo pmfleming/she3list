@@ -5,16 +5,16 @@ use super::field::{Field, Zone};
 use super::find::Row;
 use super::ids::{CommandId, FieldId, Label, RowId, StateId, TabId};
 use super::say::Tone;
-use super::text::Text;
+use super::text::{Letter, Text};
 
 /// The key a command wears.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "desk", derive(Debug))]
 pub enum Chord {
     /// Alt and this character, lower case.
-    Alt(char),
+    Alt(Letter),
     /// Ctrl and this character, lower case.
-    Ctrl(char),
+    Ctrl(Letter),
     /// F1 to F12.
     F(u8),
     /// Del.
@@ -28,25 +28,6 @@ pub enum Chord {
     /// None; it is reached by hand or as the primary.
     None,
 }
-
-// Written out: the translator has a model for comparing two characters, but
-// not for the comparison that `derive` makes.
-impl PartialEq for Chord {
-    fn eq(&self, other: &Chord) -> bool {
-        match (*self, *other) {
-            (Chord::Alt(a), Chord::Alt(b)) | (Chord::Ctrl(a), Chord::Ctrl(b)) => a == b,
-            (Chord::F(a), Chord::F(b)) => a == b,
-            (Chord::Del, Chord::Del)
-            | (Chord::Enter, Chord::Enter)
-            | (Chord::Esc, Chord::Esc)
-            | (Chord::AltEnter, Chord::AltEnter)
-            | (Chord::None, Chord::None) => true,
-            _ => false,
-        }
-    }
-}
-
-impl Eq for Chord {}
 
 /// Where a command leads.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -347,7 +328,7 @@ pub struct Panel {
     /// The panel's own settings hide rows.
     pub hides: bool,
     /// The letter that tries a failed save again.
-    pub retry: char,
+    pub retry: Letter,
 }
 
 impl Panel {

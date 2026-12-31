@@ -1,18 +1,37 @@
-//! Text as a plain list of characters.
+//! Text as a plain list of numbers, one Unicode code point each.
+//!
+//! They are numbers and not `char`s because the translator to Lean cannot
+//! work with characters beyond the simplest cases. `desk::words` turns
+//! strings into such lists and back.
 //!
 //! Matching is exact. Whoever fills in a row or a search text folds the case
 //! first, because what "lower case" means is a fact from outside.
 
+/// One character, by its number in Unicode.
+pub type Letter = u32;
+
 /// A text.
-pub type Text = Vec<char>;
+pub type Text = Vec<Letter>;
+
+/// " "
+pub const SPACE: Letter = 0x20;
+/// "."
+pub const FULL_STOP: Letter = 0x2e;
+/// "/"
+pub const SLASH: Letter = 0x2f;
+/// "·"
+pub const MIDDLE_DOT: Letter = 0xb7;
+/// "…"
+pub const ELLIPSIS: Letter = 0x2026;
 
 /// Is the character one that separates words?
-pub fn is_space(c: char) -> bool {
-    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u{a0}'
+pub fn is_space(c: Letter) -> bool {
+    // Tab, line feed, carriage return, and the space that does not break.
+    c == SPACE || c == 0x09 || c == 0x0a || c == 0x0d || c == 0xa0
 }
 
 /// Does `needle` stand in `hay` at `at`?
-pub fn stands_at(hay: &[char], needle: &[char], at: usize) -> bool {
+pub fn stands_at(hay: &[Letter], needle: &[Letter], at: usize) -> bool {
     let mut k = 0;
     while k < needle.len() {
         let Some(place) = at.checked_add(k) else {
@@ -28,7 +47,7 @@ pub fn stands_at(hay: &[char], needle: &[char], at: usize) -> bool {
 }
 
 /// The first place where `needle` stands in `hay`.
-pub fn index_of(hay: &[char], needle: &[char]) -> Option<usize> {
+pub fn index_of(hay: &[Letter], needle: &[Letter]) -> Option<usize> {
     let mut at = 0;
     while at <= hay.len() {
         if stands_at(hay, needle, at) {
@@ -40,12 +59,12 @@ pub fn index_of(hay: &[char], needle: &[char]) -> Option<usize> {
 }
 
 /// Are the two texts the same?
-pub fn same(a: &[char], b: &[char]) -> bool {
+pub fn same(a: &[Letter], b: &[Letter]) -> bool {
     a.len() == b.len() && stands_at(a, b, 0)
 }
 
 /// The words of a text, without the spaces between them.
-pub fn words(text: &[char]) -> Vec<Text> {
+pub fn words(text: &[Letter]) -> Vec<Text> {
     let mut all: Vec<Text> = Vec::new();
     let mut word: Text = Vec::new();
     let mut i = 0;
@@ -68,14 +87,13 @@ pub fn words(text: &[char]) -> Vec<Text> {
     all
 }
 
-/// The same text once more. (`clone` would do, but the translator has no
-/// model for the clone of a character.)
-pub fn copy(text: &[char]) -> Text {
+/// The same text once more.
+pub fn copy(text: &[Letter]) -> Text {
     part(text, 0, text.len())
 }
 
 /// The part of a text from `from` up to, but not including, `to`.
-pub fn part(text: &[char], from: usize, to: usize) -> Text {
+pub fn part(text: &[Letter], from: usize, to: usize) -> Text {
     let mut out: Text = Vec::new();
     let mut i = from;
     while i < to && i < text.len() {
@@ -88,7 +106,7 @@ pub fn part(text: &[char], from: usize, to: usize) -> Text {
 }
 
 /// `text` with `more` after it.
-pub fn joined(mut text: Text, more: &[char]) -> Text {
+pub fn joined(mut text: Text, more: &[Letter]) -> Text {
     let mut i = 0;
     while i < more.len() {
         if let Some(c) = more.get(i) {

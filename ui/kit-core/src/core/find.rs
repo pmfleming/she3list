@@ -2,7 +2,7 @@
 
 use super::ids::{KindId, RowId, StateId};
 use super::plain::{at, digit, is, is_small_letter};
-use super::text::{Text, index_of, is_space, same, stands_at};
+use super::text::{Letter, SPACE, Text, index_of, is_space, same, stands_at};
 use super::view::Goto;
 
 /// One row of the list. All texts are in lower case already.
@@ -49,7 +49,7 @@ pub struct Ask<'a> {
 }
 
 /// Does one word of a search find this row?
-pub fn word_finds(row: &Row, word: &[char]) -> bool {
+pub fn word_finds(row: &Row, word: &[Letter]) -> bool {
     if index_of(&row.text, word).is_some() {
         return true;
     }
@@ -123,13 +123,13 @@ pub fn sift(rows: &mut [Row], ask: Ask) -> usize {
 }
 
 /// A character that is part of a word, for the beginning of a word in a name.
-fn in_word(c: char) -> bool {
+fn in_word(c: Letter) -> bool {
     is_small_letter(c) || digit(c).is_some()
 }
 
 /// How well a name matches: 0 is best, 4 is not at all. `whole` is the whole
 /// search, `word` its first word.
-pub fn score(name: &[char], whole: &[char], word: &[char]) -> u32 {
+pub fn score(name: &[Letter], whole: &[Letter], word: &[Letter]) -> u32 {
     match index_of(name, word) {
         Some(0) => {
             if same(name, whole) {
@@ -147,7 +147,7 @@ pub fn score(name: &[char], whole: &[char], word: &[char]) -> u32 {
 }
 
 /// The rank of a row; lower comes first.
-fn rank_of(row: &Row, whole: &[char], word: &[char]) -> u32 {
+fn rank_of(row: &Row, whole: &[Letter], word: &[Letter]) -> u32 {
     let base = score(&row.name, whole, word);
     if row.quiet {
         base.saturating_add(9)
@@ -157,7 +157,7 @@ fn rank_of(row: &Row, whole: &[char], word: &[char]) -> u32 {
 }
 
 /// The rank of a row in a search; without one all are the same.
-fn rank_in(row: &Row, whole: &[char], words: &[Text]) -> u32 {
+fn rank_in(row: &Row, whole: &[Letter], words: &[Text]) -> u32 {
     match words.get(0) {
         Some(first) => rank_of(row, whole, first),
         None => 0,
@@ -171,7 +171,7 @@ pub fn whole_search(words: &[Text]) -> Text {
     while i < words.len() {
         if let Some(w) = words.get(i) {
             if i > 0 {
-                out.push(' ');
+                out.push(SPACE);
             }
             out = super::text::joined(out, w);
         }
@@ -253,7 +253,7 @@ pub fn under(rows: &[Row], heading: u32) -> (usize, usize) {
 }
 
 /// Does the search hold anything but spaces?
-pub fn has_words(text: &[char]) -> bool {
+pub fn has_words(text: &[Letter]) -> bool {
     let mut i = 0;
     while i < text.len() {
         if let Some(c) = text.get(i) {

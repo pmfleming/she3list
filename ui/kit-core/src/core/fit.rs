@@ -4,7 +4,9 @@
 //! sentence, best first; whoever draws takes the first one that fits, or the
 //! last one if none does.
 
-use super::text::{Text, copy, is_space, joined, part, same, stands_at};
+use super::text::{
+    ELLIPSIS, MIDDLE_DOT, SPACE, Text, copy, is_space, joined, part, same, stands_at,
+};
 
 /// The size of the letters.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,9 +80,9 @@ fn sentence(parts: &[Part], count: usize) -> Text {
     while i < count && i < parts.len() {
         if let Some(p) = parts.get(i) {
             if i > 0 {
-                out.push(' ');
-                out.push('·');
-                out.push(' ');
+                out.push(SPACE);
+                out.push(MIDDLE_DOT);
+                out.push(SPACE);
             }
             out = joined(out, &p.text);
         }
@@ -141,7 +143,7 @@ fn shorter_names(out: &mut Vec<Way>, text: &Text, name: &Text, at: usize) {
             let mut k = name.len().saturating_sub(1);
             while k > least {
                 let mut short = joined(copy(&before), &trimmed(part(name, 0, k)));
-                short.push('…');
+                short.push(ELLIPSIS);
                 out.push(Way {
                     text: joined(short, &after),
                     size: *size,
@@ -173,7 +175,7 @@ fn cut_in_the_middle(out: &mut Vec<Way>, text: &Text) {
         let head = percent_up(k, 55);
         let tail = k.saturating_sub(head);
         let mut short = trimmed(part(text, 0, head));
-        short.push('…');
+        short.push(ELLIPSIS);
         let end = begun(part(text, text.len().saturating_sub(tail), text.len()));
         out.push(Way {
             text: joined(short, &end),

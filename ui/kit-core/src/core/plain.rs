@@ -4,6 +4,8 @@
 //! these: comparing two `Option`s, `copied`, `Vec::pop`, `Vec::remove`,
 //! `saturating_mul`, and the case of a letter.
 
+use super::text::Letter;
+
 /// Does it hold exactly this?
 pub fn is<T: PartialEq + Copy>(held: Option<T>, wanted: T) -> bool {
     match held {
@@ -58,50 +60,54 @@ pub fn times_wide(a: i128, b: i128) -> i128 {
 }
 
 /// The digit a character stands for.
-pub fn digit(c: char) -> Option<u32> {
-    let code = c as u32;
-    if code >= 48 && code <= 57 {
-        Some(code.saturating_sub(48))
+pub fn digit(c: Letter) -> Option<u32> {
+    if c >= 0x30 && c <= 0x39 {
+        Some(c.saturating_sub(0x30))
     } else {
         None
     }
 }
 
 /// Is it one of a to z?
-pub fn is_small_letter(c: char) -> bool {
-    let code = c as u32;
-    code >= 97 && code <= 122
+pub fn is_small_letter(c: Letter) -> bool {
+    c >= 0x61 && c <= 0x7a
 }
 
 /// A letter from A to Z as its small one; anything else as it is.
-pub fn small(c: char) -> char {
-    match c {
-        'A' => 'a',
-        'B' => 'b',
-        'C' => 'c',
-        'D' => 'd',
-        'E' => 'e',
-        'F' => 'f',
-        'G' => 'g',
-        'H' => 'h',
-        'I' => 'i',
-        'J' => 'j',
-        'K' => 'k',
-        'L' => 'l',
-        'M' => 'm',
-        'N' => 'n',
-        'O' => 'o',
-        'P' => 'p',
-        'Q' => 'q',
-        'R' => 'r',
-        'S' => 's',
-        'T' => 't',
-        'U' => 'u',
-        'V' => 'v',
-        'W' => 'w',
-        'X' => 'x',
-        'Y' => 'y',
-        'Z' => 'z',
-        other => other,
+pub fn small(c: Letter) -> Letter {
+    if c >= 0x41 && c <= 0x5a {
+        c.saturating_add(0x20)
+    } else {
+        c
+    }
+}
+
+/// Where a number stands in a list.
+pub fn place_in(list: &[usize], wanted: usize) -> Option<usize> {
+    let mut i = 0;
+    while i < list.len() {
+        if is(at(list, i), wanted) {
+            return Some(i);
+        }
+        i = i.saturating_add(1);
+    }
+    None
+}
+
+/// The place after this one in a ring of `count`, or the one before.
+pub fn around(now: Option<usize>, count: usize, forward: bool) -> usize {
+    let last = count.saturating_sub(1);
+    match now {
+        None if forward => 0,
+        None => last,
+        Some(i) if forward => {
+            if i >= last {
+                0
+            } else {
+                i.saturating_add(1)
+            }
+        }
+        Some(0) => last,
+        Some(i) => i.saturating_sub(1),
     }
 }

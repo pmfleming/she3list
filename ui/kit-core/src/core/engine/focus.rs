@@ -3,8 +3,8 @@
 use super::{Behind, CommandId, Engine, FieldId, FieldKey, Focus, Owner, Selection, WasAt};
 use crate::core::field::Zone;
 use crate::core::ids::TabId;
-use crate::core::plain::{at, digit, is};
-use crate::core::text::same;
+use crate::core::plain::{around, at, digit, is, place_in};
+use crate::core::text::{FULL_STOP, SLASH, same};
 use crate::core::view::{Command, Place, Shape, StateFacts};
 
 impl Engine {
@@ -366,43 +366,13 @@ impl Engine {
             Key::Home => Some(FieldKey::Home),
             Key::End => Some(FieldKey::End),
             Key::Backspace => Some(FieldKey::Backspace),
-            Key::Char('.') => Some(FieldKey::Dot),
-            Key::Char('/') => Some(FieldKey::Slash),
+            Key::Char(FULL_STOP) => Some(FieldKey::Dot),
+            Key::Char(SLASH) => Some(FieldKey::Slash),
             Key::Char(c) => match digit(c) {
                 Some(d) => Some(FieldKey::Digit(d)),
                 None => None,
             },
             _ => None,
         }
-    }
-}
-
-/// Where a number stands in a list.
-fn place_in(list: &[usize], wanted: usize) -> Option<usize> {
-    let mut i = 0;
-    while i < list.len() {
-        if is(at(list, i), wanted) {
-            return Some(i);
-        }
-        i = i.saturating_add(1);
-    }
-    None
-}
-
-/// The place after this one in a ring of `count`, or the one before.
-fn around(now: Option<usize>, count: usize, forward: bool) -> usize {
-    let last = count.saturating_sub(1);
-    match now {
-        None if forward => 0,
-        None => last,
-        Some(i) if forward => {
-            if i >= last {
-                0
-            } else {
-                i.saturating_add(1)
-            }
-        }
-        Some(0) => last,
-        Some(i) => i.saturating_sub(1),
     }
 }

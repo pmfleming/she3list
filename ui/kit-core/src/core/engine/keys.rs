@@ -4,6 +4,7 @@ use super::command::Hit;
 use super::{CALM_MS, Effect, Engine, Focus, Handled, Say, Tone};
 use crate::core::input::{Key, Press};
 use crate::core::plain::{alike, at, is, small};
+use crate::core::text::{Letter, SPACE};
 use crate::core::view::{Chord, Place};
 
 /// The key with Alt, as a command wears it.
@@ -174,7 +175,7 @@ impl Engine {
     }
 
     /// Ctrl and a letter.
-    fn ctrl_key(&mut self, c: char) -> Handled {
+    fn ctrl_key(&mut self, c: Letter) -> Handled {
         let chord = Chord::Ctrl(c);
         if let Some(hit) = self.find_key(chord) {
             self.run(hit);
@@ -252,7 +253,7 @@ impl Engine {
             _ => {}
         }
         let switch = self.on_switch();
-        if let (Key::Char(' '), Some(place)) = (p.key, switch) {
+        if let (Key::Char(SPACE), Some(place)) = (p.key, switch) {
             self.flip(place);
             return Handled::Used;
         }
@@ -466,11 +467,11 @@ impl Engine {
                 self.enter_field_or_act();
                 return Handled::Used;
             }
-            Key::Char(' ') if on_field && self.on_switch().is_some() => {
+            Key::Char(SPACE) if on_field && self.on_switch().is_some() => {
                 self.enter_field_or_act();
                 return Handled::Used;
             }
-            Key::Escape | Key::Char(' ')
+            Key::Escape | Key::Char(SPACE)
                 if !on_field && self.run_marked(matches!(p.key, Key::Escape)) == Handled::Used =>
             {
                 return Handled::Used;

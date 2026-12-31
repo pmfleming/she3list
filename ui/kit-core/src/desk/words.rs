@@ -3,7 +3,24 @@
 use crate::core::field::{Mark, Wording};
 use crate::core::ids::Label;
 use crate::core::say::{EnterDoes, Hint, Offer, Say, Spoken};
+use crate::core::text::{Letter, Text};
 use crate::core::view::Chord;
+
+/// A string as the engine keeps it.
+pub fn letters(s: &str) -> Text {
+    s.chars().map(Letter::from).collect()
+}
+
+/// A text of the engine as a string. A number that is no character becomes
+/// the sign for an unknown one.
+pub fn string(text: &[Letter]) -> String {
+    text.iter().map(|c| shown(*c)).collect()
+}
+
+/// One character of the engine.
+fn shown(c: Letter) -> char {
+    char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER)
+}
 
 /// Where the panel's own texts come from.
 pub trait Texts {
@@ -61,15 +78,15 @@ pub fn value<T: Texts>(texts: &T, spoken: &Spoken) -> String {
             }
             out
         }
-        Spoken::Words(text) => text.iter().collect(),
+        Spoken::Words(text) => string(text),
     }
 }
 
 /// The name of a key: "Alt X", "Ctrl S", "F5".
 pub fn key(chord: Chord) -> String {
     match chord {
-        Chord::Alt(c) => format!("Alt {}", c.to_uppercase()),
-        Chord::Ctrl(c) => format!("Ctrl {}", c.to_uppercase()),
+        Chord::Alt(c) => format!("Alt {}", shown(c).to_uppercase()),
+        Chord::Ctrl(c) => format!("Ctrl {}", shown(c).to_uppercase()),
         Chord::F(n) => format!("F{n}"),
         Chord::Del => "Del".into(),
         Chord::Enter => "Enter".into(),

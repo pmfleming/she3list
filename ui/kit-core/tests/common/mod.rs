@@ -11,7 +11,7 @@ use kit_core::core::ids::*;
 use kit_core::core::input::*;
 use kit_core::core::ruler::{Point, Stop};
 use kit_core::core::say::{Source, Tone};
-use kit_core::core::text::{Selection, Text};
+use kit_core::core::text::Selection;
 use kit_core::core::view::*;
 use kit_core::desk::words::{self, Texts};
 
@@ -73,12 +73,7 @@ impl Texts for Names {
     }
 }
 
-pub fn text(s: &str) -> Text {
-    s.chars().collect()
-}
-pub fn string(t: &[char]) -> String {
-    t.iter().collect()
-}
+pub use kit_core::desk::words::{letters as text, string};
 
 fn plain(s: &str) -> String {
     let mut out = String::new();
@@ -109,7 +104,7 @@ fn int(s: &str) -> i64 {
 }
 
 pub fn chord(key: &str) -> Chord {
-    let one = |s: &str| s.chars().next().unwrap().to_ascii_lowercase();
+    let one = |s: &str| s.chars().next().unwrap().to_ascii_lowercase() as u32;
     match key {
         "" => Chord::None,
         "Alt↵" => Chord::AltEnter,
@@ -199,7 +194,7 @@ impl Trace {
                     single: c[6].contains('s'),
                     stays: c[6].contains('t'),
                     hides: c[6].contains('h'),
-                    retry: c[7].chars().next().unwrap().to_ascii_lowercase(),
+                    retry: c[7].chars().next().unwrap().to_ascii_lowercase() as u32,
                 });
             } else if line.starts_with("state|") {
                 let c = cells(line);
@@ -772,7 +767,7 @@ pub fn event(names: &Names, e: &Effect) -> Option<String> {
 
 fn key_name(key: Key) -> String {
     match key {
-        Key::Char(c) => c.to_string(),
+        Key::Char(c) => string(&[c]),
         Key::Up => "ArrowUp".into(),
         Key::Down => "ArrowDown".into(),
         Key::Left => "ArrowLeft".into(),
@@ -797,7 +792,7 @@ pub fn key(name: &str) -> Key {
         "PageUp" => Key::PageUp,
         "PageDown" => Key::PageDown,
         "Shift" | "Alt" | "Control" | "Meta" => Key::Modifier,
-        n if n.chars().count() == 1 => Key::Char(n.chars().next().unwrap()),
+        n if n.chars().count() == 1 => Key::Char(n.chars().next().unwrap() as u32),
         n if n.starts_with('F') => Key::F(n[1..].parse().unwrap()),
         _ => Key::Other,
     }
