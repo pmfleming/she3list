@@ -53,15 +53,12 @@ pub enum Action {
 
 pub fn open_action(session: Session, marker: bool, file: MainFile, check: Check) -> Action {
     match session {
-        Session::Shared => {
-            if marker || file != MainFile::Present {
-                Action::StandBack
-            } else {
-                Action::Open {
-                    clear_marker: false,
-                }
-            }
-        }
+        Session::Shared => match (marker, file) {
+            (false, MainFile::Present) => Action::Open {
+                clear_marker: false,
+            },
+            _ => Action::StandBack,
+        },
         Session::Exclusive => match (file, check) {
             (MainFile::Absent, _) => Action::RestoreOrCreate,
             (MainFile::Remains, _) => Action::MoveAsideAndRestore,

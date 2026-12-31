@@ -26,17 +26,13 @@ use std::{
 use store_logic::{
     commit::{Settled, Step, settle},
     lifecycle::{self, Event, State, Trouble, Waiting},
+    log::{Emptying, emptying},
     queue::{AfterBusy, after_busy},
     recovery::{Suspicion, must_leave, suspect},
     retention,
 };
 use tokio::sync::oneshot;
 
-/// Past about a gigabyte the engine's shared index of the log is full, and one
-/// failed write then locks every reader out (turso#12321). The log is emptied
-/// when it starts over, which needs a moment without readers; if that has not
-/// come by itself for so long, everyone closes the file once.
-const LOG_LIMIT: u64 = 256 << 20;
 /// How many false alarms this process may raise before it gives up its store.
 const FALSE_ALARMS: u32 = 3;
 /// Rows deleted by one sweep, at least.
@@ -284,7 +280,7 @@ impl Writer {
                 "recovery was asked for".into()
             }));
         }
-        if files::length(&self.shared.layout.log()) > LOG_LIMIT {
+        if emptying(files::length(&self.shared.layout.log())) == Emptying::CloseEverywhere {
             let reason = "the log has grown too long";
             // Raised here, so that a sound file does not count as a false alarm.
             return Some(match session::raise_marker(&self.shared.layout, reason) {

@@ -19,6 +19,9 @@ use turso::{
     },
 };
 
+/// Reads the schema and nothing else.
+pub(crate) const LOOK: &str = "SELECT count(*) FROM sqlite_schema";
+
 pub(crate) type Connection = Arc<core::Connection>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +62,7 @@ fn classify(error: LimboError) -> EngineError {
         ) => EngineError::Unreadable(message),
         LimboError::Busy | LimboError::BusySnapshot => EngineError::Busy,
         LimboError::Interrupt => EngineError::TimedOut,
+        LimboError::SchemaUpdated | LimboError::SchemaConflict => EngineError::SchemaChanged,
         LimboError::LockingError(_) => EngineError::Locked(message),
         LimboError::Constraint(_) | LimboError::ForeignKeyConstraint(_) => {
             EngineError::Constraint(message)

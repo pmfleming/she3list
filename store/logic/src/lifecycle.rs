@@ -85,12 +85,12 @@ pub const NEW: Namespace = Namespace {
 pub fn apply(current: Namespace, event: Event) -> Namespace {
     let Namespace { owned, state } = current;
     match event {
-        Event::OwnershipTaken => Namespace {
-            owned: true,
-            state: match state {
-                State::Waiting(_) => State::Waiting(Waiting::Opening),
-                other => other,
+        Event::OwnershipTaken => match state {
+            State::Waiting(_) => Namespace {
+                owned: true,
+                state: State::Waiting(Waiting::Opening),
             },
+            _ => current,
         },
         Event::OwnershipRefused => match state {
             State::Waiting(_) => Namespace {

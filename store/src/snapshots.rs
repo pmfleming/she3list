@@ -152,7 +152,7 @@ fn make(
     // `VACUUM INTO` does not take a read snapshot of its own: it copies the
     // state its connection saw last (fixed upstream in 1565c512ca, after
     // 0.8.4). So look first. The read lock keeps that state in the log.
-    engine::run(connection, "SELECT count(*) FROM sqlite_schema", &[], None)?;
+    engine::run(connection, engine::LOOK, &[], None)?;
     engine::run(connection, &format!("VACUUM INTO '{target}'"), &[], None)?;
     faults.damage(Fault::DamageSnapshot, &partial)?;
     verify(&partial)?;

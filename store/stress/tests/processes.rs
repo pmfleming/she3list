@@ -7,7 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 use store::{
-    Overflow, Ready, Registration, Store, StoreConfig, TableLimit, Waiting, Why, WriteError, sql,
+    Overflow, ReadOnly, Ready, Registration, Store, StoreConfig, TableLimit, Waiting, Why,
+    WriteError, sql,
 };
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_store-stress");
@@ -146,6 +147,38 @@ async fn recovery_waits_for_every_process() {
             .last_recovery
             .is_some_and(|last| last.restored_from_ms.is_some())
     );
+}
+
+/// Another process creates its tables while this one has connections open that
+/// remember the old schema. Nobody may notice.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_process_may_change_the_schema() {
+    for first in ["read", "write", "transaction"] {
+        let root = tempfile::tempdir().unwrap();
+        let store = start(root.path());
+        let notes = ready(&store).await;
+        add(&notes, "before").await.unwrap();
+        let wanted = ReadOnly {
+            name: "notes",
+            identity: "notes",
+            versions: 1..=1,
+        };
+        let reader = store.reader(wanted);
+        let read = || reader.query(sql!("SELECT body FROM notes__all"));
+        assert_eq!(read().await.unwrap().len(), 1);
+        drop(Other::start("hold", root.path()));
+        match first {
+            "read" => assert_eq!(read().await.unwrap().len(), 1),
+            "write" => add(&notes, "after").await.unwrap(),
+            _ => {
+                let mut open = notes.transaction().await.unwrap();
+                let count = sql!("SELECT count(*) FROM notes__all");
+                assert_eq!(open.query(count).await.unwrap()[0].integer(0), Some(1));
+                open.commit().await.unwrap();
+            }
+        }
+        assert_eq!(count(&notes).await, if first == "write" { 2 } else { 1 });
+    }
 }
 
 fn stress(arguments: &[&str]) {

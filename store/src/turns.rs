@@ -17,11 +17,7 @@ use crate::{
     files::{self, Layout, Lock},
 };
 use std::time::{Duration, Instant};
-
-/// The log is emptied once it is longer than this.
-const TIDY: u64 = 4 << 20;
-/// From here on it is worth making writers wait for a pause in the reading.
-const OVERDUE: u64 = 32 << 20;
+use store_logic::log::{Emptying, emptying};
 
 /// The right to write. While it is held, the lock's file says so. If the holder
 /// dies, or gives up without `finish`, the note stays and warns the next one.
@@ -83,35 +79,36 @@ pub(crate) fn reading(layout: &Layout, limit: Duration) -> Result<Lock, EngineEr
     Lock::shared_within(&layout.readers(), limit)?.ok_or(EngineError::Busy)
 }
 
-/// Move the log into the database if it has grown and nobody is reading. If
-/// somebody is, the log just grows on until the next write.
+/// Move the log into the database if it has grown. If somebody is reading, it
+/// may just grow on until the next write.
 pub(crate) fn tidy(
     connection: &Connection,
     layout: &Layout,
     limit: Duration,
 ) -> Result<(), EngineError> {
-    if files::length(&layout.log()) < TIDY {
+    let wanted = || emptying(files::length(&layout.log()));
+    if wanted() == Emptying::Leave {
         return Ok(());
     }
     let (turn, unfinished) = match WriteTurn::take(layout, limit) {
         Err(EngineError::Busy) => return Ok(()),
         taken => taken?,
     };
-    // Somebody else may have done it in the meantime.
-    let length = files::length(&layout.log());
-    let patience = if length < OVERDUE {
-        Duration::from_millis(20)
-    } else {
-        limit
+    if unfinished {
+        // The next writer cleans up, and that empties the log as well.
+        return Ok(());
+    }
+    // Asked again: somebody else may have done it in the meantime.
+    let patience = match wanted() {
+        Emptying::Leave => None,
+        Emptying::IfQuiet => Some(Duration::from_millis(20)),
+        Emptying::Wait | Emptying::CloseEverywhere => Some(limit),
     };
-    if length >= TIDY
-        && !unfinished
+    if let Some(patience) = patience
         && let Some(_alone) = Lock::exclusive_within(&layout.readers(), patience, || false)?
     {
         engine::empty_log(connection)?;
     }
-    if !unfinished {
-        turn.finish();
-    }
+    turn.finish();
     Ok(())
 }

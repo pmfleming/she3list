@@ -46,6 +46,7 @@ pub(crate) struct Expected<'a> {
 pub(crate) struct Unread {
     pub(crate) error: ReadError,
     pub(crate) damage: Option<String>,
+    stale: bool,
 }
 
 impl From<ReadError> for Unread {
@@ -53,6 +54,7 @@ impl From<ReadError> for Unread {
         Self {
             error,
             damage: None,
+            stale: false,
         }
     }
 }
@@ -64,6 +66,7 @@ impl From<EngineError> for Unread {
             _ => None,
         };
         Self {
+            stale: error == EngineError::SchemaChanged,
             error: error.into(),
             damage,
         }
@@ -121,7 +124,18 @@ impl Live {
             }
         };
         locked(&self.active).push(connection.clone());
-        let result = self.read_on(&connection, expected, statements);
+        let deadline = Instant::now() + self.config.read_limit;
+        let mut result = self.read_on(&connection, expected.as_ref(), statements, deadline);
+        // The engine cannot learn about another process's new tables inside a
+        // transaction. Outside of one, any statement makes it look.
+        for _ in 0..3 {
+            if !matches!(&result, Err(unread) if unread.stale) {
+                break;
+            }
+            result = engine::run(&connection, engine::LOOK, &[], Some(deadline))
+                .map_err(Unread::from)
+                .and_then(|_| self.read_on(&connection, expected.as_ref(), statements, deadline));
+        }
         locked(&self.active).retain(|other| !Arc::ptr_eq(other, &connection));
         // A connection that could not finish its transaction is not reused.
         if result.is_ok() && !engine::in_transaction(&connection) {
@@ -136,17 +150,17 @@ impl Live {
     fn read_on(
         &self,
         connection: &Connection,
-        expected: Option<Expected<'_>>,
+        expected: Option<&Expected<'_>>,
         statements: &[Statement],
+        deadline: Instant,
     ) -> Result<Vec<Vec<Row>>, Unread> {
-        let deadline = Instant::now() + self.config.read_limit;
         let whole = expected.is_some() || statements.len() > 1;
         if whole {
             engine::run(connection, "BEGIN", &[], Some(deadline))?;
         }
         let mut results = Vec::with_capacity(statements.len());
         let mut body = || -> Result<(), Unread> {
-            if let Some(expected) = &expected {
+            if let Some(expected) = expected {
                 recognise(connection, expected)?;
             }
             for statement in statements {

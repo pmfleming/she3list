@@ -201,6 +201,18 @@ fn canary_vacuum_into_takes_no_snapshot_of_its_own() {
     );
 }
 
+/// A path with a quotation mark cannot be written into `VACUUM INTO`, however
+/// it is escaped. Then delete the filter on `partial` in `src/snapshots.rs`.
+#[test]
+fn canary_vacuum_into_cannot_take_a_quotation_mark() {
+    let root = tempfile::tempdir().unwrap();
+    let (_database, connection) = filled(&root.path().join("a.db"), 1, true);
+    let copy = root.path().join("it's.db");
+    let escaped = copy.display().to_string().replace('\'', "''");
+    let _ = rows(&connection, &format!("VACUUM INTO '{escaped}'"));
+    assert!(!copy.exists(), "the fault is gone");
+}
+
 /// The first process to open the file after a crash believes the shared index
 /// about the log instead of verifying it: turso#12615. Then stop deleting
 /// `-tshm` in `check_main` in `src/session.rs`.

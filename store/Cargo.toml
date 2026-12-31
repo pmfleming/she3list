@@ -15,7 +15,7 @@ unused_must_use = "deny"
 
 [package]
 name = "store"
-description = "The project database: one Turso file, one owner, one writer, isolated namespaces"
+description = "The project database: one Turso file shared by several processes, isolated namespaces, never required"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

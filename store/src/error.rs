@@ -108,6 +108,9 @@ pub(crate) enum EngineError {
     Busy,
     #[error("the time limit passed")]
     TimedOut,
+    /// Another process changed the schema after this connection read it.
+    #[error("the database schema changed")]
+    SchemaChanged,
     /// The contents are damaged, or the engine lost its footing.
     #[error("{0}")]
     Unreadable(String),
@@ -125,6 +128,7 @@ impl From<EngineError> for WriteError {
             EngineError::Busy => Self::FileBusy,
             EngineError::TimedOut => Self::TimedOut,
             EngineError::Constraint(message) => Self::Constraint(message),
+            EngineError::SchemaChanged => Self::Failed(error.to_string()),
             EngineError::Unreadable(message)
             | EngineError::Locked(message)
             | EngineError::Other(message) => Self::Failed(message),
@@ -137,6 +141,7 @@ impl From<EngineError> for ReadError {
         match error {
             EngineError::Busy => Self::FileBusy,
             EngineError::TimedOut => Self::TimedOut,
+            EngineError::SchemaChanged => Self::Failed(error.to_string()),
             EngineError::Unreadable(message)
             | EngineError::Locked(message)
             | EngineError::Constraint(message)
