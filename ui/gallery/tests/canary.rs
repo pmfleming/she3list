@@ -21,6 +21,8 @@ fn package(name: &str) -> PathBuf {
     let metadata = METADATA.get_or_init(|| {
         let output = Command::new(env!("CARGO"))
             .args(["metadata", "--format-version=1", "--offline", "--locked"])
+            // Crates for other systems need not have been downloaded.
+            .args(["--filter-platform", "x86_64-unknown-linux-gnu"])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .output()
             .expect("cargo metadata");
