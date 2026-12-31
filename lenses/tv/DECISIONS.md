@@ -129,6 +129,9 @@ ones marked **decided by the owner** are settled.
     that Rust's harness writes to a file. Printed lines are not reliable: output
     from a child process lands inside them. The `--logfile` option is marked
     deprecated; if it goes, every test will report no result and the gate fails.
+    `cargo test` runs for one package at a time, in that package's folder. In one
+    call for all, Cargo would merge their features, and code would be tested that is
+    never installed: GPUI's would change the order of keys in what the daemons send.
 36. **Each checkout builds in its own directory.** Cargo gives two checkouts of the
     same package the same file names. With a shared `CARGO_TARGET_DIR`, Cargo ran
     one checkout's test program for the other, and broken code passed. If the

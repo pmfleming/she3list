@@ -1,6 +1,6 @@
 //! Runs `cargo test` and reports what every single test did.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -89,20 +89,28 @@ fn without_harness(package: &Package) -> Result<HashSet<String>> {
     Ok(names)
 }
 
-/// `cargo test` for the whole workspace, in this checkout's own build directory.
-fn cargo_test(workspace: &Workspace, selection: &str) -> Command {
+/// `cargo test` for one package, in this checkout's own build directory.
+///
+/// One package at a time, because Cargo merges the features of all packages in one
+/// call, and the tests would then run against code that nobody installs. And in the
+/// package's folder, because Cargo reads `.cargo/config.toml` from there upwards.
+fn cargo_test(workspace: &Workspace, package: &Package, selection: &str) -> Command {
     let mut command = cargo();
     command
-        .args(["test", "--workspace", "--locked", selection])
+        .args(["test", "--locked", "--package", &package.id, selection])
         .arg("--target-dir")
         .arg(workspace.build_directory())
-        .current_dir(&workspace.root);
+        .current_dir(&package.directory);
     command
 }
 
-/// Builds the test programs and lists them.
-fn build(workspace: &Workspace, log: &mut Vec<u8>) -> Result<Option<Vec<Program>>> {
-    let output = cargo_test(workspace, "--tests")
+/// Builds the test programs of a package and lists them.
+fn build(
+    workspace: &Workspace,
+    package: &Package,
+    log: &mut Vec<u8>,
+) -> Result<Option<Vec<Program>>> {
+    let output = cargo_test(workspace, package, "--tests")
         .args(["--no-run", "--message-format=json-render-diagnostics"])
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
@@ -130,15 +138,12 @@ fn build(workspace: &Workspace, log: &mut Vec<u8>) -> Result<Option<Vec<Program>
         if message.reason != "compiler-artifact" || !is_test {
             continue;
         }
-        let package = workspace.members().find(|p| p.id == id);
-        let known = package.and_then(|p| {
-            p.targets
-                .iter()
-                .find(|t| t.source == target.src_path && t.name == target.name)
-                .map(|t| (p, t))
-        });
-        let (package, known) =
-            known.with_context(|| format!("cargo built an unknown target {}", target.name))?;
+        let known = package
+            .targets
+            .iter()
+            .find(|t| t.source == target.src_path && t.name == target.name)
+            .filter(|_| package.id == id)
+            .with_context(|| format!("cargo built an unknown target {}", target.name))?;
         programs.push(Program {
             executable,
             package: package.name.clone(),
@@ -222,17 +227,10 @@ fn collect(directory: &Path, index: usize, program: &Program, run: &mut TestRun)
 /// Reads the results of documentation tests from Cargo's output. rustdoc keeps
 /// the output of the examples to itself, so these lines are intact; the counts
 /// in the summaries are compared to make sure.
-fn doc_results(workspace: &Workspace, output: &str, run: &mut TestRun) {
-    let mut package = None;
+fn doc_results(package: &Package, output: &str, run: &mut TestRun) {
     let (mut found, mut promised) = (0, 0);
     for line in output.lines() {
-        if let Some(name) = line.trim_start().strip_prefix("Doc-tests ") {
-            package = workspace.members().find(|p| {
-                p.targets
-                    .iter()
-                    .any(|t| t.doctest && t.name.replace('-', "_") == name)
-            });
-        } else if let Some(summary) = line.strip_prefix("test result: ") {
+        if let Some(summary) = line.strip_prefix("test result: ") {
             let counts = summary.split([';', '.']).filter_map(|part| {
                 let (count, word) = part.trim().split_once(' ')?;
                 matches!(word, "passed" | "failed" | "ignored")
@@ -241,7 +239,6 @@ fn doc_results(workspace: &Workspace, output: &str, run: &mut TestRun) {
             promised += counts.sum::<usize>();
         } else if let Some(test) = line.strip_prefix("test ")
             && let Some((name, result)) = test.rsplit_once(" ... ")
-            && let Some(package) = package
         {
             let result = match result.split(',').next() {
                 Some("ok") => TestResult::Passed,
@@ -262,7 +259,8 @@ fn doc_results(workspace: &Workspace, output: &str, run: &mut TestRun) {
     }
     if found != promised {
         run.problems.push(format!(
-            "the documentation tests report {promised} results, but {found} were read"
+            "{}: the documentation tests report {promised} results, but {found} were read",
+            package.name
         ));
     }
 }
@@ -275,9 +273,30 @@ pub fn run(workspace: &Workspace, tv: &Path) -> Result<TestRun> {
         log: Vec::new(),
         problems: Vec::new(),
     };
-    let Some(programs) = build(workspace, &mut run.log)? else {
-        run.problems.push("the tests do not compile".to_owned());
-        return Ok(run);
+    // A JSON list of strings is also a TOML one.
+    let runner = serde_json::to_string(&[
+        tv.to_str().context("the path of tv is not UTF-8")?,
+        runner::SUBCOMMAND,
+    ])?;
+    let runner = format!("target.{}.runner={runner}", host()?);
+    for package in workspace.members() {
+        run_package(workspace, package, &runner, &mut run)?;
+    }
+    Ok(run)
+}
+
+fn run_package(
+    workspace: &Workspace,
+    package: &Package,
+    runner: &str,
+    run: &mut TestRun,
+) -> Result<()> {
+    let name = &package.name;
+    let (results, problems) = (run.results.len(), run.problems.len());
+    let Some(programs) = build(workspace, package, &mut run.log)? else {
+        run.problems
+            .push(format!("{name}: the tests do not compile"));
+        return Ok(());
     };
 
     let directory = tempfile::tempdir()?;
@@ -285,39 +304,32 @@ pub fn run(workspace: &Workspace, tv: &Path) -> Result<TestRun> {
         runner::programs_file(directory.path()),
         serde_json::to_vec(&programs)?,
     )?;
-    // A JSON list of strings is also a TOML one.
-    let runner = serde_json::to_string(&[
-        tv.to_str().context("the path of tv is not UTF-8")?,
-        runner::SUBCOMMAND,
-    ])?;
-    let mut command = cargo_test(workspace, "--tests");
+    let mut command = cargo_test(workspace, package, "--tests");
     command
-        .args(["--no-fail-fast", "--config"])
-        .arg(format!("target.{}.runner={runner}", host()?))
+        .args(["--no-fail-fast", "--config", runner])
         .env(runner::DIRECTORY, directory.path());
     let mut success = run_logged(command, &mut run.log)?;
     for (index, program) in programs.iter().enumerate() {
-        collect(directory.path(), index, program, &mut run)?;
+        collect(directory.path(), index, program, run)?;
     }
 
-    if workspace
-        .members()
-        .any(|p| p.targets.iter().any(|t| t.doctest))
-    {
-        let mut command = cargo_test(workspace, "--doc");
+    if package.targets.iter().any(|t| t.doctest) {
+        let mut command = cargo_test(workspace, package, "--doc");
         command.arg("--no-fail-fast");
         let start = run.log.len();
         success &= run_logged(command, &mut run.log)?;
         let output = String::from_utf8_lossy(&run.log[start..]).into_owned();
-        doc_results(workspace, &output, &mut run);
+        doc_results(package, &output, run);
     }
 
-    let failed = run.results.iter().any(|(_, r)| *r == TestResult::Failed);
-    if !success && !failed && run.problems.is_empty() {
+    let failed = run.results[results..]
+        .iter()
+        .any(|(_, r)| *r == TestResult::Failed);
+    if !success && !failed && run.problems.len() == problems {
         run.problems
-            .push("cargo test failed without naming a test".to_owned());
+            .push(format!("{name}: cargo test failed without naming a test"));
     }
-    Ok(run)
+    Ok(())
 }
 
 /// The path of this program, for use as Cargo's runner.
@@ -349,16 +361,18 @@ impl Checker for CargoTests {
             ("cargo".to_owned(), version(&mut cargo(), "--version")?),
             ("tv".to_owned(), env!("CARGO_PKG_VERSION").to_owned()),
         ];
-        for name in [
-            "rust-toolchain.toml",
-            "rust-toolchain",
-            ".cargo/config.toml",
-            ".cargo/config",
-        ] {
-            let path = workspace.root.join(name);
-            if path.is_file() {
-                entries.push((name.to_owned(), std::fs::read_to_string(path)?));
+        let mut settings = BTreeSet::new();
+        for name in ["rust-toolchain.toml", "rust-toolchain"] {
+            settings.insert(workspace.root.join(name));
+        }
+        let packages = workspace.members().map(|p| &p.directory);
+        for directory in packages.chain([&workspace.root]) {
+            for name in [".cargo/config.toml", ".cargo/config"] {
+                settings.insert(directory.join(name));
             }
+        }
+        for path in settings.iter().filter(|p| p.is_file()) {
+            entries.push((workspace.relative(path), std::fs::read_to_string(path)?));
         }
         // Profiles decide, for example, whether arithmetic checks overflow.
         let manifest = std::fs::read_to_string(workspace.root.join("Cargo.toml"))?;
