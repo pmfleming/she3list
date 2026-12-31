@@ -151,6 +151,7 @@ impl ApplicationService {
         category: Option<Option<String>>,
         new_workspace: Option<bool>,
     ) -> anyhow::Result<ApplicationSettings> {
+        self.storage.opened(ASKED_WAIT).await;
         let mut update = Arc::clone(&self.settings_updates).lock_owned().await;
         // A change of one field is made to what is stored, so that has to be known.
         self.load_stored(&mut update).await.map_err(not_saved)?;

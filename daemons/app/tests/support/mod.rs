@@ -21,6 +21,8 @@ use tokio::{
 use zbus::{Connection, Proxy, proxy::SignalStream};
 
 pub const DEADLINE: Duration = Duration::from_secs(20);
+/// While other builds fill the disk, a new database can take ten seconds.
+const OPENING: Duration = Duration::from_secs(60);
 
 pub mod private_bus;
 
@@ -127,16 +129,7 @@ impl Session {
             _bus: bus,
             compositor,
         };
-        let dbus = zbus::fdo::DBusProxy::new(&session.connection).await?;
-        timeout(DEADLINE, async {
-            while !dbus.name_has_owner(BUS_NAME.try_into()?).await? {
-                sleep(Duration::from_millis(10)).await;
-            }
-            Result::<()>::Ok(())
-        })
-        .await??;
-        let response = call(&session.proxy().await?, "applications.refresh", json!({})).await?;
-        anyhow::ensure!(response["ok"] == true, "refresh failed: {response}");
+        session.until_started().await?;
         Ok(session)
     }
 
@@ -153,6 +146,11 @@ impl Session {
 
     async fn start_again(&mut self) -> Result<()> {
         self.daemon = self.daemon_command.spawn()?;
+        self.until_started().await
+    }
+
+    /// The daemon has its name and answers, and its database is open or will not be soon.
+    async fn until_started(&self) -> Result<()> {
         let bus = zbus::fdo::DBusProxy::new(&self.connection).await?;
         timeout(DEADLINE, async {
             while !bus.name_has_owner(BUS_NAME.try_into()?).await? {
@@ -161,9 +159,22 @@ impl Session {
             Result::<()>::Ok(())
         })
         .await??;
-        let response = call(&self.proxy().await?, "applications.refresh", json!({})).await?;
+        let proxy = self.proxy().await?;
+        let response = call(&proxy, "applications.refresh", json!({})).await?;
         anyhow::ensure!(response["ok"] == true, "refresh failed: {response}");
-        Ok(())
+        // The daemon does not wait for a slow disk, but most tests need what is on it. An
+        // older build does not know the method.
+        timeout(OPENING, async {
+            loop {
+                let now = call(&proxy, "applications.persistence", json!({})).await?;
+                let now = &now["data"]["persistence"];
+                if now["detail"] != "the database is being opened" {
+                    return Ok(());
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?
     }
 
     pub fn bridge(&self) -> Result<Child> {

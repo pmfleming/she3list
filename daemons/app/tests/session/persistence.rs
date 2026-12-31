@@ -39,13 +39,13 @@ async fn subscribe(peer: &mut Peer, streams: Value) -> Result<()> {
 async fn a_damaged_database_is_asked_about_and_answered_over_the_socket() -> Result<()> {
     let mut session = Session::start(true).await?;
     let mut peer = Peer::open(&session).await?;
+    let stored = set_category(&mut peer, "ok.desktop", "media").await?;
+    ensure!(stored["ok"] == true, "{stored}");
     let ready = peer.call(METHOD, json!({})).await?;
     assert_eq!(
         ready["data"]["persistence"],
         json!({"state": "ready", "detail": "", "retrying": false, "question": null, "last_recovery": null})
     );
-    let stored = set_category(&mut peer, "ok.desktop", "media").await?;
-    ensure!(stored["ok"] == true, "{stored}");
     drop(peer);
     session.shutdown().await?;
     // The first one is taken soon after the first start, but not at a certain moment.

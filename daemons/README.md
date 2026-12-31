@@ -122,6 +122,9 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
   waiting does not hear of it: the write still ends, one way or the other.
 * **The database can be another one at any time.** After a recovery it is older or empty.
   Keep a number that goes up and compare it, instead of remembering "loaded".
+* **The daemon answers before its database is open.** Whatever only the database can do
+  waits a few seconds while it is being opened, and is refused only then. Otherwise a
+  change in the first second after the login fails on a busy disk.
 * **`without` is also the state of the first moments.** A test that waits for it waits for
   nothing; look at `detail`. A person is not told of a database that is only being opened.
 * **The start checks the whole file**, and that takes longer the larger it is: the start of

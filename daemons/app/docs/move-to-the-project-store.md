@@ -48,8 +48,8 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 ## What had to change in the daemon
 
 * **Live state does not come from the database.** Catalog and preferences are in memory.
-  A query never waits for the database. The start waits one second for it, a question
-  about the past three.
+  A query never waits for the database. The start waits one second for one that is being
+  opened; a question about the past and a change of a preference ten, and are refused then.
 * **Storage comes and goes.** Everything asks `ready()` each time. `Storage::generation`
   goes up whenever the database may hold something else than was read from it: after an
   answer of the person, and after a write with an unknown outcome. Whoever keeps a copy
@@ -167,6 +167,8 @@ the history has a gap there.
 | A late answer | `…::an_answer_that_comes_too_late_does_nothing` |
 | Two starts at once | `…::two_starts_at_once_share_nothing_and_the_second_is_told_who_owns_the_file` |
 | The database comes later | `…::a_store_that_comes_back_while_the_daemon_runs_gets_the_catalog`, `…::preferences_that_arrive_after_the_first_query_reach_whoever_listens` |
+| It is still being opened | `…::a_change_in_the_first_moments_waits_for_the_database` |
+| A save that was cut off | `…::a_catalog_that_was_cut_off_does_not_mix_with_the_next` |
 | No directory | `…::without_a_state_directory_the_history_says_so` |
 | A preference with an unknown outcome | `…::an_uncertain_preference_is_refused_and_read_again` |
 | A gap of several hours | `history::persistence_tests::a_gap_of_hours_is_stored_in_small_transactions`, `…::a_gap_whose_middle_fails_is_completed_later` |

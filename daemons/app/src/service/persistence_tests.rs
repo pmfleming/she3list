@@ -194,6 +194,20 @@ async fn used(snapshot: bool) -> Arc<TempDir> {
     daemon.stop().await
 }
 
+/// The daemon answers before its database is open. What needs it waits for it.
+#[tokio::test]
+async fn a_change_in_the_first_moments_waits_for_the_database() {
+    let directory = Arc::new(tempfile::tempdir().unwrap());
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
+    assert_eq!(daemon.service.persistence().state, State::Without);
+    daemon.set_category("media").await.unwrap();
+    let directory = daemon.stop().await;
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
+    assert_eq!(daemon.points().await, Ok(0));
+    daemon.until_category("media").await;
+    daemon.stop().await;
+}
+
 #[tokio::test]
 async fn preferences_that_arrive_after_the_first_query_reach_whoever_listens() {
     let directory = used(false).await;
