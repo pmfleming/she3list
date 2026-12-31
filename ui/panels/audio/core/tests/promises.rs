@@ -312,6 +312,20 @@ fn a_typed_level_waits_for_enter() {
     assert_eq!(m.hand, None);
 }
 
+/// `audio.level.typed`: if Enter cannot set what waits, that is said, and not only what
+/// it would have to wait for.
+#[test]
+fn a_level_that_enter_cannot_set_is_said_to_be_dropped() {
+    let quiet = |it: &mut Told| (it.level, it.muted) = (Some(20), Some(true));
+    let mut m = panel_of(with(room(), "Box", quiet));
+    m.take(at(0));
+    key(&mut m, LevelKey::Most);
+    m.wish(at(1), Wish::Mute);
+    let turn = keep(&mut m);
+    assert_eq!((turn.asks, m.hand), (vec![], None));
+    assert_eq!(turn.says, vec![Word::LevelDropped(100, Why::Busy)]);
+}
+
 /// `audio.level.hand`
 #[test]
 fn what_is_told_does_not_move_the_hand() {

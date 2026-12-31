@@ -467,14 +467,18 @@ impl Model {
     /// Says why the hand cannot set this level now, if it cannot: something has just
     /// changed by itself, nobody would hear it, or something else is being done with it.
     fn stops(&mut self, id: ThingId, turn: &mut Turn) -> bool {
-        let why = match self.guards(Wish::Level) {
-            Some(why) => Some(why),
-            None => self.why_not(Wish::Level, id),
-        };
+        let why = self.what_stops(id);
         if let Some(why) = why {
             turn.say(Word::Why(why));
         }
         why.is_some()
+    }
+
+    fn what_stops(&mut self, id: ThingId) -> Option<Why> {
+        match self.guards(Wish::Level) {
+            Some(why) => Some(why),
+            None => self.why_not(Wish::Level, id),
+        }
     }
 
     /// Whether it is muted, or will be once what was asked with its level is done.
@@ -739,8 +743,10 @@ impl Model {
             }
             return;
         }
-        if !self.stops(hand.id, turn) {
-            self.want_level(hand.id, level, muted, true, turn);
+        match self.what_stops(hand.id) {
+            // The hand is empty by now. Whoever pressed Enter has to hear that.
+            Some(why) => turn.say(Word::LevelDropped(level, why)),
+            None => self.want_level(hand.id, level, muted, true, turn),
         }
     }
 

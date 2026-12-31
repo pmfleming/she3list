@@ -105,6 +105,8 @@ pub enum Word {
     },
     /// A level was refused; it is this one.
     LevelRefused(Text, Option<u32>),
+    /// This level was in the hand, and cannot be asked for now. It is not kept.
+    LevelDropped(u32, Why),
     /// Nobody knows whether this level holds.
     LevelUnsure(Text, u32),
     /// A microphone is open; so many listen.

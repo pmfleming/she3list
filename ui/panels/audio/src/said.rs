@@ -455,6 +455,10 @@ impl Voice<'_> {
                 bad(self.fill("Not done · {} is {}%", &[&name(of), &level.to_string()]))
             }
             Word::LevelRefused(of, None) => bad(with("Level of {} not changed", of)),
+            Word::LevelDropped(level, why) => {
+                let level = self.fill("{}% not set", &[&level.to_string()]);
+                bad(format!("{level} · {}", self.why(*why)))
+            }
             Word::LevelUnsure(of, level) => {
                 bad(self.fill("{} {}% was not confirmed", &[&name(of), &level.to_string()]))
             }
