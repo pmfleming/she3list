@@ -234,7 +234,12 @@ fn number(data: &FanData, level: u32, width: f32, colours: &Palette, wide: Wide)
         ink,
     };
     marks.push(words(left + before, digits, LARGE, ink));
-    marks.push(words(left + before + first, unit.into(), SMALL, beside));
+    marks.push(words(
+        left + before + first,
+        unit.into(),
+        SMALL,
+        colours.ink_soft,
+    ));
     marks
 }
 
