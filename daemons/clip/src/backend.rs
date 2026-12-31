@@ -6,6 +6,7 @@ use tokio::sync::broadcast;
 
 use crate::model::{
     BackendStatus, EntryDetails, EntryThumbnail, HistoryPage, OperationResult, ReplacementResult,
+    SearchPage, SearchRequest,
 };
 
 pub const MAX_WAYLAND_SELECTION_BYTES: u64 = 64 * 1024 * 1024;
@@ -173,7 +174,21 @@ pub trait ClipboardBackend: Send + Sync {
         None
     }
     async fn change_token(&self) -> BackendResult<u64>;
+    /// A page, and how many there are in all. With a text to search for, this takes as long
+    /// as the whole search; dropping the future stops it.
     async fn query(&self, query: HistoryQuery) -> BackendResult<HistoryPage>;
+    /// A page of what a search has found by now. The first call starts the search, which goes
+    /// on in the background; every call waits a moment for its page to be full. Unless the
+    /// backend searches in the background, the first answer is the whole one.
+    async fn search(&self, request: SearchRequest) -> BackendResult<SearchPage> {
+        self.query(request.query).await.map(SearchPage::of_all)
+    }
+    /// Callers whose search may still run.
+    fn search_owners(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The caller is gone, and nobody wants its search any more.
+    fn end_search(&self, _owner: &str) {}
     async fn revision(&self, opaque_id: &str) -> BackendResult<u64>;
     async fn details(&self, opaque_id: &str, max_text_bytes: usize) -> BackendResult<EntryDetails>;
     async fn thumbnail(

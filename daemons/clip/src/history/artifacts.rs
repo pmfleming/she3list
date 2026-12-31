@@ -116,7 +116,12 @@ impl ArtifactRegistry {
     }
     pub fn clear_all(&self) -> BackendResult<usize> {
         self.clear_active_selection()?;
-        self.prune(u64::MAX)
+        let mut removed = 0;
+        // Each pass forgets what it looked at, so there is an end.
+        while !self.store.artifact_candidates(u64::MAX, 1)?.is_empty() {
+            removed += self.prune(u64::MAX)?;
+        }
+        Ok(removed)
     }
     fn prune(&self, before: u64) -> BackendResult<usize> {
         let active = self.active.lock().map_err(|_| super::lock_error())?.clone();

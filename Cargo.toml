@@ -31,9 +31,6 @@ members = [
   "lenses/tv/crates/*",
 ]
 exclude = [
-  # Patched copies of other people's crates, used through [patch.crates-io] below.
-  "daemons/clip/vendor/tantivy-sstable",
-  "daemons/clip/vendor/turso_core",
   # Samples that the lens checks as workspaces of their own, each with its lockfile.
   # Their contracts must not count as contracts of this project.
   "lenses/tv/examples",
@@ -141,13 +138,3 @@ wgpu-core = { opt-level = 2, debug = false }
 wgpu-hal = { opt-level = 2, debug = false }
 zed-font-kit = { opt-level = 2, debug = false }
 zeno = { opt-level = 2, debug = false }
-
-[patch.crates-io]
-# Turso's current Tantivy range still selects vulnerable zstd 0.13.
-# This upstream snapshot updates compression and drops an unused dev dependency.
-# See daemons/clip/vendor/README.md.
-tantivy-sstable = { path = "daemons/clip/vendor/tantivy-sstable" }
-# Turso 0.8.4's full-text search does not compile on Rust 1.100 or later, where
-# the new `Vec::new_in` hides Turso's own method. One expression is changed.
-# Turso 0.9 contains the fix and makes this unnecessary. See the same README.
-turso_core = { path = "daemons/clip/vendor/turso_core" }

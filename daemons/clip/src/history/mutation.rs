@@ -146,16 +146,18 @@ impl HistoryBackend {
         id: &str,
         expected: Option<u64>,
     ) -> BackendResult<OperationResult> {
-        let selected = self.selected(id, expected)?;
-        self.store()?.remove_many(&[EntryTarget {
+        let store = self.store()?;
+        store.remove_many(&[EntryTarget {
             opaque_id: id.to_owned(),
-            expected_revision: selected.summary.revision,
+            expected_revision: store.summary(id, expected)?.revision,
         }])?;
+        self.remove_lost_thumbnails()?;
         Ok(crate::model::completed("delete", "Clipboard entry deleted"))
     }
     pub(super) fn remove_entries(&self, targets: &[EntryTarget]) -> BackendResult<OperationResult> {
         // The worker validates every target and deletes in one SQL transaction.
         self.store()?.remove_many(targets)?;
+        self.remove_lost_thumbnails()?;
         let count = targets.len();
         Ok(crate::model::completed(
             "delete-many",
@@ -171,13 +173,31 @@ impl HistoryBackend {
         expected: Option<u64>,
         favorite: bool,
     ) -> BackendResult<OperationResult> {
-        let selected = self.selected(id, expected)?;
-        self.store()?
-            .favorite(id, selected.summary.revision, favorite)?;
+        let store = self.store()?;
+        let revision = store.summary(id, expected)?.revision;
+        store.favorite(id, revision, favorite)?;
         Ok(crate::model::completed(
             if favorite { "favorite" } else { "unfavorite" },
             "Favorite state updated",
         ))
+    }
+    /// Remove the pictures that were staged for an editor or a screenshot. No operation may
+    /// be running.
+    fn clear_staged(&self) -> BackendResult<()> {
+        let Some(root) = &self.config.runtime_dir else {
+            return Ok(());
+        };
+        match fs::remove_dir_all(root.join("clip-daemon")) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(operation_error(error))
+            }
+            _ => Ok(()),
+        }
+    }
+    /// What an earlier run could not remove any more.
+    pub(super) fn remove_leftovers(&self) -> BackendResult<()> {
+        self.clear_staged()?;
+        self.remove_lost_thumbnails()
     }
     pub(super) fn cleanup_artifacts(&self) -> BackendResult<OperationResult> {
         let removed = cleanup_backend(self)?;
@@ -187,19 +207,23 @@ impl HistoryBackend {
         ))
     }
     pub(super) fn wipe_entries(&self) -> BackendResult<OperationResult> {
+        self.searches().clear();
         self.store()?.wipe()?;
-        // History is committed even if optional filesystem cleanup fails.
-        if let Err(error) =
-            cleanup_backend(self).and_then(|_| self.artifact_registry()?.clear_all())
-        {
-            tracing::warn!(%error, "History wiped; artifact cleanup deferred");
-        }
+        // The history is gone for good, but these files have parts of it too. What cannot be
+        // removed now is tried again at the next start.
+        cleanup_backend(self)
+            .and_then(|_| self.artifact_registry()?.clear_all())
+            .map_err(|error| {
+                operation_error(format!(
+                    "The history is wiped, but files made from it are left: {error}"
+                ))
+            })?;
         Ok(crate::model::completed("wipe", "Clipboard history cleared"))
     }
 }
 fn cleanup_backend(backend: &HistoryBackend) -> BackendResult<usize> {
     super::content::clear_cache(&backend.config)?;
-    fs::remove_dir_all(backend.runtime_directory("clip-daemon")?).map_err(operation_error)?;
+    backend.clear_staged()?;
     backend.artifact_registry()?.reconcile()
 }
 async fn run_annotation(

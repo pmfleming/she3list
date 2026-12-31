@@ -3,8 +3,8 @@ use super::{HistoryBackend, MAX_DETAILS_BYTES};
 use crate::{
     Config,
     backend::{
-        BackendError, BackendResult, MAX_FILES, MAX_WAYLAND_SELECTION_BYTES,
-        invalid_data as invalid_entry,
+        BackendError, BackendErrorKind, BackendResult, MAX_FILES, MAX_WAYLAND_SELECTION_BYTES,
+        invalid_data as invalid_entry, operation_error,
     },
     classification::classify,
     history_store::StoredEntry,
@@ -31,24 +31,51 @@ impl HistoryBackend {
         expected: Option<u64>,
         edge: u32,
     ) -> BackendResult<EntryThumbnail> {
-        let stored = self.selected(id, expected)?;
-        let content = ResolvedContent::resolve(&stored.mime, &stored.bytes, MAX_THUMBNAIL_BYTES);
+        let summary = self.store()?.summary(id, expected)?;
         let edge = edge.clamp(32, 1024);
-        let path = thumbnail_directory(cache_dir(&self.config)?)?.join(format!(
-            "{}-{}-{edge}.png",
-            stored.summary.id, stored.summary.revision
-        ));
+        let path = thumbnail_directory(cache_dir(&self.config)?)?
+            .join(format!("{}-{}-{edge}.png", summary.id, summary.revision));
         let (width, height) = match cached_dimensions(&path) {
             Some(dimensions) => dimensions,
-            None => write_thumbnail(&stored, &content, edge, &path)?,
+            // Only now is the picture read, which may have 64 MiB.
+            None => {
+                let stored = self.selected(id, Some(summary.revision))?;
+                let content =
+                    ResolvedContent::resolve(&stored.mime, &stored.bytes, MAX_THUMBNAIL_BYTES);
+                write_thumbnail(&stored, &content, edge, &path)?
+            }
         };
         Ok(EntryThumbnail {
-            entry_id: stored.summary.id,
-            revision: stored.summary.revision,
+            entry_id: summary.id,
+            revision: summary.revision,
             path: path.to_string_lossy().into_owned(),
             width,
             height,
         })
+    }
+
+    /// Remove the thumbnails of entries that are no more.
+    pub(super) fn remove_lost_thumbnails(&self) -> BackendResult<()> {
+        let Some(cache) = &self.config.cache_dir else {
+            return Ok(());
+        };
+        let Ok(files) = fs::read_dir(cache.join("thumbnails")) else {
+            return Ok(());
+        };
+        let store = self.store()?;
+        for file in files.filter_map(Result::ok) {
+            let name = file.file_name();
+            let Some(id) = name.to_str().and_then(thumbnail_of) else {
+                continue;
+            };
+            match store.summary(id, None) {
+                Err(error) if error.kind == BackendErrorKind::NotFound => {
+                    fs::remove_file(file.path()).map_err(operation_error)?;
+                }
+                found => drop(found?),
+            }
+        }
+        Ok(())
     }
 }
 
@@ -192,6 +219,12 @@ impl<'a> ResolvedContent<'a> {
     }
     pub fn image(&self) -> Option<&ResolvedImage> {
         self.image.as_ref()
+    }
+    pub fn into_local_image(self) -> Option<LocalImageSource> {
+        match self.image {
+            Some(ResolvedImage::LocalFile(source)) => Some(source),
+            _ => None,
+        }
     }
     pub fn local_image(&self) -> Option<&LocalImageSource> {
         match &self.image {
@@ -342,7 +375,10 @@ fn image_dimensions(bytes: &[u8]) -> Option<ImageMetadata> {
     Some(ImageMetadata { width, height })
 }
 pub(super) fn clear_cache(config: &Config) -> BackendResult<()> {
-    match fs::remove_dir_all(cache_dir(config)?) {
+    let Some(cache) = &config.cache_dir else {
+        return Ok(());
+    };
+    match fs::remove_dir_all(cache) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(BackendError::unavailable(
@@ -367,7 +403,7 @@ fn prune_thumbnail_cache(directory: &Path) {
         .take(1024)
         .filter_map(Result::ok)
         .filter_map(|entry| {
-            thumbnail_name(entry.file_name().to_str()?)?;
+            thumbnail_of(entry.file_name().to_str()?)?;
             let metadata = entry.path().symlink_metadata().ok()?;
             metadata
                 .is_file()
@@ -381,13 +417,15 @@ fn prune_thumbnail_cache(directory: &Path) {
     }
 }
 
-/// Matches `entry-<uuid>-<revision>-<edge>.png`, the names `thumbnail_sync` writes.
-fn thumbnail_name(name: &str) -> Option<()> {
-    let name = name.strip_prefix("entry-")?.strip_suffix(".png")?;
-    uuid::Uuid::parse_str(name.get(..36)?).ok()?;
-    let (revision, edge) = name.get(37..)?.split_once('-')?;
+/// The entry of a thumbnail: `entry-<uuid>` of `entry-<uuid>-<revision>-<edge>.png`, the
+/// names `thumbnail_sync` writes.
+fn thumbnail_of(name: &str) -> Option<&str> {
+    let parts = name.strip_prefix("entry-")?.strip_suffix(".png")?;
+    uuid::Uuid::parse_str(parts.get(..36)?).ok()?;
+    let (revision, edge) = parts.get(37..)?.split_once('-')?;
     revision.parse::<u64>().ok()?;
-    edge.parse::<u32>().ok().map(drop)
+    edge.parse::<u32>().ok()?;
+    name.get(.."entry-".len() + 36)
 }
 
 fn cache_dir(config: &Config) -> BackendResult<&Path> {
@@ -405,7 +443,7 @@ mod tests {
     #[test]
     fn cache_pruning_only_matches_generated_thumbnail_names() {
         let id = "0b8f2c1e-6d4a-4c1b-9a7e-3f5d2e1c0a9b";
-        assert!(thumbnail_name(&format!("entry-{id}-7-512.png")).is_some());
+        assert!(thumbnail_of(&format!("entry-{id}-7-512.png")).is_some());
         for name in [
             format!("entry-{id}-7-512.jpg"),
             format!("entry-{id}-7.png"),
@@ -415,7 +453,7 @@ mod tests {
             "entry-not-a-uuid-at-all-but-long-enough-7-512.png".into(),
             "entry-.png".into(),
         ] {
-            assert!(thumbnail_name(&name).is_none(), "{name}");
+            assert!(thumbnail_of(&name).is_none(), "{name}");
         }
     }
     #[test]

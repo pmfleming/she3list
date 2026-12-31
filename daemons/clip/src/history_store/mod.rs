@@ -1,8 +1,18 @@
 //! Serialized, bounded relational history storage. No history projection is cached.
 mod archive;
+mod contents;
 mod database;
-pub use archive::ImportReport;
+mod engine;
+mod erase;
+mod files;
+mod prepared;
+mod replacement;
 mod schema;
+mod search;
+mod upgrade;
+pub use archive::ImportReport;
+pub use search::Search;
+pub(crate) use search::searched_text;
 #[cfg(test)]
 mod tests;
 
@@ -11,8 +21,12 @@ use crate::{
     backend::{BackendError, BackendResult, EntryTarget},
     model::{EntrySummary, HistoryPage, HistoryQuery},
 };
+use contents::{Contents, same};
+use database::Content;
+use prepared::{Body, Prepared};
 use std::{
     collections::HashSet,
+    io::Read,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
@@ -85,6 +99,8 @@ struct Submission {
     bytes: usize,
 }
 struct Inner {
+    contents: Contents,
+    recent: Mutex<search::Recent>,
     submission: Arc<Mutex<Submission>>,
     /// Signalled after every write attempt and on shutdown, so observers can
     /// re-read the revision instead of polling it.
@@ -159,7 +175,7 @@ impl HistoryStore {
             .spawn(move || {
                 let mut db = match database::Database::open(&path) {
                     Ok(db) => {
-                        let _ = ready.send(Ok(()));
+                        let _ = ready.send(Ok(db.contents()));
                         db
                     }
                     Err(error) => {
@@ -177,8 +193,10 @@ impl HistoryStore {
             .recv()
             .map_err(|_| BackendError::unavailable("History worker failed during startup"))?
         {
-            Ok(()) => Ok(Self {
+            Ok(contents) => Ok(Self {
                 inner: Arc::new(Inner {
+                    contents,
+                    recent: Mutex::default(),
                     submission: Arc::new(Mutex::new(Submission {
                         sender: Some(sender),
                         bytes: 0,
@@ -233,6 +251,16 @@ impl HistoryStore {
         writes: bool,
         f: impl FnOnce(&mut database::Database) -> BackendResult<T> + Send + 'static,
     ) -> BackendResult<T> {
+        self.submit_or_wait(reservation, writes, false, f)
+    }
+    /// With `wait`, a full queue is waited for, not reported.
+    fn submit_or_wait<T: Send + 'static>(
+        &self,
+        reservation: Reservation,
+        writes: bool,
+        wait: bool,
+        f: impl FnOnce(&mut database::Database) -> BackendResult<T> + Send + 'static,
+    ) -> BackendResult<T> {
         let changes = writes.then(|| self.inner.changes.clone());
         let (sender, receiver) = mpsc::sync_channel(1);
         let job: Job = Box::new(move |db| {
@@ -250,14 +278,22 @@ impl HistoryStore {
             let _ = sender.send(result);
         });
         // Drop rejected jobs outside the mutex: their reservations acquire it.
-        let send = {
+        let sender = {
             let state = self
                 .inner
                 .submission
                 .lock()
                 .map_err(|_| BackendError::unavailable("History submission lock failed"))?;
-            state.sender.as_ref().map(|sender| sender.try_send(job))
+            state.sender.clone()
         };
+        let send = sender.map(|sender| {
+            if wait {
+                let sent = sender.send(job);
+                sent.map_err(|error| mpsc::TrySendError::Disconnected(error.0))
+            } else {
+                sender.try_send(job)
+            }
+        });
         // A job that was never queued never ran: full and closed are definite.
         // Only shutdown clears the sender, so a disconnected receiver behind a
         // live sender means the worker died, possibly inside a transaction.
@@ -282,6 +318,13 @@ impl HistoryStore {
     ) -> BackendResult<T> {
         self.submit(self.reserve(0)?, false, f)
     }
+    /// For work in the background, which is not refused when there is much to do.
+    fn call_patiently<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut database::Database) -> BackendResult<T> + Send + 'static,
+    ) -> BackendResult<T> {
+        self.submit_or_wait(self.reserve(0)?, false, true, f)
+    }
     fn call_mut<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut database::Database) -> BackendResult<T> + Send + 'static,
@@ -292,22 +335,66 @@ impl HistoryStore {
     pub fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<()> {
         self.inner.changes.subscribe()
     }
+    /// A page of the history or, with a text, of a whole search for it. This waits for the
+    /// end of the search; [`Self::search`] does not.
     pub fn query(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
-        if query.query.len() > crate::backend::MAX_QUERY_BYTES {
-            return Err(crate::backend::invalid_data("Search query is too long"));
+        if searched_text(&query.query)?.is_empty() {
+            return self.call(move |db| db.browse(&query));
         }
-        self.call(move |db| db.query(query))
+        loop {
+            let search = self.search(&query.query, query.collapse_self_echoes)?;
+            futures_lite::future::block_on(search.found(usize::MAX));
+            // Otherwise the history has changed since, and is searched again.
+            if let Some(page) = self.search_page(&search, query.offset, query.limit)? {
+                return Ok(page.into_history(&query));
+            }
+        }
     }
     pub fn get(&self, id: &str, expected: Option<u64>) -> BackendResult<StoredEntry> {
-        validate_id(id)?;
-        let id = id.to_owned();
-        self.call(move |db| db.get(&id, expected))
+        self.get_bytes(id, expected, None)
     }
     /// The entry with only the first `max_bytes` of its payload.
     pub fn get_prefix(&self, id: &str, max_bytes: usize) -> BackendResult<StoredEntry> {
+        self.get_bytes(id, None, Some(max_bytes))
+    }
+    fn get_bytes(
+        &self,
+        id: &str,
+        expected: Option<u64>,
+        prefix: Option<usize>,
+    ) -> BackendResult<StoredEntry> {
         validate_id(id)?;
         let id = id.to_owned();
-        self.call(move |db| db.get_prefix(&id, max_bytes))
+        let (summary, mime, content) = self.call(move |db| db.get(&id, expected, prefix))?;
+        let bytes = match content {
+            Content::Bytes(bytes) => bytes,
+            // Read here, not by the storage thread, and only once.
+            Content::File(file) => {
+                let length =
+                    prefix.map_or(summary.byte_size, |most| summary.byte_size.min(most as u64));
+                let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
+                file.take(length)
+                    .read_to_end(&mut bytes)
+                    .map_err(crate::backend::operation_error)?;
+                if bytes.len() as u64 != length {
+                    return Err(crate::backend::invalid_data(
+                        "Clipboard content file was cut short",
+                    ));
+                }
+                bytes
+            }
+        };
+        Ok(StoredEntry {
+            summary,
+            mime,
+            bytes,
+        })
+    }
+    /// What lists show of an entry. Its content is not read.
+    pub fn summary(&self, id: &str, expected: Option<u64>) -> BackendResult<EntrySummary> {
+        validate_id(id)?;
+        let id = id.to_owned();
+        self.call(move |db| db.summary(&id, expected))
     }
     /// Revision-only action validation never materializes a potentially large BLOB.
     pub fn entry_revision(&self, id: &str) -> BackendResult<u64> {
@@ -319,9 +406,25 @@ impl HistoryStore {
     }
     pub fn insert(&self, mime: &str, bytes: &[u8]) -> BackendResult<EntrySummary> {
         validate_input(mime, bytes)?;
-        let reservation = self.reserve(bytes.len())?;
-        let (mime, bytes) = (mime.to_owned(), bytes.to_vec());
-        self.submit(reservation, true, move |db| db.insert(&mime, &bytes))
+        let new = Prepared::new(mime, bytes);
+        if !new.is_large() {
+            let reservation = self.reserve(bytes.len())?;
+            let body = Body::Row(bytes.to_vec());
+            return self.submit(reservation, true, move |db| db.insert(&new, body));
+        }
+        // A large content is compared and written here, so that nobody waits for it.
+        let new = Arc::new(new);
+        let wanted = new.clone();
+        if let Some((id, file)) = self.call(move |db| db.expect(&wanted))?
+            && same(file, bytes)?
+        {
+            let known = new.clone();
+            if let Some(summary) = self.call_mut(move |db| db.observe(&id, &known))? {
+                return Ok(summary);
+            }
+        }
+        let body = Body::File(self.inner.contents.write(bytes)?);
+        self.call_mut(move |db| db.insert(&new, body))
     }
     pub fn replace(
         &self,
@@ -332,11 +435,19 @@ impl HistoryStore {
     ) -> BackendResult<EntrySummary> {
         validate_id(id)?;
         validate_input(mime, bytes)?;
-        let reservation = self.reserve(bytes.len())?;
-        let (id, mime, bytes) = (id.to_owned(), mime.to_owned(), bytes.to_vec());
-        self.submit(reservation, true, move |db| {
-            db.replace(&id, expected, &mime, &bytes)
-        })
+        let new = Prepared::new(mime, bytes);
+        let id = id.to_owned();
+        if !new.is_large() {
+            let reservation = self.reserve(bytes.len())?;
+            let body = Body::Row(bytes.to_vec());
+            return self.submit(reservation, true, move |db| {
+                db.replace(&id, expected, &new, body)
+            });
+        }
+        let (target, size) = (id.clone(), bytes.len());
+        self.call(move |db| db.replaceable(&target, expected, size))?;
+        let body = Body::File(self.inner.contents.write(bytes)?);
+        self.call_mut(move |db| db.replace(&id, expected, &new, body))
     }
     pub fn favorite(&self, id: &str, expected: u64, value: bool) -> BackendResult<()> {
         validate_id(id)?;
@@ -370,6 +481,7 @@ impl HistoryStore {
         self.call_mut(|db| db.clear_current())
     }
     pub fn wipe(&self) -> BackendResult<()> {
+        self.forget_searches();
         self.call_mut(|db| db.wipe())
     }
     pub fn shutdown(&self) -> BackendResult<()> {

@@ -6,16 +6,16 @@ use crate::{
         EntryTarget, FileSelection, HistoryQuery, ScreenshotRegion, invalid_data,
         operation_error as operation_failed,
     },
-    history_store::{HistoryStore, StoredEntry},
+    history_store::{HistoryStore, Search, StoredEntry, searched_text},
     model::{
         BackendStatus, EntryDetails, EntryThumbnail, HistoryPage, OperationResult,
-        ReplacementResult,
+        ReplacementResult, SearchPage, SearchRequest,
     },
     selection::SelectionService,
 };
 use async_trait::async_trait;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -34,6 +34,8 @@ mod screenshot;
 use artifacts::ArtifactRegistry;
 use operation::Operations;
 const MAX_DETAILS_BYTES: usize = 256 * 1024;
+/// How long a page of a running search waits to be full.
+const PATIENCE: Duration = Duration::from_millis(250);
 
 /// Single-call reads need no backend transaction: the storage worker already
 /// serializes them against writes, each returning one consistent snapshot.
@@ -70,15 +72,22 @@ pub struct HistoryBackend {
     operations: Arc<Operations>,
     active_artifact: Arc<Mutex<Option<PathBuf>>>,
     selection: SelectionService,
+    /// The last search of each caller, with the generation it was asked for.
+    searches: Arc<Mutex<HashMap<Option<String>, (u64, Search)>>>,
 }
 
 impl HistoryBackend {
     pub fn open(config: &Config) -> BackendResult<Self> {
-        Ok(Self {
+        let backend = Self {
             config: Arc::new(config.clone()),
             operations: Arc::new(Operations::new(config.image_editor.clone())),
             ..Self::from_store(HistoryStore::open_configured(config)?)
-        })
+        };
+        // Copies of contents that a crash left, perhaps in the middle of a wipe.
+        if let Err(error) = backend.remove_leftovers() {
+            tracing::warn!(%error, "Files of an earlier run could not be removed");
+        }
+        Ok(backend)
     }
 
     fn ensure_running(&self) -> BackendResult<()> {
@@ -91,6 +100,7 @@ impl HistoryBackend {
     pub async fn shutdown(&self) -> BackendResult<()> {
         let _gate = self.operation_gate.lock().await;
         self.closed.store(true, Ordering::SeqCst);
+        self.searches().clear();
         self.operations.stop().await?;
         let backend = self.clone();
         run_blocking(move || {
@@ -132,12 +142,54 @@ impl HistoryBackend {
         self.store()?.revision()
     }
 
-    fn query_sync(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
-        // SQL filters and pages before returning metadata; there is no full-history cache.
+    fn browse_sync(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
+        // SQL pages before returning metadata; there is no full-history cache.
         self.store()?.query(query)
     }
 
+    fn search_sync(&self, query: &HistoryQuery) -> BackendResult<Search> {
+        self.store()?
+            .search(&query.query, query.collapse_self_echoes)
+    }
+
+    /// The page of `query` once the search has filled it, or when `patience` ends.
+    /// Dropping the future gives up the search, unless `keep` has taken it.
+    async fn search_results(
+        &self,
+        query: HistoryQuery,
+        patience: Duration,
+        keep: impl Fn(Search) + Send + Sync,
+        wanted: usize,
+    ) -> BackendResult<SearchPage> {
+        let query = Arc::new(query);
+        loop {
+            let asked = query.clone();
+            let search = run_read!(self, search_sync(&asked))?;
+            keep(search.clone());
+            let _ = tokio::time::timeout(patience, search.found(wanted)).await;
+            let asked = query.clone();
+            // Without a page the history has changed since, and is searched again.
+            if let Some(page) = run_read!(self, search_page_sync(&search, &asked))? {
+                return Ok(page);
+            }
+        }
+    }
+
+    fn search_page_sync(
+        &self,
+        search: &Search,
+        query: &HistoryQuery,
+    ) -> BackendResult<Option<SearchPage>> {
+        self.store()?.search_page(search, query.offset, query.limit)
+    }
+
+    fn searches(&self) -> std::sync::MutexGuard<'_, HashMap<Option<String>, (u64, Search)>> {
+        let searches = self.searches.lock();
+        searches.unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn reconcile_artifacts(&self) -> BackendResult<usize> {
+        self.remove_lost_thumbnails()?;
         self.artifact_registry()?.reconcile()
     }
 
@@ -317,7 +369,36 @@ impl ClipboardBackend for HistoryBackend {
         run_read!(self, change_token_sync())
     }
     async fn query(&self, query: HistoryQuery) -> BackendResult<HistoryPage> {
-        run_read!(self, query_sync(query))
+        if searched_text(&query.query)?.is_empty() {
+            return run_read!(self, browse_sync(query));
+        }
+        let page = self.search_results(query.clone(), Duration::MAX, drop, usize::MAX);
+        Ok(page.await?.into_history(&query))
+    }
+    async fn search(&self, request: SearchRequest) -> BackendResult<SearchPage> {
+        let SearchRequest { owner, query } = request;
+        if searched_text(&query.query)?.is_empty() {
+            self.searches().remove(&owner);
+            return Ok(SearchPage::of_all(run_read!(self, browse_sync(query))?));
+        }
+        // This is the caller's search from now on, which ends the one before, unless a
+        // newer request has overtaken this one.
+        let keep = |search| {
+            let mut searches = self.searches();
+            let newest = searches.get(&owner).map(|(newest, _)| *newest);
+            if newest.is_none_or(|newest| newest <= query.generation) {
+                searches.insert(owner.clone(), (query.generation, search));
+            }
+        };
+        let wanted = query.offset.saturating_add(query.limit);
+        self.search_results(query.clone(), PATIENCE, keep, wanted)
+            .await
+    }
+    fn search_owners(&self) -> Vec<String> {
+        self.searches().keys().flatten().cloned().collect()
+    }
+    fn end_search(&self, owner: &str) {
+        self.searches().remove(&Some(owner.to_owned()));
     }
     async fn details(&self, opaque_id: &str, max_text_bytes: usize) -> BackendResult<EntryDetails> {
         let id = opaque_id.to_owned();
