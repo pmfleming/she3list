@@ -1,9 +1,12 @@
 # store
 
 The project database, on Turso 0.8.4. Each service writes its own namespace and keeps
-working when the database does not. There are two layouts: one file that several
-processes open through this crate, which is the default, or a file for each namespace,
-which only its owner opens.
+working when the database does not. There are two layouts: a file for each namespace,
+which only its owner opens and which is the default, or one file that several processes
+open through this crate.
+
+If you are about to move a daemon onto the store, read
+[What a daemon does to use the store](#what-a-daemon-does-to-use-the-store).
 
 ```no_run
 use store::{Overflow, Registration, Store, StoreConfig, TableLimit, WriteError, sql};
@@ -58,68 +61,181 @@ match namespace.ready() {
 - **Writing.** `write` stores a list of statements together and answers when they are
   on disk. `submit` queues them and returns; use it for logs, with
   `Overflow::DropOldest`. `transaction` is for reading before writing. While it is
-  open **nobody else can write, in any process** (with a file for each namespace:
-  nobody in the same namespace), so do not wait for anything else inside it; after
+  open nobody else in the same namespace can write (in the shared file: **nobody at all,
+  in any process**), so do not wait for anything else inside it; after
   `transaction_limit` it is rolled back.
-- **Reading another service's data.** `store.reader(ReadOnly { .. })` checks the
-  other namespace's identity and schema version at every read. With a file for each
-  namespace it answers `ReadError::OwnedElsewhere`: ask that service over its socket.
-- **States.** `Waiting` comes back by itself. `Disabled` (a failed or unknown
+- **Reading another service's data.** Ask that service over its socket.
+  `store.reader(ReadOnly { .. })` answers `ReadError::OwnedElsewhere` for a namespace
+  that this process does not own. Only in the shared file can it read another one, and
+  there it checks that one's identity and schema version at every read.
+- **States.** `Waiting` comes back by itself, except for `Waiting::Choice`: the database
+  cannot be opened, and a person chooses what to do. `Disabled` (a failed or unknown
   newer migration, a foreign namespace) and `Fenced` (an uncertain write) wait for
-  `reopen()`. One namespace's state never affects another's.
+  `reopen()`.
 - **Same settings, same version.** All processes use the same directory, the same
   layout and, on one file, the same Turso version. A process with another one is kept
   out with a message. `busy_wait` must be longer than every `transaction_limit`.
 - **Health.** `store.health()` has each namespace's state and reason, queue depth
   and counts, the last snapshot, the last recovery and what it lost.
-- **Tests.** The `testing` feature has `TestStore::unavailable` and faults to
-  switch on. Test that the service starts and works without its store.
+- **Tests.** The `testing` feature has `TestStore::unavailable`,
+  `TestStore::break_database` and faults to switch on.
+
+## What a daemon does to use the store
+
+**1. Open.** One `Store` in the whole process, with every namespace it writes; normally
+one. All daemons use the same directory and leave `files` as it is. `Store::start` returns
+at once. Start serving without waiting for it, and keep the live state in memory: the
+daemon has to work without a store, for minutes or for ever.
+
+```no_run
+# use store::{Copies, Overflow, Registration, Store, StoreConfig};
+# fn start(directory: &str) -> Store {
+let clip = Registration::new("clip", "she3list.clip", Overflow::Refuse)
+    // .migration(..) and a .limit(..) for every table
+    .large_writes()          // only if it writes more than about 4 MiB at once
+    .copies(Copies::Never)   // only if the owner has said so for these data
+    .with_contents();        // only for contents that are too large for rows
+Store::start(StoreConfig::new(directory), vec![clip])
+# }
+```
+
+**2. Choose the settings.** Each is for one namespace, and the default is the safe one.
+
+| Setting | Default | Change it if |
+|---|---|---|
+| `transaction_limit` | 1 s | it writes large batches: `large_writes()` sets 4 s |
+| `write_cache_kib`, for the connection that writes | 1 MiB | the same: `large_writes()` sets 64 MiB. The connections that read have `StoreConfig::read_cache_kib`, 1 MiB each. |
+| `max_transaction_bytes` | 32 MiB | hardly ever. Split the batch. |
+| `copies` | `Copies::Snapshots` | the data may not lie about in copies. `Copies::OnlyDamaged`: no snapshots, and a damaged or missing database starts empty at once, without a question; the damaged file is kept under another name. `Copies::Never`: that is deleted too. |
+| `contents` | no | it has contents too large for rows, see 5. |
+
+**3. Use it, and expect it to be gone.** Call `namespace.ready()` before each piece of
+work. An error of the kind `Waiting(..)` means: go on from memory, do not store, and do not
+queue writes for later without a limit. After it comes back, **read everything again**: the
+database may be an older one or empty. `namespace.changes()` wakes a task at every change.
+
+**4. Pass the choice to the person.** If the database is missing or damaged the store
+changes nothing. `namespace.broken()` then says what is wrong and what can be done, and
+`namespace.recover()` does what was chosen. The types are plain values; the crate does not
+prescribe how the daemon writes them into its socket.
+
+```no_run
+# use store::{Namespace, NotDone, Request};
+# fn tell_the_shell(_: String) {}
+# async fn asked_by_the_shell(namespace: Namespace, found_ms: i64, request: Request) {
+// In the state that the shell reads:
+if let Some(broken) = namespace.broken() {
+    // broken.problem       Missing, Damaged, Unclear or OtherEngine
+    // broken.detail        what exactly was found
+    // broken.snapshot_ms   when the newest good snapshot was taken, if there is one
+    // broken.last_write_ms when the database was last written: what lies between is lost
+    // broken.offers(..)    which buttons to show
+    // broken.found_ms      goes back with the answer
+    tell_the_shell(format!("{broken}"));
+}
+// When the shell answers with RestoreSnapshot, StartEmpty or TryAgain:
+match namespace.recover(found_ms, request).await {
+    Ok(()) => {} // ready again: read everything anew
+    Err(NotDone::StillBroken(now)) => tell_the_shell(format!("{now}")),
+    // NotBroken, Outdated and AlreadyAsked: show what `broken()` says now.
+    Err(other) => tell_the_shell(other.to_string()),
+}
+# }
+```
+
+- **To wait is to ask for nothing.** The daemon runs on without persistence, for as long
+  as the person likes, also over restarts: each start looks again and asks again. What
+  happens meanwhile is in memory only and lost with the process. The store looks again by
+  itself in two cases: the file has changed, or it is `Unclear` and may work the next
+  time, with pauses that grow to 32 times `retry`, about a minute.
+- **`TryAgain` never replaces anything.** It is the button for "I have put the file back".
+- **A sound database is never replaced**, whatever was asked: it is checked once more
+  first, and opened if nothing is wrong with it.
+- An answer needs the `found_ms` of the question. So one that comes late, twice or from an
+  old dialog does nothing. Of two at the same time, one is carried out.
+- `recover` can take as long as copying the database. If the process is killed, the next
+  one finishes what was chosen and does not ask again.
+- Show the loss afterwards: `health().files[..].last_recovery` has the time of the snapshot,
+  of the last write, and the new name of the old file.
+
+**5. Large contents.** With `with_contents()`, `ready.contents()` is a private directory,
+`she3list.<namespace>.db-contents`, that belongs to the database. Only the owner gets it,
+and when the database starts empty the directory goes with the old one: under its new name,
+or for good with `Copies::Never`. The store never looks inside, so the daemon does the rest:
+
+- Write the file under a temporary name, `sync_all`, rename, sync the directory, then write
+  the row. Delete the row first, then the file.
+- At each `ready` after a pause, delete files that no row names.
+- They are in no snapshot. After a restore, a row can name a file that is gone: treat that
+  entry as lost.
+- To wipe, delete the rows and then every file in the directory. The files are gone then.
+  What was in rows stays in unused parts of the database until something is written over it;
+  see "A wipe" in [DECISIONS.md](DECISIONS.md#a-namespace-without-copies).
+
+**6. Test** with the feature `testing`:
+
+- the daemon starts, serves and stops with `TestStore::unavailable`, and picks the store up
+  when `faults.clear()` brings it back;
+- the store goes away in the middle: `faults.once(Fault::Damage)`, then a write;
+- `break_database`: the state that the shell gets, each of the three answers through the
+  socket, with a snapshot and without one, and an answer that comes too late;
+- after `StartEmpty` and `RestoreSnapshot` the daemon does not go on with what it remembers;
+- with `Copies::Never`: delete the file, and see that it starts empty without a question;
+- an `Uncertain` write (`Fault::CommitUnheard`, `Fault::CommitLost`) is neither repeated
+  nor assumed;
+- the largest batch it can produce stays inside its limits.
 
 ## Two layouts
 
 ```no_run
 # use store::{Files, StoreConfig};
 let mut config = StoreConfig::new("/home/me/.local/state/she3list");
-config.files = Files::PerNamespace; // the default is Files::Shared
+config.files = Files::Shared; // the default is Files::PerNamespace
 ```
 
-This one setting is the only difference in a service, except where it reads another
-service's namespace. All processes must have the same.
+The owner chose a file for each namespace on 31 December 2026. The shared file stays here
+and stays tested, so that a later Turso can be judged by it. All processes must have the
+same setting.
 
-| | `Files::Shared` | `Files::PerNamespace` |
+| | `Files::PerNamespace` | `Files::Shared` |
 |---|---|---|
-| Files | `she3list.db` | `she3list.<namespace>.db` |
-| Reads another service's namespace | yes | no: ask that service |
-| One damaged file concerns | everybody | one service |
-| A service that hangs holds up | everybody's writes and recovery | nobody |
-| Relies on | Turso's experimental mode for several processes, and many rules of ours | Turso's normal mode and one lock |
-| Snapshots | all namespaces at one moment | each namespace by itself |
-| Handles and memory, 3 namespaces in one process | 9, 19 MiB | 15, 36 MiB |
+| Files | `she3list.<namespace>.db` | `she3list.db` |
+| Reads another service's namespace | no: ask that service | yes |
+| One damaged file concerns | one service | everybody |
+| A service that hangs holds up | nobody | everybody's writes and recovery |
+| Relies on | Turso's normal mode and one lock | Turso's experimental mode for several processes, and many rules of ours |
+| Snapshots | each namespace by itself, or none | all namespaces at one moment |
+| `copies` and `contents` | yes | refused: `Disabled(RegistrationInvalid)` |
+| Handles and memory, 3 namespaces in one process | 15, 36 MiB | 9, 19 MiB |
 
-What each protects against and costs, what the tests found, how to move from one to the
-other and a recommendation are in [DECISIONS.md](DECISIONS.md#two-layouts).
+What each protects against and costs, what the tests found and how to move from one to the
+other are in [DECISIONS.md](DECISIONS.md#two-layouts).
 
 ## What the store does by itself
 
-It takes a verified snapshot every six hours and keeps five. If the database
-cannot be read, all processes that have it open close it, one moves it aside, puts back
-the newest snapshot that passes its check, and records what was lost. With a file for
-each namespace this happens to each file by itself, and the names below begin with
-`she3list.<namespace>` instead of `she3list`. Before a new Turso
-version first opens the file, it is copied and the copy is verified.
+It takes a verified snapshot every six hours and keeps five, for every namespace that has
+not asked for none. Before a new Turso version first opens a file, it is copied and the
+copy is verified. In the shared file all of this is about the one file, and the names below
+begin with `she3list` instead of `she3list.<namespace>`.
 
-It never repairs, resets or deletes a database. Rejected files stay beside the
-new one until somebody removes them: `she3list.db.unreadable-<time>`, and with the
-same beginning its log, `...-wal`. To look at one, copy both and open the copy; the
-last transactions may be in the log only.
+It finds out whether the database can be used: the first process to open a file runs the
+complete check, and whoever meets damage later has it checked again. If it is damaged or
+gone, the store closes it and waits for [the person's choice](#what-a-daemon-does-to-use-the-store).
+Only a namespace without snapshots starts empty at once.
 
-If the engine crashes on the file every time, nobody can tell whether the file is
-damaged. Then the store stays unavailable, says so in its health, and leaves the file
-alone. To give up that file, stop the services and move `she3list.db` and everything
-that begins with `she3list.db-` elsewhere: the next start restores the snapshot.
+It never repairs a database, and never replaces one unasked, except as just said. Rejected
+files stay beside the new one until somebody removes them:
+`she3list.<namespace>.db.unreadable-<time>`, and with the same beginning its log,
+`...-wal`. To look at one, copy both and open the copy; the last transactions may be in the
+log only. It deletes one thing on its own: what a namespace with `Copies::OnlyDamaged` or
+`Copies::Never` may not keep.
 
-A service that starts just after another one was killed while writing may wait some
-seconds, until one of the running services has cleaned up.
+If the engine crashes on the file every time, nobody can tell whether the file is damaged.
+The health calls that `Unclear`. It is never given up without a person, whatever `copies`
+says.
+
+In the shared file, a service that starts just after another one was killed while writing
+may wait some seconds, until one of the running services has cleaned up.
 
 **It never opens, reads, moves or deletes the files of the earlier daemons.** It
 touches only the directory it is given. Do not give it a directory that holds
@@ -139,19 +255,21 @@ nix develop -c cargo test --profile store -p store -p store-logic -p store-stres
 A stress run with real processes, killed at random, judged afterwards:
 
 ```text
-cargo run --release -p store-stress -- run --layer store --seconds 60 --workers 9 --kill-every-ms 200
+cargo run --profile store -p store-stress -- run --seconds 60 --workers 6 --kill-every-ms 200 --restarts mixed
 ```
 
-The same with large transactions, killed at the worst moment; the cases are
-`survivor`, `joiner`, `cold` and `cleanup`:
+With `--damage-at 15` the first worker's file is overwritten after 15 seconds; the workers
+answer the question as a person would. The same with large transactions, killed at the
+worst moment; the cases are `cold`, `overlap`, `twins`, `snapshot`, `restore` and
+`survivor`:
 
 ```text
-cargo run --release -p store-stress -- large --case joiner --large-mib 16 --rounds 25
+cargo run --profile store -p store-stress -- alone --case restore --large-mib 8 --cache-mib 64 --rounds 25
 ```
 
-For a file per namespace, add `--files per-namespace --restarts mixed` to `run`, and use
-`alone` instead of `large`, with the cases `cold`, `overlap`, `twins`, `snapshot`, `restore`
-and `survivor`. `store-stress measure --case writes|starts|idle` compares the costs.
+For the shared file, add `--files shared` to `run`, and use `large` instead of `alone`,
+with the cases `survivor`, `joiner`, `cold` and `cleanup`.
+`store-stress measure --case writes|starts|idle` compares the costs.
 
 `--layer engine` does the same without this crate, and shows why it has locks of
 its own.
@@ -162,8 +280,8 @@ setting.
 
 ## Checking the proofs
 
-The pure core in `logic/` states what it promises in `#[contract]` attributes, proved
-in Lean. With `tv` from `lenses/tv` and the proof repository:
+The pure core in `logic/` states what it promises in `#[contract]` attributes. They are
+proved in Lean, except for those that SPECS.md marks as not proved yet. With `tv` from `lenses/tv` and the proof repository:
 
 ```text
 tv prove            check the proofs again and record the results

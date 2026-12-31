@@ -4,14 +4,17 @@ use std::{
     time::Duration,
 };
 use store::{
-    Files, Overflow, Ready, Registration, Store, StoreConfig, TableLimit, sql,
+    Broken, Files, NotDone, Overflow, Ready, Registration, Request, Store, StoreConfig, TableLimit,
+    sql,
     testing::{TestStore, quick_config},
 };
 
 /// The files with tests about behaviour are compiled twice: by themselves for
 /// the shared file, and as modules of `per_namespace.rs` for the other layout.
+/// `copies.rs` is about what only that one can do.
 pub fn files() -> Files {
-    if module_path!().starts_with("per_namespace") {
+    let module = module_path!();
+    if module.starts_with("per_namespace") || module.starts_with("copies") {
         Files::PerNamespace
     } else {
         Files::Shared
@@ -62,6 +65,28 @@ pub fn snapshots(root: &Path, name: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Fold the log into the database, so that damage to the file is damage to
+/// the data.
+pub fn fold(path: &Path) {
+    use turso::core::{Database, DatabaseOpts, OpenOptions, SqliteDialect, UnixIO};
+    let options = OpenOptions::new(std::sync::Arc::new(SqliteDialect))
+        .db_opts(DatabaseOpts::new().with_multiprocess_wal(files() == Files::Shared));
+    let io = std::sync::Arc::new(UnixIO::new().unwrap());
+    let database = Database::open(io, path.to_str().unwrap(), options).unwrap();
+    let connection = database.connect().unwrap();
+    connection
+        .prepare("PRAGMA wal_checkpoint(TRUNCATE)")
+        .unwrap()
+        .run_collect_rows()
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(format!("{}-wal", path.display()))
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
 pub const SOON: Duration = Duration::from_secs(20);
 
 /// A table that keeps everything it is given, up to a large limit.
@@ -95,6 +120,37 @@ pub async fn ready(store: &Store, name: &str) -> Ready {
         .ready_within(SOON)
         .await
         .unwrap_or_else(|error| panic!("{name}: {error}; {:?}", store.health()))
+}
+
+/// Wait until the database of a namespace waits for a choice.
+pub async fn broken(store: &Store, name: &str) -> Broken {
+    let mut found = None;
+    until("somebody has to choose", || {
+        found = store.namespace(name).broken();
+        found.is_some()
+    })
+    .await;
+    found.unwrap()
+}
+
+pub async fn answer(
+    store: &Store,
+    name: &str,
+    found_ms: i64,
+    request: Request,
+) -> Result<(), NotDone> {
+    store.namespace(name).recover(found_ms, request).await
+}
+
+/// What a service does when the person has chosen.
+pub async fn choose(store: &Store, name: &str, request: Request) -> Ready {
+    let found = broken(store, name).await;
+    let done = answer(store, name, found.found_ms, request).await;
+    done.unwrap_or_else(|error| panic!("{name}: {request:?}: {error}"));
+    store
+        .namespace(name)
+        .ready()
+        .expect("ready when it is done")
 }
 
 pub async fn add(ready: &Ready, name: &str, body: &str) -> Result<(), store::WriteError> {

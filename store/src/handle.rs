@@ -1,5 +1,6 @@
 //! What a service holds.
 use crate::{
+    choice::{Broken, NotDone},
     config::ReadOnly,
     error::{ReadError, Unavailable, WriteError},
     guard::{self, Allowed},
@@ -7,9 +8,12 @@ use crate::{
     shared::{Begun, Command, Job, Shared, Work, Written},
     statement::{Row, Statement},
 };
-use std::{sync::Arc, time::Duration};
-use store_logic::lifecycle::{self, Event, State};
-use tokio::sync::{Semaphore, oneshot};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use store_logic::{
+    lifecycle::{self, Event, State},
+    recovery::Request,
+};
+use tokio::sync::{Semaphore, oneshot, watch};
 
 /// A namespace this process writes, whether or not it can be used now.
 ///
@@ -94,6 +98,49 @@ impl Namespace {
         }
     }
 
+    /// Why the database cannot be opened and what can be done about it, if that
+    /// is so. Nothing happens to it until somebody chooses: show this to the
+    /// person, and give the answer to [`Namespace::recover`].
+    pub fn broken(&self) -> Option<Broken> {
+        let (shared, _) = self.place.as_ref()?;
+        shared.inner().broken.clone()
+    }
+
+    /// Carry out what a person has chosen for the database that
+    /// [`Namespace::broken`] describes; `found_ms` is the one from there.
+    ///
+    /// `Ok`: the database is in use again. What was replaced and what was lost is
+    /// in [`crate::FileHealth::last_recovery`]. The service must read its data
+    /// again. A sound database is never replaced: if a new look finds it sound,
+    /// it is opened as it is, whatever was asked for.
+    ///
+    /// This can take as long as copying the database. Whoever stops waiting does
+    /// not stop the work, and if the process ends in the middle, the next one
+    /// finishes it. It also lifts what [`Namespace::reopen`] would.
+    ///
+    /// If all namespaces share one file, this is about the data of all of them.
+    pub async fn recover(&self, found_ms: i64, request: Request) -> Result<(), NotDone> {
+        let (shared, index) = self.place.as_ref().ok_or_else(unregistered)?;
+        let answer = shared.ask(*index, found_ms, request)?;
+        shared.event(
+            *index,
+            Event::ReopenRequested,
+            "the service asked for a recovery",
+        );
+        answer.await.unwrap_or_else(|_| {
+            // The writer ended before the work did.
+            Err(Unavailable::stopped().into())
+        })
+    }
+
+    /// Hear of every change of state, to tell others: mark the value as seen,
+    /// look at `ready` and `broken`, then wait for the next change. The number
+    /// means nothing. `None`: the store was never told about the namespace.
+    pub fn changes(&self) -> Option<watch::Receiver<u64>> {
+        let (shared, _) = self.place.as_ref()?;
+        Some(shared.changes.subscribe())
+    }
+
     pub fn state(&self) -> Option<State> {
         let (shared, index) = self.place.as_ref()?;
         Some(shared.inner().slots[*index].core.state)
@@ -101,6 +148,21 @@ impl Namespace {
 }
 
 impl Ready {
+    /// The directory for large contents, if it was asked for
+    /// ([`crate::Registration::with_contents`]). Only this user can read it, and it is
+    /// there whenever this handle works.
+    ///
+    /// The store never looks inside. Write a file completely, with `sync_all`
+    /// under a temporary name and a rename, before the row that names it; delete
+    /// the row before the file. Then a crash leaves at most a file that no row
+    /// names, and the service deletes those when it starts. After a snapshot was
+    /// restored there can also be rows whose file is gone: snapshots do not
+    /// contain these files.
+    pub fn contents(&self) -> Option<PathBuf> {
+        let layout = &self.shared.layout;
+        layout.with_contents.then(|| layout.contents())
+    }
+
     fn check(&self, statements: &[Statement]) -> Result<u64, WriteError> {
         let registration = Arc::clone(&self.shared.inner().slots[self.index].registration);
         let mut bytes = 0_u64;

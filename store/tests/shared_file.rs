@@ -5,7 +5,7 @@ use common::*;
 use std::{os::unix::fs::MetadataExt, path::PathBuf, time::Duration};
 use store::{
     Overflow, ReadError, ReadOnly, State, Store, Trouble, Waiting, Why, sql,
-    testing::{Fault, Faults, TestStore, quick_config},
+    testing::{Fault, Faults, TestStore},
 };
 
 fn alpha() -> Vec<store::Registration> {
@@ -20,7 +20,7 @@ fn health(test: &TestStore, name: &str) -> store::NamespaceHealth {
 #[tokio::test(flavor = "multi_thread")]
 async fn snapshots_are_periodic_limited_and_verified() {
     let root = tempfile::tempdir().unwrap();
-    let mut config = quick_config(root.path());
+    let mut config = common::config(root.path());
     config.snapshot_interval = Some(Duration::from_millis(200));
     config.snapshots_kept = 2;
     // Two processes' worth of stores: together they keep the interval.
@@ -66,7 +66,7 @@ async fn snapshots_are_periodic_limited_and_verified() {
         assert!(store.shutdown(SOON).await);
     }
     let faults = Faults::default();
-    let config = quick_config(root.path()).with_faults(&faults);
+    let config = common::config(root.path()).with_faults(&faults);
     let stores = [
         Store::start(config.clone(), alpha()),
         Store::start(config, vec![notes("beta", Overflow::Refuse)]),
@@ -102,7 +102,7 @@ async fn a_process_that_cannot_join_does_not_disturb_for_ever() {
     let faults = Faults::default();
     faults.once(Fault::OpenPanics);
     let beta = || vec![notes("beta", Overflow::Refuse)];
-    let second = Store::start(quick_config(root.path()).with_faults(&faults), beta());
+    let second = Store::start(config(root.path()).with_faults(&faults), beta());
     add(&ready(&second, "beta").await, "beta", "joined")
         .await
         .unwrap();
@@ -110,7 +110,7 @@ async fn a_process_that_cannot_join_does_not_disturb_for_ever() {
     assert!(second.shutdown(SOON).await);
 
     faults.always(Fault::OpenPanics);
-    let second = Store::start(quick_config(root.path()).with_faults(&faults), beta());
+    let second = Store::start(config(root.path()).with_faults(&faults), beta());
     // When the first process closes the file, the second may be the one that
     // opens it alone; that attempt fails as well and disturbs nobody.
     until("it gives up", || {

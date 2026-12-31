@@ -2,7 +2,7 @@
 mod common;
 use common::*;
 use std::path::{Path, PathBuf};
-use store::Overflow;
+use store::{Overflow, Problem, Request};
 
 fn alpha() -> Vec<store::Registration> {
     vec![notes("alpha", Overflow::Refuse)]
@@ -88,10 +88,8 @@ async fn a_new_engine_starts_with_a_verified_copy() {
     }
     std::fs::write(main_file(root.path(), "alpha"), "damaged".repeat(2000)).unwrap();
     let store = start(root.path(), alpha());
-    assert_eq!(
-        bodies(&ready(&store, "alpha").await, "alpha").await,
-        ["one"]
-    );
+    let handle = choose(&store, "alpha", Request::RestoreSnapshot).await;
+    assert_eq!(bodies(&handle, "alpha").await, ["one"]);
 }
 
 /// If the copy cannot be made or read, the original is not touched, and
@@ -117,10 +115,17 @@ async fn without_a_verified_copy_the_new_engine_stays_away() {
     assert!(store.namespace("alpha").ready().is_err());
     assert_eq!(std::fs::read(&main).unwrap(), before);
     assert!(store.health().set_aside.is_empty() && store.health().last_recovery.is_none());
-    store.request_recovery("the user said so").unwrap();
-    assert_eq!(
-        bodies(&ready(&store, "alpha").await, "alpha").await,
-        ["one"]
-    );
+    // Asking for a check does not ask for a replacement.
+    store.request_check("somebody was curious").unwrap();
+    let found = broken(&store, "alpha").await;
+    assert_eq!(found.problem, Problem::OtherEngine);
+    let again = answer(&store, "alpha", found.found_ms, Request::TryAgain).await;
+    let Err(store::NotDone::StillBroken(same)) = again else {
+        panic!("it cannot be read");
+    };
+    assert_eq!(same, found);
+    assert_eq!(std::fs::read(&main).unwrap(), before);
+    let handle = choose(&store, "alpha", Request::RestoreSnapshot).await;
+    assert_eq!(bodies(&handle, "alpha").await, ["one"]);
     assert!(!store.health().set_aside.is_empty());
 }

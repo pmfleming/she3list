@@ -97,7 +97,7 @@ impl Drop for Borrowed<'_> {
 
 fn configure(connection: &Connection, config: &StoreConfig) -> Result<(), EngineError> {
     let patience = config.busy_wait.min(config.read_limit);
-    engine::configure_reader(connection, patience, config.cache_kib)
+    engine::configure_reader(connection, patience, config.read_cache_kib)
 }
 
 impl Live {

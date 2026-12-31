@@ -6,21 +6,23 @@
 //! transaction sends its statements one by one, so a service that hangs loses
 //! its transaction and nothing else.
 use crate::{
+    choice::{Broken, NotDone},
     config::Registration,
     engine::{self, Connection, Output},
     error::{EngineError, WriteError},
-    faults::Fault,
-    files::{self, Layout, Lock},
+    faults::{Fault, Faults},
+    files::{self, Layout, Lock, Mark},
     guard::{self, Allowed},
     live::Live,
     namespaces::{self, NotPrepared},
-    session,
+    session::{self, Finding, Wish},
     shared::{Begun, Command, Job, Next, Shared, Work, Written},
     snapshots::{self, SnapshotRecord},
     turns,
 };
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
     sync::{Arc, OnceLock, mpsc},
     time::{Duration, Instant},
 };
@@ -29,7 +31,7 @@ use store_logic::{
     lifecycle::{self, Event, Refusal, State, Trouble, Waiting},
     log::{Emptying, emptying},
     queue::{AfterBusy, after_busy},
-    recovery::{Suspicion, must_leave, suspect},
+    recovery::{Chosen, Copies, Request, Suspicion, chosen_by, must_leave, suspect},
     retention,
 };
 use tokio::sync::oneshot;
@@ -41,6 +43,9 @@ const SWEEP_ROWS: u64 = 2000;
 /// How long the first attempt to get a namespace's file waits for its owner. A
 /// process that was just killed is gone in a moment.
 const DYING: Duration = Duration::from_secs(1);
+/// How often the pause between two attempts to open an unclear file doubles.
+/// Each of them reads the whole file.
+const DOUBLINGS: u32 = 5;
 
 /// Why the open database must be closed.
 enum Leave {
@@ -112,9 +117,31 @@ struct Upkeep {
     pending: bool,
 }
 
+/// What the snapshots of a database that cannot be opened are worth. Finding out
+/// reads them completely, so it is remembered for as long as they do not change.
+#[derive(Default)]
+struct Offer {
+    seen: Vec<(PathBuf, Option<Mark>)>,
+    snapshot_ms: Option<i64>,
+    bad_snapshots: usize,
+}
+
+/// The question that is open.
+struct Question {
+    /// The file that it is about, if there is one.
+    file: Option<(u64, u64)>,
+    broken: Broken,
+}
+
 pub(crate) struct Writer {
     shared: Arc<Shared>,
     upkeep: Vec<Upkeep>,
+    question: Option<Question>,
+    offer: Option<Offer>,
+    /// The latest name that a question had. No two have the same.
+    asked_ms: i64,
+    /// Attempts to open an unclear file since somebody asked for one.
+    tries: u32,
     /// The file this process last called damaged, and how often that turned
     /// out to be wrong.
     suspected: Option<(u64, u64)>,
@@ -140,6 +167,10 @@ impl Writer {
         Self {
             shared,
             upkeep,
+            question: None,
+            offer: None,
+            asked_ms: 0,
+            tries: 0,
             suspected: None,
             false_alarms: 0,
             patience: DYING,
@@ -164,17 +195,115 @@ impl Writer {
                     };
                     (pause, waiting, detail.to_owned())
                 }
-                Err(failure) => (config.retry, failure.waiting, failure.detail),
+                Err(failure) => {
+                    if let Some(finding) = failure.finding {
+                        self.await_choice(&finding, failure.detail);
+                        continue;
+                    }
+                    self.question = None;
+                    self.shared.inner().broken = None;
+                    (config.retry, failure.waiting, failure.detail)
+                }
             };
             tracing::warn!(?waiting, detail, "the database is closed");
             self.shared.file_closed(waiting, &detail);
+            // Others are in the way for a moment, or this will not pass soon.
+            if waiting == Waiting::Unavailable {
+                self.shared.settle_unavailable();
+            }
             self.shared.pause(Instant::now() + pause);
         }
+        self.shared.inner().broken = None;
         self.shared
             .file_closed(Waiting::Unavailable, "the store was shut down");
+        self.shared.settle_unavailable();
         // Let go of the namespaces before anyone hears that this has ended.
         self.upkeep.clear();
         self.shared.attend(|inner| inner.stopped = true);
+    }
+
+    /// The database cannot be opened. Say why and what can be done, and go on
+    /// without it until somebody has chosen, the file has changed or, if that
+    /// may help, some time has passed.
+    fn await_choice(&mut self, finding: &Finding, detail: String) {
+        let shared = Arc::clone(&self.shared);
+        if shared.inner().asked.is_some() {
+            // It may have failed because of a snapshot.
+            self.offer = None;
+        }
+        let (snapshot_ms, bad_snapshots) = self.look_at_snapshots();
+        let file = finding.mark.map(|mark| mark.identity);
+        let same = self.question.take().filter(|open| {
+            open.file == file
+                && open.broken.problem == finding.problem
+                && open.broken.snapshot_ms == snapshot_ms
+        });
+        if same.is_none() {
+            self.asked_ms = files::now_ms().max(self.asked_ms + 1);
+        }
+        let broken = Broken {
+            found_ms: self.asked_ms,
+            problem: finding.problem,
+            detail,
+            last_write_ms: finding.last_write_ms,
+            snapshot_ms,
+            bad_snapshots,
+            deletes: shared.layout.copies == Copies::Never,
+        };
+        if same.is_none_or(|open| open.broken != broken) {
+            tracing::error!(?broken, "the database waits for a choice");
+        }
+        self.question = Some(Question {
+            file,
+            broken: broken.clone(),
+        });
+        shared.put_question(broken.clone(), |request| {
+            if request == Request::RestoreSnapshot && snapshot_ms.is_none() {
+                NotDone::NoSnapshot
+            } else {
+                NotDone::StillBroken(broken)
+            }
+        });
+        let until = finding.passing.then(|| {
+            let pause = shared.config.retry * 2_u32.pow(self.tries.min(DOUBLINGS));
+            Instant::now() + pause
+        });
+        self.tries = self.tries.saturating_add(1);
+        let main = shared.layout.main();
+        shared.await_choice(until, || Mark::of(&main) != finding.mark);
+        let tried_again =
+            shared.inner().asked.as_ref().map(|asked| asked.request) == Some(Request::TryAgain);
+        if tried_again || Mark::of(&main) != finding.mark {
+            (self.tries, self.false_alarms) = (0, 0);
+        }
+    }
+
+    /// When the newest good snapshot was taken, and how many are no use.
+    fn look_at_snapshots(&mut self) -> (Option<i64>, usize) {
+        let layout = &self.shared.layout;
+        let seen: Vec<_> = snapshots::list(layout)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|found| {
+                let mark = Mark::of(&found.path);
+                (found.path, mark)
+            })
+            .collect();
+        let known = self.offer.take().filter(|offer| offer.seen == seen);
+        let offer = known.unwrap_or_else(|| match session::pick(layout) {
+            Ok(picked) => Offer {
+                seen,
+                snapshot_ms: picked.good.map(|good| good.taken_ms),
+                bad_snapshots: picked.bad,
+            },
+            Err(error) => {
+                tracing::error!(%error, "the snapshots cannot be read");
+                Offer::default()
+            }
+        });
+        let answer = (offer.snapshot_ms, offer.bad_snapshots);
+        self.offer = Some(offer);
+        answer
     }
 
     /// The writer panicked. The connection is gone, and with it whatever was
@@ -183,11 +312,11 @@ impl Writer {
         tracing::error!("the store's writer panicked");
         if let Some(live) = self.shared.set_live(None) {
             live.close();
-        }
-        let index = self.shared.inner().last_turn;
-        if index < self.upkeep.len() {
-            self.shared
-                .event(index, Event::UncertainWrite, "the writer failed");
+            let index = self.shared.inner().last_turn;
+            if index < self.upkeep.len() {
+                self.shared
+                    .event(index, Event::UncertainWrite, "the writer failed");
+            }
         }
         Err(session::NotOpened::new(
             Waiting::Unavailable,
@@ -238,17 +367,32 @@ impl Writer {
     fn session(&mut self) -> Result<Leave, session::NotOpened> {
         let shared = Arc::clone(&self.shared);
         let config = &shared.config;
-        if suspect(self.false_alarms, FALSE_ALARMS) == Suspicion::GiveUp {
+        // Of a file of its own, nobody else can say whether it is sound. One that
+        // all processes share may well serve the others, so nobody is asked.
+        let distrusted = suspect(self.false_alarms, FALSE_ALARMS) == Suspicion::GiveUp;
+        if distrusted && shared.layout.only.is_none() {
             return Err(session::NotOpened::new(
                 Waiting::Unavailable,
-                "this process keeps finding damage that a check does not confirm",
+                session::DISTRUSTED,
             ));
         }
         match shared.layout.only {
             None => session::enter(config, &shared.layout)?,
             Some(name) => self.own_file(name)?,
         }
-        let opened = session::open(config, &shared.layout, || shared.stopping());
+        let wish = match (&self.question, shared.take_up()) {
+            (Some(question), Some(request)) => Wish {
+                chosen: chosen_by(request),
+                about: question.file,
+                distrusted,
+            },
+            _ => Wish {
+                chosen: Chosen::Nothing,
+                about: None,
+                distrusted,
+            },
+        };
+        let opened = session::open(config, &shared.layout, wish, || shared.stopping());
         if opened.as_ref().is_err_and(|refused| refused.alarmed) {
             // Nobody raises an alarm before the last one has been dealt with.
             let file = session::identity(&shared.layout.main()).ok();
@@ -260,6 +404,11 @@ impl Writer {
             self.suspected = file;
         }
         let mut opened = opened?;
+        (self.question, self.offer, self.tries) = (None, None, 0);
+        if distrusted {
+            // It is another file now.
+            self.false_alarms = 0;
+        }
         // The same file again means the check found nothing wrong with it.
         if let Some(suspected) = self.suspected.take() {
             self.false_alarms = if suspected == opened.file {
@@ -273,7 +422,15 @@ impl Writer {
             let connection = opened.connections.pop().ok_or_else(|| {
                 EngineError::Other("the database was opened without connections".into())
             })?;
-            engine::configure_writer(&connection, config.busy_wait, config.cache_kib)?;
+            // Several namespaces in one file have this connection together.
+            let largest = shared
+                .inner()
+                .slots
+                .iter()
+                .map(|slot| slot.registration.write_cache_kib)
+                .max();
+            let cache_kib = largest.unwrap_or(config.read_cache_kib).max(1);
+            engine::configure_writer(&connection, config.busy_wait, cache_kib)?;
             connection
         };
         let file = opened.file;
@@ -282,6 +439,7 @@ impl Writer {
         shared.set_live(Some(Arc::clone(&live)));
         shared.attend(|inner| {
             inner.open = true;
+            inner.broken = None;
             inner.damage = None;
             inner.detail.clear();
         });
@@ -327,6 +485,9 @@ impl Writer {
                 Next::Tick => {
                     let leave = self.tick(connection, live);
                     next_tick = Instant::now() + self.shared.config.poll;
+                    if leave.is_none() {
+                        self.shared.settle(Ok(()));
+                    }
                     leave
                 }
             };
@@ -372,7 +533,7 @@ impl Writer {
             return Some(Leave::Recover(if replaced {
                 "the database file was deleted or replaced".into()
             } else {
-                "recovery was asked for".into()
+                "a check was asked for".into()
             }));
         }
         if emptying(files::length(&self.shared.layout.log())) == Emptying::CloseEverywhere {
@@ -476,10 +637,12 @@ impl Writer {
 
     fn perform(&mut self, connection: &Connection, index: usize, job: Job) -> Option<Leave> {
         let (registration, _) = self.registration(index);
+        let faults = &self.shared.config.faults;
         let leave = match job.work {
             Work::Batch { statements, reply } => {
                 let mut changed = 0;
-                let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+                let limit = registration.transaction_limit;
+                let ended = self.transact(connection, limit, faults, |deadline| {
                     for statement in &statements {
                         self.shared.config.faults.fail(Fault::Damage)?;
                         changed += engine::run(
@@ -541,14 +704,15 @@ impl Writer {
         Ok(())
     }
 
-    /// Run one transaction from `BEGIN` to its settled end.
+    /// Run one transaction from `BEGIN` to its settled end. `faults` are those
+    /// that may strike it.
     fn transact<T>(
         &self,
         connection: &Connection,
         limit: Duration,
+        faults: &Faults,
         body: impl FnOnce(Instant) -> Result<T, Undo>,
     ) -> Ended<T> {
-        let faults = &self.shared.config.faults;
         // The wait for other processes is bounded by the busy timeout. The
         // time limit starts once the lock is ours.
         let turn = match turns::begin(
@@ -757,7 +921,9 @@ impl Writer {
                 }
             }
         };
-        let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+        let limit = registration.transaction_limit;
+        let faults = &self.shared.config.faults;
+        let ended = self.transact(connection, limit, faults, |deadline| {
             let (commands, receive) = mpsc::sync_channel(1);
             let reason = Arc::new(OnceLock::new());
             let begun = Begun {
@@ -823,7 +989,10 @@ impl Writer {
         }
         // Always more than the last write brought in, so a sweep catches up.
         let most = SWEEP_ROWS.max(upkeep.last_change.saturating_mul(2));
-        let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+        // A fault that a test arms is meant for a service's write. This can run
+        // at any moment, also for another namespace, and would use it up.
+        let (limit, faults) = (registration.transaction_limit, Faults::default());
+        let ended = self.transact(connection, limit, &faults, |deadline| {
             Ok(namespaces::sweep(connection, registration, most, deadline)?)
         });
         let upkeep = &mut self.upkeep[index];
@@ -850,6 +1019,9 @@ impl Writer {
 
     /// Start a snapshot beside the writer if one is due or was asked for.
     fn start_snapshot(&self, live: &Arc<Live>) {
+        if self.shared.layout.copies != Copies::Snapshots {
+            return;
+        }
         let config = &self.shared.config;
         let interval = config
             .snapshot_interval

@@ -1,6 +1,6 @@
 [package]
 name = "store"
-description = "The project database on Turso: one file shared by several processes or a file for each namespace, isolated namespaces, never required"
+description = "The project database on Turso: a file for each namespace or one shared by several processes, isolated namespaces, never required"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

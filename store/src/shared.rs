@@ -1,6 +1,7 @@
 //! What the handles and the writer thread share: queues, states and counts.
 //! There is one of these for each database file that the process uses.
 use crate::{
+    choice::{Broken, NotDone},
     config::{Registration, StoreConfig},
     engine::Output,
     error::{Unavailable, WriteError},
@@ -18,6 +19,7 @@ use store_logic::{
     directory::Files,
     lifecycle::{self, Event, Namespace, Refusal, State, Trouble, Waiting},
     queue::{Admission, admit, next_turn},
+    recovery::{Answer, Copies, Request, consider},
 };
 use tokio::sync::{Semaphore, oneshot, watch};
 
@@ -105,6 +107,16 @@ impl Slot {
     }
 }
 
+/// A request about a database that cannot be opened, until it is settled.
+pub(crate) struct Asked {
+    pub(crate) request: Request,
+    /// The writer has begun to carry it out. One that comes while the writer
+    /// looks at the database without it has its turn after that.
+    pub(crate) taken: bool,
+    index: usize,
+    reply: oneshot::Sender<Result<(), NotDone>>,
+}
+
 pub(crate) struct Inner {
     pub(crate) slots: Vec<Slot>,
     pub(crate) last_turn: usize,
@@ -113,6 +125,10 @@ pub(crate) struct Inner {
     pub(crate) stopped: bool,
     pub(crate) open: bool,
     pub(crate) detail: String,
+    /// What waits for a person's choice.
+    pub(crate) broken: Option<Broken>,
+    /// What that person has asked for.
+    pub(crate) asked: Option<Asked>,
     /// Damage met outside the writer thread.
     pub(crate) damage: Option<String>,
     /// Something other than a job wants the writer's attention.
@@ -146,7 +162,7 @@ pub(crate) fn divide(config: &StoreConfig, registrations: Vec<Registration>) -> 
         let fault = if names.contains(&registration.name) {
             Some("the namespace is registered twice".into())
         } else {
-            registration.fault()
+            registration.fault(config.files)
         };
         names.push(registration.name);
         checked.push((registration, fault));
@@ -189,10 +205,14 @@ impl Shared {
                 reads: Arc::new(Semaphore::new(1)),
             });
         }
+        let own = slots.first().filter(|_| only.is_some());
+        let own = own.map(|slot| Arc::clone(&slot.registration));
         Self {
             layout: Layout {
                 directory: config.directory.clone(),
                 only,
+                copies: own.as_ref().map_or(Copies::Snapshots, |own| own.copies),
+                with_contents: own.is_some_and(|own| own.contents),
             },
             config,
             inner: Mutex::new(Inner {
@@ -202,6 +222,8 @@ impl Shared {
                 stopped: false,
                 open: false,
                 detail: "the database is being opened".into(),
+                broken: None,
+                asked: None,
                 damage: None,
                 attention: false,
                 snapshot_requests: Vec::new(),
@@ -303,6 +325,118 @@ impl Shared {
             job.work.refuse(error.into());
         }
         self.changed();
+    }
+
+    /// Take a person's answer to the question that `about` names, or say at once
+    /// why not. The receiver hears how it ended.
+    pub(crate) fn ask(
+        &self,
+        index: usize,
+        about: i64,
+        request: Request,
+    ) -> Result<oneshot::Receiver<Result<(), NotDone>>, NotDone> {
+        let (reply, answer) = oneshot::channel();
+        {
+            let mut inner = self.inner();
+            if inner.stop_by.is_some() || inner.stopped {
+                return Err(Unavailable::stopped().into());
+            }
+            let open = inner.broken.as_ref().map(|broken| broken.found_ms);
+            let snapshot = inner
+                .broken
+                .as_ref()
+                .is_some_and(|broken| broken.snapshot_ms.is_some());
+            match consider(open, about, snapshot, inner.asked.is_some(), request) {
+                Answer::Accept => {
+                    inner.asked = Some(Asked {
+                        request,
+                        taken: false,
+                        index,
+                        reply,
+                    });
+                }
+                Answer::NotBroken if !inner.open => {
+                    return Err(inner.slots[index].unavailable().into());
+                }
+                Answer::NotBroken => return Err(NotDone::NotBroken),
+                Answer::Outdated => return Err(NotDone::Outdated),
+                Answer::AlreadyAsked => return Err(NotDone::AlreadyAsked),
+                Answer::NoSnapshot => return Err(NotDone::NoSnapshot),
+            }
+        }
+        self.wake.notify_all();
+        Ok(answer)
+    }
+
+    /// What the writer is to do now, if somebody has asked for something.
+    pub(crate) fn take_up(&self) -> Option<Request> {
+        let mut inner = self.inner();
+        let asked = inner.asked.as_mut()?;
+        asked.taken = true;
+        Some(asked.request)
+    }
+
+    /// The database cannot be opened, and this is the question now. Whoever has
+    /// asked for what was just tried hears `failed`. A request that nobody has
+    /// begun with stays, unless it was the answer to another question.
+    pub(crate) fn put_question(&self, broken: Broken, failed: impl FnOnce(Request) -> NotDone) {
+        let detail = broken.to_string();
+        let mut inner = self.inner();
+        let open = inner.broken.as_ref().map(|open| open.found_ms);
+        let same = open == Some(broken.found_ms);
+        let ended = inner.asked.take_if(|asked| asked.taken || !same);
+        inner.broken = Some(broken);
+        drop(inner);
+        self.file_closed(Waiting::Choice, &detail);
+        if let Some(asked) = ended {
+            let _ = asked.reply.send(Err(if asked.taken {
+                failed(asked.request)
+            } else {
+                NotDone::Outdated
+            }));
+        }
+    }
+
+    /// The database is open again, or cannot be opened after all.
+    pub(crate) fn settle(&self, result: Result<(), NotDone>) {
+        let asked = self.inner().asked.take();
+        if let Some(asked) = asked {
+            // Whoever asked may have stopped waiting for the answer.
+            let _ = asked.reply.send(result);
+        }
+    }
+
+    /// Something else is in the way, and no choice helps with that.
+    pub(crate) fn settle_unavailable(&self) {
+        let error = {
+            let inner = self.inner();
+            let asked = inner.asked.as_ref();
+            asked.map(|asked| inner.slots[asked.index].unavailable())
+        };
+        if let Some(error) = error {
+            self.settle(Err(error.into()));
+        }
+    }
+
+    /// Wait until a person has chosen, `changed` says that the file is not the
+    /// same any more, or `until`. It is looked at every `poll`.
+    pub(crate) fn await_choice(&self, until: Option<Instant>, changed: impl Fn() -> bool) {
+        let mut inner = self.inner();
+        while inner.stop_by.is_none() && inner.asked.is_none() {
+            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return;
+            }
+            let poll = self.config.poll;
+            let (woken, waited) = self
+                .wake
+                .wait_timeout(inner, left.map_or(poll, |left| left.min(poll)))
+                .unwrap_or_else(PoisonError::into_inner);
+            inner = woken;
+            if waited.timed_out() && changed() {
+                return;
+            }
+        }
     }
 
     /// Queue a job, or say at once why not.
