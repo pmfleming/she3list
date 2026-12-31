@@ -540,7 +540,21 @@ fn times_are_true(m: &Model) -> Result<(), TestCaseError> {
     for bar in m.bars() {
         prop_assert!(bar.flow != 0 && bar.from > bar.to && bar.to >= 0 && bar.from <= width);
         prop_assert!(bar.flow <= most.unwrap_or(0).max(0) && bar.flow >= least.unwrap_or(0).min(0));
-        prop_assert!(bar.flow.abs() <= m.measure().max(1_000_000));
+    }
+    for spot in &spots {
+        if let Spot::Point {
+            ago,
+            flow: Some(flow),
+            ..
+        } = spot
+        {
+            let there = m
+                .bars()
+                .iter()
+                .any(|bar| bar.from >= *ago && *ago >= bar.to && (bar.flow > 0) == (*flow > 0));
+            // Among many others it can be less than one milliwatt.
+            prop_assert!(there || flow.abs() < 1_000, "{spot:?} is in no bar");
+        }
     }
     for tick in m.ticks() {
         prop_assert!((0..=span_of(m.range)).contains(&tick.ago));

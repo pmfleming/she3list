@@ -273,23 +273,32 @@ impl Model {
         line
     }
 
-    /// The bars, the oldest first. In and out are never set off against each other.
+    /// The bars, the oldest first. In and out are never set off against each other. The
+    /// oldest stretch goes to the left end of the axis: it is as long as what is left over,
+    /// or, if that is too little for a bar, longer than the others by it.
     pub fn bars(&self) -> Vec<Bar> {
         let mut bars: Vec<Bar> = Vec::new();
         let spots = self.spots();
         let bin = bin_of(self.range);
-        let mut left = self.width().checked_div(bin).unwrap_or(0);
-        while left > 0 {
-            let from = left.saturating_mul(bin);
-            let to = from.saturating_sub(bin);
-            self.bars_of(&spots, from, to, &mut bars);
+        let width = self.width();
+        let mut left = width.checked_div(bin).unwrap_or(0);
+        let over = width.saturating_sub(left.saturating_mul(bin));
+        if left > 0 && over.saturating_mul(2) < bin {
+            left = left.saturating_sub(1);
+        }
+        let mut from = width;
+        while left >= 0 {
+            let to = left.saturating_mul(bin);
+            self.bars_of(&spots, from, to, from == width, &mut bars);
+            from = to;
             left = left.saturating_sub(1);
         }
         bars
     }
 
-    /// The bars of one stretch of time, up to two.
-    fn bars_of(&self, spots: &[Spot], from: i64, to: i64, bars: &mut Vec<Bar>) {
+    /// The bars of one stretch of time, up to two. What is just at its beginning belongs to
+    /// the one before, unless this is the `first`.
+    fn bars_of(&self, spots: &[Spot], from: i64, to: i64, first: bool, bars: &mut Vec<Bar>) {
         let (mut in_all, mut in_count) = (0_i64, 0_i64);
         let (mut out_all, mut out_count) = (0_i64, 0_i64);
         let mut i = 0;
@@ -297,7 +306,7 @@ impl Model {
             if let Some(spot) = spots.get(i) {
                 let ago = ago_of(spot);
                 let flow = flow_of(spot);
-                if ago < from && ago >= to {
+                if (ago < from || first && ago == from) && ago >= to {
                     if flow > 0 {
                         in_all = in_all.saturating_add(flow);
                         in_count = in_count.saturating_add(1);

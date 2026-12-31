@@ -295,8 +295,8 @@ fn a_bar_is_what_flowed() {
         ],
     );
     let bars: Vec<i64> = m.bars().iter().map(|bar| bar.flow).collect();
-    // The first one is of a stretch that is not whole, so it has no bar.
-    assert_eq!(bars, [30_000, -30_000]);
+    // The first one is of a stretch that is not whole.
+    assert_eq!(bars, [90_000, 30_000, -30_000]);
     assert_eq!(m.measure(), 120_000);
     past(&mut m, vec![point(60, 50, 40_000), point(50, 50, 60_000)]);
     assert_eq!(m.measure(), 60_000);
@@ -907,4 +907,32 @@ fn no_sum_runs_over() {
         panic!("limits")
     };
     assert_eq!((draft.resume, draft.stop), (Some(100), Some(100)));
+}
+
+/// `battery.past.mean`: nothing that flowed is left out.
+#[test]
+fn every_flow_is_in_a_bar() {
+    let mut m = panel();
+    let hear = |m: &mut Model, range, minutes: &[i64]| {
+        let points = minutes.iter().map(|at| point(*at, 70, -12_000));
+        past(m, points.collect());
+        m.look_back(range);
+        let bars = m.bars();
+        for minutes in minutes {
+            let ago = minutes * MINUTE;
+            let is_in = |bar: &battery_core::past::Bar| bar.from >= ago && ago >= bar.to;
+            assert!(bars.iter().any(is_in), "{minutes}: {bars:?}");
+        }
+        bars
+    };
+    // One bar of four hours, and the rest of the axis.
+    let bars = hear(&mut m, Range::Week, &[470, 300, 10]);
+    let ends: Vec<_> = bars.iter().map(|bar| (bar.from, bar.to)).collect();
+    assert_eq!(ends, [(470 * MINUTE, 4 * HOUR), (4 * HOUR, 0)]);
+    // What is too little for a bar of its own belongs to the one beside it.
+    let bars = hear(&mut m, Range::Week, &[250, 10]);
+    assert_eq!((bars.len(), bars[0].from), (1, 250 * MINUTE));
+    // The left edge itself.
+    let bars = hear(&mut m, Range::Hours, &[360, 10]);
+    assert_eq!(bars[0].from, 6 * HOUR);
 }

@@ -356,7 +356,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.past.window` | The history has no point from outside its window, and none is lost inside. | P |
 | `battery.past.off` | Time in which the computer was off has no width. | P |
 | `battery.past.walk` | Every point, and every level ahead, can be walked to, and no step leaves them. | P |
-| `battery.past.mean` | A bar is never higher than the strongest flow in it, and what went in never hides what went out. | P |
+| `battery.past.mean` | A bar is never higher than the strongest flow in it, what went in never hides what went out, and every flow on the axis is in a bar. | P |
 | `battery.limits.valid` | No limits are asked for but 0 ≤ resume < stop ≤ 100. | P |
 | `battery.limits.holds` | Until the battery has taken new limits, the old ones are told as those that hold. | |
 | `battery.limits.pack` | With two packs a limit is only asked for the one that is shown. | P |
