@@ -1130,10 +1130,13 @@ fn scan_stream_events() -> Vec<Value> {
                 "complete",
                 json!({ "timed_out": false, "networks_found": 1 }),
             ),
-            ("cancelled", json!({ "message": "Wi-Fi scan cancelled" })),
+            (
+                "cancelled",
+                json!({ "phase": "cancelled", "message": "Wi-Fi scan cancelled" }),
+            ),
             (
                 "failed",
-                json!({ "code": "internal-error", "message": "Scan failed", "details": {} }),
+                json!({ "phase": "failed", "code": "internal-error", "message": "Scan failed", "details": {} }),
             ),
         ],
     )
@@ -1260,6 +1263,15 @@ fn operation_stream_events(stream: Stream) -> Vec<Value> {
                         "secret_keys": ["password", "private-key-password"],
                         "primary_secret_key": "password",
                         "flags": 0,
+                        "flag_details": {
+                            "allow_interaction": false,
+                            "request_new": false,
+                            "user_requested": false,
+                            "wps_pbc": false,
+                            "only_system": false,
+                            "no_errors": false,
+                        },
+                        "plugin_defined_secret_names": false,
                         "save_supported": true,
                         "save_required": true,
                         "storage_provider": "networkmanager",

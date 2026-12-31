@@ -87,19 +87,10 @@ fn read_and_write(name: &str, text: &str) -> Result<Value, WireError> {
 /// Codes of the framework, for calls that never reach this daemon.
 const FOREIGN: &[&str] = &["request-not-found", "request-too-large"];
 
-/// Examples in the contract, written by hand before there were types, that lack fields every
-/// daemon sends. Callers were tested against them, so they stay as they are. The events of
-/// `wifi.scan` have no `phase`; the prompt has no `flag_details` and does not say where
-/// the names come from.
-const TOO_SHORT: &[&str] = &[
-    "event wifi.scan cancelled fixture wifi-scan.stream",
-    "event wifi.scan failed fixture wifi-scan.stream",
-    "event wifi.secret requested fixture wifi-secret.stream",
-];
-
-/// The same, but it can be read, and only the text comes out another one: a `progress`
-/// without `candidate` and `previous_reason`, which the daemon sends as null. So do the
-/// `subscribed` events there, which have the `subscription_id` in their data too.
+/// Examples in the contract, written by hand before there were types. They can be read, and
+/// only the text comes out another one: a `progress` without `candidate` and
+/// `previous_reason`, which the daemon sends as null, and the `subscribed` events there,
+/// which have the `subscription_id` in their data too.
 fn is_short(name: &str) -> bool {
     name == "event wifi.connect progress fixture wifi-connect.stream"
         || name.contains(" subscribed fixture ")
@@ -115,7 +106,7 @@ fn every_message_survives_its_type() {
         match read_and_write(name, text) {
             Ok(message) if is_short(name) => assert_ne!(message.to_string(), text, "{name}"),
             Ok(message) => assert_eq!(message.to_string(), text, "{name}"),
-            Err(error) => assert!(TOO_SHORT.contains(&name), "{name}: {error}"),
+            Err(error) => panic!("{name}: {error}"),
         }
     }
 }
@@ -153,7 +144,7 @@ fn extend(value: &mut Value) {
 #[test]
 fn an_older_caller_reads_a_newer_daemon() -> Result<(), WireError> {
     for (name, text) in messages() {
-        if name.starts_with("refusal ") || TOO_SHORT.contains(&name) || is_short(name) {
+        if name.starts_with("refusal ") || is_short(name) {
             continue;
         }
         let mut newer: Value = serde_json::from_str(text)?;
