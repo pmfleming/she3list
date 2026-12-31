@@ -21,7 +21,7 @@ use gpui::{
 };
 use kit::tokens::DARK;
 use kit_core::core::engine::Focus;
-use kit_core::core::field::Control;
+use kit_core::core::field::{Control, Value};
 use kit_core::core::ids::{FieldId, Label, RowId, StateId};
 use kit_core::core::view::{Chord, View};
 use kit_core::desk::words::{Texts as _, letters, sentence};
@@ -1335,6 +1335,59 @@ fn a_number_that_is_refused_stays_in_the_hand() {
     assert_eq!((desk.edits(), desk.asked()), (None, vec![]));
 }
 
+/// `battery.page.same`: a field that is open and not changed follows what the daemon tells;
+/// after Escape, or Tab, every one does.
+#[test]
+fn an_open_field_gives_back_what_holds_now() {
+    let lid = |desk: &Desk| LIDS[desk.chosen(LID)].0;
+    for (moved, leaves) in [
+        ("enter", "escape"),
+        ("enter right", "escape"),
+        ("enter right", "tab"),
+    ] {
+        let mut desk = Desk::open();
+        desk.click("row-5").keys("right").mark(LID).keys(moved);
+        desk.change(|it| it.told.idle.as_mut().unwrap().lid = Lid::Lock);
+        assert_eq!(desk.edits(), Some(LID));
+        if moved == "enter" {
+            assert_eq!(lid(&desk), Lid::Lock, "nobody has changed it");
+        }
+        desk.keys(leaves);
+        assert_eq!(
+            (lid(&desk), desk.asked()),
+            (Lid::Lock, vec![]),
+            "{moved}, {leaves}"
+        );
+    }
+
+    let warn = |desk: &Desk| {
+        desk.look(|it| {
+            let view = it.engine().view();
+            view.fields[view.any_field(WARN).unwrap()].control.value()
+        })
+    };
+    for typed in ["enter", "enter up", "enter 4", "enter 4 enter"] {
+        let mut desk = Desk::with("reserve=4:60:on");
+        desk.keys("f7").mark(WARN).keys(typed);
+        desk.change(|it| it.told.sleep.reserve.as_mut().unwrap().warn = 90);
+        desk.keys("escape");
+        assert_eq!(warn(&desk), Value::Number(Some(90)), "{typed}");
+    }
+
+    // Enter on what was not changed asks for nothing, least of all for what was before.
+    let mut desk = Desk::with("plugged");
+    desk.keys("f7").mark(LOW_DOES).keys("enter");
+    desk.change(|it| it.battery().levels.low.does = Does::Use(Mode::Performance));
+    desk.keys("enter");
+    assert_eq!(desk.asked(), []);
+
+    // A press on another option leaves the one that was moved, and is the one that counts.
+    let mut desk = Desk::open();
+    desk.keys("right").mark(RANGE).keys("enter right right");
+    desk.click(&format!("option-{}-1", RANGE.0));
+    assert_eq!(desk.chosen(RANGE), 1);
+}
+
 /// The pack whose limit is in the hand is taken out: the limit goes with it.
 #[test]
 fn a_limit_goes_with_its_pack() {
@@ -1613,7 +1666,12 @@ fn choose(chance: &mut Chance, desk: &mut Desk) {
     if fields.is_empty() {
         return;
     }
-    let id = *chance.of(&fields);
+    let mut id = *chance.of(&fields);
+    // What these show can become another value while they are open.
+    let values = [LID, WARN, LOW_DOES].into_iter();
+    let value = values.filter(|it| fields.contains(it)).next_back();
+    let value = value.filter(|_| chance.below(3) == 0);
+    id = value.unwrap_or(id);
     println!("  opens {id:?}");
     // The marker does not come out of a question, nor past something that is open.
     desk.keys("escape");
@@ -1630,21 +1688,21 @@ fn choose(chance: &mut Chance, desk: &mut Desk) {
         desk.keys(key);
     }
     let about = *chance.of(&[5, 6, 7, 8, 10, 16, 17, 18, 18, 21, 22, 99]);
+    let about = if value.is_some() { 23 } else { about };
     if about < 99 {
         hear(about, chance, desk);
     }
     if about == 10 || about == 21 {
         desk.wait(61_000);
     }
-    if chance.below(3) > 0 {
-        println!("  enter");
-        desk.keys("enter");
-    }
+    let key = *chance.of(&["enter", "enter", "escape", "tab", "left"]);
+    println!("  {key}");
+    desk.keys(key);
 }
 
 /// Something the daemon tells at random.
 fn news(chance: &mut Chance, desk: &mut Desk) {
-    hear(chance.below(23), chance, desk);
+    hear(chance.below(24), chance, desk);
 }
 
 fn hear(what: u64, chance: &mut Chance, desk: &mut Desk) {
@@ -1692,6 +1750,19 @@ fn hear(what: u64, chance: &mut Chance, desk: &mut Desk) {
             }
         }
         7 => it.told.dozes = !it.told.dozes,
+        // Other values of what is known.
+        23 => {
+            if let Some(idle) = &mut it.told.idle {
+                idle.lid = LIDS[number as usize % LIDS.len()].0;
+            }
+            if let Some(reserve) = &mut it.told.sleep.reserve {
+                reserve.warn = 30 + number / 10 * 10;
+            }
+            if let Some(battery) = &mut it.told.battery {
+                let modes = [Mode::Saver, Mode::Balanced, Mode::Performance];
+                battery.levels.low.does = Does::Use(modes[number as usize % 3]);
+            }
+        }
         8 => {
             it.told.idle = match it.told.idle {
                 Some(_) => None,

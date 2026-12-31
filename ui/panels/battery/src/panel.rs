@@ -192,6 +192,10 @@ pub struct Battery {
     pub(crate) state: StateId,
     /// The field that is being edited.
     pub(crate) open: Option<FieldId>,
+    /// What it shows is not what holds: the hand has changed it.
+    touched: bool,
+    /// A field that shows what held when it was opened. It gets what holds now.
+    stale: Option<FieldId>,
     pub(crate) pointed: Option<Pointed>,
     /// What the history and the energy open with.
     pub(crate) first: (Range, Period),
@@ -324,6 +328,8 @@ impl Battery {
             high: Cell::new(HIGH),
             state: NEW,
             open: None,
+            touched: false,
+            stale: None,
             pointed: None,
             first,
             source,
@@ -1368,20 +1374,22 @@ impl Battery {
         let mut acts = Vec::new();
         for field in fields {
             let open = self.open == Some(field.id);
-            let value = match &field.control {
-                Control::Own { value, .. } => Value::Own(value.clone()),
-                _ if open => continue,
-                Control::Switch { on } => Value::Switch(*on),
-                Control::Pick { chosen, .. } => Value::Pick(*chosen),
-                Control::Number { value, .. } => Value::Number(*value),
-                _ => continue,
-            };
-            acts.push(Act::Put(field.id, value));
+            if open && self.touched && !is_own(field.id) {
+                continue;
+            }
+            acts.push(Act::Put(field.id, field.control.value()));
             if is_own(field.id) {
                 acts.push(Act::Wrong(field.id, open && self.model.rule().is_some()));
             }
         }
         acts
+    }
+
+    /// Does the engine show something else in this field than what holds?
+    fn is_touched(&mut self, engine: &Engine, id: FieldId) -> bool {
+        let value = |view: &View| Some(view.fields[view.any_field(id)?].control.value());
+        let state = self.state;
+        value(engine.view()) != value(&self.see(state))
     }
 
     /// Is something chosen in this field that is not offered, and that does not hold either?
@@ -1973,6 +1981,7 @@ impl Host for Battery {
             Effect::Editing(id) => {
                 self.open = Some(*id);
                 self.pointed = None;
+                self.touched = self.is_touched(engine, *id);
                 if is_own(*id) {
                     self.take(*id);
                     return self.redrawn();
@@ -1990,6 +1999,20 @@ impl Host for Battery {
                 if is_own(*id) {
                     return vec![self.lets_go(*id)];
                 }
+                // The engine gives back what was there when it was opened, which may be old.
+                // What follows from the same press comes first, as in `lets_go`.
+                let view = engine.view();
+                if let Some(at) = view.any_field(*id) {
+                    self.stale = Some(*id);
+                    return vec![Act::Put(*id, view.fields[at].control.value())];
+                }
+            }
+            Effect::Changed(id, _) if self.stale == Some(*id) => {
+                self.stale = None;
+                return self.redrawn();
+            }
+            Effect::Changed(id, _) if self.open == Some(*id) && !is_own(*id) => {
+                self.touched = self.is_touched(engine, *id);
             }
             Effect::Changed(_, Value::Own(value)) if *value == LET_GO => return self.redrawn(),
             // Enter on a number that cannot be: it stays in the hand, and the line says why.

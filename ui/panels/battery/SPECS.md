@@ -433,7 +433,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.down.moment` | A daemon that is back within a second was never missed: what it told stays, and nothing is asked in between. | P |
 | `battery.down.quiet` | While the daemon does not answer nothing is asked but to read again. | P |
 | `battery.key.meant` | A key that was meant for a field, a question or a row which news has taken away asks for nothing, wherever the marker is by then, and the line says why. | V |
-| `battery.page.same` | The record, the engine and the screen show the same after everything that can happen. | V |
+| `battery.page.same` | The record, the engine and the screen show the same after everything that can happen. A field that is open and not changed by hand follows what the daemon tells; one that is left shows what holds now, not what held when it was opened. | V |
 | `slider.value.back` | A value on a line leads to a place, and that place back to the value. | D P |
 | `slider.grips.apart` | No place on a slider with several handles belongs to two of them, and every handle can be taken. | D P |
 | `slider.value.limits` | No hand moves a value beyond its limits. | D P |
