@@ -256,6 +256,9 @@ impl Live {
         let mut waited = Duration::ZERO;
         while Arc::strong_count(&self) > 1 {
             for connection in locked(&self.active).iter() {
+                // A `VACUUM INTO` that is interrupted while it begins reports a
+                // busy file (0.8.4), and tries again for as long as it may.
+                connection.set_busy_timeout(Duration::ZERO);
                 connection.interrupt();
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -349,6 +352,54 @@ mod tests {
                 let found = (writer, readers, cache(&live.for_snapshots));
                 assert_eq!(found, (expected.0, vec![expected.1; READERS], expected.1));
             }
+        }
+    }
+
+    /// What `close` interrupts ends at once, also a snapshot, and does not go on
+    /// for as long as the store waits for others.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_does_not_wait_out_the_patience_of_a_snapshot() {
+        for files in [Files::PerNamespace, Files::Shared] {
+            let root = tempfile::tempdir().expect("directory");
+            let mut config = quick_config(root.path());
+            (config.files, config.busy_wait) = (files, Duration::from_secs(30));
+            let own = Registration::new("alpha", "alpha", Overflow::Refuse)
+                .migration("CREATE TABLE alpha__all(id INTEGER PRIMARY KEY) STRICT;")
+                .limit(TableLimit::RefuseBeyond {
+                    table: "alpha__all",
+                    max_rows: 1,
+                });
+            let store = Store::start(config, vec![own]);
+            let namespace = store.namespace("alpha");
+            let ready = namespace.ready_within(Duration::from_secs(20)).await;
+            ready.expect("ready");
+            let live = store.parts[0].live().expect("open");
+            let copy = root.path().join("copy.db");
+            let sql = format!("VACUUM INTO '{}'", copy.display());
+            let copying = std::thread::spawn(move || {
+                let _ = live.with_connection(|connection| {
+                    std::thread::scope(|scope| {
+                        // `close` has to meet a copy that has only just begun.
+                        // There is no such moment to wait for, so every copy is
+                        // interrupted there.
+                        scope.spawn(|| {
+                            while !live.is_closing() {
+                                connection.interrupt();
+                            }
+                        });
+                        while !live.is_closing() {
+                            let _ = engine::run(connection, &sql, &[], None);
+                            let _ = std::fs::remove_file(&copy);
+                        }
+                    });
+                });
+            });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let asked = Instant::now();
+            assert!(store.shutdown(Duration::from_secs(60)).await);
+            let took = asked.elapsed();
+            copying.join().expect("no panic");
+            assert!(took < Duration::from_secs(10), "{files:?}: {took:?}");
         }
     }
 }
