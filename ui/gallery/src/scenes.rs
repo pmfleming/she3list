@@ -143,7 +143,12 @@ pub fn battery_state(name: &'static str, instead: Instead) -> Scene {
         name: format!("state-battery-{name}").into(),
         size: panel_size(name == "shut"),
         build: Rc::new(move |_, cx| battery::open(name, instead.clone(), cx).into()),
-        steps: Vec::new(),
+        // The tip shows as much of the reason as is kept.
+        steps: if name == "blockedlong" {
+            vec![Step::Point(800., 706.)]
+        } else {
+            Vec::new()
+        },
     }
 }
 

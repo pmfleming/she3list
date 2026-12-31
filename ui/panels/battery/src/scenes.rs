@@ -1,5 +1,6 @@
 //! The states that the design draws, each with a battery made up for it.
 
+use battery_core::draft::Key;
 use battery_core::levels::Line;
 use battery_core::model::{Page as Sheet, Row as Which};
 use battery_core::past::Range;
@@ -242,7 +243,22 @@ const WEEK: &str = week!("minutes");
 const WEEK_OF_SECONDS: &str = week!("seconds=20");
 
 /// What the design does not have.
-const OTHERS: [Scene; 14] = [
+const OTHERS: [Scene; 18] = [
+    ("stopwrong", BATTERY, Sheet::Levels, "limits=70-80"),
+    (
+        "hibernatebare",
+        HIBERNATES,
+        Sheet::First,
+        "no-battery idle=20+40/45+75",
+    ),
+    (
+        "manyapps",
+        BATTERY,
+        Sheet::Used,
+        "week=431000/98000/71000/64000/52000/31000/27000/21000/17000/13000/9000/7000/5000/\
+         4000/3000/2000",
+    ),
+    ("blockedlong", SUSPENDS, Sheet::First, "blocked=long"),
     (
         "waybends",
         BATTERY,
@@ -389,6 +405,21 @@ fn goes_on(view: &mut View, scene: &str, words: &Words, cx: &mut Context<View>) 
             let resume = panel.model.line_at(Line::Resume).unwrap_or(0);
             panel.model.hold_line(Line::Resume);
             panel.model.drag_line(resume - 5);
+            redraw(view, cx);
+        }
+        "stopwrong" => {
+            view.act(Act::Edit(LIMITS, true), cx);
+            let model = &mut view.panel_mut().model;
+            model.hold_line(Line::Stop);
+            model.type_anew();
+            for digit in [6, 0] {
+                model.key(Key::Digit(digit), false);
+            }
+            redraw(view, cx);
+        }
+        "manyapps" => {
+            view.act(Act::Edit(APPS, true), cx);
+            view.panel_mut().model.key(Key::End, false);
             redraw(view, cx);
         }
         "pending" => wish(view, Wish::Limits(own[0], own[1]), cx),

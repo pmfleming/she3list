@@ -94,6 +94,10 @@ These are not states of the design, but have a picture as well (`scenes::MORE`):
 | `pastthinned` | A point each 20 seconds of a whole week, 30,000 in all, thinned. It must look like `pastweek`. |
 | `waybends` | The daemon tells how the charge will go on: slower near 100%. |
 | `waysaves` | The same on battery: below the low level the mode saves, and the way is less steep. |
+| `stopwrong` | A stop below the resume, typed and not saved: its number is red, and the line says the rule. |
+| `hibernatebare` | The row *Hibernate* of a computer without a battery. |
+| `manyapps` | Fifteen applications: four have a row, twelve a name, and the last line that can be read is the rest. |
+| `blockedlong` | A reason of 300 characters for not sleeping, cut in its two lines and at 200 in its tip. |
 | `strongestunknown` | The daemon has not told the strongest flow: the axis ends at ±60 W. |
 | `overdue` | It should have been empty by now, and no reading has said so yet: no way ahead is drawn. |
 | `levelunknown` | At which charge it hibernates is not known: "–", and it cannot be set. |

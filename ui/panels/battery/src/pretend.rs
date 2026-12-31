@@ -882,9 +882,15 @@ impl Pretend {
             ("no-hibernating", _) => sleep.hibernate = Can::No,
             ("asks", _) => sleep.hibernate = Can::Asks,
             ("blocked", _) => {
+                let why = match value {
+                    "long" => {
+                        "Playing the whole film of the lighthouse and the paper boat ".repeat(5)
+                    }
+                    _ => "Playing a film".into(),
+                };
                 sleep.block = Some(Block {
                     app: letters("Lantern"),
-                    why: letters("Playing a film"),
+                    why: letters(&why),
                 });
             }
             ("counts", _) => {
