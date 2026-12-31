@@ -740,6 +740,8 @@ impl Database {
             db.exec("DELETE FROM entry_artifacts WHERE entry_id=?1", [id])?;
             db.exec("UPDATE entries SET revision=?1,mime=?2,byte_size=?3,digest=?4,preview=?5,kind=?6,resolved_mime=?7,searchable=?8,file=NULL,echo_source_id=NULL WHERE id=?9", params![sql_int(revision), new.mime.as_str(), sql_int(new.size), new.digest.as_slice(), new.preview.as_str(), new.kind, new.resolved_mime.as_str(), i64::from(new.searchable), id])?;
             db.exec("UPDATE entries SET echo_source_id=NULL WHERE echo_source_id=?1", [id])?;
+            // An image made from the content before is nobody's now, and is cleaned up.
+            db.exec("UPDATE artifacts SET source_entry_id='' WHERE source_entry_id=?1", [id])?;
             db.write_content(id, new, &body)?;
             db.held.bytes = db.held.bytes - old.byte_size + new.size as u64;
             db.retain(&policy, Some(id))?;

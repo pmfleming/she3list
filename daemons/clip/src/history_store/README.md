@@ -106,7 +106,8 @@ text that begins with the one before looks only at what that one found.
 SQL ownership records persist path, source entry, image identity, creation time,
 device, inode, and owner. All URI lines in bounded payloads are inspected at mutation
 time and references persist relationally. Cleanup candidates exclude both live
-source entries and URI references. Wipe deletes references but deliberately retains
+source entries and URI references. An edited entry is no longer the source of an image made
+from what it was before. Wipe deletes references but deliberately retains
 ownership records so the backend can safely reconcile files. Only the backend
 performs unlink after root/device/inode/owner checks; SQL ownership is not permission
 to delete an arbitrary user URI. Verified generated-image echoes may be hidden by a

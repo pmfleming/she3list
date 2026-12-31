@@ -797,6 +797,39 @@ mod tests {
         }
     }
 
+    /// It shows the content before, unless another entry is a link to it.
+    #[test]
+    fn a_generated_image_goes_when_its_entry_was_edited() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = made_up(directory.path());
+        let store = backend.store().unwrap();
+        for linked in [false, true] {
+            let png = picture(5 + u32::from(linked));
+            let entry = store.insert("image/png", &png).unwrap();
+            let content = super::resolved_content("image/png", &png, 1 << 20);
+            let image = super::prepare_image_file(&backend, &content, &png).unwrap();
+            let registry = backend.artifact_registry().unwrap();
+            registry
+                .register(&image, &entry.id, "image/png", &png)
+                .unwrap();
+            if linked {
+                let link = url::Url::from_file_path(&image).unwrap();
+                store
+                    .insert("text/uri-list", link.as_str().as_bytes())
+                    .unwrap();
+            }
+            let now = std::time::Duration::ZERO;
+            backend.reconcile_artifacts(now).unwrap();
+            assert!(image.exists());
+            backend
+                .replace_sync(&entry.id, entry.revision, "text/plain", b"made-up")
+                .unwrap();
+            backend.reconcile_artifacts(now).unwrap();
+            assert_eq!(image.exists(), linked);
+        }
+        store.shutdown().unwrap();
+    }
+
     /// A kill in the middle of a wipe: the history is gone, but not yet a generated image,
     /// which is too young to be removed at the next start. Nothing is written after that.
     #[tokio::test(flavor = "multi_thread")]
