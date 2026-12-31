@@ -53,7 +53,7 @@ async fn split_buckets_persist_without_losing_totals_or_availability() -> anyhow
         ..Default::default()
     };
     let now = super::now_milliseconds();
-    let bucket = now - now % super::BUCKET_MILLISECONDS;
+    let bucket = now - now % crate::rates::WATCHED_POINT_MS;
     store
         .record("example.desktop", bucket + 25_000, 20.0, &usage)
         .await?;
@@ -122,7 +122,7 @@ async fn split_buckets_persist_without_losing_totals_or_availability() -> anyhow
             observed_ms
         );
     }
-    let until = bucket + 2 * super::ENERGY_BUCKET_MILLISECONDS;
+    let until = bucket + 2 * crate::rates::ENERGY_POINT_MS;
     assert_eq!(store.energy_totals(bucket, until).await?[0].energy_mwh, 4.0);
     // The rewritten partial bucket mixes unavailable and measured intervals.
     store

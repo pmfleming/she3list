@@ -1,5 +1,5 @@
-//! The resource history in the daemon's database. Only unfinished buckets live in
-//! memory. The service holds the history's lock for as long as anything is written, so
+//! The resource history in the daemon's database. Only unfinished buckets, and finished
+//! ones that wait for others to be stored with, live in memory. The service holds the history's lock for as long as anything is written, so
 //! writes, queries and the final save follow each other.
 use std::{
     collections::{HashMap, VecDeque},
@@ -13,6 +13,7 @@ use crate::{
     metrics::{available_label, merge_label, rounded},
     model::{ResourceHistoryPoint, ResourceUsage},
     persistence::{self, Storage},
+    rates::{BACKGROUND_POINT_MS, BACKGROUND_WAIT_MS, ENERGY_POINT_MS, Rate},
 };
 
 mod aggregate;
@@ -22,9 +23,7 @@ mod storage;
 pub mod summary;
 use aggregate::PendingPoint;
 
-const BUCKET_MILLISECONDS: u64 = 15_000;
 const RETENTION_MILLISECONDS: u64 = 24 * 60 * 60 * 1000;
-const ENERGY_BUCKET_MILLISECONDS: u64 = 60_000;
 const ENERGY_RETENTION_MILLISECONDS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Buckets in one transaction. A point takes 1 to 4 KB, so this is 2 MB at most, which
 /// leaves most of the store's 4 s to a slow disk. An ordinary pass has a few hundred.
@@ -86,13 +85,26 @@ fn unavailable_for_reading(error: ReadError) -> anyhow::Error {
 struct PendingBuckets {
     resources: HashMap<String, PendingPoint>,
     energy: HashMap<String, PendingEnergy>,
+    /// The last minute in which somebody watched, counted since 1970. What is left of it
+    /// is still kept finely, so within a minute the points only ever become finer.
+    watched: Option<u64>,
 }
 
 /// A finished bucket of one application.
 #[derive(Debug, Clone)]
 enum Bucket {
-    Resources(String, Box<ResourceHistoryPoint>),
+    Resources(String, Box<ResourceHistoryPoint>, Rate),
     Energy(String, EnergyHistoryPoint),
+}
+
+impl Bucket {
+    fn begins(&self) -> u64 {
+        let (end, duration) = match self {
+            Self::Resources(_, point, _) => (point.timestamp_ms, point.duration_ms),
+            Self::Energy(_, point) => (point.timestamp_ms, ENERGY_POINT_MS),
+        };
+        end.saturating_sub(duration)
+    }
 }
 
 /// The service's resource history. Without its database sampling continues without
@@ -100,7 +112,8 @@ enum Bucket {
 pub struct History {
     storage: Arc<Storage>,
     pending: PendingBuckets,
-    /// Finished and not stored yet, oldest first. Empty unless a write failed.
+    /// Finished and not stored yet, oldest first: for a while if nobody watches, and
+    /// longer if a write failed.
     finished: VecDeque<Bucket>,
     sending: Option<Sending>,
 }
@@ -123,15 +136,17 @@ impl History {
         }
     }
 
-    /// Take in a sampling pass and store the buckets it completes. Without the database
-    /// the pass is not recorded: the history has a gap there.
+    /// Take in a sampling pass, and store the buckets it completes at once or, if nobody
+    /// watches, when they are [`BACKGROUND_WAIT_MS`] old. Without the database the pass is
+    /// not recorded: the history has a gap there.
     ///
     /// Nothing is lost or counted twice if this fails or is dropped half-way: what was
     /// completed is stored first the next time.
-    pub async fn record_batch<'a>(
+    pub(crate) async fn record_batch<'a>(
         &mut self,
         timestamp_ms: u64,
         duration_seconds: f64,
+        rate: Rate,
         samples: impl IntoIterator<Item = (&'a str, &'a ResourceUsage)>,
     ) -> anyhow::Result<()> {
         if self.storage.ready().is_err() || !duration_seconds.is_finite() || duration_seconds <= 0.0
@@ -140,14 +155,29 @@ impl History {
         }
         storage::timestamp(timestamp_ms)?;
         // While old buckets cannot be stored, no new ones pile up behind them.
-        self.save().await?;
+        self.save_if_due(timestamp_ms, rate).await?;
         self.pending.flush_expired(timestamp_ms, &mut self.finished);
         let duration_ms = (duration_seconds * 1000.0).round().max(1.0) as u64;
+        let pass = Pass {
+            end_ms: timestamp_ms,
+            duration_ms,
+            rate,
+        };
         for (id, usage) in samples {
-            self.pending
-                .record(id, timestamp_ms, duration_ms, usage, &mut self.finished);
+            self.pending.record(id, &pass, usage, &mut self.finished);
         }
-        self.save().await
+        if rate == Rate::Watched {
+            self.pending.watched = Some(minute(timestamp_ms));
+        }
+        self.save_if_due(timestamp_ms, rate).await
+    }
+
+    async fn save_if_due(&mut self, now: u64, rate: Rate) -> anyhow::Result<()> {
+        let old = |bucket: &Bucket| now.abs_diff(bucket.begins()) >= BACKGROUND_WAIT_MS;
+        if rate == Rate::Watched || self.sending.is_some() || self.finished.iter().any(old) {
+            self.save().await?;
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -158,7 +188,8 @@ impl History {
         duration_seconds: f64,
         usage: &ResourceUsage,
     ) -> anyhow::Result<()> {
-        self.record_batch(timestamp_ms, duration_seconds, [(id, usage)])
+        let samples = [(id, usage)];
+        self.record_batch(timestamp_ms, duration_seconds, Rate::Watched, samples)
             .await
     }
 
@@ -210,7 +241,7 @@ impl History {
         self.save().await
     }
 
-    /// Periodic maintenance. The final save also stores buckets that are not full.
+    /// Store what is complete now. The final save also stores buckets that are not full.
     pub async fn flush(&mut self, final_save: bool) -> anyhow::Result<()> {
         if self.storage.ready().is_err() {
             return Ok(());
@@ -266,10 +297,7 @@ impl History {
         let now = now_milliseconds();
         let mut totals = storage::energy_totals(&self.storage, since_ms, until_ms, now).await?;
         for (id, point) in &self.pending.energy {
-            if point
-                .timestamp_ms
-                .saturating_add(ENERGY_BUCKET_MILLISECONDS)
-                >= since_ms
+            if point.timestamp_ms.saturating_add(ENERGY_POINT_MS) >= since_ms
                 && point.timestamp_ms <= until_ms
             {
                 totals.entry(id.clone()).or_default().add(
@@ -308,7 +336,7 @@ impl History {
         self.finished.extend(
             points
                 .into_iter()
-                .map(|point| Bucket::Resources(id.clone(), Box::new(point))),
+                .map(|point| Bucket::Resources(id.clone(), Box::new(point), Rate::Watched)),
         );
         self.save().await
     }
@@ -325,19 +353,38 @@ fn refused(error: &WriteError) -> bool {
     )
 }
 
+/// One reading of all applications.
+struct Pass {
+    end_ms: u64,
+    duration_ms: u64,
+    rate: Rate,
+}
+
+fn minute(time_ms: u64) -> u64 {
+    time_ms / BACKGROUND_POINT_MS
+}
+
+impl PendingPoint {
+    /// When it is complete.
+    fn full_ms(&self) -> u64 {
+        self.timestamp_ms.saturating_add(self.rate.point_ms())
+    }
+
+    fn into_bucket(self, id: String) -> Option<Bucket> {
+        let rate = self.rate;
+        let point = Box::new(self.finish()?);
+        Some(Bucket::Resources(id, point, rate))
+    }
+}
+
 impl PendingBuckets {
     fn flush_expired(&mut self, now: u64, finished: &mut VecDeque<Bucket>) {
-        for (id, pending) in self
-            .resources
-            .extract_if(|_, p| p.timestamp_ms.saturating_add(BUCKET_MILLISECONDS) <= now)
-        {
-            if let Some(point) = pending.finish() {
-                finished.push_back(Bucket::Resources(id, Box::new(point)));
-            }
+        for (id, pending) in self.resources.extract_if(|_, p| p.full_ms() <= now) {
+            finished.extend(pending.into_bucket(id));
         }
         for (id, pending) in self
             .energy
-            .extract_if(|_, p| p.timestamp_ms.saturating_add(ENERGY_BUCKET_MILLISECONDS) <= now)
+            .extract_if(|_, p| p.timestamp_ms.saturating_add(ENERGY_POINT_MS) <= now)
         {
             finished.push_back(Bucket::Energy(id, pending.finish()));
         }
@@ -346,12 +393,16 @@ impl PendingBuckets {
     fn record(
         &mut self,
         id: &str,
-        timestamp_ms: u64,
-        duration_ms: u64,
+        pass: &Pass,
         usage: &ResourceUsage,
         finished: &mut VecDeque<Bucket>,
     ) {
-        let energy_start = timestamp_ms - timestamp_ms % ENERGY_BUCKET_MILLISECONDS;
+        let &Pass {
+            end_ms: timestamp_ms,
+            duration_ms,
+            rate,
+        } = pass;
+        let energy_start = timestamp_ms - timestamp_ms % ENERGY_POINT_MS;
         if self
             .energy
             .get(id)
@@ -370,23 +421,27 @@ impl PendingBuckets {
         let sample_start = timestamp_ms.saturating_sub(duration_ms);
         let mut start = sample_start.max(timestamp_ms.saturating_sub(RETENTION_MILLISECONDS));
         while start < timestamp_ms {
-            let bucket_start = start - start % BUCKET_MILLISECONDS;
-            let end = timestamp_ms.min(bucket_start.saturating_add(BUCKET_MILLISECONDS));
+            let rate = if self.watched == Some(minute(start)) {
+                Rate::Watched
+            } else {
+                rate
+            };
+            let bucket_start = start - start % rate.point_ms();
+            let end = timestamp_ms.min(bucket_start.saturating_add(rate.point_ms()));
             // A discontinuous sample starts a new bucket.
             self.finish_resource(id, finished, |p| {
                 p.timestamp_ms != bucket_start || p.end_ms != start
             });
             let pending = self.resources.entry(id.to_owned()).or_default();
             pending.timestamp_ms = bucket_start;
+            pending.rate = rate;
             pending.add(usage, start - sample_start..end - sample_start, duration_ms);
             pending.end_ms = end;
             start = end;
         }
         // Commit this target's bucket when it ends exactly at the sample.
         // Other expired targets were drained once at the start of the batch.
-        self.finish_resource(id, finished, |p| {
-            p.timestamp_ms.saturating_add(BUCKET_MILLISECONDS) <= timestamp_ms
-        });
+        self.finish_resource(id, finished, |p| p.full_ms() <= timestamp_ms);
     }
 
     /// Move a target's pending resource bucket to `finished` when `done`.
@@ -397,9 +452,9 @@ impl PendingBuckets {
         done: impl FnOnce(&PendingPoint) -> bool,
     ) {
         if self.resources.get(id).is_some_and(done)
-            && let Some(point) = self.resources.remove(id).and_then(PendingPoint::finish)
+            && let Some(pending) = self.resources.remove(id)
         {
-            finished.push_back(Bucket::Resources(id.to_owned(), Box::new(point)));
+            finished.extend(pending.into_bucket(id.to_owned()));
         }
     }
 }
@@ -414,7 +469,7 @@ impl PendingEnergy {
     }
     fn finish(self) -> EnergyHistoryPoint {
         EnergyHistoryPoint {
-            timestamp_ms: self.timestamp_ms.saturating_add(ENERGY_BUCKET_MILLISECONDS),
+            timestamp_ms: self.timestamp_ms.saturating_add(ENERGY_POINT_MS),
             energy_mwh: rounded(self.energy_mwh, 4),
             energy_source: available_label(self.energy_source),
             energy_confidence: available_label(self.energy_confidence),
@@ -435,6 +490,8 @@ pub fn now_milliseconds() -> u64 {
 mod measure_tests;
 #[cfg(test)]
 mod persistence_tests;
+#[cfg(test)]
+mod rate_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]

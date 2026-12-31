@@ -1,6 +1,7 @@
 //! Native sockets against the actual daemon OS process and isolated desktop fixtures.
 use crate::support::{self, Session};
 use anyhow::{Context, Result, ensure};
+use app_api::stream;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use tokio::{
@@ -375,4 +376,52 @@ async fn socket_dispatch_owner_cleanup_and_real_process_crash_are_isolated() -> 
     drop(fresh);
     drop(b);
     session.shutdown().await
+}
+
+async fn watch(peer: &mut Peer) -> Result<String> {
+    let request = json!({"op": "subscribe", "streams": [stream::RESOURCES]});
+    let reply = peer.request(request).await?;
+    let id = &reply["data"]["subscription"]["id"];
+    let first = peer.event(stream::RESOURCES).await?;
+    assert_eq!(first["event"], "subscribed");
+    Ok(id.as_str().context("subscription ID")?.into())
+}
+
+/// The number of the next reading.
+async fn reading(peer: &mut Peer) -> Result<u64> {
+    let event = peer.event(stream::RESOURCES).await?;
+    assert_eq!(event["event"], "changed");
+    event["data"]["revision"].as_u64().context("revision")
+}
+
+/// A panel that shows the usage hears of every reading. When it goes without a word, or
+/// cancels, the daemon goes back to reading once a minute.
+#[tokio::test]
+async fn the_usage_is_read_often_only_while_a_watcher_is_connected() -> Result<()> {
+    const PAUSE: Duration = Duration::from_secs(7);
+    let session = Session::start(true).await?;
+    // The start asked for something, and that counts for 15 s.
+    sleep(Duration::from_secs(16)).await;
+    let mut panel = Peer::open(&session).await?;
+    watch(&mut panel).await?;
+    let first = reading(&mut panel).await?;
+    assert_eq!(reading(&mut panel).await?, first + 1);
+    let last = reading(&mut panel).await?;
+    drop(panel);
+    sleep(PAUSE).await;
+
+    // One reading may have been under way, and whoever comes gets a new one at once.
+    let mut panel = Peer::open(&session).await?;
+    let id = watch(&mut panel).await?;
+    let next = reading(&mut panel).await?;
+    assert!(next <= last + 2, "{last}, then {next}");
+    let last = reading(&mut panel).await?;
+    let cancelled = json!({"op": "cancel", "request_id": id});
+    let cancelled = panel.request(cancelled).await?;
+    ensure!(cancelled["ok"] == true, "{cancelled}");
+    sleep(PAUSE).await;
+    watch(&mut panel).await?;
+    let next = reading(&mut panel).await?;
+    assert!(next <= last + 2, "{last}, then {next}");
+    Ok(())
 }

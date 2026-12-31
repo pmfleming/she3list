@@ -61,7 +61,12 @@ pub fn event_contract_fixture() -> Value {
             Event::subscribed(stream, id, data).into_value(),
         );
     }
-    for stream in [stream::APPLICATIONS, stream::WINDOWS, stream::CATALOG] {
+    for stream in [
+        stream::APPLICATIONS,
+        stream::WINDOWS,
+        stream::CATALOG,
+        stream::RESOURCES,
+    ] {
         fixture.insert(
             stream.into(),
             Event::changed(stream, id, u64::MAX - 42).into_value(),

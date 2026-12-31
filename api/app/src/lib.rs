@@ -128,6 +128,11 @@ pub mod stream {
     pub const OPERATION: &str = "applications.operation";
     pub const CATALOG: &str = "applications.catalog.changed";
     pub const PERSISTENCE: &str = "applications.persistence.changed";
+    /// The usage of the applications was read again. Whoever is subscribed to this one
+    /// **watches**: the daemon reads every two seconds and keeps the history finely for
+    /// as long as at least one subscription lives. So subscribe when the usage becomes
+    /// visible, and cancel when it no longer is. The end of the connection cancels too.
+    pub const RESOURCES: &str = "applications.resources.changed";
 }
 
 pub const STREAMS: &[&str] = &[
@@ -136,6 +141,7 @@ pub const STREAMS: &[&str] = &[
     stream::OPERATION,
     stream::PERSISTENCE,
     stream::CATALOG,
+    stream::RESOURCES,
 ];
 
 /// Opaque revisions cross JSON into JavaScript; retain exact integer round trips.

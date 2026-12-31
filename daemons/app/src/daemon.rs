@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use shelllist_daemon_core::persistence::PersistenceData;
 use shelllist_daemon_tokio::{EventEmitter, OwnedTaskRegistry, directed_emitter};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use zbus::{connection, message::Header, object_server::SignalEmitter};
 
 use app_api::{
@@ -204,6 +204,7 @@ struct Selected {
     operation: bool,
     catalog: bool,
     persistence: bool,
+    resources: bool,
 }
 
 fn selected_streams(streams: &[String]) -> Result<Selected, &str> {
@@ -220,6 +221,7 @@ fn selected_streams(streams: &[String]) -> Result<Selected, &str> {
         operation: has(stream::OPERATION),
         catalog: has(stream::CATALOG),
         persistence: has(stream::PERSISTENCE),
+        resources: has(stream::RESOURCES),
     })
 }
 
@@ -235,6 +237,9 @@ async fn forward_events(
     // The state as it is now counts as a change: whoever subscribes hears it at once.
     let mut persistence = applications.subscribe_persistence();
     persistence.mark_changed();
+    // Whoever holds this counts as watching. It goes with this task: when the subscription
+    // is cancelled, when the connection ends, and when the daemon does.
+    let mut readings = selected.resources.then(|| applications.watch_resources());
     let mut previous = applications.revisions().await;
     for (stream, enabled) in [
         (stream::APPLICATIONS, selected.applications),
@@ -242,6 +247,7 @@ async fn forward_events(
         (stream::OPERATION, selected.operation),
         (stream::CATALOG, selected.catalog),
         (stream::PERSISTENCE, selected.persistence),
+        (stream::RESOURCES, selected.resources),
     ] {
         if enabled {
             emit(
@@ -277,6 +283,13 @@ async fn forward_events(
                 };
                 emit(&emitter, Event::persistence(&subscription_id, data)).await;
             }
+            reading = next_reading(&mut readings) => {
+                emit(
+                    &emitter,
+                    Event::changed(stream::RESOURCES, &subscription_id, reading),
+                )
+                .await;
+            }
             operation = operations.recv(), if selected.operation => {
                 match operation {
                     Ok(operation) => {
@@ -294,6 +307,16 @@ async fn forward_events(
             }
         }
     }
+}
+
+/// The number of the next reading. Never, for a subscription that does not watch.
+async fn next_reading(readings: &mut Option<watch::Receiver<u64>>) -> u64 {
+    if let Some(readings) = readings
+        && readings.changed().await.is_ok()
+    {
+        return *readings.borrow_and_update();
+    }
+    std::future::pending().await
 }
 
 fn revisions(state: StateRevision) -> SubscribedData {

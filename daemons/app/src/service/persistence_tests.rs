@@ -9,6 +9,7 @@ use crate::{
         Databases,
         testing::{Fault, Faults, LONG, config},
     },
+    rates::Rate,
     software::Cache,
 };
 use serde_json::{Value, json};
@@ -108,7 +109,10 @@ impl Daemon {
         let mut history = self.service.history.lock().await;
         let usage = ResourceUsage::default();
         let samples = [(EDITOR, &usage)];
-        history.record_batch(now, 1.0, samples).await.unwrap();
+        history
+            .record_batch(now, 1.0, Rate::Watched, samples)
+            .await
+            .unwrap();
     }
 
     /// How many points the history has, or its error.

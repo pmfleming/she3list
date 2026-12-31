@@ -18,6 +18,7 @@ mod ownership;
 mod persistence;
 mod platform;
 mod process;
+mod rates;
 pub mod resources;
 pub mod service;
 pub mod settings;

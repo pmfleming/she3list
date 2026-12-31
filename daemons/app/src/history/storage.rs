@@ -10,6 +10,7 @@ use super::{
 use crate::{
     metrics::{merge_label, rounded},
     persistence::Storage,
+    rates::Rate,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -50,9 +51,10 @@ pub(super) async fn plan(storage: &Storage, buckets: &[Bucket]) -> Result<Plan> 
     let mut statements = Vec::with_capacity(buckets.len() + targets.len());
     for bucket in buckets {
         match bucket {
-            Bucket::Resources(id, point) => {
+            Bucket::Resources(id, point, rate) => {
                 let target = targets.get_mut(id).context("a planned application")?;
-                statements.extend(put_point(id, (**point).clone(), target, &mut points)?);
+                let point = (**point).clone();
+                statements.extend(put_point(id, point, *rate, target, &mut points)?);
             }
             Bucket::Energy(id, point) => {
                 statements.push(put_energy(id, point, &mut energy)?);
@@ -110,7 +112,7 @@ async fn targets(storage: &Storage, buckets: &[Bucket]) -> Result<HashMap<String
     let mut ids: Vec<&String> = buckets
         .iter()
         .filter_map(|bucket| match bucket {
-            Bucket::Resources(id, _) => Some(id),
+            Bucket::Resources(id, ..) => Some(id),
             Bucket::Energy(..) => None,
         })
         .collect();
@@ -140,10 +142,15 @@ async fn targets(storage: &Storage, buckets: &[Bucket]) -> Result<HashMap<String
         .collect())
 }
 
-/// The point that ends where this one begins, if both are pieces of one bucket.
-fn piece_before(point: &ResourceHistoryPoint) -> Option<u64> {
-    let end = point.timestamp_ms.saturating_sub(point.duration_ms);
-    aggregate::in_one_bucket(end, point.timestamp_ms).then_some(end)
+fn begins(point: &ResourceHistoryPoint) -> u64 {
+    point.timestamp_ms.saturating_sub(point.duration_ms)
+}
+
+/// Where a point ends that is the piece of this one's bucket before it, if there is one.
+fn piece_before(point: &ResourceHistoryPoint, rate: Rate) -> Option<u64> {
+    let end = begins(point);
+    let inside = !end.is_multiple_of(rate.point_ms());
+    (inside && aggregate::in_one_bucket(end, point.timestamp_ms, rate)).then_some(end)
 }
 
 /// Every stored row that these buckets change. An ordinary pass only adds points, and
@@ -160,9 +167,9 @@ async fn stored(
     let mut wanted = Vec::new();
     for bucket in buckets {
         match bucket {
-            Bucket::Resources(id, point) => {
+            Bucket::Resources(id, point, rate) => {
                 let latest = targets.get(id).and_then(|target| target.latest);
-                let times = [Some(point.timestamp_ms), piece_before(point)];
+                let times = [Some(point.timestamp_ms), piece_before(point, *rate)];
                 for time in times.into_iter().flatten() {
                     if latest.is_some_and(|latest| time <= latest) {
                         keys.push((id.clone(), time));
@@ -214,6 +221,7 @@ async fn stored(
 fn put_point(
     id: &str,
     mut point: ResourceHistoryPoint,
+    rate: Rate,
     target: &mut Target,
     known: &mut HashMap<Key, ResourceHistoryPoint>,
 ) -> Result<Vec<Statement>> {
@@ -221,8 +229,13 @@ fn put_point(
     let mut rewrite = target
         .latest
         .is_some_and(|latest| point.timestamp_ms <= latest);
-    let before = piece_before(&point).and_then(|end| known.remove(&(id.to_owned(), end)));
-    if let Some(before) = before {
+    // One that began before this bucket was kept at the other rate, and stays as it is.
+    let same_bucket = |before: &ResourceHistoryPoint| {
+        aggregate::in_one_bucket(begins(before), point.timestamp_ms, rate)
+    };
+    let before = piece_before(&point, rate).map(|end| (id.to_owned(), end));
+    let before = before.filter(|key| known.get(key).is_some_and(same_bucket));
+    if let Some(before) = before.and_then(|key| known.remove(&key)) {
         statements.push(sql!(
             "DELETE FROM apphistory__resource_points WHERE target_id=?1 AND timestamp_ms=?2",
             id,

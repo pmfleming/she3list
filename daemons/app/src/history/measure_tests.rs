@@ -4,7 +4,7 @@
 //! cargo test --profile store -p app-daemon --lib measure_recording -- --ignored --nocapture
 //! ```
 use super::{History, now_milliseconds};
-use crate::{model::ResourceUsage, persistence::testing::Fixture};
+use crate::{model::ResourceUsage, persistence::testing::Fixture, rates::Rate};
 use std::{fs, sync::Arc, time::Instant};
 
 const APPLICATIONS: u64 = 40;
@@ -46,7 +46,7 @@ fn spent() -> (u64, u64) {
     (written.unwrap().parse().unwrap(), ticks(12) + ticks(13))
 }
 
-async fn hours(name: &str, step_ms: u64, hours: u64) {
+async fn hours(name: &str, step_ms: u64, hours: u64, rate: Rate) {
     let fixture = Fixture::new().await;
     let mut history = History::new(Arc::clone(&fixture.storage));
     // Passes do not begin with the minute.
@@ -59,10 +59,18 @@ async fn hours(name: &str, step_ms: u64, hours: u64) {
         time += step_ms;
         pass += 1;
         let samples: Vec<_> = (0..APPLICATIONS)
-            .map(|it| (format!("org.example.App{it:02}.desktop"), usage(it, pass, seconds)))
+            .map(|it| {
+                (
+                    format!("org.example.App{it:02}.desktop"),
+                    usage(it, pass, seconds),
+                )
+            })
             .collect();
         let samples = samples.iter().map(|(id, usage)| (id.as_str(), usage));
-        history.record_batch(time, seconds, samples).await.unwrap();
+        history
+            .record_batch(time, seconds, rate, samples)
+            .await
+            .unwrap();
     }
     let (bytes_after, ticks_after) = spent();
     let writes = fixture.counts().committed;
@@ -84,17 +92,17 @@ async fn hours(name: &str, step_ms: u64, hours: u64) {
 #[tokio::test]
 #[ignore = "measures"]
 async fn measure_recording_slowly() {
-    hours("nobody looks", 60_000, 1).await;
+    hours("nobody looks", 60_000, 1, Rate::Background).await;
 }
 
 #[tokio::test]
 #[ignore = "measures"]
 async fn measure_recording_quickly() {
-    hours("somebody looks", 2_000, 1).await;
+    hours("somebody looks", 2_000, 1, Rate::Watched).await;
 }
 
 #[tokio::test]
 #[ignore = "measures"]
 async fn measure_recording_a_day() {
-    hours("nobody looks", 60_000, 23).await;
+    hours("nobody looks", 60_000, 23, Rate::Background).await;
 }

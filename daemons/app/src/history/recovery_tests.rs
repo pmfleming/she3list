@@ -1,8 +1,6 @@
-use super::{
-    ENERGY_BUCKET_MILLISECONDS, History, RETENTION_MILLISECONDS, ResourceUsage, cursor,
-    now_milliseconds,
-};
+use super::{History, RETENTION_MILLISECONDS, ResourceUsage, cursor, now_milliseconds};
 use crate::persistence::testing::Fixture;
+use crate::rates::ENERGY_POINT_MS;
 
 fn usage(cpu: f64, energy: f64) -> ResourceUsage {
     let mut usage = ResourceUsage::default();
@@ -121,7 +119,7 @@ fn cursors_preserve_escaped_targets_and_name_one_kept_point() -> anyhow::Result<
 #[tokio::test]
 async fn cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backfills()
 -> anyhow::Result<()> {
-    let t = now_milliseconds() / ENERGY_BUCKET_MILLISECONDS * ENERGY_BUCKET_MILLISECONDS - 120_000;
+    let t = now_milliseconds() / ENERGY_POINT_MS * ENERGY_POINT_MS - 120_000;
     let fixture = Fixture::new().await;
     let mut store = History::new(fixture.storage.clone());
     store

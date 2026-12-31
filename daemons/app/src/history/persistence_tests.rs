@@ -1,18 +1,18 @@
 use super::{
-    BATCH_BUCKETS, BUCKET_MILLISECONDS, Bucket, ENERGY_BUCKET_MILLISECONDS,
-    ENERGY_RETENTION_MILLISECONDS, EnergyHistoryPoint, History, RETENTION_MILLISECONDS,
-    now_milliseconds, storage, summary,
+    BATCH_BUCKETS, Bucket, ENERGY_RETENTION_MILLISECONDS, EnergyHistoryPoint, History,
+    RETENTION_MILLISECONDS, now_milliseconds, storage, summary,
 };
 use crate::{
     model::{HistoricalResourceUsage, ResourceAvailability, ResourceHistoryPoint, ResourceUsage},
     persistence::testing::{Fault, Faults, Fixture, LONG, config},
+    rates::{ENERGY_POINT_MS, Rate, WATCHED_POINT_MS},
 };
 use std::{sync::Arc, time::Duration};
 
 fn point(timestamp_ms: u64) -> ResourceHistoryPoint {
     ResourceHistoryPoint {
         timestamp_ms,
-        duration_ms: BUCKET_MILLISECONDS,
+        duration_ms: WATCHED_POINT_MS,
         resources: HistoricalResourceUsage {
             availability: Some(ResourceAvailability {
                 cpu: true,
@@ -56,8 +56,8 @@ fn written(fixture: &Fixture) -> u64 {
 async fn append_is_incremental_idle_flush_does_not_write_and_restart_does_not_load_points()
 -> anyhow::Result<()> {
     let (fixture, mut store) = history().await;
-    let end = now_milliseconds() / BUCKET_MILLISECONDS * BUCKET_MILLISECONDS;
-    let earlier = (0..1000).map(|i| point(end - (1000 - i) * BUCKET_MILLISECONDS));
+    let end = now_milliseconds() / WATCHED_POINT_MS * WATCHED_POINT_MS;
+    let earlier = (0..1000).map(|i| point(end - (1000 - i) * WATCHED_POINT_MS));
     store.insert_points("app".into(), earlier).await?;
     let before = written(&fixture);
     assert_eq!(before, 2, "1000 points are two transactions");
@@ -85,7 +85,7 @@ async fn append_is_incremental_idle_flush_does_not_write_and_restart_does_not_lo
 #[tokio::test]
 async fn a_failed_write_loses_nothing_and_its_retry_does_not_double_count() -> anyhow::Result<()> {
     let (fixture, mut store) = history().await;
-    let t = (now_milliseconds() / ENERGY_BUCKET_MILLISECONDS + 2) * ENERGY_BUCKET_MILLISECONDS;
+    let t = (now_milliseconds() / ENERGY_POINT_MS + 2) * ENERGY_POINT_MS;
     store.record("app", t + 1000, 1.0, &usage()).await?;
     fixture.faults.once(Fault::Write);
     assert!(store.flush(true).await.is_err());
@@ -174,7 +174,9 @@ async fn a_gap_of_hours_is_stored_in_small_transactions() -> anyhow::Result<()> 
     let apps = ["one", "two", "three"];
     let samples = apps.map(|id| (id, &usage));
     let seconds = f64::from(hours * 3600);
-    store.record_batch(end, seconds, samples).await?;
+    store
+        .record_batch(end, seconds, Rate::Watched, samples)
+        .await?;
     let buckets = u64::from(hours) * 240;
     let expected = (buckets * 3).div_ceil(BATCH_BUCKETS as u64);
     assert_eq!(written(&fixture), expected);
@@ -291,14 +293,17 @@ async fn retention_deletes_resource_and_energy_rows_that_are_too_old() -> anyhow
         Bucket::Resources(
             "gone".into(),
             Box::new(point(now - RETENTION_MILLISECONDS - 1)),
+            Rate::Watched,
         ),
         Bucket::Resources(
             "app".into(),
             Box::new(point(now - RETENTION_MILLISECONDS - 1)),
+            Rate::Watched,
         ),
         Bucket::Resources(
             "app".into(),
             Box::new(point(now - RETENTION_MILLISECONDS + 60_000)),
+            Rate::Watched,
         ),
     ]);
     // What is too old is not shown, whether it was deleted already or not.
@@ -483,13 +488,15 @@ async fn measure_the_history_after_a_day_held_up() -> anyhow::Result<()> {
         .collect();
     let samples = || apps.iter().map(|id| (id.as_str(), &usage));
     store
-        .record_batch(end - 86_400_000, 15.0, samples())
+        .record_batch(end - 86_400_000, 15.0, Rate::Watched, samples())
         .await?;
-    store.record_batch(end, 86_400.0, samples()).await?;
+    store
+        .record_batch(end, 86_400.0, Rate::Watched, samples())
+        .await?;
     fixture.storage.print_times("a day of ten applications");
     for pass in 1..=20 {
         store
-            .record_batch(end + pass * 15_000, 15.0, samples())
+            .record_batch(end + pass * 15_000, 15.0, Rate::Watched, samples())
             .await?;
     }
     fixture.storage.print_times("an ordinary pass");

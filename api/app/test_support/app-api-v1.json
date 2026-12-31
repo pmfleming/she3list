@@ -6378,6 +6378,66 @@
         ],
         "name": "applications.catalog.changed",
         "semantics": "invalidation"
+      },
+      {
+        "events": [
+          {
+            "data_schema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "properties": {
+                "catalog_revision": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "runtime_revision": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "settings_revision": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "window_revision": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "catalog_revision",
+                "window_revision",
+                "settings_revision",
+                "runtime_revision"
+              ],
+              "title": "SubscribedData",
+              "type": "object"
+            },
+            "name": "subscribed"
+          },
+          {
+            "data_schema": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "properties": {
+                "revision": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "revision"
+              ],
+              "title": "ChangedData",
+              "type": "object"
+            },
+            "name": "changed"
+          }
+        ],
+        "name": "applications.resources.changed",
+        "semantics": "invalidation"
       }
     ]
   },

@@ -23,6 +23,7 @@ use crate::{
         ApplicationEnergyOverview, ApplicationPage, ApplicationResourceHistory, OperationResult,
     },
     persistence::Databases,
+    rates::{ACTIVE_READING, BACKGROUND_READING, DEMAND, Rate},
     resources::{ResourceSampler, ResourceSnapshot},
     settings::{ApplicationSettings, SettingsStore},
 };
@@ -100,6 +101,8 @@ pub struct ApplicationService {
     launch_locks: StdMutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     resource_sampling: StdMutex<ResourceSamplingPolicy>,
     resource_demand_changed: Notify,
+    /// The number of the last reading, for those who watch: they are its receivers.
+    resource_readings: watch::Sender<u64>,
     resumes: watch::Sender<u64>,
     stopping: AtomicBool,
     stop: watch::Sender<bool>,
@@ -174,6 +177,7 @@ impl ApplicationService {
             launch_locks: StdMutex::new(HashMap::new()),
             resource_sampling: StdMutex::new(ResourceSamplingPolicy::default()),
             resource_demand_changed: Notify::new(),
+            resource_readings: watch::channel(0).0,
             resumes: watch::channel(0).0,
             stopping: AtomicBool::new(false),
             stop,
@@ -537,7 +541,26 @@ impl ApplicationService {
         self.resource_demand_changed.notify_one();
     }
 
+    /// Somebody watches the usage for as long as they keep this. They hear of every
+    /// reading.
+    pub(crate) fn watch_resources(&self) -> watch::Receiver<u64> {
+        let readings = self.resource_readings.subscribe();
+        self.resource_demand_changed.notify_one();
+        readings
+    }
+
+    fn recording_rate(&self) -> Rate {
+        if self.resource_readings.receiver_count() > 0 {
+            Rate::Watched
+        } else {
+            Rate::Background
+        }
+    }
+
     fn resource_sample_interval(&self, now: Instant) -> Duration {
+        if self.recording_rate() == Rate::Watched {
+            return ACTIVE_READING;
+        }
         self.resource_sampling
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -626,17 +649,6 @@ const ASKED_WAIT: Duration = Duration::from_secs(if cfg!(test) { 60 } else { 10 
 /// How long the end may take: after a write with an unknown outcome the database is opened
 /// again, and what is queued is finished.
 const CLOSING_WAIT: Duration = Duration::from_secs(5);
-const ACTIVE_RESOURCE_SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
-// Without a recent query, history/energy request or launch nobody watches the
-// live values. Cumulative CPU/IO/energy counters stay exact over a longer
-// interval: one sample is split across the 15 s history buckets it covers, and
-// matches the 60 s energy bucket, so the 30 m/2 h/24 h history views keep
-// continuous coverage. Point values (memory, open files) are taken once per
-// minute. Each sample costs page-table walks (smaps_rollup) and per-descriptor
-// procfs reads in every application process, so the idle rate dominates cost.
-const BACKGROUND_RESOURCE_SAMPLE_INTERVAL: Duration = Duration::from_secs(60);
-const RESOURCE_DEMAND_WINDOW: Duration = Duration::from_secs(15);
-const HISTORY_SAVE_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Default)]
 struct ResourceSamplingPolicy {
@@ -645,14 +657,14 @@ struct ResourceSamplingPolicy {
 
 impl ResourceSamplingPolicy {
     fn mark_demand(&mut self, now: Instant) {
-        self.active_until = Some(now + RESOURCE_DEMAND_WINDOW);
+        self.active_until = Some(now + DEMAND);
     }
 
     fn interval(&self, now: Instant) -> Duration {
         if self.active_until.is_some_and(|deadline| now < deadline) {
-            ACTIVE_RESOURCE_SAMPLE_INTERVAL
+            ACTIVE_READING
         } else {
-            BACKGROUND_RESOURCE_SAMPLE_INTERVAL
+            BACKGROUND_READING
         }
     }
 }
@@ -660,7 +672,6 @@ impl ResourceSamplingPolicy {
 async fn track_resources(service: std::sync::Weak<ApplicationService>) {
     let mut sampler = ResourceSampler::default();
     let mut last_sample = None;
-    let mut last_save = Instant::now();
     let Some(initial) = service.upgrade() else {
         return;
     };
@@ -681,11 +692,6 @@ async fn track_resources(service: std::sync::Weak<ApplicationService>) {
         }
         sample_resources(&service, &mut sampler).await;
         last_sample = Some(Instant::now());
-        if last_save.elapsed() >= HISTORY_SAVE_INTERVAL && !service.stopping.load(Ordering::Acquire)
-        {
-            service.save_history().await;
-            last_save = Instant::now();
-        }
     }
 }
 
@@ -783,6 +789,7 @@ async fn sample_resources(service: &ApplicationService, sampler: &mut ResourceSa
         .record_batch(
             now_milliseconds(),
             snapshot.interval_seconds(),
+            service.recording_rate(),
             samples.iter().map(|(id, usage)| (id.as_str(), usage)),
         )
         .await;
@@ -794,6 +801,9 @@ async fn sample_resources(service: &ApplicationService, sampler: &mut ResourceSa
     let changed = resources.runtime_revision() != snapshot.runtime_revision();
     *resources = snapshot;
     drop(resources);
+    service
+        .resource_readings
+        .send_modify(|reading| *reading += 1);
     if changed {
         service.publish_state().await;
     }

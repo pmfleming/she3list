@@ -133,9 +133,10 @@ impl Event<'static> {
             (stream::OPERATION, name) if status::ALL.contains(&name) => {
                 Data::Operation(serde_json::from_str(data)?)
             }
-            (stream::APPLICATIONS | stream::WINDOWS | stream::CATALOG, "changed") => {
-                Data::Changed(serde_json::from_str(data)?)
-            }
+            (
+                stream::APPLICATIONS | stream::WINDOWS | stream::CATALOG | stream::RESOURCES,
+                "changed",
+            ) => Data::Changed(serde_json::from_str(data)?),
             (stream::PERSISTENCE, "changed") => Data::Persistence(serde_json::from_str(data)?),
             _ => return Ok(None),
         };
