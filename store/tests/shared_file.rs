@@ -57,6 +57,12 @@ async fn snapshots_are_periodic_limited_and_verified() {
         .await;
         assert!(attempts.len() < 30, "{seen:?} {attempts:?}");
     }
+    // The interval is kept from above too. A busy machine may hold up one of
+    // them or two, but not most.
+    let started: Vec<i64> = attempts.into_iter().collect();
+    let mut apart: Vec<i64> = started.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    apart.sort_unstable();
+    assert!(apart[apart.len() / 2] < 5000, "{apart:?}");
     let stamps: Vec<i64> = seen
         .iter()
         .map(|path| {
