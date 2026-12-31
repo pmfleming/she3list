@@ -436,6 +436,41 @@ pub fn choice_now(request: Option<Request>, asked: bool, begun: Begun, file: Mai
     }
 }
 
+/// Which database the report of a replacement that was begun is about, compared
+/// with the one that is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum About {
+    /// The report does not say.
+    Unknown,
+    /// Exactly this one, unchanged.
+    This,
+    Another,
+}
+
+/// Whether a replacement that was begun is over, although it has not said so.
+/// `there`: there is a database. `placing`: the old one had gone, and the new one
+/// was about to be put in its place. `chosen`: a person had chosen it.
+#[contract(
+    id = "store.recovery.a_choice_is_for_one_database",
+    promise = "What a person has chosen for a database is over, and not carried out, once another one is there: one that somebody has put in its place, or the new one itself.",
+    statement = r#"
+        ∀ (placing : Bool) (about : recovery.About),
+          recovery.is_over true placing about true = .ok false → placing = false ∧ about = .This
+    "#,
+    tier = T4,
+)]
+pub fn is_over(there: bool, placing: bool, about: About, chosen: bool) -> bool {
+    if !there {
+        return false;
+    }
+    match about {
+        About::Another => true,
+        // Nobody can say that this is the one which he was asked about.
+        About::Unknown => placing || chosen,
+        About::This => placing,
+    }
+}
+
 /// Whether a process that has the file open must close it now, so that
 /// recovery can get the exclusive session lock.
 pub fn must_leave(marker: bool, file_replaced: bool) -> bool {
@@ -938,6 +973,24 @@ mod tests {
         for world in seen {
             assert!(world.damaged && !world.begun, "{world:?}");
             assert!(!world.at.contains(&At::Replacing) && !world.at.contains(&At::Using));
+        }
+    }
+
+    /// A replacement goes on if nothing is there, or exactly what it was about.
+    #[test]
+    fn a_choice_is_for_one_database() {
+        for about in [About::Unknown, About::This, About::Another] {
+            for placing in [false, true] {
+                for chosen in [false, true] {
+                    assert!(!is_over(false, placing, about, chosen));
+                    let goes_on = match about {
+                        About::This => !placing,
+                        About::Unknown => !placing && !chosen,
+                        About::Another => false,
+                    };
+                    assert_eq!(is_over(true, placing, about, chosen), !goes_on);
+                }
+            }
         }
     }
 

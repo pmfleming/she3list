@@ -4,10 +4,13 @@ use crate::{
     faults::{Fault, Faults},
 };
 use std::{
+    fmt,
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Write as _},
+    num::ParseIntError,
     os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
+    str::FromStr,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -206,6 +209,30 @@ impl Mark {
             identity: (meta.dev(), meta.ino()),
             length: meta.len(),
             modified: (meta.mtime(), meta.mtime_nsec()),
+        })
+    }
+}
+
+/// As a line of a record has it.
+impl fmt::Display for Mark {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (device, number) = self.identity;
+        let (seconds, rest) = self.modified;
+        let length = self.length;
+        write!(formatter, "{device} {number} {length} {seconds} {rest}")
+    }
+}
+
+impl FromStr for Mark {
+    type Err = ParseIntError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let mut parts = text.split(' ').chain(std::iter::repeat(""));
+        let mut next = || parts.next().unwrap_or_default();
+        Ok(Self {
+            identity: (next().parse()?, next().parse()?),
+            length: next().parse()?,
+            modified: (next().parse()?, next().parse()?),
         })
     }
 }

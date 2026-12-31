@@ -1047,3 +1047,124 @@ async fn nothing_is_deleted_through_a_link() {
         }
     }
 }
+
+/// All the ways to replace a database that a person can choose under one rule.
+fn replacements(copies: Copies) -> Vec<Request> {
+    let mut all = vec![Request::StartEmpty];
+    match copies {
+        Copies::Snapshots => all.push(Request::RestoreSnapshot),
+        Copies::AskEachTime => all.push(Request::DeleteAndStartEmpty),
+        Copies::OnlyDamaged | Copies::Never => {}
+    }
+    all
+}
+
+/// A person is asked about the database, chooses this, and the process dies
+/// while it does it.
+async fn chosen_and_killed(root: &Path, copies: Copies, request: Request, fault: Fault) {
+    let faults = Faults::default();
+    // Whatever was laid down, only a person may give up such a file.
+    faults.always(Fault::CheckPanics);
+    let mut config = config(root).with_faults(&faults);
+    (config.retry, config.poll) = (Duration::from_secs(60), Duration::from_secs(60));
+    let store = Store::start(config, alpha(copies));
+    let found = broken(&store, "alpha").await;
+    let promised = match request {
+        Request::StartEmpty => copies == Copies::Never,
+        _ => false,
+    };
+    assert_eq!(found.deletes, promised);
+    faults.always(fault);
+    let died = answer(&store, "alpha", found.found_ms, request).await;
+    assert!(died.is_err(), "{copies:?} {request:?} {fault:?}");
+    assert!(store.shutdown(SOON).await);
+}
+
+/// The process dies after a person has chosen, and somebody puts another
+/// database in the place of the one that he was asked about. The choice was not
+/// about that one, so he is asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_is_not_carried_out_on_another_file() {
+    let all = [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS);
+    for (copies, request) in
+        all.flat_map(|copies| replacements(copies).into_iter().map(move |r| (copies, r)))
+    {
+        for fault in [
+            Fault::RecoveryPanicsAtTheStart,
+            Fault::RecoveryPanicsHalfway,
+            Fault::RecoveryPanicsAtTheEnd,
+        ] {
+            let case = format!("{copies:?} {request:?} {fault:?}");
+            let root = tempfile::tempdir().unwrap();
+            with_secret(root.path(), copies).await;
+            let main = main_file(root.path());
+            if copies == Copies::Snapshots {
+                let store = start(root.path(), alpha(copies));
+                ready(&store, "alpha").await;
+                store.snapshot().await.result.unwrap();
+                assert!(store.shutdown(SOON).await);
+            }
+            chosen_and_killed(root.path(), copies, request, fault).await;
+            let aside = || {
+                let mut all = files_of(&main);
+                all.retain(|(path, _)| path.to_string_lossy().contains(".unreadable-"));
+                all
+            };
+            let earlier = aside();
+
+            // From a backup, say, and no better.
+            let other = tempfile::tempdir().unwrap();
+            with_secret(other.path(), copies).await;
+            damage_file(&main_file(other.path())).unwrap();
+            let theirs = std::fs::read(main_file(other.path())).unwrap();
+            std::fs::write(root.path().join("backup"), &theirs).unwrap();
+            for suffix in ["-wal", "-shm", "-tshm"] {
+                let _ = std::fs::remove_file(format!("{}{suffix}", main.display()));
+            }
+            std::fs::rename(root.path().join("backup"), &main).unwrap();
+            for number in 0..2 {
+                let store = start(root.path(), alpha(copies));
+                let namespace = store.namespace("alpha");
+                until("it is looked at", || {
+                    namespace.broken().is_some() || namespace.ready().is_ok()
+                })
+                .await;
+                assert!(namespace.broken().is_some(), "{case}, start {number}");
+                assert!(std::fs::read(&main).unwrap() == theirs, "{case}");
+                assert!(store.shutdown(SOON).await);
+            }
+
+            // What he chooses for this one is done to this one.
+            let store = start(root.path(), alpha(copies));
+            let request = *replacements(copies).last().unwrap();
+            choose(&store, "alpha", request).await;
+            if copies != Copies::Never {
+                for (path, contents) in earlier {
+                    assert!(std::fs::read(&path).unwrap() == contents, "{case}");
+                }
+            }
+            let record = store.health().last_recovery.unwrap();
+            assert_eq!(record.chosen, Some(request), "{case}");
+        }
+    }
+}
+
+/// The same file is still there, so what was chosen for it is finished.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_that_has_touched_nothing_is_finished() {
+    for copies in NO_SNAPSHOTS {
+        for request in replacements(copies) {
+            let case = format!("{copies:?} {request:?}");
+            let root = tempfile::tempdir().unwrap();
+            with_secret(root.path(), copies).await;
+            damage_file(&main_file(root.path())).unwrap();
+            let fault = Fault::RecoveryPanicsAtTheStart;
+            chosen_and_killed(root.path(), copies, request, fault).await;
+            let store = start(root.path(), alpha(copies));
+            let handle = ready(&store, "alpha").await;
+            assert!(bodies(&handle, "alpha").await.is_empty(), "{case}");
+            let record = store.health().last_recovery.unwrap();
+            assert_eq!(record.chosen, Some(request), "{case}");
+        }
+    }
+}

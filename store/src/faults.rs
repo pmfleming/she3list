@@ -17,6 +17,9 @@ pub enum Fault {
     PrepareBusy,
     /// Damage is met while a namespace is being prepared.
     PrepareErrs,
+    /// The process dies in a recovery that is written down and has not touched
+    /// anything yet.
+    RecoveryPanicsAtTheStart,
     /// The process dies in a recovery, when one of the old files was moved aside
     /// or deleted and the others were not.
     RecoveryPanicsBetweenFiles,
@@ -108,6 +111,7 @@ impl Faults {
         Err(match fault {
             Fault::CheckPanics
             | Fault::OpenPanics
+            | Fault::RecoveryPanicsAtTheStart
             | Fault::RecoveryPanicsHalfway
             | Fault::RecoveryPanicsAtTheEnd => panic!("{message}"),
             Fault::Damage | Fault::CheckErrs | Fault::PrepareErrs => {
