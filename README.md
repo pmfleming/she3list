@@ -15,8 +15,9 @@ the tools that check them. One Cargo workspace, one lock file, one Nix flake. MI
 ## Two rules
 
 **Name the package.** Cargo merges the features of all packages in one call. With
-`--workspace` a daemon can get features that only another one asked for, and the
-shell gets the daemons' tokio. Everything that is installed is built with `-p`.
+`--workspace` the shell gets the daemons' tokio, and the daemons get a `serde_json`
+that GPUI has set to another order of keys, which changes what they send. Everything
+is built and tested with `-p`, and never a daemon together with a crate from `ui/`.
 
 **No tokio under `ui/`.** The daemons use it, the shell does not. A test checks every
 crate there, new ones too.
@@ -74,8 +75,11 @@ them when it needs them. The proofs live in a repository of their own.
 export TV_LEDGER=… TV_PROOFS=… TV_ALLOWED_SIGNERS=…    # see lenses/tv/README.md
 nix develop -c target/debug/tv scan
 nix develop -c target/debug/tv prove
-nix develop -c target/debug/tv gate
+nix develop .#everything -c target/debug/tv gate
 ```
+
+`tv test` and `tv gate` run the tests of every package, one after the other. They need
+the shell called `everything`, which has the libraries of the daemons and of GPUI.
 
 ## Settings that belong to the whole workspace
 

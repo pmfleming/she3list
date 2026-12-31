@@ -166,51 +166,62 @@
             {
               pkgs,
               extraPackages ? [ ],
+              env ? { },
             }:
-            pkgs.mkShell {
-              packages =
-                framework.toolchain.packages
-                ++ (with pkgs; [
-                  binutils
-                  brightnessctl
-                  cargo-audit
-                  cargo-deny
-                  cargo-llvm-cov
-                  cargo-machete
-                  cargo-mutants
-                  cargo-shear
-                  clang
-                  dbus
-                  gawk
-                  git
-                  heaptrack
-                  jq
-                  just
-                  llvmPackages.libclang
-                  llvmPackages.llvm
-                  pipewire
-                  pkg-config
-                  python3
-                  python3Packages.diff-cover
-                  systemd
-                  util-linux
-                ])
-                ++ extraPackages;
-              LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
-              BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.stdenv.cc.libc.dev}/include";
-              LLVM_COV = "${pkgs.llvmPackages.llvm}/bin/llvm-cov";
-              LLVM_PROFDATA = "${pkgs.llvmPackages.llvm}/bin/llvm-profdata";
-              HYPRIDLE_TEST_BIN = lib.getExe' packages.bar-managedHypridle "hypridle";
-              LOCATION_GEOCLUE_AGENT = "${packages.bar-locationGeoclue}/libexec/geoclue-2.0/demos/agent";
-              RUST_BACKTRACE = "1";
-            };
+            pkgs.mkShell (
+              env
+              // {
+                packages =
+                  framework.toolchain.packages
+                  ++ (with pkgs; [
+                    binutils
+                    brightnessctl
+                    cargo-audit
+                    cargo-deny
+                    cargo-llvm-cov
+                    cargo-machete
+                    cargo-mutants
+                    cargo-shear
+                    clang
+                    dbus
+                    gawk
+                    git
+                    heaptrack
+                    jq
+                    just
+                    llvmPackages.libclang
+                    llvmPackages.llvm
+                    pipewire
+                    pkg-config
+                    python3
+                    python3Packages.diff-cover
+                    systemd
+                    util-linux
+                  ])
+                  ++ extraPackages;
+                LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+                BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.stdenv.cc.libc.dev}/include";
+                LLVM_COV = "${pkgs.llvmPackages.llvm}/bin/llvm-cov";
+                LLVM_PROFDATA = "${pkgs.llvmPackages.llvm}/bin/llvm-profdata";
+                HYPRIDLE_TEST_BIN = lib.getExe' packages.bar-managedHypridle "hypridle";
+                LOCATION_GEOCLUE_AGENT = "${packages.bar-locationGeoclue}/libexec/geoclue-2.0/demos/agent";
+                RUST_BACKTRACE = "1";
+              }
+            );
+          # The lens signs approvals with ssh-keygen, and so do its tests.
+          lens = [ pkgs.openssh ];
         in
         ui.devShells
         // {
           default = shell {
             inherit pkgs;
-            # The lens signs approvals with ssh-keygen, and so do its tests.
-            extraPackages = [ pkgs.openssh ];
+            extraPackages = lens;
+          };
+          # For `tv test` and `tv gate`, which run the tests of every package.
+          everything = shell {
+            inherit pkgs;
+            extraPackages = lens ++ ui.buildInputs;
+            env = ui.testEnv;
           };
           # The audio stack that bt-daemon is packaged and deployed with.
           bt = shell {

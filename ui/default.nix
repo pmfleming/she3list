@@ -69,22 +69,25 @@ let
     );
 
   tested =
-    pname: cargoPackages:
+    pname: cargoPackages: cargoTestFlags:
     buildRustPackage (
       common
       // testEnv
       // {
-        inherit pname cargoPackages;
+        inherit pname cargoPackages cargoTestFlags;
         # Only this profile optimises GPUI and nothing else.
         CARGO_PROFILE = "dev";
         nativeCheckInputs = [ pkgs.dbus ];
         installPhase = "touch $out";
       }
     );
-  tests = tested "she3list-ui-tests" crates;
+  tests = tested "she3list-ui-tests" crates [ ];
   selection = lib.concatMapStringsSep " " (name: "-p ${name}") crates;
 in
 {
+  # For a shell that can test the whole workspace.
+  inherit buildInputs testEnv;
+
   packages = {
     gallery = program "gallery" "gallery";
     shell = program "shell" "she3list";
@@ -92,12 +95,19 @@ in
 
   checks = {
     ui-tests = tests;
-    # zbus with the features of the daemons and of the shell merged, as a build of
-    # the whole workspace has it: neither side may notice the other.
-    ui-beside-daemons = tested "she3list-ui-beside-daemons" [
-      "platform"
-      "shelllist-daemon-tokio"
-    ];
+    # The shell's D-Bus with the features of the daemons merged into zbus, as a build
+    # of the whole workspace has it. The other way round it does not work: see
+    # "Never build both together" in README.md.
+    ui-beside-daemons =
+      tested "she3list-ui-beside-daemons"
+        [
+          "platform"
+          "shelllist-daemon-tokio"
+        ]
+        [
+          "--test"
+          "bus"
+        ];
     ui-clippy = craneLib.cargoClippy {
       pname = "she3list-ui";
       version = "0.1.0";

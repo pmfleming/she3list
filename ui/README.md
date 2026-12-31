@@ -87,6 +87,14 @@ So three rules for the workspace:
 3. The shell's zbus keeps `default-rt`: without tokio, it is the only runtime zbus
    has.
 
+### Never build both together
+
+GPUI turns on `preserve_order` in `serde_json`. In one Cargo call with a daemon it
+does so for the daemon too, whose messages then have their keys in another order.
+Tried on 31 December 2026: with `-p platform -p shelllist-daemon-tokio`, five tests of
+the framework fail that compare messages byte for byte. So a daemon and a crate from
+here never go into the same `cargo build` that is installed, nor `cargo test`.
+
 ## The gallery
 
 ```sh

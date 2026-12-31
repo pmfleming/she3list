@@ -5,7 +5,7 @@
 //! cargo test -p platform --test bus
 //!     zbus with its own runtime only
 //! cargo test -p platform -p shelllist-daemon-tokio --test bus
-//!     zbus with the features of every daemon merged in
+//!     zbus with the features of the daemons merged in
 //! ```
 
 use std::io::{BufRead as _, BufReader};
