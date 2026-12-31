@@ -1,6 +1,7 @@
 //! Real private D-Bus + Unix sockets; all NetworkManager work is scripted.
 mod probe;
 mod status;
+mod wire_text;
 use super::{
     Arc, DBUS_OBJECT_PATH, JsonlListener, JsonlSocketConfig, NmDaemonInterface, Result, Service,
 };
@@ -33,8 +34,20 @@ struct Rig {
 }
 impl Rig {
     fn new(script: impl IntoIterator<Item = Outcome>) -> Result<Self> {
+        Self::with(script, false)
+    }
+    /// With `vpn`, the one saved profile is a VPN.
+    fn with(script: impl IntoIterator<Item = Outcome>, vpn: bool) -> Result<Self> {
+        Self::on(TestBus::new()?, FakeNm::new(script, vpn)?)
+    }
+    /// With NetworkManager on the bus of the daemon, where its name has an owner.
+    fn on_one_bus(script: impl IntoIterator<Item = Outcome>) -> Result<Self> {
         let bus = TestBus::new()?;
-        let FakeNm { nm, state, peer } = FakeNm::new(script, false)?;
+        let fake = FakeNm::on_bus(&bus, script)?;
+        Self::on(bus, fake)
+    }
+    fn on(bus: TestBus, fake: FakeNm) -> Result<Self> {
+        let FakeNm { nm, state, peer } = fake;
         let fake = Fixture { state, _peer: peer };
         let handle = tokio::runtime::Handle::current();
         let runtime = crate::daemon_runtime::DaemonRuntime::start(nm, handle.clone())?;

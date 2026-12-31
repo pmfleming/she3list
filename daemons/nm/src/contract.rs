@@ -30,7 +30,7 @@ use crate::protocol::{Method, Stream};
     derive(serde::Deserialize),
     serde(bound(deserialize = "'de: 'static"))
 )]
-struct ShelllistContractFixture {
+pub(crate) struct ShelllistContractFixture {
     network: NetworkEntry,
     network_stream: Value,
     status_stream: Value,
@@ -51,7 +51,7 @@ fn print_fixture(fixture: &impl Serialize, key: &str) -> Result<()> {
     crate::output::print_api_data(key, fixture, "serialize contract fixture response")
 }
 
-fn method_contract_fixtures() -> Value {
+pub(crate) fn method_contract_fixtures() -> Value {
     let mut fixtures = serde_json::Map::new();
     for group in [
         registry_fixtures(),
@@ -554,7 +554,7 @@ fn contract_snapshot_metadata() -> NetworkSnapshotMetadata {
     }
 }
 
-fn shelllist_contract_fixture() -> ShelllistContractFixture {
+pub(crate) fn shelllist_contract_fixture() -> ShelllistContractFixture {
     let access_point = canonical_access_point(crate::model::NM_AP_SEC_KEY_MGMT_PSK, true);
     let profile = contract_profile();
     let network = network_from_production(access_point.clone(), vec![profile.clone()]);

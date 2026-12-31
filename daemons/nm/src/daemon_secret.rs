@@ -1263,3 +1263,75 @@ mod tests {
         }
     }
 }
+
+/// Prompts and their events without a NetworkManager that asks, for the test that
+/// records the exact text of every message.
+#[cfg(test)]
+pub(crate) mod recorded {
+    use super::{
+        ALLOW_INTERACTION, Arc, DaemonRuntime, OwnedObjectPath, PendingRegistration,
+        PendingSecretRequest, REQUEST_NEW, SecretPersistenceOutcome, emit_secret_cancelled,
+        emit_secret_persistence, emit_secret_requested, emit_secret_retired, register_pending,
+    };
+
+    const PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/1";
+
+    pub(crate) struct Prompt {
+        pub(crate) id: String,
+        _registration: PendingRegistration,
+    }
+
+    /// Asks `owners`. `persistent` says that NetworkManager keeps the secret,
+    /// `migration` that an agent kept it until now.
+    pub(crate) fn ask(
+        runtime: &Arc<DaemonRuntime>,
+        owners: Vec<String>,
+        setting: &str,
+        hints: &[&str],
+        persistent: bool,
+        migration: bool,
+    ) -> Prompt {
+        let path = OwnedObjectPath::try_from(PROFILE).unwrap();
+        let hints = hints.iter().map(ToString::to_string).collect();
+        let flags = ALLOW_INTERACTION | if persistent { 0 } else { REQUEST_NEW };
+        let mut request = PendingSecretRequest::new(path, setting, hints, flags);
+        if persistent {
+            request.policy.persistent.insert("psk".into());
+        }
+        request.policy.migration_required = migration;
+        request.save_supported = persistent && !migration;
+        let request = Arc::new(request);
+        let Ok((registration, _)) = register_pending(&request, owners) else {
+            panic!("the prompt was not registered");
+        };
+        emit_secret_requested(&Arc::downgrade(runtime), &request);
+        Prompt {
+            id: request.id.clone(),
+            _registration: registration,
+        }
+    }
+
+    /// The events that follow a prompt, in no particular order.
+    pub(crate) fn follow(runtime: &Arc<DaemonRuntime>) {
+        let weak = Arc::downgrade(runtime);
+        let path = OwnedObjectPath::try_from(PROFILE).unwrap();
+        let mut request = PendingSecretRequest::new(path, "vpn", Vec::new(), 0);
+        request.id = "secret-retired".into();
+        emit_secret_retired(&weak, &request);
+        request.deadline = std::time::Instant::now();
+        emit_secret_retired(&weak, &request);
+        emit_secret_cancelled(&weak, "secret-displaced");
+        super::emit_secret_event(
+            &weak,
+            "secret-delivered",
+            "delivered",
+            serde_json::json!({"request_id": "secret-delivered"}),
+        );
+        for outcome in [
+            SecretPersistenceOutcome::Stored,
+            SecretPersistenceOutcome::Failed("NetworkManager changed before saving".into()),
+        ] {
+            emit_secret_persistence(&weak, "secret-saved", PROFILE, outcome);
+        }
+    }
+}
