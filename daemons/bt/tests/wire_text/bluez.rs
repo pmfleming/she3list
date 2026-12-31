@@ -65,10 +65,20 @@ impl Held {
         self.forget();
         self.released.notify_waiters();
     }
+    pub fn answer(&self, method: &str) {
+        lock(&self.methods).retain(|it| *it != method);
+        self.released.notify_waiters();
+    }
     pub async fn pass(&self, method: &str) {
-        let released = self.released.notified();
-        if lock(&self.methods).contains(&method) {
-            lock(&self.calls).push(method.into());
+        let mut arrived = false;
+        loop {
+            let released = self.released.notified();
+            if !lock(&self.methods).contains(&method) {
+                return;
+            }
+            if !std::mem::replace(&mut arrived, true) {
+                lock(&self.calls).push(method.into());
+            }
             released.await;
         }
     }

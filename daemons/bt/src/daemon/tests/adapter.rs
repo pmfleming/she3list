@@ -58,7 +58,7 @@ fn backend(effects: &Arc<Effects>) -> Arc<dyn BluetoothBackend> {
 /// What a caller gets for a patch.
 pub(super) async fn update(backend: Arc<dyn BluetoothBackend>, params: Value) -> Value {
     let reply = match serde_json::from_value::<AdapterUpdate>(params) {
-        Ok(params) => crate::api::adapter::update(backend, params).await,
+        Ok(params) => crate::api::adapter::update(backend, &Default::default(), params).await,
         Err(error) => Err(Refusal::new(ErrorCode::ValidationError, error.to_string())),
     };
     answer(reply.map(UpdateAdapter::reply))

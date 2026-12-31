@@ -131,7 +131,12 @@ impl Handler for Caller<'_> {
         params: AdapterOperationParams,
         _: Option<String>,
     ) -> Answer<Arc<Snapshot>> {
-        let result = adapter::single(Arc::clone(&self.daemon.backend), params).await;
+        let result = adapter::single(
+            Arc::clone(&self.daemon.backend),
+            &self.daemon.stopping,
+            params,
+        )
+        .await;
         api::changed(OperateAdapter::NAME, result)
     }
 
@@ -140,7 +145,12 @@ impl Handler for Caller<'_> {
         params: AdapterUpdate,
         _: Option<String>,
     ) -> Answer<AdapterReply> {
-        adapter::update(Arc::clone(&self.daemon.backend), params).await
+        adapter::update(
+            Arc::clone(&self.daemon.backend),
+            &self.daemon.stopping,
+            params,
+        )
+        .await
     }
 
     async fn management_update(

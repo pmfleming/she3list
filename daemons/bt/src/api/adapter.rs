@@ -9,7 +9,18 @@ use bt_api::{
 };
 
 use super::{Answer, failure};
-use crate::backend::BluetoothBackend;
+use crate::{backend::BluetoothBackend, task::Stopping};
+
+/// Does `work` to its end, also when its caller does not wait for that any more: a setter
+/// that BlueZ has got may still take effect. Only the end of the daemon breaks it off.
+async fn to_the_end<T: Send + 'static>(
+    stopping: &Stopping,
+    work: impl Future<Output = T> + Send + 'static,
+) -> Result<T> {
+    let stopping = stopping.clone();
+    let worker = tokio::spawn(async move { stopping.unless(work).await });
+    worker.await?.context("bt-daemon has stopped")
+}
 
 /// The settings in the order in which they are written.
 fn writes(changes: AdapterChanges) -> Vec<(&'static str, Setting, AdapterOperation)> {
@@ -44,11 +55,10 @@ fn writes(changes: AdapterChanges) -> Vec<(&'static str, Setting, AdapterOperati
 
 pub(crate) async fn update(
     backend: Arc<dyn BluetoothBackend>,
+    stopping: &Stopping,
     AdapterUpdate { key, changes }: AdapterUpdate,
 ) -> Answer<AdapterReply> {
-    // Dropping a transport waiter must not interrupt the sequence or release its
-    // gate while an already-dispatched BlueZ setter may still be taking effect.
-    let worker = tokio::spawn(async move {
+    let reply = to_the_end(stopping, async move {
         let gate = crate::task::adapter_gate(&key);
         let _exclusive = gate.lock().await;
         let mut outcomes = Vec::new();
@@ -86,7 +96,7 @@ pub(crate) async fn update(
             snapshot,
         }
     });
-    worker.await.map_err(|error| {
+    reply.await.map_err(|error| {
         Refusal::new(
             ErrorCode::AdapterOutcomeUnknown,
             format!(
@@ -96,13 +106,13 @@ pub(crate) async fn update(
     })
 }
 
-/// One setting. It takes its turn with the patches, and keeps it even if the caller stops
-/// waiting for the reply.
+/// One setting. It takes its turn with the patches.
 pub(crate) async fn single(
     backend: Arc<dyn BluetoothBackend>,
+    stopping: &Stopping,
     AdapterOperationParams { key, operation }: AdapterOperationParams,
 ) -> Result<Snapshot> {
-    tokio::spawn(async move {
+    to_the_end(stopping, async move {
         let gate = crate::task::adapter_gate(&key);
         let _exclusive = gate.lock().await;
         backend.adapter_operation(&key, &operation).await?;

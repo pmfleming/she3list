@@ -209,6 +209,43 @@ fn what_bluez_does_not_answer_does_not_hold_up_the_next_daemon() {
     );
 }
 
+/// BlueZ takes the first setting of a patch while the daemon stops. The second one is not
+/// sent any more: nobody would hear what became of it.
+#[test]
+fn a_patch_does_not_go_on_while_the_daemon_stops() {
+    alone(
+        "a_patch_does_not_go_on_while_the_daemon_stops",
+        async |world| {
+            let mut daemon = Daemon::start(&world).await;
+            let patch = AdapterUpdate {
+                key: daemon.study(),
+                changes: AdapterChanges {
+                    alias: Some("Loft".into()),
+                    discoverable_timeout: Some(77),
+                    ..Default::default()
+                },
+            };
+            let sent = world.ask_on_the_bus::<SendFile>(&daemon.a_file(&world));
+            assert!(sent.await.unwrap().unwrap().contains(r#""ok":true"#));
+            // The farewell to obexd takes its time.
+            for method in ["Alias", "Cancel"] {
+                world.radio.held.hold(method);
+            }
+            let request = ClientMessage::call::<UpdateAdapter>("2", &patch, None).unwrap();
+            tell(&mut daemon.caller, &request).await;
+            world.is_held("Alias").await;
+            let held = world.radio.held.clone();
+            tokio::spawn(async move {
+                sleep(Duration::from_millis(200)).await;
+                held.answer("Alias");
+            });
+            daemon.stop().await;
+            assert_eq!(world.setting("Alias").await, "Loft".into());
+            assert_eq!(world.setting("DiscoverableTimeout").await, 180_u32.into());
+        },
+    );
+}
+
 /// A device pairs, and nobody has confirmed the number when the daemon stops. BlueZ is
 /// told, and does not wait for a minute.
 #[test]

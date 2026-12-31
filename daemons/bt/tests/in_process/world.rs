@@ -326,6 +326,15 @@ impl World {
         count
     }
 
+    /// A property of the first adapter, as BlueZ has it.
+    pub async fn setting(&self, name: &str) -> zbus::Variant<'static> {
+        let (path, interface) = (bluez::STUDY, "org.bluez.Adapter1");
+        let adapter = zbus::Proxy::new(&self.stranger, "org.bluez", path, interface);
+        let adapter = adapter.await.unwrap();
+        let value: zbus::OwnedVariant = adapter.get_property(name).await.unwrap();
+        value.into()
+    }
+
     /// What the daemon restores when it starts.
     pub fn remembered(&self) -> serde_json::Value {
         let file = self.home.join(".local/state/bt-daemon/runtime-state.json");
