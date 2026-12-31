@@ -761,7 +761,7 @@ impl Model {
         while i < self.players.len() {
             if let Some(p) = self.players.get(i) {
                 if let (true, Some(spot)) = (self.surely_plays(p), p.spot) {
-                    let next = next_second(spot, p.speed, p.length, self.moment.now);
+                    let next = next_second(spot, p.speed, p.length, self.now);
                     due = sooner(due, next);
                 }
             }

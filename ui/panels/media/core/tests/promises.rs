@@ -46,26 +46,26 @@ fn media_place_end() {
 #[test]
 fn media_place_still() {
     let mut m = open(vec![told("a", "Gravel Road", false, 1000)], Some("a"));
-    m.pass(at(90_000));
+    m.pass(90_000);
     assert_eq!(m.place(player(&m, "a")), Some(60_000));
 }
 
 #[test]
 fn media_place_known() {
     let mut m = open(vec![told("a", "Gravel Road", true, 1000)], Some("a"));
-    m.pass(at(11_000));
+    m.pass(11_000);
     assert_eq!(m.place(player(&m, "a")), Some(70_000));
-    m.hear(at(11_000), &News::Silent(529));
-    m.pass(at(60_000));
+    m.hear(11_000, &News::Silent(529));
+    m.pass(60_000);
     assert_eq!(m.place(player(&m, "a")), Some(70_000));
     assert_eq!(m.stand(player(&m, "a")), Stand::Played);
 
     // The same while nobody knows whether it was paused.
     let mut m = open(vec![told("a", "Gravel Road", true, 1000)], Some("a"));
-    m.wish(at(2_000), Wish::PlayOrPause);
-    m.pass(at(2_000 + ANSWER_MS));
+    m.wish(2_000, Wish::PlayOrPause);
+    m.pass(2_000 + ANSWER_MS);
     let then = m.place(player(&m, "a"));
-    m.pass(at(60_000));
+    m.pass(60_000);
     assert_eq!(m.place(player(&m, "a")), then);
 }
 
@@ -136,7 +136,7 @@ fn media_list_still() {
     assert_eq!(titles(&m), order);
     // Another one plays now, and the daemon tells them in another order.
     m.hear(
-        at(2000),
+        2000,
         &news(
             vec![
                 told("d", "The orchard", true, 2000),
@@ -150,7 +150,7 @@ fn media_list_still() {
     assert_eq!(titles(&m)[..3], order);
     assert_eq!(titles(&m)[3], text("The orchard"));
     // Opened again, the order is made anew.
-    m.open(at(3000));
+    m.open(3000);
     assert_eq!(titles(&m)[2], text("Paper Lanterns"));
 }
 
@@ -159,9 +159,9 @@ fn media_list_chosen() {
     let mut m = Model::new(RULES, true);
     assert_eq!(m.chosen, None);
     assert_eq!(m.stage(), Stage::New);
-    m.hear(at(0), &news(vec![chime("a", false, 0)], None));
+    m.hear(0, &news(vec![chime("a", false, 0)], None));
     assert!(m.is_chosen(id(&m, "a")));
-    m.wish(at(0), Wish::ShowShort(false));
+    m.wish(0, Wish::ShowShort(false));
     assert_eq!(m.chosen, None);
     assert_eq!(m.stage(), Stage::Hidden(1));
     assert_eq!(m.main(), Main::Settings);
@@ -177,7 +177,7 @@ fn media_list_closed() {
     let a = || told("a", "Gravel Road", true, 1000);
     let b = || told("b", "Dune Radio", false, 1000);
     let mut m = open(vec![a(), b()], Some("a"));
-    let turn = m.hear(at(5000), &news(vec![b()], None));
+    let turn = m.hear(5000, &news(vec![b()], None));
     let closed = Word::Closed {
         app: text("A"),
         follows: false,
@@ -187,7 +187,7 @@ fn media_list_closed() {
     assert_eq!(m.players.len(), 2);
     assert_eq!(m.stand(player(&m, "a")), Stand::Closed);
     // It stays where it was.
-    m.pass(at(50_000));
+    m.pass(50_000);
     assert_eq!(m.place(player(&m, "a")), Some(64_000));
     assert_eq!(
         m.bottom(false, false).say,
@@ -199,7 +199,7 @@ fn media_list_closed() {
     assert_eq!(m.players.len(), 1);
     // One that is not chosen goes at once, and nothing is said.
     let mut m = open(vec![a(), b()], Some("a"));
-    let turn = m.hear(at(5000), &news(vec![a()], Some("a")));
+    let turn = m.hear(5000, &news(vec![a()], Some("a")));
     assert_eq!(turn.says, None);
     assert_eq!(m.players.len(), 1);
 }
@@ -209,9 +209,9 @@ fn a_player_that_is_opened_again_keeps_its_row() {
     let a = |plays| told("a", "Gravel Road", plays, 1000);
     let mut m = open(vec![a(true)], Some("a"));
     let before = id(&m, "a");
-    m.hear(at(2000), &news(vec![], None));
+    m.hear(2000, &news(vec![], None));
     assert_eq!(m.stage(), Stage::Players);
-    m.hear(at(3000), &news(vec![a(false)], Some("a")));
+    m.hear(3000, &news(vec![a(false)], Some("a")));
     assert_eq!(id(&m, "a"), before);
     assert_eq!(m.stand(player(&m, "a")), Stand::Paused);
 }
@@ -227,14 +227,11 @@ fn media_bar_one() {
     );
     assert_eq!(m.on_bar(player(&m, "a")), OnBar::No);
     assert_eq!(m.on_bar(player(&m, "b")), OnBar::Follows);
-    m.hear(
-        at(1500),
-        &kept(vec![told("b", "Dune Radio", true, 1000)], "b"),
-    );
+    m.hear(1500, &kept(vec![told("b", "Dune Radio", true, 1000)], "b"));
     assert_eq!(m.on_bar(player(&m, "b")), OnBar::Kept);
     // A name of nobody is nobody.
     m.hear(
-        at(2000),
+        2000,
         &news(vec![told("b", "Dune Radio", true, 2000)], Some("x")),
     );
     assert_eq!(m.bar, None);
@@ -276,7 +273,7 @@ fn media_ask_can() {
                 if plays { Why::NoPause(a) } else { Why::Quiet },
             ),
         ] {
-            let turn = m.wish(at(5000), wish);
+            let turn = m.wish(5000, wish);
             assert_eq!(turn.says, Some(Word::Why(why)));
             assert!(turn.asks.is_empty());
         }
@@ -320,27 +317,27 @@ fn media_ask_offered() {
     ] {
         let mut m = m.clone();
         assert_eq!(m.why(wish), None);
-        assert_eq!(wants(&m.wish(at(5000), wish)), [("a".to_owned(), want)]);
+        assert_eq!(wants(&m.wish(5000, wish)), [("a".to_owned(), want)]);
     }
     assert_eq!(m.why(Wish::PauseAll), Some(Why::Quiet));
-    assert!(m.wish(at(5000), Wish::PauseAll).asks.is_empty());
+    assert!(m.wish(5000, Wish::PauseAll).asks.is_empty());
 }
 
 #[test]
 fn media_ask_one() {
     let mut m = open(vec![told("a", "Gravel Road", true, 1000)], Some("a"));
-    m.wish(at(2000), Wish::Next);
+    m.wish(2000, Wish::Next);
     assert_eq!(m.why(Wish::Previous), Some(Why::Busy(Doing::Turning(true))));
-    assert!(m.wish(at(2000), Wish::Previous).asks.is_empty());
-    assert!(m.wish(at(2000), Wish::KeepHere).asks.is_empty());
+    assert!(m.wish(2000, Wish::Previous).asks.is_empty());
+    assert!(m.wish(2000, Wish::KeepHere).asks.is_empty());
 }
 
 #[test]
 fn thirty_seconds_on_can_be_pressed_again_at_once() {
     let mut m = open(vec![told("a", "Gravel Road", false, 1000)], Some("a"));
-    m.wish(at(2000), Wish::Hop(30));
+    m.wish(2000, Wish::Hop(30));
     // The second counts from where the first will lead.
-    let turn = m.wish(at(2100), Wish::Hop(30));
+    let turn = m.wish(2100, Wish::Hop(30));
     let go = Want::Go {
         to: 120_000,
         by: Some(30),
@@ -349,7 +346,7 @@ fn thirty_seconds_on_can_be_pressed_again_at_once() {
     assert_eq!(m.figures(player(&m, "a")), Figures::Asked(120));
     // The answer to the first ends nothing.
     m.hear(
-        at(2200),
+        2200,
         &News::Answer {
             ask: m.last_ask - 1,
             reply: Reply::Done,
@@ -365,12 +362,12 @@ fn without_a_place_it_goes_by_steps() {
     a.length = None;
     let mut m = open(vec![a], Some("a"));
     assert_eq!(m.why(Wish::Aim), Some(Why::NoLength));
-    let first = m.wish(at(2000), Wish::Hop(-30));
+    let first = m.wish(2000, Wish::Hop(-30));
     assert_eq!(wants(&first), [("a".to_owned(), Want::Step(-30))]);
-    let second = m.wish(at(2100), Wish::Hop(-30));
+    let second = m.wish(2100, Wish::Hop(-30));
     assert_eq!(wants(&second), [("a".to_owned(), Want::Step(-30))]);
     answer(&mut m, 2200, Reply::Done);
-    let turn = m.pass(at(2200 + SHOW_MS));
+    let turn = m.pass(2200 + SHOW_MS);
     let stepped = Word::Stepped {
         name: text("Dune Radio"),
         by: -60,
@@ -391,34 +388,28 @@ fn media_stop_only() {
         Some("a"),
     );
     assert_eq!(m.bottom(false, false).stop, Some(2));
-    let turn = m.wish(at(2000), Wish::PauseAll);
+    let turn = m.wish(2000, Wish::PauseAll);
     assert_eq!(wants(&turn).len(), 2);
     assert!(wants(&turn).iter().all(|(_, want)| *want == Want::Pause));
     // Pressed again, there is nothing left to pause.
     assert_eq!(m.why(Wish::PauseAll), Some(Why::Pausing));
-    assert!(m.wish(at(2050), Wish::PauseAll).asks.is_empty());
+    assert!(m.wish(2050, Wish::PauseAll).asks.is_empty());
 }
 
 #[test]
 fn media_stop_next() {
     let a = |title, plays, seen| told("a", title, plays, seen);
     let mut m = open(vec![a("Gravel Road", true, 1000)], Some("a"));
-    m.wish(at(2000), Wish::Next);
+    m.wish(2000, Wish::Next);
     for wish in [Wish::PlayOrPause, Wish::PauseAll] {
         let mut m = m.clone();
         assert_eq!(m.why(wish), None);
-        assert!(m.wish(at(2100), wish).asks.is_empty());
-        let turn = m.hear(
-            at(2200),
-            &news(vec![a("Dune Radio", true, 2200)], Some("a")),
-        );
+        assert!(m.wish(2100, wish).asks.is_empty());
+        let turn = m.hear(2200, &news(vec![a("Dune Radio", true, 2200)], Some("a")));
         assert_eq!(wants(&turn), [("a".to_owned(), Want::Pause)]);
         // If it has stopped by itself, nothing is left to do.
         let mut m = m.clone();
-        let turn = m.hear(
-            at(2300),
-            &news(vec![a("Dune Radio", false, 2300)], Some("a")),
-        );
+        let turn = m.hear(2300, &news(vec![a("Dune Radio", false, 2300)], Some("a")));
         assert!(turn.asks.is_empty());
     }
 }
@@ -427,12 +418,12 @@ fn media_stop_next() {
 fn media_stop_truth() {
     let a = |plays, seen| told("a", "Gravel Road", plays, seen);
     let mut m = open(vec![a(true, 1000)], Some("a"));
-    m.wish(at(2000), Wish::PlayOrPause);
+    m.wish(2000, Wish::PlayOrPause);
     assert_eq!(m.stand(player(&m, "a")), Stand::Pausing);
     // The daemon has passed it on. That does not say that it is quiet.
     assert_eq!(answer(&mut m, 2100, Reply::Done).says, None);
     assert_eq!(m.stand(player(&m, "a")), Stand::Pausing);
-    let turn = m.hear(at(2200), &news(vec![a(false, 2200)], Some("a")));
+    let turn = m.hear(2200, &news(vec![a(false, 2200)], Some("a")));
     let paused = Word::Paused {
         name: text("Gravel Road"),
         at: Some(60),
@@ -445,7 +436,7 @@ fn media_stop_truth() {
 #[test]
 fn what_the_player_refuses_is_said_and_changes_nothing() {
     let mut m = open(vec![told("a", "Gravel Road", true, 1000)], Some("a"));
-    m.wish(at(2000), Wish::PlayOrPause);
+    m.wish(2000, Wish::PlayOrPause);
     let turn = answer(&mut m, 2100, Reply::Refused);
     assert_eq!(turn.says, Some(Word::NotDone(text("A"))));
     assert_eq!(m.stand(player(&m, "a")), Stand::Plays);
@@ -458,7 +449,7 @@ fn media_unsure_kept() {
         vec![a(true, 1000), told("b", "Dune Radio", false, 1000)],
         Some("a"),
     );
-    m.wish(at(2000), Wish::PlayOrPause);
+    m.wish(2000, Wish::PlayOrPause);
     let turn = answer(&mut m, 4000, Reply::Unknown);
     let unsure = Word::NotSure {
         name: text("Gravel Road"),
@@ -474,9 +465,9 @@ fn media_unsure_kept() {
     assert_eq!(m.bottom(false, false), bottom);
     assert_eq!(m.main(), Main::PauseAgain);
     // Neither time nor a message with old news ends it.
-    m.pass(at(90_000));
+    m.pass(90_000);
     m.hear(
-        at(91_000),
+        91_000,
         &news(
             vec![a(true, 1000), told("b", "Dune Radio", true, 91_000)],
             None,
@@ -485,14 +476,14 @@ fn media_unsure_kept() {
     assert_eq!(m.stand(player(&m, "a")), Stand::Doubted);
     // Asking does.
     let mut asked = m.clone();
-    let turn = asked.wish(at(92_000), Wish::Check);
+    let turn = asked.wish(92_000, Wish::Check);
     assert_eq!(wants(&turn), [(String::new(), Want::Read)]);
-    asked.hear(at(92_100), &news(vec![a(true, 92_100)], Some("a")));
+    asked.hear(92_100, &news(vec![a(true, 92_100)], Some("a")));
     assert_eq!(asked.stand(player(&asked, "a")), Stand::Plays);
     assert!(answer(&mut asked, 92_200, Reply::Done).says.is_some());
     assert_eq!(asked.why(Wish::Check), Some(Why::NoDoubt));
     // And so does the message that it is paused.
-    let turn = m.hear(at(92_000), &news(vec![a(false, 92_000)], Some("a")));
+    let turn = m.hear(92_000, &news(vec![a(false, 92_000)], Some("a")));
     assert_eq!(turn.says, Some(Word::IsPaused(text("Gravel Road"))));
     assert_eq!(m.stand(player(&m, "a")), Stand::Paused);
 }
@@ -502,11 +493,11 @@ fn media_unsure_kept() {
 #[test]
 fn media_jump_enter() {
     let mut m = open(vec![told("a", "Gravel Road", false, 1000)], Some("a"));
-    assert!(m.wish(at(2000), Wish::Aim).asks.is_empty());
+    assert!(m.wish(2000, Wish::Aim).asks.is_empty());
     m.aim_key(AimKey::By(5));
     m.aim_key(AimKey::Mark(true));
     m.aim_hand(true, false, 50, 0, 100);
-    assert!(m.wish(at(2000), Wish::Hop(30)).asks.is_empty());
+    assert!(m.wish(2000, Wish::Hop(30)).asks.is_empty());
     assert_eq!(m.figures(player(&m, "a")), Figures::Aimed(130, Some(70)));
     assert_eq!(m.line(player(&m, "a")).mark, Mark::Aim(130));
     let mut dropped = m.clone();
@@ -519,12 +510,12 @@ fn media_jump_enter() {
         to: 130_000,
         by: Some(70),
     };
-    assert_eq!(wants(&m.wish(at(2500), Wish::Jump)), [("a".to_owned(), go)]);
+    assert_eq!(wants(&m.wish(2500, Wish::Jump)), [("a".to_owned(), go)]);
     assert_eq!(m.line(player(&m, "a")).mark, Mark::Asked(130));
     // Enter without having moved is no jump.
     let mut m = open(vec![told("a", "Gravel Road", false, 1000)], Some("a"));
-    m.wish(at(2000), Wish::Aim);
-    let turn = m.wish(at(2000), Wish::Jump);
+    m.wish(2000, Wish::Aim);
+    let turn = m.wish(2000, Wish::Jump);
     assert!(turn.asks.is_empty());
     assert_eq!(turn.says, Some(Word::Stays(Some(60))));
 }
@@ -532,7 +523,7 @@ fn media_jump_enter() {
 #[test]
 fn media_jump_inside() {
     let mut m = open(vec![told("a", "Gravel Road", false, 1000)], Some("a"));
-    m.wish(at(2000), Wish::Aim);
+    m.wish(2000, Wish::Aim);
     for key in [
         AimKey::End,
         AimKey::By(30),
@@ -558,24 +549,24 @@ fn media_jump_piece() {
     let after = |now| news(vec![a("Paper Lanterns", now)], Some("a"));
     // While it is being chosen.
     let mut m = start.clone();
-    m.wish(at(2000), Wish::Aim);
+    m.wish(2000, Wish::Aim);
     m.aim_key(AimKey::End);
-    let turn = m.hear(at(2100), &after(2100));
+    let turn = m.hear(2100, &after(2100));
     assert_eq!(turn.says, Some(Word::Began(text("Paper Lanterns"))));
     assert_eq!(m.aim, None);
     assert_eq!(m.why(Wish::Jump), Some(Why::NoAim));
     // While it waits.
     let mut m = start.clone();
-    m.wish(at(2000), Wish::KeepHere);
-    m.wish(at(2000), Wish::Aim);
+    m.wish(2000, Wish::KeepHere);
+    m.wish(2000, Wish::Aim);
     m.aim_key(AimKey::End);
-    assert!(m.wish(at(2050), Wish::Jump).asks.is_empty());
-    m.hear(at(2100), &after(2100));
+    assert!(m.wish(2050, Wish::Jump).asks.is_empty());
+    m.hear(2100, &after(2100));
     assert!(answer(&mut m, 2200, Reply::Done).asks.is_empty());
     // While it is on its way.
     let mut m = start;
-    m.wish(at(2000), Wish::Hop(30));
-    let turn = m.hear(at(2100), &after(2100));
+    m.wish(2000, Wish::Hop(30));
+    let turn = m.hear(2100, &after(2100));
     assert_eq!(turn.says, Some(Word::Began(text("Paper Lanterns"))));
     assert_eq!(m.figures(player(&m, "a")), Figures::Now(60, true));
 }
@@ -588,15 +579,15 @@ fn a_jump_has_landed_when_the_player_tells_it_or_the_daemon_is_sure() {
         news(vec![a], Some("a"))
     };
     let mut m = Model::new(RULES, true);
-    m.hear(at(1000), &tells(60_000, 1000));
-    m.wish(at(2000), Wish::Hop(30));
+    m.hear(1000, &tells(60_000, 1000));
+    m.wish(2000, Wish::Hop(30));
     // A place that was read before, or that is elsewhere, does not count.
     for (place, seen) in [(61_000, 1999), (62_000, 2050)] {
-        m.hear(at(2100), &tells(place, seen));
+        m.hear(2100, &tells(place, seen));
         assert_eq!(m.figures(player(&m, "a")), Figures::Asked(91));
     }
     let mut told = m.clone();
-    let turn = told.hear(at(2200), &tells(91_300, 2200));
+    let turn = told.hear(2200, &tells(91_300, 2200));
     let landed = Word::At {
         name: text("Gravel Road"),
         at: 91,
@@ -605,10 +596,10 @@ fn a_jump_has_landed_when_the_player_tells_it_or_the_daemon_is_sure() {
     // Some players do not tell that they jumped. A place that was read after the
     // jump is still the truth.
     let mut quiet = Model::new(RULES, true);
-    quiet.hear(at(1000), &tells(60_000, 1000));
-    quiet.wish(at(2000), Wish::Hop(30));
+    quiet.hear(1000, &tells(60_000, 1000));
+    quiet.wish(2000, Wish::Hop(30));
     answer(&mut quiet, 2300, Reply::Done);
-    let turn = quiet.pass(at(2300 + SHOW_MS));
+    let turn = quiet.pass(2300 + SHOW_MS);
     assert_eq!(turn.says, Some(landed));
     assert_eq!(quiet.place(player(&quiet, "a")), Some(91_000));
 }
@@ -631,7 +622,7 @@ fn digits_make_a_time_from_its_end() {
     assert_eq!(typed.without_last().seconds(), 620);
     // Taking all back leads to where the player is.
     let mut m = open(vec![told("a", "Gravel Road", false, 1000)], Some("a"));
-    m.wish(at(2000), Wish::Aim);
+    m.wish(2000, Wish::Aim);
     m.aim_key(AimKey::Digit(5));
     m.aim_key(AimKey::Back);
     assert_eq!(m.aim.map(|a| a.to), Some(60));
@@ -660,7 +651,7 @@ fn the_marks_are_at_even_times() {
 #[test]
 fn a_hand_off_the_line_gives_the_mark_back() {
     let mut m = open(vec![told("a", "Gravel Road", false, 1000)], Some("a"));
-    m.wish(at(2000), Wish::Aim);
+    m.wish(2000, Wish::Aim);
     m.aim_hand(true, false, 10, 0, 100);
     m.aim_hand(false, true, 90, 0, 100);
     assert_eq!(m.aim.map(|a| (a.to, a.moved)), Some((60, false)));
@@ -689,21 +680,21 @@ fn media_end_sure() {
             continue;
         }
         let mut m = start.clone();
-        m.wish(at(2000), wish);
+        m.wish(2000, wish);
         if let Some(due) = m.due() {
             assert!(due <= 2000 + ANSWER_MS);
         }
-        let turn = m.pass(at(2000 + ANSWER_MS));
+        let turn = m.pass(2000 + ANSWER_MS);
         assert_eq!(m.errand, None, "{wish:?}");
         assert!(turn.asks.is_empty());
     }
     let mut m = start;
     assert_eq!(
-        wants(&m.wish(at(2000), Wish::Read)),
+        wants(&m.wish(2000, Wish::Read)),
         [(String::new(), Want::Read)]
     );
     assert_eq!(m.why(Wish::Read), Some(Why::Reading));
-    assert_eq!(m.pass(at(12_000)).says, Some(Word::NoAnswer));
+    assert_eq!(m.pass(12_000).says, Some(Word::NoAnswer));
     assert_eq!(m.why(Wish::Read), None);
 }
 
@@ -711,22 +702,22 @@ fn media_end_sure() {
 fn media_guard() {
     let a = |plays, seen| told("a", "Gravel Road", plays, seen);
     let mut m = open(vec![a(true, 1000)], Some("a"));
-    let turn = m.hear(at(5000), &news(vec![a(false, 5000)], Some("a")));
+    let turn = m.hear(5000, &news(vec![a(false, 5000)], Some("a")));
     assert_eq!(turn.says, Some(Word::PausedElsewhere(text("Gravel Road"))));
     // The press was meant to pause it.
     let mut quick = m.clone();
-    let turn = quick.wish(at(5300), Wish::PlayOrPause);
+    let turn = quick.wish(5300, Wish::PlayOrPause);
     assert_eq!(turn.says, Some(Word::Why(Why::JustPaused)));
     assert!(turn.asks.is_empty());
     // The next one is meant.
-    assert_eq!(quick.wish(at(5400), Wish::PlayOrPause).asks.len(), 1);
-    assert_eq!(m.wish(at(5700), Wish::PlayOrPause).asks.len(), 1);
+    assert_eq!(quick.wish(5400, Wish::PlayOrPause).asks.len(), 1);
+    assert_eq!(m.wish(5700, Wish::PlayOrPause).asks.len(), 1);
 
     // What the panel did itself needs no guard.
     let mut m = open(vec![a(true, 1000)], Some("a"));
-    m.wish(at(2000), Wish::PlayOrPause);
-    m.hear(at(2100), &news(vec![a(false, 2100)], Some("a")));
-    assert_eq!(m.wish(at(2200), Wish::PlayOrPause).asks.len(), 1);
+    m.wish(2000, Wish::PlayOrPause);
+    m.hear(2100, &news(vec![a(false, 2100)], Some("a")));
+    assert_eq!(m.wish(2200, Wish::PlayOrPause).asks.len(), 1);
 }
 
 #[test]
@@ -741,11 +732,11 @@ fn media_guard_of_the_bar() {
         )
     };
     let mut m = Model::new(RULES, true);
-    m.hear(at(1000), &both("a"));
-    m.hear(at(5000), &both("b"));
+    m.hear(1000, &both("a"));
+    m.hear(5000, &both("b"));
     let took = Word::Why(Why::JustTook(id(&m, "b")));
-    assert_eq!(m.wish(at(5100), Wish::FollowOrNot).says, Some(took));
-    let turn = m.wish(at(5200), Wish::FollowOrNot);
+    assert_eq!(m.wish(5100, Wish::FollowOrNot).says, Some(took));
+    let turn = m.wish(5200, Wish::FollowOrNot);
     assert_eq!(wants(&turn), [("b".to_owned(), Want::Keep)]);
 }
 
@@ -766,7 +757,7 @@ fn a_short_sound_is_of_unknown_kind_and_short() {
     m.choose(id(&m, "a"));
     assert_eq!(m.bottom(false, false).say, Say::Rest(Rest::Short));
     m.hear(
-        at(2000),
+        2000,
         &News::Rules(Rules {
             short_on_bar: false,
             short_s: 1,
@@ -778,7 +769,7 @@ fn a_short_sound_is_of_unknown_kind_and_short() {
 #[test]
 fn the_rules_hold_once_the_daemon_has_taken_them() {
     let mut m = open(vec![told("a", "Gravel Road", false, 1000)], None);
-    let turn = m.wish(at(2000), Wish::ShortUpTo(500));
+    let turn = m.wish(2000, Wish::ShortUpTo(500));
     let rules = Rules {
         short_on_bar: false,
         short_s: 60,
@@ -787,7 +778,7 @@ fn the_rules_hold_once_the_daemon_has_taken_them() {
     assert_eq!(m.rules, RULES);
     answer(&mut m, 2100, Reply::Refused);
     assert_eq!(m.rules, RULES);
-    m.wish(at(2000), Wish::ShortUpTo(500));
+    m.wish(2000, Wish::ShortUpTo(500));
     assert_eq!(
         answer(&mut m, 2300, Reply::Done).says,
         Some(Word::RulesAre(rules))
@@ -816,8 +807,8 @@ fn the_side_buttons_go_by_the_kind() {
 #[test]
 fn without_the_daemon_only_reading_again_is_offered() {
     let mut m = open(vec![told("a", "Gravel Road", true, 1000)], Some("a"));
-    m.wish(at(2000), Wish::Next);
-    assert_eq!(m.hear(at(2100), &News::Down).says, Some(Word::Gone));
+    m.wish(2000, Wish::Next);
+    assert_eq!(m.hear(2100, &News::Down).says, Some(Word::Gone));
     assert_eq!(m.stage(), Stage::Down);
     assert_eq!(m.errand, None);
     for wish in wishes() {
@@ -827,10 +818,10 @@ fn without_the_daemon_only_reading_again_is_offered() {
         }
     }
     assert_eq!(m.bottom(false, false).say, Say::Down);
-    m.wish(at(3000), Wish::Read);
+    m.wish(3000, Wish::Read);
     assert_eq!(m.bottom(false, false).say, Say::Reading);
     let back = m.hear(
-        at(3100),
+        3100,
         &news(vec![told("a", "Gravel Road", true, 3100)], Some("a")),
     );
     assert_eq!(back.says, Some(Word::Back));

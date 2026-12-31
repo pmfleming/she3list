@@ -1,7 +1,7 @@
 //! Players to tell of.
 #![allow(dead_code, reason = "not every test needs all of it")]
 
-use media_core::model::{Model, Moment, Player};
+use media_core::model::{Model, Player};
 use media_core::news::Turn;
 use media_core::seam::{Buttons, Can, Kind, News, PlayerId, Reply, Rules, Spot, Told, Want};
 use media_core::show::Wish;
@@ -23,10 +23,6 @@ pub const RULES: Rules = Rules {
 
 pub fn text(s: &str) -> Text {
     s.chars().map(u32::from).collect()
-}
-
-pub fn at(now: u64) -> Moment {
-    Moment { now, minute: 600 }
 }
 
 /// A piece of music of 200 seconds at 1:00, read at `seen`.
@@ -78,8 +74,8 @@ pub fn kept(players: Vec<Told>, key: &str) -> News {
 /// A panel that was told this at 1000 and is open.
 pub fn open(players: Vec<Told>, bar: Option<&str>) -> Model {
     let mut m = Model::new(RULES, true);
-    m.hear(at(1000), &news(players, bar));
-    m.open(at(1000));
+    m.hear(1000, &news(players, bar));
+    m.open(1000);
     m
 }
 
@@ -98,7 +94,7 @@ pub fn player<'a>(m: &'a Model, key: &str) -> &'a Player {
 
 pub fn answer(m: &mut Model, now: u64, reply: Reply) -> Turn {
     let ask = m.last_ask;
-    m.hear(at(now), &News::Answer { ask, reply })
+    m.hear(now, &News::Answer { ask, reply })
 }
 
 /// What was asked, with the keys.

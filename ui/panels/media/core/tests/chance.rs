@@ -13,7 +13,7 @@ mod common;
 
 use common::*;
 use media_core::aim::AimKey;
-use media_core::model::{ANSWER_MS, Fate, Model, Moment, Next, READ_MS};
+use media_core::model::{ANSWER_MS, Fate, Model, Next, READ_MS};
 use media_core::news::Turn;
 use media_core::seam::{Buttons, Can, Kind, News, PlayerId, Reply, Rules, Spot, Told, Want};
 use media_core::show::{Mark, Stage, Why, Wish, Word};
@@ -156,22 +156,22 @@ fn dated(news: &News, now: u64) -> News {
     news
 }
 
-fn run(m: &mut Model, moment: Moment, event: &Event) -> Turn {
+fn run(m: &mut Model, now: u64, event: &Event) -> Turn {
     let nothing = || Turn {
         asks: Vec::new(),
         says: None,
     };
     match event {
-        Event::News(news) => m.hear(moment, &dated(news, moment.now)),
+        Event::News(news) => m.hear(now, &dated(news, now)),
         Event::Answer(back, reply) => {
             let ask = m.last_ask.wrapping_sub(*back);
-            m.hear(moment, &News::Answer { ask, reply: *reply })
+            m.hear(now, &News::Answer { ask, reply: *reply })
         }
-        Event::Wish(wish) => m.wish(moment, *wish),
-        Event::Open => m.open(moment),
-        Event::Wait => m.pass(moment),
+        Event::Wish(wish) => m.wish(now, *wish),
+        Event::Open => m.open(now),
+        Event::Wait => m.pass(now),
         Event::Choose(place) => {
-            let turn = m.pass(moment);
+            let turn = m.pass(now);
             if let Some(id) = m.players.get(*place).map(|p| p.id) {
                 m.choose(id);
             }
@@ -241,8 +241,8 @@ fn is_consistent(m: &Model) -> Result<(), TestCaseError> {
                 .iter()
                 .any(|p| matches!(p.fate, Fate::Open | Fate::Said))
         );
-        prop_assert!(errand.until > m.moment.now);
-        prop_assert!(errand.until <= m.moment.now + ANSWER_MS);
+        prop_assert!(errand.until > m.now);
+        prop_assert!(errand.until <= m.now + ANSWER_MS);
     }
     // media.ask.one: something waits only while something is under way.
     prop_assert!(m.next.is_none() || m.errand.is_some());
@@ -298,9 +298,8 @@ proptest! {
         let mut now = 0;
         for (wait, event) in &events {
             now += wait;
-            let moment = Moment { now, minute: 0 };
-            let before = m.clone();
-            let turn = run(&mut m, moment, event);
+                        let before = m.clone();
+            let turn = run(&mut m, now, event);
             is_consistent(&m)?;
             is_allowed(&m, &turn)?;
             // media.list.still
@@ -328,10 +327,10 @@ proptest! {
             }
         }
         // media.end.sure
-        let later = Moment { now: now + 3 * ANSWER_MS, minute: 0 };
-        m.pass(Moment { now: now + ANSWER_MS, minute: 0 });
-        m.pass(Moment { now: now + 2 * ANSWER_MS, minute: 0 });
-        m.pass(Moment { now: now + READ_MS, minute: 0 });
+        let later = now + 3 * ANSWER_MS;
+        m.pass(now + ANSWER_MS);
+        m.pass(now + 2 * ANSWER_MS);
+        m.pass(now + READ_MS);
         m.pass(later);
         prop_assert!(m.errand.is_none() && m.next.is_none() && m.reading.is_none());
     }
@@ -342,12 +341,12 @@ proptest! {
         let mut now = 0;
         for (wait, event) in &events {
             now += wait;
-            run(&mut m, Moment { now, minute: 0 }, event);
+            run(&mut m, now, event);
         }
-        let moment = m.moment;
+        let now = m.now;
         let before = m.clone();
         let why = m.why(wish);
-        let turn = m.wish(moment, wish);
+        let turn = m.wish(now, wish);
         match why {
             Some(why) => {
                 prop_assert_eq!(turn.says, Some(Word::Why(why)));
@@ -372,13 +371,13 @@ proptest! {
         let mut now = 0;
         for (wait, event) in &events {
             now += wait;
-            run(&mut m, Moment { now, minute: 0 }, event);
+            run(&mut m, now, event);
         }
-        let moment = m.moment;
+        let now = m.now;
         let list = m.stoppable();
         let busy = m.errand.is_some();
         prop_assert!(!matches!(m.why(Wish::PauseAll), Some(Why::Busy(_))));
-        let turn = m.wish(moment, Wish::PauseAll);
+        let turn = m.wish(now, Wish::PauseAll);
         prop_assert!(turn.asks.iter().all(|a| a.want == Want::Pause));
         if m.is_down() || list.is_empty() {
             prop_assert!(turn.asks.is_empty());

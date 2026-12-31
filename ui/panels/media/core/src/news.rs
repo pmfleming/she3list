@@ -2,8 +2,8 @@
 
 use crate::aim::Aim;
 use crate::model::{
-    Doing, Doubt, Errand, Fate, GUARD_MS, Guard, Model, Moment, NEAR_MS, Next, Part, Player,
-    SHOW_MS, Service, is_open,
+    Doing, Doubt, Errand, Fate, GUARD_MS, Guard, Model, NEAR_MS, Next, Part, Player, SHOW_MS,
+    Service, is_open,
 };
 use crate::seam::{Ask, News, PlayerId, Reply, Spot, Told};
 use crate::show::{Word, by_seconds};
@@ -80,9 +80,9 @@ fn has_landed(spot: Spot, to: u64, since: u64) -> bool {
 
 impl Model {
     /// Something was told.
-    pub fn hear(&mut self, moment: Moment, news: &News) -> Turn {
+    pub fn hear(&mut self, now: u64, news: &News) -> Turn {
         let mut turn = Turn::new();
-        self.tick(moment);
+        self.tick(now);
         // The message goes before what is late: it may be what was waited for.
         match news {
             News::Told { players, bar, kept } => self.told(players, bar, kept, &mut turn),
@@ -94,7 +94,7 @@ impl Model {
                 if matches!(self.service, Service::Well) {
                     self.service = Service::Silent {
                         minute: *minute,
-                        since: self.moment.now,
+                        since: self.now,
                     };
                     turn.say(Some(Word::Silent(*minute)));
                 }
@@ -107,23 +107,23 @@ impl Model {
     }
 
     /// The clock only goes up.
-    fn tick(&mut self, moment: Moment) {
-        if moment.now >= self.moment.now {
-            self.moment = moment;
+    fn tick(&mut self, now: u64) {
+        if now >= self.now {
+            self.now = now;
         }
     }
 
     /// Time has passed. What has taken too long comes to an end.
-    pub fn pass(&mut self, moment: Moment) -> Turn {
+    pub fn pass(&mut self, now: u64) -> Turn {
         let mut turn = Turn::new();
-        self.tick(moment);
+        self.tick(now);
         self.end_what_is_late(&mut turn);
         turn
     }
 
     /// Ends what has taken too long.
     fn end_what_is_late(&mut self, turn: &mut Turn) {
-        let now = self.moment.now;
+        let now = self.now;
         let mut late = false;
         if let Some(errand) = &self.errand {
             late = errand.until <= now;
@@ -149,7 +149,7 @@ impl Model {
         // What has been silent before stands still since then.
         let since = match self.service {
             Service::Silent { since, .. } => since,
-            _ => self.moment.now,
+            _ => self.now,
         };
         self.service = Service::Down { since };
         self.errand = None;
@@ -180,7 +180,7 @@ impl Model {
         self.bar = self.open_player(bar);
         self.kept = self.open_player(kept);
         if !first && self.bar.is_some() && !is_same(self.bar, bar_before) {
-            self.bar_guard = self.moment.now.saturating_add(GUARD_MS);
+            self.bar_guard = self.now.saturating_add(GUARD_MS);
         }
 
         let lost = self.drop_stale_aim();
@@ -285,7 +285,7 @@ impl Model {
             if let Some(p) = self.players.get(i) {
                 place = self.place(p);
             }
-            let now = self.moment.now;
+            let now = self.now;
             if let Some(p) = self.players.get_mut(i) {
                 if !p.closed && !has(there, p.id) {
                     p.closed = true;
@@ -400,7 +400,7 @@ impl Model {
                 return;
             }
         }
-        let now = self.moment.now;
+        let now = self.now;
         let mut taken = self.errand.take();
         let mut all_said = true;
         if let Some(errand) = &mut taken {
@@ -507,7 +507,7 @@ impl Model {
         if !matches!(part.fate, Fate::Said) {
             return Fate::Mute;
         }
-        let now = self.moment.now;
+        let now = self.now;
         let mut place = None;
         if let Some(id) = part.player {
             place = self.place_of(id);
@@ -568,7 +568,7 @@ impl Model {
             _ => return,
         };
         let since = errand.since;
-        let from = self.moment.now;
+        let from = self.now;
         let mut i = 0;
         while i < errand.parts.len() {
             if let Some(part) = errand.parts.get(i) {
@@ -809,7 +809,7 @@ impl Model {
     /// Says what has changed by itself, and keeps a key that was meant for before from
     /// undoing it.
     fn say_changes(&mut self, changes: &[Change], lost: bool, turn: &mut Turn) {
-        let until = self.moment.now.saturating_add(GUARD_MS);
+        let until = self.now.saturating_add(GUARD_MS);
         let mut i = 0;
         while i < changes.len() {
             if let Some(change) = changes.get(i) {

@@ -17,16 +17,6 @@ pub const GUARD_MS: u64 = 700;
 /// So near to the place that was asked for a jump has landed.
 pub const NEAR_MS: u64 = 2000;
 
-/// The time of a call.
-#[derive(Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "desk", derive(Debug))]
-pub struct Moment {
-    /// The panel's clock, in milliseconds. It only goes up.
-    pub now: u64,
-    /// The minute of the day, for the sentences that name a time.
-    pub minute: u32,
-}
-
 /// One player.
 #[cfg_attr(feature = "desk", derive(Debug, Clone, PartialEq, Eq))]
 pub struct Player {
@@ -233,8 +223,8 @@ pub struct Raised {
 /// The record.
 #[cfg_attr(feature = "desk", derive(Debug, Clone, PartialEq, Eq))]
 pub struct Model {
-    /// The time of the last call.
-    pub moment: Moment,
+    /// The time of the last call, in milliseconds of a clock that only goes up.
+    pub now: u64,
     /// The daemon.
     pub service: Service,
     /// The players, in the order of their rows.
@@ -271,13 +261,6 @@ pub struct Model {
     pub last_ask: u32,
     /// The number of the last beginning.
     pub last_begun: u32,
-}
-
-impl Moment {
-    /// The beginning.
-    pub fn zero() -> Moment {
-        Moment { now: 0, minute: 0 }
-    }
 }
 
 impl Player {
@@ -388,7 +371,7 @@ impl Model {
     /// A panel that has heard nothing yet.
     pub fn new(rules: Rules, show_short: bool) -> Model {
         Model {
-            moment: Moment::zero(),
+            now: 0,
             service: Service::New,
             players: Vec::new(),
             bar: None,
@@ -508,7 +491,7 @@ impl Model {
 
     /// The moment up to which its place counts on.
     fn known_until(&self, p: &Player) -> u64 {
-        let mut until = self.moment.now;
+        let mut until = self.now;
         match self.service {
             Service::Silent { since, .. } | Service::Down { since } if since < until => {
                 until = since;

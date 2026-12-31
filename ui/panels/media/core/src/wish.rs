@@ -2,7 +2,7 @@
 
 use crate::aim::{AimKey, moved};
 use crate::model::{
-    ANSWER_MS, Doing, Errand, Fate, Model, Moment, Next, Part, Player, READ_MS, Raised, Reading,
+    ANSWER_MS, Doing, Errand, Fate, Model, Next, Part, Player, READ_MS, Raised, Reading,
 };
 use crate::news::{Turn, holds};
 use crate::seam::{PlayerId, Rules, Want};
@@ -15,8 +15,8 @@ pub const SHORT_S: (u32, u32) = (1, 60);
 
 impl Model {
     /// The panel opens: a new order, and the first row is chosen.
-    pub fn open(&mut self, moment: Moment) -> Turn {
-        let turn = self.pass(moment);
+    pub fn open(&mut self, now: u64) -> Turn {
+        let turn = self.pass(now);
         self.searching = false;
         self.aim = None;
         self.drop_closed(false);
@@ -196,8 +196,8 @@ impl Model {
     }
 
     /// Does what the owner wants, or says why not.
-    pub fn wish(&mut self, moment: Moment, wish: Wish) -> Turn {
-        let mut turn = self.pass(moment);
+    pub fn wish(&mut self, now: u64, wish: Wish) -> Turn {
+        let mut turn = self.pass(now);
         if let Some(why) = self.why(wish) {
             turn.says = Some(Word::Why(why));
             return turn;
@@ -260,7 +260,7 @@ impl Model {
                 let ask = self.ask(None, Want::Read);
                 self.reading = Some(Reading {
                     ask: ask.number,
-                    until: self.moment.now.saturating_add(READ_MS),
+                    until: self.now.saturating_add(READ_MS),
                     was_down: self.is_down(),
                 });
                 turn.asks.push(ask);
@@ -320,8 +320,8 @@ impl Model {
         self.errand = Some(Errand {
             doing,
             parts,
-            since: self.moment.now,
-            until: self.moment.now.saturating_add(ANSWER_MS),
+            since: self.now,
+            until: self.now.saturating_add(ANSWER_MS),
         });
         turn.asks.push(ask);
     }
@@ -357,8 +357,8 @@ impl Model {
         self.errand = Some(Errand {
             doing: Doing::Pausing,
             parts,
-            since: self.moment.now,
-            until: self.moment.now.saturating_add(ANSWER_MS),
+            since: self.now,
+            until: self.now.saturating_add(ANSWER_MS),
         });
     }
 
@@ -390,7 +390,7 @@ impl Model {
         };
         let stops = matches!(self.main(), Main::Pause | Main::PauseAgain);
         if let Some(guard) = self.guard {
-            if guard.player == id && self.moment.now < guard.until && guard.plays == stops {
+            if guard.player == id && self.now < guard.until && guard.plays == stops {
                 self.guard = None;
                 turn.says = Some(Word::Why(if guard.plays {
                     Why::JustPlayed(id)
@@ -427,7 +427,7 @@ impl Model {
             return;
         }
         if let Some(bar) = self.bar {
-            if self.moment.now < self.bar_guard {
+            if self.now < self.bar_guard {
                 self.bar_guard = 0;
                 turn.says = Some(Word::Why(Why::JustTook(bar)));
                 return;
