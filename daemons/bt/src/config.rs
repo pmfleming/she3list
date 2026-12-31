@@ -3,6 +3,8 @@ use std::{env, path::PathBuf};
 use anyhow::{Context, Result};
 use shelllist_daemon_core::{XdgRoot, resolve_xdg_root};
 
+use crate::RadioSwitch;
+
 /// Where the daemon keeps things and what it takes on.
 ///
 /// The machine and the session are not here: which system bus, which session bus and
@@ -25,6 +27,9 @@ pub struct Config {
     /// Whether to ask callers about files that other devices send. Off, the daemon leaves
     /// them to another program.
     pub receives_files: bool,
+    /// Off and on with all adapters at once, and on with one that is needed. Without it only
+    /// BlueZ is asked.
+    pub radio_switch: Option<RadioSwitch>,
 }
 
 impl Config {
@@ -41,6 +46,11 @@ impl Config {
                 .or_else(|| path("XDG_DOWNLOAD_DIR"))
                 .or_else(|| path("HOME").map(|home| home.join("Downloads"))),
             receives_files: env::var("BT_DAEMON_OBEX_INCOMING").is_ok_and(|value| value == "1"),
+            // Who names a system bus has another BlueZ than that of this machine, and its
+            // adapters are not behind the switch here. So no test can turn a radio off.
+            radio_switch: env::var_os("DBUS_SYSTEM_BUS_ADDRESS")
+                .is_none()
+                .then(RadioSwitch::of_this_machine),
         }
     }
 

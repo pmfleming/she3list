@@ -122,6 +122,8 @@ impl World {
         assert_eq!(config.state_dir, Some(home.join(".local/state/bt-daemon")));
         assert_eq!(config.download_dir, Some(home.join("Downloads")));
         assert!(config.receives_files);
+        // Its BlueZ is not that of this machine.
+        assert!(config.radio_switch.is_none());
         std::fs::write(home.join("star.txt"), "twinkle").unwrap();
         let log = Log::default();
         let writer = log.clone();

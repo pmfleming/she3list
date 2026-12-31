@@ -65,7 +65,8 @@ pub(super) async fn build(backend: &BluezBackend) -> Result<Snapshot> {
         )
     });
     let powered = snapshot.adapters.iter().any(|adapter| adapter.powered);
-    snapshot.radio = crate::rfkill::radio_state(snapshot.adapters.len(), powered);
+    let switch = backend.radio_switch.as_ref();
+    snapshot.radio = crate::rfkill::radio_state(switch, snapshot.adapters.len(), powered);
     snapshot.management = backend.management.policy();
     tracing::debug!(
         adapters = snapshot.adapters.len(),

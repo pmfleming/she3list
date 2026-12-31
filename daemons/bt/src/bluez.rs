@@ -19,7 +19,7 @@ use bt_api::{
 };
 
 use crate::{
-    Config,
+    Config, RadioSwitch,
     backend::{
         BackendErrorKind, BluetoothBackend, ObexRemote, ObexTarget, OperationProgress, needed,
     },
@@ -100,6 +100,7 @@ pub struct BluezBackend {
     system_bus: zbus::Connection,
     providers: Providers,
     management: Arc<ManagementStore>,
+    radio_switch: Option<RadioSwitch>,
     tasks: crate::task::TaskGroup,
     sleeping: tokio::sync::watch::Sender<bool>,
 }
@@ -178,6 +179,7 @@ impl BluezBackend {
             system_bus,
             providers,
             management,
+            radio_switch: config.radio_switch.clone(),
             tasks: crate::task::TaskGroup::default(),
             sleeping: tokio::sync::watch::channel(false).0,
         })
@@ -385,7 +387,7 @@ impl BluezBackend {
             return Err(BackendErrorKind::Rejected
                 .error("Bluetooth is disabled by a hardware radio switch"));
         }
-        unblock_rfkill(&before, false)?;
+        self.unblock_rfkill(&before, false)?;
         adapter
             .set_powered(true)
             .await
@@ -412,14 +414,41 @@ impl BluezBackend {
         }
         let adapters = self.adapters().await?;
         if powered {
-            unblock_rfkill(&before, adapters.is_empty())?;
+            self.unblock_rfkill(&before, adapters.is_empty())?;
         }
         set_adapters_power(adapters, powered).await?;
-        update_rfkill(&before, powered);
+        self.update_rfkill(&before, powered);
         if !powered {
             self.stop_discovery(None).await;
         }
         Ok(())
+    }
+
+    fn unblock_rfkill(&self, before: &Snapshot, no_adapters: bool) -> Result<()> {
+        if !before.radio.rfkill_present || !before.radio.soft_blocked {
+            return Ok(());
+        }
+        let switch = self.radio_switch.as_ref();
+        let Err(error) = rfkill::set_bluetooth_soft_blocked(switch, false) else {
+            return Ok(());
+        };
+        if no_adapters {
+            return Err(BackendErrorKind::Rejected.error(format!(
+                "could not unblock Bluetooth through rfkill: {error:#}"
+            )));
+        }
+        tracing::warn!(%error, "direct rfkill unblock failed; asking BlueZ to power available adapters");
+        Ok(())
+    }
+
+    fn update_rfkill(&self, before: &Snapshot, powered: bool) {
+        if powered || !before.radio.rfkill_present || before.radio.soft_blocked {
+            return;
+        }
+        let switch = self.radio_switch.as_ref();
+        if let Err(error) = rfkill::set_bluetooth_soft_blocked(switch, true) {
+            tracing::warn!(%error, "could not soft-block Bluetooth; adapters are powered off");
+        }
     }
 
     pub fn start_monitoring(self: &Arc<Self>) {
@@ -789,22 +818,6 @@ async fn validated_obex_remote(
     })
 }
 
-fn unblock_rfkill(before: &Snapshot, no_adapters: bool) -> Result<()> {
-    if !before.radio.rfkill_present || !before.radio.soft_blocked {
-        return Ok(());
-    }
-    let Err(error) = rfkill::set_bluetooth_soft_blocked(false) else {
-        return Ok(());
-    };
-    if no_adapters {
-        return Err(BackendErrorKind::Rejected.error(format!(
-            "could not unblock Bluetooth through rfkill: {error:#}"
-        )));
-    }
-    tracing::warn!(%error, "direct rfkill unblock failed; asking BlueZ to power available adapters");
-    Ok(())
-}
-
 async fn set_adapters_power(adapters: Vec<BluezAdapter>, powered: bool) -> Result<()> {
     let operation = if powered {
         "enable adapter power"
@@ -818,15 +831,6 @@ async fn set_adapters_power(adapters: Vec<BluezAdapter>, powered: bool) -> Resul
             .backend_context(operation)?;
     }
     Ok(())
-}
-
-fn update_rfkill(before: &Snapshot, powered: bool) {
-    if powered || !before.radio.rfkill_present || before.radio.soft_blocked {
-        return;
-    }
-    if let Err(error) = rfkill::set_bluetooth_soft_blocked(true) {
-        tracing::warn!(%error, "could not soft-block Bluetooth; adapters are powered off");
-    }
 }
 
 async fn start_global_discovery(backend: &BluezBackend) -> Result<()> {

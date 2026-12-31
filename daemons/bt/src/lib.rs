@@ -45,3 +45,4 @@ mod vendor_channel;
 
 pub use config::Config;
 pub use daemon::run;
+pub use rfkill::RadioSwitch;

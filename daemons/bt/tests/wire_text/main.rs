@@ -7,9 +7,9 @@
 //!
 //! `BT_WIRE_RECORD=<file>` writes what was sent instead of comparing it.
 //!
-//! Never switched here: the power of all adapters at once. That also writes to
-//! `/dev/rfkill`, which is the radio of the machine that runs the test. For the same
-//! reason no operation powers an adapter on. `src/daemon/tests/forced.rs` has
+//! Never switched here: the power of all adapters at once, and no operation powers an
+//! adapter on. The daemon of before the types, which the texts come from, would write to
+//! the `/dev/rfkill` of the machine that runs the test. `src/daemon/tests/forced.rs` has
 //! these, and what no caller can bring about.
 use std::{
     collections::VecDeque,

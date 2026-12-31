@@ -6,11 +6,13 @@ use std::time::Duration;
 
 use bt_api::{
     BUS_NAME, ClientMessage,
-    methods::{GetRequests, OperateDevice, Scan, SendFile, UpdateAdapter},
+    methods::{GetRequests, OperateDevice, Power, Scan, SendFile, UpdateAdapter},
     params::{
         AdapterChanges, AdapterUpdate, DeviceOperation, DeviceOperationParams, Param, ScanParams,
+        SetPowered,
     },
 };
+use bt_daemon::RadioSwitch;
 use serde_json::json;
 use tokio::time::{sleep, timeout};
 use zbus::fdo::RequestNameFlags;
@@ -285,6 +287,42 @@ fn a_stop_in_the_middle_of_everything_leaves_nothing() {
                 }
                 world.radio.held.release();
             }
+        },
+    );
+}
+
+/// The power of all adapters at once goes to the switch of the config, and no other.
+#[test]
+fn the_radio_switch_is_that_of_the_config() {
+    alone(
+        "the_radio_switch_is_that_of_the_config",
+        async |mut world| {
+            let radio = world.home.join("radios/hci0");
+            std::fs::create_dir_all(&radio).unwrap();
+            for (file, text) in [("type", "bluetooth\n"), ("soft", "0\n"), ("hard", "0\n")] {
+                std::fs::write(radio.join(file), text).unwrap();
+            }
+            let device = world.home.join("rfkill");
+            std::fs::write(&device, "").unwrap();
+            world.config.radio_switch = Some(RadioSwitch {
+                device: device.clone(),
+                radios: world.home.join("radios"),
+            });
+            let mut daemon = Daemon::start(&world).await;
+            assert!(daemon.snapshot.radio.rfkill_present);
+            let mut switch = async |powered| {
+                let all = SetPowered {
+                    adapter_key: None,
+                    powered,
+                };
+                ask::<Power>(&mut daemon.caller, &all).await.unwrap();
+                std::fs::read(&device).unwrap()
+            };
+            // The kind of all Bluetooth radios, "change all", and blocked.
+            assert_eq!(switch(false).await, [0, 0, 0, 0, 2, 3, 1, 0]);
+            std::fs::write(radio.join("soft"), "1\n").unwrap();
+            assert_eq!(switch(true).await, [0, 0, 0, 0, 2, 3, 0, 0]);
+            daemon.stop().await;
         },
     );
 }
