@@ -8,6 +8,31 @@ pub(crate) mod workflows;
 use crate::sync_dbus::Connection;
 use zbus::Guid;
 
+/// Compares what the daemon says for each number of NetworkManager with the list of this name
+/// in `nm_api::fixtures::FROZEN_WORDS`, and that every other number is unknown.
+pub(crate) fn same_codes<W: serde::Serialize>(name: &str, say: impl Fn(u32) -> W) {
+    let (_, frozen) = nm_api::fixtures::FROZEN_WORDS
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find(|(it, _)| *it == name)
+        .expect(name);
+    let known: Vec<Vec<serde_json::Value>> = serde_json::from_str(frozen).unwrap();
+    for code in 0..=1000 {
+        let mut said = match serde_json::json!(say(code)) {
+            serde_json::Value::Array(words) => words,
+            word => vec![word],
+        };
+        said.insert(0, code.into());
+        match known.iter().find(|it| it[0] == code) {
+            Some(known) => assert_eq!(&said, known, "{name}"),
+            None => assert!(
+                said[1..].iter().all(|it| it == "unknown"),
+                "{name}: {said:?}"
+            ),
+        }
+    }
+}
+
 struct TestEndpoint;
 
 #[zbus::interface(name = "org.laufan.NmDaemon.TestEndpoint")]

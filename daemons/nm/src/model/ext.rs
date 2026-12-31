@@ -385,3 +385,11 @@ impl ConnectivityStatusExt for ConnectivityStatus {
         self
     }
 }
+
+#[cfg(test)]
+#[test]
+fn the_words_for_connectivity_are_the_frozen_ones() {
+    crate::test_support::same_codes("codes ConnectivityState", |code| {
+        ConnectivityStatus::from_nm_code(code).state
+    });
+}

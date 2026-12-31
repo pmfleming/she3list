@@ -17,3 +17,8 @@ pub fn frozen() -> impl Iterator<Item = (&'static str, &'static str)> {
         .filter(|line| !line.starts_with("# "))
         .filter_map(|line| line.split_once('\t'))
 }
+
+/// The words for states and kinds, most of which no message above has, and the numbers of
+/// NetworkManager that they stand for. Printed by the daemon of before it had these types.
+/// `words <type>` has all words of a type, `codes` and `reasons` a list for each number.
+pub const FROZEN_WORDS: &str = include_str!("../test_support/words-v2.txt");

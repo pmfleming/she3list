@@ -164,3 +164,18 @@ impl TypedReasonExt for TypedReason {
         matches!(self.category, C::None | C::UserRequested)
     }
 }
+
+#[cfg(test)]
+#[test]
+fn the_words_and_reasons_are_the_frozen_ones() {
+    use crate::test_support::same_codes;
+    let words = |reason: TypedReason| (reason.name, reason.category);
+    same_codes("codes VpnState", vpn_state_name);
+    same_codes("reasons DeviceReason", |code| {
+        words(device_state_reason(code))
+    });
+    same_codes("reasons ActiveReason", |code| {
+        words(active_connection_state_reason(code))
+    });
+    same_codes("reasons VpnReason", |code| words(vpn_state_reason(code)));
+}

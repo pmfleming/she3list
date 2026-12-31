@@ -611,3 +611,9 @@ fn wifi_mode_name(mode: u32) -> WifiMode {
         _ => WifiMode::Unknown,
     }
 }
+
+#[cfg(test)]
+#[test]
+fn the_words_for_the_modes_are_the_frozen_ones() {
+    crate::test_support::same_codes("codes WifiMode", wifi_mode_name);
+}

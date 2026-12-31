@@ -7,7 +7,7 @@
 use nm_api::{
     API, Call, ClientMessage, ClientRequest, WireError,
     events::Event,
-    fixtures::frozen,
+    fixtures::{FROZEN_WORDS, frozen},
     methods::{self, Method, Request},
     model::{ConnectResult, WifiConnectTarget, WifiProfileSecret},
     params, read_body, read_result,
@@ -17,6 +17,7 @@ use nm_api::{
 };
 use serde_json::{Value, json};
 use shelllist_daemon_core::CallError;
+use std::collections::BTreeMap;
 
 /// Without this, the tests below would prove nothing about the order of the keys.
 #[test]
@@ -286,6 +287,35 @@ fn every_stream_is_where_its_number_says() {
     }
     assert_eq!(Stream::defaults().len(), 3);
     assert_eq!(Stream::parse_subscription("daemon.request"), None);
+}
+
+/// The words of a type can change without any frozen message that has them, as most states
+/// of NetworkManager are in none.
+#[test]
+fn the_words_are_the_frozen_ones() -> Result<(), WireError> {
+    let mut left: BTreeMap<_, _> = FROZEN_WORDS
+        .lines()
+        .filter_map(|line| line.strip_prefix("words ")?.split_once('\t'))
+        .collect();
+    macro_rules! words {
+        ($($module:ident::$name:ident)*) => {$(
+            let frozen = left.remove(stringify!($name)).expect(stringify!($name));
+            let all = json!(nm_api::$module::$name::ALL).to_string();
+            assert_eq!(all, frozen, stringify!($name));
+        )*};
+    }
+    words!(events::Phase events::PromptRetired events::PersistenceOutcome params::ParameterKind params::LogLevel refusal::ErrorCode refusal::ErrorOperation refusal::ErrorSource registry::Stream registry::StreamDelivery replies::StartedStatus replies::CancelledKind replies::PortalChoice replies::WifiQrAuth replies::SecretAnswer replies::PersistenceStatus replies::DoneStatus model::NetworkManagerState model::DeviceState model::ActiveState model::VpnState model::ConnectivityState model::DeviceKind model::ConnectionKind model::WifiMode model::HealthSubject model::ConnectStatus model::AttemptStatus model::DisconnectStatus model::ActivateStatus model::DeactivateStatus model::VpnConnectStatus model::HotspotStartStatus model::HotspotStopStatus model::ShareStatus model::BandSelectionStatus);
+    // Without a list of all, every word is read and written again.
+    macro_rules! enums {
+        ($($module:ident::$name:ident)*) => {$(
+            let frozen = left.remove(stringify!($name)).expect(stringify!($name));
+            let all: Vec<nm_api::$module::$name> = serde_json::from_str(frozen)?;
+            assert_eq!(json!(all).to_string(), frozen, stringify!($name));
+        )*};
+    }
+    enums!(params::AddressFamily model::AuthKind model::ConnectEnginePath model::ConnectFailureReason model::ConnectPhase replies::ForgetStatus model::HealthSeverity model::HealthTransitionKind model::HotspotSecurity model::HotspotUnavailableReason model::NetworkSnapshotSource model::PromptKind model::ReasonCategory model::SecurityClass model::WepKeyType model::WifiBand);
+    assert!(left.is_empty(), "{left:?}");
+    Ok(())
 }
 
 /// Passphrases, keys and pictures of them must not get into a log by way of `{:?}`.
