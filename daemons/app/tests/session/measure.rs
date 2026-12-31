@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use app_api::model::ResourceHistoryPoint;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -325,6 +326,10 @@ async fn recorded(watched: bool, lasting: Duration) -> Result<()> {
     let since = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
     let began = Instant::now();
     let mut readings = 0;
+    if !watched {
+        // Nothing comes, and waiting for it ends with an error before long.
+        tokio::time::sleep(lasting).await;
+    }
     while began.elapsed() < lasting {
         let left = lasting.saturating_sub(began.elapsed());
         let event = peer.event(app_api::stream::RESOURCES);
@@ -380,6 +385,13 @@ async fn measure_recorded_while_watched() -> Result<()> {
     recorded(true, Duration::from_secs(75)).await
 }
 
+/// How much is written depends on the size of the file, so this takes longer.
+#[tokio::test]
+#[ignore = "measures a release build for twenty minutes"]
+async fn measure_recorded_while_watched_for_long() -> Result<()> {
+    recorded(true, Duration::from_secs(1200)).await
+}
+
 #[tokio::test]
 #[ignore = "measures a release build for eleven minutes"]
 async fn measure_recorded_in_the_background() -> Result<()> {
@@ -389,17 +401,25 @@ async fn measure_recorded_in_the_background() -> Result<()> {
 /// How long a panel counts as watching that hangs and reads nothing any more: until the
 /// buffer of its connection is full and a write to it has waited too long.
 #[tokio::test]
-#[ignore = "waits for a full buffer, up to an hour"]
+#[ignore = "waits for a full buffer, about six minutes"]
 async fn measure_a_watcher_that_hangs() -> Result<()> {
     let session = Session::start(true).await?;
-    let connections = process(&session)?.join("fd");
-    let open = || anyhow::Ok(fs::read_dir(&connections)?.count());
+    let files = process(&session)?.join("fd");
+    let sockets = || -> Result<BTreeSet<PathBuf>> {
+        let links = fs::read_dir(&files)?.filter_map(|file| fs::read_link(file.ok()?.path()).ok());
+        Ok(links
+            .filter(|it| it.to_string_lossy().starts_with("socket:"))
+            .collect())
+    };
+    let before = sockets()?;
     let mut peer = Peer::open(&session).await?;
     let streams = json!({"op": "subscribe", "streams": [app_api::stream::RESOURCES]});
     peer.request(streams).await?;
-    let (before, began) = (open()?, Instant::now());
-    while open()? >= before {
-        anyhow::ensure!(began.elapsed() < Duration::from_secs(3600), "still open");
+    let began = Instant::now();
+    let own: BTreeSet<_> = sockets()?.difference(&before).cloned().collect();
+    anyhow::ensure!(own.len() == 1, "{own:?}");
+    while !sockets()?.is_disjoint(&own) {
+        anyhow::ensure!(began.elapsed() < Duration::from_secs(1800), "still open");
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     let lasted = began.elapsed();
