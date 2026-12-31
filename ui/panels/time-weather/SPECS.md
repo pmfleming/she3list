@@ -231,25 +231,25 @@ from both.
 
 | The panel needs | In the core | The daemon's field | How to map it, and what is missing |
 |---|---|---|---|
-| The cities | `Told::cities` | `ActivityState.locations: Vec<Location>` | All of them. The row `current-location` is where the owner is without having saved it. |
-| Which city | `City::key` | `Location.id` | As it is. |
-| Whether it is one that was found | `City::place` | `Location.place` | A text made of name, zone and coordinates, by one function for this and for `locations.search`. The panel only compares two of them; it never sees a coordinate. |
-| Name, region, country | `City::name`, … | `Location.label`, `place.region`, `place.country` | **Missing for the owner's place** if it is not saved: `CURRENT_LABEL`, "Current location", is all that is told of it. The design shows its name. |
-| Zone | `City::zone`, `City::short` | `timezone`, `abbreviation` | |
+| The cities | `News::Told`, `cities` | `ActivityState.locations: Vec<Location>` | All of them. The row `current-location` is where the owner is without having saved it. |
+| Which city | `Told::key` | `Location.id` | As it is. |
+| Whether it is one that was found | `Told::place` | `Location.place` | A text made of name, zone and coordinates, by one function for this and for `locations.search`. The panel only compares two of them; it never sees a coordinate. |
+| Name, region, country | `Told::name`, … | `Location.label`, `place.region`, `place.country` | **Missing for the owner's place** if it is not saved: `CURRENT_LABEL`, "Current location", is all that is told of it. The design shows its name. |
+| Zone | `Told::zone`, `Told::short` | `timezone`, `abbreviation` | |
 | How far the clock is from UTC | `Clock::offset` | `utc_offset_seconds` | In minutes. `None` if `clock_unavailable`. |
 | **When the clock changes next** | `Clock::until` | **missing** | The daemon tells the offset that holds now and no more. `chrono-tz`, which it has, knows the next change. Until it is told, a time that is moved past a change is an hour wrong. See section 3. |
-| Home | `City::home` | `home` | |
-| Saved | `City::saved` | `id != "current-location"` | |
-| Sunrise and sunset | `City::sun` | `weather.daily[].sunrise_unix_ms`, `sunset_unix_ms` | Of seven days. **Missing:** whether the sun stays up or stays away where it does neither; the two are not told apart, and 0 may also mean that nothing is known. `activity/astronomy.rs` can work it out (`sun_times`), also for a found place and for days after the seventh. |
+| Home | `Told::home` | `home` | |
+| Saved | `Told::saved` | `id != "current-location"` | |
+| Sunrise and sunset | `Told::sun` | `weather.daily[].sunrise_unix_ms`, `sunset_unix_ms` | Of seven days. **Missing:** whether the sun stays up or stays away where it does neither; the two are not told apart, and 0 may also mean that nothing is known. `activity/astronomy.rs` can work it out (`sun_times`), also for a found place and for days after the seventh. |
 | The reading | `Forecast::now`, `Forecast::read` | `weather.temperature_c`, `condition_code`, `is_day`, `apparent_temperature_c`, `precipitation_probability`, `precipitation_mm`, `wind_speed_kmh`; `updated_unix_ms` | Tenths of a degree, hundredths of a millimetre, whole km/h. The daemon's `precipitation_probability` is that of the whole day; the chance now is that of the first hour. |
 | 24 hours | `Forecast::hours` | `weather.hourly[]` | **Missing:** whether a value is known. `value()` in `weather.rs` puts 0 where the service sent none, so 0° and 0 mm may be made up. Each needs to be an `Option`. |
 | Seven days | `Forecast::days` | `weather.daily[]` | The same. |
 | No forecast yet, or it failed | `Sky::Waiting`, `Sky::Failed` | `weather.updated_unix_ms == 0`; `weather.error` | |
 | That a forecast is old | worked out from `read` | `weather.available` | The daemon calls a reading older than six hours not available, but still sends it. The panel shows it, with its hour. |
-| Where the owner is | `Place::here` | `Location.current` | |
-| Set by hand; paused | `Place::by_hand`, `paused` | `TimezoneState.location_control.manual`, `.paused` | |
-| A place that was set, and nobody knows whether it holds | `Place::doubt` | `location_control.uncertain`, `.effective_place` | The city whose place is `effective_place`. |
-| That GeoClue and the IP address disagree | `Place::disagree` | `location_status`, only as a sentence | **Missing:** a code. The sentence is "GeoClue and IP timezones disagree". |
+| Where the owner is | `Whereabouts::here` | `Location.current` | |
+| Set by hand; paused | `Whereabouts::by_hand`, `paused` | `TimezoneState.location_control.manual`, `.paused` | |
+| A place that was set, and nobody knows whether it holds | `Whereabouts::doubt` | `location_control.uncertain`, `.effective_place` | The city whose place is `effective_place`. |
+| That GeoClue and the IP address disagree | `Whereabouts::disagree` | `location_status`, only as a sentence | **Missing:** a code. The sentence is "GeoClue and IP timezones disagree". |
 | The daemon does not answer | `News::Down` | no connection | |
 | Whether something asked was done | `News::Answer` | the reply | A reply is `Done`. **Missing:** codes. Every error is "location-error" with a sentence, so a time-out, which may have worked, cannot be told from a refusal. |
 

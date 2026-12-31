@@ -12,6 +12,7 @@ members = [
     "ui/shell",
     "ui/panels/media",
     "ui/panels/media/core",
+    "ui/panels/time-weather/core",
     "checks/neighbour",
 ]
 
@@ -54,10 +55,16 @@ debug = false
 overflow-checks = true
 opt-level = 1
 debug = "line-tables-only"
+[profile.dev.package.time-weather-core]
+overflow-checks = true
+opt-level = 1
+debug = "line-tables-only"
 [profile.dev.package.media-core]
 overflow-checks = true
 opt-level = 1
 debug = "line-tables-only"
+[profile.release.package.time-weather-core]
+overflow-checks = true
 [profile.release.package.media-core]
 overflow-checks = true
 [profile.release.package.kit-core]
