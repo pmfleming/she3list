@@ -421,6 +421,10 @@ impl Model {
             return;
         };
         let want = errand.ask.want;
+        if let (Want::Rest(_), true) = (want, errand.said) {
+            // It has been answered already.
+            return;
+        }
         // No message tells what became of these.
         let ends = match want {
             Want::Read | Want::Past | Want::Used(_) | Want::Rest(_) => true,
@@ -553,7 +557,8 @@ impl Model {
                     Want::Rest(rest) => {
                         if doing == Some(rest) {
                             until = Some(None);
-                        } else if errand.until.is_none() && errand.said {
+                        } else if errand.said {
+                            // Also when the daemon was away meanwhile, which ends the wait.
                             done = true;
                         } else if errand.until.is_none() {
                             until = Some(Some(self.now.ms.saturating_add(SHOW_MS)));

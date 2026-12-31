@@ -1167,3 +1167,23 @@ fn a_battery_that_is_gone_has_no_levels() {
     m.hear(start(), News::Told(told));
     assert_eq!((m.levels(), m.level_at(Line::Low)), (None, None));
 }
+
+/// `battery.ask.truth`, `battery.down.moment`: what was answered stays answered.
+#[test]
+fn what_was_answered_stays_so_while_the_daemon_is_away() {
+    let mut told = told();
+    let mut m = panel();
+    let turn = m.wish(start(), Wish::Rest(Rest::Suspend));
+    let (ask, suspend) = (number(&turn), want(&turn));
+    told.sleep.doing = Some(Rest::Suspend);
+    m.hear(after(10), News::Told(told.clone()));
+    assert_eq!(m.hear(after(20), answer(ask, Reply::Done)).says, None);
+    // The first answer counts.
+    let turn = m.hear(after(25), answer(ask, Reply::Unknown));
+    assert_eq!((turn.says, m.trouble), (None, None));
+    m.hear(after(30), News::Down);
+    told.sleep.doing = None;
+    let turn = m.hear(after(500), News::Told(told));
+    assert_eq!(turn.says, Some(Word::Done(suspend)));
+    assert!(!m.is_busy(Kind::Rest));
+}
