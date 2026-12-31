@@ -26,6 +26,11 @@ pub struct Namespace {
     pub(crate) index: Option<usize>,
 }
 
+/// Queued work is always answered, unless the writer panicked while doing it.
+fn writer_died() -> WriteError {
+    WriteError::Uncertain("the writer failed".into())
+}
+
 /// A namespace that was usable a moment ago. Every operation can still fail,
 /// because the database can go away at any time.
 #[derive(Clone)]
@@ -120,7 +125,7 @@ impl Ready {
             reply: Some(reply),
         };
         self.shared.submit(self.index, Job { work, bytes })?;
-        answer.await.map_err(|_| Unavailable::stopped())?
+        answer.await.unwrap_or_else(|_| Err(writer_died()))
     }
 
     /// Queue it and go on. For logs: the only sign of a later failure is in
@@ -181,7 +186,7 @@ impl Ready {
         self.shared.submit(self.index, Job { work, bytes: 0 })?;
         answer
             .await
-            .map_err(|_| WriteError::from(Unavailable::stopped()))?
+            .unwrap_or_else(|_| Err(writer_died().into()))
     }
 }
 
@@ -207,7 +212,7 @@ impl Transaction {
         // nobody knows what became of the transaction.
         Err(match self.begun.ended.get() {
             Some(error) => error.clone(),
-            None => WriteError::Uncertain("the writer stopped".into()),
+            None => writer_died(),
         })
     }
 

@@ -18,6 +18,8 @@ pub enum Fault {
     Read,
     /// The next statement of a write finds damaged contents.
     Damage,
+    /// The writer panics at the end of the next transaction.
+    Panic,
     /// The next snapshot fails.
     Snapshot,
     /// The next snapshot is written but damaged.

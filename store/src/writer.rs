@@ -19,6 +19,7 @@ use crate::{
     snapshots::{self, SnapshotRecord},
 };
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, OnceLock, mpsc},
     time::{Duration, Instant},
 };
@@ -130,18 +131,20 @@ impl Writer {
     }
 
     pub(crate) fn run(mut self) {
+        let config = self.shared.config.clone();
         loop {
             if self.shared.stopping() {
                 break;
             }
-            let (pause, waiting, detail) = match self.session() {
+            let ran = catch_unwind(AssertUnwindSafe(|| self.session()));
+            let (pause, waiting, detail) = match ran.unwrap_or_else(|_| self.collapse()) {
                 Ok(Leave::Stop) => break,
                 Ok(Leave::Reopen(detail)) => (Duration::ZERO, Waiting::Reopening, detail),
                 Ok(Leave::Recover(detail)) => {
                     // Others need a moment to see the marker as well.
                     (Duration::from_millis(50), Waiting::Recovery, detail)
                 }
-                Err(failure) => (self.shared.config.retry, failure.waiting, failure.detail),
+                Err(failure) => (config.retry, failure.waiting, failure.detail),
             };
             tracing::warn!(?waiting, detail, "the database is closed");
             self.shared.file_closed(waiting, &detail);
@@ -152,6 +155,23 @@ impl Writer {
         // Let go of the namespaces before anyone hears that this has ended.
         self.upkeep.clear();
         self.shared.attend(|inner| inner.stopped = true);
+    }
+
+    /// The writer panicked. The connection is gone, and with it whatever was
+    /// not committed; the namespace being served cannot know which it was.
+    fn collapse(&self) -> Result<Leave, session::NotOpened> {
+        tracing::error!("the store's writer panicked");
+        if let Some(live) = self.shared.set_live(None) {
+            live.close();
+        }
+        let index = self.shared.inner().last_turn;
+        if index < self.upkeep.len() {
+            self.shared.event(index, Event::UncertainWrite, "the writer failed");
+        }
+        Err(session::NotOpened {
+            waiting: Waiting::Unavailable,
+            detail: "the writer failed and is starting again".into(),
+        })
     }
 
     /// From opening the database to closing it.
@@ -406,6 +426,7 @@ impl Writer {
                 Step::Failed
             }
         };
+        assert!(!faults.strikes(Fault::Panic), "injected fault: Panic");
         if undo.is_none() {
             commit = step(if faults.strikes(Fault::CommitLost) {
                 Err(EngineError::Other("injected fault: CommitLost".into()))
@@ -678,7 +699,13 @@ impl Writer {
         drop(inner);
         let (shared, live) = (Arc::clone(&self.shared), Arc::clone(live));
         let only_if_due = if asked { None } else { interval };
-        let work = move || take_snapshot(&shared, live, only_if_due, requests);
+        let work = move || {
+            let take = AssertUnwindSafe(|| take_snapshot(&shared, live, only_if_due, requests));
+            if catch_unwind(take).is_err() {
+                tracing::error!("taking a snapshot panicked");
+            }
+            shared.attend(|inner| inner.snapshot_running = false);
+        };
         let started = std::thread::Builder::new()
             .name("store-snapshot".into())
             .spawn(work);
@@ -728,10 +755,7 @@ fn take_snapshot(
     for request in requests {
         let _ = request.send(record.clone());
     }
-    shared.attend(|inner| {
-        inner.snapshot_running = false;
-        if damage.is_some() {
-            inner.damage = damage;
-        }
-    });
+    if damage.is_some() {
+        shared.attend(|inner| inner.damage = damage);
+    }
 }

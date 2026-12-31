@@ -276,3 +276,29 @@ async fn oversized_writes_are_refused_before_they_are_queued() {
     assert_eq!(open.commit().await, Err(WriteError::TooLarge));
     assert!(bodies(&alpha, "alpha").await.is_empty());
 }
+
+/// Even a bug in the writer itself is met: the callers hear that the outcome
+/// is unknown, and the store comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_in_the_writer_is_survived() {
+    let test = both(Overflow::Refuse);
+    let (alpha, beta) = (ready(&test.store, "alpha").await, ready(&test.store, "beta").await);
+    add(&beta, "beta", "before").await.unwrap();
+    test.faults.once(Fault::Panic);
+    assert!(matches!(add(&alpha, "alpha", "x").await, Err(WriteError::Uncertain(_))));
+    until("it is fenced", || {
+        test.store.namespace("alpha").ready().err().map(|error| error.why) == Some(Why::Fenced)
+    })
+    .await;
+    let beta = ready(&test.store, "beta").await;
+    add(&beta, "beta", "after").await.unwrap();
+    assert_eq!(bodies(&beta, "beta").await, ["before", "after"]);
+    test.store.namespace("alpha").reopen();
+    assert!(bodies(&ready(&test.store, "alpha").await, "alpha").await.is_empty());
+
+    // The same inside a transaction the caller holds.
+    let alpha = ready(&test.store, "alpha").await;
+    let open = alpha.transaction().await.unwrap();
+    test.faults.once(Fault::Panic);
+    assert!(matches!(open.commit().await, Err(WriteError::Uncertain(_))));
+}

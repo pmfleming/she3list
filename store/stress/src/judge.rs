@@ -1,0 +1,215 @@
+//! Compares the database, opened by the bare engine, with the ledgers.
+use crate::{
+    Layer, Options,
+    engine_layer::{integer, open, run},
+    ledger::{payload_ok, read, tables, waits},
+    store_layer,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use store::Store;
+use turso::core::{Connection, Value};
+
+/// What a file must contain.
+#[derive(Clone, Copy)]
+enum Expect {
+    /// Every committed transaction, except those committed in the window.
+    Everything { lost: Option<(i64, i64)> },
+    /// Some earlier state: nothing torn, damaged or never committed.
+    Snapshot,
+}
+
+pub fn judge(options: &Options, damaged_at: Option<i64>) -> Vec<String> {
+    let mut problems = Vec::new();
+    let waits = waits(&options.directory, options.workers);
+    if let (Some(last), Some(middle)) = (waits.last(), waits.get(waits.len() / 2)) {
+        let what = match options.layer {
+            Layer::Engine => "write-lock wait",
+            Layer::Store => "whole write",
+        };
+        println!(
+            "{what}: n={} p50={middle}us p99={}us max={last}us",
+            waits.len(),
+            waits[waits.len() * 99 / 100]
+        );
+    }
+    let mut lost = None;
+    if options.layer == Layer::Store {
+        let recovery = Store::start(store_layer::config(&options.data()), Vec::new())
+            .health()
+            .last_recovery;
+        match (damaged_at, recovery) {
+            (None, None) => {}
+            (None, Some(record)) => problems.push(format!("a recovery without damage: {record:?}")),
+            (Some(_), None) => problems.push("the damage was never repaired".into()),
+            (Some(at), Some(record)) => {
+                println!(
+                    "recovered {} ms after the damage from a snapshot taken {:?} ms before it; reason: {}",
+                    record.at_ms - at,
+                    record.restored_from_ms.map(|from| at - from),
+                    record.reason
+                );
+                lost = Some((record.restored_from_ms.unwrap_or(i64::MIN), record.at_ms));
+            }
+        }
+    }
+    let path = options.database();
+    for multiprocess in [true, false] {
+        let name = format!("multiprocess={multiprocess}");
+        let expect = Expect::Everything { lost };
+        judge_file(options, &path, multiprocess, &name, expect, &mut problems);
+    }
+    let mut snapshots: Vec<PathBuf> = std::fs::read_dir(options.data().join("snapshots"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|end| end == "db"))
+        .filter(|path| path.file_name().is_some_and(|name| name != "partial.db"))
+        .collect();
+    snapshots.sort();
+    for path in snapshots {
+        let name = format!("{:?}", path.file_name().unwrap_or_default());
+        judge_file(options, &path, false, &name, Expect::Snapshot, &mut problems);
+    }
+    problems
+}
+
+fn judge_file(
+    options: &Options,
+    path: &Path,
+    multiprocess: bool,
+    name: &str,
+    expect: Expect,
+    problems: &mut Vec<String>,
+) {
+    let opened = open(path, multiprocess)
+        .and_then(|database| database.connect().map_err(|error| error.to_string()));
+    let connection = match opened {
+        Ok(connection) => connection,
+        Err(error) => return problems.push(format!("{name}: open: {error}")),
+    };
+    match run(&connection, "PRAGMA integrity_check", &[]) {
+        Ok(rows) if rows.len() == 1 && matches!(&rows[0][0], Value::Text(text) if text.as_str() == "ok") => {}
+        other => problems.push(format!("{name}: integrity_check: {other:?}")),
+    }
+    let mut totals = Totals::default();
+    for worker in 0..options.workers {
+        judge_worker(options, &connection, worker, expect, &mut totals, |problem| {
+            problems.push(format!("{name}: worker {worker}: {problem}"));
+        });
+    }
+    let pages = integer(&connection, "PRAGMA page_count").unwrap_or(-1);
+    match expect {
+        Expect::Everything { .. } => println!("judged {name}: {totals:?} pages={pages}"),
+        Expect::Snapshot => println!("judged snapshot {name}: present={} pages={pages}", totals.present),
+    }
+}
+
+#[derive(Debug, Default)]
+#[allow(dead_code, reason = "printed")]
+struct Totals {
+    committed: usize,
+    present: usize,
+    rolled_back: usize,
+    /// Outcome unknown to the worker: it was killed in COMMIT, or was told so.
+    unsure_kept: usize,
+    unsure_absent: usize,
+    uncertain: usize,
+    lost_by_recovery: usize,
+    busy: usize,
+    read_busy: usize,
+    refused: BTreeMap<String, usize>,
+}
+
+fn judge_worker(
+    options: &Options,
+    connection: &Arc<Connection>,
+    worker: usize,
+    expect: Expect,
+    totals: &mut Totals,
+    mut problem: impl FnMut(String),
+) {
+    let claims = read(&options.directory, worker);
+    if let Expect::Everything { .. } = expect {
+        for error in &claims.errors {
+            problem(format!("failed: {error}"));
+        }
+    }
+    totals.committed += claims.committed.len();
+    totals.busy += claims.busy;
+    totals.read_busy += claims.read_busy;
+    totals.rolled_back += claims.rolled_back;
+    totals.uncertain += claims.uncertain;
+    for (kind, count) in claims.refused {
+        *totals.refused.entry(kind).or_default() += count;
+    }
+    let (head, body) = tables(worker);
+    let heads = match run(connection, &format!("SELECT tx, rows FROM {head} ORDER BY tx"), &[]) {
+        Ok(rows) => rows,
+        Err(error) => {
+            if let Expect::Everything { lost: None } = expect
+                && !claims.committed.is_empty()
+            {
+                problem(format!("heads unreadable: {error}"));
+            }
+            return;
+        }
+    };
+    let rows: Vec<(i64, i64)> = heads
+        .iter()
+        .filter_map(|row| Some((row[0].as_int()?, row[1].as_int()?)))
+        .collect();
+    let found: BTreeSet<i64> = rows.iter().map(|(tx, _)| *tx).collect();
+    totals.present += found.len();
+    let known: BTreeSet<i64> = claims.committed.iter().copied().collect();
+    let unsure: BTreeSet<i64> = claims.unsure.iter().copied().collect();
+    if let Expect::Everything { lost } = expect {
+        // Deletion happens in transactions divisible by 16 that were kept.
+        let cut = known
+            .iter()
+            .chain(unsure.intersection(&found))
+            .filter(|tx| **tx % 16 == 0)
+            .max()
+            .map_or(i64::MIN, |tx| tx - options.keep);
+        for tx in known.iter().filter(|tx| **tx >= cut && !found.contains(tx)) {
+            let at = claims.committed_at.get(tx).copied().unwrap_or(0);
+            if lost.is_some_and(|(from, to)| from < at && at <= to) {
+                totals.lost_by_recovery += 1;
+            } else {
+                problem(format!("committed transaction {tx} LOST (committed at {at}, window {lost:?})"));
+            }
+        }
+        totals.unsure_kept += unsure.intersection(&found).count();
+        totals.unsure_absent += unsure.difference(&found).count();
+    }
+    for tx in found.iter().filter(|tx| !known.contains(tx) && !unsure.contains(tx)) {
+        problem(format!("transaction {tx} present but never committed"));
+    }
+    let mut parts = BTreeMap::<i64, i64>::new();
+    match run(connection, &format!("SELECT tx, part, payload FROM {body}"), &[]) {
+        Ok(rows) => {
+            for row in rows {
+                let (Some(tx), Some(part), Value::Text(text)) = (row[0].as_int(), row[1].as_int(), &row[2]) else {
+                    problem(format!("malformed body {row:?}"));
+                    continue;
+                };
+                if !payload_ok(worker, tx, part, text.as_str()) {
+                    problem(format!("transaction {tx} part {part} DAMAGED"));
+                }
+                *parts.entry(tx).or_default() += 1;
+            }
+        }
+        Err(error) => problem(format!("bodies unreadable: {error}")),
+    }
+    for (tx, wanted) in &rows {
+        if parts.remove(tx) != Some(*wanted) {
+            problem(format!("transaction {tx} TORN"));
+        }
+    }
+    for tx in parts.keys() {
+        problem(format!("body rows without transaction {tx}"));
+    }
+}

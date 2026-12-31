@@ -111,7 +111,7 @@ impl Slot {
 
 pub(crate) struct Inner {
     pub(crate) slots: Vec<Slot>,
-    last_turn: usize,
+    pub(crate) last_turn: usize,
     /// Set by a shutdown: finish what is queued until then.
     pub(crate) stop_by: Option<Instant>,
     pub(crate) stopped: bool,

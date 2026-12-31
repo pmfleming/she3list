@@ -1,11 +1,18 @@
 //! What each worker says it did, kept outside the database. Plain appends to a
 //! file survive SIGKILL, so the ledger is the truth the database is judged by.
 use std::{
+    collections::BTreeMap,
     fs::{File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
 
 pub struct Rng(u64);
 
@@ -60,11 +67,16 @@ pub struct Ledger {
 #[derive(Default)]
 pub struct Claims {
     pub committed: Vec<i64>,
+    /// When the worker heard so, in Unix milliseconds.
+    pub committed_at: BTreeMap<i64, i64>,
     /// COMMIT was issued, and the worker died or failed before hearing back.
     pub unsure: Vec<i64>,
     pub busy: usize,
     pub read_busy: usize,
     pub rolled_back: usize,
+    /// Reported by the store as not stored.
+    pub refused: BTreeMap<String, usize>,
+    pub uncertain: usize,
     pub errors: Vec<String>,
     pub last: i64,
 }
@@ -102,7 +114,8 @@ impl Ledger {
         self.note("committing", tx);
     }
     pub fn committed(&mut self, tx: i64) {
-        self.note("committed", tx);
+        let line = format!("committed {tx} {}\n", now_ms());
+        self.file.write_all(line.as_bytes()).expect("ledger write");
     }
     pub fn error(&mut self, message: &str) {
         let line = format!("error {}\n", message.replace('\n', " "));
@@ -131,16 +144,26 @@ pub fn read(directory: &Path, worker: usize) -> Claims {
     let mut claims = Claims::default();
     for line in text.lines() {
         let (what, rest) = line.split_once(' ').unwrap_or((line, ""));
-        let tx = rest.parse::<i64>().unwrap_or(0);
+        let mut numbers = rest.split(' ').map(|part| part.parse::<i64>().unwrap_or(0));
+        let (tx, at) = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
         match what {
             "committing" => claims.unsure.push(tx),
             "committed" => {
                 claims.unsure.retain(|unsure| *unsure != tx);
                 claims.committed.push(tx);
+                claims.committed_at.insert(tx, at);
             }
             "rolledback" => claims.rolled_back += 1,
-            "busy" => claims.busy += 1,
+            "busy" => {
+                claims.unsure.retain(|unsure| *unsure != tx);
+                claims.busy += 1;
+            }
             "read-busy" => claims.read_busy += 1,
+            "uncertain" => claims.uncertain += 1,
+            "timedout" | "unavailable" => {
+                claims.unsure.retain(|unsure| *unsure != tx);
+                *claims.refused.entry(what.to_owned()).or_default() += 1;
+            }
             "error" => claims.errors.push(rest.to_owned()),
             _ => {}
         }

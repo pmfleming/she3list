@@ -1,62 +1,125 @@
-//! `store-stress run` starts worker processes on one database file, kills some
-//! of them at random, and then judges the file against the workers' ledgers.
+//! `store-stress run` starts worker processes on one database file, kills,
+//! stops or betrays them, and then judges the file against their ledgers.
 mod engine_layer;
+mod judge;
 mod ledger;
+mod store_layer;
 
-use engine_layer::{Settings, integer, open, run};
-use ledger::{Ledger, Rng, payload_ok, read, tables, waits};
+use engine_layer::Settings;
+use ledger::{Ledger, Rng, now_ms};
+use rustix::process::{Pid, Signal, kill_process};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Command, ExitCode, Stdio},
     time::{Duration, Instant},
 };
-use turso::core::Value;
+use store::Store;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layer {
+    /// The bare engine.
+    Engine,
+    /// The `store` crate.
+    Store,
+}
 
 struct Options {
     directory: PathBuf,
+    layer: Layer,
     seconds: u64,
     workers: usize,
+    /// 0: never.
     kill_every_ms: u64,
+    /// SIGSTOP a random worker this often, for `stall_ms`. 0: never.
+    stall_every_ms: u64,
+    stall_ms: u64,
+    /// Overwrite part of the live database after so many seconds. 0: never.
+    damage_at: u64,
     seed: u64,
     rows: i64,
     keep: i64,
     worker: usize,
 }
 
-fn options(arguments: &[String]) -> Options {
-    let value = |name: &str, default: u64| {
-        arguments
-            .iter()
-            .position(|argument| argument == name)
-            .and_then(|index| arguments.get(index + 1))
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(default)
-    };
-    let directory = arguments
-        .iter()
-        .position(|argument| argument == "--dir")
-        .and_then(|index| arguments.get(index + 1))
-        .map_or_else(|| std::env::temp_dir().join(format!("store-stress-{}", std::process::id())), PathBuf::from);
-    Options {
-        directory,
-        seconds: value("--seconds", 20),
-        workers: value("--workers", 8) as usize,
-        kill_every_ms: value("--kill-every-ms", 300),
-        seed: value("--seed", 1),
-        rows: value("--rows", 6) as i64,
-        keep: value("--keep", 2000) as i64,
-        worker: value("--worker", 0) as usize,
+const USAGE: &str = "usage: store-stress run [--layer engine|store] [--seconds N] [--workers N] \
+[--kill-every-ms N] [--stall-every-ms N] [--stall-ms N] [--damage-at SECONDS] [--seed N] \
+[--rows N] [--keep N] [--dir PATH]";
+
+impl Options {
+    fn parse(arguments: &[String]) -> Self {
+        let given = |name: &str| {
+            let index = arguments.iter().position(|argument| argument == name)?;
+            arguments.get(index + 1)
+        };
+        let value = |name: &str, default: u64| {
+            given(name).and_then(|value| value.parse().ok()).unwrap_or(default)
+        };
+        let unique = format!("store-stress-{}", std::process::id());
+        Self {
+            directory: given("--dir")
+                .map_or_else(|| std::env::temp_dir().join(unique), PathBuf::from),
+            layer: match given("--layer").map(String::as_str) {
+                Some("store") => Layer::Store,
+                _ => Layer::Engine,
+            },
+            seconds: value("--seconds", 20),
+            workers: value("--workers", 8) as usize,
+            kill_every_ms: value("--kill-every-ms", 300),
+            stall_every_ms: value("--stall-every-ms", 0),
+            stall_ms: value("--stall-ms", 1000),
+            damage_at: value("--damage-at", 0),
+            seed: value("--seed", 1),
+            rows: value("--rows", 6) as i64,
+            keep: value("--keep", 2000) as i64,
+            worker: value("--worker", 0) as usize,
+        }
+    }
+
+    /// Where the database is. The ledgers are kept beside, not inside it.
+    fn data(&self) -> PathBuf {
+        self.directory.join("data")
+    }
+    fn database(&self) -> PathBuf {
+        self.data().join("she3list.db")
+    }
+
+    fn spawn(&self, worker: usize, seed: u64) -> Child {
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.directory.join(format!("stderr-{worker}")))
+            .expect("worker log");
+        let layer = match self.layer {
+            Layer::Engine => "engine",
+            Layer::Store => "store",
+        };
+        let mut command = Command::new(std::env::current_exe().expect("own path"));
+        command.arg("worker").arg("--dir").arg(&self.directory);
+        for (name, value) in [
+            ("--layer", layer.to_owned()),
+            ("--worker", worker.to_string()),
+            ("--workers", self.workers.to_string()),
+            ("--rows", self.rows.to_string()),
+            ("--keep", self.keep.to_string()),
+            ("--damage-at", self.damage_at.to_string()),
+            ("--seed", seed.to_string()),
+        ] {
+            command.args([name, &value]);
+        }
+        command.stderr(Stdio::from(log)).spawn().expect("spawn worker")
     }
 }
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let options = options(&arguments);
+    let options = Options::parse(&arguments);
     match arguments.first().map(String::as_str) {
         Some("run") => drive(&options),
         Some("worker") => worker(&options),
+        Some("hold") => hold(&options),
+        Some("idle") => idle(&options),
         _ => {
-            eprintln!("usage: store-stress run [--seconds N] [--workers N] [--kill-every-ms N] [--seed N] [--rows N] [--keep N] [--dir PATH]");
+            eprintln!("{USAGE}");
             ExitCode::from(2)
         }
     }
@@ -70,69 +133,140 @@ fn worker(options: &Options) -> ExitCode {
         seed: options.seed,
         rows: options.rows,
     };
-    let path = options.directory.join("stress.db");
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        engine_layer::work(&path, &mut ledger, &settings)
-    })) {
-        Ok(Ok(())) => ExitCode::SUCCESS,
-        Ok(Err(error)) => {
-            ledger.error(&error);
-            ExitCode::FAILURE
+    let work = || match options.layer {
+        Layer::Engine => engine_layer::work(&options.database(), &mut ledger, &settings),
+        Layer::Store => {
+            store_layer::work(&options.data(), &mut ledger, &settings, options.damage_at > 0)
         }
-        Err(_) => {
-            ledger.error("panic");
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    match result.unwrap_or_else(|_| Err("panic".into())) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            ledger.error(&error);
             ExitCode::FAILURE
         }
     }
 }
 
-fn spawn(options: &Options, worker: usize, seed: u64) -> Child {
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(options.directory.join(format!("stderr-{worker}")))
-        .expect("worker log");
-    Command::new(std::env::current_exe().expect("own path"))
-        .arg("worker")
-        .args(["--dir", options.directory.to_str().expect("utf-8")])
-        .args(["--worker", &worker.to_string()])
-        .args(["--workers", &options.workers.to_string()])
-        .args(["--rows", &options.rows.to_string()])
-        .args(["--keep", &options.keep.to_string()])
-        .args(["--seed", &seed.to_string()])
-        .stderr(Stdio::from(log))
-        .spawn()
-        .expect("spawn worker")
+/// Take the write lock and sit on it until killed. For the tests.
+fn hold(options: &Options) -> ExitCode {
+    let database = engine_layer::open(&options.database(), true).expect("open");
+    let connection = database.connect().expect("connect");
+    connection.set_busy_timeout(Duration::from_secs(10));
+    engine_layer::run(&connection, "BEGIN IMMEDIATE", &[]).expect("begin");
+    println!("ready");
+    std::thread::sleep(Duration::from_secs(600));
+    ExitCode::SUCCESS
+}
+
+/// Have the store open without using it, until killed. For the tests.
+fn idle(options: &Options) -> ExitCode {
+    let store = Store::start(store_layer::config(&options.data()), Vec::new());
+    while !store.health().open {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("ready");
+    std::thread::sleep(Duration::from_secs(600));
+    ExitCode::SUCCESS
+}
+
+fn signal(child: &Child, signal: Signal) {
+    if let Some(pid) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+        let _ = kill_process(pid, signal);
+    }
+}
+
+/// Overwrite a tenth of the live database, in its middle.
+fn damage(options: &Options) {
+    use std::os::unix::fs::FileExt;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(options.database())
+        .expect("open for damage");
+    let pages = file.metadata().expect("metadata").len() / 4096;
+    let garbage = vec![0xa5; (pages as usize / 10 + 1) * 4096];
+    file.write_all_at(&garbage, pages * 45 / 100 * 4096).expect("damage");
+    println!("damaged {} of {pages} pages", garbage.len() / 4096);
 }
 
 fn drive(options: &Options) -> ExitCode {
-    std::fs::create_dir_all(&options.directory).expect("directory");
+    std::fs::create_dir_all(options.data()).expect("directory");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(options.data(), private).expect("permissions");
+    }
     let mut rng = Rng::new(options.seed);
     let mut children: Vec<Child> = (0..options.workers)
-        .map(|worker| spawn(options, worker, rng.next()))
+        .map(|worker| options.spawn(worker, rng.next()))
         .collect();
-    let end = Instant::now() + Duration::from_secs(options.seconds);
-    let (mut kills, mut failures) = (0_u32, 0_u32);
+    let start = Instant::now();
+    let (mut kills, mut stalls, mut failures) = (0_u32, 0_u32, 0_u32);
     let mut wal_peak = 0;
-    while Instant::now() < end {
-        let pause = if options.kill_every_ms == 0 { 200 } else { 1 + rng.below(options.kill_every_ms * 2) };
-        std::thread::sleep(Duration::from_millis(pause));
-        wal_peak = wal_peak.max(std::fs::metadata(options.directory.join("stress.db-wal")).map_or(0, |meta| meta.len()));
+    let wal = options.data().join("she3list.db-wal");
+    let mut damaged_at = None;
+    let mut asked = false;
+    let mut stalled: Option<(usize, Instant)> = None;
+    let after = |every: u64, rng: &mut Rng| match every {
+        0 => Duration::MAX,
+        every => start.elapsed() + Duration::from_millis(1 + rng.below(every * 2)),
+    };
+    let mut next_kill = after(options.kill_every_ms, &mut rng);
+    let mut next_stall = after(options.stall_every_ms, &mut rng);
+    while start.elapsed() < Duration::from_secs(options.seconds) {
+        std::thread::sleep(Duration::from_millis(5));
+        wal_peak = wal_peak.max(std::fs::metadata(&wal).map_or(0, |meta| meta.len()));
         for (worker, child) in children.iter_mut().enumerate() {
             if let Ok(Some(status)) = child.try_wait() {
-                if !status.success() {
-                    failures += 1;
-                }
-                *child = spawn(options, worker, rng.next());
+                failures += u32::from(!status.success());
+                *child = options.spawn(worker, rng.next());
             }
         }
-        if options.kill_every_ms > 0 {
+        if start.elapsed() >= next_kill {
             let victim = rng.below(options.workers as u64) as usize;
             children[victim].kill().expect("SIGKILL");
             children[victim].wait().expect("reap");
             kills += 1;
-            children[victim] = spawn(options, victim, rng.next());
+            children[victim] = options.spawn(victim, rng.next());
+            next_kill = after(options.kill_every_ms, &mut rng);
         }
+        if stalled.is_none() && start.elapsed() >= next_stall {
+            let victim = rng.below(options.workers as u64) as usize;
+            signal(&children[victim], Signal::STOP);
+            stalls += 1;
+            stalled = Some((victim, Instant::now()));
+        }
+        if let Some((victim, since)) = stalled
+            && since.elapsed() >= Duration::from_millis(options.stall_ms)
+        {
+            signal(&children[victim], Signal::CONT);
+            stalled = None;
+            next_stall = after(options.stall_every_ms, &mut rng);
+        }
+        if options.damage_at > 0 {
+            match damaged_at {
+                None if start.elapsed() >= Duration::from_secs(options.damage_at) => {
+                    damage(options);
+                    damaged_at = Some((Instant::now(), now_ms()));
+                }
+                // Whoever reads a bad page raises the alarm. If nobody has
+                // after two seconds, do what a user would do.
+                Some((since, _)) if !asked && since.elapsed() > Duration::from_secs(2) => {
+                    asked = true;
+                    if !options.data().join("last-recovery").exists() {
+                        println!("nobody met the damage; recovery is requested");
+                        Store::start(store_layer::config(&options.data()), Vec::new())
+                            .request_recovery("asked for by the stress test")
+                            .expect("request");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for child in &children {
+        signal(child, Signal::CONT);
     }
     std::fs::write(options.directory.join("stop"), "").expect("stop file");
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -154,112 +288,23 @@ fn drive(options: &Options) -> ExitCode {
             }
         }
     }
-    println!("workers={} seconds={} kills={kills} worker_failures={failures} hung={hung} wal_peak_bytes={wal_peak} seed={}", options.workers, options.seconds, options.seed);
-    let problems = judge(options);
+    println!(
+        "workers={} seconds={} kills={kills} stalls={stalls} worker_failures={failures} hung={hung} wal_peak_bytes={wal_peak} seed={}",
+        options.workers, options.seconds, options.seed
+    );
+    let mut problems = judge::judge(options, damaged_at.map(|(_, at)| at));
+    if hung > 0 {
+        problems.push(format!("{hung} workers hung"));
+    }
     for problem in problems.iter().take(40) {
         println!("PROBLEM {problem}");
     }
     println!("directory={}", options.directory.display());
-    if problems.is_empty() && hung == 0 {
+    if problems.is_empty() {
         println!("RESULT sound");
         ExitCode::SUCCESS
     } else {
         println!("RESULT {} problems", problems.len());
         ExitCode::FAILURE
     }
-}
-
-fn judge(options: &Options) -> Vec<String> {
-    let mut problems = Vec::new();
-    let waits = waits(&options.directory, options.workers);
-    if let (Some(last), Some(middle)) = (waits.last(), waits.get(waits.len() / 2)) {
-        println!(
-            "write-lock wait: n={} p50={}us p99={}us max={}us",
-            waits.len(), middle, waits[waits.len() * 99 / 100], last
-        );
-    }
-    let path = options.directory.join("stress.db");
-    for multiprocess in [true, false] {
-        problems.extend(judge_file(options, &path, multiprocess));
-    }
-    problems
-}
-
-fn judge_file(options: &Options, path: &Path, multiprocess: bool) -> Vec<String> {
-    let mut problems = Vec::new();
-    let database = match open(path, multiprocess) {
-        Ok(database) => database,
-        Err(error) => return vec![format!("final open (multiprocess={multiprocess}): {error}")],
-    };
-    let connection = match database.connect() {
-        Ok(connection) => connection,
-        Err(error) => return vec![format!("final connect: {error}")],
-    };
-    match run(&connection, "PRAGMA integrity_check", &[]) {
-        Ok(rows) if rows.len() == 1 && matches!(&rows[0][0], Value::Text(text) if text.as_str() == "ok") => {}
-        other => problems.push(format!("integrity_check: {other:?}")),
-    }
-    let (mut committed, mut present, mut busy, mut read_busy, mut rolled_back, mut unsure_kept, mut unsure_lost) = (0, 0, 0, 0, 0, 0, 0);
-    for worker in 0..options.workers {
-        let claims = read(&options.directory, worker);
-        for error in &claims.errors {
-            problems.push(format!("worker {worker} failed: {error}"));
-        }
-        committed += claims.committed.len();
-        busy += claims.busy;
-        read_busy += claims.read_busy;
-        rolled_back += claims.rolled_back;
-        let (head, body) = tables(worker);
-        let heads = match run(&connection, &format!("SELECT tx, rows FROM {head} ORDER BY tx"), &[]) {
-            Ok(rows) => rows,
-            Err(error) => {
-                if !claims.committed.is_empty() {
-                    problems.push(format!("worker {worker}: heads unreadable: {error}"));
-                }
-                continue;
-            }
-        };
-        let found: Vec<(i64, i64)> = heads.iter().filter_map(|row| Some((row[0].as_int()?, row[1].as_int()?))).collect();
-        present += found.len();
-        let known: std::collections::BTreeSet<i64> = claims.committed.iter().copied().collect();
-        let unsure: std::collections::BTreeSet<i64> = claims.unsure.iter().copied().collect();
-        let found_set: std::collections::BTreeSet<i64> = found.iter().map(|(tx, _)| *tx).collect();
-        // Deletion happens in transactions divisible by 16 that were kept.
-        let cut = known.iter().chain(unsure.intersection(&found_set)).filter(|tx| **tx % 16 == 0).max().map_or(i64::MIN, |tx| tx - options.keep);
-        for tx in known.iter().filter(|tx| **tx >= cut && !found_set.contains(tx)) {
-            problems.push(format!("worker {worker}: committed transaction {tx} LOST"));
-        }
-        for tx in found_set.iter().filter(|tx| !known.contains(tx) && !unsure.contains(tx)) {
-            problems.push(format!("worker {worker}: transaction {tx} present but never committed"));
-        }
-        unsure_kept += unsure.intersection(&found_set).count();
-        unsure_lost += unsure.difference(&found_set).count();
-        let mut parts = std::collections::BTreeMap::<i64, i64>::new();
-        match run(&connection, &format!("SELECT tx, part, payload FROM {body}"), &[]) {
-            Ok(rows) => {
-                for row in rows {
-                    let (Some(tx), Some(part), Value::Text(text)) = (row[0].as_int(), row[1].as_int(), &row[2]) else {
-                        problems.push(format!("worker {worker}: malformed body {row:?}"));
-                        continue;
-                    };
-                    if !payload_ok(worker, tx, part, text.as_str()) {
-                        problems.push(format!("worker {worker}: transaction {tx} part {part} DAMAGED"));
-                    }
-                    *parts.entry(tx).or_default() += 1;
-                }
-            }
-            Err(error) => problems.push(format!("worker {worker}: bodies unreadable: {error}")),
-        }
-        for (tx, rows) in &found {
-            if parts.remove(tx) != Some(*rows) {
-                problems.push(format!("worker {worker}: transaction {tx} TORN"));
-            }
-        }
-        for tx in parts.keys() {
-            problems.push(format!("worker {worker}: body rows without transaction {tx}"));
-        }
-    }
-    let pages = integer(&connection, "PRAGMA page_count").unwrap_or(-1);
-    println!("judged multiprocess={multiprocess}: committed={committed} present={present} rolled_back={rolled_back} killed_in_commit(kept={unsure_kept}, absent={unsure_lost}) busy={busy} read_busy={read_busy} pages={pages}");
-    problems
 }
