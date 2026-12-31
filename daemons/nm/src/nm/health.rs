@@ -1,0 +1,355 @@
+//! Turns one NetworkManager state transition into a typed health event.
+//!
+//! NetworkManager reports the reason for a transition only on the signal, so
+//! the reason arrives with the signal and the surrounding identity — which
+//! device, which profile — is resolved here.
+
+use std::time::Duration;
+
+use anyhow::Result;
+use serde::Serialize;
+use zbus::OwnedObjectPath;
+
+use super::inventory::{active_connection_state_name, device_state_name};
+use super::{
+    ACTIVE_CONNECTION_IFACE, DEVICE_IFACE, HealthSignal, HealthSubject, Nm, nonempty_string,
+};
+use crate::model::reason::ReasonCategory;
+use crate::model::{
+    TypedReason, active_connection_state_reason, device_state_reason, vpn_state_name,
+    vpn_state_reason,
+};
+use crate::variant::value_string;
+
+const HEALTH_FAILURE_CORRELATION_WINDOW: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum HealthTransitionKind {
+    Informational,
+    Progress,
+    Success,
+    ExpectedLifecycle,
+    Failure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum HealthSeverity {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct NetworkHealthEvent {
+    /// `device`, `connection`, or `vpn`.
+    pub(crate) subject: &'static str,
+    pub(crate) state: u32,
+    pub(crate) state_name: &'static str,
+    pub(crate) previous_state: Option<u32>,
+    pub(crate) previous_state_name: Option<&'static str>,
+    pub(crate) reason: TypedReason,
+    /// True when the transition was explicitly requested rather than a failure.
+    pub(crate) user_requested: bool,
+    /// True when the transition was neither requested nor an ordinary step.
+    pub(crate) unexpected: bool,
+    pub(crate) transition_kind: HealthTransitionKind,
+    pub(crate) notification_recommended: bool,
+    pub(crate) severity: HealthSeverity,
+    /// Ready-to-render summary for unexpected transitions. Frontends should
+    /// prefer this over translating NetworkManager's numeric state themselves.
+    pub(crate) message: Option<String>,
+    pub(crate) suggested_actions: Vec<&'static str>,
+    pub(crate) device_path: Option<String>,
+    pub(crate) device_iface: Option<String>,
+    pub(crate) device_type: Option<u32>,
+    pub(crate) active_connection_path: Option<String>,
+    pub(crate) profile_path: Option<String>,
+    pub(crate) id: Option<String>,
+    pub(crate) uuid: Option<String>,
+    pub(crate) connection_type: Option<String>,
+    pub(crate) at_ms: u128,
+}
+
+impl Nm {
+    pub(crate) fn network_health_event(&self, signal: &HealthSignal) -> Result<NetworkHealthEvent> {
+        anyhow::ensure!(
+            signal.owner == self.destination,
+            "health signal belongs to an old NetworkManager owner"
+        );
+        let (state_name, previous_state_name, reason) = describe(signal);
+        let transition_kind = classify_transition(signal, reason);
+        let mut event = NetworkHealthEvent {
+            subject: signal.subject.as_str(),
+            state: signal.state,
+            state_name,
+            previous_state: signal.previous_state,
+            previous_state_name,
+            reason,
+            user_requested: reason.expected() && reason.name == "user-requested"
+                || reason.name == "user-disconnected",
+            unexpected: transition_kind == HealthTransitionKind::Failure,
+            transition_kind,
+            notification_recommended: transition_kind == HealthTransitionKind::Failure,
+            severity: transition_severity(signal, transition_kind),
+            message: None,
+            suggested_actions: Vec::new(),
+            device_path: None,
+            device_iface: None,
+            device_type: None,
+            active_connection_path: None,
+            profile_path: None,
+            id: None,
+            uuid: None,
+            connection_type: None,
+            at_ms: crate::cache::now_ms(),
+        };
+        match signal.subject {
+            HealthSubject::Device => self.describe_device(&signal.path, &mut event),
+            HealthSubject::ActiveConnection | HealthSubject::Vpn => {
+                self.describe_active_connection(&signal.path, &mut event)
+            }
+        }
+        if event.notification_recommended
+            && signal.subject == HealthSubject::ActiveConnection
+            && event.device_path.as_deref().is_some_and(|device_path| {
+                recent_detailed_device_failure(
+                    self.latest_detailed_health_signal(HealthSubject::Device, device_path)
+                        .as_ref(),
+                )
+            })
+        {
+            event.notification_recommended = false;
+            tracing::debug!(
+                active_connection = %signal.path,
+                device_path = ?event.device_path,
+                "deprioritized generic active-connection failure in favor of recent device failure"
+            );
+        }
+        if event.notification_recommended {
+            event.message = Some(health_message(&event));
+            event.suggested_actions = suggested_actions(event.reason.category);
+        }
+        Ok(event)
+    }
+
+    fn describe_device(&self, path: &str, event: &mut NetworkHealthEvent) {
+        event.device_path = Some(path.to_string());
+        let Ok(device) = self.proxy(path, DEVICE_IFACE) else {
+            return;
+        };
+        event.device_iface = nonempty_string(&device, "Interface");
+        event.device_type = device.get_property::<u32>("DeviceType").ok();
+        let active = device
+            .get_property::<OwnedObjectPath>("ActiveConnection")
+            .ok()
+            .filter(|path| path.as_str() != "/");
+        drop(device);
+        if let Some(active) = active {
+            self.describe_active_connection(active.as_str(), event);
+        }
+    }
+
+    fn describe_active_connection(&self, path: &str, event: &mut NetworkHealthEvent) {
+        event.active_connection_path = Some(path.to_string());
+        let Ok(active) = self.proxy(path, ACTIVE_CONNECTION_IFACE) else {
+            return;
+        };
+        event.id = nonempty_string(&active, "Id");
+        event.uuid = nonempty_string(&active, "Uuid");
+        event.connection_type = nonempty_string(&active, "Type");
+        let profile = active
+            .get_property::<OwnedObjectPath>("Connection")
+            .ok()
+            .filter(|path| path.as_str() != "/");
+        let devices = active
+            .get_property::<Vec<OwnedObjectPath>>("Devices")
+            .unwrap_or_default();
+        drop(active);
+        event.profile_path = profile.as_ref().map(ToString::to_string);
+        if event.device_path.is_none()
+            && let Some(device) = devices.first()
+        {
+            event.device_path = Some(device.to_string());
+            event.device_iface = self
+                .proxy(device.as_str(), DEVICE_IFACE)
+                .ok()
+                .and_then(|proxy| proxy.get_property::<String>("Interface").ok());
+        }
+        if event.id.is_none()
+            && let Some(profile) = profile
+            && let Ok(settings) = self.connection_settings(&profile)
+            && let Some(connection) = settings.get("connection")
+        {
+            event.id = connection.get("id").and_then(|value| value_string(value));
+            event.uuid = connection.get("uuid").and_then(|value| value_string(value));
+            event.connection_type = connection.get("type").and_then(|value| value_string(value));
+        }
+    }
+}
+
+fn classify_transition(signal: &HealthSignal, reason: TypedReason) -> HealthTransitionKind {
+    let expected_lifecycle =
+        reason.category == ReasonCategory::UserRequested || benign_lifecycle_reason(reason.name);
+    let known_transition = match signal.subject {
+        HealthSubject::Device => classify_device_state(signal.state, expected_lifecycle),
+        HealthSubject::ActiveConnection => {
+            classify_active_connection_state(signal.state, expected_lifecycle)
+        }
+        HealthSubject::Vpn => classify_vpn_state(signal.state, expected_lifecycle),
+    };
+    known_transition.unwrap_or_else(|| {
+        if explicit_failure(reason) {
+            HealthTransitionKind::Failure
+        } else {
+            HealthTransitionKind::Informational
+        }
+    })
+}
+
+fn classify_device_state(state: u32, expected_lifecycle: bool) -> Option<HealthTransitionKind> {
+    match state {
+        40..=90 | 110 => Some(HealthTransitionKind::Progress),
+        100 => Some(HealthTransitionKind::Success),
+        120 if expected_lifecycle => Some(HealthTransitionKind::ExpectedLifecycle),
+        120 => Some(HealthTransitionKind::Failure),
+        10 | 20 | 30 if expected_lifecycle => Some(HealthTransitionKind::ExpectedLifecycle),
+        _ => None,
+    }
+}
+
+fn classify_active_connection_state(
+    state: u32,
+    expected_lifecycle: bool,
+) -> Option<HealthTransitionKind> {
+    match state {
+        1 | 3 => Some(HealthTransitionKind::Progress),
+        2 => Some(HealthTransitionKind::Success),
+        4 if expected_lifecycle => Some(HealthTransitionKind::ExpectedLifecycle),
+        _ => None,
+    }
+}
+
+fn classify_vpn_state(state: u32, expected_lifecycle: bool) -> Option<HealthTransitionKind> {
+    match state {
+        1..=4 => Some(HealthTransitionKind::Progress),
+        5 => Some(HealthTransitionKind::Success),
+        6 | 7 if expected_lifecycle => Some(HealthTransitionKind::ExpectedLifecycle),
+        6 | 7 => Some(HealthTransitionKind::Failure),
+        _ => None,
+    }
+}
+
+fn explicit_failure(reason: TypedReason) -> bool {
+    !matches!(
+        reason.category,
+        ReasonCategory::None | ReasonCategory::Unknown | ReasonCategory::UserRequested
+    ) && !benign_lifecycle_reason(reason.name)
+}
+
+fn transition_severity(
+    signal: &HealthSignal,
+    transition_kind: HealthTransitionKind,
+) -> HealthSeverity {
+    match (transition_kind, signal.subject, signal.state) {
+        (HealthTransitionKind::Failure, HealthSubject::Device, 120)
+        | (HealthTransitionKind::Failure, HealthSubject::Vpn, 6) => HealthSeverity::Error,
+        (HealthTransitionKind::Failure, _, _) => HealthSeverity::Warning,
+        _ => HealthSeverity::Info,
+    }
+}
+
+fn benign_lifecycle_reason(name: &str) -> bool {
+    matches!(
+        name,
+        "now-managed"
+            | "now-unmanaged"
+            | "sleeping"
+            | "new-activation"
+            | "unmanaged-by-default"
+            | "unmanaged-external-down"
+            | "unmanaged-link-not-init"
+            | "unmanaged-quitting"
+            | "unmanaged-sleeping"
+            | "unmanaged-user-conf"
+            | "unmanaged-user-explicit"
+            | "unmanaged-user-settings"
+            | "unmanaged-user-udev"
+    )
+}
+
+fn recent_detailed_device_failure(signal: Option<&HealthSignal>) -> bool {
+    let Some(signal) = signal else {
+        return false;
+    };
+    if signal.subject != HealthSubject::Device
+        || signal.observed_at.elapsed() > HEALTH_FAILURE_CORRELATION_WINDOW
+    {
+        return false;
+    }
+    let (_, _, reason) = describe(signal);
+    classify_transition(signal, reason) == HealthTransitionKind::Failure
+        && reason.category != ReasonCategory::Unknown
+}
+
+fn health_message(event: &NetworkHealthEvent) -> String {
+    let subject = event
+        .id
+        .as_deref()
+        .or(event.device_iface.as_deref())
+        .unwrap_or("Network connection");
+    match event.reason.category {
+        ReasonCategory::AddressAssignment => {
+            format!("{subject} connected to Wi-Fi, but IP address assignment failed")
+        }
+        ReasonCategory::Authentication => {
+            format!("{subject} could not authenticate with the Wi-Fi access point")
+        }
+        ReasonCategory::Carrier => format!("{subject} lost its wireless link"),
+        ReasonCategory::Hardware => format!("{subject} failed because the radio is unavailable"),
+        ReasonCategory::Configuration if event.reason.name == "ssid-not-found" => {
+            format!("{subject} could not find or reach the selected Wi-Fi access point")
+        }
+        ReasonCategory::Configuration => {
+            format!("{subject} failed because its network configuration is incompatible")
+        }
+        _ => format!(
+            "{subject} changed to {} because of {}",
+            event.state_name, event.reason.name
+        ),
+    }
+}
+
+fn suggested_actions(category: ReasonCategory) -> Vec<&'static str> {
+    match category {
+        ReasonCategory::AddressAssignment => {
+            vec!["retry", "try-alternate-band", "restart-access-point"]
+        }
+        ReasonCategory::Authentication => vec!["check-credentials", "retry"],
+        ReasonCategory::Carrier => vec!["retry", "move-closer", "try-alternate-band"],
+        ReasonCategory::Hardware => vec!["enable-wifi", "check-firmware"],
+        ReasonCategory::Configuration => vec!["refresh-networks", "retry"],
+        _ => vec!["retry"],
+    }
+}
+
+fn describe(signal: &HealthSignal) -> (&'static str, Option<&'static str>, TypedReason) {
+    match signal.subject {
+        HealthSubject::Device => (
+            device_state_name(signal.state),
+            signal.previous_state.map(device_state_name),
+            device_state_reason(signal.reason),
+        ),
+        HealthSubject::ActiveConnection => (
+            active_connection_state_name(signal.state),
+            signal.previous_state.map(active_connection_state_name),
+            active_connection_state_reason(signal.reason),
+        ),
+        HealthSubject::Vpn => (
+            vpn_state_name(signal.state),
+            signal.previous_state.map(vpn_state_name),
+            vpn_state_reason(signal.reason),
+        ),
+    }
+}

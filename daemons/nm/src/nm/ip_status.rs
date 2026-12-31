@@ -1,0 +1,184 @@
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use crate::sync_dbus::Proxy;
+use anyhow::{Context, Result};
+use zbus::{OwnedObjectPath, OwnedVariant};
+
+use super::{DEVICE_IFACE, Nm, nonempty_string};
+use crate::model::{DhcpLeaseStatus, IpAddressEntry, IpRouteEntry, IpStatus};
+use crate::variant::{setting, setting_string, value_string};
+
+pub(super) enum IpFamily {
+    V4,
+    V6,
+}
+
+impl Nm {
+    pub(super) fn device_ip_status(
+        &self,
+        device_path: &OwnedObjectPath,
+        family: IpFamily,
+    ) -> Result<Option<IpStatus>> {
+        let (ip, dhcp) = match family {
+            IpFamily::V4 => (
+                ("Ip4Config", "org.freedesktop.NetworkManager.IP4Config"),
+                ("Dhcp4Config", "org.freedesktop.NetworkManager.DHCP4Config"),
+            ),
+            IpFamily::V6 => (
+                ("Ip6Config", "org.freedesktop.NetworkManager.IP6Config"),
+                ("Dhcp6Config", "org.freedesktop.NetworkManager.DHCP6Config"),
+            ),
+        };
+        let Some(config) = self.ip_config_proxy(device_path, ip)? else {
+            return Ok(None);
+        };
+        let routes = route_entries(&config);
+        let addresses = address_entries(&config);
+        let gateway =
+            nonempty_string(&config, "Gateway").or_else(|| default_route_next_hop(&routes));
+        let dns = match family {
+            IpFamily::V4 => nameserver_entries(&config).unwrap_or_else(|| {
+                config
+                    .get_property::<Vec<u32>>("Nameservers")
+                    .map(|values| values.into_iter().map(legacy_ipv4).collect())
+                    .unwrap_or_default()
+            }),
+            // IP6Config has no NameserverData property: its ABI is aay.
+            IpFamily::V6 => config
+                .get_property::<Vec<Vec<u8>>>("Nameservers")
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|bytes| <[u8; 16]>::try_from(bytes).ok())
+                .map(|bytes| Ipv6Addr::from(bytes).to_string())
+                .collect(),
+        };
+        Ok(Some(IpStatus {
+            address: addresses.first().map(|entry| entry.address.clone()),
+            prefix: addresses.first().map(|entry| entry.prefix),
+            addresses,
+            gateway,
+            dns,
+            domains: string_list(&config, "Domains"),
+            searches: string_list(&config, "Searches"),
+            routes,
+            dhcp_lease: self.dhcp_lease(device_path, dhcp),
+        }))
+    }
+
+    fn ip_config_proxy(
+        &self,
+        device_path: &OwnedObjectPath,
+        (property, interface): (&str, &str),
+    ) -> Result<Option<Proxy<'static>>> {
+        let device = self.proxy_path(device_path, DEVICE_IFACE)?;
+        let config_path: OwnedObjectPath = device
+            .get_property(property)
+            .with_context(|| format!("read {property} for {device_path}"))?;
+        if config_path.as_str() == "/" {
+            return Ok(None);
+        }
+        drop(device);
+        self.owned_proxy(config_path.as_str(), interface).map(Some)
+    }
+
+    fn dhcp_lease(
+        &self,
+        device_path: &OwnedObjectPath,
+        property: (&str, &str),
+    ) -> Option<DhcpLeaseStatus> {
+        let config = self.ip_config_proxy(device_path, property).ok().flatten()?;
+        let options: HashMap<String, OwnedVariant> = config.get_property("Options").ok()?;
+        dhcp_lease_from_options(&options)
+    }
+}
+
+pub(super) fn dhcp_lease_from_options(
+    options: &HashMap<String, OwnedVariant>,
+) -> Option<DhcpLeaseStatus> {
+    let option_string = |key: &str| setting_string(options, key).filter(|value| !value.is_empty());
+    let option_u64 = |key: &str| {
+        options.get(key).and_then(|value| {
+            u64::try_from(value)
+                .ok()
+                .or_else(|| u32::try_from(value).ok().map(u64::from))
+                .or_else(|| value_string(value)?.parse().ok())
+        })
+    };
+    let lease = DhcpLeaseStatus {
+        server_identifier: option_string("dhcp_server_identifier")
+            .or_else(|| option_string("dhcp6_server_id")),
+        domain_name: option_string("domain_name"),
+        lease_time_seconds: option_u64("dhcp_lease_time").or_else(|| option_u64("max_life")),
+        expires_at_ms: option_u64("expiry").map(|seconds| seconds.saturating_mul(1000)),
+    };
+    (lease.server_identifier.is_some()
+        || lease.domain_name.is_some()
+        || lease.lease_time_seconds.is_some()
+        || lease.expires_at_ms.is_some())
+    .then_some(lease)
+}
+
+fn address_entries(config: &Proxy<'_>) -> Vec<IpAddressEntry> {
+    config
+        .get_property::<Vec<HashMap<String, OwnedVariant>>>("AddressData")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|entry| {
+            Some(IpAddressEntry {
+                address: setting_string(entry, "address")?,
+                prefix: setting(entry, "prefix")?,
+            })
+        })
+        .collect()
+}
+
+fn route_entries(config: &Proxy<'_>) -> Vec<IpRouteEntry> {
+    config
+        .get_property::<Vec<HashMap<String, OwnedVariant>>>("RouteData")
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|entry| {
+            Some(IpRouteEntry {
+                dest: setting_string(entry, "dest")?,
+                prefix: setting(entry, "prefix")?,
+                next_hop: setting_string(entry, "next-hop"),
+                metric: setting(entry, "metric"),
+            })
+        })
+        .collect()
+}
+
+fn nameserver_entries(config: &Proxy<'_>) -> Option<Vec<String>> {
+    let entries = config
+        .get_property::<Vec<HashMap<String, OwnedVariant>>>("NameserverData")
+        .ok()?
+        .iter()
+        .filter_map(|entry| setting_string(entry, "address"))
+        .collect::<Vec<_>>();
+    (!entries.is_empty()).then_some(entries)
+}
+
+fn default_route_next_hop(routes: &[IpRouteEntry]) -> Option<String> {
+    routes
+        .iter()
+        .find(|route| route.prefix == 0)
+        .and_then(|route| route.next_hop.clone())
+        .filter(|next_hop| !next_hop.is_empty())
+}
+
+fn string_list(config: &Proxy<'_>, name: &str) -> Vec<String> {
+    config
+        .get_property::<Vec<String>>(name)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+fn legacy_ipv4(value: u32) -> String {
+    Ipv4Addr::from(u32::from_be(value)).to_string()
+}
+
+#[cfg(test)]
+mod tests;

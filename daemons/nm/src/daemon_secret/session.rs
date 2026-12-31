@@ -1,0 +1,105 @@
+//! Short-lived, one-shot handoff from NM's SaveSecrets to GetSecrets.
+//! This is not durable storage and has no Secret Service dependency.
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use super::{ConnectionSettings, PendingSecretRequest, SECRET_TIMEOUT, connection_secret_values};
+use crate::network_credentials::SecretValue;
+
+#[derive(Default)]
+struct Handoff {
+    entries: HashMap<(String, String, String), Entry>,
+}
+struct Entry {
+    deadline: Instant,
+    values: HashMap<String, Vec<(String, String)>>,
+}
+static HANDOFF: OnceLock<Mutex<Handoff>> = OnceLock::new();
+fn access<T>(f: impl FnOnce(&mut Handoff) -> T) -> T {
+    let mut cache = HANDOFF
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    cache.entries.retain(|_, e| e.deadline > Instant::now());
+    f(&mut cache)
+}
+fn uuid(connection: &ConnectionSettings) -> Option<String> {
+    crate::variant::setting::<&str>(connection.get("connection")?, "uuid")
+        .filter(|uuid| !uuid.is_empty())
+        .map(str::to_owned)
+}
+
+pub(super) fn stage(owner: &str, path: &str, connection: &ConnectionSettings) {
+    let Some(uuid) = uuid(connection) else { return };
+    let mut values = HashMap::<String, Vec<_>>::new();
+    for (setting, key, password) in connection_secret_values(connection) {
+        values.entry(setting).or_default().push((key, password));
+    }
+    access(|cache| {
+        cache.entries.retain(|(_, p, _), _| p != path);
+        if values.is_empty() {
+            return;
+        }
+        if cache.entries.len() >= 32
+            && let Some(key) = cache
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.deadline)
+                .map(|(k, _)| k.clone())
+        {
+            cache.entries.remove(&key);
+        }
+        cache.entries.insert(
+            (owner.into(), path.into(), uuid),
+            Entry {
+                deadline: Instant::now() + SECRET_TIMEOUT,
+                values,
+            },
+        );
+    });
+    // Expire even if the connection never requests its password.
+    tokio::spawn(async {
+        tokio::time::sleep(SECRET_TIMEOUT).await;
+        access(|_| ());
+    });
+}
+
+pub(super) fn take(
+    request: &PendingSecretRequest,
+    connection: &ConnectionSettings,
+) -> Vec<SecretValue> {
+    let Some(uuid) = uuid(connection) else {
+        return Vec::new();
+    };
+    access(|cache| {
+        let key = (
+            request.nm_owner.clone().unwrap_or_default(),
+            request.connection_path.clone(),
+            uuid,
+        );
+        let Some(entry) = cache.entries.get_mut(&key) else {
+            return Vec::new();
+        };
+        let values = entry
+            .values
+            .remove(&request.setting_name)
+            .unwrap_or_default();
+        if entry.values.is_empty() {
+            cache.entries.remove(&key);
+        }
+        values
+            .into_iter()
+            .filter(|(key, _)| request.secret_keys.contains(key))
+            .map(|(key, password)| SecretValue { key, password })
+            .collect()
+    })
+}
+
+pub(super) fn clear(path: Option<&str>) {
+    access(|cache| {
+        cache
+            .entries
+            .retain(|(_, p, _), _| path.is_some_and(|path| path != p))
+    });
+}
