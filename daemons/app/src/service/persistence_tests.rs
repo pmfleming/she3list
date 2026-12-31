@@ -574,3 +574,32 @@ async fn without_a_state_directory_the_history_says_so() {
     assert_eq!(reply["error"]["code"], "daemon-unavailable", "{reply}");
     service.shutdown().await;
 }
+
+/// The store takes up a sound file that it finds in the place of the other one, also
+/// when nobody has answered its question.
+#[tokio::test]
+async fn a_database_that_comes_back_by_itself_is_read_again() {
+    for asked in [false, true] {
+        let directory = used(true).await;
+        // The last writes may still be in the file beside the database.
+        let log = directory.path().join("she3list.app.db-wal");
+        let copy = [log, database(directory.path())]
+            .map(|file| (std::fs::read(&file).unwrap_or_default(), file));
+        let daemon = Daemon::start_on(directory, Faults::default()).await;
+        daemon.until_category("browser").await;
+        daemon.set_category("text").await.unwrap();
+        daemon.service.settle_persistence().await;
+        if asked {
+            daemon.damage().await;
+        }
+        for (data, file) in copy {
+            let other = daemon.directory.path().join("copy");
+            std::fs::write(&other, data).unwrap();
+            std::fs::rename(&other, file).unwrap();
+        }
+        daemon.until_category("browser").await;
+        daemon.until(State::Ready).await;
+        assert_eq!(daemon.service.persistence().last_recovery, None);
+        daemon.stop().await;
+    }
+}

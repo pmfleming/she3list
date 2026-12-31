@@ -6,7 +6,7 @@
 use std::{
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -59,32 +59,43 @@ pub(crate) struct Storage {
     namespace: Option<Namespace>,
     /// Goes up when what is in the database may not be what was read from it.
     generation: AtomicU64,
+    /// Which changes of state [`Self::generation`] has counted.
+    counted: Mutex<Option<watch::Receiver<u64>>>,
     /// How long each write took, for the measurements.
     #[cfg(test)]
-    times: std::sync::Mutex<Vec<Duration>>,
+    times: Mutex<Vec<Duration>>,
 }
 
 impl Storage {
     /// Never waits and never fails. Without a configuration there is no database.
     pub(crate) fn start(config: Option<StoreConfig>) -> Arc<Self> {
         let store = config.map(|config| Store::start(config, vec![registration()]));
+        let namespace = store.as_ref().map(|store| store.namespace(NAMESPACE));
         Arc::new(Self {
-            namespace: store.as_ref().map(|store| store.namespace(NAMESPACE)),
+            counted: Mutex::new(namespace.as_ref().and_then(Namespace::changes)),
+            namespace,
             store,
             generation: AtomicU64::new(1),
             #[cfg(test)]
-            times: std::sync::Mutex::default(),
+            times: Mutex::default(),
         })
     }
 
     /// Whoever keeps something in memory that is also in the database reads it again
     /// when this number is another one.
+    ///
+    /// The store can take up another file without being asked, and be ready again before
+    /// anybody looks. But it cannot do so without a change of state, and the receiver keeps
+    /// those. So this counts also what nobody saw, and some changes that brought nothing new.
     pub(crate) fn generation(&self) -> u64 {
+        let mut counted = self.counted.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(changes) = &mut *counted
+            && changes.has_changed().unwrap_or(false)
+        {
+            changes.mark_unchanged();
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
         self.generation.load(Ordering::Acquire)
-    }
-
-    fn forget(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 
     pub(crate) fn ready(&self) -> Result<Ready, Unavailable> {
@@ -145,7 +156,6 @@ impl Storage {
     }
 
     fn reopen(&self) {
-        self.forget();
         if let Some(namespace) = &self.namespace {
             namespace.reopen();
         }
@@ -209,8 +219,6 @@ impl Storage {
         let Some(namespace) = namespace else {
             return Err(self.ready().err().map_or(NotDone::NotBroken, NotDone::from));
         };
-        // Before the answer: whoever sees the database ready again must read again.
-        self.forget();
         let request = match answer.choice {
             Choice::RestoreSnapshot => Request::RestoreSnapshot,
             Choice::StartEmpty => Request::StartEmpty,
