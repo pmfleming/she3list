@@ -10,7 +10,7 @@ use crate::{
     config::Registration,
     engine::{self, Connection, Output},
     error::{EngineError, WriteError},
-    faults::Fault,
+    faults::{Fault, Faults},
     files::{self, Layout, Lock, Mark},
     guard::{self, Allowed},
     live::Live,
@@ -637,10 +637,12 @@ impl Writer {
 
     fn perform(&mut self, connection: &Connection, index: usize, job: Job) -> Option<Leave> {
         let (registration, _) = self.registration(index);
+        let faults = &self.shared.config.faults;
         let leave = match job.work {
             Work::Batch { statements, reply } => {
                 let mut changed = 0;
-                let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+                let limit = registration.transaction_limit;
+                let ended = self.transact(connection, limit, faults, |deadline| {
                     for statement in &statements {
                         self.shared.config.faults.fail(Fault::Damage)?;
                         changed += engine::run(
@@ -702,14 +704,15 @@ impl Writer {
         Ok(())
     }
 
-    /// Run one transaction from `BEGIN` to its settled end.
+    /// Run one transaction from `BEGIN` to its settled end. `faults` are those
+    /// that may strike it.
     fn transact<T>(
         &self,
         connection: &Connection,
         limit: Duration,
+        faults: &Faults,
         body: impl FnOnce(Instant) -> Result<T, Undo>,
     ) -> Ended<T> {
-        let faults = &self.shared.config.faults;
         // The wait for other processes is bounded by the busy timeout. The
         // time limit starts once the lock is ours.
         let turn = match turns::begin(
@@ -918,7 +921,9 @@ impl Writer {
                 }
             }
         };
-        let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+        let limit = registration.transaction_limit;
+        let faults = &self.shared.config.faults;
+        let ended = self.transact(connection, limit, faults, |deadline| {
             let (commands, receive) = mpsc::sync_channel(1);
             let reason = Arc::new(OnceLock::new());
             let begun = Begun {
@@ -984,7 +989,10 @@ impl Writer {
         }
         // Always more than the last write brought in, so a sweep catches up.
         let most = SWEEP_ROWS.max(upkeep.last_change.saturating_mul(2));
-        let ended = self.transact(connection, registration.transaction_limit, |deadline| {
+        // A fault that a test arms is meant for a service's write. This can run
+        // at any moment, also for another namespace, and would use it up.
+        let (limit, faults) = (registration.transaction_limit, Faults::default());
+        let ended = self.transact(connection, limit, &faults, |deadline| {
             Ok(namespaces::sweep(connection, registration, most, deadline)?)
         });
         let upkeep = &mut self.upkeep[index];
