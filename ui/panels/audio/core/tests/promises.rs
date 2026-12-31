@@ -1173,22 +1173,27 @@ fn no_more_is_kept_than_can_be_shown() {
     state.things.push(microphone("Desk"));
     let start = std::time::Instant::now();
     let mut m = panel_of(state.clone());
+    let first = m.clone();
     state.things.reverse();
     tell(&mut m, 5, state.clone());
     let took = start.elapsed();
     assert!(took.as_millis() < 2000, "{took:?} for two messages");
+    // At first it is told as the last one, then as the first.
+    for m in [&first, &m] {
+        assert_eq!(m.microphone, Some(id_of(m, "Desk")));
+        let used = m.thing(m.output.unwrap()).unwrap();
+        assert_eq!(used.told.key, text(&format!("key {}", long("Last"))));
+    }
     let kinds = [Kind::Output, Kind::Microphone, Kind::Program];
     let counts = kinds.map(|kind| (m.all(kind).len(), m.rest.of(kind)));
     let of = |most: usize, all: usize| (most, all - most);
     assert_eq!(counts, [of(40, 10_004), of(40, 10_001), of(120, 10_000)]);
-    assert_eq!(m.microphone, Some(id_of(&m, "Desk")));
     // Its name is cut, and its key is whole.
     let used = &m.thing(m.output.unwrap()).unwrap().told;
     assert_eq!(
         (used.name.len(), used.name.last()),
         (LONGEST, Some(&u32::from('…')))
     );
-    assert_eq!(used.key, text(&format!("key {}", long("Last"))));
 
     // One that is not kept is open: the switch shuts it too, and says so.
     state.things.reverse();
