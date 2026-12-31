@@ -634,7 +634,11 @@ async fn refusals(daemon: &mut Recorder) {
         {
             continue;
         }
-        for (name, params) in [("null", json!(null)), ("text", json!("text"))] {
+        for (name, params) in [
+            ("null", json!(null)),
+            ("text", json!("text")),
+            ("list", json!([])),
+        ] {
             daemon
                 .refused(&format!("{method} {name}"), "validation-error", params)
                 .await;
@@ -912,6 +916,32 @@ async fn too_many_operations(daemon: &mut Recorder) {
     daemon.forget_events();
 }
 
+/// A daemon that stops has no settings. Which refusal comes first shows what it reads first.
+async fn while_stopping(fixture: &Fixture, daemon: &mut Recorder) {
+    fixture.api.stop_capture().await.unwrap();
+    for method in crate::protocol::METHODS {
+        if *method == "clipboard.history.revision" {
+            continue; // Counts what the observer happened to see.
+        }
+        let name = format!("{method} stopping");
+        let request = json!({"op":"call", "id":"call", "method":method, "params":null});
+        let reply = daemon.send("", request).await;
+        let (_, text) = daemon.sent.pop().unwrap();
+        let kind = if reply["ok"] == true {
+            "reply"
+        } else {
+            "error"
+        };
+        daemon.sent.push((format!("{kind} {name}"), text));
+    }
+    for method in ["clipboard.entry.other", "clipboard.history.wipe.other"] {
+        let request = json!({"op":"call", "id":"call", "method":method, "params":{}});
+        daemon
+            .send(&format!("error {method} stopping"), request)
+            .await;
+    }
+}
+
 /// A subscriber on the bus that falls behind both kinds of events.
 async fn gaps(fixture: &Fixture, daemon: &mut Recorder) {
     let bus = fixture._bus.connect().await;
@@ -1043,6 +1073,7 @@ async fn record(directory: &Path) -> Vec<(String, String)> {
     daemon.forget_events();
     policy(&mut daemon).await;
     too_many_operations(&mut daemon).await;
+    while_stopping(&fixture, &mut daemon).await;
     let id = &subscribed["data"]["subscription"]["id"];
     let cancel = json!({"op":"cancel", "id":"c", "request_id":id});
     daemon.send("reply cancel-subscription", cancel).await;
