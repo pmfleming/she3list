@@ -1,0 +1,215 @@
+//! Buttons, in the four places the design has for them.
+
+use gpui::{
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, px,
+};
+
+use crate::chip::Chip;
+use crate::icons::{Sign, sign};
+use crate::seam::{Id, Part, Reporter};
+use crate::theme::{TextStyled as _, palette};
+use crate::tip::Tip;
+use crate::tokens::{radius, size, space, text};
+
+/// Where the button stands, which decides its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Place {
+    /// The one main button of a page. Pressed by Enter.
+    Main,
+    /// The line of secondary buttons under it.
+    #[default]
+    Seat,
+    /// On the chosen row of the list.
+    Row,
+    /// Beside the search, such as the settings.
+    Head,
+    /// Inside the search box.
+    Search,
+}
+
+/// The data of a button.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ButtonData {
+    /// Reported as [`Part::Command`].
+    pub id: Id,
+    /// Its sign.
+    pub sign: Sign,
+    /// What it does, for the tooltip and for assistive technology.
+    pub name: SharedString,
+    /// The key that presses it.
+    pub key: Option<SharedString>,
+    /// Why it cannot be used now. It still reports presses.
+    pub asleep: Option<SharedString>,
+    /// Whether it is held down, for a button that stays down.
+    pub on: Option<bool>,
+    /// It removes something.
+    pub danger: bool,
+    /// It is working on the last press.
+    pub busy: bool,
+}
+
+impl ButtonData {
+    /// A button that is ready.
+    pub fn new(id: Id, sign: Sign, name: impl Into<SharedString>) -> Self {
+        Self {
+            id,
+            sign,
+            name: name.into(),
+            key: None,
+            asleep: None,
+            on: None,
+            danger: false,
+            busy: false,
+        }
+    }
+
+    /// Shows the key that presses it.
+    #[must_use]
+    pub fn key(mut self, key: impl Into<SharedString>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+}
+
+/// Draws a [`ButtonData`].
+#[derive(IntoElement)]
+pub struct Button {
+    data: ButtonData,
+    place: Place,
+    lit: bool,
+    reporter: Reporter,
+}
+
+impl Button {
+    /// A button in its place.
+    pub fn new(data: ButtonData, place: Place, reporter: &Reporter) -> Self {
+        Self {
+            data,
+            place,
+            lit: false,
+            reporter: reporter.clone(),
+        }
+    }
+
+    /// Lights the key, see [`Chip::lit`].
+    #[must_use]
+    pub fn lit(mut self, lit: bool) -> Self {
+        self.lit = lit;
+        self
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colours = palette(cx);
+        let Self {
+            data,
+            place,
+            lit,
+            reporter,
+        } = self;
+        let asleep = data.asleep.is_some();
+        let on = data.on == Some(true);
+        let clear = gpui::rgba(0);
+
+        let (ground, over, ink) = match place {
+            _ if asleep && place == Place::Main => {
+                (colours.control, colours.control, colours.ink_faint)
+            }
+            _ if asleep => (clear, clear, colours.outline),
+            _ if on => (colours.accent, colours.accent_over, colours.on_accent),
+            Place::Main if data.danger => (colours.error, colours.error_soft, colours.on_error),
+            Place::Main => (colours.accent, colours.accent_over, colours.on_accent),
+            Place::Row => (colours.veil_row, colours.veil_row_over, colours.on_chosen),
+            Place::Search => (clear, colours.control_over, colours.ink_strong),
+            _ if data.danger => (colours.control, colours.control_over, colours.error),
+            _ => (colours.control, colours.control_over, colours.ink),
+        };
+        let glyph = match place {
+            Place::Main => size::SIGN_PRIMARY,
+            Place::Search => px(22.),
+            _ => size::SIGN_BUTTON,
+        };
+
+        let name = if place == Place::Main {
+            "main"
+        } else {
+            "button"
+        };
+        let tip = Tip {
+            text: data.asleep.clone().unwrap_or_else(|| data.name.clone()),
+            key: data.key.clone().filter(|_| !asleep),
+        };
+        let shape = div()
+            .id((name, data.id))
+            .debug_selector(|| format!("button-{}", data.id))
+            .role(Role::Button)
+            .aria_label(data.name.clone())
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(space::TIGHT)
+            .rounded(radius::CORNER)
+            .bg(ground)
+            .hover(|style| style.bg(over))
+            .active(|style| style.rounded(radius::PRESSED));
+        let shape = match place {
+            Place::Main => shape
+                .w(size::PRIMARY_WIDTH)
+                .h(size::PRIMARY_HEIGHT)
+                .rounded_full()
+                .gap(px(14.)),
+            Place::Seat => shape.w(size::SEAT_WIDTH).h(size::SEAT_HEIGHT),
+            Place::Row => shape.w(size::ROW_ACTION_WIDTH).h(size::ROW_ACTION_HEIGHT),
+            Place::Head => shape
+                .h(size::SEARCH)
+                .pl(px(11.))
+                .pr(px(9.))
+                .gap(space::SMALL),
+            Place::Search => shape.h(px(36.)).px(px(7.)).gap(px(5.)),
+        };
+        let shape = match data.on {
+            Some(on) => shape.aria_toggled(if on { Toggled::True } else { Toggled::False }),
+            None => shape,
+        };
+        let shape = if asleep && place != Place::Main && place != Place::Search {
+            shape.border_1().border_color(colours.control)
+        } else {
+            shape
+        };
+        let shape = shape
+            .child(if data.busy {
+                crate::field_row::turning_ring(("busy", data.id), glyph - px(4.), ink, colours)
+            } else {
+                sign(data.sign, glyph, ink).into_any_element()
+            })
+            .children(data.key.map(|key| {
+                let chip = Chip::new(key, ink).lit(lit && !asleep);
+                div().opacity(if asleep { 0.55 } else { 1. }).child(chip)
+            }))
+            .children((place == Place::Main && !asleep).then(|| {
+                // Enter presses this one.
+                div()
+                    .absolute()
+                    .right(px(-7.))
+                    .bottom(px(-9.))
+                    .h(size::BADGE + px(2.))
+                    .min_w(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(colours.view)
+                    .bg(colours.accent_over)
+                    .text(text::CHIP)
+                    .text_color(colours.on_accent)
+                    .child("↵")
+            }))
+            .tooltip(tip.build());
+        reporter.attach(shape, Part::Command(data.id))
+    }
+}
