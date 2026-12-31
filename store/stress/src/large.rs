@@ -14,7 +14,7 @@
 //! In `joiner` a process that starts after the kill is often killed as well,
 //! before it has the file open: the engine may be building the index again.
 //!
-//! In `joiner`, `cleanup` and `cold`, what the dead writer left is copied and given to the
+//! In `cold`, what the dead writer left is copied and given to the
 //! bare engine as well. That says how often the danger was real.
 use crate::{
     Options, engine_layer, judge,
@@ -506,7 +506,9 @@ pub fn drive(options: &Options) -> ExitCode {
             index_of_the_log(options).is_some_and(|(entries, committed)| entries > committed),
         );
         counts.in_a_turn += u32::from(noted(options));
-        if survivors == 0 {
+        // Only while nobody is there who could change the files meanwhile, or whom
+        // the copying would give the time to clean up.
+        if options.case == "cold" {
             counts.bare_tried += 1;
             if let Some(error) = bare_engine_fails(options) {
                 counts.bare_failed += 1;
