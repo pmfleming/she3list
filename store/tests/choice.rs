@@ -559,3 +559,101 @@ async fn looking_does_not_change_the_question() {
     }
     assert!(before == (looks(), std::fs::read(&main).unwrap()));
 }
+
+/// Take a lock as another process would.
+fn lock(path: &Path, shared: bool) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    let file = options.mode(0o600).open(path).unwrap();
+    if shared {
+        file.lock_shared().unwrap();
+    } else {
+        file.lock().unwrap();
+    }
+    file
+}
+
+/// After the question was put, another process takes the database, or uses it
+/// with another engine. No choice helps with that, and whoever makes one hears
+/// so. When the other one has ended, the question is there again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_is_answered_if_another_process_has_the_database() {
+    let root = tempfile::tempdir().unwrap();
+    break_it(root.path(), "missing", Copies::One).await;
+    let store = start(root.path(), alpha());
+    let found = broken(&store, "alpha").await;
+    let engine = root.path().join("she3list.engine");
+    let version = std::fs::read(&engine).ok();
+    let (other, why) = match files() {
+        Files::PerNamespace => {
+            let path = root.path().join("alpha.owner.lock");
+            std::fs::remove_file(&path).unwrap();
+            (lock(&path, false), Waiting::OwnedElsewhere)
+        }
+        Files::Shared => {
+            std::fs::write(&engine, "version=0.7.0\n").unwrap();
+            let path = root.path().join("she3list.session.lock");
+            (lock(&path, true), Waiting::OtherEngine)
+        }
+    };
+    let namespace = store.namespace("alpha");
+    let request = namespace.recover(found.found_ms, Request::RestoreSnapshot);
+    let answer = tokio::time::timeout(Duration::from_secs(5), request).await;
+    match answer.expect("whoever chooses gets an answer") {
+        Err(NotDone::Unavailable(error)) => assert_eq!(error.why, Why::Waiting(why)),
+        other => panic!("{other:?}"),
+    }
+    if let Some(version) = version {
+        std::fs::write(&engine, version).unwrap();
+    }
+    drop(other);
+    let handle = choose(&store, "alpha", Request::RestoreSnapshot).await;
+    assert_eq!(bodies(&handle, "alpha").await, ["old"]);
+}
+
+/// Others have the file open for a moment longer. What was chosen meanwhile is
+/// done when they have closed it, or refused if that takes too long.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_outlives_a_wait_for_others() {
+    if files() == Files::PerNamespace {
+        return; // Nobody else opens the file.
+    }
+    for long in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        break_it(root.path(), "missing", Copies::One).await;
+        let mut config = config(root.path());
+        if long {
+            config.open_wait = Duration::from_millis(500);
+        }
+        let store = Store::start(config, alpha());
+        let found = broken(&store, "alpha").await;
+        let other = lock(&root.path().join("she3list.session.lock"), true);
+        let namespace = store.namespace("alpha");
+        let request = tokio::spawn({
+            let namespace = namespace.clone();
+            async move {
+                namespace
+                    .recover(found.found_ms, Request::RestoreSnapshot)
+                    .await
+            }
+        });
+        if long {
+            let answer = tokio::time::timeout(Duration::from_secs(5), request).await;
+            let answer = answer.expect("an answer in the end").unwrap();
+            assert!(matches!(answer, Err(NotDone::Unavailable(_))), "{answer:?}");
+            drop(other);
+            choose(&store, "alpha", Request::RestoreSnapshot).await;
+        } else {
+            until("it waits for the others", || {
+                namespace.state() == Some(State::Waiting(Waiting::Recovery))
+            })
+            .await;
+            drop(other);
+            let answer = tokio::time::timeout(SOON, request).await;
+            assert_eq!(answer.expect("an answer").unwrap(), Ok(()));
+        }
+        let handle = namespace.ready().unwrap();
+        assert_eq!(bodies(&handle, "alpha").await, ["old"], "{long}");
+    }
+}

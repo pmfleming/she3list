@@ -9,7 +9,7 @@ use crate::{
     choice::{Broken, NotDone},
     config::Registration,
     engine::{self, Connection, Output},
-    error::{EngineError, WriteError},
+    error::{EngineError, Unavailable, Why, WriteError},
     faults::{Fault, Faults},
     files::{self, Layout, Lock, Mark},
     guard::{self, Allowed},
@@ -200,26 +200,49 @@ impl Writer {
                         self.await_choice(&finding, failure.detail);
                         continue;
                     }
-                    self.question = None;
-                    self.shared.inner().broken = None;
                     (config.retry, failure.waiting, failure.detail)
                 }
             };
             tracing::warn!(?waiting, detail, "the database is closed");
             self.shared.file_closed(waiting, &detail);
-            // Others are in the way for a moment, or this will not pass soon.
-            if waiting == Waiting::Unavailable {
-                self.shared.settle_unavailable();
-            }
+            self.keep_or_refuse(waiting, detail);
             self.shared.pause(Instant::now() + pause);
         }
-        self.shared.inner().broken = None;
-        self.shared
-            .file_closed(Waiting::Unavailable, "the store was shut down");
-        self.shared.settle_unavailable();
+        let detail = "the store was shut down";
+        self.shared.file_closed(Waiting::Unavailable, detail);
+        self.keep_or_refuse(Waiting::Unavailable, detail.into());
         // Let go of the namespaces before anyone hears that this has ended.
         self.upkeep.clear();
         self.shared.attend(|inner| inner.stopped = true);
+    }
+
+    /// The database is closed, and not because of a question. Others may be in
+    /// the way for a moment: then the question stays, and so does what somebody
+    /// has chosen, to be tried again, unless he has waited for too long. For any
+    /// other reason no choice helps, so there is no question, and whoever has
+    /// answered it hears why. The two never part: a choice without its question
+    /// would not be carried out, and nobody would hear of it.
+    fn keep_or_refuse(&mut self, waiting: Waiting, detail: String) {
+        let why = Unavailable {
+            why: Why::Waiting(waiting),
+            detail,
+        };
+        match waiting {
+            Waiting::Recovery | Waiting::Opening | Waiting::Reopening => {
+                if self.shared.overdue() {
+                    self.shared.settle(Err(why.into()));
+                }
+            }
+            Waiting::Choice
+            | Waiting::OwnedElsewhere
+            | Waiting::OtherEngine
+            | Waiting::Unavailable => {
+                self.question = None;
+                // First, so that nobody can answer it any more.
+                self.shared.inner().broken = None;
+                self.shared.settle(Err(why.into()));
+            }
+        }
     }
 
     /// The database cannot be opened. Say why and what can be done, and go on

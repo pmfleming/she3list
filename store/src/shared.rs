@@ -113,6 +113,7 @@ pub(crate) struct Asked {
     /// The writer has begun to carry it out. One that comes while the writer
     /// looks at the database without it has its turn after that.
     pub(crate) taken: bool,
+    since: Instant,
     index: usize,
     reply: oneshot::Sender<Result<(), NotDone>>,
 }
@@ -351,6 +352,7 @@ impl Shared {
                     inner.asked = Some(Asked {
                         request,
                         taken: false,
+                        since: Instant::now(),
                         index,
                         reply,
                     });
@@ -406,16 +408,12 @@ impl Shared {
         }
     }
 
-    /// Something else is in the way, and no choice helps with that.
-    pub(crate) fn settle_unavailable(&self) {
-        let error = {
-            let inner = self.inner();
-            let asked = inner.asked.as_ref();
-            asked.map(|asked| inner.slots[asked.index].unavailable())
-        };
-        if let Some(error) = error {
-            self.settle(Err(error.into()));
-        }
+    /// Whoever has asked for something has waited for others for as long as an
+    /// opening does.
+    pub(crate) fn overdue(&self) -> bool {
+        let inner = self.inner();
+        let asked = inner.asked.as_ref();
+        asked.is_some_and(|asked| asked.since.elapsed() > self.config.open_wait)
     }
 
     /// Wait until a person has chosen, `changed` says that the file is not the
