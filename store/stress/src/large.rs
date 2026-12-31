@@ -41,21 +41,27 @@ const SOON: Duration = Duration::from_secs(60);
 const PEEK: usize = 9;
 const PEEK_TOO: usize = 8;
 
-pub fn config(mut config: StoreConfig) -> StoreConfig {
+/// Enough for the largest transactions on a busy machine.
+fn limit(mib: usize) -> Duration {
+    Duration::from_secs(3.max(mib as u64))
+}
+
+pub fn config(mut config: StoreConfig, mib: usize) -> StoreConfig {
+    config.busy_wait = limit(mib) + Duration::from_secs(1);
     config.snapshot_interval = Some(Duration::from_secs(15));
     config.snapshots_kept = 2;
     config
 }
 
-fn registration() -> Registration {
+pub fn registration(mib: usize) -> Registration {
     let mut registration = store_layer::registration(0);
     // Shorter than `busy_wait`, as it must be.
-    registration.transaction_limit = Duration::from_secs(3);
+    registration.transaction_limit = limit(mib);
     registration.queue.bytes = 64 << 20;
     registration
 }
 
-fn statements(tx: i64, mib: usize) -> Vec<Statement> {
+pub fn statements(tx: i64, mib: usize) -> Vec<Statement> {
     let (head, body) = tables(0);
     // Two of four transactions have few long rows, the others many short ones.
     let (first, length) = if tx % 4 < 2 {
@@ -92,7 +98,7 @@ pub fn work(options: &Options, ledger: &mut Ledger) -> Result<(), String> {
         .build()
         .map_err(|error| error.to_string())?;
     runtime.block_on(async {
-        let store = Store::start(options.config(), vec![registration()]);
+        let store = Store::start(options.config(), vec![registration(options.large_mib)]);
         watch(&store, options, "w0");
         let result = write(&store, options, ledger).await;
         let ended = store.shutdown(Duration::from_secs(20)).await;
@@ -105,7 +111,9 @@ pub fn work(options: &Options, ledger: &mut Ledger) -> Result<(), String> {
 
 async fn write(store: &Store, options: &Options, ledger: &mut Ledger) -> Result<(), String> {
     let namespace = store.namespace("w0");
-    let mut next = ledger.next_transaction();
+    let Some(mut next) = store_layer::first_turn(store, "w0", ledger).await? else {
+        return Ok(());
+    };
     let mut first = true;
     while !ledger.stop_requested() {
         let ready = namespace
@@ -113,7 +121,7 @@ async fn write(store: &Store, options: &Options, ledger: &mut Ledger) -> Result<
             .await
             .map_err(|error| format!("never available: {error}"))?;
         if first {
-            check_own(&ready, options).await?;
+            check_own(&ready, options, ledger).await?;
             ledger.note("checked", next);
             first = false;
         }
@@ -152,7 +160,7 @@ async fn write(store: &Store, options: &Options, ledger: &mut Ledger) -> Result<
 
 /// The first thing after a start: everything that was confirmed is there, and
 /// what was not is there whole or not at all.
-async fn check_own(ready: &Ready, options: &Options) -> Result<(), String> {
+async fn check_own(ready: &Ready, options: &Options, ledger: &mut Ledger) -> Result<(), String> {
     let (head, body) = tables(0);
     let claims = read(&options.directory, 0);
     let mut results = ready
@@ -189,14 +197,18 @@ async fn check_own(ready: &Ready, options: &Options) -> Result<(), String> {
     }
     let cut = found.iter().filter(|tx| **tx % KEEP == 0).max();
     let cut = cut.map_or(i64::MIN, |tx| tx - KEEP);
-    match claims
+    if let Some(tx) = claims
         .committed
         .iter()
-        .find(|tx| **tx >= cut && !found.contains(tx))
+        .find(|tx| **tx >= cut && !found.contains(tx) && !claims.given_up(**tx))
     {
-        Some(tx) => Err(format!("first read: committed transaction {tx} LOST")),
-        None => Ok(()),
+        return Err(format!("first read: committed transaction {tx} LOST"));
     }
+    // From now on their outcome is known, and must not change any more.
+    for tx in claims.unsure.iter().filter(|tx| **tx >= cut) {
+        ledger.settled(*tx, found.contains(tx));
+    }
+    Ok(())
 }
 
 /// Write down every reason for which the namespace could not be used.
@@ -260,8 +272,9 @@ pub fn peek(options: &Options) -> ExitCode {
 
 /// The bare engine on a copy of what a dead writer left: open, read, write.
 pub fn probe(options: &Options) -> ExitCode {
+    let shared = options.files == store::Files::Shared;
     let work = || -> Result<(), String> {
-        let database = engine_layer::open(&options.database(), true)?;
+        let database = engine_layer::open(&options.database(0), shared)?;
         let connection = database.connect().map_err(|error| error.to_string())?;
         for sql in [
             "SELECT count(*) FROM sqlite_schema",
@@ -270,7 +283,11 @@ pub fn probe(options: &Options) -> ExitCode {
         ] {
             engine_layer::run(&connection, sql, &[])?;
         }
-        Ok(())
+        let found = engine_layer::run(&connection, "PRAGMA integrity_check", &[])?;
+        match found.first().map(Vec::as_slice) {
+            Some([turso::core::Value::Text(text)]) if text.as_str() == "ok" => Ok(()),
+            _ => Err(format!("integrity_check: {found:?}")),
+        }
     };
     match work() {
         Ok(()) => ExitCode::SUCCESS,
@@ -282,12 +299,13 @@ pub fn probe(options: &Options) -> ExitCode {
 }
 
 /// Copy the files as the dead writer left them and see what the engine says.
-fn bare_engine_fails(options: &Options) -> Option<String> {
+pub fn bare_engine_fails(options: &Options) -> Option<String> {
     let copy = options.directory.join("probe");
     let _ = std::fs::remove_dir_all(&copy);
     std::fs::create_dir_all(copy.join("data")).expect("probe directory");
     for suffix in ["", "-wal", "-tshm"] {
-        let name = format!("she3list.db{suffix}");
+        let mut name = options.database(0).file_name().expect("name").to_owned();
+        name.push(suffix);
         let from = options.data().join(&name);
         if from.exists() {
             std::fs::copy(from, copy.join("data").join(name)).expect("copy");
@@ -297,6 +315,7 @@ fn bare_engine_fails(options: &Options) -> Option<String> {
         .arg("probe")
         .arg("--dir")
         .arg(&copy)
+        .args(["--files", options.files_name()])
         .stdout(Stdio::null())
         .output()
         .expect("probe");
@@ -309,7 +328,7 @@ fn bare_engine_fails(options: &Options) -> Option<String> {
 }
 
 /// The messages of the panics in a log, without their numbers.
-fn panics(log: &str) -> Vec<String> {
+pub fn panics(log: &str) -> Vec<String> {
     let mut lines = log.lines();
     let mut found = Vec::new();
     while let Some(line) = lines.next() {
@@ -370,7 +389,7 @@ fn who_keeps_readers_out(options: &Options) -> Option<u32> {
         })
 }
 
-fn kill(child: &mut Child) {
+pub fn kill(child: &mut Child) {
     child.kill().expect("SIGKILL");
     child.wait().expect("reap");
 }
@@ -596,21 +615,11 @@ pub fn drive(options: &Options) -> ExitCode {
     }
     print_logs(&options.directory);
     problems.extend(judge::judge(options, None));
-    for problem in problems.iter().take(40) {
-        println!("PROBLEM {problem}");
-    }
-    println!("directory={}", options.directory.display());
-    if problems.is_empty() {
-        println!("RESULT sound");
-        ExitCode::SUCCESS
-    } else {
-        println!("RESULT {} problems", problems.len());
-        ExitCode::FAILURE
-    }
+    crate::verdict(options, &problems)
 }
 
 /// What went wrong inside the processes, whether or not the store hid it.
-fn print_logs(directory: &Path) {
+pub fn print_logs(directory: &Path) {
     let mut seen = BTreeMap::<String, u32>::new();
     for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();

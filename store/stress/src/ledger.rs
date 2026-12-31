@@ -71,11 +71,11 @@ pub fn payload_ok(worker: usize, tx: i64, part: i64, found: &str) -> bool {
 
 pub struct Ledger {
     file: File,
-    stop: PathBuf,
-    next: i64,
+    stop: [PathBuf; 2],
     keep: i64,
     waits: Vec<u64>,
     waits_path: PathBuf,
+    worker: (PathBuf, usize),
 }
 
 #[derive(Default)]
@@ -91,33 +91,70 @@ pub struct Claims {
     /// Reported by the store as not stored.
     pub refused: BTreeMap<String, usize>,
     pub uncertain: usize,
+    /// Times between the snapshot that was restored and the recovery that did
+    /// so. What was committed in between is lost, and the store said so.
+    pub windows: Vec<(i64, i64)>,
+    /// Of the commits with an unknown outcome, seen at the next start.
+    pub kept: usize,
+    pub absent: usize,
     pub errors: Vec<String>,
     pub last: i64,
 }
 
+impl Claims {
+    pub fn given_up(&self, tx: i64) -> bool {
+        let at = self.committed_at.get(&tx).copied().unwrap_or(0);
+        self.windows
+            .iter()
+            .any(|(from, to)| *from < at && at <= *to)
+    }
+}
+
 impl Ledger {
     pub fn open(directory: &Path, worker: usize, keep: i64) -> std::io::Result<Self> {
-        let next = read(directory, worker).last + 1;
         Ok(Self {
             file: OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path(directory, worker))?,
-            stop: directory.join("stop"),
-            next,
+            stop: [
+                directory.join("stop"),
+                directory.join(format!("stop-{}", std::process::id())),
+            ],
+            worker: (directory.to_owned(), worker),
             keep,
             waits: Vec::new(),
             waits_path: directory.join(format!("waits-{worker}")),
         })
     }
+    /// Only the process that owns the namespace may ask: before that, another
+    /// copy of this worker may still be writing.
     pub fn next_transaction(&self) -> i64 {
-        self.next
+        read(&self.worker.0, self.worker.1).last + 1
     }
     pub fn keep(&self) -> i64 {
         self.keep
     }
     pub fn stop_requested(&self) -> bool {
-        self.stop.exists()
+        self.stop.iter().any(|path| path.exists())
+    }
+    /// Write down what the store says it lost, unless it is written already.
+    pub fn recovered(&mut self, from: Option<i64>, to: i64) {
+        let from = from.unwrap_or(0);
+        if !read(&self.worker.0, self.worker.1)
+            .windows
+            .contains(&(from, to))
+        {
+            self.line(format!("window {from} {to}\n"));
+        }
+    }
+    fn line(&mut self, line: String) {
+        self.file.write_all(line.as_bytes()).expect("ledger write");
+    }
+    /// What the first look after a start showed about an unknown outcome.
+    pub fn settled(&mut self, tx: i64, kept: bool) {
+        let what = if kept { "kept" } else { "absent" };
+        self.line(format!("{what} {tx} {}\n", now_ms()));
     }
     pub fn note(&mut self, what: &str, tx: i64) {
         // One write call per line, so a kill leaves at most one partial line.
@@ -175,6 +212,20 @@ pub fn read(directory: &Path, worker: usize) -> Claims {
             "busy" => {
                 claims.unsure.retain(|unsure| *unsure != tx);
                 claims.busy += 1;
+            }
+            "window" => {
+                claims.windows.push((tx, at));
+                continue;
+            }
+            "kept" => {
+                claims.unsure.retain(|unsure| *unsure != tx);
+                claims.committed.push(tx);
+                claims.committed_at.insert(tx, at);
+                claims.kept += 1;
+            }
+            "absent" => {
+                claims.unsure.retain(|unsure| *unsure != tx);
+                claims.absent += 1;
             }
             "read-busy" => claims.read_busy += 1,
             "uncertain" => claims.uncertain += 1,

@@ -7,9 +7,12 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
+use store::Files;
 use turso::core::{Connection, Value};
 
 /// What a file must contain.
@@ -36,11 +39,16 @@ pub fn judge(options: &Options, damaged_at: Option<i64>) -> Vec<String> {
         );
     }
     let mut lost = None;
+    if options.files == Files::PerNamespace {
+        judge_separate(options, damaged_at.is_some(), &mut problems);
+        return problems;
+    }
     if options.layer == Layer::Store {
         // The store must be gone before the bare engine opens the file: that
         // one knows nothing of the store's locks.
-        let recovery =
-            store_layer::with_store(&options.data(), |store| store.health().last_recovery);
+        let recovery = store_layer::with_store(options.config(), Vec::new(), |store| {
+            store.health().last_recovery
+        });
         match (damaged_at, recovery) {
             (None, None) => {}
             (None, Some(record)) => problems.push(format!("a recovery without damage: {record:?}")),
@@ -56,36 +64,105 @@ pub fn judge(options: &Options, damaged_at: Option<i64>) -> Vec<String> {
             }
         }
     }
-    let path = options.database();
+    let path = options.database(0);
+    let all = 0..options.workers;
     for multiprocess in [true, false] {
         let name = format!("multiprocess={multiprocess}");
         let expect = Expect::Everything { lost };
-        judge_file(options, &path, multiprocess, &name, expect, &mut problems);
+        let all = all.clone();
+        judge_file(
+            options,
+            all,
+            &path,
+            multiprocess,
+            &name,
+            expect,
+            &mut problems,
+        );
     }
+    judge_snapshots(options, all, "she3list-", &mut problems);
+    problems
+}
+
+/// Every worker has a file of its own, and only damage to that one may have
+/// cost it anything.
+fn judge_separate(options: &Options, damaged: bool, problems: &mut Vec<String>) {
+    let config = options.config();
+    let namespaces = (0..options.workers)
+        .map(store_layer::registration)
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let files = store_layer::with_store(config, namespaces, |store| {
+        while !store.health().open && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        store.health().files
+    });
+    for (worker, file) in files.iter().enumerate() {
+        let hurt = damaged && worker == 0;
+        match &file.last_recovery {
+            Some(record) if hurt => println!(
+                "recovered from the snapshot of {:?}; reason: {}",
+                record.restored_from_ms, record.reason
+            ),
+            None if hurt => problems.push("the damage was never repaired".into()),
+            Some(record) => problems.push(format!("a recovery without damage: {record:?}")),
+            None => {}
+        }
+        if !file.open {
+            problems.push(format!("worker {worker} cannot be opened: {}", file.detail));
+        }
+        let expect = Expect::Everything { lost: None };
+        let name = format!("file of worker {worker}");
+        judge_file(
+            options,
+            worker..worker + 1,
+            &file.path,
+            false,
+            &name,
+            expect,
+            problems,
+        );
+        let prefix = format!("she3list.w{worker}-");
+        judge_snapshots(options, worker..worker + 1, &prefix, problems);
+    }
+}
+
+fn judge_snapshots(
+    options: &Options,
+    workers: Range<usize>,
+    prefix: &str,
+    problems: &mut Vec<String>,
+) {
     let mut snapshots: Vec<PathBuf> = std::fs::read_dir(options.data().join("snapshots"))
         .into_iter()
         .flatten()
         .filter_map(|entry| Some(entry.ok()?.path()))
         .filter(|path| path.extension().is_some_and(|end| end == "db"))
-        .filter(|path| path.file_name().is_some_and(|name| name != "partial.db"))
+        .filter(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            name.starts_with(prefix)
+        })
         .collect();
     snapshots.sort();
     for path in snapshots {
         let name = format!("{:?}", path.file_name().unwrap_or_default());
+        let expect = Expect::Snapshot;
         judge_file(
             options,
+            workers.clone(),
             &path,
             false,
             &name,
-            Expect::Snapshot,
-            &mut problems,
+            expect,
+            problems,
         );
     }
-    problems
 }
 
 fn judge_file(
     options: &Options,
+    workers: Range<usize>,
     path: &Path,
     multiprocess: bool,
     name: &str,
@@ -105,7 +182,7 @@ fn judge_file(
         other => problems.push(format!("{name}: integrity_check: {other:?}")),
     }
     let mut totals = Totals::default();
-    for worker in 0..options.workers {
+    for worker in workers {
         judge_worker(
             options,
             &connection,
@@ -157,13 +234,19 @@ fn judge_worker(
             problem(format!("failed: {error}"));
         }
     }
+    // Committed once each, and in this order, whichever copy of the worker did it.
+    if let Expect::Everything { .. } = expect
+        && !claims.committed.windows(2).all(|pair| pair[0] < pair[1])
+    {
+        problem("two copies wrote at the same time".into());
+    }
     totals.committed += claims.committed.len();
     totals.busy += claims.busy;
     totals.read_busy += claims.read_busy;
     totals.rolled_back += claims.rolled_back;
     totals.uncertain += claims.uncertain;
-    for (kind, count) in claims.refused {
-        *totals.refused.entry(kind).or_default() += count;
+    for (kind, count) in &claims.refused {
+        *totals.refused.entry(kind.clone()).or_default() += count;
     }
     let (head, body) = tables(worker);
     let heads = match run(
@@ -200,11 +283,12 @@ fn judge_worker(
             .map_or(i64::MIN, |tx| tx - keep);
         for tx in known.iter().filter(|tx| **tx >= cut && !found.contains(tx)) {
             let at = claims.committed_at.get(tx).copied().unwrap_or(0);
-            if lost.is_some_and(|(from, to)| from < at && at <= to) {
+            if lost.is_some_and(|(from, to)| from < at && at <= to) || claims.given_up(*tx) {
                 totals.lost_by_recovery += 1;
             } else {
                 problem(format!(
-                    "committed transaction {tx} LOST (committed at {at}, window {lost:?})"
+                    "committed transaction {tx} LOST (committed at {at}, window {lost:?} {:?})",
+                    claims.windows
                 ));
             }
         }
