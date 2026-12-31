@@ -1,14 +1,13 @@
 [package]
 name = "kit-core"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
+# The translator that proves the core is built for this one.
 rust-version = "1.95.0"
-license = "MIT"
+license.workspace = true
+repository.workspace = true
 description = "The keyboard and field engine of she3list: pure state machines, no user interface"
 publish = false
-
-# Its future home is a workspace; until then it stands alone.
-[workspace]
 
 [features]
 # The convenience layer: finished English sentences, a driver loop, and Debug,
@@ -61,9 +60,3 @@ needless_bool = "allow"
 question_mark = "allow"
 implicit_saturating_sub = "allow"
 
-# The proofs are about numbers that refuse to overflow; so must be the build.
-[profile.release]
-overflow-checks = true
-
-[profile.test]
-opt-level = 1

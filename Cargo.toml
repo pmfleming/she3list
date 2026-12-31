@@ -2,7 +2,7 @@
 # already lie at their paths there.
 [workspace]
 resolver = "3"
-members = ["ui/platform", "ui/kit", "ui/gallery", "checks/neighbour"]
+members = ["ui/platform", "ui/kit-core", "ui/kit", "ui/gallery", "checks/neighbour"]
 
 [workspace.package]
 edition = "2024"
@@ -36,3 +36,12 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
+
+# The proofs of the engine are about numbers that refuse to overflow; so must be
+# every build of it.
+[profile.dev.package.kit-core]
+overflow-checks = true
+opt-level = 1
+debug = "line-tables-only"
+[profile.release.package.kit-core]
+overflow-checks = true
