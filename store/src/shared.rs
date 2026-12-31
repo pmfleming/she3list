@@ -114,7 +114,8 @@ pub(crate) struct Asked {
     /// looks at the database without it has its turn after that.
     pub(crate) taken: bool,
     since: Instant,
-    index: usize,
+    /// The namespace through which it came.
+    pub(crate) index: usize,
     reply: oneshot::Sender<Result<(), NotDone>>,
 }
 
@@ -399,7 +400,29 @@ impl Shared {
         }
     }
 
-    /// The database is open again, or cannot be opened after all.
+    /// The database is open, and every namespace in it that could be prepared is.
+    /// That is what somebody has asked for, if his own is one of them. If it may
+    /// become one at the next tick, he hears then.
+    pub(crate) fn settle_opened(&self) {
+        let result = {
+            let inner = self.inner();
+            let Some(asked) = &inner.asked else { return };
+            let slot = &inner.slots[asked.index];
+            match slot.core.state {
+                _ if lifecycle::usable(slot.core) => Ok(()),
+                State::Waiting(waiting)
+                    if waiting != Waiting::OwnedElsewhere
+                        && asked.since.elapsed() <= self.config.open_wait =>
+                {
+                    return;
+                }
+                _ => Err(slot.unavailable().into()),
+            }
+        };
+        self.settle(result);
+    }
+
+    /// Tell whoever has asked for something how it ended.
     pub(crate) fn settle(&self, result: Result<(), NotDone>) {
         let asked = self.inner().asked.take();
         if let Some(asked) = asked {

@@ -462,12 +462,19 @@ impl Writer {
         let _ = live.writer.set(connection.clone());
         let live = Arc::new(live);
         shared.set_live(Some(Arc::clone(&live)));
+        let mut asked = None;
         shared.attend(|inner| {
             inner.open = true;
             inner.broken = None;
             inner.damage = None;
             inner.detail.clear();
+            asked = inner.asked.as_ref().map(|asked| asked.index);
         });
+        if let Some(index) = asked {
+            // Not before: a request that fails brings nothing back.
+            let detail = "the service asked for a recovery";
+            shared.event(index, Event::ReopenRequested, detail);
+        }
         let leave = self.serve(&connection, &live);
         self.announce(Some(&leave));
         shared.set_live(None);
@@ -511,7 +518,7 @@ impl Writer {
                     let leave = self.tick(connection, live);
                     next_tick = Instant::now() + self.shared.config.poll;
                     if leave.is_none() {
-                        self.shared.settle(Ok(()));
+                        self.shared.settle_opened();
                     }
                     leave
                 }

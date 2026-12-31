@@ -657,3 +657,123 @@ async fn a_choice_outlives_a_wait_for_others() {
         assert_eq!(bodies(&handle, "alpha").await, ["old"], "{long}");
     }
 }
+
+/// Two rows that are the same, and a second migration that does not allow that.
+fn strict(second: bool) -> Vec<store::Registration> {
+    let own = store::Registration::new("alpha", "alpha", Overflow::Refuse)
+        .migration("CREATE TABLE alpha__notes(id INTEGER PRIMARY KEY, body TEXT) STRICT;")
+        .limit(store::TableLimit::RefuseBeyond {
+            table: "alpha__notes",
+            max_rows: 100,
+        });
+    vec![if second {
+        own.migration("CREATE UNIQUE INDEX alpha__once ON alpha__notes(body);")
+    } else {
+        own
+    }]
+}
+
+/// The database may be back and the namespace switched off all the same, or
+/// another process may write it. Then nobody is told that all is well.
+#[tokio::test(flavor = "multi_thread")]
+async fn done_means_that_the_namespace_can_be_used() {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path(), strict(false));
+    let handle = ready(&store, "alpha").await;
+    for _ in 0..2 {
+        add(&handle, "alpha", "twice").await.unwrap();
+    }
+    store.snapshot().await.result.unwrap();
+    assert!(store.shutdown(SOON).await);
+    let main = main_file(root.path());
+    fold(&main);
+    let garbage = || std::fs::write(&main, "no database".repeat(1000)).unwrap();
+    garbage();
+    let store = start(root.path(), strict(true));
+    let namespace = store.namespace("alpha");
+    let found = broken(&store, "alpha").await;
+    let restored = namespace
+        .recover(found.found_ms, Request::RestoreSnapshot)
+        .await;
+    let Err(NotDone::Unavailable(error)) = restored else {
+        panic!("its migration fails: {restored:?}, {:?}", namespace.state());
+    };
+    let refused = Why::Disabled(store::Refusal::MigrationFailed);
+    assert_eq!(error.why, refused);
+    assert_eq!(
+        namespace.ready().err().map(|error| error.why),
+        Some(refused)
+    );
+
+    // It stays switched off through all of this, until a choice brings a
+    // database back that it can use.
+    std::fs::remove_file(&main).unwrap();
+    let found = broken(&store, "alpha").await;
+    assert_eq!(
+        namespace.state(),
+        Some(State::Disabled(store::Refusal::MigrationFailed))
+    );
+    let done = namespace.recover(found.found_ms, Request::StartEmpty).await;
+    assert_eq!(done, Ok(()));
+    let handle = namespace.ready().expect("ready when it is done");
+    assert!(bodies(&handle, "alpha").await.is_empty());
+    assert!(store.shutdown(SOON).await);
+
+    if files() == Files::PerNamespace {
+        return; // `a_choice_is_answered_if_another_process_has_the_database`
+    }
+    garbage();
+    let store = start(root.path(), strict(true));
+    let found = broken(&store, "alpha").await;
+    let other = lock(&root.path().join("alpha.owner.lock"), false);
+    let namespace = store.namespace("alpha");
+    let empty = namespace.recover(found.found_ms, Request::StartEmpty).await;
+    let Err(NotDone::Unavailable(error)) = empty else {
+        panic!("another process writes it: {empty:?}");
+    };
+    assert_eq!(error.why, Why::Waiting(Waiting::OwnedElsewhere));
+    drop(other);
+    ready(&store, "alpha").await;
+}
+
+/// A service that has to read its data again is not let in because of a request
+/// that failed. One that succeeds lets it in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fence_is_lifted_only_by_a_request_that_succeeds() {
+    let root = tempfile::tempdir().unwrap();
+    let faults = Faults::default();
+    let panics = |times| (0..times).for_each(|_| faults.once(Fault::CheckPanics));
+    let mut config = config(root.path()).with_faults(&faults);
+    config.retry = Duration::from_millis(300);
+    let store = Store::start(config, alpha());
+    let handle = ready(&store, "alpha").await;
+    faults.once(Fault::CommitUnheard);
+    let uncertain = add(&handle, "alpha", "perhaps").await;
+    assert!(matches!(uncertain, Err(store::WriteError::Uncertain(_))));
+    let namespace = store.namespace("alpha");
+    let fenced = Some(State::Fenced);
+    until("the file is open again", || store.health().open).await;
+
+    panics(6);
+    store.request_check("a look").unwrap();
+    let found = broken(&store, "alpha").await;
+    assert_eq!(
+        (found.problem, namespace.state()),
+        (Problem::Unclear, fenced)
+    );
+    let failed = namespace.recover(found.found_ms, Request::TryAgain).await;
+    assert!(matches!(failed, Err(NotDone::StillBroken(_))), "{failed:?}");
+    assert_eq!(namespace.state(), fenced);
+    // The store looks again by itself.
+    until("the file is open again", || store.health().open).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(namespace.state(), fenced);
+
+    panics(3);
+    store.request_check("another look").unwrap();
+    let found = broken(&store, "alpha").await;
+    let done = namespace.recover(found.found_ms, Request::TryAgain).await;
+    assert_eq!(done, Ok(()));
+    let handle = namespace.ready().expect("ready when it is done");
+    assert_eq!(bodies(&handle, "alpha").await, ["perhaps"]);
+}

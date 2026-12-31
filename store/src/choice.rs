@@ -69,8 +69,10 @@ impl fmt::Display for Broken {
     }
 }
 
-/// Why a request was not carried out. Except for `StillBroken` after a restore
-/// or an empty start, nothing was touched.
+/// Why a request was not carried out. After a restore or an empty start,
+/// `StillBroken` and `Unavailable` do not say that the database is the old one:
+/// [`crate::FileHealth::last_recovery`] says whether it was replaced. The others
+/// mean that nothing was touched.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NotDone {
     #[error("the database is in use; there is nothing to choose")]
