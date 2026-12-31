@@ -97,8 +97,9 @@ there with `answer!`, and the codes and texts of refusals are in `protocol.rs` a
 To move a slice: the types and the table here; a line in `states!` for each stream; the
 codes in `replies.rs`; the module in `modules!`; the methods in `typed!` of
 `tests/wire.rs`. A test fails for each of these that is forgotten. In the daemon, the entry in
-`protocol.rs` becomes `method_entry("…")`, and a new table gets a line in `Route::find` of `api.rs`;
-a test sends every method to the daemons that its table names.
+`protocol.rs` becomes `method_entry("…")`, and a new table gets a line in `Route::find` of `api.rs`.
+A test asks each daemon who serves every method of its tables. It also sends those that refuse
+wrong parameters before they do anything; the others, such as `powerSleep.suspend`, would act.
 
 ## The other small crates of `bar`
 
