@@ -11,7 +11,8 @@ layer-shell windows on Hyprland.
 | `ui/kit-core` | The keyboard engine: every rule about keys, focus, drafts, questions and messages. Pure Rust without dependencies, see its `ENGINE.md`. |
 | `ui/frame` | Joins the two: `PanelView` is a whole panel in the shared frame. |
 | `ui/sample` | A panel about made-up things, in each of the 22 states of the design's shared frame. |
-| `ui/shell` | The shell process, `she3list`: a bar on every monitor, and the sample panel. |
+| `ui/panels/media` | The Media panel, the first real one: its `SPECS.md`, its state in `core` without GPUI, and its description to the frame. |
+| `ui/shell` | The shell process, `she3list`: a bar on every monitor, and the panels. |
 | `ui/gallery` | Every component in every state with made-up data, the screenshot tests and the canaries. |
 | `ui/nested` | Tests against a real Hyprland that runs without a screen, cut off from the desktop. |
 | `checks/neighbour` | Stands in for the daemons until they are in the workspace. Then delete it. |
@@ -23,12 +24,17 @@ layer-shell windows on Hyprland.
    GPUI ─────────────────────────► frame ─────────► kit-core (decides)
     ▲                               │  ◄─────────      │ effects
     │        plain data             │    state         ▼
-   kit ◄────────────────────────────┘               the panel (sample): its record,
+   kit ◄────────────────────────────┘               the panel (sample, media):
     ▲                                               its words, its pictures
-    └── design/ by build.rs
+    └── design/ by build.rs                            │ what is wanted   ▲ news
+                                                       ▼                  │
+                                                    media-core (its record)
+                                                       │ asks             ▲ news
+                                                       ▼                  │
+                                                    a Source: made up, later a daemon
 
-shell ──► frame, sample, platform ──► GPUI, Hyprland
-gallery ► kit, sample
+shell ──► frame, sample, media, platform ──► GPUI, Hyprland
+gallery ► kit, sample, media
 ```
 
 - **The kit does not decide.** It draws what it is given and reports what was
@@ -42,11 +48,12 @@ gallery ► kit, sample
   points for bytes, scrolling, and which text box has GPUI's focus.
 - **A panel** implements three traits: the engine's `Host` (draw a state, hear
   what happened) and `Texts` (its words), and the frame's `Looks` (signs, pictures,
-  the order of its cards). `ui/sample/src/gear.rs` is the example to copy.
+  the order of its cards). `ui/panels/media` is the example to copy, see below.
 - **The shell runs once** for each compositor. It holds a lock on
   `$XDG_RUNTIME_DIR/she3list-<display>.lock` for as long as it lives; the system
   lets go of it whatever way the process ends. A second start says so and ends with
-  status 3. `she3list toggle`, `open`, `close`, `status` and `quit` ask the running one.
+  status 3. `she3list toggle media`, `open media`, `close`, `status` and `quit` ask the
+  running one. One panel is open at a time.
   `status` never tells what was typed.
 - **The daemons are not connected yet.** `ui/shell/src/daemons.rs` says where their
   typed clients go, and by what way their messages reach a panel.
@@ -96,7 +103,7 @@ nix run .#gallery -- frame      # shows one; stop it with Ctrl+C
 
 The window lets keys and presses through. With `SHE3LIST_KEYBOARD=take` it takes
 the keyboard, and Escape or a press outside closes it. The scenes called `state-…`
-are the sample panel; with the keyboard they can be used, not only looked at.
+are the sample panel, and `state-media-…` the Media panel; with the keyboard they can be used, not only looked at.
 
 ## Tests
 
@@ -120,6 +127,9 @@ The flake builds the dependencies by themselves and keeps them. The first
   have told their panel the same things in the same order, and what is drawn must
   be what the engine says. It runs all tables of `kit-core`'s own checks, a set for
   the mouse, and random play. A failure names the step.
+- **The Media panel** (`ui/panels/media`): the promises of its core, one test each, and
+  random events; and the panel in a window with random play. `SHE3LIST_ROUNDS=5000,200` plays
+  other rounds: from which, and how many in each of the four parts.
 - **Screenshots** need no compositor and no graphics card. GPUI draws each scene
   on the processor (Mesa's lavapipe, chosen by the flake) and the test compares it
   with `ui/gallery/pictures`. After a change that is meant to be seen:
@@ -130,13 +140,63 @@ The flake builds the dependencies by themselves and keeps them. The first
 - **The design's own pictures** cannot be here: its pages were drawn with real data.
   Whoever has them can compare. `tests/reference.rs` describes the folder.
   `SHE3LIST_REFERENCE=folder ./dev cargo test -p gallery --test reference -- --nocapture`
-  prints how much of each state differs and draws where, into that folder. Without
+  prints how much of each state differs and draws where, into that folder. For the
+  Media panel the variable is `SHE3LIST_REFERENCE_MEDIA`. Without
   the variable it says that it was skipped. Keep the folder outside the repository.
 - **Nested tests** use the host's Hyprland binary inside a sandbox with its own
   D-Bus, `/tmp`, processes and network. `ui/nested/run panel text` runs only those
   two, `STAND=path` tests another build of the stand and `SHE3LIST=path` one of the
-  shell. `shell`, `once` and `shell-looks` test the shell itself. The driver that types refuses to run
+  shell. `shell`, `media`, `once` and `shell-looks` test the shell itself. The driver that types refuses to run
   outside the sandbox.
+
+## A new panel
+
+`ui/panels/media` is the pattern. In this order:
+
+1. **`SPECS.md`**: every state, row, control and key; for each thing it shows or asks
+   for, which message of the daemon has it, by name, or that none has; how anything is
+   worked out that the daemon does not tell; what the panel promises, one sentence each;
+   and what the owner has to decide. The gaps found here are work for the daemon.
+2. **`core`**, a crate without dependencies, in the restricted Rust that `ENGINE.md`
+   lists. `seam.rs` has the types of what the daemon tells and is asked. `Model::hear`
+   takes news, `Model::wish` what the person wants, `Model::pass` that time has passed;
+   each gives back what to ask and what to say. `Model::why` is the one place that knows
+   when something cannot be done. `show.rs` works out what is to be seen. The time is an
+   argument everywhere.
+3. **Tests of the core**: `promises.rs` has one for every promise, by its name, and
+   `chance.rs` checks them after random events.
+4. **The panel**, a crate beside it: `ids.rs` its numbers, `said.rs` every sentence,
+   `panel.rs` the `Host`, `face.rs` the `Looks`, `source.rs` the trait behind which the
+   daemon stands, `pretend.rs` a made-up one, `scenes.rs` a state for every drawing.
+   There is one way from a change to the screen, `Media::after`: send what is asked,
+   then `redrawn`, which compares the record with what the engine has and answers with
+   `Follow`, `Rows` or `Show`.
+5. **What the kit lacks** goes into `ui/kit`, with a scene in the gallery.
+6. **The gallery**: a line in `ui/gallery/src/scenes.rs` for its states. Compare them with
+   the design's drawings in private (`tests/reference.rs`).
+7. **Tests of the panel** (`src/tests.rs`): real keys and a real pointer in front of the
+   made-up daemon, and random play after which the record, the engine and the screen
+   must say the same.
+8. **The shell**: a line in `ui/shell/src/panels.rs`, and a script in `ui/nested/tests`.
+9. Its crates go into the lists in `ui/gallery/tests/no_tokio.rs`.
+
+What to know about the engine before you begin:
+
+- `Act::Follow` changes rows, values, names and what sleeps, but it cannot add a
+  command or a tab, and it leaves the field alone on which the marker is. A value that
+  the daemon decides must be put there with `Act::Put` (`Media::truth`).
+- A field whose value is not a draft but a request has `acts: true`.
+- What a panel answers to an effect that waits for no answer comes after everything
+  else. Do not compute it from what may have changed by then.
+- A panel is not told of what is typed while there are no rows. Look at
+  `Engine::search` when a drawing is shown (`Effect::IsShown`).
+- When the record chooses another row by itself, send `Act::Keep` with it, or the
+  engine goes on showing the row before.
+- An edit that waits behind the settings is dropped without a word when a row or the
+  search is used there.
+- A panel hears nothing of the page being folded, the marker moving, or being opened
+  again. The frame tells the first two with `Looks::seen`, the shell the last by the
+  function in `panels.rs`.
 
 ## Remove when upstream has …
 
@@ -180,6 +240,8 @@ These have no test, so look at them when GPUI moves:
 | Closing with Escape from the list | A question for the owner. In the list the engine keeps Escape: it folds the page, and after that does nothing. Only an empty search, or a panel without rows, passes it on to the shell. `shell.sh` has it as a canary. |
 | Multi-line editor | A note is shown in lines, and written on one line with `¶` for the ends. The buffer handles one line. Needs wrapped layout, moving by line, and scrolling to the caret. Several times the work of the single-line field. |
 | Charts | Nothing in GPUI. The fans' curve in `ui/sample/src/vents.rs` is a drawing for that one place. |
+| The Media panel's daemon | It has a made-up one. `ui/panels/media/SPECS.md` says which message becomes what, and what `bar-daemon` lacks. |
+| Settings of panels | Nobody keeps them. Media forgets "Show short sounds" when the shell ends. |
 | Toasts on the screen | The kit draws one (`kit/src/toast.rs`). No window shows it yet. |
 | The log of all panels | A panel asks for it with `FrameEvent::OpenLog`; the shell only writes that down. |
 | Telling that a draft was lost | `FrameEvent::DraftLost` reaches the shell, which only writes it down. See question 1 in `ui/kit-core/ENGINE.md`. |
@@ -206,16 +268,16 @@ Needs a person at the real keyboard. In a terminal, with a free key:
 
 ```sh
 ./dev cargo build -p shell
-hyprctl eval 'hl.bind("SUPER + F9", hl.dsp.global("she3list:panel"))'
+hyprctl eval 'hl.bind("SUPER + F9", hl.dsp.global("she3list:media"))'
 SHE3LIST_KEYBOARD=take target/debug/she3list
 ```
 
-A strip with one button now lies over the lower edge of every monitor, and over a
+A strip with a button for each panel now lies over the lower edge of every monitor, and over a
 bar that is there. It moves no window. The panel takes the keyboard while it is
 open. A press outside closes it; so does Escape in the empty search (press Up on
 the first row to get there).
 
-1. Work the sample panel by keyboard alone. `ui/kit-core/ENGINE.md` has the rules,
+1. Work the Media panel and the sample (the first button) by keyboard alone. `ui/kit-core/ENGINE.md` has the rules,
    and its section 14 the questions that only its owner can answer by trying.
 2. Type with the real keyboard, also dead keys and an input method if you use one.
 3. Press outside. The window there gets the keyboard back.

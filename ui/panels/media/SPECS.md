@@ -41,7 +41,7 @@ The gallery has a picture of each, `state-media-<name>`.
 | `stale` | No news has come for a while | Nothing is shown as playing: "Was playing". F5 reads again. |
 | `kept` | A player is kept on the bar by hand | A pin instead of the bar's sign. The switch over the list is off. |
 | `many` | Six players, two of them play | "… plays too", and Alt X stops both. |
-| `search` | Words are looked for | |
+| `search` | Words are looked for | Short sounds are found even if the settings hide them. One that was found stays in the list for as long as it is chosen. |
 | `nomatch` | Nothing has these words | |
 | `gone` | The chosen player was closed | It stays, faded, until another row is chosen. |
 | `unsure` | Nobody knows whether it was paused | "… may still play". Alt K asks. |
@@ -114,7 +114,9 @@ press does it.
 
 ### Choosing another place
 
-Alt T opens the line from anywhere, also from the narrow list, and Escape goes back.
+Alt T opens the line from anywhere, also from the narrow list, and Escape goes back to
+what was seen before. A press on the line opens it too; then the marker stays there.
+The settings can be opened meanwhile: the choice waits behind them.
 Nothing jumps while a place is chosen.
 
 | Key | What it does |
@@ -282,6 +284,7 @@ tried on random events in `core/tests/chance.rs`.
 | `media.jump.piece` | A jump that was meant for one piece never happens in another. | P |
 | `media.end.sure` | Everything that is under way comes to an end, also when no answer comes. | P |
 | `media.guard` | A key that was meant for before a change does not undo the change: 700 ms after a player started or stopped by itself, the button says so instead. | |
+| `media.short.found` | A short sound that a search has found can be seen while it is chosen, and no longer. | |
 | `media.short.bar` | Unless the owner wants it, a short sound does not take the bar. | The daemon's to keep. The made-up one does. |
 | `media.url.kept` | No address of a page or a film reaches the panel. | Nothing in the seam can hold one. |
 
@@ -307,3 +310,15 @@ tried on random events in `core/tests/chance.rs`.
    what it is given; someone has to decide who fetches, and whether.
 7. **Is Alt K worth its key?** It is needed only in the state `unsure`, which exists
    because the daemon gives up on a player after two seconds.
+8. **Are the words of a warning amber?** In this design they are; in the shared frame
+   only the ground under them is. The panel follows its own design (`Looks::amber`).
+   One of the two should hold for all panels.
+9. **Is a long title cut, or set smaller?** This design cuts it after two lines and
+   shows it whole in a tip; the shared frame makes the letters smaller until it fits.
+   The panel follows its own design (`Looks::brief`).
+10. **May well-known players have their own signs?** The design draws the marks of
+    companies. This repository has none of them, so a player gets a sign for what it
+    plays: music, film, episode, book, or a page in a browser.
+11. **What on a small screen?** With 720 pixels in height the line of time and its two
+    buttons lie below the edge until the page is scrolled, because the picture keeps its
+    size. Alt T scrolls there by itself. Should the picture shrink?
