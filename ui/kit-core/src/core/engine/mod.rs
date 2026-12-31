@@ -227,7 +227,7 @@ module_contract! {
 
 module_contract! {
     id = "kit.focus.in_sight",
-    promise = "What the user does never takes the marker out of sight.",
+    promise = "What the user does never takes the marker out of sight, if no question was open. This is for a panel that does nothing of its own before it has answered, and for a last drawing that asks for no field to be opened at once. A marker that is on the fields where there is none counts as in sight.",
     statement = r#"
         ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect), Rest e →
           User i → InSight e → ¬ Asking e → Turn AnyDrawing NoAct now e i es e' → e'.view.start_on = none → InSight e'
