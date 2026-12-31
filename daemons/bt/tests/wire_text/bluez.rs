@@ -49,6 +49,8 @@ pub struct Held {
     methods: Arc<Mutex<Vec<&'static str>>>,
     /// The calls that were not answered at once.
     pub calls: Arc<Mutex<Vec<String>>>,
+    /// The calls that were answered, in this order.
+    pub answered: Arc<Mutex<Vec<String>>>,
     released: Arc<tokio::sync::Notify>,
 }
 
@@ -69,11 +71,20 @@ impl Held {
         lock(&self.methods).retain(|it| *it != method);
         self.released.notify_waiters();
     }
+    /// Answers `method` a moment later, when the daemon is about to stop.
+    pub fn answer_later(&self, method: &'static str) {
+        let held = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            held.answer(method);
+        });
+    }
     pub async fn pass(&self, method: &str) {
         let mut arrived = false;
         loop {
             let released = self.released.notified();
             if !lock(&self.methods).contains(&method) {
+                lock(&self.answered).push(method.into());
                 return;
             }
             if !std::mem::replace(&mut arrived, true) {

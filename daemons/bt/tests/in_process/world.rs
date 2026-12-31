@@ -308,22 +308,29 @@ impl World {
         })
     }
 
-    /// A PipeWire that lets everybody in, and never says a word. Returns the number of those
-    /// that are there.
-    pub fn silent_pipewire(&self) -> watch::Receiver<usize> {
+    /// A PipeWire that lets everybody in, and never says a word.
+    pub fn silent_pipewire(&self) -> watch::Receiver<Guests> {
         let door = UnixListener::bind(self.home.join(PIPEWIRE)).unwrap();
-        let (guests, count) = watch::channel(0);
+        let (guests, count) = watch::channel(Guests::default());
         tokio::spawn(async move {
             while let Ok((mut guest, _)) = door.accept().await {
                 let guests = guests.clone();
-                guests.send_modify(|count| *count += 1);
+                guests.send_modify(|count| {
+                    count.now += 1;
+                    count.ever += 1;
+                });
                 tokio::spawn(async move {
                     let _ = tokio::io::copy(&mut guest, &mut tokio::io::sink()).await;
-                    guests.send_modify(|count| *count -= 1);
+                    guests.send_modify(|count| count.now -= 1);
                 });
             }
         });
         count
+    }
+
+    pub async fn enters_pipewire(&self) -> UnixStream {
+        let door = self.home.join(PIPEWIRE);
+        UnixStream::connect(door).await.unwrap()
     }
 
     /// A property of the first adapter, as BlueZ has it.
@@ -346,6 +353,13 @@ impl World {
     pub fn downloads(&self) -> usize {
         std::fs::read_dir(self.home.join("Downloads")).map_or(0, Iterator::count)
     }
+}
+
+/// How many there are, and were.
+#[derive(Clone, Copy, Default)]
+pub struct Guests {
+    pub now: usize,
+    pub ever: usize,
 }
 
 pub struct Baseline {

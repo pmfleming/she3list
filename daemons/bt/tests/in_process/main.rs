@@ -70,24 +70,26 @@ fn a_silent_pipewire_keeps_no_thread() {
         let baseline = world.baseline().await;
         let mut guests = world.silent_pipewire();
         let daemon = Daemon::start(&world).await;
-        guests.wait_for(|it| *it == 2).await.unwrap();
+        guests.wait_for(|it| it.now == 2).await.unwrap();
         daemon.stop().await;
         world.nothing_is_left(&baseline).await;
 
         let daemon = Daemon::start(&world).await;
-        guests.wait_for(|it| *it == 2).await.unwrap();
-        guests.wait_for(|it| *it == 1).await.unwrap();
+        guests.wait_for(|it| it.now == 2).await.unwrap();
+        guests.wait_for(|it| it.now == 1).await.unwrap();
         daemon.stop().await;
         world.nothing_is_left(&baseline).await;
     });
 }
 
 /// Somebody else has the name on the bus. The daemon ends with an error, and leaves as
-/// little behind as after a stop.
+/// little behind as after a stop. It has not even begun to watch PipeWire: what would hold
+/// a thread there does not depend on how fast that ends.
 #[test]
 fn a_start_that_fails_leaves_nothing() {
     alone("a_start_that_fails_leaves_nothing", async |world| {
         let baseline = world.baseline().await;
+        let guests = world.silent_pipewire();
         // For good: by default a name goes to the next who asks for it.
         let keep = RequestNameFlags::DO_NOT_QUEUE;
         let taken = world.stranger.request_name_with_flags(BUS_NAME, keep);
@@ -98,6 +100,11 @@ fn a_start_that_fails_leaves_nothing() {
             assert!(error.contains("start bt-daemon D-Bus service"), "{error}");
             world.nothing_is_left(&baseline).await;
         }
+        // They come in one after the other: before this one there was nobody.
+        let first = world.enters_pipewire().await;
+        until("the guest", async || guests.borrow().ever > 0).await;
+        assert_eq!(guests.borrow().ever, 1);
+        drop(first);
         world.stranger.release_name(BUS_NAME).await.unwrap();
         Daemon::start(&world).await.stop().await;
         world.nothing_is_left(&baseline).await;
@@ -105,7 +112,8 @@ fn a_start_that_fails_leaves_nothing() {
 }
 
 /// A call is still being answered when the daemon stops: obexd has not yet made the
-/// session that `obex.send` asked for. Nothing may go out later that nobody watches.
+/// session that `obex.send` asked for, and makes it during the stop. Nothing may go out
+/// then that nobody watches.
 #[test]
 fn a_file_is_not_sent_after_the_daemon_has_stopped() {
     alone(
@@ -114,24 +122,46 @@ fn a_file_is_not_sent_after_the_daemon_has_stopped() {
             let daemon = Daemon::start(&world).await;
             world.desk.held.hold("CreateSession");
             let reply = world.ask_on_the_bus::<SendFile>(&daemon.a_file(&world));
-            until("CreateSession", async || !world.asked().is_empty()).await;
+            world.is_held("CreateSession").await;
+            world.desk.held.answer_later("CreateSession");
             daemon.stop().await;
-            world.desk.held.release();
             let reply = timeout(SOON, reply).await.expect("no end of the call");
             assert!(reply.unwrap().is_err(), "it was answered");
-            sleep(Duration::from_millis(300)).await;
+            sleep(Duration::from_millis(500)).await;
             assert_eq!(world.asked(), ["CreateSession"]);
         },
     );
 }
 
-/// A file is on its way when the daemon stops. obexd is told, and its session removed.
+/// The same for a caller on the socket. What it asked for goes on without it when its
+/// connection ends, but not when the daemon does.
+#[test]
+fn a_file_of_the_socket_is_not_sent_after_the_daemon_has_stopped() {
+    alone(
+        "a_file_of_the_socket_is_not_sent_after_the_daemon_has_stopped",
+        async |world| {
+            let mut daemon = Daemon::start(&world).await;
+            world.desk.held.hold("CreateSession");
+            let file = daemon.a_file(&world);
+            let request = ClientMessage::call::<SendFile>("2", &file, None).unwrap();
+            tell(&mut daemon.caller, &request).await;
+            world.is_held("CreateSession").await;
+            world.desk.held.answer_later("CreateSession");
+            daemon.stop().await;
+            sleep(Duration::from_millis(500)).await;
+            assert_eq!(world.asked(), ["CreateSession"]);
+        },
+    );
+}
+
+/// A file is on its way when the daemon stops. obexd is told, and its session removed. The
+/// caller is on the bus: the files of the socket are cancelled when that closes.
 #[test]
 fn a_file_on_its_way_is_cancelled_at_a_stop() {
     alone("a_file_on_its_way_is_cancelled_at_a_stop", async |world| {
-        let mut daemon = Daemon::start(&world).await;
-        let file = daemon.a_file(&world);
-        ask::<SendFile>(&mut daemon.caller, &file).await.unwrap();
+        let daemon = Daemon::start(&world).await;
+        let sent = world.ask_on_the_bus::<SendFile>(&daemon.a_file(&world));
+        assert!(sent.await.unwrap().unwrap().contains(r#""ok":true"#));
         obexd::advance(&world.obexd, 1, "active", 500).await;
         daemon.stop().await;
         let asked = world.asked();
@@ -139,6 +169,28 @@ fn a_file_on_its_way_is_cancelled_at_a_stop() {
             asked,
             ["CreateSession", "SendFile", "Cancel", "RemoveSession"]
         );
+    });
+}
+
+/// BlueZ searches for the daemon when that stops. It has said that it does not any more
+/// before the daemon is gone.
+#[test]
+fn a_search_has_ended_when_the_daemon_has() {
+    alone("a_search_has_ended_when_the_daemon_has", async |world| {
+        let baseline = world.baseline().await;
+        let daemon = Daemon::start(&world).await;
+        let search = ScanParams::Start {
+            adapter_key: Some(daemon.study()),
+            timeout_ms: 60_000,
+        };
+        let reply = world.ask_on_the_bus::<Scan>(&search).await.unwrap();
+        assert!(reply.unwrap().contains(r#""ok":true"#));
+        world.radio.held.hold("StopDiscovery");
+        world.radio.held.answer_later("StopDiscovery");
+        daemon.stop().await;
+        let answered = world.radio.held.answered.lock().unwrap().clone();
+        assert!(answered.iter().any(|it| it == "StopDiscovery"));
+        world.nothing_is_left(&baseline).await;
     });
 }
 
@@ -234,11 +286,7 @@ fn a_patch_does_not_go_on_while_the_daemon_stops() {
             let request = ClientMessage::call::<UpdateAdapter>("2", &patch, None).unwrap();
             tell(&mut daemon.caller, &request).await;
             world.is_held("Alias").await;
-            let held = world.radio.held.clone();
-            tokio::spawn(async move {
-                sleep(Duration::from_millis(200)).await;
-                held.answer("Alias");
-            });
+            world.radio.held.answer_later("Alias");
             daemon.stop().await;
             assert_eq!(world.setting("Alias").await, "Loft".into());
             assert_eq!(world.setting("DiscoverableTimeout").await, 180_u32.into());
@@ -421,15 +469,17 @@ fn what_was_asked_before_a_stop_is_not_undone_by_the_next_start() {
 }
 
 /// A device offers a file, and nobody has answered when the daemon stops. The place that
-/// was kept for the file is free again.
+/// was kept for the file is free again, and the question has ended by itself.
 #[test]
 fn an_offered_file_leaves_nothing_at_a_stop() {
     alone("an_offered_file_leaves_nothing_at_a_stop", async |world| {
+        let baseline = world.baseline().await;
         let daemon = Daemon::start(&world).await;
         let offer = world.offers_a_file();
         until("the place for the file", async || world.downloads() == 1).await;
         daemon.stop().await;
         assert_eq!(world.downloads(), 0);
+        world.nothing_is_left(&baseline).await;
         let answer = timeout(SOON, offer).await.expect("no end of the offer");
         assert!(answer.unwrap().is_err(), "it was accepted");
     });
