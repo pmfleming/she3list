@@ -246,7 +246,8 @@ impl Database {
         }
         result
     }
-    /// Remove the content files whose rows are gone, also those where this failed before.
+    /// Remove the content files whose rows are gone, also those where this failed before. It
+    /// was tried at the commit already, so this is to know whether any is left.
     pub(super) fn remove_doomed(&mut self) -> BackendResult<()> {
         self.contents.remove(&self.doomed)?;
         self.doomed.clear();
@@ -804,11 +805,6 @@ impl Database {
                 db.delete("n=?1", [n])?;
             }
             db.bump().map(drop)
-        })?;
-        self.remove_doomed().map_err(|error| {
-            operation_error(format!(
-                "The entries are deleted, but a content file could not be removed; this is tried again: {error}",
-            ))
         })
     }
     /// Delete everything but the policy, the revision and the records of generated files.

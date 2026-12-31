@@ -34,10 +34,23 @@ impl HistoryBackend {
     /// After an entry was edited, remove the copies of its content before. The edit is
     /// committed, so a failure is only told along with the result.
     pub(super) fn remove_former(&self) -> Option<String> {
-        let contents = self.store().and_then(|store| store.remove_doomed());
-        let removed = contents.and(self.remove_lost_thumbnails());
-        removed.err().map(|error| {
+        self.remove_copies().err().map(|error| {
             format!("A copy of the content before is left, which is tried again: {error}")
+        })
+    }
+    /// Remove the content files and thumbnails that belong to no entry any more.
+    fn remove_copies(&self) -> BackendResult<()> {
+        // Each is tried, whatever becomes of the other.
+        let contents = self.store().and_then(|store| store.remove_doomed());
+        contents.and(self.remove_lost_thumbnails())
+    }
+    /// Delete entries, all or none. A failure after that says that they are deleted.
+    fn delete(&self, targets: &[EntryTarget]) -> BackendResult<()> {
+        self.store()?.remove_many(targets)?;
+        self.remove_copies().map_err(|error| {
+            operation_error(format!(
+                "The entries are deleted, but a copy of their content is left, which is tried again: {error}"
+            ))
         })
     }
     fn track_image_file(
@@ -157,12 +170,11 @@ impl HistoryBackend {
         id: &str,
         expected: Option<u64>,
     ) -> BackendResult<OperationResult> {
-        let store = self.store()?;
-        store.remove_many(&[EntryTarget {
+        let expected_revision = self.store()?.summary(id, expected)?.revision;
+        self.delete(&[EntryTarget {
             opaque_id: id.to_owned(),
-            expected_revision: store.summary(id, expected)?.revision,
+            expected_revision,
         }])?;
-        self.remove_lost_thumbnails()?;
         Ok(crate::model::completed(
             "delete",
             &format!("Clipboard entry deleted. {LEFT_AFTER_DELETING}"),
@@ -170,8 +182,7 @@ impl HistoryBackend {
     }
     pub(super) fn remove_entries(&self, targets: &[EntryTarget]) -> BackendResult<OperationResult> {
         // The worker validates every target and deletes in one SQL transaction.
-        self.store()?.remove_many(targets)?;
-        self.remove_lost_thumbnails()?;
+        self.delete(targets)?;
         let count = targets.len();
         Ok(crate::model::completed(
             "delete-many",
@@ -646,6 +657,44 @@ mod tests {
         std::fs::write(&stuck, b"made-up").unwrap();
         store.insert("text/plain", b"made-up").unwrap();
         assert!(files_in(contents).is_empty());
+        store.shutdown().unwrap();
+    }
+
+    /// The rows are gone first, so whatever fails after that is no failed deletion.
+    #[test]
+    fn a_deletion_removes_all_copies_it_can_and_says_that_it_happened() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = made_up(directory.path());
+        let store = backend.store().unwrap();
+        for many in [false, true] {
+            for broken in ["content", "thumbnail"] {
+                let entry = store.insert("image/png", &picture(400)).unwrap();
+                let thumbnail = backend.thumbnail_sync(&entry.id, None, 64).unwrap().path;
+                let thumbnail = std::path::PathBuf::from(thumbnail);
+                let contents = directory.path().join("store/history.db-contents");
+                let content = files_in(contents).remove(0);
+                let (stuck, other) = if broken == "content" {
+                    (&content, &thumbnail)
+                } else {
+                    (&thumbnail, &content)
+                };
+                std::fs::remove_file(stuck).unwrap();
+                std::fs::create_dir(stuck).unwrap();
+                let deleted = if many {
+                    backend.remove_entries(&[crate::backend::EntryTarget {
+                        opaque_id: entry.id.clone(),
+                        expected_revision: entry.revision,
+                    }])
+                } else {
+                    backend.remove_entry(&entry.id, None)
+                };
+                let error = deleted.unwrap_err().to_string();
+                assert!(error.contains("deleted, but"), "{broken}: {error}");
+                assert!(store.summary(&entry.id, None).is_err());
+                assert!(!other.exists(), "{broken}");
+                std::fs::remove_dir(stuck).unwrap();
+            }
+        }
         store.shutdown().unwrap();
     }
 
