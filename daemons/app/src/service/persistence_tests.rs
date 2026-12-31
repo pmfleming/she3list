@@ -262,8 +262,8 @@ async fn a_store_that_comes_back_while_the_daemon_runs_gets_the_catalog() {
     again.stop().await;
 }
 
-/// Whoever stores the catalog goes away at some moment, and another one comes at once with a
-/// newer catalog. What is stored in the end is the newer one and nothing of the first.
+/// Whoever stores the catalog goes away at some moment, and at once the catalog is again
+/// what it was before. The write that is still on its way must not be the last word.
 #[tokio::test]
 async fn a_catalog_that_was_cut_off_does_not_mix_with_the_next() {
     let daemon = Daemon::start().await;
@@ -279,7 +279,7 @@ async fn a_catalog_that_was_cut_off_does_not_mix_with_the_next() {
         Arc::new(serde_json::from_value(observations).unwrap())
     };
     for polls in 0..12 {
-        for name in [format!("first {polls}"), format!("second {polls}")] {
+        for name in [format!("first {polls}"), "as before".into()] {
             let catalog = Arc::clone(&*service.catalog.read().await);
             let settings = Arc::clone(&*service.settings.read().await);
             let mut held = service.software.lock().await;
@@ -297,6 +297,9 @@ async fn a_catalog_that_was_cut_off_does_not_mix_with_the_next() {
                 }
             } else {
                 within(storing).await.unwrap();
+                // Behind everything that was on its way.
+                let last = store::sql!("DELETE FROM app__preferences");
+                service.storage.write(vec![last]).await.unwrap();
                 let loaded = crate::software::store::load(&service.storage)
                     .await
                     .unwrap();
