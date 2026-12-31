@@ -231,6 +231,6 @@ just check
 nix build --no-link --print-out-paths ../..#nm-daemon
 ```
 
-`just check` runs formatting verification, Clippy with warnings denied, and the complete test suite. CI also runs the Nix flake checks and enforces a minimum 40% Rust line-coverage floor. Use `cargo test wire_contract_matches_snapshot_and_covers_the_unique_method_and_stream_registry` when reviewing the checked-in protocol snapshot. After updating the production fixture constructors, regenerate it with `NM_DAEMON_UPDATE_CONTRACT_FIXTURE=1 cargo test wire_contract_matches_snapshot_and_covers_the_unique_method_and_stream_registry`, then rerun the test normally.
+`just check` runs formatting verification, Clippy with warnings denied, and the complete test suite. The Nix checks `nm-daemon` and `nm-*` run the tests in a sandbox and the virtual machines; `just coverage` enforces a minimum 40% Rust line-coverage floor, and nothing runs it for you. Use `cargo test wire_contract_matches_snapshot_and_covers_the_unique_method_and_stream_registry` when reviewing the checked-in protocol snapshot. After updating the production fixture constructors, regenerate it with `NM_DAEMON_UPDATE_CONTRACT_FIXTURE=1 cargo test wire_contract_matches_snapshot_and_covers_the_unique_method_and_stream_registry`, then rerun the test normally.
 
 See [PLAN.md](./PLAN.md) for current status and the remaining Shelllist migration plan, [the architecture guide](./docs/architecture.md) for implementation boundaries, and [the D-Bus guide](./docs/dbus-daemon.md) for frontend integration.

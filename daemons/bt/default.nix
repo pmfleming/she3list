@@ -18,7 +18,6 @@
       ./Cargo.toml
       ./src
       ./test_support
-      ./resource
       ./tests/startup_signal.rs
     ];
     nativeBuildInputs = with pkgs; [

@@ -7,10 +7,10 @@
 //! ```no_run
 //! use std::time::Duration;
 //! use app_api::{AppDaemon, events::Event, methods::Revision, stream};
-//! use client::{Client, Options, Update, session_socket};
+//! use client::{Client, Options, Update};
 //!
 //! # async fn example(spawn: impl Fn(futures::future::BoxFuture<'static, ()>)) -> Option<()> {
-//! let (client, work) = Client::new(Options::new(AppDaemon, session_socket(AppDaemon)?));
+//! let (client, work) = Client::new(Options::session(AppDaemon)?);
 //! // On any executor. Dropping it ends the client.
 //! spawn(Box::pin(work));
 //!
@@ -163,7 +163,19 @@ pub struct Options<T> {
 }
 
 impl<T: Target> Options<T> {
-    /// `daemon` is the type of the daemon in its `api` crate, such as `app_api::AppDaemon`.
+    /// The daemon of this session. `daemon` is its type in its `api` crate, such as
+    /// `app_api::AppDaemon`. `None` without `XDG_RUNTIME_DIR`.
+    #[must_use]
+    pub fn session(daemon: T) -> Option<Self> {
+        Some(Self::in_runtime_dir(daemon, &runtime_dir()?))
+    }
+
+    fn in_runtime_dir(daemon: T, runtime: &Path) -> Self {
+        Self::new(daemon, socket_in::<T>(runtime))
+    }
+
+    /// A daemon that listens somewhere else, as in tests. For the one of the session,
+    /// [`Options::session`] takes the socket from the type, so that the two always fit.
     #[must_use]
     pub fn new(_daemon: T, socket: impl Into<PathBuf>) -> Self {
         Self {
@@ -184,8 +196,15 @@ impl<T: Target> Options<T> {
 /// Where a daemon of this session listens. `None` without `XDG_RUNTIME_DIR`.
 #[must_use]
 pub fn session_socket<T: Target>(_daemon: T) -> Option<PathBuf> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
-    Some(Path::new(&runtime).join(format!("{}.sock", T::SOCKET)))
+    Some(socket_in::<T>(&runtime_dir()?))
+}
+
+fn runtime_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+}
+
+fn socket_in<T: Target>(runtime: &Path) -> PathBuf {
+    runtime.join(format!("{}.sock", T::SOCKET))
 }
 
 /// Shared by everything that needs the connection. When the last has gone, it ends.
@@ -404,5 +423,32 @@ impl Stream for Presences {
 impl Drop for Presences {
     fn drop(&mut self) {
         self.handle.0.unwatch(self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Options, Path, PathBuf, Target};
+    use app_api::AppDaemon;
+    use bar_api::{ActivityDaemon, BarDaemon, CompositorDaemon, NotificationDaemon, PowerDaemon};
+    use clip_api::ClipDaemon;
+
+    fn socket(daemon: impl Target) -> PathBuf {
+        Options::in_runtime_dir(daemon, Path::new("/runtime")).socket
+    }
+
+    #[test]
+    fn every_daemon_says_where_its_socket_is() {
+        for (socket, name) in [
+            (socket(AppDaemon), "app-daemon"),
+            (socket(ClipDaemon), "clip-daemon"),
+            (socket(BarDaemon), "bar-daemon"),
+            (socket(NotificationDaemon), "notification-daemon"),
+            (socket(PowerDaemon), "power-daemon"),
+            (socket(CompositorDaemon), "compositor-daemon"),
+            (socket(ActivityDaemon), "activity-daemon"),
+        ] {
+            assert_eq!(socket, Path::new(&format!("/runtime/{name}.sock")));
+        }
     }
 }

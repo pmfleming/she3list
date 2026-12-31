@@ -48,8 +48,7 @@ policy and example, and makes from them:
 **The daemon is a type.** `pub struct AppDaemon;` with `impl Target for AppDaemon` in `lib.rs`
 says the protocol and the socket, and `daemons: [crate::AppDaemon];` at the head of
 `declare_api!` whose methods follow. A caller connects with it:
-`client::Options::new(AppDaemon, session_socket(AppDaemon)?)`. When several daemons share a
-protocol, each has a type of its own; `api/bar` does it, and its `bar.snapshot`, which all
+`client::Options::session(AppDaemon)?`. When several daemons share a protocol, each has a type of its own; `api/bar` does it, and its `bar.snapshot`, which all
 five answer, names all five. `ClientMessage::call` and `read_result` know no connection and
 take any method; a daemon is not concerned at all.
 
@@ -143,7 +142,8 @@ On the wire, keys are sorted, because a `serde_json::Value` sorts them. GPUI swi
 packages in one call, so the same crate could write another text in the user interface.
 
 * Envelopes and events are sorted explicitly in `shelllist-daemon-core`. A daemon that
-  builds JSON around it (`json!(..).to_string()`) is not covered.
+  builds JSON around it (`json!(..).to_string()`) is not covered. In `bar`, the test
+  `the_daemon_is_built_without_preserve_order` fails when that would matter.
 * The tests of an api crate switch the feature **on** (a dev-dependency), and one
   test fails if it is off. The tests of the daemon run **without** it. Both compare the
   same frozen file.

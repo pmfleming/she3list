@@ -192,6 +192,13 @@ fn declared_version(repo: &Path) -> Option<String> {
             .map(str::to_owned)
     })
 }
+/// The hash of a recorded source, to compare with one made from a `BTreeMap`. The keys
+/// are sorted here, because `preserve_order` of serde_json would keep the file's order.
+fn recorded_hash(source: &Value) -> String {
+    let mut source = source.clone();
+    source.sort_all_objects();
+    fs::hash(source.to_string().as_bytes())
+}
 /// One checkout's comparison; several packages can share a checkout.
 async fn local_comparison(
     config: &Config,
@@ -215,7 +222,7 @@ async fn local_comparison(
         let installed = &recorded["sources"][repo.to_string_lossy().as_ref()];
         let unchanged = installed
             .is_object()
-            .then(|| fs::hash(installed.to_string().as_bytes()) == hash);
+            .then(|| recorded_hash(installed) == hash);
         let dirty = !source
             .git_at(repo, &["status", "--porcelain=v1", "--untracked-files=no"])
             .await?
@@ -705,7 +712,7 @@ pub async fn capture(config: &Config, runner: &Runner, system: &Path) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::{dependency_path, enumerate, read};
+    use super::{dependency_path, enumerate, read, recorded_hash};
     use crate::fs;
     use serde_json::{Value, json};
     use shelllist_update_status::generations::Query;
@@ -718,6 +725,16 @@ mod tests {
             query: needle.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_recorded_source_is_hashed_with_sorted_keys_whatever_order_the_file_has() {
+        let recorded = r#"{"src/b.rs":["file",false,"2"],"a.rs":["symlink","b"]}"#;
+        let sorted = br#"{"a.rs":["symlink","b"],"src/b.rs":["file",false,"2"]}"#;
+        assert_eq!(
+            recorded_hash(&serde_json::from_str(recorded).unwrap()),
+            fs::hash(sorted)
+        );
     }
 
     #[tokio::test]

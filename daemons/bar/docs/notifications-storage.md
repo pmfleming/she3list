@@ -41,9 +41,7 @@ The reboot qualification runs the actual persistence worker in two separate proc
 
 ## Qualification
 
-Current v2 results and the paired Shelllist qualification are recorded in
-[release evidence](../tests/notifications-v2-qualification.md). Historical v1
-results below remain only as context.
+The v1 results below remain only as context.
 
 All qualification uses temporary stores, never live user data:
 
@@ -66,4 +64,4 @@ Historical v1 qualification results (not a claim of v2 qualification):
 - Normal dependency graph: no `rusqlite` dependency. `Cargo.lock` needed no change because Turso was already pinned and SQLite remains a test-only fixture dependency.
 - Local release observations: 5,000-preview refresh **95–190 ms**, 100 FULL-sync writes drained in **0.54–1.63 s** across two runs. Debug refresh was about 1.4 s. These are measurements on this checkout, not latency guarantees.
 
-No live store was opened or deployed during that qualification. V2 release evidence is recorded separately after its final checks; environment-specific compositor/native-idle probes still require their usual external services.
+No live store was opened or deployed during that qualification. Environment-specific compositor/native-idle probes still require their usual external services.

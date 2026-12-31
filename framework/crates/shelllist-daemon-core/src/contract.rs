@@ -132,17 +132,22 @@ macro_rules! response_key {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! answered_by {
-    ($method:ident, [$($daemon:ty),+]) => {
+    ($method:ident, [$($daemon:ty),+ $(,)?]) => {
         $(impl $crate::CallTo<$daemon> for $method {})+
     };
+    // `target_sockets` says what is wrong, once for all methods.
+    ($method:ident, $other:tt) => {};
 }
 
 /// Not for direct use.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! target_sockets {
-    ([$($daemon:ty),+]) => {
+    ([$($daemon:ty),+ $(,)?]) => {
         &[$(<$daemon as $crate::Target>::SOCKET),+]
+    };
+    ($other:tt) => {
+        compile_error!("`daemons` is a list with at least one daemon, such as `[crate::AppDaemon]`")
     };
 }
 
@@ -151,12 +156,23 @@ macro_rules! target_sockets {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! method_registry_entry {
-    ($method:expr, $params:ty, $result:ty, [$registry:expr] []) => {
-        $registry
+    ($method:expr, $params:ty, $result:ty, [$registry:expr] []) => {{
+        let entry: serde_json::Value = $registry;
+        assert!(
+            entry.is_object(),
+            "the `registry` of `{}` is not a JSON object",
+            $method.name()
+        );
+        entry
+    }};
+    ($method:expr, $params:ty, $result:ty, [$registry:expr] [$pagination:expr]) => {
+        compile_error!("`registry` is the whole entry: write `pagination` into it")
     };
     ($method:expr, $params:ty, $result:ty, [] [$($pagination:expr)?]) => {{
         let mut entry = $crate::method_schemas::<$params, $result>();
-        entry["response_key"] = serde_json::json!($method.response_key());
+        if !$method.response_key().is_empty() {
+            entry["response_key"] = serde_json::json!($method.response_key());
+        }
         entry["params_example"] = $method.example();
         if let Some(stream) = $method.stream() {
             entry["stream"] = serde_json::json!(stream);
@@ -191,11 +207,57 @@ macro_rules! method_registry_entry {
 /// `policy`, `stream` and `pagination` can be left out. `registry` is for a protocol
 /// whose contract was published by hand before it had types: the entry as it is, without
 /// its name. The types then need no schemas.
+///
+/// `reply: Reply, published: form;` is for a contract whose entries have another form. Every
+/// entry goes through that function, `fn(Method, Value) -> Value`.
+///
+/// ```
+/// # use shelllist_daemon_core::{ApiIdentity, Target, declare_api};
+/// # #[derive(Debug, Clone, Copy)]
+/// # pub struct Daemon;
+/// # impl Target for Daemon {
+/// #     const API: ApiIdentity = ApiIdentity::new("test-api", 1);
+/// #     const SOCKET: &'static str = "test-daemon";
+/// # }
+/// # fn main() {}
+/// declare_api! {
+///     daemons: [Daemon];
+///     reply: serde_json::Value;
+///     Double {
+///         name: "number.double", params: u32, result: u32, handler: double,
+///         reply: |n| serde_json::json!(n), whole_body: true, example: 2,
+///         registry: serde_json::json!({"params": "a number"}),
+///     }
+/// }
+/// ```
+///
+/// `whole_body: true` is the only way to say that a reply has no field of its own. An
+/// empty `response_key` does not compile, with or without it:
+///
+/// ```compile_fail,E0080
+/// # use shelllist_daemon_core::{ApiIdentity, Target, declare_api};
+/// # #[derive(Debug, Clone, Copy)]
+/// # pub struct Daemon;
+/// # impl Target for Daemon {
+/// #     const API: ApiIdentity = ApiIdentity::new("test-api", 1);
+/// #     const SOCKET: &'static str = "test-daemon";
+/// # }
+/// # fn main() {}
+/// declare_api! {
+///     daemons: [Daemon];
+///     reply: serde_json::Value;
+///     Double {
+///         name: "number.double", params: u32, result: u32, handler: double,
+///         reply: |n| serde_json::json!(n), response_key: "", whole_body: true, example: 2,
+///         registry: serde_json::json!({"params": "a number"}),
+///     }
+/// }
+/// ```
 #[macro_export]
 macro_rules! declare_api {
     (
         daemons: $daemons:tt;
-        reply: $reply:ty;
+        reply: $reply:ty $(, published: $published:expr)?;
         $($variant:ident {
             name: $name:literal,
             params: $params:ty,
@@ -244,11 +306,14 @@ macro_rules! declare_api {
                     serde_json::json!(params)
                 }),+ }
             }
+            /// The published entry, with sorted keys.
             pub fn registry_entry(self) -> serde_json::Value {
                 let mut entry = match self { $(Self::$variant => $crate::method_registry_entry!(
                     self, $params, $result, [$($registry)?] [$($pagination)?]
                 )),+ };
                 entry["name"] = serde_json::json!(self.name());
+                $(let mut entry = ($published)(self, entry);)?
+                entry.sort_all_objects();
                 entry
             }
         }
@@ -312,6 +377,10 @@ macro_rules! declare_api {
             type Params = $params;
             type Result = $result;
         }
+        $(const _: () = assert!(
+            !$key.is_empty(),
+            "leave `response_key` out when the reply has no such field, and say `whole_body: true`",
+        );)?
         const _: () = assert!(
             <$variant as $crate::Call>::WHOLE_BODY
                 || !<$variant as $crate::Call>::RESPONSE_KEY.is_empty(),
@@ -319,7 +388,103 @@ macro_rules! declare_api {
         );
         $crate::answered_by!($variant, $daemons);)+
     };
+    // A daemon with a path, and without the brackets.
+    (daemons: $(::)? $($path:ident)::+; $($rest:tt)*) => {
+        const _: &[&str] = $crate::target_sockets!(($($path)::+));
+    };
 }
+
+/// Mistakes in a table that get a message of their own. Each differs in one place from the
+/// example of [`declare_api`], which compiles. The tests do not see which message it is.
+///
+/// No daemon:
+///
+/// ```compile_fail
+/// # use shelllist_daemon_core::{ApiIdentity, Target, declare_api};
+/// # #[derive(Debug, Clone, Copy)]
+/// # pub struct Daemon;
+/// # impl Target for Daemon {
+/// #     const API: ApiIdentity = ApiIdentity::new("test-api", 1);
+/// #     const SOCKET: &'static str = "test-daemon";
+/// # }
+/// # fn main() {}
+/// declare_api! {
+///     daemons: [];
+///     reply: serde_json::Value;
+///     Double {
+///         name: "number.double", params: u32, result: u32, handler: double,
+///         reply: |n| serde_json::json!(n), whole_body: true, example: 2,
+///         registry: serde_json::json!({"params": "a number"}),
+///     }
+/// }
+/// ```
+///
+/// No list, with and without a path:
+///
+/// ```compile_fail
+/// # use shelllist_daemon_core::{ApiIdentity, Target, declare_api};
+/// # #[derive(Debug, Clone, Copy)]
+/// # pub struct Daemon;
+/// # impl Target for Daemon {
+/// #     const API: ApiIdentity = ApiIdentity::new("test-api", 1);
+/// #     const SOCKET: &'static str = "test-daemon";
+/// # }
+/// # fn main() {}
+/// declare_api! {
+///     daemons: Daemon;
+///     reply: serde_json::Value;
+///     Double {
+///         name: "number.double", params: u32, result: u32, handler: double,
+///         reply: |n| serde_json::json!(n), whole_body: true, example: 2,
+///         registry: serde_json::json!({"params": "a number"}),
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// # use shelllist_daemon_core::{ApiIdentity, Target, declare_api};
+/// # #[derive(Debug, Clone, Copy)]
+/// # pub struct Daemon;
+/// # impl Target for Daemon {
+/// #     const API: ApiIdentity = ApiIdentity::new("test-api", 1);
+/// #     const SOCKET: &'static str = "test-daemon";
+/// # }
+/// # fn main() {}
+/// declare_api! {
+///     daemons: crate::Daemon;
+///     reply: serde_json::Value;
+///     Double {
+///         name: "number.double", params: u32, result: u32, handler: double,
+///         reply: |n| serde_json::json!(n), whole_body: true, example: 2,
+///         registry: serde_json::json!({"params": "a number"}),
+///     }
+/// }
+/// ```
+///
+/// A part of the entry beside the whole entry:
+///
+/// ```compile_fail
+/// # use shelllist_daemon_core::{ApiIdentity, Target, declare_api};
+/// # #[derive(Debug, Clone, Copy)]
+/// # pub struct Daemon;
+/// # impl Target for Daemon {
+/// #     const API: ApiIdentity = ApiIdentity::new("test-api", 1);
+/// #     const SOCKET: &'static str = "test-daemon";
+/// # }
+/// # fn main() {}
+/// declare_api! {
+///     daemons: [Daemon];
+///     reply: serde_json::Value;
+///     Double {
+///         name: "number.double", params: u32, result: u32, handler: double,
+///         reply: |n| serde_json::json!(n), whole_body: true, example: 2,
+///         pagination: serde_json::json!({}),
+///         registry: serde_json::json!({"params": "a number"}),
+///     }
+/// }
+/// ```
+#[cfg(doctest)]
+mod mistakes {}
 
 #[cfg(test)]
 mod tests {
@@ -526,6 +691,55 @@ mod tests {
             let Request::Count(Params { count: 0 }) = &request else {
                 panic!("nothing was said: {request:?}");
             };
+        }
+    }
+
+    /// What the types say of a reply without a field of its own, and lists of daemons.
+    #[allow(dead_code)] // Only the entries of these methods are looked at.
+    mod whole_body {
+        use super::{ApiIdentity, Target, TestDaemon, json};
+        use serde_json::Value;
+        #[derive(Debug, Clone, Copy)]
+        pub struct OtherDaemon;
+        impl Target for OtherDaemon {
+            const API: ApiIdentity = TestDaemon::API;
+            const SOCKET: &'static str = "other-daemon";
+        }
+        declare_api! {
+            daemons: [TestDaemon, OtherDaemon,];
+            reply: Value;
+            Generated {
+                name: "test.generated", params: u32, result: u32, handler: generated,
+                reply: |n| json!(n), whole_body: true, example: 1,
+            }
+            Text {
+                name: "test.text", params: u32, result: u32, handler: text,
+                reply: |n| json!(n), whole_body: true, example: 1, registry: json!("params"),
+            }
+            Null {
+                name: "test.null", params: u32, result: u32, handler: null,
+                reply: |n| json!(n), whole_body: true, example: 1, registry: Value::Null,
+            }
+        }
+        #[test]
+        fn the_list_of_daemons_may_end_with_a_comma() {
+            assert_eq!(SOCKETS, &["test-daemon", "other-daemon"]);
+        }
+        #[test]
+        fn a_generated_entry_names_no_field_that_the_reply_does_not_have() {
+            let entry = Method::Generated.registry_entry();
+            assert_eq!(entry["params_example"], 1);
+            assert_eq!(entry.get("response_key"), None);
+        }
+        #[test]
+        #[should_panic = "the `registry` of `test.text` is not a JSON object"]
+        fn an_entry_by_hand_that_is_a_text_is_refused_by_name() {
+            Method::Text.registry_entry();
+        }
+        #[test]
+        #[should_panic = "the `registry` of `test.null` is not a JSON object"]
+        fn an_entry_by_hand_that_is_null_is_refused_by_name() {
+            Method::Null.registry_entry();
         }
     }
 }

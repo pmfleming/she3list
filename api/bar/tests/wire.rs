@@ -3,17 +3,18 @@
 //! These tests run with the feature `preserve_order` of `serde_json`, as a build beside
 //! GPUI has it; see `Cargo.toml`. In `bar-daemon-core`,
 //! `src/daemon/subscriptions/wire_text.rs` compares the same text without the feature.
-use std::sync::LazyLock;
+use std::{any::TypeId, path::Path, sync::LazyLock};
 
 use bar_api::{
-    API, Call, ClientMessage, ClientRequest, Component, ServerMessage, Snapshot, State, WireError,
-    activity, displays,
+    API, Call, CallError, ClientMessage, ClientRequest, Component, NoParams, Publication,
+    ServerMessage, Snapshot, State, WireError, activity, check_params, displays,
     events::{self, Event},
     fixtures::FROZEN_TEXT,
-    method_entry, methods, notifications,
+    method_entry, method_example, method_sockets, methods, notifications,
     power::{battery, operations, profile, sleep},
+    publication::project,
     read_body, read_result,
-    replies::{Cancelled, ErrorCode, Subscribed, error, read_snapshot, success},
+    replies::{Cancelled, ErrorCode, Subscribed, attach_snapshot, error, read_snapshot, success},
     snapshot, status, stream,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -24,6 +25,49 @@ use serde_json::{Value, json};
 fn the_hazard_is_switched_on() {
     let unsorted = json!({"b": 1, "a": 2}).to_string();
     assert_eq!(unsorted, r#"{"b":1,"a":2}"#, "preserve_order is off");
+}
+
+/// The daemons make their states with these, and an event sends such a state as it is.
+#[test]
+fn a_state_is_sent_with_sorted_keys() {
+    #[derive(Serialize)]
+    struct Theme {
+        seed: Seed,
+        dark: bool,
+    }
+    #[derive(Serialize)]
+    struct Seed {
+        name: &'static str,
+        colour: &'static str,
+    }
+    let theme = Theme {
+        seed: Seed {
+            name: "sea",
+            colour: "#008577",
+        },
+        dark: true,
+    };
+    let publication = Publication {
+        epoch: "e".into(),
+        revision: 2,
+        previous_epoch: Some("d".into()),
+    };
+    let sent = project(&theme, Some(&publication)).to_string();
+    let publication = r#""_publication":{"epoch":"e","previous_epoch":"d","revision":2}"#;
+    let state = r##""dark":true,"seed":{"colour":"#008577","name":"sea"}"##;
+    assert_eq!(sent, format!("{{{publication},{state}}}"));
+    let without = project(&theme, None).to_string();
+    assert_eq!(without, format!("{{{state}}}"));
+}
+
+#[test]
+fn a_state_beside_a_reply_is_sent_with_sorted_keys() {
+    let mut reply = success(json!({"theme": "a", "media": "b"}));
+    attach_snapshot(&mut reply, |stream| json!({"name": stream.name, "a": 1}));
+    assert_eq!(
+        reply["data"].to_string(),
+        r#"{"media":"b","snapshot":{"media":{"a":1,"name":"media.changed"},"theme":{"a":1,"name":"theme.changed"}},"theme":"a"}"#
+    );
 }
 
 struct Message {
@@ -86,6 +130,8 @@ where
 /// What the tests do with a method, whatever its types are.
 struct Method {
     name: &'static str,
+    /// Such a method ignores what it is sent.
+    takes_nothing: fn() -> bool,
     call: fn(&str) -> Result<Value, WireError>,
     /// Reads a reply as its type and writes it again.
     reply: fn(&str) -> Result<Value, WireError>,
@@ -95,6 +141,9 @@ macro_rules! typed {
     ($($module:ident :: $method:ident),+ $(,)?) => {
         const TYPED: &[Method] = &[$(Method {
             name: $module::$method::NAME,
+            takes_nothing: || {
+                TypeId::of::<<$module::$method as Call>::Params>() == TypeId::of::<NoParams>()
+            },
             call: call::<$module::$method>,
             reply: |text| {
                 read_result::<$module::$method>(API, text)
@@ -191,6 +240,7 @@ fn typed(name: &str) -> Option<&'static Method> {
 }
 
 /// What has no type yet. The plan in `README.md` says when it gets one.
+const LATER_METHODS: &[&str] = &["search.", "updates.", "workspace."];
 const LATER_STREAMS: &[&str] = &[
     stream::WORKSPACES,
     stream::WORKAREA,
@@ -201,6 +251,13 @@ const LATER_STREAMS: &[&str] = &[
 #[test]
 fn everything_is_typed_or_planned() {
     assert!(TYPED.iter().map(|it| it.name).eq(methods()));
+    // Each method in the contract has a type or is of a family that is still to move. So a
+    // family that moved has to leave `LATER_METHODS`.
+    for it in frozen().filter(|it| it.kind == "registry" && it.of == "method") {
+        let name = it.name.rsplit(' ').next().unwrap();
+        let later = LATER_METHODS.iter().any(|family| name.starts_with(family));
+        assert_ne!(methods().any(|it| it == name), later, "{name}");
+    }
     for name in bar_api::STREAMS {
         assert_ne!(
             State::STREAMS.contains(name),
@@ -222,6 +279,41 @@ fn everything_is_typed_or_planned() {
             );
         }
     }
+}
+
+/// `modules!` is written by hand, and what it does not name is missing in [`methods`] too.
+#[test]
+fn every_file_with_a_table_is_in_the_list_of_modules() {
+    fn tables(folder: &Path, module: &str, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = match path.file_stem().unwrap().to_str().unwrap() {
+                "mod" => module.to_owned(),
+                name if module.is_empty() => name.to_owned(),
+                name => format!("{module}::{name}"),
+            };
+            if path.is_dir() {
+                tables(&path, &name, found);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut code = text.lines().filter(|it| !it.trim_start().starts_with("//"));
+            if code.any(|it| it.contains("declare_api! {")) {
+                found.push(name);
+            }
+        }
+    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    tables(&source, "", &mut found);
+    found.sort();
+
+    let text = std::fs::read_to_string(source.join("lib.rs")).unwrap();
+    let (_, list) = text.split_once("\nmodules!(").unwrap();
+    let (list, _) = list.split_once(");").unwrap();
+    let mut listed: Vec<&str> = list.split(',').map(str::trim).collect();
+    listed.sort();
+    assert_eq!(found, listed);
 }
 
 #[test]
@@ -250,8 +342,6 @@ fn refused(method: &str, reason: &str) -> bool {
 /// Whether nothing of `part` was lost. What was left out may be written out.
 fn contains(whole: &Value, part: &Value) -> bool {
     match (whole, part) {
-        // What a method without parameters is sent, it ignores.
-        (whole, _) if *whole == json!({}) => true,
         (Value::Object(whole), Value::Object(part)) => part
             .iter()
             .all(|(key, part)| whole.get(key).is_some_and(|whole| contains(whole, part))),
@@ -279,7 +369,16 @@ fn every_request_is_read_and_written() {
             // From a form, see `a_form_may_send_what_it_has`.
             continue;
         }
+        if (method.takes_nothing)() {
+            assert_eq!(written, json!({}), "{}", it.name);
+            continue;
+        }
         let request: Value = serde_json::from_str(it.text).unwrap();
+        if request.is_null() {
+            // `bar.snapshot` also takes this for no parameters.
+            assert_eq!(written, json!({}), "{}", it.name);
+            continue;
+        }
         assert!(contains(&written, &request), "{}: {written}", it.name);
     }
 }
@@ -437,52 +536,27 @@ fn an_older_caller_reads_a_newer_daemon() -> Result<(), WireError> {
 
 #[test]
 fn the_example_of_every_method_is_a_call() {
-    macro_rules! examples {
-        ($($module:ident),+) => {
-            $(for method in $module::Method::ALL {
-                let example = method.example();
-                $module::Request::decode(method.name(), example.clone()).expect("a call");
-                let method = typed(method.name()).unwrap();
-                assert_eq!((method.call)(&example.to_string()).unwrap(), example);
-            })+
-        };
+    for name in methods() {
+        let example = method_example(name).expect(name);
+        check_params(name, example.clone()).expect(name);
+        let method = typed(name).expect(name);
+        let written = (method.call)(&example.to_string()).expect(name);
+        assert_eq!(written, example, "{name}");
     }
-    examples!(
-        snapshot,
-        status,
-        activity,
-        displays,
-        notifications,
-        battery,
-        operations,
-        profile,
-        sleep
-    );
+    assert_eq!(method_example("new.method"), None);
+    let unknown = check_params("new.method", json!({}));
+    assert!(matches!(unknown, Err(CallError::UnknownMethod)));
 }
 
 /// Each table says to the compiler who answers it, and [`Component`] says it to the daemons.
 #[test]
 fn a_method_is_tied_to_the_daemon_that_answers_it() {
-    macro_rules! ties {
-        ($($module:ident),+) => {
-            $(for method in $module::METHODS {
-                let owners = Component::ALL.iter().filter(|it| it.owns_method(method));
-                let owners: Vec<_> = owners.map(|it| it.name()).collect();
-                assert_eq!($module::SOCKETS, owners, "{method}");
-            })+
-        };
+    for name in methods() {
+        let owners = Component::ALL.iter().filter(|it| it.owns_method(name));
+        let owners: Vec<_> = owners.map(|it| it.name()).collect();
+        assert_eq!(method_sockets(name), owners, "{name}");
     }
-    ties!(
-        snapshot,
-        status,
-        activity,
-        displays,
-        notifications,
-        battery,
-        operations,
-        profile,
-        sleep
-    );
+    assert!(method_sockets("new.method").is_empty());
 }
 
 #[test]

@@ -8,7 +8,8 @@ accepted effects are not treated as rolled back when a reply is lost.
 D-Bus and `bt-daemon client` remain supported. The Shelllist socket prototype is
 opt-in (`SHELLLIST_BT_SOCKET=1`); wider rollout is gated on real Quickshell,
 restart/backpressure, large-record and comparative performance evidence. See
-`../shelllist/contracts/unix-jsonl-stream-recovery.md` and the framework's `docs/unix-jsonl.md`.
+[the framework's document](../../framework/docs/unix-jsonl.md) and
+`contracts/unix-jsonl-stream-recovery.md` in the repository of the older QML shell, which is not part of this one.
 
 The explicit ignored `unix_socket_acceptance_probe` test uses a private bus and
 in-memory backend, real Quickshell, and a matching `bt-daemon client` binary. It
@@ -211,4 +212,4 @@ bt-daemon debug audio-probe
 
 Object-push transfers use typed `org.bluez.obex` D-Bus calls. The daemon validates canonical outgoing files, creates/removes OPP sessions, and owns an incoming authorization agent for paired, unblocked devices. Incoming names are sanitized, collision-safe, and confined to the configured download directory. Both directions expose only opaque request/device IDs plus sanitized metadata, stream byte progress, and support cancellation.
 
-Device identities are random opaque IDs persisted in a private, versioned state registry and shared by snapshots, pairing prompts, and operations. They survive daemon and machine restarts for identities resolved by BlueZ; the same private registry retains non-secret icon and battery presentation state for known devices. Truly unknown, unpaired devices that rotate private addresses cannot be safely correlated and remain separate until BlueZ resolves them. Audio and OBEX hardware/restart coverage remain staged work. See the [review remediation status](docs/review-remediation.md) for implemented fixes, validation evidence, and remaining Fast Pair limitations.
+Device identities are random opaque IDs persisted in a private, versioned state registry and shared by snapshots, pairing prompts, and operations. They survive daemon and machine restarts for identities resolved by BlueZ; the same private registry retains non-secret icon and battery presentation state for known devices. Truly unknown, unpaired devices that rotate private addresses cannot be safely correlated and remain separate until BlueZ resolves them. Audio and OBEX hardware/restart coverage remain staged work.
