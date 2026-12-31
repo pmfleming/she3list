@@ -21,9 +21,9 @@ copy a page, a picture of a page, or any text from it.
 `font/OFL.txt`, which says "Copyright 2011 The Roboto Flex Project Authors
 (https://github.com/googlefonts/roboto-flex)". The name table of the font itself
 says "Copyright 2017 The Roboto Flex Project Authors
-(https://github.com/TypeNetwork/Roboto-Flex)". The licence reserves no font name. The file is byte for byte the one nixpkgs
-packages as `roboto-flex` 3.200 (SHA-256 `a55c1e67…195825e`). "Roboto" is a
-trademark of Google.
+(https://github.com/TypeNetwork/Roboto-Flex)". The licence reserves no
+font name. The file is byte for byte the one nixpkgs packages as `roboto-flex`
+3.200 (SHA-256 `a55c1e67…195825e`). "Roboto" is a trademark of Google.
 
 The files `RobotoFlex-400.ttf` to `RobotoFlex-650.ttf` are fixed weights cut from it
 by `font/instances.sh`, because GPUI ignores the weights inside a variable font.

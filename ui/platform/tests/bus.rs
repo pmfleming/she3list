@@ -79,4 +79,11 @@ async fn calls_and_signals_reach_gpui(cx: &mut TestAppContext) {
         })
     });
     wait.await.expect("the signal");
+
+    // zbus takes tokio only on a thread that is inside a tokio runtime. The shell
+    // has none, whatever features the build was given.
+    let threads = std::fs::read_dir("/proc/self/task").unwrap();
+    let names = threads.filter_map(|it| std::fs::read_to_string(it.ok()?.path().join("comm")).ok());
+    let names: Vec<_> = names.collect();
+    assert!(!names.iter().any(|it| it.starts_with("tokio")), "{names:?}");
 }

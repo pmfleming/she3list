@@ -21,6 +21,12 @@ export DRIVER=${DRIVER:-$root/target/debug/examples/nested_input}
 for program in "$STAND" "$DRIVER"; do
   [ -x "$program" ] || { echo "missing: $program" >&2; exit 2; }
 done
+# They may lie in /tmp, which the sandbox does not see.
+shown=()
+for program in "$STAND" "$DRIVER"; do
+  folder=$(dirname "$(dirname "$program")")
+  shown+=(--ro-bind "$folder" "$folder")
+done
 # The real file: the wrapper on PATH has capabilities a sandbox does not allow.
 hyprland=$(readlink -f "${HYPRLAND:-/run/current-system/sw/bin/Hyprland}")
 
@@ -30,7 +36,7 @@ one() {
   chmod 700 "$run"; mkdir "$run/home"; touch "$run/she3list-nested"
   timeout "${NEST_TIMEOUT:-120}" bwrap --dev-bind / / --dev /dev \
     --dev-bind /dev/dri/renderD128 /dev/dri/renderD128 \
-    --unshare-net --tmpfs /tmp --setenv TMPDIR /tmp --tmpfs /run/user --bind "$run" /run/user/1000 \
+    --unshare-net --tmpfs /tmp --setenv TMPDIR /tmp "${shown[@]}" --tmpfs /run/user --bind "$run" /run/user/1000 \
     --tmpfs /run/systemd --tmpfs /run/dbus --die-with-parent --unshare-pid --proc /proc \
     --unsetenv WAYLAND_DISPLAY --unsetenv DISPLAY --unsetenv HYPRLAND_INSTANCE_SIGNATURE \
     --unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv NOTIFY_SOCKET \

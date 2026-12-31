@@ -115,7 +115,7 @@ fn input_methods_cannot_see_the_text_around() {
     lacks(
         &source("gpui_platform_linux"),
         &["set_surrounding_text", "DeleteSurroundingText"],
-        "test it with a real input method and drop the gap from ui/README.md; ui/nested/text.sh has the behaviour",
+        "test it with a real input method and drop the gap from ui/README.md; ui/nested/tests/text.sh has the behaviour",
     );
 }
 
