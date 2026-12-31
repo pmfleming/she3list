@@ -239,6 +239,30 @@ pub enum Line {
     },
 }
 
+/// How a field stands on a [`Block::Board`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Stands {
+    /// As a line of a card does, with its sign and its name.
+    Line,
+    /// Only what can be set. The ground says what it is.
+    Only,
+    /// It is a picture of the panel's own, see [`Looks::own`], drawn over the whole
+    /// board, for several fields that share one picture. The marker is at this place.
+    Free(f32, f32),
+}
+
+/// A field on a [`Block::Board`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    /// The field. Left out while the engine does not show it.
+    pub field: FieldId,
+    /// Its left, its top, its width and its height. Of one that is [`Stands::Free`]
+    /// this is what has to be seen when the marker comes to it.
+    pub at: [f32; 4],
+    /// How it stands there.
+    pub stands: Stands,
+}
+
 /// A part of a page.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
@@ -258,6 +282,9 @@ pub enum Block {
     Picture(FieldId),
     /// The page is a picture that nothing can be done with, see [`Looks::still`].
     Still,
+    /// Fields at places of their own, on a picture this high, see [`Looks::ground`]. It
+    /// is scrolled if there is less room.
+    Board(f32, Vec<Placed>),
 }
 
 /// What a page shows. The fields and the commands on it are the engine's.
@@ -358,6 +385,12 @@ pub trait Looks: Host + Texts + 'static {
 
     /// The picture of a page with [`Block::Still`].
     fn still(&self, _: &Engine, _: &App) -> AnyElement {
+        gpui::Empty.into_any_element()
+    }
+
+    /// What lies under the fields of a page with [`Block::Board`]: the cards, the words
+    /// and the pictures.
+    fn ground(&self, _: &Engine, _: &Reporter, _: &App) -> AnyElement {
         gpui::Empty.into_any_element()
     }
 

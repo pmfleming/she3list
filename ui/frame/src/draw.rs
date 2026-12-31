@@ -38,7 +38,7 @@ use kit_core::core::view::{Chord, Command, Place, Role};
 use kit_core::core::{ruler, text::Letter};
 use kit_core::desk::words;
 
-use crate::looks::{Block, FIELD_NAME, Line, ListLook, Looks, READ_NAME};
+use crate::looks::{Block, FIELD_NAME, Line, ListLook, Looks, Placed, READ_NAME, Stands};
 use crate::view::PanelView;
 
 /// The words of a key on its chip: the letter alone for Alt, for its chip stands on
@@ -321,6 +321,21 @@ impl<P: Looks> PanelView<P> {
                     PagePicture(self.field(place, reporter, cx)).into_any_element()
                 }
                 Block::Still => PagePicture(self.panel.still(&self.engine, cx)).into_any_element(),
+                Block::Board(height, fields) => {
+                    let ground = self.panel.ground(&self.engine, reporter, cx);
+                    let fields = fields.iter();
+                    let fields: Vec<_> = fields
+                        .filter_map(|field| self.placed(field, reporter, cx))
+                        .collect();
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .h(px(height))
+                        .child(div().absolute().inset_0().child(ground))
+                        .children(fields)
+                        .into_any_element()
+                }
             });
         }
         // What the open tab offers and no part of the page has claimed.
@@ -451,7 +466,61 @@ impl<P: Looks> PanelView<P> {
 
     // ---- A field ----
 
+    /// A field at its place on a board.
+    fn placed(&self, placed: &Placed, reporter: &Reporter, cx: &App) -> Option<AnyElement> {
+        let place = self.engine.view().field_place(placed.field, false)?;
+        if !self.engine.field_seen(place) {
+            return None;
+        }
+        let row = self.row_of(place, Some(placed.stands), reporter, cx);
+        let [x, y, w, h] = placed.at.map(px);
+        let spot = div().absolute().left(x).top(y).w(w).h(h);
+        let seen = self.where_it_is(placed.field.0);
+        Some(match placed.stands {
+            Stands::Free(..) => {
+                let all = div().absolute().inset_0().child(row);
+                all.child(spot.child(seen)).into_any_element()
+            }
+            _ => spot.child(row).child(seen).into_any_element(),
+        })
+    }
+
+    /// Notes where a field is, so that it can be brought into sight.
+    fn where_it_is(&self, id: u32) -> impl IntoElement + use<P> {
+        let places = self.places.clone();
+        let note = canvas(
+            move |bounds, _, _| {
+                places.borrow_mut().insert(id, bounds);
+            },
+            |_, (), _, _| {},
+        );
+        note.absolute().inset_0()
+    }
+
     fn field(&self, place: usize, reporter: &Reporter, cx: &App) -> AnyElement {
+        let row = self.row_of(place, None, reporter, cx);
+        let field = &self.engine.view().fields[place];
+        if field.zone == Zone::Question {
+            return row.into_any_element();
+        }
+        let around = div().relative().w_full();
+        let around = match self.panel.field(field.id).page {
+            true => around.h_full(),
+            false => around.flex_none(),
+        };
+        let seen = self.where_it_is(field.id.0);
+        around.child(row).child(seen).into_any_element()
+    }
+
+    /// A field with its sign, its name and its marker, as far as they are drawn where it
+    /// stands.
+    fn row_of(
+        &self,
+        place: usize,
+        stands: Option<Stands>,
+        reporter: &Reporter,
+        cx: &App,
+    ) -> FieldRow {
         let field = &self.engine.view().fields[place];
         let look = self.panel.field(field.id);
         let on = self.engine.focus() == Focus::Field && self.engine.field_place() == Some(place);
@@ -470,6 +539,11 @@ impl<P: Looks> PanelView<P> {
             Trouble::None
         };
         let (shape, value) = self.value(field, editing, reporter, cx);
+        let shape = match stands {
+            Some(Stands::Only) => FieldShape::Only,
+            Some(Stands::Free(x, y)) => FieldShape::Free(x, y),
+            Some(Stands::Line) | None => shape,
+        };
         let data = FieldData {
             id: field.id.0,
             sign: look.sign,
@@ -492,28 +566,7 @@ impl<P: Looks> PanelView<P> {
             let lit = self.engine.keys_are_lit();
             row = row.end(Button::new(data, Seat::Flat, reporter).lit(lit));
         }
-        if field.zone == Zone::Question {
-            return row.into_any_element();
-        }
-        let (places, id) = (self.places.clone(), field.id.0);
-        let around = div().relative().w_full();
-        let around = match self.panel.field(field.id).page {
-            true => around.h_full(),
-            false => around.flex_none(),
-        };
-        around
-            .child(row)
-            .child(
-                canvas(
-                    move |bounds, _, _| {
-                        places.borrow_mut().insert(id, bounds);
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .into_any_element()
+        row
     }
 
     /// What a field holds, and how that takes its place.
