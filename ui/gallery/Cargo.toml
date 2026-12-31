@@ -1,0 +1,36 @@
+[package]
+name = "gallery"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Every kit component in every state, with made-up data"
+
+[dependencies]
+env_logger = "0.11"
+gpui.workspace = true
+gpui_platform.workspace = true
+log.workspace = true
+kit = { path = "../kit" }
+platform = { path = "../platform" }
+sample = { path = "../sample" }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+rustix = { version = "1", features = ["fs"] }
+anyhow.workspace = true
+async-net = "2"
+futures.workspace = true
+serde_json.workspace = true
+wayland-client = "0.31.15"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+xkbcommon = "0.8.0"
+zbus.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,11 @@
+//! Every kit component in every state, with made-up data.
+//!
+//! [`scenes`] is what the `gallery` program shows and what the screenshot tests
+//! compare. Nothing here is taken from a real device, network or person, and
+//! nothing may be: the pictures are part of the public repository.
+
+pub mod demo;
+mod parts;
+mod scenes;
+
+pub use scenes::{Scene, Step, scenes, state};

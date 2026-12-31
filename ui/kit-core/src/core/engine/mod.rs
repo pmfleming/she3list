@@ -1,0 +1,630 @@
+//! The engine itself.
+//!
+//! One call takes one input and gives back what the panel has to do. Twice
+//! the engine has to stop in the middle of something and ask: for a drawing
+//! of a state, and for the panel's part of a save or a command, because the
+//! panel may then decide to go elsewhere. What remains to be done meanwhile
+//! is kept as plain data, on the list `todo`; the last entry comes first.
+
+mod act;
+mod clock;
+mod command;
+mod draw;
+mod edit;
+mod focus;
+mod hand;
+mod keys;
+mod search;
+mod settings;
+mod speak;
+mod stack;
+
+use super::field::{FieldKey, Value};
+use super::ids::{CommandId, FieldId, Label, RowId, StateId, TabId};
+use super::input::{Awaits, Effect, Handled, Input};
+use super::memory::{Behind, BehindLog, Carried, Memory, Owner, WasAt};
+use super::say::{Left, Say, Tone, Word};
+use super::text::{Selection, Text};
+use super::view::{Bar, Goto, Homes, Look, Panel, Service, Shape, View};
+use stack::Todo;
+
+/// How long a message stands, in milliseconds.
+pub const WORD_MS: u64 = 2600;
+/// How long a save takes, in milliseconds.
+pub const SAVE_MS: u64 = 450;
+/// How long Enter rests after it answered a question, in milliseconds.
+pub const CALM_MS: u64 = 400;
+/// How long a click is ignored after a gesture, in milliseconds.
+pub const SPENT_MS: u64 = 80;
+/// How long Alt must be down before the keys light up, in milliseconds.
+pub const ALT_MS: u64 = 250;
+/// How far a slider is pulled away before it lets go, in pixels.
+pub const AWAY_PX: u32 = 60;
+
+/// Which of the three places has the marker.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub enum Focus {
+    /// The search box.
+    Search,
+    /// The selected row.
+    List,
+    /// A field, if there is one.
+    Field,
+}
+
+/// An open edit. The draft itself is in the field.
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
+pub struct Edit {
+    /// What Esc gives back.
+    pub before: Value,
+    /// The field showed several different values when it was opened; this one
+    /// stood there.
+    pub mixed: Option<Value>,
+}
+
+/// A gesture of the hand on one field.
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
+pub struct Gesture {
+    /// The field.
+    pub field: usize,
+    /// It was dropped by Esc.
+    pub dead: bool,
+    /// The hand is too far away from the line.
+    pub away: bool,
+    /// The panel does not want it saved.
+    pub stay: bool,
+    /// The panel reads the hand by itself.
+    pub own: bool,
+    /// The mark of a pair that was taken.
+    pub mark: Option<super::field::Mark>,
+}
+
+/// A countdown that runs.
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq))]
+pub struct Counting {
+    /// Seconds left.
+    pub left: u32,
+    /// When the next second is over.
+    pub next: u64,
+    /// It has come to its end.
+    pub ended: bool,
+}
+
+/// What remains to be done, once the engine has got its answer.
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
+enum Then {
+    /// An empty place in the list.
+    Nothing,
+    /// Waits for a drawing.
+    Drawing(StateId),
+    /// Waits for the panel.
+    Answer,
+    /// The search keeps the marker and its chosen part.
+    KeepSearch(Selection),
+    /// The marker goes into the search: nothing was found.
+    IntoSearch,
+    /// The panel has seen that a row was chosen.
+    RowTold {
+        row: RowId,
+        leads_to: Option<StateId>,
+        to: Focus,
+        left: Option<Left>,
+    },
+    /// A row was chosen that has a drawing of its own.
+    RowDrawn {
+        row: RowId,
+        to: Focus,
+        left: Option<Left>,
+    },
+    /// The search goes on after the settings were closed for it.
+    SearchHome { lost: Option<Left> },
+    /// The search goes on after "nothing found" was closed.
+    SearchAgain { had: bool },
+    /// The settings are closed.
+    SettingsLeft { said: Option<Left> },
+    /// The settings are open; show this tab.
+    SettingsTab(TabId),
+    /// The log of a stand-alone panel is closed.
+    LogLeft(Option<BehindLog>),
+    /// The panel has seen a save.
+    Saved {
+        field: FieldId,
+        place: usize,
+        state: StateId,
+        drawing: u32,
+    },
+    /// Go there.
+    Go(Goto),
+    /// Tab goes on to the next field.
+    NextField {
+        from: usize,
+        drawing: u32,
+        forward: bool,
+    },
+    /// The panel has seen that a countdown ended.
+    TimeIsUp,
+    /// The panel has seen a command that leads somewhere.
+    CommandLeads {
+        state: StateId,
+        goto: Goto,
+        done: Option<Label>,
+        left: Option<Left>,
+    },
+    /// A command has led somewhere.
+    CommandLed {
+        done: Option<Label>,
+        left: Option<Left>,
+    },
+    /// The panel has seen F5.
+    Looked {
+        state: StateId,
+        drawing: u32,
+        words: u32,
+        service: bool,
+        bad: bool,
+    },
+    /// The pointer's sentence goes.
+    PointerOff,
+    /// Time goes on to here.
+    Until(u64),
+    /// Say this if nothing else is said.
+    SayLater(Say, Tone),
+    /// Say this.
+    SayNow(Say, Tone),
+    /// Say that this was left unchanged.
+    SayLeft(Left),
+    /// Choose the first visible row if the chosen one is hidden.
+    Reselect(Focus),
+}
+
+/// The keyboard and field engine of one panel.
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
+pub struct Engine {
+    panel: Panel,
+    state: StateId,
+    view: View,
+    /// Counts the drawings.
+    drawing: u32,
+    shut: bool,
+    selected: Option<RowId>,
+    focus: Focus,
+    /// The field that has the marker, by its place in `view.fields`.
+    field: Option<usize>,
+    edit: Option<Edit>,
+    search_text: Text,
+    search_chosen: Selection,
+    /// The search and its chosen part before a drawing.
+    search_before: Option<(Text, Selection)>,
+    memory: Memory,
+    back: Option<StateId>,
+    word: Option<Word>,
+    /// What the present input has left unchanged, if the bar was told so.
+    just_left: Option<Left>,
+    /// Counts the messages.
+    words: u32,
+    pointed: Option<(Say, Tone)>,
+    /// The sentence of a service message stands as the drawing's own.
+    lent: bool,
+    /// The service message that lies over this drawing's bar.
+    laid: Option<Service>,
+    /// News that waits for the end of a question.
+    later: Option<(Say, Tone)>,
+    behind: Option<Behind>,
+    /// An open edit that a command has just taken along.
+    in_hand: Option<Carried>,
+    gesture: Option<Gesture>,
+    spent_until: u64,
+    calm_until: u64,
+    alt_since: Option<u64>,
+    counting: Option<Counting>,
+    now: u64,
+    todo: Todo,
+    after: Todo,
+    out: Vec<Effect>,
+}
+
+/// What one input has led to.
+#[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
+pub struct Outcome {
+    /// What the panel has to do, in this order.
+    pub effects: Vec<Effect>,
+    /// What became of a key.
+    pub handled: Handled,
+    /// What the engine waits for.
+    pub awaits: Awaits,
+}
+
+/// A view with nothing in it, until the first drawing.
+fn blank() -> View {
+    View {
+        shape: Shape::Alone,
+        has_page: false,
+        search: None,
+        rows: Vec::new(),
+        selected: None,
+        no_selection: true,
+        fields: Vec::new(),
+        commands: Vec::new(),
+        tabs: Vec::new(),
+        open_tab: None,
+        question: None,
+        countdown: None,
+        bar: Bar {
+            says: Label(0),
+            at_rest: false,
+            tone: Tone::Plain,
+            holds: false,
+            runs: false,
+            told: false,
+            look: Look {
+                asleep: true,
+                why: None,
+                goto: None,
+            },
+            own_keys: false,
+        },
+        context: None,
+        homes: Homes {
+            after_settings: None,
+            after_nothing: None,
+        },
+        start_on: None,
+    }
+}
+
+impl Engine {
+    /// An engine for a panel. It waits for a drawing of the panel's first
+    /// state. A panel without states never gets beyond that.
+    pub fn new(panel: Panel) -> Engine {
+        let home = panel.home().unwrap_or(StateId(0));
+        let mut todo = Todo::new();
+        todo.push(Then::Drawing(home));
+        Engine {
+            panel,
+            state: home,
+            view: blank(),
+            drawing: 0,
+            shut: false,
+            selected: None,
+            focus: Focus::List,
+            field: None,
+            edit: None,
+            search_text: Vec::new(),
+            search_chosen: Selection::at(0),
+            search_before: None,
+            memory: Memory::new(),
+            back: None,
+            word: None,
+            just_left: None,
+            words: 0,
+            pointed: None,
+            lent: false,
+            laid: None,
+            later: None,
+            behind: None,
+            in_hand: None,
+            gesture: None,
+            spent_until: 0,
+            calm_until: 0,
+            alt_since: None,
+            counting: None,
+            now: 0,
+            todo,
+            after: Todo::new(),
+            out: Vec::new(),
+        }
+    }
+
+    /// One input at one moment. `now` is any clock in milliseconds that does
+    /// not run backwards; if it does, the later time counts.
+    pub fn handle(&mut self, now: u64, input: Input) -> Outcome {
+        let before = self.now;
+        if now > self.now {
+            self.now = now;
+        }
+        if matches!(self.awaits(), Awaits::Nothing) {
+            self.just_left = None;
+        }
+        let handled = match (self.awaits(), input) {
+            (Awaits::Drawing(state), Input::Drawn(view)) => {
+                self.todo.pop();
+                self.drawn(state, *view);
+                self.go_on();
+                Handled::Used
+            }
+            (Awaits::Drawing(_), _) => Handled::NotNow,
+            (Awaits::Answer, Input::Answered) => {
+                self.todo.pop();
+                self.go_on();
+                Handled::Used
+            }
+            (_, Input::Act(act)) => {
+                self.act(act);
+                self.go_on();
+                Handled::Used
+            }
+            (Awaits::Answer, _) => Handled::NotNow,
+            (Awaits::Nothing, Input::Tick) => {
+                self.now = before;
+                self.todo.push(Then::Until(now));
+                self.go_on();
+                Handled::Used
+            }
+            (Awaits::Nothing, input) => {
+                let handled = self.user(input);
+                self.go_on();
+                handled
+            }
+        };
+        let mut effects = Vec::new();
+        core::mem::swap(&mut effects, &mut self.out);
+        Outcome {
+            effects,
+            handled,
+            awaits: self.awaits(),
+        }
+    }
+
+    /// What the engine waits for.
+    pub fn awaits(&self) -> Awaits {
+        match self.todo.next() {
+            Some(Then::Drawing(state)) => Awaits::Drawing(*state),
+            Some(Then::Answer) => Awaits::Answer,
+            _ => Awaits::Nothing,
+        }
+    }
+
+    /// Something the user did.
+    fn user(&mut self, input: Input) -> Handled {
+        match input {
+            Input::Key(press) => {
+                self.search_before = None;
+                return self.key(press);
+            }
+            Input::Search {
+                text,
+                folded,
+                chosen,
+            } => self.search_typed(text, folded, chosen),
+            Input::Typed { text, chosen } => self.typed(text, chosen),
+            Input::Chosen(chosen) => self.caret_moved(chosen),
+            Input::IntoSearch => self.go_into_search(),
+            Input::Press(target) => {
+                self.search_before = None;
+                self.pressed(target);
+            }
+            Input::Point(at) => self.point(at),
+            Input::DragStart(field, grip) => {
+                self.search_before = None;
+                self.drag_start(field, grip);
+            }
+            Input::DragMove(grip) => self.drag_move(grip),
+            Input::DragEnd => self.drag_end(),
+            Input::Alt(down) => self.alt(down),
+            Input::Tick | Input::Drawn(_) | Input::Answered | Input::Act(_) => {}
+        }
+        Handled::Used
+    }
+
+    /// Does what is left to do, until the engine has to wait or is done.
+    fn go_on(&mut self) {
+        while self.go_one_step() {}
+    }
+
+    /// Does what comes next. False if there is nothing left, or if the panel
+    /// has to answer first.
+    fn go_one_step(&mut self) -> bool {
+        match self.todo.pop() {
+            Some(Then::Drawing(state)) => {
+                self.todo.push(Then::Drawing(state));
+                return false;
+            }
+            Some(Then::Answer) => {
+                self.todo.push(Then::Answer);
+                return false;
+            }
+            Some(then) => self.then(then),
+            None => {
+                if self.after.is_empty() {
+                    self.choose_all();
+                    return false;
+                }
+                // What was put off until the rest is done, oldest first.
+                self.put_back();
+            }
+        }
+        true
+    }
+
+    /// What was put off comes back, so that the oldest is done first.
+    fn put_back(&mut self) {
+        while self.put_one_back() {}
+    }
+
+    /// Moves the last of what was put off. False if there is none.
+    fn put_one_back(&mut self) -> bool {
+        match self.after.pop() {
+            Some(then) => {
+                self.todo.push(then);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// One thing that was left to do.
+    fn then(&mut self, then: Then) {
+        match then {
+            Then::Nothing | Then::Drawing(_) | Then::Answer => {}
+            Then::KeepSearch(chosen) => self.keep_search(chosen),
+            Then::IntoSearch => self.focus_search(),
+            Then::RowTold {
+                row,
+                leads_to,
+                to,
+                left,
+            } => self.row_told(row, leads_to, to, left),
+            Then::RowDrawn { row, to, left } => self.row_drawn(row, to, left),
+            Then::SearchHome { lost } => self.search_home(lost),
+            Then::SearchAgain { had } => self.search_again(had),
+            Then::SettingsLeft { said } => self.settings_left(said),
+            Then::SettingsTab(tab) => self.settings_tab(tab),
+            Then::LogLeft(behind) => self.log_left(behind),
+            Then::Saved {
+                field,
+                place,
+                state,
+                drawing,
+            } => self.saved(field, place, state, drawing),
+            Then::Go(goto) => self.go(goto),
+            Then::TimeIsUp => self.time_is_up(),
+            Then::NextField {
+                from,
+                drawing,
+                forward,
+            } => self.next_field(from, drawing, forward),
+            Then::CommandLeads {
+                state,
+                goto,
+                done,
+                left,
+            } => self.command_leads(state, goto, done, left),
+            Then::CommandLed { done, left } => self.command_led(done, left),
+            Then::Looked {
+                state,
+                drawing,
+                words,
+                service,
+                bad,
+            } => self.looked(state, drawing, words, service, bad),
+            Then::PointerOff => self.pointed = None,
+            Then::Until(time) => self.until(time),
+            Then::SayLater(say, tone) => {
+                if self.word.is_none() {
+                    self.say(say, tone);
+                }
+            }
+            Then::SayNow(say, tone) => self.say(say, tone),
+            Then::SayLeft(left) => self.say_left(left),
+            Then::Reselect(to) => self.reselect(to),
+        }
+    }
+
+    /// Tells the panel something.
+    fn tell(&mut self, effect: Effect) {
+        self.out.push(effect);
+    }
+
+    // ---- what is so ----
+
+    /// The panel's fixed facts.
+    pub fn panel(&self) -> &Panel {
+        &self.panel
+    }
+
+    /// The state that is shown.
+    pub fn state(&self) -> StateId {
+        self.state
+    }
+
+    /// The present drawing, with every value as it stands now.
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    /// Is the page folded away?
+    pub fn is_shut(&self) -> bool {
+        self.shut
+    }
+
+    /// The selected row.
+    pub fn selected(&self) -> Option<RowId> {
+        self.selected
+    }
+
+    /// Where the marker is.
+    pub fn focus(&self) -> Focus {
+        self.focus
+    }
+
+    /// The field that has the marker, by its place in the drawing.
+    pub fn field_place(&self) -> Option<usize> {
+        self.field
+    }
+
+    /// The open edit.
+    pub fn edit(&self) -> Option<&Edit> {
+        match &self.edit {
+            Some(e) => Some(e),
+            None => None,
+        }
+    }
+
+    /// The text in the search box and its chosen part.
+    pub fn search(&self) -> (&Text, Selection) {
+        (&self.search_text, self.search_chosen)
+    }
+
+    /// What the panel remembers.
+    pub fn memory(&self) -> &Memory {
+        &self.memory
+    }
+
+    /// The message that stands for a while. The bar may say something more
+    /// important meanwhile.
+    pub fn message(&self) -> Option<&Word> {
+        match &self.word {
+            Some(w) => Some(w),
+            None => None,
+        }
+    }
+
+    /// The message that waits until the open question is answered.
+    pub fn held_back(&self) -> Option<&Say> {
+        match &self.later {
+            Some((say, _)) => Some(say),
+            None => None,
+        }
+    }
+
+    /// The seconds left of a countdown.
+    pub fn seconds_left(&self) -> Option<u32> {
+        match self.counting {
+            Some(c) => Some(c.left),
+            None => None,
+        }
+    }
+
+    /// An edit that was changed and waits behind the settings.
+    pub fn waiting_edit(&self) -> Option<&Carried> {
+        match &self.memory.settings.open {
+            Some(c) if c.draft != c.before => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The gesture that goes on.
+    pub fn gesture(&self) -> Option<Gesture> {
+        self.gesture
+    }
+
+    /// An open edit that is kept somewhere and can still come back.
+    pub fn carried(&self) -> Option<&Carried> {
+        if let Some(c) = &self.in_hand {
+            return Some(c);
+        }
+        if let Some(Behind { open: Some(c), .. }) = &self.behind {
+            return Some(c);
+        }
+        if let Some(c) = &self.memory.settings.open {
+            return Some(c);
+        }
+        match &self.memory.log {
+            Some(BehindLog { open: Some(c), .. }) => Some(c),
+            _ => None,
+        }
+    }
+}

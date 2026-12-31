@@ -1,0 +1,168 @@
+# The design's tokens: the one source for every colour, size and duration the
+# user interface draws with. `ui/kit/build.rs` turns this file into the Rust
+# constants of `kit::tokens`, so a value is changed here and nowhere else.
+#
+# Colours are #rrggbb or #rrggbbaa. Lengths are pixels before scaling, times
+# are milliseconds. The name after "css" is the variable or rule of the design
+# (kit/material.css) the value was taken from.
+#
+# To add a light palette, write [colour.light] with the same names. The build
+# fails if a name is missing.
+
+[colour.dark]
+# surfaces
+view = "#111319"          # css --view: the window
+window = "#111319f0"      # the window, slightly see-through
+card = "#191c20"          # css --n10: the status bar, questions
+tile = "#191c20e0"        # a card on a page
+row = "#191c20c0"         # a row of the list
+control = "#282a2f"       # css --n20: buttons at rest, fields, tracks
+control_over = "#3a3d44"  # css --n30: the same under the pointer
+outline = "#5a5e67"       # css --n40: outlines, the scroll mark
+hairline = "#282a2f"      # between list, page, bars
+scrim = "#0b0d12b8"       # over the window behind a question
+frame = "#a9c7ff8c"       # the line around the window
+shadow = "#00000088"
+# text
+ink = "#e2e2e9"           # css --n90
+ink_strong = "#d5d7e0"    # css --n80: signs inside the search
+ink_soft = "#c4c6d0"      # css --n70: second text
+ink_faint = "#8e9099"     # css --n50: hints, what sleeps
+# the one accent: what acts, what is set, where you are
+chosen = "#3e4758"        # css --p30: the fill of what is chosen
+on_chosen = "#dae3f8"     # css --p90: text on it
+selection = "#7d9bcb"     # css --p40: selected text
+on_selection = "#0b1626"
+accent = "#a9c7ff"        # css --p50, --p70: the main button, switched on
+accent_over = "#c3d7ff"   # css --p80: the same under the pointer; marks
+on_accent = "#0b305f"     # css --onp
+# states
+ok = "#a2d399"            # css --ok
+warn = "#eac16c"          # css --warn
+error = "#ffb4ab"         # css --err70, --killbg
+error_soft = "#ffc9c2"    # css --err80
+on_error = "#690005"      # css --onkill
+# veils laid over something
+veil = "#e2e2e914"        # a tab under the pointer
+veil_row = "#ffffff14"    # a row's own buttons
+veil_row_over = "#ffffff26"
+track = "#ffffff1c"       # behind a progress line
+tip = "#e2e2e9"           # a tooltip
+on_tip = "#1b1d22"
+
+# Muted hues for pictures, charts and tiles. Never for a button, a switch, the
+# selection or a key.
+[hue]
+sage = "#a3bba9"
+rose = "#c1a5b4"
+steel = "#a0b6ce"
+lilac = "#b9abc9"
+sand = "#c8b38f"
+teal = "#94bcb8"
+clay = "#cbb397"
+stone = "#8e9099"        # css --n50: a thing nobody knows
+
+# How much of a colour is mixed into the surface under it, in percent.
+[mix]
+hue_head = 20             # the tile in the page's head
+hue_row = 24              # the tile in a row
+hue_row_chosen = 42       # the same on the chosen row
+chip = 16                 # a key chip takes the ink of its button
+picked = 50               # a row picked but not chosen
+bar_error = 13            # the status bar after a failure
+bar_warn = 11             # the status bar while something waits
+bar_drain = 18            # a countdown in the status bar
+
+[type]
+family = "Roboto Flex"
+
+# size, line height, weight
+[type.style]
+name = [22, 28, 620]      # the name in the page's head
+name_long = [16, 19, 620] # the same, over 24 letters
+question = [20, 26, 620]
+row = [16, 20, 450]
+row_live = [16, 20, 620]  # a row whose thing is in use
+search = [15, 20, 400]
+text = [14, 20, 400]
+fact = [13, 18, 400]
+status = [13, 18, 400]
+hint = [12.5, 16, 400]
+hint_key = [12.5, 16, 650]
+heading = [12, 16, 600]
+badge = [12, 22, 600]
+tip = [12, 16, 500]
+chip = [11, 18, 650]
+knob = [12, 24, 650]      # the letter in a switch
+
+[radius]
+corner = 24               # css --r: the one corner; up to 48 high it is a pill
+pressed = 10              # css --press: while a button is held down
+
+[space]
+hair = 2
+tight = 4
+small = 6
+item = 8
+gap = 12
+row_gap = 14
+page = 18                 # left and right of a page
+
+[elevation.window]        # box-shadow of a window
+y = 12
+blur = 40
+
+[motion]
+press = 200               # a corner gives way and springs back
+colour = 120
+glide = 320               # the chosen fill moves to another row
+wave = 900                # one wavelength of the running line
+turn = 1000               # the ring around a field that is being saved
+
+[size]
+bar = 48                  # the bar of a monitor
+panel_width = 1040
+panel_height = 815
+list_width = 453          # the list, and a panel folded to it
+band = 52                 # status bar and tabs
+list_head = 76
+search = 48
+row = 64
+row_gap = 2
+heading = 30
+row_art = 36
+row_tile = 44
+row_tile_art = 28
+lamp = 16
+tick = 22
+progress = 3
+wave = 6
+head_tile = 72
+head_art = 44
+primary_width = 104
+primary_height = 52
+seat_width = 56
+seat_height = 44
+seats = 54                # the line of secondary buttons
+row_action_width = 61
+row_action_height = 36
+field = 46
+field_box = 40
+field_name = 92
+seat_mark = 28            # the light left of a field
+switch_width = 52
+switch_height = 32
+knob = 24
+knob_off = 16
+chip = 18
+badge = 22
+rail = 4                  # the scroll mark
+rail_least = 24
+rail_margin = 4
+ring = 2                  # around what is being edited
+marker_width = 4          # beside what is being browsed
+marker_height = 20
+sign = 20
+sign_small = 16
+sign_button = 24
+sign_primary = 30

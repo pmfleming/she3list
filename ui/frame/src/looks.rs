@@ -1,0 +1,326 @@
+//! How a panel's things look. The engine knows them as numbers and rules; a panel
+//! says here which sign, picture and place each of them has.
+//!
+//! Every method has an answer already, so a panel says only what is special about
+//! it. The defaults draw everything the engine shows: rows with their names, one
+//! card with all fields, all commands under the name of the page.
+
+use gpui::{AnyElement, App, IntoElement as _, SharedString};
+use kit::head::Tile;
+use kit::list::Item;
+use kit::page::{Gauge, Stand};
+use kit::question::Piece;
+use kit::row::RowData;
+use kit::seam::Reporter;
+use kit::status::Tone;
+use kit::tokens::{Hue, size};
+use kit::{Icon, Sign};
+use kit_core::core::engine::Engine;
+use kit_core::core::field::Field;
+use kit_core::core::find::Row;
+use kit_core::core::ids::{CommandId, FieldId, OptionId, TabId};
+use kit_core::core::input::Act;
+use kit_core::desk::Host;
+use kit_core::desk::words::{Texts, string};
+
+/// How a field looks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldLook {
+    /// Its sign.
+    pub sign: Sign,
+    /// Its options are pictures; only the chosen one has its name beside them.
+    pub pictures: bool,
+    /// How many lines of a long list are seen.
+    pub lines: usize,
+    /// Its text stands in the middle, as a short code does.
+    pub centred: bool,
+    /// Said while its text is empty.
+    pub placeholder: SharedString,
+    /// Up to here a linked pair cannot go.
+    pub forbidden: Option<i64>,
+    /// Figures under a linked pair while it is edited.
+    pub ticks: Vec<i64>,
+    /// The values of several things, while they are not the same.
+    pub several: Vec<i64>,
+    /// How high its own picture is, if it draws one, see [`Looks::own`]. It has the
+    /// whole line.
+    pub height: f32,
+}
+
+impl Default for FieldLook {
+    fn default() -> Self {
+        Self {
+            sign: Sign::Tag,
+            pictures: false,
+            lines: 3,
+            centred: false,
+            placeholder: SharedString::default(),
+            forbidden: None,
+            ticks: Vec::new(),
+            several: Vec::new(),
+            height: 46.,
+        }
+    }
+}
+
+impl From<Sign> for FieldLook {
+    fn from(sign: Sign) -> Self {
+        Self {
+            sign,
+            ..Self::default()
+        }
+    }
+}
+
+/// How a command looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandLook {
+    /// Its sign.
+    pub sign: Sign,
+    /// It removes something.
+    pub danger: bool,
+    /// It is at work now.
+    pub busy: bool,
+    /// It is drawn pressed, or not. The engine does not know of it: what it calls
+    /// holding is a command that it presses and lets go by itself.
+    pub on: Option<bool>,
+    /// It is the switch in the line over the list, and `on` says how it stands.
+    pub switch: bool,
+}
+
+impl From<Sign> for CommandLook {
+    fn from(sign: Sign) -> Self {
+        Self {
+            sign,
+            danger: false,
+            busy: false,
+            on: None,
+            switch: false,
+        }
+    }
+}
+
+/// What stands over a group of rows.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HeadingLook {
+    /// Its name.
+    pub name: SharedString,
+    /// What it says at its right end while nothing is looked for.
+    pub count: Option<SharedString>,
+    /// It stays when nothing is under it.
+    pub keep: bool,
+}
+
+/// What the list shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListLook {
+    /// No list and no search: the panel is only a page.
+    None,
+    /// The engine's rows, under these headings.
+    Rows(Vec<HeadingLook>),
+    /// Rows that cannot be used now, as they were last seen.
+    Ghosts(Vec<Item>),
+    /// Shapes where rows would be.
+    Stand(Stand),
+}
+
+/// What stands over the page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeadLook {
+    /// What stands for the thing.
+    pub tile: Tile,
+    /// Its name.
+    pub name: SharedString,
+    /// Its state, with a dot in the colour of the tone, if any.
+    pub state: Option<(SharedString, Option<Tone>)>,
+}
+
+/// A line of a card.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Line {
+    /// A field. Left out while the engine does not show it.
+    Field(FieldId),
+    /// Something to read.
+    Read {
+        /// Its sign.
+        sign: Sign,
+        /// Its name.
+        name: SharedString,
+        /// What it is.
+        value: SharedString,
+        /// It stands among fields, so it is as wide as they are and has a lock.
+        among_fields: bool,
+        /// The command that copies it.
+        copy: Option<CommandId>,
+    },
+    /// A message of the past.
+    Log {
+        /// What it is about.
+        sign: Sign,
+        /// How it sounds.
+        tone: Tone,
+        /// When it was.
+        time: SharedString,
+        /// What happened.
+        text: SharedString,
+    },
+}
+
+/// A part of a page.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block {
+    /// Lines on one ground.
+    Card(Vec<Line>),
+    /// Commands side by side.
+    Shelf(Vec<CommandId>),
+    /// Large figures side by side.
+    Gauges(Vec<Gauge>),
+    /// What is picked, with commands beside it.
+    Picked(Vec<Piece>, Vec<CommandId>),
+    /// The page has nothing but this picture and these words.
+    Nothing(Vec<Piece>, Option<SharedString>),
+    /// Grey shapes: it is not known yet.
+    Bones,
+}
+
+/// What a page shows. The fields and the commands on it are the engine's.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PageLook {
+    /// What stands over it.
+    pub head: Option<HeadLook>,
+    /// Its parts, from the top. Empty for one card with every field.
+    pub blocks: Vec<Block>,
+}
+
+/// The picture and the words of a question.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct QuestionLook {
+    /// The picture. A [`Piece::Left`] gets the seconds of the engine's countdown.
+    pub picture: Vec<Piece>,
+    /// The words.
+    pub text: SharedString,
+}
+
+/// How a panel looks, beside what the engine asks of it.
+pub trait Looks: Host + Texts + 'static {
+    /// Said in the empty search.
+    fn search_hint(&self) -> SharedString {
+        "Search".into()
+    }
+
+    /// How a field looks.
+    fn field(&self, _: FieldId) -> FieldLook {
+        FieldLook::default()
+    }
+
+    /// The picture of an option.
+    fn option(&self, _: FieldId, _: OptionId) -> Option<Icon> {
+        None
+    }
+
+    /// How a command looks.
+    fn command(&self, _: CommandId) -> CommandLook {
+        Sign::More.into()
+    }
+
+    /// The sign of a tab.
+    fn tab(&self, _: TabId) -> Sign {
+        Sign::Tag
+    }
+
+    /// How a row looks. Its buttons are added from the engine's commands.
+    fn row(&self, row: &Row) -> RowData {
+        RowData::new(row.id.0, Sign::Tag, Hue::Steel, string(&row.name))
+    }
+
+    /// What the list shows.
+    fn list(&self, engine: &Engine) -> ListLook {
+        if engine.view().search.is_none() && engine.view().rows.is_empty() {
+            ListLook::None
+        } else {
+            ListLook::Rows(Vec::new())
+        }
+    }
+
+    /// What the page shows.
+    fn page(&self, _: &Engine) -> PageLook {
+        PageLook::default()
+    }
+
+    /// The question that is open.
+    fn question(&self, engine: &Engine) -> QuestionLook {
+        QuestionLook {
+            picture: Vec::new(),
+            text: match engine.view().question {
+                Some(question) => self.text(question.says).into(),
+                None => SharedString::default(),
+            },
+        }
+    }
+
+    /// The seconds a countdown started with, if the engine joined it later.
+    fn seconds(&self) -> Option<u32> {
+        None
+    }
+
+    /// A field of the panel's own kind, [`FieldLook::height`] high. A picture that
+    /// can be dragged on has [`Reporter::track`] laid over it.
+    fn own(&self, _: &Engine, field: &Field, _: &Reporter, _: &App) -> AnyElement {
+        let value = match &field.control {
+            kit_core::core::field::Control::Own { value, .. } => string(value),
+            _ => String::new(),
+        };
+        SharedString::from(value).into_any_element()
+    }
+
+    /// What Enter does, in a word. The name of the command, unless there is a
+    /// shorter one.
+    fn enter(&self, _: &Engine) -> Option<SharedString> {
+        None
+    }
+
+    /// A picture that takes the place of the whole page, for a panel that is
+    /// neither a list nor a page of fields.
+    fn whole(&self, _: &Engine, _: &Reporter, _: &App) -> Option<AnyElement> {
+        None
+    }
+
+    /// How many bytes at the beginning of the status line stand out.
+    fn strong(&self, _: &Engine, _: &str) -> usize {
+        0
+    }
+
+    /// Names of things that may stand in the status line. When it is too long, a
+    /// name is cut before what happened to it.
+    fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// A part of the status line that may go before a name is cut.
+    fn is_least(&self, _: &str) -> bool {
+        false
+    }
+
+    /// What a command with the engine's role "copy" copies.
+    fn copied(&self, _: CommandId) -> Option<String> {
+        None
+    }
+
+    /// What time it is, before anything happens. In the engine's time.
+    fn clock(&mut self, _now: u64) {}
+
+    /// When the panel itself has something to say, in the engine's time.
+    fn next_due(&self) -> Option<u64> {
+        None
+    }
+
+    /// What it says now. Called when time has passed.
+    fn wake(&mut self, _now: u64) -> Vec<Act> {
+        Vec::new()
+    }
+}
+
+/// The width of a name beside something to read.
+pub(crate) const READ_NAME: gpui::Pixels = gpui::px(116.);
+/// The same among fields.
+pub(crate) const FIELD_NAME: gpui::Pixels = size::FIELD_NAME;

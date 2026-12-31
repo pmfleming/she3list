@@ -1,0 +1,62 @@
+[package]
+name = "kit-core"
+version = "0.1.0"
+edition.workspace = true
+# The translator that proves the core is built for this one.
+rust-version = "1.95.0"
+license.workspace = true
+repository.workspace = true
+description = "The keyboard and field engine of she3list: pure state machines, no user interface"
+publish = false
+
+[features]
+# The convenience layer: finished English sentences, a driver loop, and Debug,
+# Clone and == for types that the core itself never prints, copies or compares.
+# Switch it off to get only the core that is translated and proved.
+default = ["desk"]
+desk = []
+
+[dependencies]
+
+[[test]]
+name = "checks"
+required-features = ["desk"]
+
+[[test]]
+name = "oracle"
+required-features = ["desk"]
+
+[[test]]
+name = "parts"
+required-features = ["desk"]
+
+[[test]]
+name = "properties"
+required-features = ["desk"]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+float_arithmetic = "deny"
+
+# These would bring back the shorthand that Aeneas cannot follow or has no
+# model for: chains of `&&` with `let`, `?`, `map`, `first`, ranges.
+collapsible_if = "allow"
+collapsible_match = "allow"
+get_first = "allow"
+manual_map = "allow"
+manual_range_contains = "allow"
+manual_saturating_arithmetic = "allow"
+manual_unwrap_or_default = "allow"
+match_like_matches_macro = "allow"
+needless_bool = "allow"
+question_mark = "allow"
+implicit_saturating_sub = "allow"
+
