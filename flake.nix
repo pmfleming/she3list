@@ -101,6 +101,7 @@
         inherit pkgs;
         inherit (framework) toolchain;
         inherit (framework.buildersFor pkgs) craneLib buildRustPackage;
+        appDaemon = daemons.app.packages.default;
       };
 
       packages =

@@ -4,11 +4,15 @@
   toolchain,
   craneLib,
   buildRustPackage,
+  # The finished daemon, for the client to talk to.
+  appDaemon,
 }:
 let
   inherit (pkgs) lib;
   # Every crate below this folder. ui/gallery/tests/no_tokio.rs keeps tokio out of them.
   crates = [
+    "client"
+    "client-gpui"
     "frame"
     "gallery"
     "kit"
@@ -41,8 +45,15 @@ let
 
   common = {
     version = "0.1.0";
-    members = map (name: "ui/${name}") crates;
-    files = lib.fileset.unions ([ ../design ] ++ map (name: ./. + "/${name}") crates);
+    # The client's tests speak the language of a real daemon.
+    members = map (name: "ui/${name}") crates ++ [ "api/app" ];
+    files = lib.fileset.unions (
+      [
+        ../design
+        ../api/app
+      ]
+      ++ map (name: ./. + "/${name}") crates
+    );
     nativeBuildInputs = [ pkgs.pkg-config ];
     inherit buildInputs;
   };
@@ -108,6 +119,11 @@ in
           "--test"
           "bus"
         ];
+    # The client against the real daemon, in a session that the test makes. Two builds,
+    # because the two must never share one.
+    ui-client-real-daemon =
+      (tested "she3list-ui-client-real-daemon" [ "client" ] [ "--test" "real_daemon" ]).overrideAttrs
+        { SHE3LIST_APP_DAEMON = lib.getExe appDaemon; };
     ui-clippy = craneLib.cargoClippy {
       pname = "she3list-ui";
       version = "0.1.0";
