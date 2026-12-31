@@ -147,11 +147,12 @@ stage guard guard || finish rejected guard 1 "Proof.lean contains something forb
 
 # A contract without a theorem is not proved, and that is no reason to refuse the
 # others. This search only decides what the comparator is asked about: a theorem
-# that it misses counts as missing, and one that it finds has still to pass.
+# that it misses counts as missing, and one that it finds has still to pass. It
+# may be written with its full name, from inside another namespace.
 : >"$out/present.txt"
 missing=()
 while read -r full; do
-  if grep -qE "^theorem ${full#"$ns."}( |:|\$)" "$out/Proof.lean"; then echo "$full" >>"$out/present.txt"; else missing+=("${full#"$ns."}"); fi
+  if grep -qE "^theorem (_root_\.$ns\.)?${full#"$ns."}( |:|\$)" "$out/Proof.lean"; then echo "$full" >>"$out/present.txt"; else missing+=("${full#"$ns."}"); fi
 done <"$out/theorems.txt"
 [ -s "$out/present.txt" ] || finish rejected theorem-missing 1 "the proof has no theorem for any contract"
 mv "$out/present.txt" "$out/theorems.txt"
