@@ -606,6 +606,33 @@ fn a_level_moved_after_escape_sounds() {
     assert_eq!(only(&last).want, level(60, Some(true)));
 }
 
+/// `audio.mute.apart`: a level that was moved just before does not end a new mute.
+#[test]
+fn a_mute_is_not_undone_by_a_level_before_it() {
+    let mut m = panel_of(with(room(), "Box", |it| it.muted = Some(true)));
+    let id = id_of(&m, "Box");
+    m.take(at(0));
+    let first = key(&mut m, down());
+    key(&mut m, down());
+    tell(&mut m, 1, with(room(), "Box", |it| it.level = Some(55)));
+    let mute = m.wish(at(2), Wish::Mute);
+    assert_eq!(only(&mute).want, Want::Mute(true));
+    let next = done(&mut m, 3, &first);
+    let muted = Some(true);
+    assert_eq!(only(&next).want, Want::Level { to: 50, muted });
+
+    // Nor is the level in doubt because it is muted by now.
+    let mut m = panel_of(with(room(), "Box", |it| it.muted = Some(true)));
+    let level = m.wish(at(0), Wish::Louder);
+    tell(&mut m, 1, with(room(), "Box", |it| it.level = Some(65)));
+    let mute = m.wish(at(2), Wish::Mute);
+    done(&mut m, 3, &level);
+    let muted = |it: &mut Told| (it.level, it.muted) = (Some(65), Some(true));
+    tell(&mut m, 4, with(room(), "Box", muted));
+    done(&mut m, 5, &mute);
+    assert_eq!((m.wait(id), &m.errand), (None, &None));
+}
+
 /// `audio.ask.offered`
 #[test]
 fn what_is_not_offered_is_not_asked() {

@@ -758,6 +758,15 @@ impl Model {
             turn.say(Word::Why(Why::MutedJustNow));
             return;
         }
+        // A level that is on its way, or waits for that, must not undo it.
+        if let Some(wait) = self.wait(id) {
+            let new = Wait {
+                muted: if wait.again { Some(!muted) } else { None },
+                mutes: Mutes::Within,
+                ..*wait
+            };
+            self.put_wait(id, Some(new));
+        }
         // It goes before what the hand would bring back.
         if let Some(hand) = self.hand {
             if hand.id == id {
