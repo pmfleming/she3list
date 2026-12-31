@@ -35,6 +35,9 @@ exclude = [
   # Their contracts must not count as contracts of this project.
   "lenses/tv/examples",
 ]
+# A Cargo call at the root that names no package builds only this one: it has no
+# dependencies, so no features merge. Name the package you mean with `-p`.
+default-members = ["lenses/tv/crates/tv-policy"]
 
 [workspace.package]
 version = "0.1.0"

@@ -8,4 +8,4 @@ No final bar-daemon implementation reads update JSON or Turso files, interprets
 update phases, merges rebuild history or decides which update incidents notify.
 
 Existing method names, stale-cursor errors and updates.changed remain compatible.
-See ../../update-daemon/contracts/ownership.md for the privilege/storage contract.
+See [the update daemon's contract](../../update/contracts/ownership.md) for the privilege/storage contract.

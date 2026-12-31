@@ -14,6 +14,19 @@ the tools that check them. One Cargo workspace, one lock file, one Nix flake. MI
 | `lenses/tv/` | `tv`, the verification lens: contracts in the code, proofs, and a gate. | [lenses/tv/README.md](lenses/tv/README.md) |
 | `docs/` | What the owner decided, and when. It outranks the other documents. | [docs/decisions.md](docs/decisions.md) |
 
+## Where it stands
+
+The daemons run today under an older shell written in QML; this one replaces it panel
+by panel. The panels in `ui/` run on made-up daemons and do not talk to the real ones
+yet. Only `x86_64-linux` is built, and you need Nix with flakes. The tests in
+`ui/nested` start the Hyprland that the host has installed.
+
+There is no hosted CI. `nix flake check`, run by hand, builds and tests the framework,
+the daemons, `api/` and the user interface. It leaves out `store/`, `lenses/` and the
+nested desktop, and holds only `ui/` to Clippy and `cargo fmt`. The flake also has
+`nixosModules` and `homeManagerModules`; [daemons/README.md](daemons/README.md#nix-outputs)
+says how they are named.
+
 ## Two rules
 
 **Name the package.** Cargo merges the features of all packages in one call. With
@@ -102,3 +115,7 @@ Cargo reads these from the root `Cargo.toml` only.
 - **Turso** is pinned there once, for everybody, as it is published.
 - **Outside the workspace** is `lenses/tv/examples`, samples that the lens checks as
   workspaces of their own.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Other people's parts and their terms: [THIRD-PARTY.md](THIRD-PARTY.md).

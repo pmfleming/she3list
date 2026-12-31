@@ -13,5 +13,5 @@ measured only. Nix GC and system temporary files keep their existing policies.
 
 `storage-daemon scan` prints a read-only inventory using the host configuration.
 The former per-checkout Python cleaner and legacy trim aliases are removed.
-No cleanup runs on development-shell entry. See the sibling storage-daemon
-`contracts/storage.md` for safety, completed-log ownership and API details.
+No cleanup runs on development-shell entry. See
+[storage/contracts/storage.md](storage/contracts/storage.md) for safety, completed-log ownership and API details.
