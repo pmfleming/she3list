@@ -256,8 +256,7 @@ cargo test --locked
 
 See [TESTING.md](TESTING.md) for coverage, real-local-build integration and isolated
 fixtures, and [HOST-HELPERS.md](HOST-HELPERS.md) for this migration's validation and
-measurement record. The subsequent [quality review](QUALITY-REVIEW.md) records
-refactoring decisions, comparable RQLens metrics and validation limits.
+measurement record.
 Plain Cargo builds support help/version; operational binaries
 require the Nix-embedded configuration. No production configuration override is
 provided for testing.
@@ -279,4 +278,4 @@ holds or approval state to make migration pass.
 
 The historical shell engine under `helpers/` remains for the external
 `nixos-capture` consumer. Neither this worker nor the current `/etc/nixos` tests
-install, invoke or test it. See [MIGRATION.md](MIGRATION.md) for historical context.
+install, invoke or test it.
