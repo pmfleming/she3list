@@ -129,7 +129,7 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
 * **`without` is also the state of the first moments.** A test that waits for it waits for
   nothing; look at `detail`. A person is not told of a database that is only being opened.
 * **The start checks the whole file**, and that takes longer the larger it is: the start of
-  `app` takes 0.1 s longer than before with 31 MB. Do not wait for it without a limit.
+  `app` takes 0.07 s longer than before with 30 MB. Do not wait for it without a limit.
 * **`recover()` can take as long as copying the file.** Await it in the task of the
   request, never where the socket is read, and stop waiting when the daemon ends.
   `Err(Unavailable)` does not mean that nothing was replaced: look at `last_recovery`.

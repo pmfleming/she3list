@@ -50,6 +50,7 @@ The store's own part of all of these is built
 | A namespace can do without snapshots; damaged, it then starts empty without a question. | 31 Dec 2026 |
 | `app`: the list of installed programs is not stored: "Drop them." A scan finds it again at each start. | 31 Dec 2026, 17:22 |
 | `app`: the usage history is "stored, not in backups": in a file of its own without snapshots. If that is damaged the graphs begin empty. The preferences keep their snapshots. | 31 Dec 2026, 17:25 |
+| `app`: "the application resource data may be being recorded too often - reduce it in the background & increase it when the panel is visible". One point a minute, and one every 15 s while a panel watches ([how](../daemons/app/docs/history-storage.md#how-often)). | 31 Dec 2026, 17:28 |
 
 ## The clipboard
 

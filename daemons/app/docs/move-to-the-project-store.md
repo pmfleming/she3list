@@ -38,15 +38,14 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 | Table | Rows | Limit |
 |---|---|---|
 | `app__preferences` | one per application the person changed | 100,000, more are refused |
-| `apphistory__resource_points` | one per running application and 15 s | 24 hours |
+| `apphistory__resource_points` | one per running application and minute, or 15 s [while somebody watches](history-storage.md#how-often) | 24 hours |
 | `apphistory__cursor_epochs` | one per application with points | 24 hours after its last point |
 | `apphistory__energy_points` | one per running application and minute | 7 days |
 
 ### Two files
 
 They have nothing to do with each other: each is opened, checked, closed and replaced by
-itself, one that is away refuses only what needs it, and `Storage::generation` is counted
-for each.
+itself, one that is away refuses only what needs it, and each counts its openings.
 
 * **The preferences** have snapshots, and a damaged or missing file waits for the person.
   This is the only question there is.
@@ -55,25 +54,29 @@ for each.
   the start or while the daemon runs, the store deletes it with its log and begins an empty
   one at once. What is measured meanwhile waits in memory for that moment, or is not
   recorded if it takes longer. `parts` on the socket says afterwards that this happened.
-* **Three cases in which the store does not begin empty by itself**, because nothing shows
-  that the file is damaged, or because the disk is: the engine fails on the file every time
-  (the store tries again on its own), another version of the engine wrote it, or the new
-  file is damaged at once as well. Then there is no history, the detail in `parts` says why,
-  and nobody is asked. Deleting `she3list.apphistory.db` begins a new one.
+* **For the history the daemon answers itself.** In three cases the store asks a person even
+  about such a file, because nothing shows that it is damaged, or because the disk is: the
+  engine fails on it every time, another version of the engine wrote it, or the new file is
+  damaged at once as well. The person would be asked about graphs that are worthless a day
+  later. So the daemon takes it that "if that is damaged the graphs begin empty" covers
+  these too: it chooses the empty start, the old file is deleted, and the journal has a
+  warning that says why. **In the first two cases a file is given up that may be sound.** On
+  a broken disk this happens every ten minutes at most, and the history is away in between.
+  It never does this for the preferences.
 * **No transaction is about both.** If the daemon is killed between a write to one and a
   write to the other, one has it and the other has not. Nothing is wrong then: no row of
   one refers to the other, and what the history loses is what it always loses, the
-  buckets that were not finished.
+  minutes that were not stored yet.
 
 ## What had to change in the daemon
 
 * **Live state does not come from the database.** Catalog and preferences are in memory.
   A query never waits for the database. The start waits one second for one that is being
   opened; a question about the past and a change of a preference ten, and are refused then.
-* **Storage comes and goes.** Everything asks `ready()` each time. `Storage::generation`
-  goes up whenever the database may hold something else than was read from it: after an
-  answer of the person, and after a write with an unknown outcome. Whoever keeps a copy
-  in memory compares the number and reads again.
+* **Storage comes and goes.** Everything asks `ready()` each time. The store
+  counts how often it has opened the database (`Storage::opening`), also when nobody saw it
+  away. Whoever keeps a copy in memory compares the number and reads again: after an answer
+  of the person, after a write with an unknown outcome, and when it came back by itself.
 * **Rows are absolute.** Energy was *added* to its row; a write that had to be repeated
   counted it twice. Now the sum is made before the write, and the same rows can be sent
   again. That is safe because this process is the only writer and the lock on the history
@@ -88,7 +91,7 @@ for each.
 * **A history page takes two reads**: first the window, then the page, and the epoch once
   more to see that nothing came between.
 * **Points are shorter.** Fields with their default value are left out. The same 22,800
-  points take 31 MB in the file, with columns and indexes, and took 45 MB before.
+  points take 30 MB in the file, with columns and indexes, and took 45 MB before.
 
 ## Large writes
 
@@ -110,26 +113,25 @@ Old rows are deleted by the store, in small steps of its own.
 
 Release builds, on the same made-up data: 1500 programs, 5,700 points for each of four
 applications. `tests/session/measure.rs` says how to repeat it. Both builds ran side by
-side, two rounds of seven starts; the table has the medians of both rounds and the
-smallest and largest value of all. Memory is what the process has for itself (anonymous).
+side on a busy computer, two rounds of seven starts; the table has the medians of both
+rounds and the smallest and largest value of all. "Now" is with two files, without the
+stored list of programs, and with the third round of the store. Memory is what the process has for itself (anonymous).
 
 | | Before | Now |
 |---|---|---|
-| Memory 3 s after the start, MB | 36, 33 (25 to 48) | 34, 37 (27 to 71) |
-| Memory after 8 pages of history, MB | 82, 82 (68 to 91) | 54, 69 (51 to 121) |
-| Memory without work after that, MB | 68, 85 | 53, 53 |
-| Processor time in 20 s without work | 20, 10 ms | 10, 0 ms |
-| Start until the first answer | 0.23, 0.36 s | 0.31, 0.49 s |
-| One page of 1000 points | 0.18, 0.28 s | 0.19, 0.27 s |
-| Files | 45 MB | 31 MB |
+| Memory 3 s after the start, MB | 36, 34 (23 to 56) | 31, 39 (30 to 76) |
+| Memory after 8 pages of history, MB | 79, 68 (57 to 100) | 74, 73 (52 to 120) |
+| Memory without work after that, MB | 79, 68 | 74, 72 |
+| Processor time in 20 s without work | 30, 0 ms | 30, 0 ms |
+| Start until the first answer | 0.52, 0.30 s | 0.58, 0.37 s |
+| One page of 1000 points | 0.35, 0.23 s | 0.35, 0.25 s |
+| Files | 45 MB | 30 MB |
 
 The store checks the whole file before it opens it, which is probably why the start takes
-0.1 s longer. Not measured: a daemon that has run for days.
+0.07 s longer. Memory is the same within what one build differs from itself. Not measured: a daemon that has run for days.
 
-**The memory allocator decides.** The store first turned on the feature `mimalloc` of
-`turso`, which replaces the allocator of the whole process. With it the medians were 60 MB
-after the start and 108 MB after the pages. The feature is gone. The 64 MiB cache for
-writing makes no difference here.
+The daemon uses the ordinary allocator of the system. The 64 MiB cache for writing makes no
+difference to these figures.
 
 ## The question on the socket
 
@@ -154,7 +156,8 @@ says it in the same words.
   it is being opened, another process has it, there is no directory for it).
 * To wait is no message. The daemon goes on without its database.
 * An answer to a question that is no longer the current one changes nothing and gets
-  `stale-state`; a snapshot that does not exist `validation-error`; a database that is
+  `stale-state`; a snapshot that does not exist, or a choice that was not offered,
+  `validation-error`; a database that is
   still broken `operation-failed`; one that cannot be used for another reason
   `daemon-unavailable`. In every case the event carries the question as it is now.
 * `state` and `question` are about the preferences. `parts` has an entry with the name
@@ -183,6 +186,10 @@ the history has a gap there.
 | The first start is empty and asks nothing | `service::persistence_tests::the_first_start_begins_empty_without_a_question` |
 | A damaged history, at the start and while running | `…::a_damaged_history_begins_empty_and_refuses_no_preference` |
 | A history that cannot be opened | `…::a_history_that_cannot_be_opened_is_named_and_refuses_no_preference` |
+| A question about the history is answered by the daemon, one about the preferences never | `…::the_daemon_answers_a_question_about_the_history_itself`, `…::the_daemon_never_answers_for_the_preferences` |
+| A disk that damages every file | `…::a_history_that_is_damaged_every_time_is_not_replaced_all_the_time` |
+| The two rates: no gap, no second point, the same sums | `history::rate_tests` |
+| Watching ends with the connection | `tests/session/socket.rs`: `the_usage_is_read_often_only_while_a_watcher_is_connected` |
 | Missing, or damaged, at the start | `…::a_database_missing_at_start_is_asked_about`, `…::a_database_damaged_at_start_is_asked_about` |
 | Damaged while running; the snapshot is restored | `…::a_database_damaged_while_running_is_asked_about_and_restored_from_its_snapshot` |
 | Start empty; the old file is kept | `…::starting_empty_forgets_the_preferences_and_keeps_the_old_file` |
@@ -212,6 +219,9 @@ the history has a gap there.
 - **The history: "Stored, not in backups"** (17:25). It is on disk, so that the graphs
   outlast a restart, but in a file of its own without snapshots. If that is damaged the
   graphs begin empty, and nothing else is lost.
+- **Recording less often** (17:28): "the application resource data may be being recorded too
+  often - reduce it in the background & increase it when the panel is visible". How, and what
+  it saves, is in [history storage](history-storage.md#how-often).
 - **A cache of 64 MiB for the writing connection,** for the large rewrites of the
   catalogue and of the history after a stall.
 - **The list of installed programs is not stored** (17:22): "Drop them." The daemon wrote it

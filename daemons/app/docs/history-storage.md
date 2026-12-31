@@ -18,9 +18,9 @@ Nothing is read from the files of earlier versions.
   change.
 - An index by time on both, for the age limits: 24 hours for resources, 7 days for energy.
 
-Only buckets that are not finished are in memory: at most one of 15 s and one minute of
-energy for each application. A pass stores the finished ones in one transaction, or in
-several of 512 rows after a long gap. A bucket that was stored half, by a restart or a
+In memory are the bucket that is not finished and a minute of energy for each application,
+and the finished ones of the last five minutes while nobody watches (see below). They are
+stored in one transaction, or in several of 512 rows after a long gap. A bucket that was stored half, by a restart or a
 correction of the clock, is read, merged and written as a whole.
 
 Pages seek by application and time and decode only what they return. Summaries are made in
@@ -28,14 +28,87 @@ SQL over the whole window, weighted by duration. Energy is added up in SQL, and 
 minutes are added to it. A cursor names its point, and the epoch: retention does not end
 newer cursors, a change to stored points does.
 
-Once a minute the buckets of idle applications are stored. The store deletes old rows by
+A pass also finishes the buckets of applications that have ended. The store deletes old rows by
 itself; a question never shows rows that are too old, also if they are still there. The
 file does not become smaller, the space is used again.
 
+## How often
+
+All rates are constants in `src/rates.rs`. Reading the figures and keeping a point are two
+things.
+
+| | Nobody watches | Somebody watches |
+|---|---|---|
+| The figures of every application are read | once a minute | every 2 s |
+| A point of the history is about | 1 minute | 15 s |
+| The energy of an application is kept for | each minute | each minute |
+| It is written to disk | every 5 minutes, or before a question about the past is answered | when it is finished |
+
+A question (`applications.query`, `history` or `energyOverview`) and a launch also make the
+daemon read every 2 s, for 15 s, so that the live values are fresh. They do not change what
+is kept: the launcher asks too, and shows no usage.
+
+Distances between points are therefore uneven, and every point says how long it is
+(`duration_ms`). The remainder of a minute in which somebody watched is kept finely, and a
+point never crosses a full minute. So when the rate changes there is no gap and no second
+point for the same time, and what a piece of a minute is never becomes coarser later.
+Summaries weigh by duration, sums are split by it, and a page counts points and not time.
+Energy goes to its minute at either rate, so the sums are the same.
+
+### What it costs
+
+Forty made-up applications. Reading was measured with the release build and seven
+processes for each application, storing with `measure_recording` in
+`src/history/measure_tests.rs` (the daemon's own code is not optimised there, so its
+processor time is too high).
+
+| For each hour | Before, nobody watches | Now, nobody watches | Now, somebody watches |
+|---|---|---|---|
+| Readings | 60 | 60 | 1800 |
+| Processor time for reading, 37 to 52 ms each time | 2 to 3 s | 2 to 3 s | 67 to 95 s |
+| Points of each application | 240 | 60 | 240 |
+| Written, first hour in an empty file | 46 MB | 9 MB | 84 MB |
+| Written, average of a day | 75 MB | 21 MB | not measured |
+| Processor time for storing, average of a day | 6 s | 3 s | 13 s, first hour |
+| Transactions | 60 | 12 | 240 |
+
+**A day in the file: 88 MB instead of 325 MB** (23 hours and forty applications, with the
+energy and the indexes), if nobody watches. The file does not grow with longer use, apart
+from energy, which is kept for a week.
+
+Before, a reading once a minute was split into four points that said the same. That made the
+file large; most of the writing came from the number of transactions, because each one
+changes a page or more for each application. So five minutes are stored together. Before, a
+question of the launcher also made the daemon store every 15 s, and now it writes nothing:
+in 40 s with a question every 10 s it was 1.3 MB, and is 368 bytes.
+
+**15 s stays the finer rate.** Reading every 2 s costs the same either way, and the live
+values come from there. Points of 5 s would need three times the transactions, for charts
+that show half an hour or more.
+
+### What a panel has to do to be counted as watching
+
+Subscribe to the stream `applications.resources.changed`, **only while the usage can be
+seen**. That is all.
+
+1. When the panel becomes visible, subscribe to that stream in a subscription of its own.
+   An older daemon refuses a whole subscription in which it does not know a stream.
+2. The daemon reads at once and then every 2 s. After each reading it sends `changed`, with
+   the number of the reading. Then the panel asks for what it shows: `applications.query`
+   for the live values. The history has something new every 15 s.
+3. When the panel is hidden, end the subscription: drop the `Subscription` of `ui/client`,
+   or send `cancel` with its id. Other subscriptions of the same connection stay.
+4. If the panel is killed, or its connection ends, the daemon does the same by itself.
+
+A panel that stays connected and subscribed while hidden counts as watching: only the panel
+knows that nobody sees it. `applications.changed` is no sign of watching, because a launcher
+follows it all day. It also says nothing about new figures, only that programs, preferences
+or the set of running applications have changed.
+
 ## What is certain
 
-What is stored survives a crash. What is not finished is lost with the process; an
-ordinary end stores it.
+What is stored survives a crash. What is in memory is lost if the daemon is killed: up to
+the last five or six minutes, or 15 s while somebody watches. An ordinary end stores it.
 
 A write either happened or it did not, or nobody knows. In the first two cases the daemon
 goes on or tries the same rows again. In the third it opens the database again and looks
@@ -53,7 +126,9 @@ several seconds, and questions about the past wait for it.
 ## If the file is damaged
 
 The store deletes it and begins an empty one, at the start and while the daemon runs.
-Nobody is asked, and the preferences, which are in another file, are not affected.
+Nobody is asked, and the preferences, which are in another file, are not affected. In a few
+cases the store would ask a person; there the daemon answers itself, see
+[the move](move-to-the-project-store.md#two-files).
 `applications.persistence` says in `parts` that it happened. The owner decided so on 31
 December 2026: "Stored, not in backups."
 

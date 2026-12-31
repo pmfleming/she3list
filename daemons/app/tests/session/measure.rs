@@ -37,7 +37,7 @@ async fn measure_start_memory_and_idle_processor_time() -> Result<()> {
     session.terminate().await?;
     let state = session.root.path().join("state");
     let before = state.join("app-daemon/resource-history-turso-v1.db");
-    let after = state.join("she3list/she3list.app.db");
+    let after = state.join("she3list/she3list.apphistory.db");
     if before.exists() {
         seed(
             &before,
@@ -98,6 +98,7 @@ async fn measure_start_memory_and_idle_processor_time() -> Result<()> {
         before,
         after,
         state.join("app-daemon/software-catalog-turso-v1.db"),
+        state.join("she3list/she3list.app.db"),
     ] {
         if let Ok(data) = file.metadata() {
             let name = file
@@ -283,13 +284,11 @@ async fn measure_reading() -> Result<()> {
         json!({"query": "busy", "limit": 100}),
     )
     .await?;
-    let running = running["data"]["page"]["applications"]
+    let running = running["data"]["applications"]["applications"]
         .as_array()
-        .or(running["data"]["applications"].as_array());
-    println!(
-        "{:?} applications",
-        running.map(|all| all.iter().filter(|it| it["running"] == true).count())
-    );
+        .context("applications")?;
+    let running = running.iter().filter(|it| it["running"] == true).count();
+    anyhow::ensure!(running == 40, "{running} are running");
     for process in &processes {
         let group = rustix::process::Pid::from_raw(process.id().context("pid")? as i32);
         rustix::process::kill_process_group(group.context("pid")?, rustix::process::Signal::KILL)?;
