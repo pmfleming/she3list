@@ -63,6 +63,7 @@ does. All others need work that is not done unless a document says so.
 | When the history is damaged at the start, the person is asked each time. The daemon starts with no history, and the panel offers three choices: delete the damaged one, keep it aside, or try again. Until the choice is made nothing is recorded. | 31 Dec 2026 |
 | Deleting a single entry takes it out of the list and does not overwrite its text. The text may stay in the database file until something else is written there. The panel and the documents say so. There is no moment after a deletion in which a copy is not recorded. | 31 Dec 2026 |
 | "Wipe everything" starts a new file and also removes the folders that an earlier "reset store" moved aside. After a wipe no copied text is left anywhere the daemon put it. | 31 Dec 2026 |
+| A wipe also clears what is on the clipboard at that moment. After a wipe nothing can be pasted, and nothing from before the wipe can come back into the history. | 31 Dec 2026 |
 | The plain-text history folder of the earlier daemon stays where it is. The new daemon starts empty, does not mention the folder, and a wipe does not touch it. | 31 Dec 2026 |
 
 ## The application daemon
