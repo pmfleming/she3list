@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
@@ -52,40 +53,40 @@ async fn run_until(config: Config, stop: impl Future<Output = ()>) -> Result<()>
     }
     .await;
     let result = served.and(release(runtime, lanes).await);
-    // NetworkManager forgets the agent, and work that is late gets no answer any more.
+    // Work that is late may hold the connection for long. NetworkManager would keep the agent
+    // on it, and refuse that of the next daemon.
     let _ = system.inner().clone().close().await;
-    crate::daemon_secret::forget_all();
     result
 }
 
-/// Serves until `stop`, the end of the socket listener or that of the bus. Every way out also ends
-/// the watches and closes the connection; the first error is the one returned.
+/// Serves until `stop`, the end of the socket listener or that of a bus, and closes the
+/// connection; the first error is the one returned. The watches are no tasks of their own, so
+/// they end with this function in every way, also by a panic, and hold nothing after it.
 async fn serve(
     connection: zbus::Connection,
     runtime: &Arc<DaemonRuntime>,
     export_agent: impl Future<Output = Result<()>>,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    let owner_watch = tokio::spawn(watch_client_disconnects(
-        connection.clone(),
-        Arc::clone(runtime),
-    ));
-    let result = match export_agent.await {
-        Ok(()) => {
-            let nm_watch = tokio::spawn(crate::daemon_secret::watch_network_manager(Arc::clone(
-                runtime,
-            )));
-            log_daemon_started();
-            let result = listen_until(&connection, runtime.config(), stop).await;
-            nm_watch.abort();
-            let _ = nm_watch.await;
-            result
-        }
-        Err(error) => Err(error),
+    let result = tokio::select! {
+        result = serve_agent(&connection, runtime, export_agent, stop) => result,
+        never = watch_client_disconnects(&connection, runtime) => match never {},
     };
-    owner_watch.abort();
-    let _ = owner_watch.await;
     result.and(disconnect(connection).await)
+}
+
+async fn serve_agent(
+    connection: &zbus::Connection,
+    runtime: &Arc<DaemonRuntime>,
+    export_agent: impl Future<Output = Result<()>>,
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
+    export_agent.await?;
+    log_daemon_started();
+    tokio::select! {
+        result = listen_until(connection, runtime.config(), stop) => result,
+        never = crate::daemon_secret::watch_network_manager(Arc::clone(runtime)) => match never {},
+    }
 }
 
 async fn listen_until(
@@ -377,9 +378,12 @@ impl NmDaemonInterface {
 /// short-lived credentials (for example a newly generated hotspot passphrase),
 /// so callers must never receive a broadcast emitter when D-Bus supplied a
 /// unique sender name.
-async fn watch_client_disconnects(connection: zbus::Connection, runtime: Arc<DaemonRuntime>) {
+async fn watch_client_disconnects(
+    connection: &zbus::Connection,
+    runtime: &DaemonRuntime,
+) -> Infallible {
     loop {
-        if let Err(error) = run_owner_watch(&connection, &runtime).await {
+        if let Err(error) = run_owner_watch(connection, runtime).await {
             tracing::warn!(error = %crate::error::err_chain(&error), "D-Bus owner watcher failed; releasing owned work before retry");
             for owner in runtime.dbus_owner_names().await {
                 runtime.drop_owner(owner).await;

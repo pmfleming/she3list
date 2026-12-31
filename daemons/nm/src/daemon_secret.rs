@@ -124,19 +124,11 @@ pub(crate) async fn export_secret_agent(
     Ok(())
 }
 
-/// What is asked and handed over belongs to the process and not to a daemon in it: at the
-/// end of one, nothing stays for the next. The secrets go first.
-pub(crate) fn forget_all() {
-    session::clear(None);
-    for (_, sender) in retire_requests(None) {
-        let _ = sender.send(SecretResponse::cancelled());
-    }
-    persistence::invalidate_all();
-}
-
-/// Ends all requests, for another owner of NetworkManager's name.
+/// Ends all that the owner of NetworkManager's name had, for another one. The secrets go first,
+/// and [`hand_over`] brings no more of them for the old one.
 fn retire_requests(owner: Option<String>) -> Vec<(String, Sender<SecretResponse>)> {
     with_pending_registry(|registry| {
+        session::clear(None);
         REGISTERED.store(false, Ordering::Release);
         registry.nm_owner = owner;
         for (_, cancelled) in registry.inflight.drain() {
@@ -149,7 +141,6 @@ fn retire_requests(owner: Option<String>) -> Vec<(String, Sender<SecretResponse>
 
 fn change_network_manager_owner(runtime: &Arc<DaemonRuntime>, owner: Option<String>) {
     let cancelled = retire_requests(owner.clone());
-    session::clear(None);
     runtime.network_manager_owner_changed(owner.as_deref());
     let weak = Arc::downgrade(runtime);
     for (id, sender) in cancelled {
@@ -168,14 +159,15 @@ fn ensure_request_owner(request: &PendingSecretRequest) -> SecretResult<()> {
 }
 
 fn ensure_secret_owner(owner: Option<&str>) -> zbus::fdo::Result<()> {
+    with_pending_registry(|registry| registry.ensure_owner(owner))
+}
+
+/// Keeps secrets of NetworkManager for its next question. In one go with the look at the owner.
+fn hand_over(owner: &str, path: &str, connection: &ConnectionSettings) -> zbus::fdo::Result<()> {
     with_pending_registry(|registry| {
-        if registry.is_current_owner(owner) {
-            Ok(())
-        } else {
-            Err(zbus::fdo::Error::Failed(
-                "NetworkManager changed during the secret request".into(),
-            ))
-        }
+        registry.ensure_owner(Some(owner))?;
+        session::stage(owner, path, connection);
+        Ok(())
     })
 }
 
@@ -261,9 +253,8 @@ impl SecretAgentInterface {
         #[zbus(header)] header: Header<'_>,
     ) -> zbus::fdo::Result<zbus::object_server::ResponseDispatchNotifier<()>> {
         let owner = self.authorize(&header).await?;
-        ensure_secret_owner(Some(&owner))?;
         // This is a bounded live-request handoff, never a durable copy.
-        session::stage(&owner, connection_path.as_str(), &connection);
+        hand_over(&owner, connection_path.as_str(), &connection)?;
         // NM can invoke this even for system-owned credentials. It must retain
         // those itself; this agent never acknowledges a durable agent save.
         // Rejecting every callback also covers opaque/unknown secret values
@@ -997,6 +988,15 @@ impl PendingRegistry {
         self.nm_owner.as_deref() == owner
     }
 
+    fn ensure_owner(&self, owner: Option<&str>) -> zbus::fdo::Result<()> {
+        if self.is_current_owner(owner) {
+            return Ok(());
+        }
+        Err(zbus::fdo::Error::Failed(
+            "NetworkManager changed during the secret request".into(),
+        ))
+    }
+
     fn insert(
         &mut self,
         request: Arc<PendingSecretRequest>,
@@ -1266,6 +1266,8 @@ pub(crate) mod leftovers {
     const PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/1";
 
     pub(crate) struct Left {
+        owner: String,
+        settings: ConnectionSettings,
         request: PendingRegistration,
         lookup: Arc<AtomicBool>,
         save: Arc<AtomicBool>,
@@ -1298,8 +1300,11 @@ pub(crate) mod leftovers {
                 ])?,
             ),
         ]);
-        session::stage(":1.1", PROFILE, &settings);
+        let owner = with_pending_registry(|registry| registry.nm_owner.clone()).unwrap();
+        super::hand_over(&owner, PROFILE, &settings)?;
         Ok(Left {
+            owner,
+            settings,
             request: PendingRegistration {
                 request_id: id,
                 receiver,
@@ -1317,6 +1322,11 @@ pub(crate) mod leftovers {
     }
 
     impl Left {
+        /// The same NetworkManager, with a secret that comes too late.
+        pub(crate) fn is_refused(&self) -> bool {
+            super::hand_over(&self.owner, PROFILE, &self.settings).is_err()
+        }
+
         /// Who waited for them knows that they are over.
         pub(crate) fn is_retired(&self) -> bool {
             self.request.receiver.recv().is_ok_and(|it| it.cancelled)

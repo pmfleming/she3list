@@ -57,6 +57,8 @@ pub(crate) struct State {
     /// The connection leads to a sign-in page instead of the internet.
     pub(crate) captive: bool,
     pub(crate) cancellation: Arc<AtomicBool>,
+    /// `Some` never answers what the settings of a profile are, and counts who waits.
+    pub(crate) unanswered: Option<usize>,
 }
 
 impl State {
@@ -148,6 +150,7 @@ impl FakeNm {
             last_scan: -1,
             captive: false,
             cancellation: Arc::new(AtomicBool::new(false)),
+            unanswered: None,
         }));
         let server = peer.server.object_server();
         server.at(NM_PATH, Manager(state.clone()))?;
@@ -396,8 +399,20 @@ impl Profile {
         self.update(settings);
         HashMap::new()
     }
-    fn get_settings(&self) -> ConnectionSettings {
-        self.0.lock().unwrap().settings.clone()
+    async fn get_settings(&self) -> ConnectionSettings {
+        let settings = {
+            let mut state = self.0.lock().unwrap();
+            if let Some(waiting) = &mut state.unanswered {
+                *waiting += 1;
+                None
+            } else {
+                Some(state.settings.clone())
+            }
+        };
+        match settings {
+            Some(settings) => settings,
+            None => std::future::pending().await,
+        }
     }
     fn update(&self, settings: ConnectionSettings) {
         let mut state = self.0.lock().unwrap();
@@ -800,15 +815,16 @@ pub(crate) fn isolated_on_bus(
     isolated_at(name, bus.address(), || unreachable!("runs in the child"))
 }
 
-/// The same, but the test starts the bus itself, at `DBUS_SESSION_BUS_ADDRESS`, and can do
-/// so again after it has ended.
+/// The same, but the test starts the session bus and the system bus itself, at the addresses
+/// of the environment, and can do so again after they have ended.
 pub(crate) fn isolated_with_buses(name: &str, run: impl FnOnce() -> Result<()>) -> Result<()> {
     if is_child(name) {
         return isolated_at(name, "", run);
     }
     let folder = tempfile::tempdir()?;
-    let address = format!("unix:path={}/bus", folder.path().display());
-    isolated_at(name, &address, || unreachable!("runs in the child"))
+    let address = |bus| format!("unix:path={}/{bus}", folder.path().display());
+    let buses = [&*address("session"), &*address("system")];
+    isolated_between(name, buses, || unreachable!("runs in the child"))
 }
 
 fn short(name: &str) -> &str {
@@ -821,6 +837,14 @@ fn is_child(name: &str) -> bool {
 }
 
 fn isolated_at(name: &str, bus: &str, run: impl FnOnce() -> Result<()>) -> Result<()> {
+    isolated_between(name, [bus, bus], run)
+}
+
+fn isolated_between(
+    name: &str,
+    [session, system]: [&str; 2],
+    run: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let child = is_child(name);
     let name = short(name);
@@ -849,8 +873,8 @@ fn isolated_at(name: &str, bus: &str, run: impl FnOnce() -> Result<()>) -> Resul
         .env("TOKIO_WORKER_THREADS", "1")
         .env("XDG_RUNTIME_DIR", &directory)
         .env("XDG_STATE_HOME", &directory)
-        .env("DBUS_SESSION_BUS_ADDRESS", bus)
-        .env("DBUS_SYSTEM_BUS_ADDRESS", bus)
+        .env("DBUS_SESSION_BUS_ADDRESS", session)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", system)
         .spawn()?;
     let deadline = Instant::now() + Duration::from_secs(45);
     let result = loop {

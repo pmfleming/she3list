@@ -4,7 +4,7 @@ use std::{io::BufRead as _, time::Duration};
 use anyhow::{Context as _, Result, ensure};
 use nm_api::{
     API, Call, ClientMessage, ServerMessage,
-    methods::{NetworkConnectivity, WifiStatus},
+    methods::{NetworkConnectivity, WifiSaved, WifiStatus},
     params::{EmptyParams, LogLevel},
     read_result,
     replies::StatusReading,
@@ -22,10 +22,12 @@ use crate::{
     cli::LogsOptions,
     daemon_secret::leftovers,
     log_store::{LogStore, Record},
+    nm::ConnectionSettings,
     test_support::{
         bus::TestBus,
         workflows::{FakeNm, Outcome, isolated_on_bus, isolated_with_buses},
     },
+    variant::value_map,
 };
 
 #[test]
@@ -77,44 +79,120 @@ async fn start_ask_stop(config: Config) -> Result<()> {
     crate::run(config, std::future::ready(())).await
 }
 
-/// The first daemon loses its bus for good, the second one is stopped on the next bus.
+/// The ways out of a run.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    SessionBus,
+    Panic,
+    Stop,
+}
+
+/// All in one process, one after the other.
 #[test]
 fn nothing_of_one_run_is_left_for_the_next() -> Result<()> {
     isolated_with_buses(
         concat!(module_path!(), "::nothing_of_one_run_is_left_for_the_next"),
         || {
-            let tokio = tokio::runtime::Handle::current();
-            let address = std::env::var("DBUS_SESSION_BUS_ADDRESS")?;
-            for loses_its_bus in [true, false] {
-                let bus = TestBus::at(&address)?;
-                let _fake = FakeNm::on_bus(&bus, [])?;
-                let (stop, stopped) = oneshot::channel::<()>();
-                let daemon = tokio.spawn(crate::run(Config::from_environment(), async {
-                    let _ = stopped.await;
-                }));
-                while !leftovers::is_settled() {
-                    ensure!(!daemon.is_finished(), "the daemon ended");
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                let left = leftovers::leave()?;
-                assert_eq!(leftovers::count(), [1; 4]);
-
-                let expected = if loses_its_bus {
-                    drop(bus);
-                    Some("the connection to the session bus is lost".to_owned())
-                } else {
-                    stop.send(()).ok().context("the daemon does not listen")?;
-                    None
-                };
-                let ended = async { tokio::time::timeout(Duration::from_secs(30), daemon).await };
-                let ended = tokio.block_on(ended).context("the daemon goes on")??;
-                assert_eq!(ended.err().map(|error| error.to_string()), expected);
-                assert_eq!(leftovers::count(), [0; 4]);
-                ensure!(left.is_retired(), "somebody still waits");
+            for end in [End::SessionBus, End::Panic, End::Stop] {
+                run_and_end(end).with_context(|| format!("{end:?}"))?;
             }
             Ok(())
         },
     )
+}
+
+fn run_and_end(end: End) -> Result<()> {
+    let tokio = tokio::runtime::Handle::current();
+    let session = TestBus::at(&std::env::var("DBUS_SESSION_BUS_ADDRESS")?)?;
+    let system = TestBus::at(&std::env::var("DBUS_SYSTEM_BUS_ADDRESS")?)?;
+    let _fake = FakeNm::on_bus(&system, [])?;
+    let (stop, stopped) = oneshot::channel::<()>();
+    let daemon = tokio.spawn(crate::run(Config::from_environment(), async move {
+        let _ = stopped.await;
+        assert!(!matches!(end, End::Panic), "made up");
+    }));
+    while !leftovers::is_settled() {
+        ensure!(!daemon.is_finished(), "the daemon ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let left = leftovers::leave()?;
+    ensure!(leftovers::count() == [1; 4], "nothing was left");
+
+    let expected = match end {
+        End::SessionBus => {
+            drop(session);
+            Some("the connection to the session bus is lost")
+        }
+        End::Panic | End::Stop => {
+            stop.send(()).ok().context("the daemon does not listen")?;
+            None
+        }
+    };
+    let ended = async { tokio::time::timeout(Duration::from_secs(30), daemon).await };
+    let ended = tokio.block_on(ended).context("the daemon goes on")?;
+    if let End::Panic = end {
+        ensure!(ended.is_err_and(|error| error.is_panic()), "no panic");
+    } else {
+        let error = ended?.err().map(|error| error.to_string());
+        ensure!(error.as_deref() == expected, "{error:?}");
+    }
+    ensure!(left.is_refused(), "a secret is still taken");
+    let count = leftovers::count();
+    ensure!(count == [0; 4], "left: {count:?}");
+    ensure!(left.is_retired(), "somebody still waits");
+    Ok(())
+}
+
+/// NetworkManager knows an agent by its connection, and takes only one of a name.
+#[test]
+fn a_call_without_an_answer_does_not_keep_the_agent_after_the_end() -> Result<()> {
+    isolated_on_bus(
+        concat!(
+            module_path!(),
+            "::a_call_without_an_answer_does_not_keep_the_agent_after_the_end"
+        ),
+        |bus| {
+            let fake = FakeNm::on_bus(bus, [])?;
+            fake.state.lock().unwrap().settings = value_maps()?;
+            let watcher = bus.connect()?;
+            watcher.block_on(end_during_a_call(watcher.inner(), &fake))
+        },
+    )
+}
+
+fn value_maps() -> Result<ConnectionSettings> {
+    let connection = [("id", "Example".into()), ("type", "802-11-wireless".into())];
+    Ok([("connection".to_owned(), value_map(connection)?)].into())
+}
+
+async fn end_during_a_call(watcher: &zbus::Connection, fake: &FakeNm) -> Result<()> {
+    let waiting = || fake.state.lock().unwrap().unanswered;
+    let names = zbus::fdo::DBusProxy::new(watcher).await?;
+    let before = names.list_names().await?.len();
+
+    let run = Run::start(Config::from_environment()).await?;
+    let folder = Config::from_environment().runtime_dir;
+    let socket = folder.context("a runtime folder")?.join("nm-daemon.sock");
+    let mut caller = UnixStream::connect(socket).await?;
+    fake.state.lock().unwrap().unanswered = Some(0);
+    let call = ClientMessage::call::<WifiSaved>("1", &EmptyParams {}, None)?;
+    let line = serde_json::to_string(&call)? + "\n";
+    caller.write_all(line.as_bytes()).await?;
+    while waiting() == Some(0) {
+        sleep(Duration::from_millis(5)).await;
+    }
+    run.stop("").await?;
+
+    // The bus learns of the end a moment later.
+    let mut after = 0;
+    for _ in 0..100 {
+        after = names.list_names().await?.len();
+        if after == before {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+    anyhow::bail!("{after} names on the bus, and {before} before the daemon");
 }
 
 async fn ask<C: Call>(stream: &mut BufReader<UnixStream>, params: &C::Params) -> Result<C::Result>
