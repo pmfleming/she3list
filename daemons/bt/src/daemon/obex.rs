@@ -127,7 +127,7 @@ struct OutgoingCancellation {
 pub(super) struct OutgoingTransfers {
     backend: Arc<dyn BluetoothBackend>,
     sequence: AtomicU64,
-    events: broadcast::Sender<ObexEvent>,
+    pub(super) events: broadcast::Sender<ObexEvent>,
     cancellations: Arc<Mutex<HashMap<String, OutgoingCancellation>>>,
     tasks: Arc<TaskGroup>,
 }

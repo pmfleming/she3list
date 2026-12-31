@@ -13,6 +13,7 @@ use tokio::{
     sync::oneshot,
 };
 
+mod known_bugs;
 mod late_owner;
 mod operation;
 mod probe;
