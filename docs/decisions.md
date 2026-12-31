@@ -30,7 +30,7 @@ does. All others need work that is not done unless a document says so.
 | Specifications are on the code and point to proofs. A higher tier of evidence needs no lower one. | 31 Dec 2026 |
 | Only the owner approves or retires a contract. No tool or agent runs `tv approve` or `tv approve --retire`. | 31 Dec 2026 |
 | For now the key that signs approvals is unlocked by the desktop keyring as it is. That does not stop a program running as the owner from signing, so the rule above is a rule and not a lock. Stronger protection follows if the project matures. | 31 Dec 2026 |
-| The proofs move into this repository, in a folder of their own, and the signed approvals are kept there too. | 31 Dec 2026 |
+| The proofs move into this repository, in a folder of their own. The signed approvals are kept in this repository too, in the ledger. | 31 Dec 2026 |
 | The quality and performance lenses stay in their own repositories and run once for each finished panel, not on every change. | 31 Dec 2026 |
 | The quality lens gates on "no worse than the baseline": every imported package is held to its own baseline, and new crates to the lens's limits. | 31 Dec 2026 |
 | The permanent ledger of proofs and approvals is a tracked file in this repository, beside the contracts. It changes only by commits that the owner makes or approves, and every merge is checked for changes to it. | 31 Dec 2026 |
@@ -39,11 +39,11 @@ does. All others need work that is not done unless a document says so.
 
 | Decided | Date |
 |---|---|
-| One database file for each daemon, "with the hope to combine them if Turso becomes reliable on many writers and many readers". The shared-file layout and the canary tests for Turso's faults stay, so a later release can be judged. | 31 Dec 2026 |
-| Nobody reads a database beside its writer. `nm-daemon debug logs` always asks the daemon; with the daemon stopped there are no logs. | 31 Dec 2026 |
+| One database file for each daemon, "with the hope to combine them if Turso becomes reliable on many writers and many readers". The usage figures of applications are the one exception: they have a second file. The shared-file layout and the canary tests for Turso's faults stay, so a later release can be judged. | 31 Dec 2026 |
+| Nobody reads a database beside its writer. `nm-daemon debug logs` always asks the daemon; with the daemon stopped there are no logs. A `--follow` that is running waits for the daemon to come back. | 31 Dec 2026 |
 | `update`: the observations server does all the writing, and the short-lived commands send to it. | 31 Dec 2026 |
 | The writing connection gets a cache of 64 MiB where a daemon writes large batches. Readers keep 1 MiB. | 31 Dec 2026 |
-| When a database cannot be opened, nothing is replaced on its own. The shell tells the person and offers three choices: restore the last snapshot, start with an empty database, or wait. | 31 Dec 2026 |
+| When a database cannot be opened, nothing is replaced on its own. The shell tells the person and offers three choices: restore the last snapshot, start with an empty database, or wait. Two files have no snapshots and rules of their own: the clipboard's history and the usage figures of applications. | 31 Dec 2026 |
 | `store.queue.turns_go_round` is stated for many turns: over any run of turns, nobody who waits is passed over more than once. The contract is reworded and needs a new proof. Until then it counts as not proved. The owner approves the new wording when it is ready. | 31 Dec 2026 |
 
 ## Every daemon
@@ -59,7 +59,7 @@ does. All others need work that is not done unless a document says so.
 |---|---|
 | The full-text index goes. | 31 Dec 2026 |
 | Contents above 64 KiB are kept as files beside the database. | 31 Dec 2026 |
-| The clipboard's file has no snapshots. A wipe is a wipe; a damaged history starts empty. | 31 Dec 2026 |
+| The clipboard's file has no snapshots, so nothing that was wiped comes back and a damaged history cannot be restored from a copy. | 31 Dec 2026 |
 | The limit of 100,000 entries stays. A search runs in the background and shows the first page at once. | 31 Dec 2026 |
 | When the history is damaged at the start, the person is asked each time. The daemon starts with no history, and the panel offers three choices: delete the damaged one, keep it aside, or try again. Until the choice is made nothing is recorded. | 31 Dec 2026 |
 | Deleting a single entry takes it out of the list and does not overwrite its text. The text may stay in the database file until something else is written there. The panel and the documents say so. There is no moment after a deletion in which a copy is not recorded. | 31 Dec 2026 |
@@ -161,7 +161,7 @@ Two more decisions about Audio are under "Other panels".
 | Decided | Date |
 |---|---|
 | Audio: quieter, louder and mute follow the two-press rule of the other panels in the narrow list. This differs from the drawing. | 31 Dec 2026 |
-| Audio: only connected devices are listed. This differs from the drawing. | 31 Dec 2026 |
+| Audio: only connected devices are listed. Sockets with nothing in them are listed only when a setting, off by default, asks for it. This differs from the drawing. | 31 Dec 2026 |
 | Tray: Enter on a program without a window opens its menu; the live picture of a window is on and can be switched off (as drawn). | 31 Dec 2026 |
 | Updates: new versions are built in the background and used at the next restart (as drawn). | 31 Dec 2026 |
 | Calendar and Storage: picking in the picture moves the list there and hides nothing (as drawn). | 31 Dec 2026 |
