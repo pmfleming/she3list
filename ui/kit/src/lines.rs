@@ -5,6 +5,7 @@ use gpui::{
     Styled as _, Window, div, px,
 };
 
+use crate::choice::ring;
 use crate::icons::{Sign, sign};
 use crate::row::tone_colour;
 use crate::status::Tone;
@@ -97,13 +98,11 @@ impl RenderOnce for LogLine {
             .h(size::SEAT_HEIGHT)
             .gap(space::GAP)
             .text(text::TEXT)
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .w(size::SEAT_MARK)
-                    .child(sign(self.sign, size::SIGN, ink)),
-            )
+            .child(div().flex().flex_none().w(size::SEAT_MARK).child(sign(
+                self.sign,
+                size::SIGN,
+                ink,
+            )))
             .child(
                 div()
                     .flex_none()
@@ -115,14 +114,21 @@ impl RenderOnce for LogLine {
     }
 }
 
-/// The text of several lines, at rest. The editor for it comes with the first
-/// panel that needs one.
+/// The box of a text of several lines. The editor for it comes with the first
+/// panel that needs one; until then a line of text can stand in here.
 #[derive(IntoElement)]
-pub struct Note(pub SharedString);
+pub struct Note {
+    /// The text, or what edits it.
+    pub content: AnyElement,
+    /// It is being edited.
+    pub editing: bool,
+}
 
 impl RenderOnce for Note {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colours = palette(cx);
         div()
+            .relative()
             .flex_1()
             .min_w_0()
             .my(px(3.))
@@ -130,9 +136,10 @@ impl RenderOnce for Note {
             .px(px(17.))
             .py(px(11.))
             .rounded(radius::CORNER)
-            .bg(palette(cx).control)
+            .bg(colours.control)
             .text(text::STATUS)
             .line_height(px(18.))
-            .child(self.0)
+            .child(self.content)
+            .children(ring(self.editing, radius::CORNER, colours.accent_over))
     }
 }

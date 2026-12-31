@@ -101,26 +101,25 @@ impl RenderOnce for Address {
                 .border_2()
                 .border_color(colour)
         });
-        let bits = (0..4u32).map(|byte| {
-            div()
-                .flex()
-                .flex_1()
-                .gap(space::HAIR)
-                .children((0..8u32).map(|bit| {
-                    div()
-                        .flex_1()
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(if byte * 8 + bit < data.network {
-                            colours.accent
-                        } else {
-                            colours.control_over
-                        })
-                }))
-        });
+        let bits =
+            (0..4u32).map(|byte| {
+                div()
+                    .flex()
+                    .flex_1()
+                    .gap(space::HAIR)
+                    .children((0..8u32).map(|bit| {
+                        div().flex_1().h(px(4.)).rounded_full().bg(
+                            if byte * 8 + bit < data.network {
+                                colours.accent
+                            } else {
+                                colours.control_over
+                            },
+                        )
+                    }))
+            });
         div()
             .id(("address", id))
-            .debug_selector(|| format!("value-{id}"))
+            .debug_selector(|| format!("shows-{id}-{whole}"))
             .role(Role::Group)
             .aria_label(data.name)
             .aria_value(whole)

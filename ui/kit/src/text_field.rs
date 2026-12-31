@@ -180,6 +180,11 @@ impl TextField {
         }
     }
 
+    /// Puts `text` in the place of what is selected, as if it were typed.
+    pub fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text_in_range(None, text, window, cx);
+    }
+
     /// Draws the text in another colour, such as that of a failure.
     pub fn set_ink(&mut self, ink: Option<Hsla>, cx: &mut Context<Self>) {
         if self.ink != ink {

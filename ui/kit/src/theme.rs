@@ -70,6 +70,8 @@ pub fn measure(text: &str, spec: TextSpec, width: u32, window: &Window) -> Pixel
         strikethrough: None,
     };
     let text = SharedString::from(text.to_owned());
-    let line = window.text_system().shape_line(text, spec.size, &[run], None);
+    let line = window
+        .text_system()
+        .shape_line(text, spec.size, &[run], None);
     line.width()
 }

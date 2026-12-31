@@ -26,8 +26,9 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, DispatchPhase, Div, FocusHandle, HitboxBehavior, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Stateful, Styled as _, Window, canvas, div, px,
+    IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Stateful, Styled as _, Window,
+    canvas, div, px,
 };
 
 /// The caller's name for a command, a tab, a row, a field or an option.
@@ -112,15 +113,10 @@ pub enum Event {
     /// The left button was pressed and released on it. Sleeping parts report
     /// too: the engine answers with the reason.
     Press(Part),
-    /// The pointer came onto a part, or left it. A part may lie on another one,
-    /// such as a button on a row; then the pointer is on both. GPUI does not tell
-    /// that the pointer has left something that is no longer drawn.
-    Point {
-        /// Which part.
-        part: Part,
-        /// Whether the pointer is on it now.
-        inside: bool,
-    },
+    /// The pointer moves, and is on this part. One part may lie on another, such as
+    /// a button on a row; then both report, the uppermost first. A move on nothing
+    /// is told only by [`hand`], which hears of every move before the parts do.
+    Point(Part),
     /// The left button went down on the line or the picture of a field. What the
     /// hand does next comes from [`hand`].
     Grab(Id, Track, Point<Pixels>),
@@ -157,16 +153,18 @@ impl Reporter {
                 cx.stop_propagation();
                 press.report(Event::Press(part), window, cx);
             })
-            .on_hover(move |inside, window, cx| {
-                let inside = *inside;
-                point.report(Event::Point { part, inside }, window, cx);
+            // Not GPUI's own hover events: those also come when something is drawn
+            // under a pointer that rests, and stay away when a part moves to
+            // another place of the page.
+            .on_mouse_move(move |_, window, cx| {
+                point.report(Event::Point(part), window, cx);
             })
     }
 
     /// Something laid over a line or a picture that lets the hand take hold of it.
     pub fn track(&self, id: Id, picture: bool) -> impl IntoElement + use<> {
         let reporter = self.clone();
-        canvas(
+        let hold = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
                 let track = Track { bounds, picture };
@@ -179,25 +177,40 @@ impl Reporter {
                     }
                 });
             },
-        )
-        .absolute()
-        .inset_0()
+        );
+        div()
+            .debug_selector(|| format!("track-{id}"))
+            .absolute()
+            .inset_0()
+            .child(hold.size_full())
     }
 }
 
-/// What the hand does while it holds something.
+/// What the hand does anywhere in the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Hand {
-    /// It is here in the window.
-    Moved(Point<Pixels>),
+    /// It is here now.
+    Moved {
+        /// The place in the window.
+        at: Point<Pixels>,
+        /// The left button is down. When it is not, while something was held, it
+        /// was let go outside the window.
+        held: bool,
+    },
     /// The left button is up.
     LetGo,
+    /// The pointer has left the window.
+    Left,
 }
 
-/// Follows the hand in all of the window after an [`Event::Grab`]. Give it to the
-/// window's root all the time, and ignore what it says while nothing is held. It
-/// hears of everything before the parts under the pointer do: a click that ends a
-/// drag comes after the drag's end.
+/// Follows the hand in all of the window. Give it to the window's root all the
+/// time. It serves two ends:
+///
+/// * After an [`Event::Grab`] it tells how the hand goes on. It hears of everything
+///   before the parts under the pointer do: a click that ends a drag comes after the
+///   drag's end.
+/// * It tells of every move, also where there is nothing, and before the parts there
+///   report their [`Event::Point`].
 pub fn hand(listener: impl Fn(Hand, &mut Window, &mut App) + 'static) -> impl IntoElement {
     let listener = Rc::new(listener);
     canvas(
@@ -206,14 +219,15 @@ pub fn hand(listener: impl Fn(Hand, &mut Window, &mut App) + 'static) -> impl In
             let moved = listener.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
-                    // Let go outside the window.
                     let held = event.pressed_button == Some(MouseButton::Left);
-                    let hand = if held {
-                        Hand::Moved(event.position)
-                    } else {
-                        Hand::LetGo
-                    };
-                    moved(hand, window, cx);
+                    let at = event.position;
+                    moved(Hand::Moved { at, held }, window, cx);
+                }
+            });
+            let left = listener.clone();
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    left(Hand::Left, window, cx);
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {

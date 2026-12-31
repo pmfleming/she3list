@@ -9,8 +9,8 @@ use gpui::{
     ScrollEvent, ScrollHandle, Styled as _, TestAppContext, VisualTestContext, Window, div, point,
     px, size,
 };
-use kit::button::{Button, ButtonData, Place};
 use kit::address::{Address, AddressData};
+use kit::button::{Button, ButtonData, Place};
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::field_row::{FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
@@ -91,13 +91,14 @@ fn a_button_reports_presses_and_the_pointer_even_asleep(cx: &mut TestAppContext)
     press(cx, "button-1");
     press(cx, "button-2");
     assert_eq!(presses(&heard), [Part::Command(1), Part::Command(2)]);
-    let pointed = |inside| Event::Point {
-        part: Part::Command(2),
-        inside,
-    };
-    assert!(heard.borrow().contains(&pointed(true)));
+    let pointed = |heard: &Heard| heard.borrow().contains(&Event::Point(Part::Command(2)));
+    assert!(!pointed(&heard), "a click is no move");
+    let place = cx.debug_bounds("button-2").unwrap().center();
+    cx.simulate_mouse_move(place, None, Modifiers::default());
+    assert!(pointed(&heard));
+    heard.borrow_mut().clear();
     cx.simulate_mouse_move(point(px(900.), px(500.)), None, Modifiers::default());
-    assert_eq!(heard.borrow().last(), Some(&pointed(false)));
+    assert!(heard.borrow().is_empty());
 }
 
 #[gpui::test]
@@ -355,7 +356,7 @@ fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
         "option-3-5",
         "Less-4",
         "More-4",
-        "value-4",
+        "shows-4-5",
         "part-5-4",
         "option-6-2",
     ] {
@@ -417,13 +418,11 @@ fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
     assert_eq!(track.grip(start).x, 50);
     // Outside of everything it is still heard of.
     let far = point(px(900.), px(550.));
+    let moved = |at| Hand::Moved { at, held: true };
     cx.simulate_mouse_move(far, Some(left), none);
     cx.simulate_mouse_move(start, Some(left), none);
     cx.simulate_mouse_up(start, left, none);
-    assert_eq!(
-        *hands.borrow(),
-        [Hand::Moved(far), Hand::Moved(start), Hand::LetGo]
-    );
+    assert_eq!(*hands.borrow(), [moved(far), moved(start), Hand::LetGo]);
     assert_eq!(
         presses(&heard),
         [Part::Search, Part::Field(7, Spot::Whole)],

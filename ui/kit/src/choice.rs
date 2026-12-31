@@ -88,7 +88,11 @@ fn option(field: Id, option: &OptionData, pick: Pick) -> Stateful<Div> {
     div()
         .id(("option", option.id))
         .debug_selector(|| {
-            let chosen = if pick == Pick::Chosen { "chosen" } else { "option" };
+            let chosen = if pick == Pick::Chosen {
+                "chosen"
+            } else {
+                "option"
+            };
             format!("{chosen}-{field}-{}", option.id)
         })
         .role(Role::RadioButton)
@@ -100,7 +104,7 @@ fn option(field: Id, option: &OptionData, pick: Pick) -> Stateful<Div> {
 }
 
 /// The ring of something that is being edited.
-fn ring(editing: bool, corner: Pixels, colour: Rgba) -> Option<AnyElement> {
+pub(crate) fn ring(editing: bool, corner: Pixels, colour: Rgba) -> Option<AnyElement> {
     let ring = div()
         .absolute()
         .inset(-size::RING)
@@ -243,12 +247,7 @@ pub struct Reel {
 impl Reel {
     /// Shows `lines` of the options at a time. Where it is scrolled to is up to
     /// whoever keeps `handle`.
-    pub fn new(
-        data: ChoiceData,
-        lines: usize,
-        handle: &ScrollHandle,
-        reporter: &Reporter,
-    ) -> Self {
+    pub fn new(data: ChoiceData, lines: usize, handle: &ScrollHandle, reporter: &Reporter) -> Self {
         Self {
             data,
             lines,
@@ -284,9 +283,11 @@ impl RenderOnce for Reel {
                 .text_color(ink)
                 .child(div().flex_1().min_w_0().truncate().child(it.name.clone()));
             let shape = match pick {
-                Pick::Chosen => shape
-                    .bg(colours.chosen)
-                    .child(sign(Sign::Check, size::SIGN_SMALL, ink)),
+                Pick::Chosen => {
+                    shape
+                        .bg(colours.chosen)
+                        .child(sign(Sign::Check, size::SIGN_SMALL, ink))
+                }
                 Pick::Wanted => shape.border_2().border_color(colours.error),
                 _ => shape.hover(|style| style.bg(colours.control_over)),
             };

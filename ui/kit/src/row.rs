@@ -333,9 +333,10 @@ impl RenderOnce for Row {
                     .child(data.name),
             )
             .children(fact)
-            .children((!actions.is_empty()).then(|| {
-                div().flex().flex_none().gap(space::TIGHT).children(actions)
-            }))
+            .children(
+                (!actions.is_empty())
+                    .then(|| div().flex().flex_none().gap(space::TIGHT).children(actions)),
+            )
             .children(match chosen {
                 Chosen::No | Chosen::Aside => None,
                 Chosen::Open => Some(

@@ -63,12 +63,10 @@ impl RenderOnce for SheetCard {
                     .child(div().text(title).child(self.title)),
             )
             .children(self.content)
-            .children(self.text.map(|words| {
-                div()
-                    .text(small)
-                    .text_color(colours.ink_soft)
-                    .child(words)
-            }))
+            .children(
+                self.text
+                    .map(|words| div().text(small).text_color(colours.ink_soft).child(words)),
+            )
     }
 }
 

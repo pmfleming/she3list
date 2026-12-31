@@ -116,9 +116,11 @@ pub fn numbers(_: &mut Window, cx: &mut App) -> AnyElement {
     sheet(cx)
         .child(
             Card::default()
-                .children(sliders.map(|(data, value)| {
-                    line(data, Slider::new(value, &none).into_any_element())
-                }))
+                .children(
+                    sliders.map(|(data, value)| {
+                        line(data, Slider::new(value, &none).into_any_element())
+                    }),
+                )
                 .children(steppers.map(|(data, value)| {
                     line(data, Stepper::new(value, &none).into_any_element())
                 })),
@@ -166,7 +168,12 @@ fn choice(id: u32, options: Vec<OptionData>, arrangement: Arrangement) -> Choice
 pub fn choices(_: &mut Window, cx: &mut App) -> AnyElement {
     let none = Reporter::none();
     let line = |data: FieldData, value: AnyElement| FieldRow::new(data, value, &none);
-    let words = || options(&["Calm", "Even", "Loud"], &[Sign::Leaf, Sign::Wave, Sign::Vol]);
+    let words = || {
+        options(
+            &["Calm", "Even", "Loud"],
+            &[Sign::Leaf, Sign::Wave, Sign::Vol],
+        )
+    };
     let mut asleep = options(&["Calm", "Even", "Loud"], &[]);
     asleep[2].asleep = true;
     let art = [
@@ -266,7 +273,10 @@ pub fn lines(_: &mut Window, cx: &mut App) -> AnyElement {
     let copy = ButtonData::new(1, Sign::Copy, "Copy").key("Y");
     let note = FieldRow::new(
         field(3, "Note", FieldShape::Tall(px(42.))),
-        Note("The first line.\nAnd a second one.".into()),
+        Note {
+            content: "The first line.\nAnd a second one.".into_any_element(),
+            editing: false,
+        },
         &none,
     );
     let gauge = |share, art, value: &'static str| Gauge {

@@ -122,6 +122,10 @@ impl RenderOnce for Switch {
             .bg(ground)
             .child(
                 div()
+                    .debug_selector(|| match data.part {
+                        Part::Field(id, _) => format!("shows-{id}-{:?}", data.position),
+                        part => format!("shows-{part:?}-{:?}", data.position),
+                    })
                     .absolute()
                     .top((size::SWITCH_HEIGHT - height) / 2. - space::HAIR)
                     .w(width)

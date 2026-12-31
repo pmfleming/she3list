@@ -78,7 +78,13 @@ impl RenderOnce for Picture {
                 .into_any_element(),
             Piece::Link(hue) => dots(hue.rgba()).into_any_element(),
             Piece::Cut => {
-                let line = || div().w(px(26.)).h(px(2.5)).rounded_full().bg(colours.outline);
+                let line = || {
+                    div()
+                        .w(px(26.))
+                        .h(px(2.5))
+                        .rounded_full()
+                        .bg(colours.outline)
+                };
                 div()
                     .flex()
                     .flex_none()

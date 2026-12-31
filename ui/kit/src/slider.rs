@@ -124,7 +124,7 @@ impl RenderOnce for Slider {
             .child(line.child(hold.child(self.reporter.track(data.id, false))))
             .child(
                 div()
-                    .debug_selector(|| format!("value-{}", data.id))
+                    .debug_selector(|| format!("shows-{}-{}", data.id, data.value))
                     .flex_none()
                     .w(px(54.))
                     .mr(px(-10.))
@@ -271,8 +271,9 @@ impl RenderOnce for Pair {
             .child(figure(End::Lower, lower, low.clone()))
             .child(figure(End::Upper, upper, high.clone()))
             .children(
-                (if held.is_some() { ticks } else { Vec::new() }).into_iter().map(
-                    |(at, words)| {
+                (if held.is_some() { ticks } else { Vec::new() })
+                    .into_iter()
+                    .map(|(at, words)| {
                         div()
                             .absolute()
                             .top(px(26.))
@@ -284,8 +285,7 @@ impl RenderOnce for Pair {
                             .text_size(px(11.))
                             .text_color(colours.ink_faint)
                             .child(words)
-                    },
-                ),
+                    }),
             )
             .child(
                 div()
@@ -298,7 +298,7 @@ impl RenderOnce for Pair {
             );
         div()
             .id(("pair", id))
-            .debug_selector(|| format!("pair-{id}"))
+            .debug_selector(|| format!("shows-{id}-{low} to {high}"))
             .role(Role::Slider)
             .aria_label(name)
             .aria_value(format!("{low} to {high}"))

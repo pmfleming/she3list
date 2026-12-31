@@ -218,6 +218,12 @@ impl RenderOnce for FieldRow {
                     .rounded_full()
                     .bg(colours.accent_over)
             }));
+        // Something the tests can ask for.
+        let label = if marker == Marker::Open {
+            label.debug_selector(|| format!("open-{id}"))
+        } else {
+            label
+        };
         let line = match band {
             // The seat and the name fill the first part, whatever comes under it.
             Some(band) => line

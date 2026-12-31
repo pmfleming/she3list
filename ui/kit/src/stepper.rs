@@ -99,7 +99,7 @@ impl RenderOnce for Stepper {
             .child(step(Spot::Less, Sign::Minus, "Less").rounded_l(radius::CORNER))
             .child(
                 div()
-                    .debug_selector(|| format!("value-{id}"))
+                    .debug_selector(|| format!("shows-{id}-{}{}", data.value, data.unit))
                     .flex()
                     .items_center()
                     .justify_center()

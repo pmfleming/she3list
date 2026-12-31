@@ -36,8 +36,10 @@ pub enum Tone {
 /// The data of a status line.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StatusData {
-    /// The sentence.
+    /// The sentence, or as much of it as fits.
     pub text: SharedString,
+    /// All of it, for assistive technology, when `text` is only a part.
+    pub whole: Option<SharedString>,
     /// So many bytes at its beginning stand out.
     pub strong: usize,
     /// The size of its letters and how wide they are, in percent, when the usual
@@ -156,12 +158,13 @@ impl RenderOnce for Status {
         let (spec, stretch) = data.fit.unwrap_or((text::STATUS, 100));
         let strong = data.text.get(..data.strong).unwrap_or_default().to_owned();
         let rest = data.text.get(strong.len()..).unwrap_or_default().to_owned();
-        let selector = data.text.clone();
+        let whole = data.whole.unwrap_or_else(|| data.text.clone());
+        let selector = whole.clone();
         div()
             .id("status")
             .debug_selector(|| "status".into())
             .role(Role::Status)
-            .aria_label(data.text.clone())
+            .aria_label(whole)
             .relative()
             .flex()
             .flex_none()
@@ -211,12 +214,12 @@ impl RenderOnce for Status {
                 (data.hints.into_iter())
                     .map(|(name, does)| key(name, does, colours.ink_soft, text::HINT)),
             )
-            .children(
-                data.enter
-                    .map(|(does, can)| {
-                        key("Enter".into(), does, colours.accent_over, text::STATUS)
-                            .opacity(if can { 1. } else { 0.45 })
-                    }),
-            )
+            .children(data.enter.map(|(does, can)| {
+                key("Enter".into(), does, colours.accent_over, text::STATUS).opacity(if can {
+                    1.
+                } else {
+                    0.45
+                })
+            }))
     }
 }

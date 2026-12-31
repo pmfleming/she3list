@@ -216,9 +216,11 @@ impl RenderOnce for StandIn {
                             .bg(colours.control),
                     ),
                 ),
-                Stand::Holes(_) => row
-                    .opacity((1. - 0.18 * at as f32).max(0.1))
-                    .child(mark.border_1().border_dashed().border_color(colours.outline)),
+                Stand::Holes(_) => row.opacity((1. - 0.18 * at as f32).max(0.1)).child(
+                    mark.border_1()
+                        .border_dashed()
+                        .border_color(colours.outline),
+                ),
             }
         });
         div()

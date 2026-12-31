@@ -157,7 +157,11 @@ impl RenderOnce for PageHead {
         };
         // The panel is as narrow as a list: one large button over the others.
         let narrow = !crate::frame::has_room(window.viewport_size().width);
-        let main_width = if narrow { px(124.) } else { size::PRIMARY_WIDTH };
+        let main_width = if narrow {
+            px(124.)
+        } else {
+            size::PRIMARY_WIDTH
+        };
         let sides = space::PAGE * 2. + size::HEAD_TILE + space::ROW_GAP * 2.;
         let main = self.main.as_ref().map_or(px(0.), |_| main_width);
         let whole = if narrow {

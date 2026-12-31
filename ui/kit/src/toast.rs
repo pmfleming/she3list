@@ -96,7 +96,13 @@ impl RenderOnce for Toast {
                     .flex()
                     .items_center()
                     .gap(space::ITEM)
-                    .child(div().text(name).min_w_0().truncate().child(data.name.clone()))
+                    .child(
+                        div()
+                            .text(name)
+                            .min_w_0()
+                            .truncate()
+                            .child(data.name.clone()),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -119,10 +125,12 @@ impl RenderOnce for Toast {
             let button = Button::new(action, Place::Seat, &reporter).width(size::SEAT_HEIGHT);
             // The time runs around the button that sends it away.
             let ring = left.filter(|_| at == last).map(|left| {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .child(Ring::new(Some(left), size::SEAT_HEIGHT, px(2.5), colours.accent))
+                div().absolute().inset_0().child(Ring::new(
+                    Some(left),
+                    size::SEAT_HEIGHT,
+                    px(2.5),
+                    colours.accent,
+                ))
             });
             div().relative().child(button).children(ring)
         });
