@@ -308,7 +308,7 @@ impl Looks for Vents {
             BOOST => Sign::Boost.into(),
             MUTE => Sign::Mute.into(),
             UNDO => Sign::Undo.into(),
-            _ => Sign::All.into(),
+            _ => Sign::LinesTo.into(),
         }
     }
 

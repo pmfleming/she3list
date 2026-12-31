@@ -250,6 +250,8 @@ impl<P: Looks> PanelView<P> {
                 body.push(Card::default().children(fields).into_any_element());
             }
         }
+        // It has all the room under the head, and nothing to scroll.
+        let in_the_middle = matches!(look.blocks[..], [Block::Nothing(..)]);
         let pick = |ids: Vec<CommandId>| ids.into_iter().filter_map(|id| self.button_of(id));
         for block in look.blocks {
             body.push(match block {
@@ -297,17 +299,16 @@ impl<P: Looks> PanelView<P> {
         if !rest.is_empty() {
             body.push(shelf(rest, lit, reporter));
         }
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .children(head)
-            .child(ScrollArea::new(
-                "page",
-                &self.page,
-                PageBody::default().children(body),
-            ))
-            .into_any_element()
+        let page = div().flex().flex_col().size_full().children(head);
+        if in_the_middle {
+            return page.children(body).into_any_element();
+        }
+        page.child(ScrollArea::new(
+            "page",
+            &self.page,
+            PageBody::default().children(body),
+        ))
+        .into_any_element()
     }
 
     fn tabs(&self, reporter: &Reporter) -> Option<Tabs> {
@@ -706,7 +707,8 @@ impl<P: Looks> PanelView<P> {
     /// What Enter does while the marker is on nothing that takes it, and whether it
     /// can.
     fn enter(&self) -> Option<(SharedString, bool)> {
-        if self.engine.asks() || self.engine.in_settings() || self.engine.focus() == Focus::Field {
+        // The focus can be on the fields while there are none, as on an empty page.
+        if self.engine.asks() || self.engine.in_settings() || self.engine.marked().is_some() {
             return None;
         }
         let main = self.commands().find(|command| command.primary)?;

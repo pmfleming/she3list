@@ -195,7 +195,11 @@ impl RenderOnce for Row {
             .bg(mix(data.hue.rgba(), share, under))
             .child(
                 div()
-                    .opacity(if data.blocked { 0.35 } else { 1. })
+                    .opacity(match (data.blocked, data.quiet) {
+                        (true, _) => 0.35,
+                        (_, true) => 0.62,
+                        _ => 1.,
+                    })
                     .child(data.icon.draw(size::ROW_TILE_ART, colours.ink)),
             )
             .children(data.lamp.map(|tone| {
@@ -228,10 +232,11 @@ impl RenderOnce for Row {
                     .justify_center()
                     .rounded_full()
                     .border_2()
-                    .border_color(if picked {
-                        colours.accent
-                    } else {
-                        colours.ink_faint
+                    // A picked one is cut out of what it lies on.
+                    .border_color(match picked {
+                        true if filled => colours.chosen,
+                        true => ground,
+                        false => colours.ink_faint,
                     })
                     .bg(if picked { colours.accent } else { ground })
                     .children(picked.then(|| sign(Sign::Check, px(14.), colours.on_accent)));
@@ -317,11 +322,7 @@ impl RenderOnce for Row {
                     .rounded_full()
                     .bg(colours.accent_over)
             }))
-            .child(
-                div()
-                    .opacity(if data.quiet { 0.62 } else { 1. })
-                    .child(tile),
-            )
+            .child(tile)
             .child(
                 div()
                     .flex_1()

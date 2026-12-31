@@ -75,7 +75,7 @@ impl RenderOnce for Picture {
             }
             Piece::Dead(icon) => tile(colours.control)
                 .opacity(0.6)
-                .child(icon.draw(px(inner), colours.ink_faint))
+                .child(icon.draw_grey(px(inner), colours.ink_faint))
                 .into_any_element(),
             Piece::Outline(name) => tile(gpui::rgba(0))
                 .border_2()

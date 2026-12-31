@@ -1,6 +1,6 @@
 //! The design's icons, generated from `design/icons`.
 
-use gpui::{Img, IntoElement, Pixels, Rgba, Styled as _, Svg, img, svg};
+use gpui::{Img, IntoElement, Pixels, Rgba, Styled as _, StyledImage as _, Svg, img, svg};
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 
@@ -33,6 +33,16 @@ impl Icon {
         match self {
             Self::Sign(name) => sign(name, size, colour).into_any_element(),
             Self::Art(name) => art(name, size).into_any_element(),
+        }
+    }
+}
+
+impl Icon {
+    /// The icon without its colours, for what does not answer.
+    pub fn draw_grey(self, size: Pixels, colour: Rgba) -> gpui::AnyElement {
+        match self {
+            Self::Sign(name) => sign(name, size, colour).into_any_element(),
+            Self::Art(name) => art(name, size).grayscale(true).into_any_element(),
         }
     }
 }
