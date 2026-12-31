@@ -1284,7 +1284,8 @@ proptest! {
         }
         let kept = thin::thinned(all.clone());
         prop_assert!(kept.len() <= thin::MOST);
-        prop_assert_eq!(kept.last(), all.last());
+        // Whether it was off before that one is asked below, as of all of them.
+        prop_assert_eq!(kept.last().map(|it| it.at), all.last().map(|it| it.at));
         let begins = used - span_of(Range::Week);
         let first = all.iter().rposition(|it| it.used < begins).unwrap_or(0);
         let all = &all[first..];
