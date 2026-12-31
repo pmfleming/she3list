@@ -51,7 +51,7 @@ nix develop .#nested -c ui/nested/run    # in a hidden Hyprland, apart from the 
 
 # Lens
 nix develop -c cargo test --locked -p tv -p tv-contract -p tv-contract-syntax -p tv-ledger -p tv-policy
-nix develop -c cargo build --locked -p tv
+nix develop -c cargo build --release --locked -p tv    # it reads the whole repository each time
 ```
 
 As packages, with tests in a sandbox:
@@ -73,13 +73,15 @@ them when it needs them. The proofs live in a repository of their own.
 
 ```sh
 export TV_LEDGER=… TV_PROOFS=… TV_ALLOWED_SIGNERS=…    # see lenses/tv/README.md
-nix develop -c target/debug/tv scan
-nix develop -c target/debug/tv prove
-nix develop .#everything -c target/debug/tv gate
+nix develop -c target/release/tv scan
+nix develop -c target/release/tv prove
+nix develop .#everything -c target/release/tv gate
 ```
 
-`tv test` and `tv gate` run the tests of every package, one after the other. They need
-the shell called `everything`, which has the libraries of the daemons and of GPUI.
+`tv prove` also writes the generated Lean files into the proof repository. `tv test`
+and `tv gate` run the tests of every package, one after the other. They need
+the shell called `everything`, which has the libraries of the daemons and of GPUI. The
+first run compiles everything, which takes a while and tens of gigabytes.
 
 ## Settings that belong to the whole workspace
 
