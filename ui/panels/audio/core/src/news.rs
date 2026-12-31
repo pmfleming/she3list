@@ -604,7 +604,9 @@ impl Model {
                 let now = self.muted(unsure.id);
                 let mut knows = self.thing(unsure.id).is_none();
                 if let Some(old) = was(before, unsure.id) {
-                    knows = knows || (now.is_some() && now != old.told.muted);
+                    // That it is told again after nobody knew it is no change.
+                    let known = now.is_some() && old.told.muted.is_some();
+                    knows = knows || (known && now != old.told.muted);
                 }
                 if !knows {
                     gates.push(*unsure);
