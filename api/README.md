@@ -75,7 +75,7 @@ has one in each module, and a list of the modules in `lib.rs`.
   signals and calls `run`. The signals come **before** `run`: a daemon that answers on the bus
   can be told to stop at once.
 * `tests/session/in_process.rs` starts and stops the daemon without its binary.
-  In `clip` and `bt` it is `tests/in_process.rs`.
+  In `clip` and `bt` it is `tests/in_process` or `tests/in_process.rs`.
 
 Each daemon is still a process of its own. To put two into one process, look first at
 what belongs to a process and not to a daemon: the environment, signals, logging, and in
@@ -122,7 +122,9 @@ What `bar` taught, and other daemons will meet:
   one, and its texts say so.
 * **When `run` ends, everything ends.** Until now the end of the process did that for tasks and
   threads nobody kept. Count what is left after `run` in the in-process test
-  (`daemons/bt/tests/in_process.rs`): it finds them, and it found a leak of the daemon.
+  (`daemons/bt/tests/in_process`): it finds them, and it found a leak of the daemon.
+  Where a library leaves tasks of its own behind, `run` can give the daemon threads of its
+  own and end them, as `daemons/bt/src/daemon/run.rs` does.
 * **Is a type both a message and a file?** Then it is often closed (`deny_unknown_fields`),
   and a new field would not be read by an older caller. Say so where it is declared.
 

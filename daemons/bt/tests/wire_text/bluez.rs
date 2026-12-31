@@ -45,19 +45,32 @@ pub struct Radio {
 
 /// The methods that are not answered for now, by name.
 #[derive(Clone, Default)]
-pub struct Held(Arc<tokio::sync::watch::Sender<Vec<&'static str>>>);
+pub struct Held {
+    methods: Arc<Mutex<Vec<&'static str>>>,
+    /// The calls that were not answered at once.
+    pub calls: Arc<Mutex<Vec<String>>>,
+    released: Arc<tokio::sync::Notify>,
+}
 
 #[allow(dead_code)] // Only the in-process test holds any.
 impl Held {
     pub fn hold(&self, method: &'static str) {
-        self.0.send_modify(|held| held.push(method));
+        lock(&self.methods).push(method);
+    }
+    /// From now on every call is answered, but not those from before.
+    pub fn forget(&self) {
+        lock(&self.methods).clear();
     }
     pub fn release(&self) {
-        self.0.send_replace(Vec::new());
+        self.forget();
+        self.released.notify_waiters();
     }
     pub async fn pass(&self, method: &str) {
-        let mut held = self.0.subscribe();
-        let _ = held.wait_for(|held| !held.contains(&method)).await;
+        let released = self.released.notified();
+        if lock(&self.methods).contains(&method) {
+            lock(&self.calls).push(method.into());
+            released.await;
+        }
     }
 }
 
@@ -109,7 +122,9 @@ impl Adapter {
         }
         Ok(())
     }
-    fn stop_discovery(&self) {}
+    async fn stop_discovery(&self) {
+        self.held.pass("StopDiscovery").await;
+    }
     fn set_discovery_filter(&self, _filter: std::collections::HashMap<String, zbus::OwnedVariant>) {
     }
     async fn remove_device(

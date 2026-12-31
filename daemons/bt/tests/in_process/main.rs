@@ -1,0 +1,198 @@
+//! The daemon as a library call: no binary, no signal. Each test runs itself again as a
+//! child with nothing of the host in its environment, because the buses are found through
+//! the environment, which belongs to the whole process. BlueZ and obexd are made up, on a
+//! private bus; there is no PipeWire.
+use std::time::Duration;
+
+use bt_api::{
+    ClientMessage,
+    methods::{GetRequests, Scan, SendFile, UpdateAdapter},
+    params::{AdapterChanges, AdapterUpdate, ScanParams},
+};
+use serde_json::json;
+use tokio::time::{sleep, timeout};
+
+#[allow(dead_code)]
+#[path = "../wire_text/bluez.rs"]
+mod bluez;
+#[allow(dead_code)]
+#[path = "../wire_text/obexd.rs"]
+mod obexd;
+#[allow(dead_code)]
+#[path = "../../src/test_bus.rs"]
+mod test_bus;
+
+mod profiles;
+mod world;
+
+use world::{Daemon, SOON, alone, ask, end_of, run, tell, until};
+
+#[test]
+fn the_library_runs_and_stops_without_the_binary() {
+    alone(
+        "the_library_runs_and_stops_without_the_binary",
+        async |world| {
+            let baseline = world.baseline().await;
+            // Twice: the second one needs all that the first one held.
+            let mut known = None;
+            for _ in 0..2 {
+                let daemon = Daemon::start(&world).await;
+                // The identity was kept in the files of the first one.
+                let lantern = daemon.lantern();
+                assert_eq!(*known.get_or_insert(lantern.clone()), lantern);
+                assert_eq!(
+                    world.holders(),
+                    [world.agent(), world.agent(), world.agent()]
+                );
+                assert!(daemon.stop().await < SOON);
+                world.nothing_is_left(&baseline).await;
+                assert!(world.holders().is_empty());
+            }
+            // A stop from before the start is not lost.
+            let stopped = run(world.config.clone(), std::future::ready(()));
+            end_of(stopped).await.unwrap();
+            world.nothing_is_left(&baseline).await;
+        },
+    );
+}
+
+/// A call is still being answered when the daemon stops: obexd has not yet made the
+/// session that `obex.send` asked for. Nothing may go out later that nobody watches.
+#[test]
+fn a_file_is_not_sent_after_the_daemon_has_stopped() {
+    alone(
+        "a_file_is_not_sent_after_the_daemon_has_stopped",
+        async |world| {
+            let daemon = Daemon::start(&world).await;
+            world.desk.held.hold("CreateSession");
+            let reply = world.ask_on_the_bus::<SendFile>(&daemon.a_file(&world));
+            until("CreateSession", async || !world.asked().is_empty()).await;
+            daemon.stop().await;
+            world.desk.held.release();
+            let reply = timeout(SOON, reply).await.expect("no end of the call");
+            assert!(reply.unwrap().is_err(), "it was answered");
+            sleep(Duration::from_millis(300)).await;
+            assert_eq!(world.asked(), ["CreateSession"]);
+        },
+    );
+}
+
+/// A file is on its way when the daemon stops. obexd is told, and its session removed.
+#[test]
+fn a_file_on_its_way_is_cancelled_at_a_stop() {
+    alone("a_file_on_its_way_is_cancelled_at_a_stop", async |world| {
+        let mut daemon = Daemon::start(&world).await;
+        let file = daemon.a_file(&world);
+        ask::<SendFile>(&mut daemon.caller, &file).await.unwrap();
+        obexd::advance(&world.obexd, 1, "active", 500).await;
+        assert!(daemon.stop().await < SOON);
+        let asked = world.asked();
+        assert_eq!(
+            asked,
+            ["CreateSession", "SendFile", "Cancel", "RemoveSession"]
+        );
+    });
+}
+
+/// BlueZ has not yet said that it searches when the daemon stops.
+#[test]
+fn a_search_that_does_not_begin_does_not_hold_up_a_stop() {
+    alone(
+        "a_search_that_does_not_begin_does_not_hold_up_a_stop",
+        async |world| {
+            let baseline = world.baseline().await;
+            let daemon = Daemon::start(&world).await;
+            world.radio.held.hold("StartDiscovery");
+            let search = ScanParams::Start {
+                adapter_key: Some(daemon.study()),
+                timeout_ms: 60_000,
+            };
+            let reply = world.ask_on_the_bus::<Scan>(&search);
+            world.is_held("StartDiscovery").await;
+            assert!(daemon.stop().await < SOON);
+            assert!(reply.await.unwrap().is_err(), "it was answered");
+            world.nothing_is_left(&baseline).await;
+        },
+    );
+}
+
+/// BlueZ leaves a change and the farewell of the daemon without an answer. The next daemon
+/// in the same process has the same adapter and the same services.
+#[test]
+fn what_bluez_does_not_answer_does_not_hold_up_the_next_daemon() {
+    alone(
+        "what_bluez_does_not_answer_does_not_hold_up_the_next_daemon",
+        async |world| {
+            let baseline = world.baseline().await;
+            let mut daemon = Daemon::start(&world).await;
+            for method in ["Alias", "StopDiscovery", "UnregisterProfile"] {
+                world.radio.held.hold(method);
+            }
+            let rename = |alias: &str| AdapterUpdate {
+                key: daemon.study(),
+                changes: AdapterChanges {
+                    alias: Some(alias.into()),
+                    ..Default::default()
+                },
+            };
+            let (first, second) = (rename("Loft"), rename("Cellar"));
+            let search = ScanParams::Start {
+                adapter_key: Some(daemon.study()),
+                timeout_ms: 60_000,
+            };
+            ask::<Scan>(&mut daemon.caller, &search).await.unwrap();
+            let request = ClientMessage::call::<UpdateAdapter>("2", &first, None).unwrap();
+            tell(&mut daemon.caller, &request).await;
+            world.is_held("Alias").await;
+            daemon.stop().await;
+            world.has_no_trace(&baseline).await;
+
+            world.radio.held.forget();
+            let mut next = Daemon::start(&world).await;
+            assert_eq!(
+                world.holders(),
+                [world.agent(), world.agent(), world.agent()]
+            );
+            let reply = ask::<UpdateAdapter>(&mut next.caller, &second);
+            let reply = timeout(SOON, reply).await.expect("the adapter is taken");
+            assert_eq!(reply.unwrap().snapshot.unwrap().adapters[0].alias, "Cellar");
+            assert!(next.stop().await < SOON);
+        },
+    );
+}
+
+/// A device pairs, and nobody has confirmed the number when the daemon stops. BlueZ is
+/// told, and does not wait for a minute.
+#[test]
+fn a_prompt_is_cancelled_at_a_stop() {
+    alone("a_prompt_is_cancelled_at_a_stop", async |world| {
+        let baseline = world.baseline().await;
+        let mut daemon = Daemon::start(&world).await;
+        let prompt = world.asks_to_confirm();
+        until("the prompt", async || {
+            let asked = ask::<GetRequests>(&mut daemon.caller, &json!({})).await;
+            asked.unwrap().pairing.active.len() == 1
+        })
+        .await;
+        assert!(daemon.stop().await < SOON);
+        world.nothing_is_left(&baseline).await;
+        let answer = timeout(SOON, prompt).await.expect("no end of the prompt");
+        let answer = answer.unwrap().unwrap_err().to_string();
+        assert!(answer.contains("org.bluez.Error.Canceled"), "{answer}");
+    });
+}
+
+/// A device offers a file, and nobody has answered when the daemon stops. The place that
+/// was kept for the file is free again.
+#[test]
+fn an_offered_file_leaves_nothing_at_a_stop() {
+    alone("an_offered_file_leaves_nothing_at_a_stop", async |world| {
+        let daemon = Daemon::start(&world).await;
+        let offer = world.offers_a_file();
+        until("the place for the file", async || world.downloads() == 1).await;
+        daemon.stop().await;
+        assert_eq!(world.downloads(), 0);
+        let answer = timeout(SOON, offer).await.expect("no end of the offer");
+        assert!(answer.unwrap().is_err(), "it was accepted");
+    });
+}

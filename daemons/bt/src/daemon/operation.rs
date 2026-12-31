@@ -19,12 +19,16 @@ use tokio::{
 use crate::{
     api::{self, Answer},
     backend::BluetoothBackend,
+    task::Finishing,
 };
 
 #[cfg(test)]
 mod tests;
 
 const TERMINAL_RETENTION: Duration = Duration::from_secs(OPERATION_RETENTION_SECONDS);
+/// How long the end of the daemon waits for operations that are being cancelled. They are
+/// told to end, and need no answer for it.
+const STOP_LIMIT: Duration = Duration::from_secs(1);
 const MAX_REVISION: u64 = (1_u64 << 53) - 1;
 
 /// How far an operation is, and whose it is. Only its caller is told.
@@ -103,6 +107,7 @@ pub(super) struct OperationCoordinator {
     // Active -> retained terminal and publication are one critical section.
     state: Mutex<OperationState>,
     events: broadcast::Sender<Update>,
+    cancellations: Finishing,
 }
 
 fn unavailable(error: OperationAdmissionError) -> Refusal {
@@ -122,6 +127,7 @@ impl OperationCoordinator {
                 recent: RecentResults::new(MAX_ENDED_OPERATIONS, Some(TERMINAL_RETENTION)),
             }),
             events,
+            cancellations: Finishing::default(),
         })
     }
 
@@ -246,7 +252,7 @@ impl OperationCoordinator {
         let coordinator = Arc::clone(self);
         let id = request_id.to_owned();
         let (finished, stopped) = oneshot::channel();
-        crate::task::spawn("device-operation-cancel", async move {
+        self.cancellations.spawn(async move {
             let _ = handle.await;
             let mut state = coordinator.state.lock().await;
             if let Some(task) = state.active.claim(&id) {
@@ -290,6 +296,7 @@ impl OperationCoordinator {
             handle.abort();
             let _ = handle.await;
         }
+        self.cancellations.finish(STOP_LIMIT).await;
     }
 
     fn retain_terminal(&self, state: &mut OperationState, update: Update) {

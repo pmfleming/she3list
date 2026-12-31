@@ -9,10 +9,7 @@ use shelllist_daemon_tokio::OwnedTaskRegistry;
 use tokio::sync::{Mutex, broadcast, watch};
 use zbus::{connection, message::Header, object_server::SignalEmitter};
 
-use crate::{
-    Config, backend::BluetoothBackend, bluez::RecoveringBackend, pairing::PairingBroker,
-    task::Stopping,
-};
+use crate::{Config, backend::BluetoothBackend, pairing::PairingBroker, task::Stopping};
 
 mod audio;
 mod fixture;
@@ -20,12 +17,14 @@ mod obex;
 mod operation;
 mod published;
 mod requests;
+mod run;
 mod scan;
 mod socket;
 mod subscription;
 
 /// Offline bt-api contract fixture built with the live serializers.
 pub use self::fixture::contract_fixture;
+pub use self::run::run;
 use self::{
     obex::ObexCoordinator,
     operation::OperationCoordinator,
@@ -300,27 +299,6 @@ async fn serve(
     operations.shutdown().await;
     scans.shutdown().await;
     audio_monitor.stop().await;
-    result
-}
-
-/// The whole daemon, from its files to its socket, until `stop` ends.
-///
-/// `stop` is first looked at when the daemon has started. When this returns, nothing of
-/// the daemon runs any more, with two exceptions, neither of which holds anything that
-/// another daemon needs. A change of an adapter that BlueZ has not answered yet is not
-/// cut off in the middle. And the library `bluer` keeps a connection to the system bus,
-/// with a few idle tasks, for every session with BlueZ that it had; it does so while the
-/// daemon runs too, each time that BlueZ is restarted.
-pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
-    let backend = RecoveringBackend::load(&config)?;
-    let identities = backend.identity_registry();
-    let pairing = PairingBroker::new(Arc::clone(&identities));
-    backend.start_recovery(Arc::clone(&pairing));
-    let result = serve(backend.clone(), Arc::clone(&pairing), &config, stop).await;
-    let saved = identities.flush().await;
-    backend.shutdown().await;
-    pairing.shutdown().await;
-    saved?;
     result
 }
 

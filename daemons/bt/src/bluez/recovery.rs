@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -57,6 +57,7 @@ pub struct RecoveringBackend {
     agent: Mutex<Option<AgentHandle>>,
     available: AtomicBool,
     recovery: crate::task::TaskGroup,
+    sessions: AtomicUsize,
 }
 
 impl RecoveringBackend {
@@ -72,7 +73,13 @@ impl RecoveringBackend {
             agent: Mutex::new(None),
             available: AtomicBool::new(false),
             recovery: crate::task::TaskGroup::default(),
+            sessions: AtomicUsize::new(0),
         }))
+    }
+
+    /// How many sessions with BlueZ were begun so far.
+    pub(crate) fn sessions(&self) -> usize {
+        self.sessions.load(Ordering::Relaxed)
     }
 
     pub fn identity_registry(&self) -> Arc<DeviceIdentityRegistry> {
@@ -236,9 +243,13 @@ impl RecoveringBackend {
     }
 
     async fn replacement(&self, pairing: &Arc<PairingBroker>) -> Result<(Candidate, AgentHandle)> {
+        // Before it is there: one that is given up halfway counts too.
+        self.sessions.fetch_add(1, Ordering::Relaxed);
+        let session = super::open_session().await?;
         let replacement = Candidate {
             backend: Arc::new(
                 BluezBackend::with_state(
+                    session,
                     Arc::clone(&self.identities),
                     Arc::clone(&self.management),
                     &self.config,

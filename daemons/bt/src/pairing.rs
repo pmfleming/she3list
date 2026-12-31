@@ -191,8 +191,9 @@ impl PairingBroker {
         }
     }
 
-    /// Forgets the deadlines of the prompts, which would outlive the daemon.
+    /// Tells BlueZ that nobody will answer, and forgets the deadlines of the prompts.
     pub(crate) async fn shutdown(&self) {
+        self.cancel_all("bluez-unavailable");
         self.tasks.shutdown().await;
     }
 

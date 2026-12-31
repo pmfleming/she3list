@@ -1,0 +1,447 @@
+//! What the tests of the library run in: a process of their own, a private bus with a
+//! made-up BlueZ and obexd, and somebody who starts the daemon and calls it.
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    process::Command,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use bt_api::{
+    API, Call, ClientMessage, ServerMessage, methods::GetSnapshot, model::Snapshot,
+    params::ObexSend, read_result,
+};
+use bt_daemon::Config;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::json;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
+    sync::oneshot,
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
+use zbus::{OwnedObjectPath, fdo};
+
+use super::{bluez, obexd, profiles::Profiles, test_bus};
+
+const INSIDE: &str = "BT_DAEMON_TEST_IN_PROCESS";
+/// Ends a hung test; nothing waits for this long.
+pub const DEADLINE: Duration = Duration::from_secs(60);
+/// More than the daemon needs to stop, less than it gives BlueZ.
+pub const SOON: Duration = Duration::from_secs(2);
+
+/// Runs `test` in a child. What is made up runs there too, on threads of its own.
+pub fn alone<F: Future<Output = ()>>(name: &str, test: impl FnOnce(World) -> F) {
+    if std::env::var_os(INSIDE).is_some() {
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        let runtime = |name| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name(name)
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        let (made_up, caller) = (runtime("made-up"), runtime("caller"));
+        let world = made_up.block_on(World::start());
+        caller.block_on(async {
+            timeout(DEADLINE, test(world)).await.expect("hung");
+        });
+        return;
+    }
+    let files = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(files.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let home = files.path().canonicalize().unwrap();
+    let bus = test_bus::Bus::new();
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env_clear()
+        .env(INSIDE, &bus.address)
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", &bus.address)
+        .env("PIPEWIRE_REMOTE", "bt-daemon-test-no-server")
+        .env("HOME", &home)
+        .env("XDG_RUNTIME_DIR", &home)
+        .env("BT_DAEMON_FAST_PAIR_METADATA", home.join("no-models.json"))
+        .env("BT_DAEMON_OBEX_INCOMING", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && text.contains("1 passed"),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The bus with BlueZ, obexd and a caller on it, and what the daemon is given.
+pub struct World {
+    pub bluez: zbus::Connection,
+    pub obexd: zbus::Connection,
+    pub radio: bluez::Radio,
+    pub profiles: Profiles,
+    pub desk: obexd::Desk,
+    /// Somebody else on the bus.
+    pub stranger: zbus::Connection,
+    pub config: Config,
+    pub home: PathBuf,
+    pub log: Log,
+}
+
+impl World {
+    pub async fn start() -> Self {
+        let address = std::env::var(INSIDE).unwrap();
+        let connect = || zbus::connection::Builder::address(address.as_str());
+        let radio = bluez::Radio {
+            // So that an operation still runs when the daemon stops.
+            connects: Arc::new(Mutex::new(bluez::Connects::Never)),
+            agent: Arc::default(),
+            held: Default::default(),
+        };
+        let desk = obexd::Desk::default();
+        let bluez = bluez::serve(connect(), &radio).await;
+        let profiles = Profiles {
+            held: radio.held.clone(),
+            ..Default::default()
+        };
+        let manager = profiles.clone();
+        let server = bluez.object_server();
+        assert!(server.at("/org/bluez", manager).await.unwrap().is_none());
+        let obexd = obexd::serve(connect(), &desk).await;
+        obexd.request_name("org.bluez.obex").await.unwrap();
+        let config = Config::from_environment();
+        let home = config.runtime_dir.clone().unwrap();
+        assert_eq!(config.state_dir, Some(home.join(".local/state/bt-daemon")));
+        assert_eq!(config.download_dir, Some(home.join("Downloads")));
+        assert!(config.receives_files);
+        std::fs::write(home.join("star.txt"), "twinkle").unwrap();
+        let log = Log::default();
+        let writer = log.clone();
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .init();
+        Self {
+            obexd,
+            stranger: connect().build().await.unwrap(),
+            bluez,
+            radio,
+            profiles,
+            desk,
+            config,
+            home,
+            log,
+        }
+    }
+
+    /// The names on the bus that hold a profile, one for each.
+    pub fn holders(&self) -> Vec<String> {
+        let profiles = self.profiles.registered.lock().unwrap();
+        profiles.iter().map(|it| it.owner.clone()).collect()
+    }
+
+    pub async fn is_held(&self, method: &str) {
+        let calls = &self.radio.held.calls;
+        let arrived = async || calls.lock().unwrap().iter().any(|it| it == method);
+        until(method, arrived).await;
+    }
+
+    pub fn agent(&self) -> String {
+        self.radio.agent.lock().unwrap().clone().unwrap().0
+    }
+
+    pub fn asked(&self) -> Vec<&'static str> {
+        self.desk.asked.lock().unwrap().clone()
+    }
+
+    /// What there is besides the daemon.
+    pub async fn baseline(&self) -> Baseline {
+        // A thread has the name of its parent until it runs.
+        let ours = |it: &&String| *it == "made-up" || *it == "caller";
+        let named = async || threads().iter().filter(ours).count() == 4;
+        until("the threads of the test", named).await;
+        Baseline {
+            threads: threads(),
+            connections: self.connections().await,
+        }
+    }
+
+    pub async fn connections(&self) -> Vec<String> {
+        let bus = fdo::DBusProxy::new(&self.stranger).await.unwrap();
+        let names = bus.list_names().await.unwrap();
+        let mut names: Vec<_> = names
+            .iter()
+            .map(ToString::to_string)
+            .filter(|name| name.starts_with(':'))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Asserts, as soon as `run` has returned, that nothing of the daemon is left, and that
+    /// it ended by itself: the daemon says so in its log if it had to break something off.
+    pub async fn nothing_is_left(&self, baseline: &Baseline) {
+        self.has_no_trace(baseline).await;
+        let log = self.log.text();
+        assert!(!log.contains("outlived"), "{log}");
+    }
+
+    pub async fn has_no_trace(&self, baseline: &Baseline) {
+        assert_eq!(threads(), baseline.threads, "not the threads from before");
+        assert!(!self.home.join("bt-daemon.sock").exists());
+        // The daemon has closed them. The bus notices when it comes to it.
+        let since = Instant::now();
+        loop {
+            let connections = self.connections().await;
+            if connections == baseline.connections {
+                return;
+            }
+            assert!(
+                since.elapsed() < SOON,
+                "on the bus: {connections:?}, before {:?}",
+                baseline.connections
+            );
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// The same call on D-Bus.
+    pub fn ask_on_the_bus<C: Call>(&self, params: &C::Params) -> JoinHandle<zbus::Result<String>>
+    where
+        C::Params: Serialize,
+    {
+        let bus = self.stranger.clone();
+        let params = serde_json::to_string(params).unwrap();
+        tokio::spawn(async move {
+            let reply = bus
+                .call_method(
+                    Some(bt_api::BUS_NAME),
+                    bt_api::OBJECT_PATH,
+                    Some(bt_api::INTERFACE),
+                    "Call",
+                    &(C::NAME, params),
+                )
+                .await?;
+            reply.body().deserialize()
+        })
+    }
+
+    /// A device begins to pair, and BlueZ asks the daemon to confirm the number.
+    pub fn asks_to_confirm(&self) -> JoinHandle<zbus::Result<()>> {
+        let (name, path) = self.radio.agent.lock().unwrap().clone().unwrap();
+        let bluez = self.bluez.clone();
+        let device: OwnedObjectPath = bluez::device(bluez::STUDY, "02").try_into().unwrap();
+        tokio::spawn(async move {
+            let agent = Some("org.bluez.Agent1");
+            let body = (device, 4711_u32);
+            bluez
+                .call_method(
+                    Some(name.as_str()),
+                    path.as_str(),
+                    agent,
+                    "RequestConfirmation",
+                    &body,
+                )
+                .await?;
+            Ok(())
+        })
+    }
+
+    /// A device offers a file, and obexd asks the daemon whether it may come.
+    pub fn offers_a_file(&self) -> JoinHandle<zbus::Result<()>> {
+        let obexd = self.obexd.clone();
+        let transfer: OwnedObjectPath = obexd::transfer(101).try_into().unwrap();
+        tokio::spawn(async move {
+            let path = format!("{}/ObexAgent", bt_api::OBJECT_PATH);
+            let agent = Some("org.bluez.obex.Agent1");
+            obexd
+                .call_method(
+                    Some(bt_api::BUS_NAME),
+                    path.as_str(),
+                    agent,
+                    "AuthorizePush",
+                    &(transfer,),
+                )
+                .await?;
+            Ok(())
+        })
+    }
+
+    /// The files that came or are to come.
+    pub fn downloads(&self) -> usize {
+        std::fs::read_dir(self.home.join("Downloads")).map_or(0, Iterator::count)
+    }
+}
+
+pub struct Baseline {
+    pub threads: Vec<String>,
+    pub connections: Vec<String>,
+}
+
+/// The names of all threads of this process.
+pub fn threads() -> Vec<String> {
+    // Linux lists a thread for a moment after it was joined.
+    const EXITING: u32 = 4;
+    let mut names = Vec::new();
+    for thread in std::fs::read_dir("/proc/self/task").unwrap() {
+        let Ok(stat) = std::fs::read_to_string(thread.unwrap().path().join("stat")) else {
+            continue;
+        };
+        let (name, rest) = stat.rsplit_once(") ").unwrap();
+        let flags: u32 = rest.split(' ').nth(6).unwrap().parse().unwrap();
+        if flags & EXITING == 0 {
+            names.push(name.split_once('(').unwrap().1.to_owned());
+        }
+    }
+    names.sort();
+    names
+}
+
+/// Runs the daemon on a runtime that has nothing else to do, and looks at once at what is
+/// left on it. The thread ends with all that belongs to the runtime.
+pub fn run(
+    config: Config,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> std::thread::JoinHandle<anyhow::Result<()>> {
+    std::thread::spawn(move || {
+        let caller = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = caller.block_on(bt_daemon::run(config, stop));
+        assert_eq!(caller.metrics().num_alive_tasks(), 0, "left at the caller");
+        result
+    })
+}
+
+pub async fn end_of(run: std::thread::JoinHandle<anyhow::Result<()>>) -> anyhow::Result<()> {
+    while !run.is_finished() {
+        sleep(Duration::from_millis(1)).await;
+    }
+    run.join().unwrap()
+}
+
+#[derive(Clone, Default)]
+pub struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Log {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl std::io::Write for Log {
+    fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend(text);
+        Ok(text.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A daemon that runs and has found BlueZ.
+pub struct Daemon {
+    pub stop: oneshot::Sender<()>,
+    pub run: std::thread::JoinHandle<anyhow::Result<()>>,
+    pub caller: BufReader<UnixStream>,
+    pub snapshot: Arc<Snapshot>,
+}
+
+impl Daemon {
+    pub async fn start(world: &World) -> Self {
+        let (stop, stopped) = oneshot::channel();
+        let run = run(world.config.clone(), async {
+            let _ = stopped.await;
+        });
+        let stream = loop {
+            match UnixStream::connect(world.home.join("bt-daemon.sock")).await {
+                Ok(stream) => break stream,
+                Err(_) if !run.is_finished() => sleep(Duration::from_millis(10)).await,
+                Err(_) => panic!("the daemon ended: {:?}", run.join()),
+            }
+        };
+        let mut caller = BufReader::new(stream);
+        // Refused until the daemon has found BlueZ.
+        let snapshot = loop {
+            match ask::<GetSnapshot>(&mut caller, &json!({})).await {
+                Some(reply) => break reply.snapshot,
+                None => sleep(Duration::from_millis(10)).await,
+            }
+        };
+        Self {
+            stop,
+            run,
+            caller,
+            snapshot,
+        }
+    }
+
+    /// The key of the device that is paired, and near.
+    pub fn lantern(&self) -> String {
+        let devices = &mut self.snapshot.devices.iter();
+        let lantern = devices.find(|it| it.identity.address == "02:00:00:00:00:01");
+        lantern.unwrap().key.clone()
+    }
+
+    pub fn study(&self) -> String {
+        let adapters = &mut self.snapshot.adapters.iter();
+        let study = adapters.find(|it| it.address == "02:00:00:00:00:A0");
+        study.unwrap().key.clone()
+    }
+
+    pub fn a_file(&self, world: &World) -> ObexSend {
+        ObexSend {
+            device_key: self.lantern(),
+            path: world.home.join("star.txt").to_str().unwrap().into(),
+        }
+    }
+
+    /// Returns when `run` has.
+    pub async fn stop(self) -> Duration {
+        let since = Instant::now();
+        self.stop.send(()).unwrap();
+        end_of(self.run).await.unwrap();
+        since.elapsed()
+    }
+}
+
+/// The reply, or nothing if the call was refused.
+pub async fn ask<C: Call>(
+    stream: &mut BufReader<UnixStream>,
+    params: &C::Params,
+) -> Option<C::Result>
+where
+    C::Params: Serialize,
+    C::Result: DeserializeOwned,
+{
+    let request = ClientMessage::call::<C>("1", params, None).unwrap();
+    tell(stream, &request).await;
+    loop {
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        match ServerMessage::parse(&line).unwrap() {
+            ServerMessage::Response {
+                result: Ok(reply), ..
+            } => return read_result::<C>(API, reply.get()).ok(),
+            ServerMessage::Event { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+pub async fn tell(stream: &mut BufReader<UnixStream>, message: &impl Serialize) {
+    let line = serde_json::to_string(message).unwrap() + "\n";
+    stream.get_mut().write_all(line.as_bytes()).await.unwrap();
+}
+
+pub async fn until(what: &str, mut done: impl AsyncFnMut() -> bool) {
+    let since = Instant::now();
+    while !done().await {
+        assert!(since.elapsed() < Duration::from_secs(10), "never: {what}");
+        sleep(Duration::from_millis(5)).await;
+    }
+}

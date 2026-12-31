@@ -44,6 +44,10 @@ pub use recovery::RecoveringBackend;
 
 const CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 
+async fn open_session() -> Result<Session> {
+    Session::new().await.backend_context("open BlueZ session")
+}
+
 fn optional_provider<T>(result: Result<T>, name: &str) -> Option<T> {
     result
         .inspect_err(|error| {
@@ -103,6 +107,7 @@ pub struct BluezBackend {
 impl BluezBackend {
     pub async fn new(config: &Config) -> Result<Self> {
         Self::with_state(
+            open_session().await?,
             DeviceIdentityRegistry::configured(config)?,
             Arc::new(ManagementStore::configured(config)?),
             config,
@@ -111,13 +116,13 @@ impl BluezBackend {
     }
 
     async fn with_state(
+        session: Session,
         identities: Arc<DeviceIdentityRegistry>,
         management: Arc<ManagementStore>,
         config: &Config,
     ) -> Result<Self> {
         tracing::info!("initializing BlueZ backend");
         let (changes, _) = broadcast::channel(64);
-        let session = Session::new().await.backend_context("open BlueZ session")?;
         let system_bus = zbus::Connection::system()
             .await
             .context("open system D-Bus for BlueZ compatibility properties")?;
@@ -181,7 +186,7 @@ impl BluezBackend {
     pub async fn shutdown(&self) {
         // Close monitoring first so no old lifecycle callback can reconnect.
         self.tasks.shutdown().await;
-        self.stop_discovery(None).await;
+        self.end_discoveries().await;
         if let Some(provider) = &self.providers.fast_pair {
             provider.shutdown().await;
         }
@@ -497,6 +502,20 @@ impl BluezBackend {
             }),
         );
         Ok(true)
+    }
+
+    /// Returns when BlueZ has ended them.
+    async fn end_discoveries(&self) {
+        let searches = std::mem::take(&mut *self.discovery_tasks.lock().await);
+        for (name, search) in searches {
+            search.abort();
+            let _ = search.await;
+            if let Ok(adapter) = self.session.adapter(&name) {
+                // Sends nothing, but waits for the end of the last search. Without that
+                // the session could be gone before the answer of BlueZ comes.
+                let _ = adapter.set_discovery_filter(Default::default()).await;
+            }
+        }
     }
 
     async fn stop_discovery(&self, adapter_name: Option<&str>) {

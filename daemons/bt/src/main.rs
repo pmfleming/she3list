@@ -37,7 +37,8 @@ enum DebugCommand {
     AudioProbe,
 }
 
-#[tokio::main]
+// The daemon has threads of its own.
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)

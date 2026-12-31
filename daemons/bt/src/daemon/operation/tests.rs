@@ -178,3 +178,18 @@ async fn last_exact_progress_revision_reserves_a_terminal_and_stale_callbacks_ca
     assert!(start(&c, "device", "peer").await.is_ok());
     c.cancel_owner("peer").await;
 }
+
+/// The caller of a cancellation has gone, and the operation has not ended yet.
+#[tokio::test]
+async fn a_shutdown_waits_for_the_operations_that_are_being_cancelled() {
+    let c = coordinator(false);
+    let receipt = start(&c, "device", "owner").await.unwrap();
+    {
+        let cancellation = c.cancel_owned(&receipt.request_id, Some("owner"));
+        tokio::pin!(cancellation);
+        assert!(futures::poll!(&mut cancellation).is_pending());
+    }
+    c.shutdown().await;
+    let metrics = tokio::runtime::Handle::current().metrics();
+    assert_eq!(metrics.num_alive_tasks(), 0);
+}
