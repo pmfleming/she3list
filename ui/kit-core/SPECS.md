@@ -71,7 +71,7 @@ A test can show that a promise is false; it cannot show that it is true.
 
 ## Three promises the code does not keep
 
-These contracts are in the code as they were meant, and are not proved, because there is a case in which the engine breaks them. The tests on made-up cases do not reach these cases.
+These contracts are in the code as they were meant, and are not proved, because there is a case in which the engine breaks them. The tests on made-up cases do not reach these cases; `tests/counterexamples.rs` plays each one.
 
 | Contract | The case |
 |---|---|
