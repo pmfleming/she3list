@@ -76,10 +76,13 @@ physical-device power-loss or real-login test.
 ### What is left after deleting
 
 - **A wipe** makes a new, empty database, and removes the old one with its log, all content
-  files, thumbnails, staged pictures and generated images. When it has answered, nothing of
+  files, thumbnails, staged pictures and generated images, and every store that `reset-store`
+  moved aside. When it has answered, nothing of
   the history is in a file of the daemon. If something could not be removed, all the rest
-  still is; it answers with an error and tries again at the next start. A generated image
-  that is less than a minute old by then goes a minute later.
+  still is, and it answers with an error. The next start tries again; a generated image
+  that is less than a minute old by then goes a minute later. A store that was moved aside
+  waits for the next wipe. Only one thing is not found: a generated image whose record is in
+  a store that was moved aside. It stays in `Pictures/Screenshots/clipboard-history`.
 - **Deleting one or some entries** takes them out of the history and removes their content
   files and thumbnails before the answer. **It does not clean the database file:** the
   engine does not overwrite what it deletes, so their text may stay there, with its preview
@@ -89,8 +92,8 @@ physical-device power-loss or real-login test.
 - **This clears the daemon's files, not the disk underneath.** The blocks of a removed file
   or of a shortened log are free, not overwritten, and an SSD keeps old blocks as it
   likes; so do snapshots and backups of the file system. Against that only an encrypted
-  disk helps. Archives of `export-history` and stores that `reset-store` moved aside are
-  the person's own copies, and no wipe touches them.
+  disk helps. Archives of `export-history` are the person's own copies, and no wipe touches
+  them.
 
 Unknown schemas, foreign files, unsafe paths and corruption fail closed. There is
 no automatic destructive reset and no lossless rollback path. A store of schema 1 or 2 is
@@ -128,7 +131,7 @@ Useful commands:
 clip-daemon daemon
 clip-daemon store-status
 clip-daemon export-history ARCHIVE   # daemon stopped; before an engine upgrade
-clip-daemon reset-store              # moves the store aside, never deletes it
+clip-daemon reset-store              # moves the store aside; the next wipe deletes it
 clip-daemon import-history ARCHIVE   # daemon stopped
 clip-daemon debug protocol-registry
 clip-daemon client

@@ -830,6 +830,75 @@ mod tests {
         store.shutdown().unwrap();
     }
 
+    /// Whoever wipes means everything that was ever copied, not only what is shown now.
+    #[test]
+    fn a_wipe_takes_along_what_a_reset_moved_aside() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("store");
+        let path = folder.join("history.db");
+        let large = "made-up ".repeat(20_000);
+        let backend = made_up(directory.path());
+        let store = backend.store().unwrap();
+        store.insert("text/plain", large.as_bytes()).unwrap();
+        store.shutdown().unwrap();
+        drop((store, backend));
+        let aside = crate::history_store::HistoryStore::reset(&path).unwrap();
+        assert!(aside.unwrap().exists());
+        let backend = made_up(directory.path());
+        let store = backend.store().unwrap();
+        store.insert("text/plain", large.as_bytes()).unwrap();
+        // More of them, one that cannot be removed, and what only looks like one.
+        let elsewhere = directory.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("kept"), b"not ours").unwrap();
+        let make = |name: &str| {
+            let place = folder.join(name);
+            std::fs::create_dir(&place).unwrap();
+            std::fs::write(place.join("made-up"), b"made-up").unwrap();
+            place
+        };
+        let stuck = make("history.db.reset-7-contents");
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500)).unwrap();
+        make("history.db.reset-8-contents");
+        for name in ["reset-8", "reset-8-wal", "reset-8-journal"] {
+            std::fs::write(folder.join(format!("history.db.{name}")), b"made-up").unwrap();
+        }
+        let link = folder.join("history.db.reset-9-contents");
+        std::os::unix::fs::symlink(&elsewhere, link).unwrap();
+        let others = [
+            "history.db.reset-",
+            "history.db.reset-8.txt",
+            "history.db.reset-8a",
+        ];
+        for name in others {
+            std::fs::write(folder.join(name), b"not ours").unwrap();
+        }
+        let left = || {
+            let mut left = files_in(folder.clone());
+            left.retain(|it| it.to_str().unwrap().contains("reset"));
+            left.sort();
+            left
+        };
+        let expected = |more: &[&std::path::PathBuf]| {
+            let mut all: Vec<_> = others.iter().map(|it| folder.join(it)).collect();
+            all.extend(more.iter().map(|it| it.to_path_buf()));
+            all.sort();
+            all
+        };
+        let error = backend.wipe_entries().unwrap_err().to_string();
+        assert!(error.contains("The history is wiped, but"), "{error}");
+        assert!(error.contains("reset-7-contents"), "{error}");
+        assert_eq!(store.artifacts().unwrap(), []);
+        assert_eq!(left(), expected(&[&stuck]));
+        // The next one tries again.
+        std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
+        backend.wipe_entries().unwrap();
+        assert_eq!(left(), expected(&[]));
+        assert!(elsewhere.join("kept").exists());
+        store.shutdown().unwrap();
+    }
+
     /// A kill in the middle of a wipe: the history is gone, but not yet a generated image,
     /// which is too young to be removed at the next start. Nothing is written after that.
     #[tokio::test(flavor = "multi_thread")]

@@ -262,3 +262,5 @@ paused; and favorites through export and import into the new store.
   built. What this daemon itself recorded is kept until the move.
 - **Only a wipe cleans.** Deleting one entry or some takes them out of the history, and
   their text may stay in the database file until something overwrites it. Built.
+- **A wipe takes everything along**, also what `reset-store` moved aside. Built. Whatever keeps
+  a damaged file under another name in the store has to do the same.

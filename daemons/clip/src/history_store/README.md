@@ -14,7 +14,7 @@ crashed first start) is initialized; unknown identities, modified schemas, and c
 databases fail closed.
 For anything else, `export-history` writes an engine-independent JSON Lines
 archive (0600, never overwriting), `reset-store` moves the store aside without
-deleting it, and `import-history` re-adds an archive under the current retention
+deleting it (a later wipe does), and `import-history` re-adds an archive under the current retention
 policy. All three take the owner lock, so they refuse while the daemon runs.
 Valid newly committed WAL is recovered on restart; capture
 admission always starts closed.
@@ -43,7 +43,8 @@ anything is written.
 
 The history is not emptied but replaced. A new file is made beside the old one as
 `history.db-new`, with the policy, the revision and the records of generated files. Renaming it
-to `history.db-ready` is the decision. Then the old file, its log and the contents are
+to `history.db-ready` is the decision. Before it, everything that `reset-store` moved aside is
+removed; that is `history.db.reset-`, digits, and nothing or a suffix of the store. Then the old file, its log and the contents are
 removed, and the new file gets the name. A start finishes what was decided and removes what
 was not.
 

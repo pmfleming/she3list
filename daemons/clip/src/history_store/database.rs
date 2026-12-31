@@ -3,8 +3,8 @@ use super::{
     contents::{Contents, same},
     engine::{Engine, in_range, integer, sql_int, text, unsigned},
     files::{
-        Owner, SIDECARS, exists_unfollowed, open_private, protect_sidecars, secure_directory,
-        sidecar,
+        Owner, SIDECARS, directory, exists_unfollowed, open_private, protect_sidecars,
+        secure_directory, sidecar, sync_directory,
     },
     prepared::{Body, Prepared},
     replacement, upgrade,
@@ -25,6 +25,8 @@ const COLUMNS: &str = "e.id,e.revision,e.kind,e.resolved_mime,e.byte_size,e.favo
 const ARTIFACT_COLUMNS: &str =
     "a.path,a.source_entry_id,a.image_identity,a.created_at,a.device,a.inode,a.owner";
 const CONTENTS: &str = "-contents";
+/// What [`reset`] puts behind the name of the database, before the time.
+const ASIDE: &str = ".reset-";
 /// Not in any order: asked for one, the engine reads the whole history in that order
 /// instead of using the index of the digests.
 const ALIKE: &str =
@@ -809,7 +811,8 @@ impl Database {
             db.bump().map(drop)
         })
     }
-    /// Delete everything but the policy, the revision and the records of generated files.
+    /// Delete everything but the policy, the revision and the records of generated files,
+    /// also what [`reset`] has moved aside.
     ///
     /// The history is not emptied but replaced by a new file, which takes as long for a
     /// hundred thousand entries as for one, and leaves no freed pages. Once the
@@ -831,6 +834,8 @@ impl Database {
             ],
         )?;
         engine.close()?;
+        // Before the decision, so that no crash can leave a finished wipe with any of them.
+        let aside = remove_aside(&self.path);
         let replaced = replacement::decide(&self.path).and_then(|()| {
             self.engine = None;
             replacement::finish(&self.path)
@@ -855,7 +860,7 @@ impl Database {
                 )));
             }
         }
-        swept.map_err(|error| {
+        aside.and(swept).map_err(|error| {
             operation_error(format!(
                 "The history is wiped, but a file with a content of it is left: {error}"
             ))
@@ -1043,7 +1048,8 @@ fn valid_echo_metadata(image_identity: &str, source_entry_id: &str, created_at: 
 }
 /// Move the store, its sidecars and its content files aside so the next open starts
 /// fresh. Takes the owner lock first, so it refuses while a daemon owns the store.
-/// Nothing is deleted: the moved files keep the old history for export or recovery.
+/// Nothing is deleted: the moved files keep the old history for export or recovery, until
+/// a wipe removes them too.
 pub(super) fn reset(path: &Path) -> BackendResult<Option<PathBuf>> {
     if !path.parent().is_some_and(|parent| parent.is_dir()) {
         return Ok(None);
@@ -1056,7 +1062,7 @@ pub(super) fn reset(path: &Path) -> BackendResult<Option<PathBuf>> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
-    let backup = sidecar(path, &format!(".reset-{stamp}"));
+    let backup = sidecar(path, &format!("{ASIDE}{stamp}"));
     if exists_unfollowed(&backup)? {
         return Err(BackendError::unavailable(
             "A reset backup already exists; retry",
@@ -1071,6 +1077,38 @@ pub(super) fn reset(path: &Path) -> BackendResult<Option<PathBuf>> {
     }
     fs::rename(path, &backup).map_err(operation_error)?;
     Ok(Some(backup))
+}
+/// Remove everything that [`reset`] has ever moved aside. The first failure is reported, and
+/// the others are removed all the same.
+fn remove_aside(path: &Path) -> BackendResult<()> {
+    let folder = directory(path)?;
+    let database = path.file_name().unwrap_or_default().to_string_lossy();
+    let is_aside = |name: &str| {
+        let rest = name.strip_prefix(&*database)?.strip_prefix(ASIDE)?;
+        let suffix = rest.trim_start_matches(|it: char| it.is_ascii_digit());
+        let known = suffix.is_empty() || suffix == CONTENTS || SIDECARS.contains(&suffix);
+        (known && suffix.len() < rest.len()).then_some(())
+    };
+    let mut result = Ok(());
+    for entry in fs::read_dir(folder).map_err(operation_error)? {
+        let entry = entry.map_err(operation_error)?;
+        let name = entry.file_name();
+        if name.to_str().and_then(is_aside).is_none() {
+            continue;
+        }
+        // A link is removed itself, not what it leads to.
+        let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => fs::remove_dir_all(entry.path()),
+            _ => fs::remove_file(entry.path()),
+        };
+        result = result.and(removed.map_err(|error| {
+            operation_error(format!(
+                "{} was moved aside earlier: {error}",
+                name.display()
+            ))
+        }));
+    }
+    result.and(sync_directory(folder))
 }
 /// A TEXT that may be NULL.
 fn optional(row: &Row, index: usize) -> BackendResult<Option<String>> {
