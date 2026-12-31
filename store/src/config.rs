@@ -40,8 +40,9 @@ pub struct StoreConfig {
     /// How often old rows are deleted when nothing is written.
     pub sweep_interval: Duration,
     /// How much of the database each connection that reads keeps in memory.
-    /// There are five for each file. The one that writes has a setting of its
-    /// own, [`Registration::write_cache_kib`].
+    /// There are five for each file: four for reads and one for snapshots. The one
+    /// that writes has a setting of its own, [`Registration::write_cache_kib`]. The
+    /// engine takes no less than 200 pages, 800 KiB.
     pub read_cache_kib: u32,
     /// Only for tests, where several stores play several processes.
     pub(crate) several_in_one_process: bool,

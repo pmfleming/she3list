@@ -151,9 +151,13 @@ match namespace.recover(found_ms, request).await {
 - **`TryAgain` never replaces anything.** It is the button for "I have put the file back".
 - **A sound database is never replaced**, whatever was asked: it is checked once more
   first, and opened if nothing is wrong with it.
+- `Ok` means that the namespace can be used. `Unavailable` can also come after the database
+  was replaced: a migration may fail on the restored data, or another process may have the
+  namespace. A fenced or disabled namespace comes back with an `Ok`, and with nothing less.
 - An answer needs the `found_ms` of the question. So one that comes late, twice or from an
   old dialog does nothing. Of two at the same time, one is carried out.
-- `recover` can take as long as copying the database. If the process is killed, the next
+- `recover` can take as long as copying the database, and in the shared file up to
+  `open_wait` longer, until the others have closed it. If the process is killed, the next
   one finishes what was chosen and does not ask again.
 - Show the loss afterwards: `health().files[..].last_recovery` has the time of the snapshot,
   of the last write, and the new name of the old file.

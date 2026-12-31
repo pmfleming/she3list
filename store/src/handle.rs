@@ -109,24 +109,25 @@ impl Namespace {
     /// Carry out what a person has chosen for the database that
     /// [`Namespace::broken`] describes; `found_ms` is the one from there.
     ///
-    /// `Ok`: the database is in use again. What was replaced and what was lost is
-    /// in [`crate::FileHealth::last_recovery`]. The service must read its data
+    /// `Ok`: the namespace can be used again. What was replaced and what was lost
+    /// is in [`crate::FileHealth::last_recovery`]. The service must read its data
     /// again. A sound database is never replaced: if a new look finds it sound,
-    /// it is opened as it is, whatever was asked for.
+    /// it is opened as it is, whatever was asked for. When it is open, this also
+    /// lifts what [`Namespace::reopen`] would.
     ///
-    /// This can take as long as copying the database. Whoever stops waiting does
-    /// not stop the work, and if the process ends in the middle, the next one
-    /// finishes it. It also lifts what [`Namespace::reopen`] would.
+    /// [`NotDone::Unavailable`]: something else keeps the namespace from being
+    /// used, for example another process that has it, or a migration that fails.
+    /// The database may have been replaced all the same.
+    ///
+    /// This can take as long as copying the database. If other processes have to
+    /// close it first, they get [`crate::StoreConfig::open_wait`] for that. Whoever
+    /// stops waiting does not stop the work, and if the process ends in the middle,
+    /// the next one finishes it.
     ///
     /// If all namespaces share one file, this is about the data of all of them.
     pub async fn recover(&self, found_ms: i64, request: Request) -> Result<(), NotDone> {
         let (shared, index) = self.place.as_ref().ok_or_else(unregistered)?;
         let answer = shared.ask(*index, found_ms, request)?;
-        shared.event(
-            *index,
-            Event::ReopenRequested,
-            "the service asked for a recovery",
-        );
         answer.await.unwrap_or_else(|_| {
             // The writer ended before the work did.
             Err(Unavailable::stopped().into())

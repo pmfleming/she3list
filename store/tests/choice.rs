@@ -465,3 +465,341 @@ async fn a_database_is_broken_on_demand() {
         assert_eq!(bodies(&handle, "alpha").await, ["old"], "{round}");
     }
 }
+
+/// Somebody writes something else into the same file, or the snapshot that was
+/// offered goes away. Both make it another question.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_is_about_the_contents_it_was_asked_for() {
+    for quick in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        break_it(root.path(), "no database", Copies::One).await;
+        let main = main_file(root.path());
+        let mut config = config(root.path());
+        if quick {
+            config.poll = Duration::from_secs(60); // The answer is there first.
+        }
+        let store = Store::start(config, alpha());
+        let namespace = store.namespace("alpha");
+        let first = broken(&store, "alpha").await;
+        let left = "written into the same file".repeat(1000);
+        std::fs::write(&main, &left).unwrap();
+        if !quick {
+            until("it is looked at", || {
+                namespace.broken().is_some_and(|now| now != first)
+            })
+            .await;
+        }
+        let old = namespace.recover(first.found_ms, Request::StartEmpty).await;
+        match old {
+            Err(NotDone::Outdated) if !quick => {}
+            Err(NotDone::StillBroken(now)) if quick => assert_ne!(now.found_ms, first.found_ms),
+            other => panic!("{quick}: {other:?}"),
+        }
+        assert_eq!(std::fs::read(&main).unwrap(), left.as_bytes(), "{quick}");
+        let second = broken(&store, "alpha").await;
+        assert_ne!(second.found_ms, first.found_ms);
+
+        // Another look at the same contents is the same question.
+        let again = namespace.recover(second.found_ms, Request::TryAgain).await;
+        assert_eq!(again, Err(NotDone::StillBroken(second.clone())));
+
+        std::fs::remove_file(&snapshots(root.path(), "alpha")[0]).unwrap();
+        let gone = namespace
+            .recover(second.found_ms, Request::RestoreSnapshot)
+            .await;
+        assert_eq!(gone, Err(NotDone::NoSnapshot));
+        let third = broken(&store, "alpha").await;
+        assert!(third.found_ms != second.found_ms && third.snapshot_ms.is_none());
+        let late = namespace
+            .recover(second.found_ms, Request::StartEmpty)
+            .await;
+        assert_eq!(late, Err(NotDone::Outdated));
+
+        // And if the file goes, it is another problem.
+        std::fs::remove_file(&main).unwrap();
+        let answer = namespace.recover(third.found_ms, Request::TryAgain).await;
+        assert!(matches!(
+            answer,
+            Err(NotDone::StillBroken(_) | NotDone::Outdated)
+        ));
+        let fourth = broken(&store, "alpha").await;
+        assert_eq!(fourth.problem, Problem::Missing);
+        assert_ne!(fourth.found_ms, third.found_ms);
+    }
+}
+
+/// The store's own looks at a damaged file leave no trace, also if there is
+/// something in the log. Otherwise every look would make it another question.
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_does_not_change_the_question() {
+    let root = tempfile::tempdir().unwrap();
+    for part in ["in the file", "in the log"] {
+        // Opening the database empties the log of the last time into the file.
+        let store = start(root.path(), alpha());
+        let handle = ready(&store, "alpha").await;
+        let rows = (0..200).map(|index| {
+            let text = format!("{part} {index} {}", "x".repeat(300));
+            store::sql!("INSERT INTO alpha__notes(body) VALUES (?1)", text)
+        });
+        handle.write(rows.collect()).await.unwrap();
+        assert!(store.shutdown(SOON).await);
+    }
+    let main = main_file(root.path());
+    let log = PathBuf::from(format!("{}-wal", main.display()));
+    damage_file(&main).unwrap();
+    let looks = || [&main, &log].map(|path| std::fs::metadata(path).unwrap().modified().unwrap());
+    let before = (looks(), std::fs::read(&main).unwrap());
+    assert!(std::fs::metadata(&log).unwrap().len() > 0);
+    let store = start(root.path(), alpha());
+    let found = broken(&store, "alpha").await;
+    assert_eq!(found.problem, Problem::Damaged);
+    for _ in 0..3 {
+        let again = answer(&store, "alpha", found.found_ms, Request::TryAgain).await;
+        assert_eq!(again, Err(NotDone::StillBroken(found.clone())));
+    }
+    assert!(before == (looks(), std::fs::read(&main).unwrap()));
+}
+
+/// Take a lock as another process would.
+fn lock(path: &Path, shared: bool) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    let file = options.mode(0o600).open(path).unwrap();
+    if shared {
+        file.lock_shared().unwrap();
+    } else {
+        file.lock().unwrap();
+    }
+    file
+}
+
+/// After the question was put, another process takes the database, or uses it
+/// with another engine. No choice helps with that, and whoever makes one hears
+/// so. When the other one has ended, the question is there again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_is_answered_if_another_process_has_the_database() {
+    let root = tempfile::tempdir().unwrap();
+    break_it(root.path(), "missing", Copies::One).await;
+    let store = start(root.path(), alpha());
+    let found = broken(&store, "alpha").await;
+    let engine = root.path().join("she3list.engine");
+    let version = std::fs::read(&engine).ok();
+    let (other, why) = match files() {
+        Files::PerNamespace => {
+            let path = root.path().join("alpha.owner.lock");
+            std::fs::remove_file(&path).unwrap();
+            (lock(&path, false), Waiting::OwnedElsewhere)
+        }
+        Files::Shared => {
+            std::fs::write(&engine, "version=0.7.0\n").unwrap();
+            let path = root.path().join("she3list.session.lock");
+            (lock(&path, true), Waiting::OtherEngine)
+        }
+    };
+    let namespace = store.namespace("alpha");
+    let request = namespace.recover(found.found_ms, Request::RestoreSnapshot);
+    let answer = tokio::time::timeout(Duration::from_secs(5), request).await;
+    match answer.expect("whoever chooses gets an answer") {
+        Err(NotDone::Unavailable(error)) => assert_eq!(error.why, Why::Waiting(why)),
+        other => panic!("{other:?}"),
+    }
+    if let Some(version) = version {
+        std::fs::write(&engine, version).unwrap();
+    }
+    drop(other);
+    let handle = choose(&store, "alpha", Request::RestoreSnapshot).await;
+    assert_eq!(bodies(&handle, "alpha").await, ["old"]);
+}
+
+/// Others have the file open for a moment longer. What was chosen meanwhile is
+/// done when they have closed it, or refused if that takes too long.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_outlives_a_wait_for_others() {
+    if files() == Files::PerNamespace {
+        return; // Nobody else opens the file.
+    }
+    for long in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        break_it(root.path(), "missing", Copies::One).await;
+        let mut config = config(root.path());
+        if long {
+            config.open_wait = Duration::from_millis(500);
+        }
+        let store = Store::start(config, alpha());
+        let found = broken(&store, "alpha").await;
+        let other = lock(&root.path().join("she3list.session.lock"), true);
+        let namespace = store.namespace("alpha");
+        let request = tokio::spawn({
+            let namespace = namespace.clone();
+            async move {
+                namespace
+                    .recover(found.found_ms, Request::RestoreSnapshot)
+                    .await
+            }
+        });
+        if long {
+            let answer = tokio::time::timeout(Duration::from_secs(5), request).await;
+            let answer = answer.expect("an answer in the end").unwrap();
+            assert!(matches!(answer, Err(NotDone::Unavailable(_))), "{answer:?}");
+            drop(other);
+            choose(&store, "alpha", Request::RestoreSnapshot).await;
+        } else {
+            until("it waits for the others", || {
+                namespace.state() == Some(State::Waiting(Waiting::Recovery))
+            })
+            .await;
+            drop(other);
+            let answer = tokio::time::timeout(SOON, request).await;
+            assert_eq!(answer.expect("an answer").unwrap(), Ok(()));
+        }
+        let handle = namespace.ready().unwrap();
+        assert_eq!(bodies(&handle, "alpha").await, ["old"], "{long}");
+    }
+}
+
+/// Two rows that are the same, and a second migration that does not allow that.
+fn strict(second: bool) -> Vec<store::Registration> {
+    let own = store::Registration::new("alpha", "alpha", Overflow::Refuse)
+        .migration("CREATE TABLE alpha__notes(id INTEGER PRIMARY KEY, body TEXT) STRICT;")
+        .limit(store::TableLimit::RefuseBeyond {
+            table: "alpha__notes",
+            max_rows: 100,
+        });
+    vec![if second {
+        own.migration("CREATE UNIQUE INDEX alpha__once ON alpha__notes(body);")
+    } else {
+        own
+    }]
+}
+
+/// The database may be back and the namespace switched off all the same, or
+/// another process may write it. Then nobody is told that all is well.
+#[tokio::test(flavor = "multi_thread")]
+async fn done_means_that_the_namespace_can_be_used() {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path(), strict(false));
+    let handle = ready(&store, "alpha").await;
+    for _ in 0..2 {
+        add(&handle, "alpha", "twice").await.unwrap();
+    }
+    store.snapshot().await.result.unwrap();
+    assert!(store.shutdown(SOON).await);
+    let main = main_file(root.path());
+    fold(&main);
+    let garbage = || std::fs::write(&main, "no database".repeat(1000)).unwrap();
+    garbage();
+    let store = start(root.path(), strict(true));
+    let namespace = store.namespace("alpha");
+    let found = broken(&store, "alpha").await;
+    let restored = namespace
+        .recover(found.found_ms, Request::RestoreSnapshot)
+        .await;
+    let Err(NotDone::Unavailable(error)) = restored else {
+        panic!("its migration fails: {restored:?}, {:?}", namespace.state());
+    };
+    let refused = Why::Disabled(store::Refusal::MigrationFailed);
+    assert_eq!(error.why, refused);
+    assert_eq!(
+        namespace.ready().err().map(|error| error.why),
+        Some(refused)
+    );
+
+    // It stays switched off through all of this, until a choice brings a
+    // database back that it can use.
+    std::fs::remove_file(&main).unwrap();
+    let found = broken(&store, "alpha").await;
+    assert_eq!(
+        namespace.state(),
+        Some(State::Disabled(store::Refusal::MigrationFailed))
+    );
+    let done = namespace.recover(found.found_ms, Request::StartEmpty).await;
+    assert_eq!(done, Ok(()));
+    let handle = namespace.ready().expect("ready when it is done");
+    assert!(bodies(&handle, "alpha").await.is_empty());
+    assert!(store.shutdown(SOON).await);
+
+    if files() == Files::PerNamespace {
+        return; // `a_choice_is_answered_if_another_process_has_the_database`
+    }
+    garbage();
+    let store = start(root.path(), strict(true));
+    let found = broken(&store, "alpha").await;
+    let other = lock(&root.path().join("alpha.owner.lock"), false);
+    let namespace = store.namespace("alpha");
+    let empty = namespace.recover(found.found_ms, Request::StartEmpty).await;
+    let Err(NotDone::Unavailable(error)) = empty else {
+        panic!("another process writes it: {empty:?}");
+    };
+    assert_eq!(error.why, Why::Waiting(Waiting::OwnedElsewhere));
+    drop(other);
+    ready(&store, "alpha").await;
+}
+
+/// A service that has to read its data again is not let in because of a request
+/// that failed. One that succeeds lets it in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fence_is_lifted_only_by_a_request_that_succeeds() {
+    let root = tempfile::tempdir().unwrap();
+    let faults = Faults::default();
+    let panics = |times| (0..times).for_each(|_| faults.once(Fault::CheckPanics));
+    let mut config = config(root.path()).with_faults(&faults);
+    config.retry = Duration::from_millis(300);
+    let store = Store::start(config, alpha());
+    let handle = ready(&store, "alpha").await;
+    faults.once(Fault::CommitUnheard);
+    let uncertain = add(&handle, "alpha", "perhaps").await;
+    assert!(matches!(uncertain, Err(store::WriteError::Uncertain(_))));
+    let namespace = store.namespace("alpha");
+    let fenced = Some(State::Fenced);
+    until("the file is open again", || store.health().open).await;
+
+    panics(6);
+    store.request_check("a look").unwrap();
+    let found = broken(&store, "alpha").await;
+    assert_eq!(
+        (found.problem, namespace.state()),
+        (Problem::Unclear, fenced)
+    );
+    let failed = namespace.recover(found.found_ms, Request::TryAgain).await;
+    assert!(matches!(failed, Err(NotDone::StillBroken(_))), "{failed:?}");
+    assert_eq!(namespace.state(), fenced);
+    // The store looks again by itself.
+    until("the file is open again", || store.health().open).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(namespace.state(), fenced);
+
+    panics(3);
+    store.request_check("another look").unwrap();
+    let found = broken(&store, "alpha").await;
+    let done = namespace.recover(found.found_ms, Request::TryAgain).await;
+    assert_eq!(done, Ok(()));
+    let handle = namespace.ready().expect("ready when it is done");
+    assert_eq!(bodies(&handle, "alpha").await, ["perhaps"]);
+}
+
+/// Nobody has to do anything if the engine only failed for a while. The store
+/// looks again by itself, less and less often.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unclear_file_is_looked_at_again() {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path(), alpha());
+    let handle = ready(&store, "alpha").await;
+    add(&handle, "alpha", "one").await.unwrap();
+    assert!(store.shutdown(SOON).await);
+    let faults = Faults::default();
+    // Each look is three attempts, so the fourth look succeeds.
+    (0..9).for_each(|_| faults.once(Fault::CheckPanics));
+    let config = config(root.path()).with_faults(&faults);
+    let retry = config.retry;
+    let started = std::time::Instant::now();
+    let store = Store::start(config, alpha());
+    let found = broken(&store, "alpha").await;
+    assert_eq!(found.problem, Problem::Unclear);
+    let handle = ready(&store, "alpha").await;
+    assert!(started.elapsed() >= retry * (1 + 2 + 4));
+    assert_eq!(bodies(&handle, "alpha").await, ["one"]);
+    assert_eq!(store.namespace("alpha").broken(), None);
+    let health = store.health();
+    assert!(health.last_recovery.is_none() && health.set_aside.is_empty());
+}

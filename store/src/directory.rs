@@ -61,7 +61,7 @@ pub(crate) fn agree(layout: &Layout) -> Result<(), NotOpened> {
     for _ in 0..3 {
         let mut recorded = None;
         if files::present(&path)? {
-            let found = files::read_record(&path);
+            let found = files::read_record(&path)?;
             let found = found.iter().find(|(name, _)| name == "files");
             let found = found.map_or("", |(_, value)| value.as_str());
             recorded = [Files::Shared, Files::PerNamespace]

@@ -184,8 +184,16 @@ answer. The README has the types and an example. How it was decided:
   pauses that double from `retry` to 32 times that, because each look reads the whole file.
   It never looks again at a file that was found damaged and has not changed.
 - **Each question has a name**, `found_ms`, and an answer has to give it back. The question
-  gets a new name when the file, the problem or the snapshot to go back to is another one.
-  So nobody replaces a file by answering a question that was about an earlier one.
+  gets a new name when the file, what is in it, the problem or the snapshot to go back to is
+  another one. So nobody replaces a file by answering a question that was about an earlier
+  one. Whether something else was written into the file is judged by its length and time.
+- **A question and its answer never part.** If other processes still have the shared file
+  open, both stay until those have closed it, for as long as `open_wait`. If another process
+  has taken the namespace, or uses another engine, no choice helps: the question goes away
+  and whoever has answered hears why.
+- **Done means that the namespace can be used**, not only that the file opens. A fence after
+  an uncertain write, or a namespace that is switched off, is lifted then and not before, so
+  a request that fails brings nothing back.
 - **One answer at a time.** A second one hears `AlreadyAsked`. In the shared file every
   process has a question of its own; the first answer replaces the file, and the others
   find it sound and open it.
@@ -216,8 +224,12 @@ is a wipe, and a damaged history starts empty." `Registration::copies` has three
   history. Which of the two the clipboard uses is a question for the owner.
 - `Unclear` and `OtherEngine` ask a person here too. Nothing says that such a file is
   damaged, so nobody has decided that it may go.
+- A damaged database is replaced without a question once. If the new one is found damaged as
+  well, the disk is the problem and not the file, and a person is asked.
 - The copy before a new engine is still made, since it is what protects against an engine
-  that spoils the file. It is deleted as soon as the new engine has opened the database.
+  that spoils the file. It is deleted as soon as the new engine has opened the database, or at
+  once if it cannot be read. If the engine can read it and still fails on the database, it
+  stays while the person is asked, as something to go back to.
 - Snapshots from before the setting, and with `Never` the databases that were set aside,
   are deleted once the database is open.
 - Refused in the shared file: a snapshot there holds the data of all namespaces.

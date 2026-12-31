@@ -117,7 +117,7 @@ pub(crate) fn take(
     {
         return None;
     }
-    let made = make(layout, connection, keep, faults);
+    let made = kept_if_good(layout, make(layout, connection, keep, faults));
     drop(lock);
     let damaged = made.as_ref().err().and_then(EngineError::alarm);
     // Interrupted, and not failed. What the engine says about it is misleading:
@@ -166,6 +166,17 @@ fn make(
     Ok(finished)
 }
 
+/// An unfinished copy, or one that did not pass, is of no use to anybody. It
+/// takes space, and it holds what its owner may want to wipe.
+fn kept_if_good<T>(layout: &Layout, made: Result<T, EngineError>) -> Result<T, EngineError> {
+    if made.is_err()
+        && let Err(error) = discard(&layout.partial_snapshot())
+    {
+        tracing::warn!(%error, "an unfinished snapshot is left");
+    }
+    made
+}
+
 /// Give a verified copy its name, which says when its contents were current.
 fn publish(
     layout: &Layout,
@@ -201,10 +212,18 @@ fn expire(layout: &Layout, before_upgrade: bool, keep: usize) -> io::Result<()> 
 
 /// Copy the files of a database that nobody has open, byte for byte, and
 /// verify the copy. The original is not opened by this engine at all.
+///
+/// A namespace that may keep nothing has it too: otherwise nothing would protect
+/// it from an engine that spoils the file. `forget` deletes the copy as soon as
+/// the database is open.
 pub(crate) fn before_upgrade(layout: &Layout, version: &str) -> Result<PathBuf, EngineError> {
     files::private_directory(&layout.snapshots())?;
     let _lock = Lock::exclusive(&layout.snapshot_lock())?
         .ok_or_else(|| EngineError::Other("a snapshot is being taken".into()))?;
+    kept_if_good(layout, copy_files(layout, version))
+}
+
+fn copy_files(layout: &Layout, version: &str) -> Result<PathBuf, EngineError> {
     let main = layout.main();
     let partial = layout.partial_snapshot();
     discard(&partial)?;
@@ -279,7 +298,7 @@ fn write(layout: &Layout, record: &SnapshotRecord) {
 pub(crate) fn last(layout: &Layout) -> Option<SnapshotRecord> {
     let mut attempted_ms = None;
     let mut result = None;
-    for (name, value) in files::read_record(&layout.last_snapshot()) {
+    for (name, value) in files::read_record(&layout.last_snapshot()).ok()? {
         match name.as_str() {
             "attempted_ms" => attempted_ms = value.parse().ok(),
             "snapshot" => result = Some(Ok(PathBuf::from(value))),

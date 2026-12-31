@@ -327,8 +327,15 @@ async fn large_contents_go_where_the_database_goes() {
         (Copies::OnlyDamaged, None),
         (Copies::Never, None),
     ] {
-        for fault in [None, Some(Fault::RecoveryPanicsHalfway)] {
-            let case = format!("{copies:?} {request:?} {fault:?}");
+        for (wrong, fault) in ["missing", "a bad page"].into_iter().flat_map(|wrong| {
+            [
+                None,
+                Some(Fault::RecoveryPanicsBetweenFiles),
+                Some(Fault::RecoveryPanicsHalfway),
+            ]
+            .map(|fault| (wrong, fault))
+        }) {
+            let case = format!("{copies:?} {request:?} {wrong} {fault:?}");
             let root = tempfile::tempdir().unwrap();
             let own = || {
                 vec![
@@ -353,7 +360,15 @@ async fn large_contents_go_where_the_database_goes() {
             assert_eq!(large(&ready(&store, "alpha").await), ["digest"]);
 
             fault.into_iter().for_each(|fault| faults.once(fault));
-            std::fs::remove_file(main_file(root.path())).unwrap();
+            let main = main_file(root.path());
+            if wrong == "missing" {
+                // The log is left, and the process may die after that.
+                std::fs::remove_file(&main).unwrap();
+            } else {
+                let garbage = root.path().join("garbage");
+                std::fs::write(&garbage, "no database".repeat(1000)).unwrap();
+                std::fs::rename(&garbage, &main).unwrap();
+            }
             if let Some(request) = request {
                 let found = broken(&store, "alpha").await;
                 let done = answer(&store, "alpha", found.found_ms, request).await;
@@ -372,6 +387,15 @@ async fn large_contents_go_where_the_database_goes() {
             assert_eq!(set_aside.iter().filter(moved).count(), kept, "{case}");
             if kept == 1 {
                 let record = store.health().last_recovery.unwrap();
+                // One set with one name, and the report has all of it.
+                let first = record.moved_aside[0].display().to_string();
+                let name = first.trim_end_matches("-wal");
+                let mut reported = record.moved_aside.clone();
+                reported.sort();
+                assert_eq!(reported, set_aside, "{case}");
+                for path in &reported {
+                    assert!(path.display().to_string().starts_with(name), "{case}");
+                }
                 assert!(record.moved_aside.iter().any(|path| moved(&path)), "{case}");
                 // Whoever may keep nothing from now on loses that as well.
                 assert!(store.shutdown(SOON).await);
@@ -401,4 +425,72 @@ async fn large_contents_are_asked_for() {
     );
     let error = store.namespace("alpha").ready().err().unwrap();
     assert!(error.detail.contains("large contents"), "{error}");
+}
+
+/// A new engine first makes a copy. If it cannot read that, a person is asked,
+/// and the copy does not lie about until somebody answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_that_cannot_be_read_is_not_left() {
+    for copies in [Copies::Snapshots, Copies::OnlyDamaged, Copies::Never] {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let snapshots = root.path().join("snapshots");
+        let _ = std::fs::remove_dir_all(&snapshots);
+        let main = main_file(root.path());
+        damage_file(&main).unwrap();
+        std::fs::write(root.path().join("she3list.alpha.engine"), "version=0.7.0\n").unwrap();
+        let store = start(root.path(), alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::OtherEngine);
+        assert_eq!(holding(root.path(), SECRET), [main], "{copies:?}");
+        assert!(store.shutdown(SOON).await);
+        let left = std::fs::read_dir(&snapshots).unwrap();
+        let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["she3list.alpha.lock"], "{copies:?}");
+    }
+}
+
+/// The same with a snapshot that fails its check.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_snapshot_that_fails_is_not_left() {
+    let test = store::testing::TestStore::new(alpha(Copies::Snapshots));
+    let handle = ready(&test.store, "alpha").await;
+    add(&handle, "alpha", SECRET).await.unwrap();
+    test.faults.once(Fault::DamageSnapshot);
+    assert!(test.store.snapshot().await.result.is_err());
+    let main = test.store.health().files[0].path.clone();
+    let directory = main.parent().unwrap().join("snapshots");
+    let left = std::fs::read_dir(directory).unwrap();
+    let left = left.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    let left: Vec<_> = left.filter(|name| name.contains("partial")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// A disk on which even a new database is damaged. It is replaced once, and then
+/// a person is asked, instead of one empty file after the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_database_that_is_damaged_too_is_not_replaced() {
+    for copies in WITHOUT {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let faults = Faults::default();
+        faults.always(Fault::CheckErrs);
+        let store = Store::start(config(root.path()).with_faults(&faults), alpha(copies));
+        // Without their logs.
+        let set_aside = || {
+            let all = store.health().set_aside;
+            let log = |path: &&PathBuf| path.to_string_lossy().ends_with("-wal");
+            all.len() - all.iter().filter(log).count()
+        };
+        until("a person is asked, or it goes on", || {
+            store.namespace("alpha").broken().is_some() || set_aside() > 3
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::Damaged);
+        assert_eq!(set_aside(), usize::from(copies == Copies::OnlyDamaged));
+        faults.clear();
+        choose(&store, "alpha", Request::TryAgain).await;
+    }
 }

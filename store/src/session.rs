@@ -26,7 +26,7 @@ use std::{
 use store_logic::{
     lifecycle::Waiting,
     recovery::{
-        Action, Check, Chosen, Copies, EngineRule, MainFile, Request, Session, chosen_by,
+        Action, Check, Chosen, Copies, Damage, EngineRule, MainFile, Request, Session, chosen_by,
         engine_rule, on_damage, open_action,
     },
     snapshot::{Choice, Snapshot, Verdict, choose},
@@ -64,14 +64,14 @@ const CHOSEN: [(Request, &str); 2] = [
 impl RecoveryRecord {
     /// The report of a recovery that begins now, or goes on after the process
     /// that began it was killed.
-    fn begin(layout: &Layout, reason: &str) -> Self {
-        let mut record = Self::read_from(&layout.recovering()).unwrap_or_else(|| Self {
+    fn begin(layout: &Layout, reason: &str) -> io::Result<Self> {
+        let mut record = Self::read_from(&layout.recovering())?.unwrap_or_else(|| Self {
             reason: reason.to_owned(),
             ..Self::default()
         });
         record.at_ms = files::now_ms();
         record.last_write_ms = record.last_write_ms.max(last_write_ms(layout));
-        record
+        Ok(record)
     }
 
     /// Keep the report of a recovery that has not ended yet. If the process is
@@ -116,7 +116,7 @@ impl RecoveryRecord {
         }
         files::forget_move(&layout.main())?;
         let placed = |(name, _): &(String, String)| name == PLACING;
-        if files::read_record(&begun).iter().any(placed) {
+        if files::read_record(&begun)?.iter().any(placed) {
             fs::rename(&begun, layout.last_recovery())?;
         } else {
             // It ended before it had replaced anything, and the file is sound.
@@ -127,14 +127,16 @@ impl RecoveryRecord {
 
     /// The latest recovery, whichever process did it.
     pub(crate) fn read(layout: &Layout) -> Option<Self> {
-        Self::read_from(&layout.last_recovery())
+        Self::read_from(&layout.last_recovery()).ok().flatten()
     }
 
-    fn read_from(path: &Path) -> Option<Self> {
+    /// `None`: there is none, or it does not say when it was written.
+    fn read_from(path: &Path) -> io::Result<Option<Self>> {
         let mut record = Self::default();
-        for (name, value) in files::read_record(path) {
+        let mut at_ms = None;
+        for (name, value) in files::read_record(path)? {
             match name.as_str() {
-                "at_ms" => record.at_ms = value.parse().ok()?,
+                "at_ms" => at_ms = value.parse().ok(),
                 "reason" => record.reason = value,
                 "chosen" => {
                     let known = CHOSEN.iter().find(|(_, name)| *name == value);
@@ -148,7 +150,7 @@ impl RecoveryRecord {
                 _ => {}
             }
         }
-        (record.at_ms > 0).then_some(record)
+        Ok(at_ms.map(|at_ms| Self { at_ms, ..record }))
     }
 }
 
@@ -257,8 +259,9 @@ pub(crate) struct Finding {
 #[derive(Clone, Copy)]
 pub(crate) struct Wish {
     pub(crate) chosen: Chosen,
-    /// The file that the person was asked about. For another one it is void.
-    pub(crate) about: Option<(u64, u64)>,
+    /// The file that the person was asked about, as it was. For another one, or
+    /// for other contents, it is void.
+    pub(crate) about: Option<Mark>,
     /// Its owner keeps finding damage in this file that no check confirms.
     pub(crate) distrusted: bool,
 }
@@ -478,16 +481,16 @@ pub(crate) fn open(
     };
     let alone = session == Session::Exclusive;
     let main = layout.main();
-    let begun = RecoveryRecord::read_from(&layout.recovering()).filter(|_| alone);
+    let begun = if alone {
+        RecoveryRecord::read_from(&layout.recovering())?
+    } else {
+        None
+    };
     // A replacement that was begun is finished, unless the person has chosen
     // something else since.
     let unfinished = begun.as_ref().and_then(|begun| begun.chosen);
     let mut chosen = match (wish.chosen, unfinished) {
-        (Chosen::Restore | Chosen::Empty, _)
-            if wish.about == Mark::of(&main).map(|mark| mark.identity) =>
-        {
-            wish.chosen
-        }
+        (Chosen::Restore | Chosen::Empty, _) if wish.about == Mark::of(&main) => wish.chosen,
         (_, Some(request)) => chosen_by(request),
         (_, None) => Chosen::Nothing,
     };
@@ -498,12 +501,14 @@ pub(crate) fn open(
         (check, problem, why) = (Check::Unclear, Problem::OtherEngine, unread);
     }
     let mut refusals = 0;
-    let damage = on_damage(layout.copies);
+    let mut damage = on_damage(layout.copies);
     let ask = |problem, passing, why: String| NotOpened {
         finding: Some(Finding {
             problem,
             mark: Mark::of(&main),
             last_write_ms: RecoveryRecord::read_from(&layout.recovering())
+                .ok()
+                .flatten()
                 .and_then(|begun| begun.last_write_ms)
                 .max(last_write_ms(layout)),
             passing,
@@ -650,8 +655,9 @@ pub(crate) fn open(
                     let why = format!("{why}; the recovery could not be finished: {error}");
                     ask(problem, true, why)
                 })?;
-                // It was for the file that is gone now, and is not repeated.
-                chosen = Chosen::Nothing;
+                // It was for the file that is gone now, and is not repeated. If
+                // the new one is damaged as well, the file is not the problem.
+                (chosen, damage) = (Chosen::Nothing, Damage::Ask);
                 if done {
                     (check, distrusted, refusals) = (Check::NotDone, false, 0);
                 }
@@ -689,7 +695,7 @@ fn meet_engine(
     session: Session,
     version: &str,
 ) -> Result<Option<String>, NotOpened> {
-    let recorded = files::read_record(&layout.engine())
+    let recorded = files::read_record(&layout.engine())?
         .into_iter()
         .find(|(name, _)| name == "version")
         .map_or_else(|| "of unknown version".into(), |(_, value)| value);
@@ -822,7 +828,7 @@ pub(crate) fn pick(layout: &Layout) -> Result<Picked, EngineError> {
 /// The process may be killed at any moment. The next one finds what was chosen
 /// and the report of this one, and begins again.
 fn restore(layout: &Layout, reason: &str, faults: &Faults) -> Result<bool, EngineError> {
-    let mut record = RecoveryRecord::begin(layout, reason);
+    let mut record = RecoveryRecord::begin(layout, reason)?;
     let picked = pick(layout)?;
     let Some(snapshot) = picked.good else {
         if files::present(&layout.recovering())? {
@@ -836,10 +842,7 @@ fn restore(layout: &Layout, reason: &str, faults: &Faults) -> Result<bool, Engin
     record.chosen = Some(Request::RestoreSnapshot);
     clear_the_place(layout, &mut record, faults)?;
     for path in &picked.damaged {
-        files::move_aside(path, false, |moved| {
-            add_new(&mut record.bad_snapshots, moved);
-            record.keep(layout, false)
-        })?;
+        reject_snapshot(layout, &mut record, path)?;
     }
     record.restored_from_ms = Some(snapshot.taken_ms);
     record.at_ms = files::now_ms();
@@ -856,7 +859,7 @@ fn start_empty(
     asked: bool,
     faults: &Faults,
 ) -> Result<bool, EngineError> {
-    let mut record = RecoveryRecord::begin(layout, reason);
+    let mut record = RecoveryRecord::begin(layout, reason)?;
     record.chosen = asked.then_some(Request::StartEmpty);
     clear_the_place(layout, &mut record, faults)?;
     record.restored_from_ms = None;
@@ -878,14 +881,30 @@ fn clear_the_place(
     record.deleted |= layout.copies == Copies::Never;
     record.keep(layout, false)?;
     if layout.copies == Copies::Never {
-        files::delete(&layout.main(), contents_too)?;
+        files::delete(&layout.main(), contents_too, faults)?;
         return faults.fail(Fault::RecoveryPanicsHalfway);
     }
-    files::move_aside(&layout.main(), contents_too, |moved| {
+    files::move_aside(&layout.main(), contents_too, faults, |moved| {
         add_new(&mut record.moved_aside, moved);
         record.keep(layout, false)
     })?;
+    // Whoever began may have been killed before it had said what it moved.
+    for path in files::interrupted_moves(&layout.snapshots(), &layout.snapshot_prefix())? {
+        reject_snapshot(layout, record, &path)?;
+    }
     faults.fail(Fault::RecoveryPanicsHalfway)
+}
+
+/// Move a bad snapshot aside, and say so in the report.
+fn reject_snapshot(
+    layout: &Layout,
+    record: &mut RecoveryRecord,
+    snapshot: &Path,
+) -> io::Result<()> {
+    files::move_aside(snapshot, false, &Faults::default(), |moved| {
+        add_new(&mut record.bad_snapshots, moved);
+        record.keep(layout, false)
+    })
 }
 
 fn add_new(known: &mut Vec<PathBuf>, more: &[PathBuf]) {
@@ -920,4 +939,59 @@ fn put_in_place(layout: &Layout, snapshot: &Path) -> Result<(), EngineError> {
     files::rename_new(&draft, &layout.main())?;
     files::sync_directory(&layout.directory)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn layout(root: &Path) -> Layout {
+        Layout {
+            directory: root.to_owned(),
+            only: Some("alpha"),
+            copies: Copies::Snapshots,
+            with_contents: false,
+        }
+    }
+
+    /// What was chosen and moved is known even if the clock was not.
+    #[test]
+    fn a_report_without_a_clock_is_a_report() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let layout = layout(root.path());
+        let record = RecoveryRecord {
+            at_ms: 0,
+            chosen: Some(Request::StartEmpty),
+            ..RecoveryRecord::default()
+        };
+        record.keep(&layout, false)?;
+        assert_eq!(
+            RecoveryRecord::read_from(&layout.recovering())?,
+            Some(record)
+        );
+        Ok(())
+    }
+
+    /// If the report cannot be read now, it is not taken for an empty one.
+    #[test]
+    fn a_report_that_cannot_be_read_is_kept() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let layout = layout(root.path());
+        let record = RecoveryRecord {
+            at_ms: 1,
+            ..RecoveryRecord::default()
+        };
+        record.keep(&layout, true)?;
+        let mode =
+            |mode| fs::set_permissions(layout.recovering(), fs::Permissions::from_mode(mode));
+        mode(0o000)?;
+        let finished = RecoveryRecord::finish(&layout);
+        assert!(files::present(&layout.recovering())?, "it was deleted");
+        assert!(finished.is_err());
+        mode(0o600)?;
+        RecoveryRecord::finish(&layout)?;
+        assert_eq!(RecoveryRecord::read(&layout), Some(record));
+        Ok(())
+    }
 }

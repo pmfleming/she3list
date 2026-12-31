@@ -113,7 +113,9 @@ pub(crate) struct Asked {
     /// The writer has begun to carry it out. One that comes while the writer
     /// looks at the database without it has its turn after that.
     pub(crate) taken: bool,
-    index: usize,
+    since: Instant,
+    /// The namespace through which it came.
+    pub(crate) index: usize,
     reply: oneshot::Sender<Result<(), NotDone>>,
 }
 
@@ -351,6 +353,7 @@ impl Shared {
                     inner.asked = Some(Asked {
                         request,
                         taken: false,
+                        since: Instant::now(),
                         index,
                         reply,
                     });
@@ -397,7 +400,29 @@ impl Shared {
         }
     }
 
-    /// The database is open again, or cannot be opened after all.
+    /// The database is open, and every namespace in it that could be prepared is.
+    /// That is what somebody has asked for, if his own is one of them. If it may
+    /// become one at the next tick, he hears then.
+    pub(crate) fn settle_opened(&self) {
+        let result = {
+            let inner = self.inner();
+            let Some(asked) = &inner.asked else { return };
+            let slot = &inner.slots[asked.index];
+            match slot.core.state {
+                _ if lifecycle::usable(slot.core) => Ok(()),
+                State::Waiting(waiting)
+                    if waiting != Waiting::OwnedElsewhere
+                        && asked.since.elapsed() <= self.config.open_wait =>
+                {
+                    return;
+                }
+                _ => Err(slot.unavailable().into()),
+            }
+        };
+        self.settle(result);
+    }
+
+    /// Tell whoever has asked for something how it ended.
     pub(crate) fn settle(&self, result: Result<(), NotDone>) {
         let asked = self.inner().asked.take();
         if let Some(asked) = asked {
@@ -406,16 +431,12 @@ impl Shared {
         }
     }
 
-    /// Something else is in the way, and no choice helps with that.
-    pub(crate) fn settle_unavailable(&self) {
-        let error = {
-            let inner = self.inner();
-            let asked = inner.asked.as_ref();
-            asked.map(|asked| inner.slots[asked.index].unavailable())
-        };
-        if let Some(error) = error {
-            self.settle(Err(error.into()));
-        }
+    /// Whoever has asked for something has waited for others for as long as an
+    /// opening does.
+    pub(crate) fn overdue(&self) -> bool {
+        let inner = self.inner();
+        let asked = inner.asked.as_ref();
+        asked.is_some_and(|asked| asked.since.elapsed() > self.config.open_wait)
     }
 
     /// Wait until a person has chosen, `changed` says that the file is not the
