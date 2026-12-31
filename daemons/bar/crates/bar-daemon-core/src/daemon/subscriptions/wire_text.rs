@@ -1224,3 +1224,49 @@ async fn every_message_keeps_its_exact_text() {
         assert!(frozen.contains(&format!("\nevent {stream} ")), "{stream}");
     }
 }
+
+/// Every typed method, at each daemon that its declaration names. One that takes any
+/// parameters acts when it is sent, such as `powerSleep.suspend`; for these it is only
+/// looked up who would serve them.
+#[tokio::test]
+async fn a_daemon_answers_every_method_that_its_types_give_it() {
+    use crate::{api::Route, component::Component};
+    let unreadable = json!("text");
+    for component in Component::ALL {
+        let directory = tempfile::tempdir().unwrap();
+        let state = StateStore::for_component(component);
+        let api = ApiService::without_audio(
+            state.clone(),
+            Some(ActivityService::in_dir(state.clone(), directory.path()).await),
+            NotificationService::native(NotificationEngine::new(state.clone()).await),
+            MediaService::default(),
+            crate::brightness::BrightnessService::new(state.clone()),
+        );
+        let daemon = BarDaemon::new(api.serving(component), state.clone());
+        let socket = TestSocket::serve(Arc::new(TextService(Served(daemon)))).await;
+        let mut peer = Peer(socket.connect().await);
+        for method in bar_api::methods() {
+            let named = bar_api::method_sockets(method).contains(&component.name());
+            assert_eq!(state.owns_method(method), named, "{method}");
+            // The daemon keeps the operations of the battery itself.
+            let operation = method.starts_with("battery.operation.");
+            if !operation {
+                let served = Route::find(component, method).is_some();
+                assert_eq!(served, named, "{method} at {}", component.name());
+            }
+            // `location.` asks the system bus before it refuses.
+            let harmless = bar_api::check_params(method, unreadable.clone()).is_err()
+                && !method.starts_with("location.");
+            assert!(harmless || !operation, "{method}");
+            if harmless {
+                let reply = peer.call(method, unreadable.clone()).await;
+                let reply: Value = serde_json::from_str(&reply).unwrap();
+                assert_eq!(reply["ok"], false, "{method}: {reply}");
+                let unsupported = reply["error"]["code"] == "unsupported-method";
+                assert_eq!(unsupported, !named, "{method}: {reply}");
+            }
+        }
+        drop(peer);
+        socket.shutdown().await;
+    }
+}

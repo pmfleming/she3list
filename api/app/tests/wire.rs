@@ -136,6 +136,13 @@ fn an_older_caller_reads_a_newer_daemon() -> Result<(), WireError> {
 }
 
 /// What a caller writes is what the daemon reads.
+/// The table and the crate name the same socket.
+#[test]
+fn the_methods_are_tied_to_the_app_daemon() {
+    assert_eq!(methods::SOCKETS, [app_api::SOCKET]);
+    assert_eq!(app_api::SOCKET, "app-daemon");
+}
+
 #[test]
 fn the_example_of_every_method_is_a_call() -> Result<(), WireError> {
     fn call<C: Call>(params: Value) -> Result<(), WireError>

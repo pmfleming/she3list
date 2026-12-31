@@ -6,11 +6,11 @@
 use std::{any::TypeId, sync::LazyLock};
 
 use bar_api::{
-    API, Call, ClientMessage, ClientRequest, Component, NoParams, Publication, ServerMessage,
-    Snapshot, State, WireError, activity, displays,
+    API, Call, CallError, ClientMessage, ClientRequest, Component, NoParams, Publication,
+    ServerMessage, Snapshot, State, WireError, activity, check_params, displays,
     events::{self, Event},
     fixtures::FROZEN_TEXT,
-    method_entry, methods, notifications,
+    method_entry, method_example, method_sockets, methods, notifications,
     power::{battery, operations, profile, sleep},
     publication::project,
     read_body, read_result,
@@ -493,52 +493,27 @@ fn an_older_caller_reads_a_newer_daemon() -> Result<(), WireError> {
 
 #[test]
 fn the_example_of_every_method_is_a_call() {
-    macro_rules! examples {
-        ($($module:ident),+) => {
-            $(for method in $module::Method::ALL {
-                let example = method.example();
-                $module::Request::decode(method.name(), example.clone()).expect("a call");
-                let method = typed(method.name()).unwrap();
-                assert_eq!((method.call)(&example.to_string()).unwrap(), example);
-            })+
-        };
+    for name in methods() {
+        let example = method_example(name).expect(name);
+        check_params(name, example.clone()).expect(name);
+        let method = typed(name).expect(name);
+        let written = (method.call)(&example.to_string()).expect(name);
+        assert_eq!(written, example, "{name}");
     }
-    examples!(
-        snapshot,
-        status,
-        activity,
-        displays,
-        notifications,
-        battery,
-        operations,
-        profile,
-        sleep
-    );
+    assert_eq!(method_example("new.method"), None);
+    let unknown = check_params("new.method", json!({}));
+    assert!(matches!(unknown, Err(CallError::UnknownMethod)));
 }
 
 /// Each table says to the compiler who answers it, and [`Component`] says it to the daemons.
 #[test]
 fn a_method_is_tied_to_the_daemon_that_answers_it() {
-    macro_rules! ties {
-        ($($module:ident),+) => {
-            $(for method in $module::METHODS {
-                let owners = Component::ALL.iter().filter(|it| it.owns_method(method));
-                let owners: Vec<_> = owners.map(|it| it.name()).collect();
-                assert_eq!($module::SOCKETS, owners, "{method}");
-            })+
-        };
+    for name in methods() {
+        let owners = Component::ALL.iter().filter(|it| it.owns_method(name));
+        let owners: Vec<_> = owners.map(|it| it.name()).collect();
+        assert_eq!(method_sockets(name), owners, "{name}");
     }
-    ties!(
-        snapshot,
-        status,
-        activity,
-        displays,
-        notifications,
-        battery,
-        operations,
-        profile,
-        sleep
-    );
+    assert!(method_sockets("new.method").is_empty());
 }
 
 #[test]

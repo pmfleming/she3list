@@ -146,6 +146,13 @@ fn an_older_caller_reads_a_newer_daemon() -> Result<(), WireError> {
 }
 
 /// What a caller writes is what the daemon reads.
+/// The table and the crate name the same socket.
+#[test]
+fn the_methods_are_tied_to_the_clip_daemon() {
+    assert_eq!(methods::SOCKETS, [clip_api::SOCKET]);
+    assert_eq!(clip_api::SOCKET, "clip-daemon");
+}
+
 #[test]
 fn the_example_of_every_method_is_a_call() -> Result<(), WireError> {
     fn call<C: Call>(params: Value) -> Result<(), WireError>

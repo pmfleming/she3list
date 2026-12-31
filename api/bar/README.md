@@ -90,13 +90,14 @@ places, identifiers and times are made up.
 | `snapshot`, `events`, `stream`, `publication`, `replies`, `component` | all | what they share |
 
 A module has one `declare_api!` for what one part of its daemon answers, so `power` has four.
-In the daemon, the part implements `Handler`, `api.rs` sends the call there with `answer!`,
-and the codes and texts of refusals are in `protocol.rs` and `protocol/`.
+In the daemon, the part implements `Handler`, `api.rs` finds it with `Route` and sends the call
+there with `answer!`, and the codes and texts of refusals are in `protocol.rs` and `protocol/`.
 
 To move a slice: the types and the table here; a line in `states!` for each stream; the
 codes in `replies.rs`; the module in `modules!`; the methods in `typed!` of
 `tests/wire.rs`. A test fails for each of these that is forgotten. In the daemon, the entry in
-`protocol.rs` becomes `method_entry("…")`.
+`protocol.rs` becomes `method_entry("…")`, and a new table gets a line in `Route::find` of `api.rs`;
+a test sends every method to the daemons that its table names.
 
 ## The other small crates of `bar`
 

@@ -142,6 +142,28 @@ macro_rules! modules {
         pub fn method_policy(name: &str) -> Option<MethodPolicy> {
             None$(.or_else(|| $($module)::+::Method::parse(name)?.policy()))+
         }
+
+        /// The [`Target::SOCKET`] of each daemon that answers a method. Empty for a
+        /// method that is not declared here.
+        pub fn method_sockets(name: &str) -> &'static [&'static str] {
+            $(if $($module)::+::METHODS.contains(&name) {
+                return $($module)::+::SOCKETS;
+            })+
+            &[]
+        }
+
+        /// Parameters that a daemon can read. `None` for a method that is not declared here.
+        pub fn method_example(name: &str) -> Option<Value> {
+            None$(.or_else(|| Some($($module)::+::Method::parse(name)?.example())))+
+        }
+
+        /// Reads parameters as the daemon does, and does nothing with them.
+        pub fn check_params(name: &str, params: Value) -> Result<(), CallError> {
+            $(if $($module)::+::METHODS.contains(&name) {
+                return $($module)::+::Request::decode(name, params).map(drop);
+            })+
+            Err(CallError::UnknownMethod)
+        }
     };
 }
 
