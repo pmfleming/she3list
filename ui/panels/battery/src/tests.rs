@@ -1380,6 +1380,37 @@ fn a_number_stays_in_the_hand_while_the_service_is_away() {
     }
 }
 
+/// The reason for not sleeping is another one with each film, and the time that is left with
+/// each minute: a shell that runs for weeks does not keep them all.
+#[test]
+fn what_was_said_long_ago_is_forgotten() {
+    let mut desk = Desk::open();
+    desk.keys("f7");
+    let block = |app: &str, why: &str| Block {
+        app: letters(app),
+        why: letters(why),
+    };
+    for n in 0..1_200 {
+        let why = format!("Playing film {n}");
+        desk.change(|it| it.told.sleep.block = Some(block("Lantern", &why)));
+    }
+    let count = desk.look(|it| it.panel().words.count());
+    assert!(count < 1_100, "{count} texts");
+    // What is on the page and in the line is still there.
+    let names: Vec<String> = desk.look(|it| {
+        let view = it.engine().view();
+        let fields = view.fields.iter().map(|it| it.name);
+        let commands = view.commands.iter().map(|it| it.name);
+        let tabs = view.tabs.iter().map(|it| it.name);
+        let all = fields.chain(commands).chain(tabs);
+        all.map(|name| it.panel().words.text(name)).collect()
+    });
+    assert!(
+        names.len() > 8 && names.iter().all(|it| !it.is_empty()),
+        "{names:?}"
+    );
+}
+
 /// What is not known is no mistake of the owner.
 #[test]
 fn a_level_that_is_not_known_is_not_wrong() {

@@ -319,6 +319,7 @@ impl Battery {
         let rest = words.keep("the sentence at rest".into());
         let help = words.keep("the help of what is in the hand".into());
         let reads = words.keep("the help of a picture".into());
+        words.forget();
         let first = (Range::Hours, Period::Week);
         Self {
             model: Model::new(first.0, first.1),
