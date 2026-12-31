@@ -20,8 +20,12 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use crate::{
     Config,
     cli::LogsOptions,
+    daemon_secret::leftovers,
     log_store::{LogStore, Record},
-    test_support::workflows::{FakeNm, Outcome, isolated_on_bus},
+    test_support::{
+        bus::TestBus,
+        workflows::{FakeNm, Outcome, isolated_on_bus, isolated_with_buses},
+    },
 };
 
 #[test]
@@ -71,6 +75,46 @@ async fn start_ask_stop(config: Config) -> Result<()> {
 
     // A stop from before the start is not lost.
     crate::run(config, std::future::ready(())).await
+}
+
+/// The first daemon loses its bus for good, the second one is stopped on the next bus.
+#[test]
+fn nothing_of_one_run_is_left_for_the_next() -> Result<()> {
+    isolated_with_buses(
+        concat!(module_path!(), "::nothing_of_one_run_is_left_for_the_next"),
+        || {
+            let tokio = tokio::runtime::Handle::current();
+            let address = std::env::var("DBUS_SESSION_BUS_ADDRESS")?;
+            for loses_its_bus in [true, false] {
+                let bus = TestBus::at(&address)?;
+                let _fake = FakeNm::on_bus(&bus, [])?;
+                let (stop, stopped) = oneshot::channel::<()>();
+                let daemon = tokio.spawn(crate::run(Config::from_environment(), async {
+                    let _ = stopped.await;
+                }));
+                while !leftovers::is_settled() {
+                    ensure!(!daemon.is_finished(), "the daemon ended");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let left = leftovers::leave()?;
+                assert_eq!(leftovers::count(), [1; 4]);
+
+                let expected = if loses_its_bus {
+                    drop(bus);
+                    Some("the connection to the session bus is lost".to_owned())
+                } else {
+                    stop.send(()).ok().context("the daemon does not listen")?;
+                    None
+                };
+                let ended = async { tokio::time::timeout(Duration::from_secs(30), daemon).await };
+                let ended = tokio.block_on(ended).context("the daemon goes on")??;
+                assert_eq!(ended.err().map(|error| error.to_string()), expected);
+                assert_eq!(leftovers::count(), [0; 4]);
+                ensure!(left.is_retired(), "somebody still waits");
+            }
+            Ok(())
+        },
+    )
 }
 
 async fn ask<C: Call>(stream: &mut BufReader<UnixStream>, params: &C::Params) -> Result<C::Result>

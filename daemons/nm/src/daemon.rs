@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use nm_api::events::{CancellationEvent, Data};
 use nm_api::replies::{Cancelled, CancelledKind};
 use nm_api::{BUS_NAME, INTERFACE, OBJECT_PATH};
@@ -39,6 +39,7 @@ async fn run_until(config: Config, stop: impl Future<Output = ()>) -> Result<()>
     let interface =
         NmDaemonInterface::new(Arc::clone(&runtime), &tokio::runtime::Handle::current());
     let lanes = [&interface.requests, &interface.controls].map(Arc::clone);
+    let system = runtime.network_manager_connection();
     let served = async {
         let connection = zbus::connection::Builder::session()
             .name(BUS_NAME)
@@ -46,15 +47,18 @@ async fn run_until(config: Config, stop: impl Future<Output = ()>) -> Result<()>
             .build()
             .await
             .context("start nm-daemon D-Bus service")?;
-        let system = runtime.network_manager_connection();
         let agent = crate::daemon_secret::export_secret_agent(system.inner(), &runtime);
         serve(connection, &runtime, agent, stop).await
     }
     .await;
-    served.and(release(runtime, lanes).await)
+    let result = served.and(release(runtime, lanes).await);
+    // NetworkManager forgets the agent, and work that is late gets no answer any more.
+    let _ = system.inner().clone().close().await;
+    crate::daemon_secret::forget_all();
+    result
 }
 
-/// Serves until `stop` or the end of the socket listener. Every way out also ends
+/// Serves until `stop`, the end of the socket listener or that of the bus. Every way out also ends
 /// the watches and closes the connection; the first error is the one returned.
 async fn serve(
     connection: zbus::Connection,
@@ -80,6 +84,7 @@ async fn serve(
         Err(error) => Err(error),
     };
     owner_watch.abort();
+    let _ = owner_watch.await;
     result.and(disconnect(connection).await)
 }
 
@@ -93,17 +98,20 @@ async fn listen_until(
     let mut socket_task = tokio::spawn(socket::listen(connection.clone(), runtime_dir, async {
         let _ = stopped.await;
     }));
-    tokio::select! {
-        () = stop => {}
+    let ended = tokio::select! {
+        () = stop => Ok(()),
+        // A connection does not come back by itself. The next start makes a new one.
+        () = connection.closed() => Err(anyhow!("the connection to the session bus is lost")),
         result = &mut socket_task => {
             return result.context("join NM socket listener").and_then(|result| result);
         }
-    }
+    };
     let _ = socket_stop.send(());
-    socket_task
+    let closed = socket_task
         .await
         .context("join NM socket shutdown")
-        .and_then(|result| result)
+        .and_then(|result| result);
+    ended.and(closed)
 }
 
 async fn disconnect(connection: zbus::Connection) -> Result<()> {

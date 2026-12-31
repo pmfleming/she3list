@@ -11,7 +11,7 @@ static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 type Tickets = HashMap<String, Vec<Weak<AtomicBool>>>;
 static TICKETS: OnceLock<Mutex<Tickets>> = OnceLock::new();
 
-fn ticket(path: &str) -> Arc<AtomicBool> {
+pub(super) fn ticket(path: &str) -> Arc<AtomicBool> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let mut tickets = TICKETS
         .get_or_init(Default::default)
@@ -33,14 +33,27 @@ pub(super) fn invalidate(path: &str) {
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    for flag in tickets
-        .remove(path)
-        .into_iter()
-        .flatten()
-        .filter_map(|flag| flag.upgrade())
-    {
+    cancel(tickets.remove(path).into_iter().flatten());
+}
+
+pub(super) fn invalidate_all() {
+    let mut tickets = TICKETS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    cancel(tickets.drain().flat_map(|(_, flags)| flags));
+}
+
+fn cancel(flags: impl Iterator<Item = Weak<AtomicBool>>) {
+    for flag in flags.filter_map(|flag| flag.upgrade()) {
         flag.store(true, Ordering::Release);
     }
+}
+
+#[cfg(test)]
+pub(super) fn count() -> usize {
+    let tickets = TICKETS.get_or_init(Default::default).lock().unwrap();
+    tickets.values().map(Vec::len).sum()
 }
 
 #[cfg(test)]

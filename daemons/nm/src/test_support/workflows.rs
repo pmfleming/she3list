@@ -800,6 +800,17 @@ pub(crate) fn isolated_on_bus(
     isolated_at(name, bus.address(), || unreachable!("runs in the child"))
 }
 
+/// The same, but the test starts the bus itself, at `DBUS_SESSION_BUS_ADDRESS`, and can do
+/// so again after it has ended.
+pub(crate) fn isolated_with_buses(name: &str, run: impl FnOnce() -> Result<()>) -> Result<()> {
+    if is_child(name) {
+        return isolated_at(name, "", run);
+    }
+    let folder = tempfile::tempdir()?;
+    let address = format!("unix:path={}/bus", folder.path().display());
+    isolated_at(name, &address, || unreachable!("runs in the child"))
+}
+
 fn short(name: &str) -> &str {
     name.strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
         .unwrap_or(name)

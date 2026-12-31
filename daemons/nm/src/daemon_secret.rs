@@ -124,19 +124,31 @@ pub(crate) async fn export_secret_agent(
     Ok(())
 }
 
-fn change_network_manager_owner(runtime: &Arc<DaemonRuntime>, owner: Option<String>) {
-    let cancelled = with_pending_registry(|registry| {
+/// What is asked and handed over belongs to the process and not to a daemon in it: at the
+/// end of one, nothing stays for the next. The secrets go first.
+pub(crate) fn forget_all() {
+    session::clear(None);
+    for (_, sender) in retire_requests(None) {
+        let _ = sender.send(SecretResponse::cancelled());
+    }
+    persistence::invalidate_all();
+}
+
+/// Ends all requests, for another owner of NetworkManager's name.
+fn retire_requests(owner: Option<String>) -> Vec<(String, Sender<SecretResponse>)> {
+    with_pending_registry(|registry| {
         REGISTERED.store(false, Ordering::Release);
-        registry.nm_owner = owner.clone();
+        registry.nm_owner = owner;
         for (_, cancelled) in registry.inflight.drain() {
             cancelled.store(true, Ordering::Release);
         }
-        registry
-            .requests
-            .drain()
-            .map(|(id, entry)| (id, entry.sender))
-            .collect::<Vec<_>>()
-    });
+        let requests = registry.requests.drain();
+        requests.map(|(id, entry)| (id, entry.sender)).collect()
+    })
+}
+
+fn change_network_manager_owner(runtime: &Arc<DaemonRuntime>, owner: Option<String>) {
+    let cancelled = retire_requests(owner.clone());
     session::clear(None);
     runtime.network_manager_owner_changed(owner.as_deref());
     let weak = Arc::downgrade(runtime);
@@ -1237,6 +1249,79 @@ mod tests {
             hints: Vec::new(),
             secret_keys: vec!["psk".to_string()],
             flags: 0,
+        }
+    }
+}
+
+/// One of each that a daemon can leave behind in its process.
+#[cfg(test)]
+pub(crate) mod leftovers {
+    use super::{
+        Arc, AtomicBool, Ordering, OwnedObjectPath, PendingRegistration, PendingSecretRequest,
+        persistence, session, with_pending_registry,
+    };
+    use crate::nm::ConnectionSettings;
+    use crate::variant::value_map;
+
+    const PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/1";
+
+    pub(crate) struct Left {
+        request: PendingRegistration,
+        lookup: Arc<AtomicBool>,
+        save: Arc<AtomicBool>,
+    }
+
+    /// True once the daemon knows its NetworkManager, which ends what was before.
+    pub(crate) fn is_settled() -> bool {
+        with_pending_registry(|registry| registry.nm_owner.is_some())
+    }
+
+    pub(crate) fn leave() -> anyhow::Result<Left> {
+        let path = OwnedObjectPath::try_from(PROFILE)?;
+        let wifi = "802-11-wireless-security";
+        let request = Arc::new(PendingSecretRequest::new(path, wifi, Vec::new(), 0));
+        let (id, lookup) = (request.id.clone(), Arc::clone(&request.cancelled));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        with_pending_registry(|registry| {
+            registry
+                .inflight
+                .insert(request.key.clone(), lookup.clone());
+            registry.insert(request, Vec::new(), sender);
+        });
+        let settings = ConnectionSettings::from([
+            ("connection".into(), value_map([("uuid", "a-uuid".into())])?),
+            (
+                wifi.into(),
+                value_map([
+                    ("key-mgmt", "wpa-psk".into()),
+                    ("psk", "invented passphrase".into()),
+                ])?,
+            ),
+        ]);
+        session::stage(":1.1", PROFILE, &settings);
+        Ok(Left {
+            request: PendingRegistration {
+                request_id: id,
+                receiver,
+            },
+            lookup,
+            save: persistence::ticket(PROFILE),
+        })
+    }
+
+    /// Lookups, requests, handed over secrets and queued saves.
+    pub(crate) fn count() -> [usize; 4] {
+        let [lookups, requests] =
+            with_pending_registry(|it| [it.inflight.len(), it.requests.len()]);
+        [lookups, requests, session::count(), persistence::count()]
+    }
+
+    impl Left {
+        /// Who waited for them knows that they are over.
+        pub(crate) fn is_retired(&self) -> bool {
+            self.request.receiver.recv().is_ok_and(|it| it.cancelled)
+                && self.lookup.load(Ordering::Acquire)
+                && self.save.load(Ordering::Acquire)
         }
     }
 }

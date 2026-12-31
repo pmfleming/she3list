@@ -15,6 +15,15 @@ pub(crate) struct TestBus {
 
 impl TestBus {
     pub(crate) fn new() -> Result<Self> {
+        Self::listening(None)
+    }
+
+    /// At an address of the caller's, so that one bus can come after another.
+    pub(crate) fn at(address: &str) -> Result<Self> {
+        Self::listening(Some(address))
+    }
+
+    fn listening(address: Option<&str>) -> Result<Self> {
         let directory = std::env::temp_dir().join(format!(
             "nm-test-bus-{}-{}",
             std::process::id(),
@@ -29,9 +38,11 @@ impl TestBus {
         std::fs::set_permissions(&bus.directory, std::fs::Permissions::from_mode(0o700))?;
         // Nix sandboxes lack /etc/dbus-1/session.conf and /etc/machine-id.
         // No service directories: this bus cannot activate any host services.
-        let listen = bus
-            .directory
-            .to_string_lossy()
+        let listen = address
+            .map_or_else(
+                || format!("unix:tmpdir={}", bus.directory.display()),
+                str::to_owned,
+            )
             .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;");
@@ -40,7 +51,7 @@ impl TestBus {
             &config,
             format!(
                 r#"<busconfig>
-          <type>session</type><listen>unix:tmpdir={listen}</listen><auth>EXTERNAL</auth>
+          <type>session</type><listen>{listen}</listen><auth>EXTERNAL</auth>
           <policy context="default"><allow own="*"/><allow send_destination="*"/><allow receive_sender="*"/></policy>
         </busconfig>"#
             ),

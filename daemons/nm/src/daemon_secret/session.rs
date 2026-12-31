@@ -96,6 +96,11 @@ pub(super) fn take(
     })
 }
 
+#[cfg(test)]
+pub(super) fn count() -> usize {
+    access(|cache| cache.entries.len())
+}
+
 pub(super) fn clear(path: Option<&str>) {
     access(|cache| {
         cache
