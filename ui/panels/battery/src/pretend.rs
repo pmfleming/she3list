@@ -718,6 +718,8 @@ impl Pretend {
                 }
             }
             "no-limits" => pack.limits = None,
+            // The last word about the battery: the others are about a pack.
+            "no-packs" => battery.packs.clear(),
             "once" => pack.once = true,
             "paused" => pack.paused = true,
             "calibrates" => pack.calibrates = Some(Phase::Draining),
@@ -786,6 +788,8 @@ impl Pretend {
             }
             ("no-modes", _) => self.told.modes = None,
             ("no-idle", _) => self.told.dozes = false,
+            ("no-times", _) => self.told.idle = None,
+            ("no-reserve", _) => sleep.reserve = None,
             ("no-battery", _) => self.told.battery = None,
             ("no-hibernating", _) => sleep.hibernate = Can::No,
             ("asks", _) => sleep.hibernate = Can::Asks,

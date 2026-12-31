@@ -229,7 +229,7 @@ pub const SCENES: [&str; 53] = {
 };
 
 /// What the design does not have.
-const OTHERS: [Scene; 2] = [
+const OTHERS: [Scene; 9] = [
     ("pastunknown", BATTERY, Sheet::First, "no-history"),
     // A point for every quarter of an hour of seven days in use, as the daemon makes them.
     (
@@ -240,10 +240,35 @@ const OTHERS: [Scene; 2] = [
          -131:28,-127:85,-115:18,-111:95,-99:35,-95:80,-85:12,-81:100,-67:25;\
          -52:24,-48:90,-36:20,-33:75,-22:15,-18:96,-9:40,-6:88,0:68",
     ),
+    (
+        "overdue",
+        BATTERY,
+        Sheet::First,
+        "charge=1 flow=-60000 read=1",
+    ),
+    ("levelunknown", BATTERY, Sheet::Levels, "no-reserve"),
+    ("nopacks", BATTERY, Sheet::Health, "no-packs"),
+    ("nopacklevels", BATTERY, Sheet::Levels, "no-packs"),
+    (
+        "threepacks",
+        BATTERY,
+        Sheet::Health,
+        "two=24100/26000/19800/26000 two=24100/26000/19800/26000",
+    ),
+    ("timesunknown", SUSPENDS, Sheet::First, "no-times"),
+    ("pluggedfailed", SUSPENDS, Sheet::First, "idle=20+40/15+45"),
 ];
 
 /// The names of those.
-pub const MORE: [&str; 2] = [OTHERS[0].0, OTHERS[1].0];
+pub const MORE: [&str; OTHERS.len()] = {
+    let mut names = [""; OTHERS.len()];
+    let mut at = 0;
+    while at < OTHERS.len() {
+        names[at] = OTHERS[at].0;
+        at += 1;
+    }
+    names
+};
 
 /// Opens one of [`SCENES`] or of [`MORE`].
 ///
@@ -329,7 +354,7 @@ fn give(view: &mut View, news: Vec<News>, cx: &mut Context<View>) {
 /// What the owner has done to get there.
 fn goes_on(view: &mut View, scene: &str, words: &Words, cx: &mut Context<View>) {
     // The two numbers that are asked for.
-    let own = if scene == "timersfailed" {
+    let own = if scene.ends_with("failed") {
         "10 and 35"
     } else {
         "70 and 80"
@@ -355,13 +380,18 @@ fn goes_on(view: &mut View, scene: &str, words: &Words, cx: &mut Context<View>) 
             wish(view, Wish::Rest(Rest::Suspend), cx);
             answer(view, Reply::Unknown, cx);
         }
-        "timersfailed" => {
+        "timersfailed" | "pluggedfailed" => {
             let times = view.panel().model.times();
             if let Some(mut times) = times {
-                times.battery = Span {
+                let wanted = Span {
                     suspend: own[0],
                     more: own[1],
                 };
+                if scene == "timersfailed" {
+                    times.battery = wanted;
+                } else {
+                    times.plugged = wanted;
+                }
                 wish(view, Wish::Idle(times), cx);
                 answer(view, Reply::Refused, cx);
             }

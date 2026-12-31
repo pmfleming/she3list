@@ -90,6 +90,12 @@ These are not states of the design, but have a picture as well (`scenes::MORE`):
 |---|---|
 | `pastunknown` | The history did not come: it is not known, which is not "nothing recorded". |
 | `pastweek` | Seven days of use with a point for every quarter of an hour, 675 in all. |
+| `overdue` | It should have been empty by now, and no reading has said so yet: no way ahead is drawn. |
+| `levelunknown` | At which charge it hibernates is not known: "–", and it cannot be set. |
+| `nopacks`, `nopacklevels` | Nobody has told a pack, on *Health* and on *Levels*. |
+| `threepacks` | Two of three packs, and the line at the bottom says that there is one more. |
+| `timesunknown` | The idle times are not known. |
+| `pluggedfailed` | The idle times for plugged in were not saved, which stands red on their line. |
 
 ### The line over the list
 
