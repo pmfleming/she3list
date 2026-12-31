@@ -382,6 +382,7 @@ mod tests {
         #[test]
         fn a_method_without_policy_or_schemas_whose_result_is_the_whole_body() {
             assert_eq!(METHODS, &[Method::ALL[0].name()]);
+            assert_eq!(SOCKETS, &[TestDaemon::SOCKET]);
             assert_eq!(Method::Move.response_key(), "");
             assert_eq!(Method::Move.policy(), None);
             assert_eq!(Method::Move.stream(), Some("test.changed"));
@@ -401,8 +402,8 @@ mod tests {
             let std::task::Poll::Ready(Ok(body)) = Future::poll(call, &mut context) else {
                 panic!("nothing to wait for");
             };
-            let reply = crate::success(API, body).to_string();
-            let moved = read_result::<Move>(API, &reply).unwrap();
+            let reply = crate::success(TestDaemon::API, body).to_string();
+            let moved = read_result::<Move>(TestDaemon::API, &reply).unwrap();
             assert_eq!(moved, Moved { from: 1, to: 4 });
         }
     }
