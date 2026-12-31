@@ -3,7 +3,8 @@
 
 use super::field::{Address, Field, Mark, Value, Wording};
 use super::ids::{FieldId, Label, OptionId};
-use super::text::Text;
+use super::text::{Text, copy};
+
 use super::view::Chord;
 
 /// The colour of a sentence.
@@ -25,7 +26,7 @@ pub enum Tone {
 }
 
 /// The value of a field, ready to be put into words.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "desk", derive(Debug))]
 pub enum Spoken {
     /// Nothing to say.
@@ -44,8 +45,22 @@ pub enum Spoken {
     Words(Text),
 }
 
+impl Clone for Spoken {
+    fn clone(&self) -> Spoken {
+        match self {
+            Spoken::Nothing => Spoken::Nothing,
+            Spoken::Switch(on) => Spoken::Switch(*on),
+            Spoken::Named(l) => Spoken::Named(*l),
+            Spoken::Number(n, w) => Spoken::Number(*n, *w),
+            Spoken::Pair(a, b, w) => Spoken::Pair(*a, *b, *w),
+            Spoken::Address(parts) => Spoken::Address(*parts),
+            Spoken::Words(text) => Spoken::Words(copy(text)),
+        }
+    }
+}
+
 /// One sentence.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "desk", derive(Debug))]
 pub enum Say {
     /// A sentence or a name of the panel.
@@ -122,6 +137,59 @@ pub enum Say {
     TheirsKept,
     /// The log opens on this panel.
     LogOpens,
+}
+
+// Written out, as for values: the translator has no model for the clone of
+// an `Option`.
+impl Clone for Say {
+    fn clone(&self) -> Say {
+        match self {
+            Say::Own(l) => Say::Own(*l),
+            Say::Unchanged(l) => Say::Unchanged(*l),
+            Say::NotValid(l) => Say::NotValid(*l),
+            Say::NotSaved(l) => Say::NotSaved(*l),
+            Say::NotAvailable(l) => Say::NotAvailable(*l),
+            Say::Saving(l) => Say::Saving(*l),
+            Say::Saved { after, name } => Say::Saved {
+                after: *after,
+                name: *name,
+            },
+            Say::Became { after, name, value } => Say::Became {
+                after: *after,
+                name: *name,
+                value: value.clone(),
+            },
+            Say::Choosing { name, value } => Say::Choosing {
+                name: *name,
+                value: value.clone(),
+            },
+            Say::Flips { name, value } => Say::Flips {
+                name: *name,
+                value: value.clone(),
+            },
+            Say::HeldMark {
+                mark,
+                value,
+                wording,
+            } => Say::HeldMark {
+                mark: *mark,
+                value: *value,
+                wording: *wording,
+            },
+            Say::CommandKey { name, key } => Say::CommandKey {
+                name: *name,
+                key: *key,
+            },
+            Say::OpenThePage => Say::OpenThePage,
+            Say::NothingToChange => Say::NothingToChange,
+            Say::Copied => Say::Copied,
+            Say::UpToDate => Say::UpToDate,
+            Say::LookedAgain => Say::LookedAgain,
+            Say::StillLooking => Say::StillLooking,
+            Say::TheirsKept => Say::TheirsKept,
+            Say::LogOpens => Say::LogOpens,
+        }
+    }
 }
 
 /// A field that was left unchanged although it had been changed.

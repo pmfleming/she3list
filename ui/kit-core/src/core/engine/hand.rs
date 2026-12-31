@@ -3,6 +3,7 @@
 use super::{AWAY_PX, Effect, Engine, FieldId, Focus, Gesture, SPENT_MS, Say, Tone, Value};
 use crate::core::field::{Control, Mark, Zone, moved_pair};
 use crate::core::input::{Grip, Pointed, Spot, Target};
+use crate::core::plain::is;
 use crate::core::ruler::{clamp, even, nearest, place};
 use crate::core::view::{Chord, Role};
 
@@ -65,7 +66,7 @@ impl Engine {
 
     /// Opens a field unless it is open already.
     fn enter_once(&mut self, place: usize) {
-        if self.edit.is_none() || self.field != Some(place) {
+        if self.edit.is_none() || !is(self.field, place) {
             self.enter(place);
         }
     }
@@ -146,7 +147,7 @@ impl Engine {
     /// Opens a field that may be open already. The original then takes the
     /// present draft for the old value: question 14.
     fn enter_again(&mut self, place: usize, id: FieldId) {
-        if self.field == Some(place) && self.is_changed() && !self.asks() {
+        if is(self.field, place) && self.is_changed() && !self.asks() {
             self.tell(Effect::DraftLost(id));
         }
         self.enter(place);
@@ -284,7 +285,7 @@ impl Engine {
             return;
         }
         // The edit was saved or left meanwhile: question 15.
-        if self.edit.is_none() || self.field != Some(place) {
+        if self.edit.is_none() || !is(self.field, place) {
             return;
         }
         let new = match &f.control {
@@ -310,7 +311,8 @@ impl Engine {
             Control::Address { parts, .. } => {
                 let mut parts = *parts;
                 if let Some(p) = parts.get_mut(4) {
-                    *p = u32::try_from(grip.point.share(32)).ok();
+                    // Between 0 and 32.
+                    *p = Some(grip.point.share(32) as u32);
                 }
                 Value::Address(parts)
             }
@@ -370,7 +372,7 @@ impl Engine {
             return;
         };
         self.spent_until = self.now.saturating_add(SPENT_MS);
-        if g.stay || g.dead || self.edit.is_none() || self.field != Some(g.field) {
+        if g.stay || g.dead || self.edit.is_none() || !is(self.field, g.field) {
             return;
         }
         if g.away {
@@ -383,7 +385,7 @@ impl Engine {
         };
         if g.own && !acts && !self.is_changed() {
             self.edit = None;
-        } else if self.zone_at(g.field) != Some(Zone::Question) {
+        } else if !is(self.zone_at(g.field), Zone::Question) {
             self.save();
         }
     }

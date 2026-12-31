@@ -1,6 +1,7 @@
 //! Finding rows: which are shown, in which order, and how many.
 
 use super::ids::{KindId, RowId, StateId};
+use super::plain::{at, digit, is, is_small_letter};
 use super::text::{Text, index_of, is_space, same, stands_at};
 use super::view::Goto;
 
@@ -94,7 +95,7 @@ pub fn is_of(row: &Row, kind: KindId) -> bool {
 
 /// Is the row shown?
 pub fn is_shown(row: &Row, ask: Ask) -> bool {
-    if ask.keep == Some(row.id) {
+    if is(ask.keep, row.id) {
         return true;
     }
     let kind = match ask.only {
@@ -123,7 +124,7 @@ pub fn sift(rows: &mut [Row], ask: Ask) -> usize {
 
 /// A character that is part of a word, for the beginning of a word in a name.
 fn in_word(c: char) -> bool {
-    c.is_ascii_lowercase() || c.is_ascii_digit()
+    is_small_letter(c) || digit(c).is_some()
 }
 
 /// How well a name matches: 0 is best, 4 is not at all. `whole` is the whole
@@ -157,7 +158,7 @@ fn rank_of(row: &Row, whole: &[char], word: &[char]) -> u32 {
 
 /// The rank of a row in a search; without one all are the same.
 fn rank_in(row: &Row, whole: &[char], words: &[Text]) -> u32 {
-    match words.first() {
+    match words.get(0) {
         Some(first) => rank_of(row, whole, first),
         None => 0,
     }
@@ -179,41 +180,56 @@ pub fn whole_search(words: &[Text]) -> Text {
     out
 }
 
-/// Where a row goes in a list that is already in order: behind all that rank
-/// better, or as well and stood before it.
-fn slot(ranks: &[(u32, usize)], rank: (u32, usize)) -> usize {
-    let mut at = ranks.len();
-    while at > 0 {
-        match ranks.get(at.saturating_sub(1)) {
-            Some(r) if r.0 > rank.0 || (r.0 == rank.0 && r.1 > rank.1) => {
-                at = at.saturating_sub(1);
-            }
-            _ => return at,
-        }
-    }
-    at
+/// A rank, and the place in the panel's own order.
+type Rank = (u32, usize);
+
+/// Does the first come after the second?
+fn after(a: Rank, b: Rank) -> bool {
+    a.0 > b.0 || (a.0 == b.0 && a.1 > b.1)
 }
 
-/// The rows, best match first. Equal ones keep the panel's order. Without a
-/// search all of them stand in the panel's order.
-pub fn ranked(rows: &[Row], words: &[Text]) -> Vec<Row> {
+/// The rank of every row.
+fn ranks_of(rows: &[Row], words: &[Text]) -> Vec<Rank> {
     let whole = whole_search(words);
-    let mut out: Vec<Row> = Vec::new();
-    let mut ranks: Vec<(u32, usize)> = Vec::new();
+    let mut ranks: Vec<Rank> = Vec::new();
     let mut i = 0;
     while i < rows.len() {
         if let Some(r) = rows.get(i) {
-            let how = rank_in(r, &whole, words);
-            let rank = (how, r.place);
-            let at = slot(&ranks, rank);
-            if at <= out.len() && at <= ranks.len() {
-                out.insert(at, r.clone());
-                ranks.insert(at, rank);
-            }
+            ranks.push((rank_in(r, &whole, words), r.place));
         }
         i = i.saturating_add(1);
     }
-    out
+    ranks
+}
+
+/// Must the entries at `i` and before it change places?
+fn out_of_order(ranks: &[Rank], i: usize) -> bool {
+    match (at(ranks, i.saturating_sub(1)), at(ranks, i)) {
+        (Some(a), Some(b)) => after(a, b),
+        _ => false,
+    }
+}
+
+/// Moves the row at `from` up to where it belongs among those before it,
+/// which are in order already.
+fn move_up(rows: &mut [Row], ranks: &mut [Rank], from: usize) {
+    let mut i = from;
+    while i > 0 && i < rows.len() && i < ranks.len() && out_of_order(ranks, i) {
+        rows.swap(i, i.saturating_sub(1));
+        ranks.swap(i, i.saturating_sub(1));
+        i = i.saturating_sub(1);
+    }
+}
+
+/// Puts the rows in order, best match first. Equal ones keep the panel's
+/// order. Without a search all of them stand in the panel's order.
+pub fn rank(rows: &mut [Row], words: &[Text]) {
+    let mut ranks = ranks_of(rows, words);
+    let mut i = 0;
+    while i < rows.len() {
+        move_up(rows, &mut ranks, i);
+        i = i.saturating_add(1);
+    }
 }
 
 /// How many things and how many helper rows are shown under a heading.

@@ -13,6 +13,9 @@ pub const LEAST_MARK: u32 = 24;
 /// The space above and below a scroll mark, and beside the chosen line of a
 /// long list.
 pub const MARGIN: u32 = 4;
+/// Both of them.
+const BOTH_MARGINS: u32 = 8;
+
 /// The height of one line in a long list, with the space under it.
 pub const LINE: u32 = 36;
 /// How far the page scrolls by one press of page down.
@@ -55,12 +58,11 @@ pub struct ScrollMark {
 
 /// `a * b / c`, rounded down, never more than `most`.
 fn share(a: u32, b: u32, c: u32, most: u32) -> u32 {
-    let product = u64::from(a).saturating_mul(u64::from(b));
-    match product.checked_div(u64::from(c)) {
-        Some(n) => match u32::try_from(n) {
-            Ok(n) if n < most => n,
-            _ => most,
-        },
+    // Two such numbers cannot overflow; the way out is never taken.
+    let product = (a as u64).checked_mul(b as u64).unwrap_or(u64::MAX);
+    match product.checked_div(c as u64) {
+        Some(n) if n < (most as u64) => n as u32,
+        Some(_) => most,
         None => 0,
     }
 }
@@ -71,7 +73,7 @@ pub fn scroll_mark(window: u32, content: u32, scroll: u32) -> Option<ScrollMark>
     if window == 0 || content <= window.saturating_add(2) {
         return None;
     }
-    let track = window.saturating_sub(MARGIN.saturating_mul(2));
+    let track = window.saturating_sub(BOTH_MARGINS);
     let part = share(track, window, content, track);
     let length = if part < LEAST_MARK { LEAST_MARK } else { part };
     let free = track.saturating_sub(length);

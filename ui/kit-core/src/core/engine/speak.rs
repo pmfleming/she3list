@@ -121,7 +121,7 @@ impl Engine {
 
     /// The first save that is on its way.
     fn says_saving(&self) -> Option<Spoke> {
-        let mut name = match self.memory.busy.first() {
+        let mut name = match self.memory.busy.get(0) {
             Some(b) => Some(b.name),
             None => None,
         };
@@ -236,12 +236,8 @@ impl Engine {
         if said.is_none() {
             said = self.news();
         }
-        let pointed = match &self.pointed {
-            Some((say, tone)) => Some((Source::Pointed, say.clone(), *tone)),
-            None => None,
-        };
         if said.is_none() {
-            said = pointed.clone();
+            said = self.says_pointed();
         }
         if said.is_none() && !self.view.bar.holds {
             said = self.says_field();
@@ -250,11 +246,19 @@ impl Engine {
             // Something is running; nothing saved before covers it.
             return match said {
                 Some((Source::Refusal | Source::Wrong | Source::Pointed, _, _)) => said,
-                Some(_) => pointed,
+                Some(_) => self.says_pointed(),
                 None => None,
             };
         }
         said
+    }
+
+    /// What the pointer is on.
+    fn says_pointed(&self) -> Option<Spoke> {
+        match &self.pointed {
+            Some((say, tone)) => Some((Source::Pointed, say.clone(), *tone)),
+            None => None,
+        }
     }
 
     /// The field that has the marker.
@@ -529,13 +533,7 @@ fn arrows(control: &Control) -> (bool, bool) {
         } => match layout {
             Layout::Reel => (true, false),
             Layout::Line => (false, true),
-            Layout::Grid(n) => (
-                match usize::try_from(*n) {
-                    Ok(n) => n < options.len(),
-                    Err(_) => false,
-                },
-                true,
-            ),
+            Layout::Grid(n) => ((*n as usize) < options.len(), true),
         },
         Control::Own {
             up_down,

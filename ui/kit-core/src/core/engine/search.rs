@@ -1,8 +1,9 @@
 //! The search, the rows it finds, and choosing one.
 
 use super::{Effect, Engine, Focus, Left, RowId, Say, Selection, StateId, Text, Then, Tone};
-use crate::core::find::{Ask, ranked, sift};
-use crate::core::text::{same, words};
+use crate::core::find::{Ask, rank, sift};
+use crate::core::plain::is;
+use crate::core::text::{copy, same, words};
 
 impl Engine {
     /// Where "nothing found" leads back to.
@@ -26,7 +27,7 @@ impl Engine {
             (None, None) => self.home(),
         };
         // It is looked up again: the settings may have let something in.
-        if self.panel.nothing == Some(to) {
+        if is(self.panel.nothing, to) {
             self.home_after_nothing()
         } else {
             to
@@ -46,7 +47,7 @@ impl Engine {
             self.search_text = if rest {
                 Vec::new()
             } else {
-                self.memory.query.clone()
+                copy(&self.memory.query)
             };
             self.search_chosen = Selection::at(self.search_text.len());
         }
@@ -59,7 +60,7 @@ impl Engine {
             words(&self.memory.folded)
         };
         if self.panel.ranked {
-            self.view.rows = ranked(&self.view.rows, &looked_for);
+            rank(&mut self.view.rows, &looked_for);
         }
         let shown = sift(
             &mut self.view.rows,
@@ -141,7 +142,7 @@ impl Engine {
             self.memory.folded = Vec::new();
             self.memory.only = None;
         }
-        if self.panel.stays && self.memory.stays != Some(row) {
+        if self.panel.stays && !is(self.memory.stays, row) {
             self.memory.stays = Some(row);
             if self.memory.searching() {
                 self.sift(true);
@@ -214,7 +215,7 @@ impl Engine {
         }
         self.into_search();
         self.search_chosen = chosen.within(text.len());
-        self.search_text = text.clone();
+        self.search_text = copy(&text);
         self.memory.rest = false;
         self.memory.query = text;
         self.memory.folded = folded;
@@ -254,7 +255,7 @@ impl Engine {
                 .push(Then::SayNow(Say::Unchanged(l.name), Tone::Plain));
         }
         self.mark_search();
-        if self.panel.nothing == Some(self.state) {
+        if is(self.panel.nothing, self.state) {
             let had = self.memory.searching();
             self.todo.push(Then::SearchAgain { had });
             self.show(self.home_after_nothing());
@@ -298,7 +299,7 @@ impl Engine {
         }
         if let Some(first) = self.row_id(self.first_row()) {
             let best = self.panel.ranked && !self.memory.query.is_empty();
-            if self.selected_hidden() || (best && self.selected != Some(first)) {
+            if self.selected_hidden() || (best && !is(self.selected, first)) {
                 let to = self.focus;
                 self.pick_row(first, to);
             }

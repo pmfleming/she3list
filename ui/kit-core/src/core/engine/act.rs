@@ -5,6 +5,7 @@ use crate::core::field::{Field, Zone};
 use crate::core::find::Row;
 use crate::core::input::Act;
 use crate::core::memory::Owner;
+use crate::core::plain::is;
 use crate::core::view::{Command, Place, Service};
 
 impl Engine {
@@ -108,7 +109,7 @@ impl Engine {
             Act::Follow(view, bar) => self.follow(*view, bar),
             Act::Keep(row) => self.memory.stays = Some(row),
             Act::Again => {
-                if self.panel.nothing == Some(self.state) && self.memory.searching() {
+                if is(self.panel.nothing, self.state) && self.memory.searching() {
                     self.look_up();
                 }
             }
@@ -228,8 +229,8 @@ impl Engine {
     /// The open field, saved values, what is on its way, commands that hold
     /// and the choice of row stay.
     fn follow(&mut self, new: View, bar: bool) {
-        self.follow_rows(&new.rows);
-        self.follow_fields(&new.fields);
+        self.follow_rows(new.rows);
+        self.follow_fields(new.fields);
         self.follow_commands(&new.commands, bar);
         if bar {
             self.view.bar.says = new.bar.says;
@@ -243,29 +244,35 @@ impl Engine {
     }
 
     /// Rows with the same name take over how they are drawn now.
-    fn follow_rows(&mut self, new: &[Row]) {
+    fn follow_rows(&mut self, mut new: Vec<Row>) {
         let mut i = 0;
         while i < new.len() {
-            if let Some(n) = new.get(i) {
-                if let Some(place) = self.view.row_place(n.id) {
-                    if let Some(r) = self.view.rows.get_mut(place) {
-                        let (hidden, at) = (r.hidden, r.place);
-                        *r = n.clone();
-                        r.hidden = hidden;
-                        r.place = at;
-                    }
-                }
+            if let Some(n) = new.get_mut(i) {
+                self.follow_row(n);
             }
             i = i.saturating_add(1);
         }
     }
 
+    /// One row takes over how it is drawn now.
+    fn follow_row(&mut self, new: &mut Row) {
+        let Some(place) = self.view.row_place(new.id) else {
+            return;
+        };
+        if let Some(r) = self.view.rows.get_mut(place) {
+            let (hidden, at) = (r.hidden, r.place);
+            core::mem::swap(r, new);
+            r.hidden = hidden;
+            r.place = at;
+        }
+    }
+
     /// Fields on the page take over how they are drawn now, but for the one
     /// that has the marker and those with a saved value.
-    fn follow_fields(&mut self, new: &[Field]) {
+    fn follow_fields(&mut self, mut new: Vec<Field>) {
         let mut i = 0;
         while i < new.len() {
-            if let Some(n) = new.get(i) {
+            if let Some(n) = new.get_mut(i) {
                 if n.zone != Zone::Question {
                     if let Some(place) = self.view.field_place(n.id, false) {
                         self.follow_field(place, n);
@@ -277,8 +284,8 @@ impl Engine {
     }
 
     /// One field takes over how it is drawn now.
-    fn follow_field(&mut self, place: usize, new: &Field) {
-        let marked = self.focus == Focus::Field && self.field == Some(place);
+    fn follow_field(&mut self, place: usize, new: &mut Field) {
+        let marked = self.focus == Focus::Field && is(self.field, place);
         let saved = self.memory.value(self.owner(), new.id).is_some();
         if marked || saved {
             return;
@@ -287,7 +294,8 @@ impl Engine {
             let held = f.control.held();
             let (saving, waits, fresh) = (f.saving, f.waits, f.fresh);
             let good = f.good.take();
-            *f = new.clone();
+            core::mem::swap(f, new);
+
             f.control.hold(held);
             f.saving = saving;
             f.waits = waits;

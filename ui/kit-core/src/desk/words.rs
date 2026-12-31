@@ -41,7 +41,11 @@ pub fn value<T: Texts>(texts: &T, spoken: &Spoken) -> String {
         Spoken::Named(name) => texts.text(*name),
         Spoken::Number(n, wording) => number(texts, *n, *wording),
         Spoken::Pair(a, b, wording) => {
-            format!("{} to {}", number(texts, *a, *wording), number(texts, *b, *wording))
+            format!(
+                "{} to {}",
+                number(texts, *a, *wording),
+                number(texts, *b, *wording)
+            )
         }
         Spoken::Address(parts) => {
             let mut out = String::new();
@@ -89,7 +93,10 @@ pub fn sentence<T: Texts>(texts: &T, say: &Say) -> String {
         Say::NotSaved(l) => format!("{} not saved", name(l)),
         Say::NotAvailable(l) => format!("{} is not available", name(l)),
         Say::Saving(l) => format!("Saving {}", name(l)),
-        Say::Saved { after: left, name: l } => format!("{}{} saved", after(left), name(l)),
+        Say::Saved {
+            after: left,
+            name: l,
+        } => format!("{}{} saved", after(left), name(l)),
         Say::Became {
             after: left,
             name: l,

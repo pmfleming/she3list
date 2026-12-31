@@ -4,9 +4,10 @@ use super::{
     Carried, Edit, Effect, Engine, FieldId, FieldKey, Focus, Goto, Label, Left, SAVE_MS, Say,
     Selection, StateId, Text, Then, Tone, Value,
 };
-use crate::core::field::{Control, Took, Zone};
+use crate::core::field::{Control, Took, Zone, copied};
 use crate::core::ids::{KindId, OptionId};
 use crate::core::memory::OnItsWay;
+use crate::core::plain::is;
 use crate::core::say::spoken;
 
 impl Engine {
@@ -45,7 +46,7 @@ impl Engine {
         if !self.is_ready(place) {
             return false;
         }
-        if self.edit.is_some() && self.field != Some(place) {
+        if self.edit.is_some() && !is(self.field, place) {
             self.leave();
         }
         self.focus = Focus::Field;
@@ -169,7 +170,7 @@ impl Engine {
             _ => return,
         };
         self.put(place, now);
-        if self.zone_at(place) != Some(Zone::Question) {
+        if !is(self.zone_at(place), Zone::Question) {
             self.commit(place);
         }
     }
@@ -244,7 +245,7 @@ impl Engine {
         if !acts {
             self.memory.keep(owner, id, value.clone());
         }
-        if self.in_settings() && self.panel.only == Some(id) {
+        if self.in_settings() && is(self.panel.only, id) {
             self.memory.only = shown_kind(&value);
             self.sift(true);
         }
@@ -432,7 +433,7 @@ impl Engine {
             name: f.name,
             draft: f.control.value(),
             before: edit.before.clone(),
-            good: f.good.clone(),
+            good: copied(&f.good),
             held: f.control.held(),
             fresh: f.fresh && chosen.is_none(),
             mixed: f.mixed,
@@ -451,12 +452,17 @@ impl Engine {
         if let Some(e) = &mut self.edit {
             e.before = c.before.clone();
         }
-        if !c.mixed && self.value_at(place) != Some(c.draft.clone()) {
+        let differs = match self.value_at(place) {
+            Some(v) => v != c.draft,
+            None => false,
+        };
+        if differs && !c.mixed {
             self.put(place, c.draft.clone());
         }
+
         if let Some(f) = self.view.fields.get_mut(place) {
             if c.good.is_some() {
-                f.good = c.good.clone();
+                f.good = copied(&c.good);
             }
             f.control.hold(c.held);
             f.fresh = c.fresh;

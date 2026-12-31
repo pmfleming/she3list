@@ -1,8 +1,9 @@
 //! Running commands, by key, by Enter or by hand.
 
 use super::{Effect, Engine, Focus, Goto, Label, Left, Say, StateId, Then, Tone};
-use crate::core::field::{Control, Zone, wrong_part};
+use crate::core::field::{Control, Zone, copied, wrong_part};
 use crate::core::ids::CommandId;
+use crate::core::plain::{at, is};
 use crate::core::view::{Chord, Place, Role};
 
 /// Something a key can reach.
@@ -156,7 +157,7 @@ impl Engine {
 
     /// Runs the command at a place.
     pub(super) fn run_command(&mut self, place: usize) {
-        let Some(c) = self.view.commands.get(place).copied() else {
+        let Some(c) = at(&self.view.commands, place) else {
             return;
         };
         match c.role {
@@ -294,7 +295,7 @@ impl Engine {
                 on = h.on;
             }
         }
-        if self.asks() && self.field_id() != Some(field) {
+        if self.asks() && !is(self.field_id(), field) {
             if let Some(f) = self.view.field_place(field, true) {
                 self.enter(f);
             }
@@ -404,7 +405,8 @@ impl Engine {
         };
         let wanted = match self.view.fields.get(place) {
             Some(f) => match &f.failed {
-                Some(failed) => failed.wanted.clone(),
+                Some(failed) => copied(&failed.wanted),
+
                 None => None,
             },
             None => None,
@@ -480,7 +482,7 @@ impl Engine {
 
     /// Opens a tab, or says why it sleeps.
     pub(super) fn open_tab(&mut self, place: usize) {
-        let Some(t) = self.view.tabs.get(place).copied() else {
+        let Some(t) = at(&self.view.tabs, place) else {
             return;
         };
         if t.asleep.is_some() {
@@ -528,7 +530,7 @@ impl Engine {
                         why = t.asleep;
                     }
                 } else if seen {
-                    if self.view.open_tab == Some(t.id) {
+                    if is(self.view.open_tab, t.id) {
                         on = Some(awake.len());
                     }
                     awake.push(i);
@@ -558,7 +560,7 @@ impl Engine {
             (Some(0), false) => last,
             (Some(n), false) => n.saturating_sub(1),
         };
-        if let Some(place) = awake.get(next).copied() {
+        if let Some(place) = at(&awake, next) {
             self.open_tab(place);
         }
     }

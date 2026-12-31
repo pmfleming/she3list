@@ -8,7 +8,7 @@ use super::say::Tone;
 use super::text::Text;
 
 /// The key a command wears.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 #[cfg_attr(feature = "desk", derive(Debug))]
 pub enum Chord {
     /// Alt and this character, lower case.
@@ -28,6 +28,25 @@ pub enum Chord {
     /// None; it is reached by hand or as the primary.
     None,
 }
+
+// Written out: the translator has a model for comparing two characters, but
+// not for the comparison that `derive` makes.
+impl PartialEq for Chord {
+    fn eq(&self, other: &Chord) -> bool {
+        match (*self, *other) {
+            (Chord::Alt(a), Chord::Alt(b)) | (Chord::Ctrl(a), Chord::Ctrl(b)) => a == b,
+            (Chord::F(a), Chord::F(b)) => a == b,
+            (Chord::Del, Chord::Del)
+            | (Chord::Enter, Chord::Enter)
+            | (Chord::Esc, Chord::Esc)
+            | (Chord::AltEnter, Chord::AltEnter)
+            | (Chord::None, Chord::None) => true,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Chord {}
 
 /// Where a command leads.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -362,7 +381,7 @@ impl Panel {
 
     /// The first state.
     pub fn home(&self) -> Option<StateId> {
-        match self.states.first() {
+        match self.states.get(0) {
             Some(s) => Some(s.id),
             None => None,
         }

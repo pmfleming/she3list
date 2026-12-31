@@ -1,8 +1,9 @@
 //! The fields: what a field holds, and what its keys do while it is edited.
 
 use super::ids::{FieldId, Label, OptionId, StateId, TabId};
+use super::plain::{alike, at as entry, times};
 use super::ruler::{Stop, clamp};
-use super::text::{Selection, Text, same};
+use super::text::{Selection, Text, copy, same};
 
 /// One option of a choice.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -149,7 +150,6 @@ pub enum Control {
 }
 
 /// The value of a field, apart from how the field looks.
-#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "desk", derive(Debug))]
 pub enum Value {
     /// Of a switch.
@@ -168,6 +168,61 @@ pub enum Value {
     Words(Text),
     /// Of the panel's own picture.
     Own(Text),
+}
+
+/// Are the two addresses the same?
+fn same_address(a: &Address, b: &Address) -> bool {
+    let mut i = 0;
+    while i < 5 {
+        if !alike(part_at(a, i), part_at(b, i)) {
+            return false;
+        }
+        i = i.saturating_add(1);
+    }
+    true
+}
+
+// Written out, because the translator has no model for copying and comparing
+// an `Option` or a character.
+impl Clone for Value {
+    fn clone(&self) -> Value {
+        match self {
+            Value::Switch(on) => Value::Switch(*on),
+            Value::Pick(id) => Value::Pick(*id),
+            Value::Amount(n) => Value::Amount(*n),
+            Value::Number(n) => Value::Number(*n),
+            Value::Pair(a, b) => Value::Pair(*a, *b),
+            Value::Address(parts) => Value::Address(*parts),
+            Value::Words(text) => Value::Words(copy(text)),
+            Value::Own(value) => Value::Own(copy(value)),
+        }
+    }
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Value) -> bool {
+        match (self, other) {
+            (Value::Switch(a), Value::Switch(b)) => *a == *b,
+            (Value::Pick(a), Value::Pick(b)) => alike(*a, *b),
+            (Value::Amount(a), Value::Amount(b)) => *a == *b,
+            (Value::Number(a), Value::Number(b)) => alike(*a, *b),
+            (Value::Pair(a, b), Value::Pair(c, d)) => *a == *c && *b == *d,
+            (Value::Address(a), Value::Address(b)) => same_address(a, b),
+            (Value::Words(a), Value::Words(b)) => same(a, b),
+            (Value::Own(a), Value::Own(b)) => same(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Value {}
+
+/// A copy of a value that may be missing.
+pub fn copied(value: &Option<Value>) -> Option<Value> {
+    match value {
+        Some(v) => Some(v.clone()),
+        None => None,
+    }
 }
 
 /// The keys a field can answer to.
@@ -238,14 +293,12 @@ fn first_digits(n: i64, highest: i64) -> i64 {
 /// A digit typed after a number, or in its place. Four characters at most, a
 /// minus sign counts as one.
 pub fn typed_number(old: Option<i64>, fresh: bool, digit: u32) -> i64 {
-    let digit = i64::from(digit);
+    let digit = digit as i64;
     match old {
-        Some(n) if !fresh && n > 0 => {
-            first_digits(n.saturating_mul(10).saturating_add(digit), 9999)
-        }
+        Some(n) if !fresh && n > 0 => first_digits(times(n, 10).saturating_add(digit), 9999),
         Some(n) if !fresh && n < 0 => {
-            let size = n.saturating_neg();
-            first_digits(size.saturating_mul(10).saturating_add(digit), 999).saturating_neg()
+            let size = 0_i64.saturating_sub(n);
+            0_i64.saturating_sub(first_digits(times(size, 10).saturating_add(digit), 999))
         }
         _ => digit,
     }
@@ -263,11 +316,8 @@ pub fn shorter_number(old: Option<i64>) -> Option<i64> {
 fn typed_part(old: Option<u32>, fresh: bool, digit: u32) -> u32 {
     match old {
         Some(n) if !fresh && n > 0 => {
-            let mut n = n.saturating_mul(10).saturating_add(digit);
-            while n > 9999 {
-                n = n.checked_div(10).unwrap_or(0);
-            }
-            n
+            let more = times(n as i64, 10).saturating_add(digit as i64);
+            first_digits(more, 9999) as u32
         }
         _ => digit,
     }
@@ -349,7 +399,7 @@ fn next_option(
     let open = awake(options);
     let columns = match layout {
         Layout::Grid(n) => {
-            let n = usize::try_from(n).unwrap_or(usize::MAX);
+            let n = n as usize;
             if n > 0 && n < open.len() { n } else { 0 }
         }
         _ => 0,
@@ -372,7 +422,7 @@ fn next_option(
         None => None,
     };
     let Some(at) = at else {
-        return Some(open.first().copied());
+        return Some(entry(&open, 0));
     };
     let to = if forward {
         at.checked_add(by)
@@ -380,12 +430,12 @@ fn next_option(
         at.checked_sub(by)
     };
     let next = match to {
-        Some(to) => open.get(to).copied(),
+        Some(to) => entry(&open, to),
         None => None,
     };
     Some(match next {
         Some(id) => Some(id),
-        None => open.get(at).copied(),
+        None => entry(&open, at),
     })
 }
 
@@ -493,7 +543,13 @@ impl Control {
                 Mark::Lower => 0,
                 Mark::Upper => 1,
             },
-            Control::Address { held, .. } => u32::try_from(*held).unwrap_or(0),
+            Control::Address { held, .. } => {
+                if *held < 4 {
+                    *held as u32
+                } else {
+                    4
+                }
+            }
             Control::Own { held, .. } => *held,
             _ => 0,
         }
@@ -506,10 +562,7 @@ impl Control {
                 *held = if part == 0 { Mark::Lower } else { Mark::Upper };
             }
             Control::Address { held, moved_on, .. } => {
-                *held = match usize::try_from(part) {
-                    Ok(p) if p < 4 => p,
-                    _ => 4,
-                };
+                *held = if part < 4 { part as usize } else { 4 };
                 *moved_on = false;
             }
             Control::Own { held, .. } => *held = part,
@@ -548,7 +601,7 @@ impl Control {
                 } else {
                     *big
                 };
-                let by = step.saturating_mul(many);
+                let by = times(*step, many);
                 let to = match key {
                     FieldKey::Home => *min,
                     FieldKey::End => *max,
@@ -565,7 +618,7 @@ impl Control {
                 max,
                 step,
             } => {
-                let by = if shift { step.saturating_mul(5) } else { *step };
+                let by = if shift { times(*step, 5) } else { *step };
                 let now = value.unwrap_or(0);
                 *value = match key {
                     FieldKey::Right | FieldKey::Up => {
@@ -651,7 +704,7 @@ fn address_key(
     *moved_on = false;
     let at = if *held > 4 { 4 } else { *held };
     let old = part_at(parts, at);
-    let limit = i64::from(part_limit(at));
+    let limit = part_limit(at) as i64;
     let new = match key {
         FieldKey::Dot | FieldKey::Slash => {
             if !was_moved {
@@ -676,13 +729,13 @@ fn address_key(
         }
         FieldKey::Up | FieldKey::Down => {
             let by = if shift { 10 } else { 1 };
-            let now = i64::from(old.unwrap_or(0));
+            let now = old.unwrap_or(0) as i64;
             let to = if key == FieldKey::Up {
                 now.saturating_add(by)
             } else {
                 now.saturating_sub(by)
             };
-            u32::try_from(clamp(to, 0, limit)).ok()
+            Some(clamp(to, 0, limit) as u32)
         }
         FieldKey::Digit(d) => {
             let was = *fresh;

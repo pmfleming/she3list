@@ -37,7 +37,11 @@ impl Names {
         &self.list[id as usize]
     }
     fn some(&mut self, name: &str) -> Option<u32> {
-        if name.is_empty() { None } else { Some(self.id(name)) }
+        if name.is_empty() {
+            None
+        } else {
+            Some(self.id(name))
+        }
     }
     fn label(&mut self, name: &str) -> Option<Label> {
         self.some(name).map(Label)
@@ -172,8 +176,11 @@ impl Trace {
         let mut all = source.lines();
         while let Some(line) = all.next() {
             if let Some(n) = line.strip_prefix("V|") {
-                let body: Vec<Vec<String>> =
-                    all.by_ref().take_while(|l| *l != "end").map(cells).collect();
+                let body: Vec<Vec<String>> = all
+                    .by_ref()
+                    .take_while(|l| *l != "end")
+                    .map(cells)
+                    .collect();
                 let n: u32 = n.parse().unwrap();
                 let own = body.iter().filter(|c| c[0] == "head").map(|c| c[1].clone());
                 heads.insert(n, own.collect());
@@ -241,7 +248,11 @@ fn control(names: &mut Names, kind: &str, d: &[String]) -> Control {
                 ("G", n) => Layout::Grid(n.parse().unwrap()),
                 _ => Layout::Line,
             },
-            chosen: if d[1] == "\u{1}" { None } else { Some(OptionId(names.id(&d[1]))) },
+            chosen: if d[1] == "\u{1}" {
+                None
+            } else {
+                Some(OptionId(names.id(&d[1])))
+            },
             options: d[2]
                 .split(',')
                 .map(|o| {
@@ -274,7 +285,11 @@ fn control(names: &mut Names, kind: &str, d: &[String]) -> Control {
             min: int(&d[2]),
             max: int(&d[3]),
             gap: int(&d[4]),
-            held: if d[5] == "a" { Mark::Lower } else { Mark::Upper },
+            held: if d[5] == "a" {
+                Mark::Lower
+            } else {
+                Mark::Upper
+            },
             stops: stops(&d[6]),
         },
         "ip" => Control::Address {
@@ -397,7 +412,11 @@ fn view(names: &mut Names, body: &[Vec<String>]) -> View {
                 id: RowId(names.id(&c[1])),
                 name: text(&c[2]),
                 text: text(&c[3]),
-                words: c[4].split(' ').filter(|w| !w.is_empty()).map(text).collect(),
+                words: c[4]
+                    .split(' ')
+                    .filter(|w| !w.is_empty())
+                    .map(text)
+                    .collect(),
                 kinds: c[5]
                     .split(' ')
                     .filter(|w| !w.is_empty())
@@ -578,13 +597,30 @@ pub fn look(names: &Names, heads: &[String], e: &Engine) -> BTreeMap<String, Str
         },
     );
     put("shut", bit(e.is_shut()));
-    put("sel", e.selected().map(|r| names.name(r.0)).unwrap_or("-").into());
-    let rows: Vec<&str> =
-        v.rows.iter().filter(|r| !r.hidden).map(|r| names.name(r.id.0)).collect();
+    put(
+        "sel",
+        e.selected().map(|r| names.name(r.0)).unwrap_or("-").into(),
+    );
+    let rows: Vec<&str> = v
+        .rows
+        .iter()
+        .filter(|r| !r.hidden)
+        .map(|r| names.name(r.id.0))
+        .collect();
     put("rows", rows.join(","));
-    put("tab", v.open_tab.map(|t| names.name(t.0)).unwrap_or("-").into());
+    put(
+        "tab",
+        v.open_tab.map(|t| names.name(t.0)).unwrap_or("-").into(),
+    );
     let (search, chosen) = e.search();
-    put("q", if v.search.is_some() { string(search) } else { "-".into() });
+    put(
+        "q",
+        if v.search.is_some() {
+            string(search)
+        } else {
+            "-".into()
+        },
+    );
     put(
         "caret",
         match (e.focus(), e.edit().and(e.marked()).map(|f| &f.control)) {
@@ -614,7 +650,10 @@ pub fn look(names: &Names, heads: &[String], e: &Engine) -> BTreeMap<String, Str
         );
     }
     let line = e.line();
-    let left = e.seconds_left().map(|n| n.to_string()).unwrap_or("-".into());
+    let left = e
+        .seconds_left()
+        .map(|n| n.to_string())
+        .unwrap_or("-".into());
     let mut says = words::sentence(names, &line.say).replace('\u{2}', &left);
     if let Some(total) = says.strip_prefix('\u{3}') {
         let n: usize = total.split(' ').next().unwrap().parse().unwrap();
@@ -658,10 +697,17 @@ pub fn look(names: &Names, heads: &[String], e: &Engine) -> BTreeMap<String, Str
         Some(Goto::Back) => "back".into(),
         None => String::new(),
     };
-    put("f5", format!("{} {to}", if f5.asleep { "off" } else { "on" }));
+    put(
+        "f5",
+        format!("{} {to}", if f5.asleep { "off" } else { "on" }),
+    );
     put("lit", bit(e.keys_are_lit()));
-    let marks: Vec<&str> =
-        v.tabs.iter().filter(|t| e.tab_is_marked(t.id)).map(|t| names.name(t.id.0)).collect();
+    let marks: Vec<&str> = v
+        .tabs
+        .iter()
+        .filter(|t| e.tab_is_marked(t.id))
+        .map(|t| names.name(t.id.0))
+        .collect();
     put("marks", marks.join(","));
     let held: Vec<String> = v
         .commands
@@ -844,7 +890,11 @@ pub fn act(names: &mut Names, e: &Engine, c: &[String]) -> Act {
     match at(0) {
         "go" => Act::Go(names.goto(at(1)).unwrap()),
         "show" => Act::Show(StateId(names.id(at(1)))),
-        "say" => Act::Say(Say::Own(Label(names.id(at(1)))), tone(at(2)), at(3).parse().ok()),
+        "say" => Act::Say(
+            Say::Own(Label(names.id(at(1)))),
+            tone(at(2)),
+            at(3).parse().ok(),
+        ),
         "settle" => Act::Settle(names.label(at(1)).map(Say::Own), None),
         "set" => {
             let (id, v) = field(names);

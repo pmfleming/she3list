@@ -1,6 +1,8 @@
 //! Rulers: where a value stands on a line, and which value stands under a
 //! point. Whole numbers only.
 
+use super::plain::{times, times_wide};
+
 /// One fixed place on an uneven ruler.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "desk", derive(Debug))]
@@ -13,6 +15,8 @@ pub struct Stop {
 
 /// Places are given in millionths of a percent.
 pub const PERCENT: i128 = 1_000_000;
+/// The whole length, in the same measure.
+const HUNDRED: i128 = 100_000_000;
 
 /// `v`, but not below `low` and not above `high`. If the limits cross, `low`
 /// wins, as in the original.
@@ -32,14 +36,14 @@ fn apart(a: i128, b: i128) -> i128 {
 
 /// Straight line between two stops.
 fn between(from: Stop, to: Stop, v: i64) -> i128 {
-    let start = i128::from(from.percent).saturating_mul(PERCENT);
-    let span = i128::from(to.value).saturating_sub(i128::from(from.value));
+    let start = times_wide(from.percent as i128, PERCENT);
+    let span = (to.value as i128).saturating_sub(from.value as i128);
     if span == 0 {
         return start;
     }
-    let rise = i128::from(to.percent).saturating_sub(i128::from(from.percent));
-    let run = i128::from(v).saturating_sub(i128::from(from.value));
-    let product = run.saturating_mul(rise).saturating_mul(PERCENT);
+    let rise = (to.percent as i128).saturating_sub(from.percent as i128);
+    let run = (v as i128).saturating_sub(from.value as i128);
+    let product = times_wide(times_wide(run, rise), PERCENT);
     match product.checked_div(span) {
         Some(extra) => start.saturating_add(extra),
         None => start,
@@ -76,7 +80,7 @@ pub struct Point {
 impl Point {
     /// The point's `x`, kept on the line.
     fn inside(self) -> i64 {
-        clamp(i64::from(self.x), 0, i64::from(self.width))
+        clamp(self.x as i64, 0, self.width as i64)
     }
 
     /// The point in millionths of a percent, 0 to 100 percent.
@@ -84,10 +88,8 @@ impl Point {
         if self.width == 0 {
             return 0;
         }
-        let part = i128::from(self.inside())
-            .saturating_mul(100)
-            .saturating_mul(PERCENT);
-        match part.checked_div(i128::from(self.width)) {
+        let part = times_wide(self.inside() as i128, HUNDRED);
+        match part.checked_div(self.width as i128) {
             Some(p) => p,
             None => 0,
         }
@@ -98,12 +100,10 @@ impl Point {
         if self.width == 0 || whole <= 0 {
             return 0;
         }
-        let width = i128::from(self.width);
-        let twice = i128::from(self.inside())
-            .saturating_mul(i128::from(whole))
-            .saturating_mul(2)
-            .saturating_add(width);
-        match twice.checked_div(width.saturating_mul(2)) {
+        let width = self.width as i128;
+        let share = times_wide(self.inside() as i128, whole as i128);
+        let twice = times_wide(share, 2).saturating_add(width);
+        match twice.checked_div(times_wide(width, 2)) {
             Some(n) => small(n, whole),
             None => 0,
         }
@@ -112,9 +112,12 @@ impl Point {
 
 /// A result known to lie between 0 and `most`, as a 64-bit number.
 fn small(n: i128, most: i64) -> i64 {
-    match i64::try_from(n) {
-        Ok(n) => clamp(n, 0, most),
-        Err(_) => most,
+    if n <= 0 {
+        0
+    } else if n >= (most as i128) {
+        most
+    } else {
+        n as i64
     }
 }
 
@@ -149,14 +152,12 @@ pub fn even(point: Point, min: i64, max: i64, step: i64) -> i64 {
         return min;
     }
     // round(x * span / (width * step)) * step
-    let down = i128::from(point.width).saturating_mul(i128::from(step));
-    let up = i128::from(point.inside())
-        .saturating_mul(i128::from(span))
-        .saturating_mul(2)
-        .saturating_add(down);
-    let steps = match up.checked_div(down.saturating_mul(2)) {
+    let down = times_wide(point.width as i128, step as i128);
+    let along = times_wide(point.inside() as i128, span as i128);
+    let up = times_wide(along, 2).saturating_add(down);
+    let steps = match up.checked_div(times_wide(down, 2)) {
         Some(n) => small(n, i64::MAX),
         None => 0,
     };
-    min.saturating_add(steps.saturating_mul(step))
+    min.saturating_add(times(steps, step))
 }

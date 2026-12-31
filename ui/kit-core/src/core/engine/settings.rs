@@ -3,6 +3,7 @@
 
 use super::{BehindLog, Effect, Engine, Focus, Goto, Left, Say, TabId, Then, Tone, WasAt};
 use crate::core::memory::BehindSettings;
+use crate::core::plain::{alike, at, is};
 use crate::core::view::Role;
 
 impl Engine {
@@ -29,7 +30,7 @@ impl Engine {
         if !self.has_settings_button() {
             return;
         }
-        if self.in_settings() && (tab.is_none() || self.view.open_tab == tab) {
+        if self.in_settings() && (tab.is_none() || alike(self.view.open_tab, tab)) {
             self.leave();
             let said = self.left_word();
             let to = self.home_after_settings();
@@ -81,7 +82,7 @@ impl Engine {
 
     /// Puts the marker on the first field that Tab would visit.
     pub(super) fn focus_first_stop(&mut self) {
-        let first = self.stops().first().copied();
+        let first = at(&self.stops(), 0);
         self.focus_field(first);
     }
 
@@ -89,7 +90,7 @@ impl Engine {
     pub(super) fn settings_left(&mut self, said: Option<Left>) {
         let open = self.memory.settings.open.take();
         let caret = self.memory.settings.caret.take();
-        let shut = self.memory.shut == Some(true);
+        let shut = is(self.memory.shut, true);
         let mut resumed = false;
         if let Some(c) = &open {
             resumed = !shut && self.resume(c);

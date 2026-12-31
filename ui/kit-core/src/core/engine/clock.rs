@@ -1,6 +1,7 @@
 //! Time. It comes in as a number and is never asked for.
 
 use crate::core::memory::OnItsWay;
+use crate::core::plain::alike;
 
 use super::{ALT_MS, Effect, Engine, Focus, Then, Tone};
 
@@ -144,10 +145,9 @@ impl Engine {
     /// A save is done. The bar says so, unless a question is open or this
     /// field is being edited again.
     fn done(&mut self, i: usize) {
-        if i >= self.memory.busy.len() {
+        let Some(b) = take_out(&mut self.memory.busy, i) else {
             return;
-        }
-        let b = self.memory.busy.remove(i);
+        };
         let place = self.owned_field(b.owner, b.field);
         if let Some(place) = place {
             if let Some(f) = self.view.fields.get_mut(place) {
@@ -158,7 +158,7 @@ impl Engine {
         let editing = self.edit.is_some()
             && self.focus == Focus::Field
             && place.is_some()
-            && self.field == place;
+            && alike(self.field, place);
         if !self.asks() && !editing {
             self.say(b.says, Tone::Ok);
         }
@@ -178,14 +178,17 @@ impl Engine {
             }
         }
         let more = match limit.saturating_sub(self.now).checked_div(1000) {
-            Some(n) => u32::try_from(n).unwrap_or(u32::MAX),
+            Some(n) if n < (c.left as u64) => n as u32,
+            Some(_) => c.left,
             None => 0,
         };
         // At least this one; at most as many as are left.
         let most = if c.left == 0 { 1 } else { c.left };
         let all = more.saturating_add(1);
         let by = if all > most { most } else { all };
-        let passed = u64::from(by.saturating_sub(1)).saturating_mul(1000);
+        let passed = (by.saturating_sub(1) as u64)
+            .checked_mul(1000)
+            .unwrap_or(u64::MAX);
         self.now = self.now.saturating_add(passed);
         let left = c.left.saturating_sub(by);
         let ended = left == 0;
@@ -204,6 +207,26 @@ impl Engine {
             self.go(q.esc);
         }
     }
+}
+
+/// Takes one save out of the list; the others keep their order.
+fn take_out(busy: &mut Vec<OnItsWay>, i: usize) -> Option<OnItsWay> {
+    let mut old: Vec<OnItsWay> = Vec::new();
+    core::mem::swap(&mut old, busy);
+    let mut taken: Option<OnItsWay> = None;
+    let mut j = 0;
+    while j < old.len() {
+        if let Some(slot) = old.get_mut(j) {
+            let b = core::mem::replace(slot, OnItsWay::none());
+            if j == i {
+                taken = Some(b);
+            } else {
+                busy.push(b);
+            }
+        }
+        j = j.saturating_add(1);
+    }
+    taken
 }
 
 /// The earlier of two; the first one if they are due together.

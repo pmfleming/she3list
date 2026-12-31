@@ -4,7 +4,7 @@
 //! sentence, best first; whoever draws takes the first one that fits, or the
 //! last one if none does.
 
-use super::text::{Text, is_space, joined, part, same, stands_at};
+use super::text::{Text, copy, is_space, joined, part, same, stands_at};
 
 /// The size of the letters.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -95,7 +95,7 @@ fn in_sizes(out: &mut Vec<Way>, text: &Text, from: usize, tight: bool) {
     while i < SIZES.len() {
         if let Some(size) = SIZES.get(i) {
             out.push(Way {
-                text: text.clone(),
+                text: copy(text),
                 size: *size,
                 tight,
             });
@@ -140,7 +140,7 @@ fn shorter_names(out: &mut Vec<Way>, text: &Text, name: &Text, at: usize) {
             let least = if i == SMALLEST { 1 } else { 8 };
             let mut k = name.len().saturating_sub(1);
             while k > least {
-                let mut short = joined(before.clone(), &trimmed(part(name, 0, k)));
+                let mut short = joined(copy(&before), &trimmed(part(name, 0, k)));
                 short.push('…');
                 out.push(Way {
                     text: joined(short, &after),
@@ -156,7 +156,8 @@ fn shorter_names(out: &mut Vec<Way>, text: &Text, name: &Text, at: usize) {
 
 /// `n` percent of `whole`, rounded up.
 fn percent_up(whole: usize, n: usize) -> usize {
-    match whole.saturating_mul(n).saturating_add(99).checked_div(100) {
+    let hundredfold = whole.checked_mul(n).unwrap_or(usize::MAX);
+    match hundredfold.saturating_add(99).checked_div(100) {
         Some(p) => p,
         None => 0,
     }
@@ -205,7 +206,7 @@ fn least_parts(parts: &[Part], name: &Text, all: &Text) -> usize {
     if find(all, name).is_none() {
         return 1;
     }
-    match parts.first() {
+    match parts.get(0) {
         Some(p) if same(&p.text, name) => 2,
         _ => parts.len(),
     }
@@ -221,8 +222,9 @@ fn may_go(parts: &[Part], count: usize) -> bool {
 
 /// The text of the last way.
 fn last_text(ways: &[Way]) -> Text {
-    match ways.last() {
-        Some(w) => w.text.clone(),
+    match ways.get(ways.len().saturating_sub(1)) {
+        Some(w) => copy(&w.text),
+
         None => Vec::new(),
     }
 }

@@ -6,6 +6,8 @@ use super::{
 use crate::core::field::Zone;
 use crate::core::ids::FieldId;
 use crate::core::memory::Carried;
+use crate::core::plain::{at, is};
+use crate::core::text::copy;
 use crate::core::view::{Service, Shape};
 
 impl Engine {
@@ -51,16 +53,16 @@ impl Engine {
     /// A drawing has come. Everything that is remembered is put into it.
     pub(super) fn drawn(&mut self, state: StateId, view: View) {
         let in_hand = self.in_hand.take();
-        let open = self.grab();
+        let mut open = self.grab();
         let refused = self.refused_values();
         if self.focus == Focus::Search {
-            self.search_before = Some((self.search_text.clone(), self.search_chosen));
+            self.search_before = Some((copy(&self.search_text), self.search_chosen));
         }
         let was = self.state;
         let asked = self.asks();
         let asks = view.question.is_some();
         if asks && !asked && self.drawing > 0 {
-            self.put_behind(in_hand, open.clone());
+            self.put_behind(in_hand, open.take());
         }
 
         self.state = state;
@@ -74,7 +76,8 @@ impl Engine {
         self.laid = None;
         self.alt_since = None;
         self.search_text = match &self.view.search {
-            Some(s) => s.text.clone(),
+            Some(s) => copy(&s.text),
+
             None => Vec::new(),
         };
         self.search_chosen = Selection::at(self.search_text.len());
@@ -118,9 +121,9 @@ impl Engine {
         if !asks {
             match self.behind.take() {
                 Some(b) if asked => {
-                    let shut = self.memory.shut == Some(true);
+                    let shut = is(self.memory.shut, true);
                     let same = self.is_behind_same(&b);
-                    if b.at == WasAt::Search && self.search_open() {
+                    if matches!(b.at, WasAt::Search) && self.search_open() {
                         caret = Some(b.caret.unwrap_or(self.search_chosen));
                     } else if b.open.is_some() && same && !shut {
                         resume = b.open;
@@ -195,7 +198,7 @@ impl Engine {
         let mut i = 0;
         while i < self.view.fields.len() {
             if let Some(f) = self.view.fields.get(i) {
-                let open = self.edit.is_some() && self.field == Some(i);
+                let open = self.edit.is_some() && is(self.field, i);
                 if f.good.is_some() && f.zone != Zone::Question && !open {
                     out.push(f.id);
                 }
@@ -224,7 +227,7 @@ impl Engine {
         }
         let can_fold = self.view.has_page && (narrow || self.view.shape == Shape::Open);
         self.shut = if can_fold {
-            self.memory.shut == Some(true) && !asks && !self.in_settings()
+            is(self.memory.shut, true) && !asks && !self.in_settings()
         } else {
             narrow
         };
@@ -304,7 +307,7 @@ impl Engine {
                 f.good = None;
                 f.fresh = false;
                 if f.zone != Zone::Question {
-                    let value = if settings && self.panel.only == Some(f.id) {
+                    let value = if settings && is(self.panel.only, f.id) {
                         Some(super::edit::kind_value(self.memory.only))
                     } else {
                         self.memory.value(owner, f.id)
@@ -360,7 +363,7 @@ impl Engine {
             }
             i = i.saturating_add(1);
         }
-        self.stops().first().copied()
+        at(&self.stops(), 0)
     }
 
     /// Does this state begin in the search?

@@ -17,6 +17,7 @@ mod keys;
 mod search;
 mod settings;
 mod speak;
+mod stack;
 
 use super::field::{FieldKey, Value};
 use super::ids::{CommandId, FieldId, Label, RowId, StateId, TabId};
@@ -25,6 +26,7 @@ use super::memory::{Behind, BehindLog, Carried, Memory, Owner, WasAt};
 use super::say::{Left, Say, Tone, Word};
 use super::text::{Selection, Text};
 use super::view::{Bar, Goto, Homes, Look, Panel, Service, Shape, View};
+use stack::Todo;
 
 /// How long a message stands, in milliseconds.
 pub const WORD_MS: u64 = 2600;
@@ -96,6 +98,8 @@ pub struct Counting {
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "desk", derive(Debug))]
 enum Then {
+    /// An empty place in the list.
+    Nothing,
     /// Waits for a drawing.
     Drawing(StateId),
     /// Waits for the panel.
@@ -216,8 +220,8 @@ pub struct Engine {
     alt_since: Option<u64>,
     counting: Option<Counting>,
     now: u64,
-    todo: Vec<Then>,
-    after: Vec<Then>,
+    todo: Todo,
+    after: Todo,
     out: Vec<Effect>,
 }
 
@@ -276,6 +280,8 @@ impl Engine {
     /// state. A panel without states never gets beyond that.
     pub fn new(panel: Panel) -> Engine {
         let home = panel.home().unwrap_or(StateId(0));
+        let mut todo = Todo::new();
+        todo.push(Then::Drawing(home));
         Engine {
             panel,
             state: home,
@@ -305,8 +311,8 @@ impl Engine {
             alt_since: None,
             counting: None,
             now: 0,
-            todo: vec_of(Then::Drawing(home)),
-            after: Vec::new(),
+            todo,
+            after: Todo::new(),
             out: Vec::new(),
         }
     }
@@ -360,7 +366,7 @@ impl Engine {
 
     /// What the engine waits for.
     pub fn awaits(&self) -> Awaits {
-        match self.todo.last() {
+        match self.todo.next() {
             Some(Then::Drawing(state)) => Awaits::Drawing(*state),
             Some(Then::Answer) => Awaits::Answer,
             _ => Awaits::Nothing,
@@ -418,20 +424,23 @@ impl Engine {
                         return;
                     }
                     // What was put off until the rest is done, oldest first.
-                    let mut after = Vec::new();
-                    core::mem::swap(&mut after, &mut self.after);
-                    while let Some(then) = after.pop() {
-                        self.todo.push(then);
-                    }
+                    self.put_back();
                 }
             }
+        }
+    }
+
+    /// What was put off comes back, so that the oldest is done first.
+    fn put_back(&mut self) {
+        while let Some(then) = self.after.pop() {
+            self.todo.push(then);
         }
     }
 
     /// One thing that was left to do.
     fn then(&mut self, then: Then) {
         match then {
-            Then::Drawing(_) | Then::Answer => {}
+            Then::Nothing | Then::Drawing(_) | Then::Answer => {}
             Then::KeepSearch(chosen) => self.keep_search(chosen),
             Then::IntoSearch => self.focus_search(),
             Then::RowTold {
@@ -529,7 +538,10 @@ impl Engine {
 
     /// The open edit.
     pub fn edit(&self) -> Option<&Edit> {
-        self.edit.as_ref()
+        match &self.edit {
+            Some(e) => Some(e),
+            None => None,
+        }
     }
 
     /// The text in the search box and its chosen part.
@@ -565,8 +577,8 @@ impl Engine {
 
     /// An open edit that is kept somewhere and can still come back.
     pub fn carried(&self) -> Option<&Carried> {
-        if self.in_hand.is_some() {
-            return self.in_hand.as_ref();
+        if let Some(c) = &self.in_hand {
+            return Some(c);
         }
         if let Some(Behind { open: Some(c), .. }) = &self.behind {
             return Some(c);
@@ -579,11 +591,4 @@ impl Engine {
             _ => None,
         }
     }
-}
-
-/// A list of one.
-fn vec_of(then: Then) -> Vec<Then> {
-    let mut v = Vec::new();
-    v.push(then);
-    v
 }

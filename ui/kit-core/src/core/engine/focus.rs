@@ -3,6 +3,7 @@
 use super::{Behind, CommandId, Engine, FieldId, FieldKey, Focus, Owner, Selection, WasAt};
 use crate::core::field::Zone;
 use crate::core::ids::TabId;
+use crate::core::plain::{at, digit, is};
 use crate::core::text::same;
 use crate::core::view::{Command, Place, Shape, StateFacts};
 
@@ -40,7 +41,7 @@ impl Engine {
 
     /// Would this tab's content be seen if the page were open?
     pub(super) fn tab_is_open(&self, tab: TabId) -> bool {
-        self.view.open_tab == Some(tab)
+        is(self.view.open_tab, tab)
     }
 
     /// Can the field at this place be seen?
@@ -122,53 +123,31 @@ impl Engine {
     /// are being saved are stepped over. `None` if there is none.
     pub fn step(&self, forward: bool) -> Option<usize> {
         let stops = self.stops();
-        let count = stops.len();
-        if count == 0 {
-            return None;
-        }
-        let last = count.saturating_sub(1);
         // Where the marker is among them; none is like "before the first".
-        let mut at: Option<usize> = None;
-        let mut i = 0;
-        while i < count {
-            if self.field.is_some() && stops.get(i).copied() == self.field {
-                at = Some(i);
-            }
-            i = i.saturating_add(1);
-        }
+        let mut now = match self.field {
+            Some(place) => place_in(&stops, place),
+            None => None,
+        };
         let mut tries = 0;
-        while tries < count {
-            let next = match at {
-                None => {
-                    if forward {
-                        0
-                    } else {
-                        last
-                    }
-                }
-                Some(i) => {
-                    if forward {
-                        if i >= last { 0 } else { i.saturating_add(1) }
-                    } else if i == 0 {
-                        last
-                    } else {
-                        i.saturating_sub(1)
-                    }
-                }
-            };
-            at = Some(next);
-            if let Some(place) = stops.get(next) {
-                let saving = match self.view.fields.get(*place) {
-                    Some(f) => f.saving,
-                    None => true,
-                };
-                if !saving || Some(*place) == self.field {
-                    return Some(*place);
+        while tries < stops.len() {
+            let next = around(now, stops.len(), forward);
+            if let Some(place) = at(&stops, next) {
+                if !self.is_saving(place) || is(self.field, place) {
+                    return Some(place);
                 }
             }
+            now = Some(next);
             tries = tries.saturating_add(1);
         }
         None
+    }
+
+    /// Is the value at this place on its way?
+    fn is_saving(&self, place: usize) -> bool {
+        match self.view.fields.get(place) {
+            Some(f) => f.saving,
+            None => true,
+        }
     }
 
     /// The first visible row.
@@ -327,7 +306,7 @@ impl Engine {
         let page = page_open || self.page_seen();
         match command.place {
             Place::Top | Place::Bar => true,
-            Place::Row(id) => self.selected == Some(id) && !self.selected_hidden(),
+            Place::Row(id) => is(self.selected, id) && !self.selected_hidden(),
             Place::Page => page,
             Place::Tab(t) => page && self.tab_is_open(t),
             Place::Question => self.asks(),
@@ -389,11 +368,41 @@ impl Engine {
             Key::Backspace => Some(FieldKey::Backspace),
             Key::Char('.') => Some(FieldKey::Dot),
             Key::Char('/') => Some(FieldKey::Slash),
-            Key::Char(c) => match c.to_digit(10) {
+            Key::Char(c) => match digit(c) {
                 Some(d) => Some(FieldKey::Digit(d)),
                 None => None,
             },
             _ => None,
         }
+    }
+}
+
+/// Where a number stands in a list.
+fn place_in(list: &[usize], wanted: usize) -> Option<usize> {
+    let mut i = 0;
+    while i < list.len() {
+        if is(at(list, i), wanted) {
+            return Some(i);
+        }
+        i = i.saturating_add(1);
+    }
+    None
+}
+
+/// The place after this one in a ring of `count`, or the one before.
+fn around(now: Option<usize>, count: usize, forward: bool) -> usize {
+    let last = count.saturating_sub(1);
+    match now {
+        None if forward => 0,
+        None => last,
+        Some(i) if forward => {
+            if i >= last {
+                0
+            } else {
+                i.saturating_add(1)
+            }
+        }
+        Some(0) => last,
+        Some(i) => i.saturating_sub(1),
     }
 }

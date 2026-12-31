@@ -68,6 +68,12 @@ pub fn words(text: &[char]) -> Vec<Text> {
     all
 }
 
+/// The same text once more. (`clone` would do, but the translator has no
+/// model for the clone of a character.)
+pub fn copy(text: &[char]) -> Text {
+    part(text, 0, text.len())
+}
+
 /// The part of a text from `from` up to, but not including, `to`.
 pub fn part(text: &[char], from: usize, to: usize) -> Text {
     let mut out: Text = Vec::new();

@@ -3,17 +3,13 @@
 use super::command::Hit;
 use super::{CALM_MS, Effect, Engine, Focus, Handled, Say, Tone};
 use crate::core::input::{Key, Press};
+use crate::core::plain::{alike, at, is, small};
 use crate::core::view::{Chord, Place};
-
-/// A letter without regard to case.
-fn fold(c: char) -> char {
-    c.to_ascii_lowercase()
-}
 
 /// The key with Alt, as a command wears it.
 fn with_alt(key: Key) -> Chord {
     match key {
-        Key::Char(c) => Chord::Alt(fold(c)),
+        Key::Char(c) => Chord::Alt(small(c)),
         Key::Enter => Chord::AltEnter,
         Key::F(n) => Chord::F(n),
         _ => Chord::None,
@@ -23,20 +19,20 @@ fn with_alt(key: Key) -> Chord {
 impl Engine {
     /// A key was pressed.
     pub(super) fn key(&mut self, p: Press) -> Handled {
-        if p.key == Key::Modifier {
+        if matches!(p.key, Key::Modifier) {
             return Handled::ToShell;
         }
         self.alt_since = None;
         self.pointed = None;
         let asks = self.asks();
         // A second Enter meant for the question that has just closed.
-        if p.key != Key::Enter {
+        if !matches!(p.key, Key::Enter) {
             self.calm_until = 0;
         } else if !asks && !p.alt && self.now < self.calm_until {
             return Handled::Used;
         }
         let narrow_tabs = !asks && self.is_narrow() && self.has_awake_tab();
-        if p.key == Key::Tab && p.ctrl {
+        if matches!(p.key, Key::Tab) && p.ctrl {
             if narrow_tabs {
                 self.open_page_on_tab();
             } else if !asks {
@@ -58,10 +54,10 @@ impl Engine {
             return Handled::Used;
         }
         if !asks
-            && p.key == Key::F(1)
+            && matches!(p.key, Key::F(1))
             && self.in_settings()
             && self.panel.log_tab.is_some()
-            && self.view.open_tab == self.panel.log_tab
+            && alike(self.view.open_tab, self.panel.log_tab)
         {
             self.settings(None);
             return Handled::Used;
@@ -77,7 +73,7 @@ impl Engine {
             };
         }
         if let (true, Key::Char(c)) = (p.ctrl, p.key) {
-            return self.ctrl_key(fold(c));
+            return self.ctrl_key(small(c));
         }
         if asks {
             return self.question_key(p);
@@ -105,7 +101,7 @@ impl Engine {
 
     /// Is this the log of a stand-alone panel?
     fn log_is_open(&self) -> bool {
-        self.panel.log == Some(self.state)
+        is(self.panel.log, self.state)
     }
 
     /// F keys, and Del where it is not needed for typing.
@@ -122,7 +118,7 @@ impl Engine {
         self.fold(false);
         if let Some(id) = self.view.open_tab {
             if let Some(i) = self.view.tab_place(id) {
-                if let Some(t) = self.view.tabs.get(i).copied() {
+                if let Some(t) = at(&self.view.tabs, i) {
                     if t.asleep.is_none() {
                         self.say(Say::Own(t.name), Tone::Plain);
                     }
@@ -146,7 +142,7 @@ impl Engine {
         let Some(place) = self.find_folded(chord) else {
             return;
         };
-        let Some(c) = self.view.commands.get(place).copied() else {
+        let Some(c) = at(&self.view.commands, place) else {
             return;
         };
         if c.primary || c.direct {
@@ -158,7 +154,7 @@ impl Engine {
 
     /// The first of two presses.
     fn name_folded(&mut self, place: usize) {
-        let Some(c) = self.view.commands.get(place).copied() else {
+        let Some(c) = at(&self.view.commands, place) else {
             return;
         };
         self.fold(false);
@@ -215,7 +211,7 @@ impl Engine {
         let Some(place) = self.question_primary() else {
             return;
         };
-        let Some(c) = self.view.commands.get(place).copied() else {
+        let Some(c) = at(&self.view.commands, place) else {
             return;
         };
         if c.asleep {
@@ -260,7 +256,7 @@ impl Engine {
             self.flip(place);
             return Handled::Used;
         }
-        if p.key == Key::Enter && !p.shift {
+        if matches!(p.key, Key::Enter) && !p.shift {
             match q.firm {
                 Some(why) => self.say(Say::Own(why), Tone::Why),
                 None => self.submit(),
@@ -325,7 +321,7 @@ impl Engine {
             }
             Key::Up => Handled::Used,
             Key::Escape => {
-                let filtered = self.memory.only.is_some() && self.panel.nothing == Some(self.state);
+                let filtered = self.memory.only.is_some() && is(self.panel.nothing, self.state);
                 if !self.search_text.is_empty() || !self.memory.query.is_empty() || filtered {
                     self.clear_search();
                     return Handled::Used;
@@ -475,7 +471,7 @@ impl Engine {
                 return Handled::Used;
             }
             Key::Escape | Key::Char(' ')
-                if !on_field && self.run_marked(p.key == Key::Escape) == Handled::Used =>
+                if !on_field && self.run_marked(matches!(p.key, Key::Escape)) == Handled::Used =>
             {
                 return Handled::Used;
             }
@@ -488,7 +484,7 @@ impl Engine {
                     self.focus_list();
                 } else if self.first_row().is_some() {
                     self.fold(true);
-                } else if p.key == Key::Escape {
+                } else if matches!(p.key, Key::Escape) {
                     return Handled::ToShell;
                 }
                 return Handled::Used;
@@ -498,11 +494,11 @@ impl Engine {
                 return Handled::Used;
             }
             Key::Down | Key::Up => {
-                self.walk(p.key == Key::Down);
+                self.walk(matches!(p.key, Key::Down));
                 return Handled::Used;
             }
             Key::PageDown | Key::PageUp => {
-                self.tell(Effect::ScrollPage(p.key == Key::PageDown));
+                self.tell(Effect::ScrollPage(matches!(p.key, Key::PageDown)));
                 return Handled::Used;
             }
             _ => {}
@@ -520,7 +516,7 @@ impl Engine {
             return;
         };
         let on_first = match self.selected {
-            Some(id) => self.selected_hidden() || self.view.row_place(id) == Some(first),
+            Some(id) => self.selected_hidden() || is(self.view.row_place(id), first),
             None => true,
         };
         if !down && on_first && self.focus == Focus::List {

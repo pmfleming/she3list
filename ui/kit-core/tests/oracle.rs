@@ -31,11 +31,20 @@ struct Reader {
 impl Reader {
     fn next(&mut self) -> &str {
         // What was put off until a key was done comes after this line.
-        while let Some(u) = self.trace.lines.get(self.at).and_then(|l| l.strip_prefix("u|")) {
+        while let Some(u) = self
+            .trace
+            .lines
+            .get(self.at)
+            .and_then(|l| l.strip_prefix("u|"))
+        {
             self.used = Some(u == "1");
             self.at += 1;
         }
-        self.trace.lines.get(self.at).map(String::as_str).unwrap_or("")
+        self.trace
+            .lines
+            .get(self.at)
+            .map(String::as_str)
+            .unwrap_or("")
     }
     fn complain(&mut self, what: String) {
         self.wrong.push(what);
@@ -53,7 +62,12 @@ impl Host for Reader {
         }
         self.complain(format!("drew {name}, the original did {}", line.join("|")));
         // Any drawing of that state, so that the run can go on to its report.
-        let found = self.trace.lines.iter().map(|l| cells(l)).find(|c| c[0] == "s" && c[1] == name);
+        let found = self
+            .trace
+            .lines
+            .iter()
+            .map(|l| cells(l))
+            .find(|c| c[0] == "s" && c[1] == name);
         let n = found.map(|c| c[2].parse::<u32>().unwrap()).unwrap_or(1);
         self.trace.views[&n].clone()
     }
@@ -134,11 +148,13 @@ fn replay(path: &Path) -> Result<usize, String> {
         for (k, v) in &seen {
             let mine = look.get(k).map(String::as_str).unwrap_or("(nothing)");
             if mine != v {
-                host.wrong.push(format!("{k}: {mine:?}, the original {v:?}"));
+                host.wrong
+                    .push(format!("{k}: {mine:?}, the original {v:?}"));
             }
         }
         for k in look.keys().filter(|k| !seen.contains_key(*k)) {
-            host.wrong.push(format!("{k}: {:?}, the original has none", look[k]));
+            host.wrong
+                .push(format!("{k}: {:?}, the original has none", look[k]));
         }
         if !host.wrong.is_empty() {
             let from = host.at.saturating_sub(45);
@@ -146,7 +162,12 @@ fn replay(path: &Path) -> Result<usize, String> {
                 "{} step {steps}, line {}\n  {}\n--- the trace up to here\n{}",
                 path.display(),
                 host.at,
-                host.wrong.iter().take(9).cloned().collect::<Vec<_>>().join("\n  "),
+                host.wrong
+                    .iter()
+                    .take(9)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n  "),
                 host.trace.lines[from..host.at].join("\n")
             ));
         }
@@ -168,8 +189,10 @@ fn replay(path: &Path) -> Result<usize, String> {
 
 /// All traces of a folder, a few at a time.
 fn replay_all(folder: &Path) {
-    let mut paths: Vec<PathBuf> =
-        std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).collect();
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
     paths.sort();
     assert!(!paths.is_empty(), "no traces in {}", folder.display());
     let mut failed = Vec::new();

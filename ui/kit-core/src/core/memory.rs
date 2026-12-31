@@ -2,12 +2,14 @@
 
 use super::field::Value;
 use super::ids::{CommandId, FieldId, KindId, Label, RowId, StateId, TabId};
+use super::plain::alike;
 use super::say::Say;
+
 use super::text::{Selection, Text};
 use super::view::Service;
 
 /// What a value belongs to.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 #[cfg_attr(feature = "desk", derive(Debug))]
 pub enum Owner {
     /// The panel's settings.
@@ -19,6 +21,20 @@ pub enum Owner {
     /// Something the panel has named by number.
     Thing(u32),
 }
+
+impl PartialEq for Owner {
+    fn eq(&self, other: &Owner) -> bool {
+        match (*self, *other) {
+            (Owner::Settings, Owner::Settings) => true,
+            (Owner::Question(a), Owner::Question(b)) => a == b,
+            (Owner::Row(a), Owner::Row(b)) => alike(a, b),
+            (Owner::Thing(a), Owner::Thing(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Owner {}
 
 /// A saved value.
 #[derive(Clone, PartialEq, Eq)]
@@ -74,7 +90,23 @@ pub struct OnItsWay {
     pub number: u64,
 }
 
+impl OnItsWay {
+    /// Stands for an entry that was taken away.
+    pub(super) fn none() -> OnItsWay {
+        OnItsWay {
+            owner: Owner::Settings,
+            field: FieldId(0),
+            name: Label(0),
+            says: Say::Copied,
+            until: 0,
+            queued_until: 0,
+            number: 0,
+        }
+    }
+}
+
 /// An open edit that is carried over a question or a redraw.
+
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "desk", derive(Debug))]
 pub struct Carried {

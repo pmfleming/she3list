@@ -9,6 +9,7 @@ pub mod ids;
 pub mod input;
 pub mod layout;
 pub mod memory;
+pub mod plain;
 pub mod ruler;
 pub mod say;
 pub mod text;
