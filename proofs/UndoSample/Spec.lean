@@ -2,7 +2,7 @@
 -- Every `sorry` stands for a proof that Proof.lean must supply.
 import UndoSample.Model
 import UndoSample.Definitions.m_specs_undo_lean
-open Aeneas
+open Aeneas Aeneas.Std Result ControlFlow Error
 namespace undo_sample
 
 /-- undo.newest_first: Undo returns the newest revision and removes only that one. -/
