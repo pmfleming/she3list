@@ -7,9 +7,11 @@ use std::rc::Rc;
 use crate::common::Fixture;
 use anyhow::Result;
 use tv::approval::Signers;
+use tv::cards;
 use tv::checker::{Checker, Outcome, Request, Run};
 use tv::gate;
 use tv::scan::Scan;
+use tv::status::{View, proof_standings};
 use tv::workspace::Workspace;
 use tv_ledger::hashing::{statement_hash, toolchain_hash};
 use tv_ledger::{Check, CheckResult, CheckSubject, DocumentKind, Ledger, Proof};
@@ -151,6 +153,28 @@ impl Proved {
             .await
     }
 
+    /// What `tv status` and `tv cards` print.
+    async fn shown(&self, toolchain: &'static str) -> Result<(String, String)> {
+        let checkers = || -> Vec<Box<dyn Checker>> {
+            vec![Box::new(StandIn {
+                behaviour: Behaviour::Honest,
+                toolchain,
+                models: vec![],
+                saw_proof: Rc::default(),
+            })]
+        };
+        let workspace = Workspace::load(&self.fixture.path("ws"))?;
+        let signers = Signers {
+            path: self.fixture.path("allowed_signers"),
+        };
+        let ledger = self.ledger().await?;
+        let view = View::new(&workspace, &ledger, &signers, &checkers()).await?;
+        let status = view.status().await?;
+        let standings = proof_standings(&workspace, &ledger, &signers, checkers()).await?;
+        let entries = cards::all(&Scan::of(&workspace)?, &ledger).await?;
+        Ok((status, cards::list(&entries, false, &standings)?))
+    }
+
     async fn gate(&self, behaviour: Behaviour, toolchain: &'static str) -> Result<(String, bool)> {
         self.gate_with(behaviour, toolchain, vec![]).await
     }
@@ -206,6 +230,35 @@ async fn a_current_proof_passes_and_every_weakness_fails() -> Result<()> {
         let (text, _) = proved.gate(behaviour, toolchain).await?;
         assert!(text.contains(reason), "no {reason:?} in:\n{text}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_proof_without_an_approval_is_shown_as_waiting_for_one() -> Result<()> {
+    const WAITING: &str = "demo.one: proved by the kernel, awaiting the owner's approval";
+    let proved = Proved {
+        fixture: Fixture::with(LIB),
+    };
+    // Nothing proved it yet, so there is nothing to wait for.
+    let (status, cards) = proved.shown("tools 1").await?;
+    assert!(status.contains("demo.one: unproved"), "{status}");
+    assert!(cards.contains("demo.one: unproved"), "{cards}");
+
+    proved.store(PROOF, &["propext"]).await?;
+    let (status, cards) = proved.shown("tools 1").await?;
+    assert!(status.contains(WAITING), "{status}");
+    assert!(cards.contains(WAITING), "{cards}");
+    // It is a word for the reader only.
+    let (text, _) = proved.gate(Behaviour::Honest, "tools 1").await?;
+    assert!(text.contains("approval"), "{text}");
+    let (status, cards) = proved.shown("tools 2").await?;
+    assert!(status.contains("demo.one: stale"), "{status}");
+    assert!(cards.contains("demo.one: stale"), "{cards}");
+
+    proved.fixture.approve("demo.one", "owner").succeeds();
+    let (status, cards) = proved.shown("tools 1").await?;
+    assert!(status.contains("demo.one: proved\n"), "{status}");
+    assert!(cards.contains("demo.one: proved\n"), "{cards}");
     Ok(())
 }
 

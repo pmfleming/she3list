@@ -9,7 +9,7 @@ use std::fmt::Write;
 
 use anyhow::{Context, Result, bail, ensure};
 use tv_ledger::{CategorySource, Ledger, Review, ReviewState, SubjectKind, hashing};
-use tv_policy::{Category, ContentHash, Tier, categorise};
+use tv_policy::{Category, ContentHash, Standing, Tier, categorise};
 
 use crate::record;
 use crate::scan::{Scan, SpecNow, TestKey};
@@ -166,8 +166,13 @@ pub fn find<'e>(entries: &'e [Entry], wanted: &str) -> Result<&'e Entry> {
     }
 }
 
-/// `tv cards`: one line for each subject.
-pub fn list(entries: &[Entry], unreviewed_only: bool) -> Result<String> {
+/// `tv cards`: one line for each subject. `standings` says what the ledger
+/// supports for the item of each proof.
+pub fn list(
+    entries: &[Entry],
+    unreviewed_only: bool,
+    standings: &BTreeMap<String, Standing>,
+) -> Result<String> {
     let mut out = String::new();
     for entry in entries {
         let state = entry.state();
@@ -187,10 +192,22 @@ pub fn list(entries: &[Entry], unreviewed_only: bool) -> Result<String> {
         } else if entry.explanation().is_none() {
             write!(out, ", unexplained")?;
         }
-        writeln!(out, "  {}", entry.subject.name)?;
+        write!(out, "  {}", entry.subject.name)?;
+        if let Some(standing) = standing_of(&entry.subject, standings) {
+            write!(out, ": {standing}")?;
+        }
+        writeln!(out)?;
     }
     out.push_str(&counts(entries)?);
     Ok(out)
+}
+
+/// A review and an approval are two things, so a proof also shows whether its
+/// item is proved.
+fn standing_of(subject: &Subject, standings: &BTreeMap<String, Standing>) -> Option<Standing> {
+    (subject.kind == SubjectKind::Proof)
+        .then(|| standings.get(&subject.name).copied())
+        .flatten()
 }
 
 /// How many subjects there are, by kind and category, and how many still need
@@ -227,11 +244,14 @@ pub fn counts(entries: &[Entry]) -> Result<String> {
 }
 
 /// `tv card`: one card in full.
-pub fn show(scan: &Scan, entry: &Entry) -> Result<String> {
+pub fn show(scan: &Scan, entry: &Entry, standings: &BTreeMap<String, Standing>) -> Result<String> {
     let mut out = String::new();
     let subject = &entry.subject;
     writeln!(out, "{} ({})", subject.name, subject.kind)?;
     writeln!(out, "What it is:  {}", subject.note)?;
+    if let Some(standing) = standing_of(subject, standings) {
+        writeln!(out, "Standing:    {standing}")?;
+    }
     if subject.specs.is_empty() {
         writeln!(out, "Covers:      no specification")?;
     }

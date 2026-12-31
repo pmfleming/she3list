@@ -60,7 +60,10 @@ ones marked **decided by the owner** are settled.
 14. **The gate never writes to the ledger.** If it recorded its own run, a second
     run would turn a stale failure into a pass.
 15. **Every tier needs a signed approval**, not only T4. The paper says every
-    specification is approved.
+    specification is approved. A proof that only lacks it is shown as "proved by
+    the kernel, awaiting the owner's approval" by `tv status` and `tv cards`. That
+    is a word for the reader: the gate refuses the item. If the proof rests on an
+    unsigned hand-written model, the word stays "unproved".
 16. **Tiers are not cumulative (decided by the owner, 31 December 2026).** "A higher
     tier negates the need for any lower tier." An item needs the evidence of the
     tier it claims and no other: a proved item needs no test and no bounded check.

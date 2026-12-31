@@ -237,10 +237,14 @@ pub fn current_models(current: &Hashes, records: &[Record]) -> Vec<TrustedModel>
     models
 }
 
-/// The one word shown for an item, from the paper's vocabulary.
+/// What is shown for an item: one word from the paper's vocabulary, or that only
+/// the signature is missing from a proof.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Standing {
     Proved,
+    /// The kernel accepted the proof, but nobody approved the statement. It is
+    /// not proved in the paper's sense, and the gate refuses it.
+    AwaitingApproval,
     BoundedChecked,
     ModelTested,
     Tested,
@@ -253,6 +257,7 @@ impl fmt::Display for Standing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Proved => "proved",
+            Self::AwaitingApproval => "proved by the kernel, awaiting the owner's approval",
             Self::BoundedChecked => "bounded-checked",
             Self::ModelTested => "model-tested",
             Self::Tested => "tested",
@@ -265,15 +270,23 @@ impl fmt::Display for Standing {
 
 /// The word for an item that claims `tier`, given the state of the evidence
 /// that defines that tier. Without an approval nothing better than "unproved"
-/// or "stale" is ever shown.
-pub fn standing(tier: Tier, approved: bool, state: EvidenceState) -> Standing {
-    match (state, approved, tier) {
+/// or "stale" is ever shown, except that a proof the kernel accepted says that it
+/// waits for one. A proof that rests on an unapproved model stays "unproved",
+/// because it may be about something else than the code.
+pub fn standing(
+    tier: Tier,
+    approved: bool,
+    models_approved: bool,
+    state: EvidenceState,
+) -> Standing {
+    match (state, approved && models_approved, tier) {
         (EvidenceState::Stale { .. }, ..) => Standing::Stale,
         (EvidenceState::Current, true, Tier::T4) => Standing::Proved,
         (EvidenceState::Current, true, Tier::T3) => Standing::BoundedChecked,
         (EvidenceState::Current, true, Tier::T2) => Standing::ModelTested,
         (EvidenceState::Current, true, Tier::T1) => Standing::Tested,
         (EvidenceState::Current, true, Tier::D) => Standing::DesignChecked,
+        (EvidenceState::Current, false, Tier::T4) if models_approved => Standing::AwaitingApproval,
         _ => Standing::Unproved,
     }
 }
@@ -424,14 +437,37 @@ mod tests {
     #[test]
     fn nothing_unapproved_gets_a_good_word() {
         for tier in Tier::ALL {
-            assert_eq!(
-                standing(tier, false, EvidenceState::Current),
+            let waits = tier == Tier::T4;
+            let expected = if waits {
+                Standing::AwaitingApproval
+            } else {
                 Standing::Unproved
-            );
+            };
+            let current = EvidenceState::Current;
+            assert_eq!(standing(tier, false, true, current), expected);
+            // An unapproved model, with or without an approved statement.
+            assert_eq!(standing(tier, false, false, current), Standing::Unproved);
+            assert_eq!(standing(tier, true, false, current), Standing::Unproved);
         }
         assert_eq!(
-            standing(Tier::T0, true, EvidenceState::Current),
+            standing(Tier::T0, true, true, EvidenceState::Current),
             Standing::Unproved
         );
+    }
+
+    #[test]
+    fn only_current_kernel_evidence_waits_for_approval() {
+        let stale = EvidenceState::Stale {
+            statement: false,
+            code: true,
+            toolchain: false,
+        };
+        for (state, expected) in [
+            (EvidenceState::Missing, Standing::Unproved),
+            (EvidenceState::Failed, Standing::Unproved),
+            (stale, Standing::Stale),
+        ] {
+            assert_eq!(standing(Tier::T4, false, true, state), expected);
+        }
     }
 }

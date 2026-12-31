@@ -114,10 +114,10 @@ fn round_trip() { /* … */ }
 | `tv approve <id> --key <file> --as <name>` | Shows the current statement, with the definitions or harnesses behind it, and signs its hash. With `--model`: a hand-written model. With `--retire`: the removal of a contract. | yes |
 | `tv test` | Scans, runs `cargo test`, and records every test with a category. | yes |
 | `tv prove [id…]` | Checks T4 items with Lean and T3 items with Kani, and records the results with every document. | yes |
-| `tv status` | Each specification's tier and evidence, and what is stale or missing. | no |
+| `tv status` | Each specification's tier and evidence, and what is stale or missing. A proof that only lacks the signature reads "proved by the kernel, awaiting the owner's approval"; the gate still refuses it. | no |
 | `tv explain <id>` | One specification: promise, statement, evidence, history. | no |
 | `tv gate` | Checks everything again. Exit code 0 passes, 1 fails, 2 is an error. | no |
-| `tv cards [--unreviewed]` | Every proof, harness and test with its category and review. | no |
+| `tv cards [--unreviewed]` | Every proof, harness and test with its category and review, and for a proof what the ledger supports. | no |
 | `tv card <subject>` | One review card. `--explain <text> --by <name>` and `--category <name>` fill it in. | if filled in |
 | `tv review <subject> --as <name>` | Records that a person read the card. `--flag` says that something is wrong. | yes |
 | `tv approvals export <dir>`, `import <dir>` | Signed approvals and retirements as text files, for Git. | import |

@@ -1,6 +1,7 @@
 //! The `tv` command.
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,13 +15,13 @@ use tv::kani::KaniBounded;
 use tv::lean::LeanKernel;
 use tv::prove::Prover;
 use tv::scan::{Scan, SpecNow};
-use tv::status::View;
+use tv::status::{self, View};
 use tv::tools::Tools;
 use tv::workspace::Workspace;
 use tv::{cards, checker, gate, record, request, runner};
-use tv_ledger::{Ledger, ReviewState};
+use tv_ledger::{Ledger, ReviewState, SubjectKind};
 use tv_policy::documents::{self, ApprovalFile};
-use tv_policy::{Category, Tier};
+use tv_policy::{Category, Standing, Tier};
 
 /// Testing and Verification lens: specifications in the code, evidence in a
 /// ledger, and a gate that checks everything again.
@@ -462,8 +463,18 @@ async fn transfer(places: &Places, transfer: &Transfer) -> Result<ExitCode> {
     })
 }
 
+async fn standings(
+    places: &Places,
+    workspace: &Workspace,
+    ledger: &Ledger,
+) -> Result<BTreeMap<String, Standing>> {
+    let checkers = checker::all(&places.tools());
+    status::proof_standings(workspace, ledger, &places.signers()?, checkers).await
+}
+
 async fn card(places: &Places, card: &Card) -> Result<ExitCode> {
-    let scan = Scan::of(&places.workspace()?)?;
+    let workspace = places.workspace()?;
+    let scan = Scan::of(&workspace)?;
     let ledger = places.ledger().await?;
     let mut entries = cards::all(&scan, &ledger).await?;
     let name = cards::find(&entries, &card.subject)?.subject.name.clone();
@@ -473,7 +484,13 @@ async fn card(places: &Places, card: &Card) -> Result<ExitCode> {
         cards::fill(&ledger, subject, explanation, card.category).await?;
         entries = cards::all(&scan, &ledger).await?;
     }
-    print!("{}", cards::show(&scan, cards::find(&entries, &name)?)?);
+    let entry = cards::find(&entries, &name)?;
+    let standings = if entry.subject.kind == SubjectKind::Proof {
+        standings(places, &workspace, &ledger).await?
+    } else {
+        BTreeMap::new()
+    };
+    print!("{}", cards::show(&scan, entry, &standings)?);
     Ok(PASS)
 }
 
@@ -542,9 +559,11 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Prove { ids, proofs } => prove(places, ids, proofs.as_deref()).await,
         Command::Approvals(command) => transfer(places, command).await,
         Command::Cards { unreviewed } => {
-            let scan = Scan::of(&places.workspace()?)?;
-            let entries = cards::all(&scan, &places.existing_ledger().await?).await?;
-            print!("{}", cards::list(&entries, *unreviewed)?);
+            let workspace = places.workspace()?;
+            let ledger = places.existing_ledger().await?;
+            let entries = cards::all(&Scan::of(&workspace)?, &ledger).await?;
+            let standings = standings(places, &workspace, &ledger).await?;
+            print!("{}", cards::list(&entries, *unreviewed, &standings)?);
             Ok(PASS)
         }
         Command::Card(request) => card(places, request).await,

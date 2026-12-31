@@ -20,6 +20,31 @@ use crate::evidence::{Approvals, Toolchains, records};
 use crate::scan::{ModelNow, Scan, SpecNow};
 use crate::workspace::Workspace;
 
+/// What the ledger supports for each T4 item, for the review cards. The proof
+/// tools are asked for their version only if the ledger holds a proof.
+pub async fn proof_standings(
+    workspace: &Workspace,
+    ledger: &Ledger,
+    signers: &Signers,
+    mut checkers: Vec<Box<dyn Checker>>,
+) -> Result<BTreeMap<String, Standing>> {
+    let mut view = View::new(workspace, ledger, signers, &[]).await?;
+    view.scan.specs.retain(|now| now.spec.tier == Tier::T4);
+    let mut has_proof = false;
+    for now in &view.scan.specs {
+        has_proof |= !ledger.proofs(&now.spec.id).await?.is_empty();
+    }
+    if has_proof {
+        checkers.retain(|c| c.provides().contains(&Evidence::KernelChecked));
+        view.toolchains = Toolchains::of(&checkers, workspace, &view.scan);
+    }
+    let mut standings = BTreeMap::new();
+    for now in &view.scan.specs {
+        standings.insert(now.spec.id.clone(), view.assess(now).await?.standing);
+    }
+    Ok(standings)
+}
+
 /// Everything both commands need.
 pub struct View<'a> {
     ledger: &'a Ledger,
@@ -91,10 +116,10 @@ impl<'a> View<'a> {
             Some((_, Ok(state))) => *state,
             _ => EvidenceState::Missing,
         };
-        let signed = approved && unapproved_models(&models, &self.approvals.facts).is_empty();
+        let models_approved = unapproved_models(&models, &self.approvals.facts).is_empty();
         Ok(Assessment {
             approved,
-            standing: standing(now.spec.tier, signed, state),
+            standing: standing(now.spec.tier, approved, models_approved, state),
             evidence,
             models,
             records,
