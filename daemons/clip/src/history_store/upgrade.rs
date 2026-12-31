@@ -10,16 +10,16 @@
 //! This can go when no history from before January 2027 is left.
 use super::{
     ArtifactRecord, InlineEchoRecord, StorePolicy,
-    contents::{Contents, INLINE_BYTES},
+    contents::{Contents, INLINE_BYTES, Pending},
     engine::{APP_ID, Engine, IDENTITY, in_range, sql_int},
     replacement,
 };
-use crate::backend::{BackendResult, invalid_data, operation_error};
+use crate::backend::{BackendError, BackendResult, invalid_data, operation_error};
 use std::{num::NonZero, path::Path, sync::Arc};
 use turso::{
     core::{
-        self, Connection, Database, LimboError, Numeric, OpenOptions, PageCodec, PageCodecContext,
-        PageCodecId, SqliteDialect, UnixIO, Value,
+        self, CompletionError, Connection, Database, LimboError, Numeric, OpenOptions, PageCodec,
+        PageCodecContext, PageCodecId, SqliteDialect, UnixIO, Value,
     },
     params,
 };
@@ -87,11 +87,11 @@ impl Old {
             path,
             options,
         )
-        .map_err(operation_error)?;
+        .map_err(read_error)?;
         let old = Self(
             database
                 .connect_with_page_codec(codec)
-                .map_err(operation_error)?,
+                .map_err(read_error)?,
         );
         let version = old.number("PRAGMA user_version")?;
         if old.number("PRAGMA application_id")? != APP_ID || !matches!(version, 1 | 2) {
@@ -104,7 +104,8 @@ impl Old {
         Ok(old)
     }
 
-    /// Copy everything to a new file, and put that in the place of the one at `path`.
+    /// Copy everything to a new file, and put that in the place of the one at `path`. If that
+    /// fails, no content file is left.
     pub fn take_over(self, path: &Path, contents: &Contents) -> BackendResult<()> {
         let started = std::time::Instant::now();
         let new = Engine::create(&replacement::begin(path)?)?;
@@ -113,11 +114,12 @@ impl Old {
             "SELECT id,echo_source_id FROM entries ORDER BY recency",
             vec![],
         )?;
+        let mut files = Vec::new();
         // Nothing depends on this file yet, so the steps only bound its log.
         for some in entries.chunks(500) {
             new.exec("BEGIN IMMEDIATE", ())?;
             for entry in some {
-                self.copy_entry(&new, text(&entry[0])?, contents)?;
+                files.extend(self.copy_entry(&new, text(&entry[0])?, contents)?);
             }
             new.exec("COMMIT", ())?;
         }
@@ -138,7 +140,14 @@ impl Old {
         // Closed before the exchange: the engine must not hold the old file any longer.
         drop(self);
         new.close()?;
-        replacement::decide(path)?;
+        let decided = replacement::decide(path);
+        if decided
+            .as_ref()
+            .map_or_else(BackendError::is_uncertain, |()| true)
+        {
+            files.into_iter().for_each(Pending::keep);
+        }
+        decided?;
         replacement::finish(path)?;
         tracing::info!(
             entries = entries.len(),
@@ -194,8 +203,13 @@ impl Old {
         Ok(())
     }
 
-    /// One at a time: an entry may have 64 MiB.
-    fn copy_entry(&self, new: &Engine, id: &str, contents: &Contents) -> BackendResult<()> {
+    /// One at a time: an entry may have 64 MiB. Returns the file of a large content.
+    fn copy_entry(
+        &self,
+        new: &Engine,
+        id: &str,
+        contents: &Contents,
+    ) -> BackendResult<Option<Pending>> {
         let rows = self.rows(
             "SELECT e.revision,e.favorite,e.recency,e.mime,e.resolved_mime,e.byte_size,e.digest,e.preview,e.kind,p.bytes FROM entries e JOIN payloads p ON p.entry_id=e.id WHERE e.id=?1",
             vec![Value::build_text(id.to_owned())],
@@ -224,25 +238,22 @@ impl Old {
                 file.as_ref().map(|file| file.name().to_owned())
             ],
         )?;
-        match file {
-            Some(file) => file.keep(),
-            None => {
-                new.exec(
-                    "INSERT INTO payloads(n,bytes) SELECT n,?2 FROM entries WHERE id=?1",
-                    params![id, bytes],
-                )?;
-            }
+        if file.is_none() {
+            new.exec(
+                "INSERT INTO payloads(n,bytes) SELECT n,?2 FROM entries WHERE id=?1",
+                params![id, bytes],
+            )?;
         }
-        Ok(())
+        Ok(file)
     }
 
     fn rows(&self, sql: &str, values: Vec<Value>) -> BackendResult<Vec<Vec<Value>>> {
-        let mut statement = self.0.prepare(sql).map_err(operation_error)?;
+        let mut statement = self.0.prepare(sql).map_err(read_error)?;
         for (index, value) in values.into_iter().enumerate() {
             let index = NonZero::<usize>::MIN.saturating_add(index);
             statement.bind_at(index, value).map_err(operation_error)?;
         }
-        statement.run_collect_rows().map_err(operation_error)
+        statement.run_collect_rows().map_err(read_error)
     }
 
     fn number(&self, sql: &str) -> BackendResult<i64> {
@@ -252,6 +263,27 @@ impl Old {
                 .and_then(|row| row.first())
                 .ok_or_else(|| invalid_data("Missing history metadata"))?,
         )
+    }
+}
+
+/// Whatever keeps an old history from being read is damage, unless it may pass.
+fn read_error(error: LimboError) -> BackendError {
+    match error {
+        LimboError::Busy
+        | LimboError::BusySnapshot
+        | LimboError::TableLocked
+        | LimboError::LockingError(_)
+        | LimboError::Interrupt
+        | LimboError::OutOfMemory
+        | LimboError::DatabaseFull
+        | LimboError::IoBackendUnavailable(_)
+        | LimboError::CompletionError(
+            CompletionError::IOError(..)
+            | CompletionError::RustixIOError(_)
+            | CompletionError::Aborted
+            | CompletionError::ShortWrite,
+        ) => operation_error(error),
+        _ => BackendError::damaged(error.to_string()),
     }
 }
 
@@ -500,6 +532,56 @@ mod tests {
             fs::write(&path, &bytes).unwrap();
             assert!(HistoryStore::open(&path).is_err());
             assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    /// Damage is not a reason to begin again and again: nothing is begun, and nothing is left.
+    #[test]
+    fn a_damaged_old_history_is_refused_and_left_as_it_is() {
+        fn everything(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+            let mut all = std::collections::BTreeMap::new();
+            for file in fs::read_dir(folder).unwrap() {
+                let path = file.unwrap().path();
+                if path.is_dir() {
+                    all.extend(everything(&path));
+                    all.insert(path, Vec::new());
+                } else if path.extension().is_none_or(|it| it != "lock") {
+                    all.insert(path.clone(), fs::read(path).unwrap());
+                }
+            }
+            all
+        }
+        // From where on the pages are overwritten; the log has some of them as well.
+        for (part, log) in [(2, true), (4, true), (8, true), (2, false), (8, false)] {
+            for cut in [false, true] {
+                let directory = tempfile::tempdir().unwrap();
+                let path = old_history(directory.path());
+                let mut bytes = fs::read(&path).unwrap();
+                let at = bytes.len() / part / 4096 * 4096;
+                if cut {
+                    bytes.truncate(at);
+                } else {
+                    bytes[at..].fill(0x5a);
+                }
+                fs::write(&path, bytes).unwrap();
+                if !log {
+                    fs::remove_file(sidecar(&path, "-wal")).unwrap();
+                }
+                let before = everything(directory.path());
+                for _ in 0..2 {
+                    let error = HistoryStore::open(&path).err();
+                    let error = error.unwrap_or_else(|| panic!("1/{part} {log} {cut}: opened"));
+                    let kind = crate::backend::BackendErrorKind::Damaged;
+                    assert_eq!(error.kind, kind, "1/{part} {log} {cut}: {error}");
+                    let after = everything(directory.path());
+                    let new: Vec<_> = after
+                        .keys()
+                        .filter(|it| !before.contains_key(*it))
+                        .collect();
+                    assert!(new.is_empty(), "1/{part} {log} {cut}: {new:?}");
+                    assert!(after == before, "1/{part} {log} {cut}: changed");
+                }
+            }
         }
     }
 }

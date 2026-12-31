@@ -57,7 +57,8 @@ impl Held {
 pub(super) struct Database {
     /// `None` only after a failure to open the file again, which also blocks.
     engine: Option<Engine>,
-    _owner: Owner,
+    /// Set once the store is open.
+    _owner: Option<Owner>,
     path: PathBuf,
     contents: Contents,
     pub(super) blocked: bool,
@@ -94,12 +95,34 @@ impl Database {
     pub(super) fn open(path: &Path) -> BackendResult<Self> {
         secure_directory(path)?;
         let owner = Owner::acquire(path)?;
-        Self::open_owned(path, owner).map_err(|error| match error.kind {
-            BackendErrorKind::InvalidData => BackendError::damaged(error.to_string()),
-            _ => error,
-        })
+        let (contents, log) = (sidecar(path, CONTENTS), sidecar(path, "-wal"));
+        let had_contents = exists_unfollowed(&contents)?;
+        let had_log = exists_unfollowed(&log)?;
+        match Self::open_owned(path) {
+            Ok(db) => Ok(Self {
+                _owner: Some(owner),
+                ..db
+            }),
+            Err(error) => {
+                // Nothing that was only begun is left, or every start would leave some more.
+                if let Err(error) = replacement::begin(path) {
+                    tracing::warn!(%error, "Files of a clipboard history that was not finished are left");
+                }
+                if !had_contents {
+                    let _ = fs::remove_dir(&contents);
+                }
+                // The engine makes an empty one just by looking.
+                if !had_log && length_of(&log).is_ok_and(|it| it == Some(0)) {
+                    let _ = fs::remove_file(&log);
+                }
+                Err(match error.kind {
+                    BackendErrorKind::InvalidData => BackendError::damaged(error.to_string()),
+                    _ => error,
+                })
+            }
+        }
     }
-    fn open_owned(path: &Path, owner: Owner) -> BackendResult<Self> {
+    fn open_owned(path: &Path) -> BackendResult<Self> {
         replacement::finish(path)?;
         replacement::begin(path)?;
         // From the files alone: an engine throws away the log of an empty file. A new history
@@ -123,9 +146,10 @@ impl Database {
             Ok(engine) => engine,
             // Yesterday's history names an index that this engine does not know.
             Err(refused) => {
-                let Ok(old) = upgrade::Old::open(path) else {
-                    return Err(refused);
-                };
+                let old = upgrade::Old::open(path).map_err(|error| match error.kind {
+                    BackendErrorKind::InvalidData => refused,
+                    _ => error,
+                })?;
                 old.take_over(path, &Contents::open(sidecar(path, CONTENTS))?)?;
                 Engine::connect(path, open_private(path)?.0)?
             }
@@ -136,7 +160,7 @@ impl Database {
         engine.validate_schema()?;
         let mut db = Self {
             engine: Some(engine),
-            _owner: owner,
+            _owner: None,
             path: path.to_owned(),
             contents: Contents::open(sidecar(path, CONTENTS))?,
             blocked: false,

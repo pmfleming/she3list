@@ -3,7 +3,9 @@ use super::{
     files::{private_file, protect_sidecars},
     schema::SCHEMA,
 };
-use crate::backend::{BackendError, BackendResult, invalid_data, operation_error};
+use crate::backend::{
+    BackendError, BackendErrorKind, BackendResult, invalid_data, operation_error,
+};
 use futures_lite::future::block_on;
 use std::{collections::HashSet, fs::File, path::Path};
 use turso::{Connection, IntoParams, Row};
@@ -30,7 +32,13 @@ impl Engine {
                 .with_io(turso::IoBackend::Syscall)
                 .build(),
         )
-        .map_err(engine_error)?;
+        .map_err(|error| match engine_error(error) {
+            // Of a schema that nobody wrote, or that is no longer whole.
+            error if error.to_string().starts_with("Parse error") => {
+                BackendError::damaged(error.to_string())
+            }
+            error => error,
+        })?;
         let conn = database.connect().map_err(engine_error)?;
         Ok(Self {
             conn,
@@ -175,6 +183,8 @@ fn engine_error(error: turso::Error) -> BackendError {
     match error {
         turso::Error::Corrupt(_) | turso::Error::NotAdb(_) => BackendError::damaged(message),
         _ if message.contains("short read") => BackendError::damaged(message),
+        // Only what an older history says can break the rules of the tables.
+        turso::Error::Constraint(_) => BackendError::new(BackendErrorKind::InvalidData, message),
         _ => operation_error(message),
     }
 }
