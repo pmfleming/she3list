@@ -623,25 +623,31 @@ mod tests {
     #[test]
     fn a_dropped_search_stops_and_what_it_knows_is_kept() {
         let (_directory, store) = store();
-        for n in 0..2 * LISTED {
+        for n in 0..3 * LISTED {
             store
                 .insert("text/plain", format!("made-up {n}").as_bytes())
                 .unwrap();
         }
-        let search = store.search("made", false).unwrap();
-        block_on(search.found(1));
-        let busy = hold(&store);
-        let looked_through = search.0.progress.borrow().searched;
-        drop(search);
-        drop(busy);
+        let mut looked_through = 0;
+        // Until one is caught that has a whole list still before it.
+        until("a search is caught in the middle", || {
+            store.forget_searches();
+            let search = store.search("made", false).unwrap();
+            block_on(search.found(1));
+            let busy = hold(&store);
+            looked_through = search.0.progress.borrow().searched;
+            drop(search);
+            drop(busy);
+            looked_through < 2 * LISTED
+        });
         let recent = || store.recent();
         until("the thread has gone", || {
             Arc::strong_count(&recent().0[0].verdicts) == 1
         });
         let known = recent().0[0].verdicts.entries().len();
         assert!(known >= looked_through && known > 0);
-        assert!(known < 2 * LISTED, "it did not go on to the end");
-        assert_eq!(page(&store, "made").0, 2 * LISTED);
+        assert!(known < 3 * LISTED, "it did not go on to the end");
+        assert_eq!(page(&store, "made").0, 3 * LISTED);
     }
 
     #[test]
