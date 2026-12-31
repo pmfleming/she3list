@@ -15,9 +15,9 @@ use kit_core::core::ids::FieldId;
 use crate::ids::{HEARD, LEVEL, PLAYS, ROUTE};
 
 /// How large the picture is.
-pub const WIDTH: f32 = 551.;
+pub const WIDTH: f32 = 550.;
 /// See [`WIDTH`].
-pub const HEIGHT: f32 = 626.;
+pub const HEIGHT: f32 = 625.;
 /// The line in its middle, along which the sound goes.
 pub const MIDDLE: f32 = 313.;
 /// The columns begin this far from the top,

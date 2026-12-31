@@ -605,12 +605,7 @@ fn drawn(
 
 impl Looks for Audio {
     fn search_hint(&self) -> SharedString {
-        let only = self.home() == MAIN && !self.model.whole;
-        self.words.show(if only {
-            "Search devices"
-        } else {
-            "Search sound"
-        })
+        self.words.show("Search sound")
     }
 
     fn field(&self, id: FieldId) -> FieldLook {
