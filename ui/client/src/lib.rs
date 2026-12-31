@@ -6,11 +6,11 @@
 //!
 //! ```no_run
 //! use std::time::Duration;
-//! use app_api::{API, SOCKET, events::Event, methods::Revision, stream};
+//! use app_api::{AppDaemon, events::Event, methods::Revision, stream};
 //! use client::{Client, Options, Update, session_socket};
 //!
 //! # async fn example(spawn: impl Fn(futures::future::BoxFuture<'static, ()>)) -> Option<()> {
-//! let (client, work) = Client::new(Options::new(API, session_socket(SOCKET)?));
+//! let (client, work) = Client::new(Options::new(AppDaemon, session_socket(AppDaemon)?));
 //! // On any executor. Dropping it ends the client.
 //! spawn(Box::pin(work));
 //!
@@ -31,8 +31,40 @@
 //! # }
 //! ```
 //!
-//! It works with every `api` crate: the methods made by `declare_api!`, the crate's
-//! `API` and `SOCKET`, and the function that reads its events.
+//! It works with every `api` crate: the methods made by `declare_api!`, the daemon as a
+//! type ([`Target`]), and the function that reads its events.
+//!
+//! # Only the daemon's own methods
+//!
+//! A `Client<AppDaemon>` takes what the app daemon answers:
+//!
+//! ```
+//! # use std::time::Duration;
+//! # fn ask(apps: &client::Client<app_api::AppDaemon>) {
+//! let wait = Duration::from_secs(5);
+//! let _ = apps.call::<app_api::methods::Revision>(&serde_json::json!({}), wait);
+//! # }
+//! ```
+//!
+//! A method of the clipboard, with parameters that are right for it, does not compile there:
+//!
+//! ```compile_fail,E0277
+//! # use std::time::Duration;
+//! # fn ask(apps: &client::Client<app_api::AppDaemon>) {
+//! let wait = Duration::from_secs(5);
+//! let _ = apps.call::<clip_api::methods::HistoryRevision>(&serde_json::json!({}), wait);
+//! # }
+//! ```
+//!
+//! It is the daemon that is wrong there, and nothing else:
+//!
+//! ```
+//! # use std::time::Duration;
+//! # fn ask(clipboard: &client::Client<clip_api::ClipDaemon>) {
+//! let wait = Duration::from_secs(5);
+//! let _ = clipboard.call::<clip_api::methods::HistoryRevision>(&serde_json::json!({}), wait);
+//! # }
+//! ```
 //!
 //! # How it is built
 //!
@@ -52,6 +84,7 @@ mod link;
 mod machine;
 mod shared;
 
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -63,7 +96,7 @@ use futures::{FutureExt as _, Stream};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use shelllist_daemon_core::read_result;
-pub use shelllist_daemon_core::{ApiError, ApiIdentity, Call, WireError};
+pub use shelllist_daemon_core::{ApiError, ApiIdentity, Call, CallTo, Target, WireError};
 
 pub use error::{Error, NotSent, Unknown, Why};
 pub use inbox::Update;
@@ -123,18 +156,18 @@ impl Default for Limits {
 
 /// Which daemon, and where.
 #[derive(Debug, Clone)]
-pub struct Options {
-    api: ApiIdentity,
+pub struct Options<T> {
+    daemon: PhantomData<T>,
     socket: PathBuf,
     limits: Limits,
 }
 
-impl Options {
-    /// `api` is the constant `API` of the daemon's `api` crate.
+impl<T: Target> Options<T> {
+    /// `daemon` is the type of the daemon in its `api` crate, such as `app_api::AppDaemon`.
     #[must_use]
-    pub fn new(api: ApiIdentity, socket: impl Into<PathBuf>) -> Self {
+    pub fn new(_daemon: T, socket: impl Into<PathBuf>) -> Self {
         Self {
-            api,
+            daemon: PhantomData,
             socket: socket.into(),
             limits: Limits::default(),
         }
@@ -148,12 +181,11 @@ impl Options {
     }
 }
 
-/// Where a daemon of this session listens. `name` is the constant `SOCKET` of its `api`
-/// crate. `None` without `XDG_RUNTIME_DIR`.
+/// Where a daemon of this session listens. `None` without `XDG_RUNTIME_DIR`.
 #[must_use]
-pub fn session_socket(name: &str) -> Option<PathBuf> {
+pub fn session_socket<T: Target>(_daemon: T) -> Option<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
-    Some(Path::new(&runtime).join(format!("{name}.sock")))
+    Some(Path::new(&runtime).join(format!("{}.sock", T::SOCKET)))
 }
 
 /// Shared by everything that needs the connection. When the last has gone, it ends.
@@ -168,31 +200,40 @@ impl Drop for Handle {
 /// One connection to one daemon. Clones share it; the daemons take few connections, so
 /// one client is enough for all panels of a daemon.
 ///
+/// It takes the methods of the daemon `T` only: another one does not compile.
+///
 /// No method waits.
 #[derive(Clone)]
-pub struct Client(Arc<Handle>);
+pub struct Client<T> {
+    handle: Arc<Handle>,
+    daemon: PhantomData<T>,
+}
 
-impl std::fmt::Debug for Client {
+impl<T: Target> std::fmt::Debug for Client<T> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut it = formatter.debug_struct("Client");
-        it.field("api", &self.0.0.api());
+        it.field("api", &self.shared().api());
         it.field("presence", &self.presence()).finish()
     }
 }
 
-impl Client {
+impl<T: Target> Client<T> {
     /// The client, and the work that it needs somebody to run: a future for a background
     /// executor. It connects at once and ends when the last clone, subscription and
     /// request have gone. If it is dropped before, the client has stopped, and says so
     /// to everybody.
-    pub fn new(options: Options) -> (Self, impl Future<Output = ()> + Send + 'static) {
-        let shared = Arc::new(Shared::new(options.api, options.limits));
+    pub fn new(options: Options<T>) -> (Self, impl Future<Output = ()> + Send + 'static) {
+        let shared = Arc::new(Shared::new(T::API, options.limits));
         let work = link::drive(shared.clone(), options.socket);
-        (Self(Arc::new(Handle(shared))), work)
+        let client = Self {
+            handle: Arc::new(Handle(shared)),
+            daemon: PhantomData,
+        };
+        (client, work)
     }
 
     fn shared(&self) -> &Shared {
-        &self.0.0
+        &self.handle.0
     }
 
     /// Calls the method `C`. The request is on its way when this returns; the future is
@@ -201,7 +242,7 @@ impl Client {
     /// goes on with it.
     ///
     /// A request is never sent twice.
-    pub fn call<C: Call>(&self, params: &C::Params, patience: Duration) -> Asked<C::Result>
+    pub fn call<C: CallTo<T>>(&self, params: &C::Params, patience: Duration) -> Asked<C::Result>
     where
         C::Params: Serialize,
         C::Result: DeserializeOwned + Send + 'static,
@@ -226,7 +267,7 @@ impl Client {
         }
         Asked {
             answer,
-            open: Some((self.0.clone(), id)),
+            open: Some((self.handle.clone(), id)),
         }
     }
 
@@ -252,7 +293,7 @@ impl Client {
         shared.subscribe(id, streams, Arc::new(reader));
         Subscription {
             post,
-            handle: self.0.clone(),
+            handle: self.handle.clone(),
             id,
         }
     }
@@ -268,7 +309,7 @@ impl Client {
         let id = self.shared().new_id();
         Presences {
             watch: self.shared().watch(id),
-            handle: self.0.clone(),
+            handle: self.handle.clone(),
             id,
         }
     }

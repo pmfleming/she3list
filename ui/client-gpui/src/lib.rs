@@ -8,6 +8,26 @@
 //! Sockets, JSON and types are worked on in the background. On GPUI's thread runs only
 //! the function that makes news of a finished value, and the panel that hears them.
 //!
+//! Both know their daemon as a type. A method of another daemon does not compile:
+//!
+//! ```compile_fail,E0277
+//! # use std::time::Duration;
+//! # fn ask(line: &client_gpui::Line<app_api::AppDaemon, u64>) {
+//! let wait = Duration::from_secs(5);
+//! line.ask::<clip_api::methods::HistoryRevision>(&serde_json::json!({}), wait, |_| None);
+//! # }
+//! ```
+//!
+//! With the daemon that answers it, the same does:
+//!
+//! ```no_run
+//! # use std::time::Duration;
+//! # fn ask(line: &client_gpui::Line<clip_api::ClipDaemon, u64>) {
+//! let wait = Duration::from_secs(5);
+//! line.ask::<clip_api::methods::HistoryRevision>(&serde_json::json!({}), wait, |_| None);
+//! # }
+//! ```
+//!
 //! `tests/source.rs` is a whole panel to copy from.
 
 use std::cell::{Cell, RefCell};
@@ -15,7 +35,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use client::{Asked, Call, Client, Error, Options, Presence, Update, WireError};
+use client::{Asked, CallTo, Client, Error, Options, Presence, Target, Update, WireError};
 use futures::{FutureExt as _, Stream, StreamExt as _};
 use gpui::{App, AsyncApp, Task};
 use serde::Serialize;
@@ -29,14 +49,14 @@ const BREATH: Duration = Duration::from_millis(10);
 
 /// The connection to one daemon. Dropping it ends the connection, and whoever still has
 /// a [`Line`] is told that the client has stopped.
-pub struct Daemon {
-    client: Client,
+pub struct Daemon<T> {
+    client: Client<T>,
     _work: Task<()>,
 }
 
-impl Daemon {
+impl<T: Target> Daemon<T> {
     /// Connects in the background, now and whenever the daemon has gone.
-    pub fn start(options: Options, cx: &App) -> Self {
+    pub fn start(options: Options<T>, cx: &App) -> Self {
         let (client, work) = Client::new(options);
         Self {
             client,
@@ -46,21 +66,22 @@ impl Daemon {
 
     /// For whoever wants more than a [`Line`] has.
     #[must_use]
-    pub const fn client(&self) -> &Client {
+    pub const fn client(&self) -> &Client<T> {
         &self.client
     }
 }
 
-/// One panel's end of a connection. `N` is the panel's own type for what it is told.
+/// One panel's end of a connection to the daemon `T`. `N` is the panel's own type for what
+/// it is told.
 ///
 /// Clones are the same line. When the last is dropped, its subscriptions end, its
 /// requests are let go, and nothing is told any more.
-pub struct Line<N: 'static>(Rc<Inner<N>>);
+pub struct Line<T: Target, N: 'static>(Rc<Inner<T, N>>);
 
 type Tell<N> = Box<dyn Fn(N, &mut App)>;
 
-struct Inner<N> {
-    client: Client,
+struct Inner<T, N> {
+    client: Client<T>,
     cx: AsyncApp,
     tell: Tell<N>,
     /// What is under way.
@@ -68,18 +89,18 @@ struct Inner<N> {
     last: Cell<u64>,
 }
 
-impl<N> Clone for Line<N> {
+impl<T: Target, N> Clone for Line<T, N> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
 }
 
-impl<N: 'static> Line<N> {
+impl<T: Target, N: 'static> Line<T, N> {
     /// `tell` hands news to the panel. It is always called from GPUI's loop and never
     /// from within a method of the line, so it may update the panel's view.
     ///
     /// Give it a weak handle of the view: the view owns its source, and that the line.
-    pub fn new(daemon: &Daemon, tell: impl Fn(N, &mut App) + 'static, cx: &App) -> Self {
+    pub fn new(daemon: &Daemon<T>, tell: impl Fn(N, &mut App) + 'static, cx: &App) -> Self {
         Self(Rc::new(Inner {
             client: daemon.client.clone(),
             cx: cx.to_async(),
@@ -94,7 +115,7 @@ impl<N: 'static> Line<N> {
     ///
     /// Returns at once. If the daemon is away or too many requests wait, that comes as a
     /// result too.
-    pub fn ask<C: Call>(
+    pub fn ask<C: CallTo<T>>(
         &self,
         params: &C::Params,
         patience: Duration,
@@ -134,10 +155,10 @@ impl<N: 'static> Line<N> {
         self.0.client.hurry();
     }
 
-    fn pass<T: 'static>(
+    fn pass<U: 'static>(
         &self,
-        mut updates: impl Stream<Item = T> + Unpin + 'static,
-        mut news: impl FnMut(&Self, T) -> Option<N> + 'static,
+        mut updates: impl Stream<Item = U> + Unpin + 'static,
+        mut news: impl FnMut(&Self, U) -> Option<N> + 'static,
     ) {
         self.run(async move |line, cx| {
             let mut row = 0;
@@ -160,7 +181,7 @@ impl<N: 'static> Line<N> {
         });
     }
 
-    fn run(&self, work: impl AsyncFnOnce(Weak<Inner<N>>, &mut AsyncApp) + 'static) {
+    fn run(&self, work: impl AsyncFnOnce(Weak<Inner<T, N>>, &mut AsyncApp) + 'static) {
         let inner = &self.0;
         let id = inner.last.get() + 1;
         inner.last.set(id);
@@ -177,10 +198,10 @@ impl<N: 'static> Line<N> {
     }
 }
 
-fn tell<N: 'static>(
-    line: &Weak<Inner<N>>,
+fn tell<T: Target, N: 'static>(
+    line: &Weak<Inner<T, N>>,
     cx: &AsyncApp,
-    news: impl FnOnce(&Line<N>) -> Option<N>,
+    news: impl FnOnce(&Line<T, N>) -> Option<N>,
 ) {
     let Some(line) = line.upgrade().map(Line) else {
         return;

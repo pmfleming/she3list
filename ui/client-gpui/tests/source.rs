@@ -11,7 +11,7 @@ use std::time::Duration;
 use app_api::events::{Data, Event};
 use app_api::methods::Revision;
 use app_api::replies::{self, Reply, Subscribed};
-use app_api::{API, ClientMessage, ClientRequest, stream};
+use app_api::{AppDaemon, ClientMessage, ClientRequest, stream};
 use client::{Error, Options, Update};
 use client_gpui::{Daemon, Line};
 use gpui::{App, AppContext as _, Context, Entity, TestAppContext};
@@ -66,13 +66,13 @@ impl Panel {
 // The source on the daemon. This part is what a panel adds.
 
 struct Real {
-    line: Line<News>,
+    line: Line<AppDaemon, News>,
 }
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
 impl Real {
-    fn new(line: Line<News>) -> Self {
+    fn new(line: Line<AppDaemon, News>) -> Self {
         line.follow(&[stream::APPLICATIONS], Event::parse, |line, update| {
             match update {
                 // What was known is out of date.
@@ -92,7 +92,7 @@ impl Real {
 }
 
 /// Reads the state. When the daemon goes meanwhile, the subscription says so.
-fn read(line: &Line<News>) {
+fn read(line: &Line<AppDaemon, News>) {
     line.ask::<Revision>(&json!({}), PATIENCE, |it| it.ok().map(News::Number));
 }
 
@@ -109,7 +109,7 @@ impl Source for Real {
     }
 }
 
-fn open(daemon: &Daemon, cx: &mut App) -> Entity<Panel> {
+fn open(daemon: &Daemon<AppDaemon>, cx: &mut App) -> Entity<Panel> {
     cx.new(|cx| {
         let view = cx.weak_entity();
         let tell = move |news, cx: &mut App| {
@@ -210,10 +210,10 @@ fn run(cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&mut TestAppCon
     panic!("waited in vain: {what}");
 }
 
-fn start(place: &Place, cx: &mut TestAppContext) -> (Daemon, Entity<Panel>) {
+fn start(place: &Place, cx: &mut TestAppContext) -> (Daemon<AppDaemon>, Entity<Panel>) {
     cx.executor().allow_parking();
     cx.update(|cx| {
-        let daemon = Daemon::start(Options::new(API, &place.path), cx);
+        let daemon = Daemon::start(Options::new(AppDaemon, &place.path), cx);
         let panel = open(&daemon, cx);
         (daemon, panel)
     })

@@ -1583,6 +1583,7 @@ version = "0.1.0"
 dependencies = [
  "app-api",
  "async-io",
+ "clip-api",
  "futures",
  "futures-lite",
  "log",
@@ -1600,6 +1601,7 @@ version = "0.1.0"
 dependencies = [
  "app-api",
  "client",
+ "clip-api",
  "futures",
  "gpui",
  "serde",
