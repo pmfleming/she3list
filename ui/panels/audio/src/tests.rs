@@ -454,6 +454,13 @@ impl Desk {
     /// `audio.mic.known`: all that is seen of a microphone says what `gate` says, and what
     /// is open is not called shut.
     fn check_microphones(&self, step: &str) {
+        // As they really are.
+        let daemon = self.daemon.borrow();
+        let things = daemon.things.iter();
+        let open: Vec<_> = things
+            .filter(|it| it.kind == Kind::Microphone && it.muted == Some(false))
+            .map(|it| it.key.clone())
+            .collect();
         self.look(|it| {
             let audio = it.panel();
             let model = &audio.model;
@@ -483,6 +490,9 @@ impl Desk {
                 }
                 let shut = model.gate(id) == Gate::Shut;
                 any |= !shut;
+                let turning = model.turning.filter(|it| it.open && it.id == id);
+                let may = turning.is_some() || open.contains(&thing.told.key);
+                assert!(!shut || !may, "after {step}: {name} may be open");
                 assert!(
                     !shut || thing.told.muted == Some(true),
                     "after {step}: {name}"
