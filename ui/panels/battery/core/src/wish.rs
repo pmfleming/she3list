@@ -183,15 +183,16 @@ impl Model {
         if self.is_down() && wish != Wish::Read {
             return Some(Why::Down);
         }
-        if self.gone.is_some() && wish != Wish::Drop {
-            return Some(Why::Away);
-        }
         if wish == Wish::Drop {
-            return if self.failure().is_some() {
-                None
-            } else {
-                Some(Why::NothingFailed)
+            return match self.failure() {
+                // Leaving the mode that stayed is a request too.
+                Some(Failure::Stuck) if self.gone.is_some() => Some(Why::Away),
+                Some(_) => None,
+                None => Some(Why::NothingFailed),
             };
+        }
+        if self.gone.is_some() {
+            return Some(Why::Away);
         }
         let Some(want) = self.want_of(wish) else {
             return Some(match wish {

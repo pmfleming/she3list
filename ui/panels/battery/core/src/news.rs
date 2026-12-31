@@ -2,9 +2,7 @@
 
 use crate::charge::Zone;
 use crate::clock::between;
-use crate::model::{
-    Errand, GONE_MS, Kind, Model, Page, Row, SHOW_MS, Service, Trouble, kind,
-};
+use crate::model::{Errand, GONE_MS, Kind, Model, Page, Row, SHOW_MS, Service, Trouble, kind};
 use crate::seam::{Ask, Battery, News, Now, Outlook, Pack, Point, Reply, Rest, Told, Used, Want};
 use crate::show::Word;
 use crate::wish::tune_of;

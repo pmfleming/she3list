@@ -57,6 +57,10 @@ fn what_was_not_told_is_not_a_zero() {
     );
     assert_eq!((m.limits(), m.times()), (None, None));
     assert_eq!(m.mode_end(Mode::Saver), ModeEnd::NotAvailable);
+    // The levels are still known, but not which mode was picked.
+    let bands: Vec<_> = m.bands().iter().map(|it| (it.mode, it.waits)).collect();
+    assert_eq!(bands[0], (None, false));
+    assert!(bands[1..].iter().all(|it| it.1), "{bands:?}");
     let Some(Spot::Point { flow, .. }) = m.spot(m.present_place()) else {
         panic!("now is a point");
     };
@@ -720,6 +724,14 @@ fn trying_again_is_the_same() {
     assert_eq!(m.bottom(), Bottom::Stuck(Mode::Balanced));
     assert_eq!(m.by_charge(), ByCharge::Failed);
     assert_eq!(want(&m.clone().wish(start(), Wish::Again)), Want::Follow);
+    // To leave it as it is asks for something too, so not while the daemon is away.
+    let mut away = m.clone();
+    away.hear(start(), News::Down);
+    let turn = away.wish(start(), Wish::Drop);
+    assert_eq!(
+        (turn.asks.len(), turn.says),
+        (0, Some(Word::Why(Why::Away)))
+    );
     assert_eq!(
         want(&m.wish(start(), Wish::Drop)),
         Want::Mode(Mode::Performance)
