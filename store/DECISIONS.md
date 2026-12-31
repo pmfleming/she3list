@@ -211,6 +211,11 @@ answer. The README has the types and an example. How it was decided:
   its name, `.unreadable-`, a number, and nothing or the ending of a side file. The path is
   compared as it is written, and no directory is read or emptied through a link. Anything else
   in a report is left alone, and the reason in the report names it.
+- **A handle does not outlive the database.** A `Ready` that a service has kept is refused once
+  the database was gone, even if it is back. Otherwise a service that has not noticed writes
+  what it remembers into a database that it has never read. The handle survives only what
+  queued work survives too: a short closing of the same file, after somebody else's uncertain
+  write in the shared one for example.
 - **A question and its answer never part.** If other processes still have the shared file
   open, both stay until those have closed it, for as long as `open_wait`. If another process
   has taken the namespace, or uses another engine, no choice helps: the question goes away
@@ -655,8 +660,8 @@ log is emptied.
 
 - **What is proved is `logic/` alone**, by contracts on its functions that hold for every
   input, in the Lean model that Charon and Aeneas make of the code. The locks, the engine
-  and the code around `logic/` are tested. Of 41 contracts, 25 were proved and say the same
-  as before; 4 were proved and now say something else; 12 are new. The last sixteen **are not
+  and the code around `logic/` are tested. Of 43 contracts, 25 were proved and say the same
+  as before; 4 were proved and now say something else; 14 are new. The last eighteen **are not
   proved**, and some of the 25 have to be checked again because the code under them changed.
   [SPECS.md](SPECS.md) has the list.
 - **The ledger of proofs and approvals** will be a tracked file in this repository, beside
