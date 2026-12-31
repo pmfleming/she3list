@@ -142,8 +142,9 @@ cp "$proof" "$out/Proof.lean"
 chmod u+w "$out/Proof.lean"
 ws="$out/workspace"
 mkdir -p "$ws/$module" "$ws/.lake"
-cp "$proofs/lakefile.toml" "$proofs/lake-manifest.json" "$proofs/lean-toolchain" "$ws/"
-cp "$AENEAS_LEAN/package-overrides.json" "$ws/.lake/"
+# The Lake files come from the toolchain, not from the proof repository.
+sed "s/@MODULE@/$module/g" "$WORKSPACE/lakefile.toml" >"$ws/lakefile.toml"
+cp "$WORKSPACE/lake-manifest.json" "$ws/"
 cp "$out/Model.lean" "$out/Spec.lean" "$out/Proof.lean" "$ws/$module/"
 chmod -R u+w "$ws"
 
@@ -163,7 +164,8 @@ stage guard guard || finish rejected guard 1 "Proof.lean contains something forb
 # --- 6. The comparator: builds and exports specification and proof in a sandbox,
 #        checks that every theorem states exactly what the specification states
 #        about the same definitions, allows the three standard axioms only, and
-#        replays the proofs through four kernels, three of them independent.
+#        replays the proofs through Lean's kernel, the same kernel built with a
+#        hardened allocator, and two separately written checkers.
 jq -Rn --arg m "$module" --arg ns "$ns" '{
     challenge_module: ($m + ".Spec"), solution_module: ($m + ".Proof"),
     theorem_names: [inputs | split("\t") | $ns + "." + .[1]],

@@ -1,6 +1,6 @@
 # probe: which Rust features can Aeneas translate?
 #
-# usage: probe --probes DIR --proofs PROOF_REPO --out OUT_DIR [--jobs N]
+# usage: probe --probes DIR --out OUT_DIR [--jobs N]
 #
 # Translates every DIR/*.rs on its own and compiles the result with Lean. Prints
 # a table with one line per file:
@@ -11,26 +11,25 @@
 #   broken       the generated Lean does not compile
 # Always exits 0 when it could run: this is a survey, not a gate.
 
-usage() { echo "probe: $1" >&2; echo "usage: probe --probes DIR --proofs PROOF_REPO --out OUT_DIR [--jobs N]" >&2; exit 3; }
-probes="" proofs="" out="" jobs=3
+usage() { echo "probe: $1" >&2; echo "usage: probe --probes DIR --out OUT_DIR [--jobs N]" >&2; exit 3; }
+probes="" out="" jobs=3
 while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || usage "$1 needs a value"
   case "$1" in
     --probes) probes="$(realpath "$2")" ;;
-    --proofs) proofs="$(realpath "$2")" ;;
     --out) out="$2" ;;
     --jobs) jobs="$2" ;;
     *) usage "unknown option $1" ;;
   esac
   shift 2
 done
-[ -d "$probes" ] && [ -d "$proofs" ] && [ -n "$out" ] || usage "missing or wrong directories"
+[ -d "$probes" ] && [ -n "$out" ] || usage "missing or wrong directories"
 mkdir -p "$out"
 [ -z "$(ls -A "$out")" ] || usage "'$out' is not empty"
 out="$(realpath "$out")"
 mkdir -p "$out/ws/.lake" "$out/rows"
-cp "$proofs/lakefile.toml" "$proofs/lake-manifest.json" "$proofs/lean-toolchain" "$out/ws/"
-cp "$AENEAS_LEAN/package-overrides.json" "$out/ws/.lake/"
+sed "s/@MODULE@/Probe/g" "$WORKSPACE/lakefile.toml" >"$out/ws/lakefile.toml"
+cp "$WORKSPACE/lake-manifest.json" "$out/ws/"
 chmod -R u+w "$out/ws"
 LEAN_PATH="$(cd "$out/ws" && lake env printenv LEAN_PATH)"
 export LEAN_PATH OUT="$out" LEAN_NUM_THREADS=2

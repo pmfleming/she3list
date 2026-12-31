@@ -71,6 +71,7 @@
         inherit lean kani;
         inherit (aeneasPkgs) aeneas charon;
         aeneas-lean = aeneasLean;
+        workspace = pkgs.callPackage ./nix/workspace.nix { aeneas-lean = aeneasLean; };
         versions = {
           lean = "4.38.0-rc2";
           aeneas = aeneas.rev;

@@ -21,6 +21,7 @@
   charon,
   lean,
   aeneas-lean,
+  workspace,
   kani,
   versions, # attrset recorded in every result
 }:
@@ -49,6 +50,7 @@ let
             aeneas
             charon
             aeneas-lean
+            workspace
             kani
             ;
           gates = ../scripts;
@@ -81,7 +83,7 @@ let
     };
   lean-check = script "lean-check" {
     CONTRACTS_AWK = "${../scripts/contracts.awk}";
-    AENEAS_LEAN = "${aeneas-lean}";
+    WORKSPACE = "${workspace}";
   } [
     aeneas
     charon
@@ -92,7 +94,7 @@ let
     kani
     gcc
   ];
-  probe = script "probe" { AENEAS_LEAN = "${aeneas-lean}"; } [
+  probe = script "probe" { WORKSPACE = "${workspace}"; } [
     aeneas
     charon
     lean
