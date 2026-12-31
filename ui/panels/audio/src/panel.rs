@@ -91,13 +91,16 @@ impl Pull {
     }
 }
 
-/// What the hand on a picture does.
+/// A hand on a picture. The engine finds the field of a gesture by its place on the page
+/// and does not know when that has become another one, so it is noted here where the hand
+/// began.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Press {
-    /// Nothing: there was nothing to hold.
-    Dead,
-    /// It holds something.
-    Live,
+struct Press {
+    field: FieldId,
+    /// The thing of the page.
+    thing: Option<ThingId>,
+    /// There was something to hold.
+    holds: bool,
 }
 
 /// What is under the hand on a column.
@@ -942,7 +945,32 @@ impl Audio {
         }
     }
 
-    /// Closes a field whose thing has gone.
+    /// The hand holds nothing of a page that is not there any more, nor a program that has
+    /// no seat on it.
+    fn empty_hand(&mut self) {
+        if self.press.is_some_and(|it| it.thing != self.model.chosen) {
+            (self.press, self.pull) = (None, None);
+        }
+        let items = self.items();
+        self.pointed = self.pointed.filter(|it| items.contains(it));
+        let Some(mut pull) = self.pull else {
+            return;
+        };
+        let seat = items.iter().position(|it| *it == Item::Program(pull.program));
+        self.pull = seat.map(|seat| {
+            // The seats may have moved.
+            let (_, window) = self.window();
+            if let Some(at) = seat.checked_sub(window.from).filter(|at| *at < window.shown) {
+                pull.from = end_of(About::Output, window.shown, at);
+            }
+            pull
+        });
+        if self.pull.is_none() {
+            self.model.look = None;
+        }
+    }
+
+    /// Closes a field whose thing has gone, also while the hand is on it.
     fn closes(&mut self) -> Option<Act> {
         if self.state == PREFS {
             let behind = self.behind?;
@@ -952,12 +980,15 @@ impl Audio {
             });
         }
         let open = self.open?;
-        let closes = self.is_lost(open) && self.press != Some(Press::Live);
-        closes.then_some(Act::Save)
+        self.is_lost(open).then(|| {
+            (self.press, self.pull) = (None, None);
+            Act::Save
+        })
     }
 
     /// What the engine must be told so that it shows the record as it is.
     fn redrawn(&mut self) -> Vec<Act> {
+        self.empty_hand();
         self.settle_window();
         let mut acts = Vec::new();
         let home = self.home();
@@ -1195,9 +1226,18 @@ impl Audio {
 
     /// The hand is on a picture.
     fn dragged(&mut self, field: FieldId, grip: Grip, first: bool) -> Vec<Act> {
+        let begins = Press {
+            field,
+            thing: self.model.chosen,
+            holds: false,
+        };
+        let holds = Press {
+            holds: true,
+            ..begins
+        };
         if first {
-            self.press = Some(Press::Dead);
-        } else if self.press != Some(Press::Live) {
+            self.press = Some(begins);
+        } else if self.press != Some(holds) {
             return Vec::new();
         }
         let grip = over(grip);
@@ -1206,10 +1246,17 @@ impl Audio {
         } else {
             self.dragged_seat(field, grip, first)
         };
-        if first && self.press == Some(Press::Dead) {
+        if first && self.press == Some(begins) {
             acts.push(Act::Stay);
         }
         acts
+    }
+
+    /// There is something in the hand.
+    fn holds(&mut self) {
+        if let Some(press) = &mut self.press {
+            press.holds = true;
+        }
     }
 
     fn dragged_level(&mut self, grip: Over, first: bool) -> Vec<Act> {
@@ -1226,7 +1273,7 @@ impl Audio {
             self.model.drag(now, touch)
         };
         if first && self.model.is_pulled() {
-            self.press = Some(Press::Live);
+            self.holds();
         }
         self.after(vec![turn])
     }
@@ -1247,7 +1294,7 @@ impl Audio {
             _ => None,
         };
         if first && item.is_some() {
-            self.press = Some(Press::Live);
+            self.holds();
         }
         match item {
             Some((seat, Item::Program(id))) if first && field == PLAYS => {

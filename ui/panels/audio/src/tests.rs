@@ -22,7 +22,7 @@ use kit_core::desk::words::{letters, sentence, string};
 
 use crate::Instead;
 use crate::ids::*;
-use crate::panel::Audio;
+use crate::panel::{Audio, Item};
 use crate::picture;
 use crate::pretend::Pretend;
 use crate::source::{Outside, Source};
@@ -248,6 +248,26 @@ impl Desk {
         self
     }
 
+    /// The hand that holds something goes on to a place of the window.
+    fn drags(&mut self, (x, y): (f32, f32)) -> &mut Self {
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        self.cx()
+            .simulate_mouse_move(point(px(x), px(y)), left, none);
+        self.app.run_until_parked();
+        self.check("dragging");
+        self
+    }
+
+    /// It lets go there, whatever is there by now.
+    fn drops(&mut self, (x, y): (f32, f32)) -> &mut Self {
+        let none = Modifiers::default();
+        self.cx()
+            .simulate_mouse_up(point(px(x), px(y)), MouseButton::Left, none);
+        self.app.run_until_parked();
+        self.check("dropping");
+        self
+    }
+
     /// A press on a picture.
     fn press(&mut self, field: FieldId, at: (f32, f32)) -> &mut Self {
         self.pull(field, at, at, true)
@@ -390,6 +410,15 @@ impl Desk {
             for (field, held) in held {
                 if !over && held != (open == Some(field)) {
                     wrong.push(format!("{field:?} is open: {open:?}, held: {held}"));
+                }
+            }
+            if let Some(pull) = panel.pull {
+                let seats = panel.items();
+                if open != Some(PLAYS) || engine.gesture().is_none() {
+                    wrong.push("a program is pulled by no hand".into());
+                }
+                if !seats.contains(&Item::Program(pull.program)) {
+                    wrong.push("a program is pulled that has no seat".into());
                 }
             }
             if over && held.iter().filter(|it| it.1).count() > 1 {
@@ -852,6 +881,90 @@ fn a_program_is_pulled_onto_an_output() {
     assert_eq!((desk.asked(), desk.open_field()), (Vec::new(), None));
 }
 
+/// A program is over the output, and the hand still holds it.
+fn pulled(name: &str) -> Desk {
+    let mut desk = Desk::open();
+    desk.change(|it| it.of("burrow").name = letters(name));
+    desk.choose(MONITOR).keys("right");
+    let burrow = seat(2, 0);
+    let left = picture::places(picture::About::Output)[1].1[0];
+    let tile = picture::heart(picture::About::Output) - left;
+    desk.pull(PLAYS, burrow, (tile, burrow.1 + 30.), false);
+    assert!(desk.look(|it| it.panel().pull.is_some_and(|it| it.is_over())));
+    desk
+}
+
+/// The engine tells of a draft that a new page has dropped, but not of one that looks as
+/// it did before: that of a program without a name.
+#[test]
+fn a_pull_ends_with_its_page_or_its_program() {
+    for name in ["Burrow", ""] {
+        for goes in ["monitor", "burrow"] {
+            let mut desk = pulled(name);
+            desk.change(|it| match goes {
+                "monitor" => it.goes(goes),
+                _ => it.ends(goes),
+            });
+            assert!(desk.look(|it| it.panel().pull.is_none()), "{name} {goes}");
+            let says = desk.says();
+            desk.drags((620., 300.)).drops((600., 300.));
+            assert_eq!((desk.asked(), desk.says()), (Vec::new(), says));
+        }
+        // Another program is no reason to let go.
+        let mut desk = pulled(name);
+        let from = desk.look(|it| it.panel().pull.map(|it| it.from));
+        desk.change(|it| it.plays("cards"));
+        let now = desk.look(|it| it.panel().pull.map(|it| it.from));
+        assert!(now.is_some() && now != from, "the line begins at its seat");
+    }
+}
+
+#[test]
+fn a_hand_does_not_go_on_with_another_page() {
+    let mut daemon = Pretend::morning();
+    daemon.plays("burrow");
+    daemon.listens("burrow");
+    daemon.of("burrow").name = letters("");
+    daemon.goes("speaker");
+    let mut desk = Desk::before(daemon);
+    desk.choose(MIC).keys("right");
+    let (x, y) = seat(1, 0);
+    desk.pull(PLAYS, (x, y), (x + 9., y), false);
+    // The next page has the places of a program where this one had the programs.
+    desk.change(|it| it.goes("mic"));
+    assert_eq!(desk.this(|it| it.told.kind), Kind::Program);
+    desk.drags((300., 300.)).drags((310., 340.));
+    desk.drops((310., 340.));
+    assert_eq!((desk.asked(), desk.open_field()), (Vec::new(), None));
+}
+
+#[test]
+fn a_level_that_is_dropped_leaves_the_hand_that_pulls_it() {
+    // It is refused.
+    let mut desk = Desk::open();
+    desk.keys("right");
+    let (from, to) = (desk.wave(85), desk.wave(50));
+    desk.daemon.borrow_mut().reply = Some(Reply::Refused);
+    desk.pull(LEVEL, from, to, false).wait(300);
+    assert_eq!(desk.open_field(), None);
+    desk.asked();
+    desk.drags((700., 400.)).drops((700., 400.));
+    assert_eq!(desk.asked(), []);
+    // The headset drops to call quality, which has a level of its own.
+    let mut desk = Desk::open();
+    desk.choose(BUDS).keys("right");
+    let (from, to) = (desk.wave(75), desk.wave(50));
+    desk.pull(LEVEL, from, to, false).wait(300);
+    desk.asked();
+    desk.change(|it| {
+        it.microphone = Some("buds-mic".into());
+        it.changed();
+    });
+    assert_eq!(desk.open_field(), None);
+    desk.drags((700., 400.)).drops((700., 400.));
+    assert_eq!(desk.asked(), []);
+}
+
 #[test]
 fn a_press_on_a_program_goes_to_its_page() {
     let mut desk = Desk::open();
@@ -1181,11 +1294,26 @@ fn news(chance: &mut Chance, desk: &mut Desk) {
             desk.change(|it| it.of(device).muted = Some(other % 2 == 0));
         }
         9 if runs => {
-            desk.change(|it| match other % 3 {
+            desk.change(|it| match other % 6 {
                 0 => it.listens(program),
                 1 => it.of(program).paused ^= true,
-                _ if here => it.keeps(program, device),
-                _ => it.of(program).muted = Some(true),
+                2 => it.of(program).muted = Some(true),
+                // Without a name nothing on the page looks different.
+                3 => it.of(program).name = letters(""),
+                4 => {
+                    // It may only listen from now on, or only play.
+                    let one = it.of(program);
+                    (one.plays, one.listens) = (one.listens, one.plays);
+                    it.changed();
+                }
+                _ => {
+                    // The output need not be here.
+                    it.of(program).goal = Some(Goal {
+                        key: letters(device),
+                        name: letters(device),
+                    });
+                    it.changed();
+                }
             });
         }
         10 if has(desk, "mic") => {
@@ -1246,7 +1374,29 @@ fn play(quarter: u64) {
                     let still = chance.below(3) == 0;
                     let to = if still { from } else { to };
                     println!("  pull {field:?} {from:?} to {to:?}");
-                    desk.pull(field, from, to, true);
+                    desk.pull(field, from, to, false);
+                    // Meanwhile anything can happen.
+                    for _ in 0..chance.below(4) {
+                        match chance.below(6) {
+                            0..=2 => news(&mut chance, &mut desk),
+                            3 => {
+                                let by = *chance.of(&[60, 300, 1200, 5000]);
+                                println!("  wait {by}");
+                                desk.wait(by);
+                            }
+                            4 => {
+                                let key = *chance.of(KEYS);
+                                println!("  {key}");
+                                desk.keys(key);
+                            }
+                            _ => {}
+                        }
+                        let to = (chance.below(1040) as f32, chance.below(815) as f32);
+                        println!("  on to {to:?}");
+                        desk.drags(to);
+                    }
+                    println!("  let go");
+                    desk.drops((chance.below(1040) as f32, chance.below(815) as f32));
                 }
                 _ => {
                     let part = *chance.of(PARTS);
