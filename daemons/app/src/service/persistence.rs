@@ -6,7 +6,7 @@ use crate::{
     software::store as catalog_store,
 };
 use shelllist_daemon_core::persistence::Choose;
-use store::NotDone;
+use store::{NotDone, Unavailable, Why};
 
 /// When something could not be read or stored although the database is there.
 const RETRY: Duration = Duration::from_secs(30);
@@ -38,12 +38,18 @@ impl ApplicationService {
     /// Carry out what a person chose, and take over what is in the database then.
     ///
     /// Whoever stops waiting does not stop the work, and neither does the end of this
-    /// process: the next one finishes it.
+    /// process: the next one finishes it. But then nobody can say yet that it was done.
     pub async fn choose_persistence(&self, answer: Choose) -> Result<Persistence, NotDone> {
         let mut stop = self.stop.subscribe();
         let done = tokio::select! {
+            // First, so that the work has begun when the other one is looked at.
+            biased;
             done = self.storage.choose(answer) => done,
-            () = wait_for_stop(&mut stop) => return Ok(self.persistence()),
+            () = wait_for_stop(&mut stop) => Err(NotDone::Unavailable(Unavailable {
+                why: Why::Stopped,
+                detail: "the daemon is stopping while the choice is being carried out; \
+                         the state after its next start tells what became of it".into(),
+            })),
         };
         self.settle_persistence().await;
         done.map(|()| self.persistence())

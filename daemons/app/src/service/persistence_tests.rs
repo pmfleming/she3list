@@ -634,3 +634,23 @@ async fn a_late_messenger_tells_what_is_true_when_it_is_heard() {
     assert_eq!(changes.borrow().state, State::Ready);
     service.shutdown().await;
 }
+
+/// The work goes on, but nobody can say yet that it was done.
+#[tokio::test]
+async fn an_answer_whose_work_outlasts_the_daemon_is_not_confirmed() {
+    let daemon = Daemon::start_on(used(true).await, Faults::default()).await;
+    let question = daemon.damage().await.question.unwrap();
+    daemon.service.stop.send_replace(true);
+    let reply = daemon.choose(question.id, Choice::StartEmpty).await;
+    assert_eq!(reply["error"]["code"], "daemon-unavailable", "{reply}");
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(message.contains("is being carried out"), "{message}");
+    within(async {
+        while daemon.service.storage.ready().is_err() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(daemon.service.persistence().last_recovery.is_some());
+    daemon.stop().await;
+}
