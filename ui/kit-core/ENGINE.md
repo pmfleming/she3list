@@ -206,9 +206,11 @@ Disagreements between the engine and the written design, and places where the en
 | Q15 | Enter while the hand holds a slider saves, and the rest of the gesture goes on changing the value that is shown, although no edit is open. | The rest of the gesture is ignored. |
 | Q16 | The marker can land in a search box that is asleep, when a search has closed the settings, or in "nothing found". | Follows `kit.js`. |
 | Q17 | The search never takes the marker from a question by a key or a press, but a panel can cause it. | A question keeps the marker, whoever asks. |
-| Q18 | An edit can stay open while the marker is in the search: the button that clears the search pressed during an edit, and a state that opens an edit by itself while the user is searching. Keys then go to the search and the edit hangs. | The edit is left, with a word. This is the one place where the crate deliberately does something else on the screen. |
+| Q18 | An edit can stay open while the marker is in the search: the button that clears the search pressed during an edit, and a state that opens an edit by itself while the user is searching. Keys then go to the search and the edit hangs. | The edit is left, with a word. |
 | Q19 | A panel that switches a tab of the settings takes the marker from an open edit there. A changed value is lost without a word. | As Q1. |
 | Q20 | After the settings close, or a row is picked, another row may be chosen at once because the first is hidden. Its drawing covers "Name unchanged" before anybody could read it. The same happens when a command that leads somewhere has a sentence of its own. | As Q1. |
+
+In Q7, Q12, Q13, Q15, Q17 and Q18 the crate does something else than `kit.js`. In all others it does the same.
 
 ### Small differences without a rule behind them
 
