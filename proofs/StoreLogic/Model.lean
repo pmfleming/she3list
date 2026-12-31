@@ -35,7 +35,7 @@ axiom core.fmt.Formatter.debug_c_like_enum_write_str
     core.fmt.Error) × core.fmt.Formatter)
 
 /-- [store_logic::commit::Step]
-    Source: 'logic/src/commit.rs', lines 7:0-11:1
+    Source: 'store/logic/src/commit.rs', lines 7:0-11:1
     Visibility: public -/
 @[discriminant isize]
 inductive commit.Step where
@@ -44,28 +44,28 @@ inductive commit.Step where
 | Failed : commit.Step
 
 /-- [store_logic::commit::{impl core::clone::Clone for store_logic::commit::Step}::clone]:
-    Source: 'logic/src/commit.rs', lines 6:9-6:14
+    Source: 'store/logic/src/commit.rs', lines 6:9-6:14
     Visibility: public -/
 def commit.Step.Insts.CoreCloneClone.clone
   (self : commit.Step) : Result commit.Step := do
   ok self
 
 /-- Trait implementation: [store_logic::commit::{impl core::clone::Clone for store_logic::commit::Step}]
-    Source: 'logic/src/commit.rs', lines 6:9-6:14 -/
+    Source: 'store/logic/src/commit.rs', lines 6:9-6:14 -/
 @[reducible]
 def commit.Step.Insts.CoreCloneClone : core.clone.Clone commit.Step := {
   clone := commit.Step.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [store_logic::commit::{impl core::marker::Copy for store_logic::commit::Step}]
-    Source: 'logic/src/commit.rs', lines 6:16-6:20 -/
+    Source: 'store/logic/src/commit.rs', lines 6:16-6:20 -/
 @[reducible]
 def commit.Step.Insts.CoreMarkerCopy : core.marker.Copy commit.Step := {
   cloneInst := commit.Step.Insts.CoreCloneClone
 }
 
 /-- [store_logic::commit::{impl core::fmt::Debug for store_logic::commit::Step}::fmt]:
-    Source: 'logic/src/commit.rs', lines 6:22-6:27
+    Source: 'store/logic/src/commit.rs', lines 6:22-6:27
     Visibility: public -/
 def commit.Step.Insts.CoreFmtDebug.fmt
   (self : commit.Step) (f : core.fmt.Formatter) :
@@ -77,14 +77,14 @@ def commit.Step.Insts.CoreFmtDebug.fmt
   | commit.Step.Failed => core.fmt.Formatter.write_str f (toStr "Failed")
 
 /-- Trait implementation: [store_logic::commit::{impl core::fmt::Debug for store_logic::commit::Step}]
-    Source: 'logic/src/commit.rs', lines 6:22-6:27 -/
+    Source: 'store/logic/src/commit.rs', lines 6:22-6:27 -/
 @[reducible]
 def commit.Step.Insts.CoreFmtDebug : core.fmt.Debug commit.Step := {
   fmt := commit.Step.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::commit::{impl core::cmp::PartialEq<store_logic::commit::Step> for store_logic::commit::Step}::eq]:
-    Source: 'logic/src/commit.rs', lines 6:29-6:38
+    Source: 'store/logic/src/commit.rs', lines 6:29-6:38
     Visibility: public -/
 def commit.Step.Insts.CoreCmpPartialEqStep.eq
   (self : commit.Step) (other : commit.Step) : Result Bool := do
@@ -93,7 +93,7 @@ def commit.Step.Insts.CoreCmpPartialEqStep.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::commit::{impl core::cmp::PartialEq<store_logic::commit::Step> for store_logic::commit::Step}]
-    Source: 'logic/src/commit.rs', lines 6:29-6:38 -/
+    Source: 'store/logic/src/commit.rs', lines 6:29-6:38 -/
 @[reducible]
 def commit.Step.Insts.CoreCmpPartialEqStep : core.cmp.PartialEq commit.Step
   commit.Step := {
@@ -101,14 +101,14 @@ def commit.Step.Insts.CoreCmpPartialEqStep : core.cmp.PartialEq commit.Step
 }
 
 /-- Trait implementation: [store_logic::commit::{impl core::marker::StructuralPartialEq for store_logic::commit::Step}]
-    Source: 'logic/src/commit.rs', lines 6:29-6:38 -/
+    Source: 'store/logic/src/commit.rs', lines 6:29-6:38 -/
 @[reducible]
 def commit.Step.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq commit.Step := {
 }
 
 /-- Trait implementation: [store_logic::commit::{impl core::cmp::Eq for store_logic::commit::Step}]
-    Source: 'logic/src/commit.rs', lines 6:40-6:42 -/
+    Source: 'store/logic/src/commit.rs', lines 6:40-6:42 -/
 @[reducible]
 impl_def commit.Step.Insts.CoreCmpEq : core.cmp.Eq commit.Step := {
   partialEqInst := commit.Step.Insts.CoreCmpPartialEqStep
@@ -117,7 +117,7 @@ impl_def commit.Step.Insts.CoreCmpEq : core.cmp.Eq commit.Step := {
 }
 
 /-- [store_logic::commit::Settled]
-    Source: 'logic/src/commit.rs', lines 14:0-19:1
+    Source: 'store/logic/src/commit.rs', lines 14:0-19:1
     Visibility: public -/
 @[discriminant isize]
 inductive commit.Settled where
@@ -126,28 +126,28 @@ inductive commit.Settled where
 | Uncertain : commit.Settled
 
 /-- [store_logic::commit::{impl core::clone::Clone for store_logic::commit::Settled}::clone]:
-    Source: 'logic/src/commit.rs', lines 13:9-13:14
+    Source: 'store/logic/src/commit.rs', lines 13:9-13:14
     Visibility: public -/
 def commit.Settled.Insts.CoreCloneClone.clone
   (self : commit.Settled) : Result commit.Settled := do
   ok self
 
 /-- Trait implementation: [store_logic::commit::{impl core::clone::Clone for store_logic::commit::Settled}]
-    Source: 'logic/src/commit.rs', lines 13:9-13:14 -/
+    Source: 'store/logic/src/commit.rs', lines 13:9-13:14 -/
 @[reducible]
 def commit.Settled.Insts.CoreCloneClone : core.clone.Clone commit.Settled := {
   clone := commit.Settled.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [store_logic::commit::{impl core::marker::Copy for store_logic::commit::Settled}]
-    Source: 'logic/src/commit.rs', lines 13:16-13:20 -/
+    Source: 'store/logic/src/commit.rs', lines 13:16-13:20 -/
 @[reducible]
 def commit.Settled.Insts.CoreMarkerCopy : core.marker.Copy commit.Settled := {
   cloneInst := commit.Settled.Insts.CoreCloneClone
 }
 
 /-- [store_logic::commit::{impl core::fmt::Debug for store_logic::commit::Settled}::fmt]:
-    Source: 'logic/src/commit.rs', lines 13:22-13:27
+    Source: 'store/logic/src/commit.rs', lines 13:22-13:27
     Visibility: public -/
 def commit.Settled.Insts.CoreFmtDebug.fmt
   (self : commit.Settled) (f : core.fmt.Formatter) :
@@ -162,14 +162,14 @@ def commit.Settled.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "Uncertain")
 
 /-- Trait implementation: [store_logic::commit::{impl core::fmt::Debug for store_logic::commit::Settled}]
-    Source: 'logic/src/commit.rs', lines 13:22-13:27 -/
+    Source: 'store/logic/src/commit.rs', lines 13:22-13:27 -/
 @[reducible]
 def commit.Settled.Insts.CoreFmtDebug : core.fmt.Debug commit.Settled := {
   fmt := commit.Settled.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::commit::{impl core::cmp::PartialEq<store_logic::commit::Settled> for store_logic::commit::Settled}::eq]:
-    Source: 'logic/src/commit.rs', lines 13:29-13:38
+    Source: 'store/logic/src/commit.rs', lines 13:29-13:38
     Visibility: public -/
 def commit.Settled.Insts.CoreCmpPartialEqSettled.eq
   (self : commit.Settled) (other : commit.Settled) : Result Bool := do
@@ -178,7 +178,7 @@ def commit.Settled.Insts.CoreCmpPartialEqSettled.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::commit::{impl core::cmp::PartialEq<store_logic::commit::Settled> for store_logic::commit::Settled}]
-    Source: 'logic/src/commit.rs', lines 13:29-13:38 -/
+    Source: 'store/logic/src/commit.rs', lines 13:29-13:38 -/
 @[reducible]
 def commit.Settled.Insts.CoreCmpPartialEqSettled : core.cmp.PartialEq
   commit.Settled commit.Settled := {
@@ -186,14 +186,14 @@ def commit.Settled.Insts.CoreCmpPartialEqSettled : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::commit::{impl core::marker::StructuralPartialEq for store_logic::commit::Settled}]
-    Source: 'logic/src/commit.rs', lines 13:29-13:38 -/
+    Source: 'store/logic/src/commit.rs', lines 13:29-13:38 -/
 @[reducible]
 def commit.Settled.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq commit.Settled := {
 }
 
 /-- Trait implementation: [store_logic::commit::{impl core::cmp::Eq for store_logic::commit::Settled}]
-    Source: 'logic/src/commit.rs', lines 13:40-13:42 -/
+    Source: 'store/logic/src/commit.rs', lines 13:40-13:42 -/
 @[reducible]
 impl_def commit.Settled.Insts.CoreCmpEq : core.cmp.Eq commit.Settled := {
   partialEqInst := commit.Settled.Insts.CoreCmpPartialEqSettled
@@ -202,7 +202,7 @@ impl_def commit.Settled.Insts.CoreCmpEq : core.cmp.Eq commit.Settled := {
 }
 
 /-- [store_logic::commit::settle]:
-    Source: 'logic/src/commit.rs', lines 42:0-49:1
+    Source: 'store/logic/src/commit.rs', lines 42:0-49:1
     Visibility: public -/
 def commit.settle
   (committing : commit.Step) (undoing : commit.Step) :
@@ -218,7 +218,7 @@ def commit.settle
   | commit.Step.Failed => ok commit.Settled.Uncertain
 
 /-- [store_logic::due]:
-    Source: 'logic/src/lib.rs', lines 44:0-49:1
+    Source: 'store/logic/src/lib.rs', lines 44:0-49:1
     Visibility: public -/
 def due
   (last_ms : Option Std.I64) (now_ms : Std.I64) (interval_ms : Std.I64) :
@@ -234,7 +234,7 @@ def due
       ok (i >= interval_ms)
 
 /-- [store_logic::lifecycle::Waiting]
-    Source: 'logic/src/lifecycle.rs', lines 10:0-23:1
+    Source: 'store/logic/src/lifecycle.rs', lines 10:0-23:1
     Visibility: public -/
 @[discriminant isize]
 inductive lifecycle.Waiting where
@@ -246,14 +246,14 @@ inductive lifecycle.Waiting where
 | Unavailable : lifecycle.Waiting
 
 /-- [store_logic::lifecycle::{impl core::clone::Clone for store_logic::lifecycle::Waiting}::clone]:
-    Source: 'logic/src/lifecycle.rs', lines 9:9-9:14
+    Source: 'store/logic/src/lifecycle.rs', lines 9:9-9:14
     Visibility: public -/
 def lifecycle.Waiting.Insts.CoreCloneClone.clone
   (self : lifecycle.Waiting) : Result lifecycle.Waiting := do
   ok self
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::clone::Clone for store_logic::lifecycle::Waiting}]
-    Source: 'logic/src/lifecycle.rs', lines 9:9-9:14 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 9:9-9:14 -/
 @[reducible]
 def lifecycle.Waiting.Insts.CoreCloneClone : core.clone.Clone lifecycle.Waiting
   := {
@@ -261,7 +261,7 @@ def lifecycle.Waiting.Insts.CoreCloneClone : core.clone.Clone lifecycle.Waiting
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::marker::Copy for store_logic::lifecycle::Waiting}]
-    Source: 'logic/src/lifecycle.rs', lines 9:16-9:20 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 9:16-9:20 -/
 @[reducible]
 def lifecycle.Waiting.Insts.CoreMarkerCopy : core.marker.Copy lifecycle.Waiting
   := {
@@ -269,7 +269,7 @@ def lifecycle.Waiting.Insts.CoreMarkerCopy : core.marker.Copy lifecycle.Waiting
 }
 
 /-- [store_logic::lifecycle::{impl core::fmt::Debug for store_logic::lifecycle::Waiting}::fmt]:
-    Source: 'logic/src/lifecycle.rs', lines 9:22-9:27
+    Source: 'store/logic/src/lifecycle.rs', lines 9:22-9:27
     Visibility: public -/
 def lifecycle.Waiting.Insts.CoreFmtDebug.fmt
   (self : lifecycle.Waiting) (f : core.fmt.Formatter) :
@@ -302,7 +302,7 @@ def lifecycle.Waiting.Insts.CoreFmtDebug.fmt
       54#usize
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::fmt::Debug for store_logic::lifecycle::Waiting}]
-    Source: 'logic/src/lifecycle.rs', lines 9:22-9:27 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 9:22-9:27 -/
 @[reducible]
 def lifecycle.Waiting.Insts.CoreFmtDebug : core.fmt.Debug lifecycle.Waiting
   := {
@@ -310,7 +310,7 @@ def lifecycle.Waiting.Insts.CoreFmtDebug : core.fmt.Debug lifecycle.Waiting
 }
 
 /-- [store_logic::lifecycle::{impl core::cmp::PartialEq<store_logic::lifecycle::Waiting> for store_logic::lifecycle::Waiting}::eq]:
-    Source: 'logic/src/lifecycle.rs', lines 9:29-9:38
+    Source: 'store/logic/src/lifecycle.rs', lines 9:29-9:38
     Visibility: public -/
 def lifecycle.Waiting.Insts.CoreCmpPartialEqWaiting.eq
   (self : lifecycle.Waiting) (other : lifecycle.Waiting) : Result Bool := do
@@ -319,7 +319,7 @@ def lifecycle.Waiting.Insts.CoreCmpPartialEqWaiting.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::cmp::PartialEq<store_logic::lifecycle::Waiting> for store_logic::lifecycle::Waiting}]
-    Source: 'logic/src/lifecycle.rs', lines 9:29-9:38 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 9:29-9:38 -/
 @[reducible]
 def lifecycle.Waiting.Insts.CoreCmpPartialEqWaiting : core.cmp.PartialEq
   lifecycle.Waiting lifecycle.Waiting := {
@@ -327,14 +327,14 @@ def lifecycle.Waiting.Insts.CoreCmpPartialEqWaiting : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::marker::StructuralPartialEq for store_logic::lifecycle::Waiting}]
-    Source: 'logic/src/lifecycle.rs', lines 9:29-9:38 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 9:29-9:38 -/
 @[reducible]
 def lifecycle.Waiting.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq lifecycle.Waiting := {
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::cmp::Eq for store_logic::lifecycle::Waiting}]
-    Source: 'logic/src/lifecycle.rs', lines 9:40-9:42 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 9:40-9:42 -/
 @[reducible]
 impl_def lifecycle.Waiting.Insts.CoreCmpEq : core.cmp.Eq lifecycle.Waiting := {
   partialEqInst := lifecycle.Waiting.Insts.CoreCmpPartialEqWaiting
@@ -343,7 +343,7 @@ impl_def lifecycle.Waiting.Insts.CoreCmpEq : core.cmp.Eq lifecycle.Waiting := {
 }
 
 /-- [store_logic::lifecycle::Trouble]
-    Source: 'logic/src/lifecycle.rs', lines 26:0-32:1
+    Source: 'store/logic/src/lifecycle.rs', lines 26:0-32:1
     Visibility: public -/
 @[discriminant isize]
 inductive lifecycle.Trouble where
@@ -354,14 +354,14 @@ inductive lifecycle.Trouble where
 | WritesFail : lifecycle.Trouble
 
 /-- [store_logic::lifecycle::{impl core::clone::Clone for store_logic::lifecycle::Trouble}::clone]:
-    Source: 'logic/src/lifecycle.rs', lines 25:9-25:14
+    Source: 'store/logic/src/lifecycle.rs', lines 25:9-25:14
     Visibility: public -/
 def lifecycle.Trouble.Insts.CoreCloneClone.clone
   (self : lifecycle.Trouble) : Result lifecycle.Trouble := do
   ok self
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::clone::Clone for store_logic::lifecycle::Trouble}]
-    Source: 'logic/src/lifecycle.rs', lines 25:9-25:14 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 25:9-25:14 -/
 @[reducible]
 def lifecycle.Trouble.Insts.CoreCloneClone : core.clone.Clone lifecycle.Trouble
   := {
@@ -369,7 +369,7 @@ def lifecycle.Trouble.Insts.CoreCloneClone : core.clone.Clone lifecycle.Trouble
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::marker::Copy for store_logic::lifecycle::Trouble}]
-    Source: 'logic/src/lifecycle.rs', lines 25:16-25:20 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 25:16-25:20 -/
 @[reducible]
 def lifecycle.Trouble.Insts.CoreMarkerCopy : core.marker.Copy lifecycle.Trouble
   := {
@@ -377,7 +377,7 @@ def lifecycle.Trouble.Insts.CoreMarkerCopy : core.marker.Copy lifecycle.Trouble
 }
 
 /-- [store_logic::lifecycle::{impl core::fmt::Debug for store_logic::lifecycle::Trouble}::fmt]:
-    Source: 'logic/src/lifecycle.rs', lines 25:22-25:27
+    Source: 'store/logic/src/lifecycle.rs', lines 25:22-25:27
     Visibility: public -/
 def lifecycle.Trouble.Insts.CoreFmtDebug.fmt
   (self : lifecycle.Trouble) (f : core.fmt.Formatter) :
@@ -406,7 +406,7 @@ def lifecycle.Trouble.Insts.CoreFmtDebug.fmt
       59#usize
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::fmt::Debug for store_logic::lifecycle::Trouble}]
-    Source: 'logic/src/lifecycle.rs', lines 25:22-25:27 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 25:22-25:27 -/
 @[reducible]
 def lifecycle.Trouble.Insts.CoreFmtDebug : core.fmt.Debug lifecycle.Trouble
   := {
@@ -414,7 +414,7 @@ def lifecycle.Trouble.Insts.CoreFmtDebug : core.fmt.Debug lifecycle.Trouble
 }
 
 /-- [store_logic::lifecycle::{impl core::cmp::PartialEq<store_logic::lifecycle::Trouble> for store_logic::lifecycle::Trouble}::eq]:
-    Source: 'logic/src/lifecycle.rs', lines 25:29-25:38
+    Source: 'store/logic/src/lifecycle.rs', lines 25:29-25:38
     Visibility: public -/
 def lifecycle.Trouble.Insts.CoreCmpPartialEqTrouble.eq
   (self : lifecycle.Trouble) (other : lifecycle.Trouble) : Result Bool := do
@@ -423,7 +423,7 @@ def lifecycle.Trouble.Insts.CoreCmpPartialEqTrouble.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::cmp::PartialEq<store_logic::lifecycle::Trouble> for store_logic::lifecycle::Trouble}]
-    Source: 'logic/src/lifecycle.rs', lines 25:29-25:38 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 25:29-25:38 -/
 @[reducible]
 def lifecycle.Trouble.Insts.CoreCmpPartialEqTrouble : core.cmp.PartialEq
   lifecycle.Trouble lifecycle.Trouble := {
@@ -431,14 +431,14 @@ def lifecycle.Trouble.Insts.CoreCmpPartialEqTrouble : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::marker::StructuralPartialEq for store_logic::lifecycle::Trouble}]
-    Source: 'logic/src/lifecycle.rs', lines 25:29-25:38 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 25:29-25:38 -/
 @[reducible]
 def lifecycle.Trouble.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq lifecycle.Trouble := {
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::cmp::Eq for store_logic::lifecycle::Trouble}]
-    Source: 'logic/src/lifecycle.rs', lines 25:40-25:42 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 25:40-25:42 -/
 @[reducible]
 impl_def lifecycle.Trouble.Insts.CoreCmpEq : core.cmp.Eq lifecycle.Trouble := {
   partialEqInst := lifecycle.Trouble.Insts.CoreCmpPartialEqTrouble
@@ -447,7 +447,7 @@ impl_def lifecycle.Trouble.Insts.CoreCmpEq : core.cmp.Eq lifecycle.Trouble := {
 }
 
 /-- [store_logic::lifecycle::Refusal]
-    Source: 'logic/src/lifecycle.rs', lines 35:0-43:1
+    Source: 'store/logic/src/lifecycle.rs', lines 35:0-43:1
     Visibility: public -/
 @[discriminant isize]
 inductive lifecycle.Refusal where
@@ -458,14 +458,14 @@ inductive lifecycle.Refusal where
 | RegistrationInvalid : lifecycle.Refusal
 
 /-- [store_logic::lifecycle::{impl core::clone::Clone for store_logic::lifecycle::Refusal}::clone]:
-    Source: 'logic/src/lifecycle.rs', lines 34:9-34:14
+    Source: 'store/logic/src/lifecycle.rs', lines 34:9-34:14
     Visibility: public -/
 def lifecycle.Refusal.Insts.CoreCloneClone.clone
   (self : lifecycle.Refusal) : Result lifecycle.Refusal := do
   ok self
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::clone::Clone for store_logic::lifecycle::Refusal}]
-    Source: 'logic/src/lifecycle.rs', lines 34:9-34:14 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 34:9-34:14 -/
 @[reducible]
 def lifecycle.Refusal.Insts.CoreCloneClone : core.clone.Clone lifecycle.Refusal
   := {
@@ -473,7 +473,7 @@ def lifecycle.Refusal.Insts.CoreCloneClone : core.clone.Clone lifecycle.Refusal
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::marker::Copy for store_logic::lifecycle::Refusal}]
-    Source: 'logic/src/lifecycle.rs', lines 34:16-34:20 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 34:16-34:20 -/
 @[reducible]
 def lifecycle.Refusal.Insts.CoreMarkerCopy : core.marker.Copy lifecycle.Refusal
   := {
@@ -481,7 +481,7 @@ def lifecycle.Refusal.Insts.CoreMarkerCopy : core.marker.Copy lifecycle.Refusal
 }
 
 /-- [store_logic::lifecycle::{impl core::fmt::Debug for store_logic::lifecycle::Refusal}::fmt]:
-    Source: 'logic/src/lifecycle.rs', lines 34:22-34:27
+    Source: 'store/logic/src/lifecycle.rs', lines 34:22-34:27
     Visibility: public -/
 def lifecycle.Refusal.Insts.CoreFmtDebug.fmt
   (self : lifecycle.Refusal) (f : core.fmt.Formatter) :
@@ -510,7 +510,7 @@ def lifecycle.Refusal.Insts.CoreFmtDebug.fmt
       60#usize
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::fmt::Debug for store_logic::lifecycle::Refusal}]
-    Source: 'logic/src/lifecycle.rs', lines 34:22-34:27 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 34:22-34:27 -/
 @[reducible]
 def lifecycle.Refusal.Insts.CoreFmtDebug : core.fmt.Debug lifecycle.Refusal
   := {
@@ -518,7 +518,7 @@ def lifecycle.Refusal.Insts.CoreFmtDebug : core.fmt.Debug lifecycle.Refusal
 }
 
 /-- [store_logic::lifecycle::{impl core::cmp::PartialEq<store_logic::lifecycle::Refusal> for store_logic::lifecycle::Refusal}::eq]:
-    Source: 'logic/src/lifecycle.rs', lines 34:29-34:38
+    Source: 'store/logic/src/lifecycle.rs', lines 34:29-34:38
     Visibility: public -/
 def lifecycle.Refusal.Insts.CoreCmpPartialEqRefusal.eq
   (self : lifecycle.Refusal) (other : lifecycle.Refusal) : Result Bool := do
@@ -527,7 +527,7 @@ def lifecycle.Refusal.Insts.CoreCmpPartialEqRefusal.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::cmp::PartialEq<store_logic::lifecycle::Refusal> for store_logic::lifecycle::Refusal}]
-    Source: 'logic/src/lifecycle.rs', lines 34:29-34:38 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 34:29-34:38 -/
 @[reducible]
 def lifecycle.Refusal.Insts.CoreCmpPartialEqRefusal : core.cmp.PartialEq
   lifecycle.Refusal lifecycle.Refusal := {
@@ -535,14 +535,14 @@ def lifecycle.Refusal.Insts.CoreCmpPartialEqRefusal : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::marker::StructuralPartialEq for store_logic::lifecycle::Refusal}]
-    Source: 'logic/src/lifecycle.rs', lines 34:29-34:38 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 34:29-34:38 -/
 @[reducible]
 def lifecycle.Refusal.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq lifecycle.Refusal := {
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::cmp::Eq for store_logic::lifecycle::Refusal}]
-    Source: 'logic/src/lifecycle.rs', lines 34:40-34:42 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 34:40-34:42 -/
 @[reducible]
 impl_def lifecycle.Refusal.Insts.CoreCmpEq : core.cmp.Eq lifecycle.Refusal := {
   partialEqInst := lifecycle.Refusal.Insts.CoreCmpPartialEqRefusal
@@ -551,7 +551,7 @@ impl_def lifecycle.Refusal.Insts.CoreCmpEq : core.cmp.Eq lifecycle.Refusal := {
 }
 
 /-- [store_logic::lifecycle::State]
-    Source: 'logic/src/lifecycle.rs', lines 46:0-55:1
+    Source: 'store/logic/src/lifecycle.rs', lines 46:0-55:1
     Visibility: public -/
 @[discriminant isize]
 inductive lifecycle.State where
@@ -562,14 +562,14 @@ inductive lifecycle.State where
 | Fenced : lifecycle.State
 
 /-- [store_logic::lifecycle::{impl core::clone::Clone for store_logic::lifecycle::State}::clone]:
-    Source: 'logic/src/lifecycle.rs', lines 45:9-45:14
+    Source: 'store/logic/src/lifecycle.rs', lines 45:9-45:14
     Visibility: public -/
 def lifecycle.State.Insts.CoreCloneClone.clone
   (self : lifecycle.State) : Result lifecycle.State := do
   ok self
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::clone::Clone for store_logic::lifecycle::State}]
-    Source: 'logic/src/lifecycle.rs', lines 45:9-45:14 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 45:9-45:14 -/
 @[reducible]
 def lifecycle.State.Insts.CoreCloneClone : core.clone.Clone lifecycle.State
   := {
@@ -577,7 +577,7 @@ def lifecycle.State.Insts.CoreCloneClone : core.clone.Clone lifecycle.State
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::marker::Copy for store_logic::lifecycle::State}]
-    Source: 'logic/src/lifecycle.rs', lines 45:16-45:20 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 45:16-45:20 -/
 @[reducible]
 def lifecycle.State.Insts.CoreMarkerCopy : core.marker.Copy lifecycle.State
   := {
@@ -585,7 +585,7 @@ def lifecycle.State.Insts.CoreMarkerCopy : core.marker.Copy lifecycle.State
 }
 
 /-- [store_logic::lifecycle::{impl core::fmt::Debug for store_logic::lifecycle::State}::fmt]:
-    Source: 'logic/src/lifecycle.rs', lines 45:22-45:27
+    Source: 'store/logic/src/lifecycle.rs', lines 45:22-45:27
     Visibility: public -/
 def lifecycle.State.Insts.CoreFmtDebug.fmt
   (self : lifecycle.State) (f : core.fmt.Formatter) :
@@ -613,14 +613,14 @@ def lifecycle.State.Insts.CoreFmtDebug.fmt
   | lifecycle.State.Fenced => core.fmt.Formatter.write_str f (toStr "Fenced")
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::fmt::Debug for store_logic::lifecycle::State}]
-    Source: 'logic/src/lifecycle.rs', lines 45:22-45:27 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 45:22-45:27 -/
 @[reducible]
 def lifecycle.State.Insts.CoreFmtDebug : core.fmt.Debug lifecycle.State := {
   fmt := lifecycle.State.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::lifecycle::{impl core::cmp::PartialEq<store_logic::lifecycle::State> for store_logic::lifecycle::State}::eq]:
-    Source: 'logic/src/lifecycle.rs', lines 45:29-45:38
+    Source: 'store/logic/src/lifecycle.rs', lines 45:29-45:38
     Visibility: public -/
 def lifecycle.State.Insts.CoreCmpPartialEqState.eq
   (self : lifecycle.State) (other : lifecycle.State) : Result Bool := do
@@ -658,7 +658,7 @@ def lifecycle.State.Insts.CoreCmpPartialEqState.eq
   else ok false
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::cmp::PartialEq<store_logic::lifecycle::State> for store_logic::lifecycle::State}]
-    Source: 'logic/src/lifecycle.rs', lines 45:29-45:38 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 45:29-45:38 -/
 @[reducible]
 def lifecycle.State.Insts.CoreCmpPartialEqState : core.cmp.PartialEq
   lifecycle.State lifecycle.State := {
@@ -666,21 +666,21 @@ def lifecycle.State.Insts.CoreCmpPartialEqState : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::marker::StructuralPartialEq for store_logic::lifecycle::State}]
-    Source: 'logic/src/lifecycle.rs', lines 45:29-45:38 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 45:29-45:38 -/
 @[reducible]
 def lifecycle.State.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq lifecycle.State := {
 }
 
 /-- [store_logic::lifecycle::{impl core::cmp::Eq for store_logic::lifecycle::State}::assert_fields_are_eq]:
-    Source: 'logic/src/lifecycle.rs', lines 45:40-45:42
+    Source: 'store/logic/src/lifecycle.rs', lines 45:40-45:42
     Visibility: public -/
 def lifecycle.State.Insts.CoreCmpEq.assert_fields_are_eq
   (self : lifecycle.State) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::cmp::Eq for store_logic::lifecycle::State}]
-    Source: 'logic/src/lifecycle.rs', lines 45:40-45:42 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 45:40-45:42 -/
 @[reducible]
 def lifecycle.State.Insts.CoreCmpEq : core.cmp.Eq lifecycle.State := {
   partialEqInst := lifecycle.State.Insts.CoreCmpPartialEqState
@@ -688,21 +688,21 @@ def lifecycle.State.Insts.CoreCmpEq : core.cmp.Eq lifecycle.State := {
 }
 
 /-- [store_logic::lifecycle::Namespace]
-    Source: 'logic/src/lifecycle.rs', lines 58:0-62:1
+    Source: 'store/logic/src/lifecycle.rs', lines 58:0-62:1
     Visibility: public -/
 structure lifecycle.Namespace where
   owned : Bool
   state : lifecycle.State
 
 /-- [store_logic::lifecycle::{impl core::clone::Clone for store_logic::lifecycle::Namespace}::clone]:
-    Source: 'logic/src/lifecycle.rs', lines 57:9-57:14
+    Source: 'store/logic/src/lifecycle.rs', lines 57:9-57:14
     Visibility: public -/
 def lifecycle.Namespace.Insts.CoreCloneClone.clone
   (self : lifecycle.Namespace) : Result lifecycle.Namespace := do
   ok self
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::clone::Clone for store_logic::lifecycle::Namespace}]
-    Source: 'logic/src/lifecycle.rs', lines 57:9-57:14 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 57:9-57:14 -/
 @[reducible]
 def lifecycle.Namespace.Insts.CoreCloneClone : core.clone.Clone
   lifecycle.Namespace := {
@@ -710,7 +710,7 @@ def lifecycle.Namespace.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::marker::Copy for store_logic::lifecycle::Namespace}]
-    Source: 'logic/src/lifecycle.rs', lines 57:16-57:20 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 57:16-57:20 -/
 @[reducible]
 def lifecycle.Namespace.Insts.CoreMarkerCopy : core.marker.Copy
   lifecycle.Namespace := {
@@ -718,7 +718,7 @@ def lifecycle.Namespace.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [store_logic::lifecycle::{impl core::fmt::Debug for store_logic::lifecycle::Namespace}::fmt]:
-    Source: 'logic/src/lifecycle.rs', lines 57:22-57:27
+    Source: 'store/logic/src/lifecycle.rs', lines 57:22-57:27
     Visibility: public -/
 def lifecycle.Namespace.Insts.CoreFmtDebug.fmt
   (self : lifecycle.Namespace) (f : core.fmt.Formatter) :
@@ -732,7 +732,7 @@ def lifecycle.Namespace.Insts.CoreFmtDebug.fmt
     "Namespace owned state") dyn dyn1
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::fmt::Debug for store_logic::lifecycle::Namespace}]
-    Source: 'logic/src/lifecycle.rs', lines 57:22-57:27 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 57:22-57:27 -/
 @[reducible]
 def lifecycle.Namespace.Insts.CoreFmtDebug : core.fmt.Debug lifecycle.Namespace
   := {
@@ -740,7 +740,7 @@ def lifecycle.Namespace.Insts.CoreFmtDebug : core.fmt.Debug lifecycle.Namespace
 }
 
 /-- [store_logic::lifecycle::{impl core::cmp::PartialEq<store_logic::lifecycle::Namespace> for store_logic::lifecycle::Namespace}::eq]:
-    Source: 'logic/src/lifecycle.rs', lines 57:29-57:38
+    Source: 'store/logic/src/lifecycle.rs', lines 57:29-57:38
     Visibility: public -/
 def lifecycle.Namespace.Insts.CoreCmpPartialEqNamespace.eq
   (self : lifecycle.Namespace) (other : lifecycle.Namespace) :
@@ -751,7 +751,7 @@ def lifecycle.Namespace.Insts.CoreCmpPartialEqNamespace.eq
   else ok false
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::cmp::PartialEq<store_logic::lifecycle::Namespace> for store_logic::lifecycle::Namespace}]
-    Source: 'logic/src/lifecycle.rs', lines 57:29-57:38 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 57:29-57:38 -/
 @[reducible]
 def lifecycle.Namespace.Insts.CoreCmpPartialEqNamespace : core.cmp.PartialEq
   lifecycle.Namespace lifecycle.Namespace := {
@@ -759,21 +759,21 @@ def lifecycle.Namespace.Insts.CoreCmpPartialEqNamespace : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::marker::StructuralPartialEq for store_logic::lifecycle::Namespace}]
-    Source: 'logic/src/lifecycle.rs', lines 57:29-57:38 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 57:29-57:38 -/
 @[reducible]
 def lifecycle.Namespace.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq lifecycle.Namespace := {
 }
 
 /-- [store_logic::lifecycle::{impl core::cmp::Eq for store_logic::lifecycle::Namespace}::assert_fields_are_eq]:
-    Source: 'logic/src/lifecycle.rs', lines 57:40-57:42
+    Source: 'store/logic/src/lifecycle.rs', lines 57:40-57:42
     Visibility: public -/
 def lifecycle.Namespace.Insts.CoreCmpEq.assert_fields_are_eq
   (self : lifecycle.Namespace) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::cmp::Eq for store_logic::lifecycle::Namespace}]
-    Source: 'logic/src/lifecycle.rs', lines 57:40-57:42 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 57:40-57:42 -/
 @[reducible]
 def lifecycle.Namespace.Insts.CoreCmpEq : core.cmp.Eq lifecycle.Namespace := {
   partialEqInst := lifecycle.Namespace.Insts.CoreCmpPartialEqNamespace
@@ -782,7 +782,7 @@ def lifecycle.Namespace.Insts.CoreCmpEq : core.cmp.Eq lifecycle.Namespace := {
 }
 
 /-- [store_logic::lifecycle::Event]
-    Source: 'logic/src/lifecycle.rs', lines 65:0-80:1
+    Source: 'store/logic/src/lifecycle.rs', lines 65:0-80:1
     Visibility: public -/
 @[discriminant isize]
 inductive lifecycle.Event where
@@ -797,14 +797,14 @@ inductive lifecycle.Event where
 | ReopenRequested : lifecycle.Event
 
 /-- [store_logic::lifecycle::{impl core::clone::Clone for store_logic::lifecycle::Event}::clone]:
-    Source: 'logic/src/lifecycle.rs', lines 64:9-64:14
+    Source: 'store/logic/src/lifecycle.rs', lines 64:9-64:14
     Visibility: public -/
 def lifecycle.Event.Insts.CoreCloneClone.clone
   (self : lifecycle.Event) : Result lifecycle.Event := do
   ok self
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::clone::Clone for store_logic::lifecycle::Event}]
-    Source: 'logic/src/lifecycle.rs', lines 64:9-64:14 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 64:9-64:14 -/
 @[reducible]
 def lifecycle.Event.Insts.CoreCloneClone : core.clone.Clone lifecycle.Event
   := {
@@ -812,7 +812,7 @@ def lifecycle.Event.Insts.CoreCloneClone : core.clone.Clone lifecycle.Event
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::marker::Copy for store_logic::lifecycle::Event}]
-    Source: 'logic/src/lifecycle.rs', lines 64:16-64:20 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 64:16-64:20 -/
 @[reducible]
 def lifecycle.Event.Insts.CoreMarkerCopy : core.marker.Copy lifecycle.Event
   := {
@@ -820,7 +820,7 @@ def lifecycle.Event.Insts.CoreMarkerCopy : core.marker.Copy lifecycle.Event
 }
 
 /-- [store_logic::lifecycle::{impl core::fmt::Debug for store_logic::lifecycle::Event}::fmt]:
-    Source: 'logic/src/lifecycle.rs', lines 64:22-64:27
+    Source: 'store/logic/src/lifecycle.rs', lines 64:22-64:27
     Visibility: public -/
 def lifecycle.Event.Insts.CoreFmtDebug.fmt
   (self : lifecycle.Event) (f : core.fmt.Formatter) :
@@ -861,14 +861,14 @@ def lifecycle.Event.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "ReopenRequested")
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::fmt::Debug for store_logic::lifecycle::Event}]
-    Source: 'logic/src/lifecycle.rs', lines 64:22-64:27 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 64:22-64:27 -/
 @[reducible]
 def lifecycle.Event.Insts.CoreFmtDebug : core.fmt.Debug lifecycle.Event := {
   fmt := lifecycle.Event.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::lifecycle::{impl core::cmp::PartialEq<store_logic::lifecycle::Event> for store_logic::lifecycle::Event}::eq]:
-    Source: 'logic/src/lifecycle.rs', lines 64:29-64:38
+    Source: 'store/logic/src/lifecycle.rs', lines 64:29-64:38
     Visibility: public -/
 def lifecycle.Event.Insts.CoreCmpPartialEqEvent.eq
   (self : lifecycle.Event) (other : lifecycle.Event) : Result Bool := do
@@ -933,7 +933,7 @@ def lifecycle.Event.Insts.CoreCmpPartialEqEvent.eq
   else ok false
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::cmp::PartialEq<store_logic::lifecycle::Event> for store_logic::lifecycle::Event}]
-    Source: 'logic/src/lifecycle.rs', lines 64:29-64:38 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 64:29-64:38 -/
 @[reducible]
 def lifecycle.Event.Insts.CoreCmpPartialEqEvent : core.cmp.PartialEq
   lifecycle.Event lifecycle.Event := {
@@ -941,21 +941,21 @@ def lifecycle.Event.Insts.CoreCmpPartialEqEvent : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::marker::StructuralPartialEq for store_logic::lifecycle::Event}]
-    Source: 'logic/src/lifecycle.rs', lines 64:29-64:38 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 64:29-64:38 -/
 @[reducible]
 def lifecycle.Event.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq lifecycle.Event := {
 }
 
 /-- [store_logic::lifecycle::{impl core::cmp::Eq for store_logic::lifecycle::Event}::assert_fields_are_eq]:
-    Source: 'logic/src/lifecycle.rs', lines 64:40-64:42
+    Source: 'store/logic/src/lifecycle.rs', lines 64:40-64:42
     Visibility: public -/
 def lifecycle.Event.Insts.CoreCmpEq.assert_fields_are_eq
   (self : lifecycle.Event) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [store_logic::lifecycle::{impl core::cmp::Eq for store_logic::lifecycle::Event}]
-    Source: 'logic/src/lifecycle.rs', lines 64:40-64:42 -/
+    Source: 'store/logic/src/lifecycle.rs', lines 64:40-64:42 -/
 @[reducible]
 def lifecycle.Event.Insts.CoreCmpEq : core.cmp.Eq lifecycle.Event := {
   partialEqInst := lifecycle.Event.Insts.CoreCmpPartialEqEvent
@@ -963,7 +963,7 @@ def lifecycle.Event.Insts.CoreCmpEq : core.cmp.Eq lifecycle.Event := {
 }
 
 /-- [store_logic::lifecycle::NEW]
-    Source: 'logic/src/lifecycle.rs', lines 82:0-85:2
+    Source: 'store/logic/src/lifecycle.rs', lines 82:0-85:2
     Visibility: public -/
 @[global_simps, irreducible]
 def lifecycle.NEW : lifecycle.Namespace :=
@@ -973,7 +973,7 @@ def lifecycle.NEW : lifecycle.Namespace :=
   }
 
 /-- [store_logic::lifecycle::apply]:
-    Source: 'logic/src/lifecycle.rs', lines 124:0-191:1
+    Source: 'store/logic/src/lifecycle.rs', lines 124:0-191:1
     Visibility: public -/
 def lifecycle.apply
   (current : lifecycle.Namespace) (event : lifecycle.Event) :
@@ -1081,7 +1081,7 @@ def lifecycle.apply
         }
 
 /-- [store_logic::lifecycle::usable]:
-    Source: 'logic/src/lifecycle.rs', lines 202:0-207:1
+    Source: 'store/logic/src/lifecycle.rs', lines 202:0-207:1
     Visibility: public -/
 def lifecycle.usable (current : lifecycle.Namespace) : Result Bool := do
   match current.state with
@@ -1092,7 +1092,7 @@ def lifecycle.usable (current : lifecycle.Namespace) : Result Bool := do
   | lifecycle.State.Fenced => ok false
 
 /-- [store_logic::lifecycle::wants_preparing]:
-    Source: 'logic/src/lifecycle.rs', lines 210:0-215:1
+    Source: 'store/logic/src/lifecycle.rs', lines 210:0-215:1
     Visibility: public -/
 def lifecycle.wants_preparing
   (current : lifecycle.Namespace) : Result Bool := do
@@ -1104,25 +1104,25 @@ def lifecycle.wants_preparing
   | lifecycle.State.Fenced => ok false
 
 /-- [store_logic::log::WORTH_IT]
-    Source: 'logic/src/log.rs', lines 6:0-6:34
+    Source: 'store/logic/src/log.rs', lines 6:0-6:34
     Visibility: public -/
 @[global_simps, irreducible]
 def log.WORTH_IT : Result Std.U64 := 4#u64 <<< 20#i32
 
 /-- [store_logic::log::OVERDUE]
-    Source: 'logic/src/log.rs', lines 7:0-7:34
+    Source: 'store/logic/src/log.rs', lines 7:0-7:34
     Visibility: public -/
 @[global_simps, irreducible]
 def log.OVERDUE : Result Std.U64 := 32#u64 <<< 20#i32
 
 /-- [store_logic::log::TOO_LONG]
-    Source: 'logic/src/log.rs', lines 10:0-10:36
+    Source: 'store/logic/src/log.rs', lines 10:0-10:36
     Visibility: public -/
 @[global_simps, irreducible]
 def log.TOO_LONG : Result Std.U64 := 256#u64 <<< 20#i32
 
 /-- [store_logic::log::Emptying]
-    Source: 'logic/src/log.rs', lines 13:0-22:1
+    Source: 'store/logic/src/log.rs', lines 13:0-22:1
     Visibility: public -/
 @[discriminant isize]
 inductive log.Emptying where
@@ -1132,28 +1132,28 @@ inductive log.Emptying where
 | CloseEverywhere : log.Emptying
 
 /-- [store_logic::log::{impl core::clone::Clone for store_logic::log::Emptying}::clone]:
-    Source: 'logic/src/log.rs', lines 12:9-12:14
+    Source: 'store/logic/src/log.rs', lines 12:9-12:14
     Visibility: public -/
 def log.Emptying.Insts.CoreCloneClone.clone
   (self : log.Emptying) : Result log.Emptying := do
   ok self
 
 /-- Trait implementation: [store_logic::log::{impl core::clone::Clone for store_logic::log::Emptying}]
-    Source: 'logic/src/log.rs', lines 12:9-12:14 -/
+    Source: 'store/logic/src/log.rs', lines 12:9-12:14 -/
 @[reducible]
 def log.Emptying.Insts.CoreCloneClone : core.clone.Clone log.Emptying := {
   clone := log.Emptying.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [store_logic::log::{impl core::marker::Copy for store_logic::log::Emptying}]
-    Source: 'logic/src/log.rs', lines 12:16-12:20 -/
+    Source: 'store/logic/src/log.rs', lines 12:16-12:20 -/
 @[reducible]
 def log.Emptying.Insts.CoreMarkerCopy : core.marker.Copy log.Emptying := {
   cloneInst := log.Emptying.Insts.CoreCloneClone
 }
 
 /-- [store_logic::log::{impl core::fmt::Debug for store_logic::log::Emptying}::fmt]:
-    Source: 'logic/src/log.rs', lines 12:22-12:27
+    Source: 'store/logic/src/log.rs', lines 12:22-12:27
     Visibility: public -/
 def log.Emptying.Insts.CoreFmtDebug.fmt
   (self : log.Emptying) (f : core.fmt.Formatter) :
@@ -1167,14 +1167,14 @@ def log.Emptying.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "CloseEverywhere")
 
 /-- Trait implementation: [store_logic::log::{impl core::fmt::Debug for store_logic::log::Emptying}]
-    Source: 'logic/src/log.rs', lines 12:22-12:27 -/
+    Source: 'store/logic/src/log.rs', lines 12:22-12:27 -/
 @[reducible]
 def log.Emptying.Insts.CoreFmtDebug : core.fmt.Debug log.Emptying := {
   fmt := log.Emptying.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::log::{impl core::cmp::PartialEq<store_logic::log::Emptying> for store_logic::log::Emptying}::eq]:
-    Source: 'logic/src/log.rs', lines 12:29-12:38
+    Source: 'store/logic/src/log.rs', lines 12:29-12:38
     Visibility: public -/
 def log.Emptying.Insts.CoreCmpPartialEqEmptying.eq
   (self : log.Emptying) (other : log.Emptying) : Result Bool := do
@@ -1183,7 +1183,7 @@ def log.Emptying.Insts.CoreCmpPartialEqEmptying.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::log::{impl core::cmp::PartialEq<store_logic::log::Emptying> for store_logic::log::Emptying}]
-    Source: 'logic/src/log.rs', lines 12:29-12:38 -/
+    Source: 'store/logic/src/log.rs', lines 12:29-12:38 -/
 @[reducible]
 def log.Emptying.Insts.CoreCmpPartialEqEmptying : core.cmp.PartialEq
   log.Emptying log.Emptying := {
@@ -1191,14 +1191,14 @@ def log.Emptying.Insts.CoreCmpPartialEqEmptying : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::log::{impl core::marker::StructuralPartialEq for store_logic::log::Emptying}]
-    Source: 'logic/src/log.rs', lines 12:29-12:38 -/
+    Source: 'store/logic/src/log.rs', lines 12:29-12:38 -/
 @[reducible]
 def log.Emptying.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq log.Emptying := {
 }
 
 /-- Trait implementation: [store_logic::log::{impl core::cmp::Eq for store_logic::log::Emptying}]
-    Source: 'logic/src/log.rs', lines 12:40-12:42 -/
+    Source: 'store/logic/src/log.rs', lines 12:40-12:42 -/
 @[reducible]
 impl_def log.Emptying.Insts.CoreCmpEq : core.cmp.Eq log.Emptying := {
   partialEqInst := log.Emptying.Insts.CoreCmpPartialEqEmptying
@@ -1207,7 +1207,7 @@ impl_def log.Emptying.Insts.CoreCmpEq : core.cmp.Eq log.Emptying := {
 }
 
 /-- [store_logic::log::emptying]:
-    Source: 'logic/src/log.rs', lines 34:0-44:1
+    Source: 'store/logic/src/log.rs', lines 34:0-44:1
     Visibility: public -/
 def log.emptying (log_bytes : Std.U64) : Result log.Emptying := do
   let i ← log.WORTH_IT
@@ -1224,7 +1224,7 @@ def log.emptying (log_bytes : Std.U64) : Result log.Emptying := do
       else ok log.Emptying.CloseEverywhere
 
 /-- [store_logic::migration::Plan]
-    Source: 'logic/src/migration.rs', lines 6:0-14:1
+    Source: 'store/logic/src/migration.rs', lines 6:0-14:1
     Visibility: public -/
 @[discriminant isize]
 inductive migration.Plan where
@@ -1233,28 +1233,28 @@ inductive migration.Plan where
 | Malformed : migration.Plan
 
 /-- [store_logic::migration::{impl core::clone::Clone for store_logic::migration::Plan}::clone]:
-    Source: 'logic/src/migration.rs', lines 5:9-5:14
+    Source: 'store/logic/src/migration.rs', lines 5:9-5:14
     Visibility: public -/
 def migration.Plan.Insts.CoreCloneClone.clone
   (self : migration.Plan) : Result migration.Plan := do
   ok self
 
 /-- Trait implementation: [store_logic::migration::{impl core::clone::Clone for store_logic::migration::Plan}]
-    Source: 'logic/src/migration.rs', lines 5:9-5:14 -/
+    Source: 'store/logic/src/migration.rs', lines 5:9-5:14 -/
 @[reducible]
 def migration.Plan.Insts.CoreCloneClone : core.clone.Clone migration.Plan := {
   clone := migration.Plan.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [store_logic::migration::{impl core::marker::Copy for store_logic::migration::Plan}]
-    Source: 'logic/src/migration.rs', lines 5:16-5:20 -/
+    Source: 'store/logic/src/migration.rs', lines 5:16-5:20 -/
 @[reducible]
 def migration.Plan.Insts.CoreMarkerCopy : core.marker.Copy migration.Plan := {
   cloneInst := migration.Plan.Insts.CoreCloneClone
 }
 
 /-- [store_logic::migration::{impl core::fmt::Debug for store_logic::migration::Plan}::fmt]:
-    Source: 'logic/src/migration.rs', lines 5:22-5:27
+    Source: 'store/logic/src/migration.rs', lines 5:22-5:27
     Visibility: public -/
 def migration.Plan.Insts.CoreFmtDebug.fmt
   (self : migration.Plan) (f : core.fmt.Formatter) :
@@ -1270,14 +1270,14 @@ def migration.Plan.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "Malformed")
 
 /-- Trait implementation: [store_logic::migration::{impl core::fmt::Debug for store_logic::migration::Plan}]
-    Source: 'logic/src/migration.rs', lines 5:22-5:27 -/
+    Source: 'store/logic/src/migration.rs', lines 5:22-5:27 -/
 @[reducible]
 def migration.Plan.Insts.CoreFmtDebug : core.fmt.Debug migration.Plan := {
   fmt := migration.Plan.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::migration::{impl core::cmp::PartialEq<store_logic::migration::Plan> for store_logic::migration::Plan}::eq]:
-    Source: 'logic/src/migration.rs', lines 5:29-5:38
+    Source: 'store/logic/src/migration.rs', lines 5:29-5:38
     Visibility: public -/
 def migration.Plan.Insts.CoreCmpPartialEqPlan.eq
   (self : migration.Plan) (other : migration.Plan) : Result Bool := do
@@ -1297,7 +1297,7 @@ def migration.Plan.Insts.CoreCmpPartialEqPlan.eq
   else ok false
 
 /-- Trait implementation: [store_logic::migration::{impl core::cmp::PartialEq<store_logic::migration::Plan> for store_logic::migration::Plan}]
-    Source: 'logic/src/migration.rs', lines 5:29-5:38 -/
+    Source: 'store/logic/src/migration.rs', lines 5:29-5:38 -/
 @[reducible]
 def migration.Plan.Insts.CoreCmpPartialEqPlan : core.cmp.PartialEq
   migration.Plan migration.Plan := {
@@ -1305,21 +1305,21 @@ def migration.Plan.Insts.CoreCmpPartialEqPlan : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::migration::{impl core::marker::StructuralPartialEq for store_logic::migration::Plan}]
-    Source: 'logic/src/migration.rs', lines 5:29-5:38 -/
+    Source: 'store/logic/src/migration.rs', lines 5:29-5:38 -/
 @[reducible]
 def migration.Plan.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq migration.Plan := {
 }
 
 /-- [store_logic::migration::{impl core::cmp::Eq for store_logic::migration::Plan}::assert_fields_are_eq]:
-    Source: 'logic/src/migration.rs', lines 5:40-5:42
+    Source: 'store/logic/src/migration.rs', lines 5:40-5:42
     Visibility: public -/
 def migration.Plan.Insts.CoreCmpEq.assert_fields_are_eq
   (self : migration.Plan) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [store_logic::migration::{impl core::cmp::Eq for store_logic::migration::Plan}]
-    Source: 'logic/src/migration.rs', lines 5:40-5:42 -/
+    Source: 'store/logic/src/migration.rs', lines 5:40-5:42 -/
 @[reducible]
 def migration.Plan.Insts.CoreCmpEq : core.cmp.Eq migration.Plan := {
   partialEqInst := migration.Plan.Insts.CoreCmpPartialEqPlan
@@ -1327,7 +1327,7 @@ def migration.Plan.Insts.CoreCmpEq : core.cmp.Eq migration.Plan := {
 }
 
 /-- [store_logic::migration::plan]: loop body 0:
-    Source: 'logic/src/migration.rs', lines 49:4-61:1
+    Source: 'store/logic/src/migration.rs', lines 49:4-61:1
     Visibility: public -/
 @[rust_loop_body]
 def migration.plan_loop.body
@@ -1356,7 +1356,7 @@ def migration.plan_loop.body
       ok (done (migration.Plan.RunFrom i1))
 
 /-- [store_logic::migration::plan]: loop 0:
-    Source: 'logic/src/migration.rs', lines 49:4-61:1
+    Source: 'store/logic/src/migration.rs', lines 49:4-61:1
     Visibility: public -/
 @[rust_loop]
 def migration.plan_loop
@@ -1370,7 +1370,7 @@ def migration.plan_loop
     (expected, index)
 
 /-- [store_logic::migration::plan]:
-    Source: 'logic/src/migration.rs', lines 43:0-61:1
+    Source: 'store/logic/src/migration.rs', lines 43:0-61:1
     Visibility: public -/
 def migration.plan
   (recorded : Std.U32) (known : Slice Std.U32) : Result migration.Plan := do
@@ -1380,7 +1380,7 @@ def migration.plan
   else migration.plan_loop recorded known 1#u32 0#usize
 
 /-- [store_logic::queue::Overflow]
-    Source: 'logic/src/queue.rs', lines 7:0-12:1
+    Source: 'store/logic/src/queue.rs', lines 7:0-12:1
     Visibility: public -/
 @[discriminant isize]
 inductive queue.Overflow where
@@ -1388,28 +1388,28 @@ inductive queue.Overflow where
 | Refuse : queue.Overflow
 
 /-- [store_logic::queue::{impl core::clone::Clone for store_logic::queue::Overflow}::clone]:
-    Source: 'logic/src/queue.rs', lines 6:9-6:14
+    Source: 'store/logic/src/queue.rs', lines 6:9-6:14
     Visibility: public -/
 def queue.Overflow.Insts.CoreCloneClone.clone
   (self : queue.Overflow) : Result queue.Overflow := do
   ok self
 
 /-- Trait implementation: [store_logic::queue::{impl core::clone::Clone for store_logic::queue::Overflow}]
-    Source: 'logic/src/queue.rs', lines 6:9-6:14 -/
+    Source: 'store/logic/src/queue.rs', lines 6:9-6:14 -/
 @[reducible]
 def queue.Overflow.Insts.CoreCloneClone : core.clone.Clone queue.Overflow := {
   clone := queue.Overflow.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [store_logic::queue::{impl core::marker::Copy for store_logic::queue::Overflow}]
-    Source: 'logic/src/queue.rs', lines 6:16-6:20 -/
+    Source: 'store/logic/src/queue.rs', lines 6:16-6:20 -/
 @[reducible]
 def queue.Overflow.Insts.CoreMarkerCopy : core.marker.Copy queue.Overflow := {
   cloneInst := queue.Overflow.Insts.CoreCloneClone
 }
 
 /-- [store_logic::queue::{impl core::fmt::Debug for store_logic::queue::Overflow}::fmt]:
-    Source: 'logic/src/queue.rs', lines 6:22-6:27
+    Source: 'store/logic/src/queue.rs', lines 6:22-6:27
     Visibility: public -/
 def queue.Overflow.Insts.CoreFmtDebug.fmt
   (self : queue.Overflow) (f : core.fmt.Formatter) :
@@ -1421,14 +1421,14 @@ def queue.Overflow.Insts.CoreFmtDebug.fmt
   | queue.Overflow.Refuse => core.fmt.Formatter.write_str f (toStr "Refuse")
 
 /-- Trait implementation: [store_logic::queue::{impl core::fmt::Debug for store_logic::queue::Overflow}]
-    Source: 'logic/src/queue.rs', lines 6:22-6:27 -/
+    Source: 'store/logic/src/queue.rs', lines 6:22-6:27 -/
 @[reducible]
 def queue.Overflow.Insts.CoreFmtDebug : core.fmt.Debug queue.Overflow := {
   fmt := queue.Overflow.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::queue::{impl core::cmp::PartialEq<store_logic::queue::Overflow> for store_logic::queue::Overflow}::eq]:
-    Source: 'logic/src/queue.rs', lines 6:29-6:38
+    Source: 'store/logic/src/queue.rs', lines 6:29-6:38
     Visibility: public -/
 def queue.Overflow.Insts.CoreCmpPartialEqOverflow.eq
   (self : queue.Overflow) (other : queue.Overflow) : Result Bool := do
@@ -1437,7 +1437,7 @@ def queue.Overflow.Insts.CoreCmpPartialEqOverflow.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::queue::{impl core::cmp::PartialEq<store_logic::queue::Overflow> for store_logic::queue::Overflow}]
-    Source: 'logic/src/queue.rs', lines 6:29-6:38 -/
+    Source: 'store/logic/src/queue.rs', lines 6:29-6:38 -/
 @[reducible]
 def queue.Overflow.Insts.CoreCmpPartialEqOverflow : core.cmp.PartialEq
   queue.Overflow queue.Overflow := {
@@ -1445,14 +1445,14 @@ def queue.Overflow.Insts.CoreCmpPartialEqOverflow : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::queue::{impl core::marker::StructuralPartialEq for store_logic::queue::Overflow}]
-    Source: 'logic/src/queue.rs', lines 6:29-6:38 -/
+    Source: 'store/logic/src/queue.rs', lines 6:29-6:38 -/
 @[reducible]
 def queue.Overflow.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq queue.Overflow := {
 }
 
 /-- Trait implementation: [store_logic::queue::{impl core::cmp::Eq for store_logic::queue::Overflow}]
-    Source: 'logic/src/queue.rs', lines 6:40-6:42 -/
+    Source: 'store/logic/src/queue.rs', lines 6:40-6:42 -/
 @[reducible]
 impl_def queue.Overflow.Insts.CoreCmpEq : core.cmp.Eq queue.Overflow := {
   partialEqInst := queue.Overflow.Insts.CoreCmpPartialEqOverflow
@@ -1461,35 +1461,35 @@ impl_def queue.Overflow.Insts.CoreCmpEq : core.cmp.Eq queue.Overflow := {
 }
 
 /-- [store_logic::queue::Limits]
-    Source: 'logic/src/queue.rs', lines 15:0-18:1
+    Source: 'store/logic/src/queue.rs', lines 15:0-18:1
     Visibility: public -/
 structure queue.Limits where
   jobs : Std.Usize
   bytes : Std.U64
 
 /-- [store_logic::queue::{impl core::clone::Clone for store_logic::queue::Limits}::clone]:
-    Source: 'logic/src/queue.rs', lines 14:9-14:14
+    Source: 'store/logic/src/queue.rs', lines 14:9-14:14
     Visibility: public -/
 def queue.Limits.Insts.CoreCloneClone.clone
   (self : queue.Limits) : Result queue.Limits := do
   ok self
 
 /-- Trait implementation: [store_logic::queue::{impl core::clone::Clone for store_logic::queue::Limits}]
-    Source: 'logic/src/queue.rs', lines 14:9-14:14 -/
+    Source: 'store/logic/src/queue.rs', lines 14:9-14:14 -/
 @[reducible]
 def queue.Limits.Insts.CoreCloneClone : core.clone.Clone queue.Limits := {
   clone := queue.Limits.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [store_logic::queue::{impl core::marker::Copy for store_logic::queue::Limits}]
-    Source: 'logic/src/queue.rs', lines 14:16-14:20 -/
+    Source: 'store/logic/src/queue.rs', lines 14:16-14:20 -/
 @[reducible]
 def queue.Limits.Insts.CoreMarkerCopy : core.marker.Copy queue.Limits := {
   cloneInst := queue.Limits.Insts.CoreCloneClone
 }
 
 /-- [store_logic::queue::{impl core::fmt::Debug for store_logic::queue::Limits}::fmt]:
-    Source: 'logic/src/queue.rs', lines 14:22-14:27
+    Source: 'store/logic/src/queue.rs', lines 14:22-14:27
     Visibility: public -/
 def queue.Limits.Insts.CoreFmtDebug.fmt
   (self : queue.Limits) (f : core.fmt.Formatter) :
@@ -1501,14 +1501,14 @@ def queue.Limits.Insts.CoreFmtDebug.fmt
     dyn dyn1
 
 /-- Trait implementation: [store_logic::queue::{impl core::fmt::Debug for store_logic::queue::Limits}]
-    Source: 'logic/src/queue.rs', lines 14:22-14:27 -/
+    Source: 'store/logic/src/queue.rs', lines 14:22-14:27 -/
 @[reducible]
 def queue.Limits.Insts.CoreFmtDebug : core.fmt.Debug queue.Limits := {
   fmt := queue.Limits.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::queue::{impl core::cmp::PartialEq<store_logic::queue::Limits> for store_logic::queue::Limits}::eq]:
-    Source: 'logic/src/queue.rs', lines 14:29-14:38
+    Source: 'store/logic/src/queue.rs', lines 14:29-14:38
     Visibility: public -/
 def queue.Limits.Insts.CoreCmpPartialEqLimits.eq
   (self : queue.Limits) (other : queue.Limits) : Result Bool := do
@@ -1517,7 +1517,7 @@ def queue.Limits.Insts.CoreCmpPartialEqLimits.eq
   else ok false
 
 /-- Trait implementation: [store_logic::queue::{impl core::cmp::PartialEq<store_logic::queue::Limits> for store_logic::queue::Limits}]
-    Source: 'logic/src/queue.rs', lines 14:29-14:38 -/
+    Source: 'store/logic/src/queue.rs', lines 14:29-14:38 -/
 @[reducible]
 def queue.Limits.Insts.CoreCmpPartialEqLimits : core.cmp.PartialEq queue.Limits
   queue.Limits := {
@@ -1525,21 +1525,21 @@ def queue.Limits.Insts.CoreCmpPartialEqLimits : core.cmp.PartialEq queue.Limits
 }
 
 /-- Trait implementation: [store_logic::queue::{impl core::marker::StructuralPartialEq for store_logic::queue::Limits}]
-    Source: 'logic/src/queue.rs', lines 14:29-14:38 -/
+    Source: 'store/logic/src/queue.rs', lines 14:29-14:38 -/
 @[reducible]
 def queue.Limits.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq queue.Limits := {
 }
 
 /-- [store_logic::queue::{impl core::cmp::Eq for store_logic::queue::Limits}::assert_fields_are_eq]:
-    Source: 'logic/src/queue.rs', lines 14:40-14:42
+    Source: 'store/logic/src/queue.rs', lines 14:40-14:42
     Visibility: public -/
 def queue.Limits.Insts.CoreCmpEq.assert_fields_are_eq
   (self : queue.Limits) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [store_logic::queue::{impl core::cmp::Eq for store_logic::queue::Limits}]
-    Source: 'logic/src/queue.rs', lines 14:40-14:42 -/
+    Source: 'store/logic/src/queue.rs', lines 14:40-14:42 -/
 @[reducible]
 def queue.Limits.Insts.CoreCmpEq : core.cmp.Eq queue.Limits := {
   partialEqInst := queue.Limits.Insts.CoreCmpPartialEqLimits
@@ -1547,7 +1547,7 @@ def queue.Limits.Insts.CoreCmpEq : core.cmp.Eq queue.Limits := {
 }
 
 /-- [store_logic::queue::Admission]
-    Source: 'logic/src/queue.rs', lines 21:0-28:1
+    Source: 'store/logic/src/queue.rs', lines 21:0-28:1
     Visibility: public -/
 @[discriminant isize]
 inductive queue.Admission where
@@ -1557,14 +1557,14 @@ inductive queue.Admission where
 | RefuseTooLarge : queue.Admission
 
 /-- [store_logic::queue::{impl core::clone::Clone for store_logic::queue::Admission}::clone]:
-    Source: 'logic/src/queue.rs', lines 20:9-20:14
+    Source: 'store/logic/src/queue.rs', lines 20:9-20:14
     Visibility: public -/
 def queue.Admission.Insts.CoreCloneClone.clone
   (self : queue.Admission) : Result queue.Admission := do
   ok self
 
 /-- Trait implementation: [store_logic::queue::{impl core::clone::Clone for store_logic::queue::Admission}]
-    Source: 'logic/src/queue.rs', lines 20:9-20:14 -/
+    Source: 'store/logic/src/queue.rs', lines 20:9-20:14 -/
 @[reducible]
 def queue.Admission.Insts.CoreCloneClone : core.clone.Clone queue.Admission
   := {
@@ -1572,7 +1572,7 @@ def queue.Admission.Insts.CoreCloneClone : core.clone.Clone queue.Admission
 }
 
 /-- Trait implementation: [store_logic::queue::{impl core::marker::Copy for store_logic::queue::Admission}]
-    Source: 'logic/src/queue.rs', lines 20:16-20:20 -/
+    Source: 'store/logic/src/queue.rs', lines 20:16-20:20 -/
 @[reducible]
 def queue.Admission.Insts.CoreMarkerCopy : core.marker.Copy queue.Admission
   := {
@@ -1580,7 +1580,7 @@ def queue.Admission.Insts.CoreMarkerCopy : core.marker.Copy queue.Admission
 }
 
 /-- [store_logic::queue::{impl core::fmt::Debug for store_logic::queue::Admission}::fmt]:
-    Source: 'logic/src/queue.rs', lines 20:22-20:27
+    Source: 'store/logic/src/queue.rs', lines 20:22-20:27
     Visibility: public -/
 def queue.Admission.Insts.CoreFmtDebug.fmt
   (self : queue.Admission) (f : core.fmt.Formatter) :
@@ -1596,14 +1596,14 @@ def queue.Admission.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "RefuseTooLarge")
 
 /-- Trait implementation: [store_logic::queue::{impl core::fmt::Debug for store_logic::queue::Admission}]
-    Source: 'logic/src/queue.rs', lines 20:22-20:27 -/
+    Source: 'store/logic/src/queue.rs', lines 20:22-20:27 -/
 @[reducible]
 def queue.Admission.Insts.CoreFmtDebug : core.fmt.Debug queue.Admission := {
   fmt := queue.Admission.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::queue::{impl core::cmp::PartialEq<store_logic::queue::Admission> for store_logic::queue::Admission}::eq]:
-    Source: 'logic/src/queue.rs', lines 20:29-20:38
+    Source: 'store/logic/src/queue.rs', lines 20:29-20:38
     Visibility: public -/
 def queue.Admission.Insts.CoreCmpPartialEqAdmission.eq
   (self : queue.Admission) (other : queue.Admission) : Result Bool := do
@@ -1612,7 +1612,7 @@ def queue.Admission.Insts.CoreCmpPartialEqAdmission.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::queue::{impl core::cmp::PartialEq<store_logic::queue::Admission> for store_logic::queue::Admission}]
-    Source: 'logic/src/queue.rs', lines 20:29-20:38 -/
+    Source: 'store/logic/src/queue.rs', lines 20:29-20:38 -/
 @[reducible]
 def queue.Admission.Insts.CoreCmpPartialEqAdmission : core.cmp.PartialEq
   queue.Admission queue.Admission := {
@@ -1620,14 +1620,14 @@ def queue.Admission.Insts.CoreCmpPartialEqAdmission : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::queue::{impl core::marker::StructuralPartialEq for store_logic::queue::Admission}]
-    Source: 'logic/src/queue.rs', lines 20:29-20:38 -/
+    Source: 'store/logic/src/queue.rs', lines 20:29-20:38 -/
 @[reducible]
 def queue.Admission.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq queue.Admission := {
 }
 
 /-- Trait implementation: [store_logic::queue::{impl core::cmp::Eq for store_logic::queue::Admission}]
-    Source: 'logic/src/queue.rs', lines 20:40-20:42 -/
+    Source: 'store/logic/src/queue.rs', lines 20:40-20:42 -/
 @[reducible]
 impl_def queue.Admission.Insts.CoreCmpEq : core.cmp.Eq queue.Admission := {
   partialEqInst := queue.Admission.Insts.CoreCmpPartialEqAdmission
@@ -1636,7 +1636,7 @@ impl_def queue.Admission.Insts.CoreCmpEq : core.cmp.Eq queue.Admission := {
 }
 
 /-- [store_logic::queue::admit]:
-    Source: 'logic/src/queue.rs', lines 59:0-72:1
+    Source: 'store/logic/src/queue.rs', lines 59:0-72:1
     Visibility: public -/
 def queue.admit
   (rule : queue.Overflow) (limits : queue.Limits) (jobs : Std.Usize)
@@ -1670,7 +1670,7 @@ def queue.admit
         | queue.Overflow.Refuse => ok queue.Admission.RefuseFull
 
 /-- [store_logic::queue::first_with_work]: loop body 0:
-    Source: 'logic/src/queue.rs', lines 78:4-85:1 -/
+    Source: 'store/logic/src/queue.rs', lines 78:4-85:1 -/
 @[rust_loop_body]
 def queue.first_with_work_loop.body
   (has_work : Slice Bool) («to» : Std.Usize) (index : Std.Usize) :
@@ -1690,7 +1690,7 @@ def queue.first_with_work_loop.body
   else ok (done none)
 
 /-- [store_logic::queue::first_with_work]: loop 0:
-    Source: 'logic/src/queue.rs', lines 78:4-85:1 -/
+    Source: 'store/logic/src/queue.rs', lines 78:4-85:1 -/
 @[rust_loop]
 def queue.first_with_work_loop
   (has_work : Slice Bool) («to» : Std.Usize) (index : Std.Usize) :
@@ -1701,7 +1701,7 @@ def queue.first_with_work_loop
     index
 
 /-- [store_logic::queue::first_with_work]:
-    Source: 'logic/src/queue.rs', lines 76:0-85:1 -/
+    Source: 'store/logic/src/queue.rs', lines 76:0-85:1 -/
 @[reducible]
 def queue.first_with_work
   (has_work : Slice Bool) («from» : Std.Usize) («to» : Std.Usize) :
@@ -1710,7 +1710,7 @@ def queue.first_with_work
   queue.first_with_work_loop has_work «to» «from»
 
 /-- [store_logic::queue::next_turn]:
-    Source: 'logic/src/queue.rs', lines 112:0-119:1
+    Source: 'store/logic/src/queue.rs', lines 112:0-119:1
     Visibility: public -/
 def queue.next_turn
   (has_work : Slice Bool) (last : Std.Usize) : Result (Option Std.Usize) := do
@@ -1724,7 +1724,7 @@ def queue.next_turn
   | some _ => ok o
 
 /-- [store_logic::queue::AfterBusy]
-    Source: 'logic/src/queue.rs', lines 122:0-127:1
+    Source: 'store/logic/src/queue.rs', lines 122:0-127:1
     Visibility: public -/
 @[discriminant isize]
 inductive queue.AfterBusy where
@@ -1732,14 +1732,14 @@ inductive queue.AfterBusy where
 | Report : queue.AfterBusy
 
 /-- [store_logic::queue::{impl core::clone::Clone for store_logic::queue::AfterBusy}::clone]:
-    Source: 'logic/src/queue.rs', lines 121:9-121:14
+    Source: 'store/logic/src/queue.rs', lines 121:9-121:14
     Visibility: public -/
 def queue.AfterBusy.Insts.CoreCloneClone.clone
   (self : queue.AfterBusy) : Result queue.AfterBusy := do
   ok self
 
 /-- Trait implementation: [store_logic::queue::{impl core::clone::Clone for store_logic::queue::AfterBusy}]
-    Source: 'logic/src/queue.rs', lines 121:9-121:14 -/
+    Source: 'store/logic/src/queue.rs', lines 121:9-121:14 -/
 @[reducible]
 def queue.AfterBusy.Insts.CoreCloneClone : core.clone.Clone queue.AfterBusy
   := {
@@ -1747,7 +1747,7 @@ def queue.AfterBusy.Insts.CoreCloneClone : core.clone.Clone queue.AfterBusy
 }
 
 /-- Trait implementation: [store_logic::queue::{impl core::marker::Copy for store_logic::queue::AfterBusy}]
-    Source: 'logic/src/queue.rs', lines 121:16-121:20 -/
+    Source: 'store/logic/src/queue.rs', lines 121:16-121:20 -/
 @[reducible]
 def queue.AfterBusy.Insts.CoreMarkerCopy : core.marker.Copy queue.AfterBusy
   := {
@@ -1755,7 +1755,7 @@ def queue.AfterBusy.Insts.CoreMarkerCopy : core.marker.Copy queue.AfterBusy
 }
 
 /-- [store_logic::queue::{impl core::fmt::Debug for store_logic::queue::AfterBusy}::fmt]:
-    Source: 'logic/src/queue.rs', lines 121:22-121:27
+    Source: 'store/logic/src/queue.rs', lines 121:22-121:27
     Visibility: public -/
 def queue.AfterBusy.Insts.CoreFmtDebug.fmt
   (self : queue.AfterBusy) (f : core.fmt.Formatter) :
@@ -1767,14 +1767,14 @@ def queue.AfterBusy.Insts.CoreFmtDebug.fmt
   | queue.AfterBusy.Report => core.fmt.Formatter.write_str f (toStr "Report")
 
 /-- Trait implementation: [store_logic::queue::{impl core::fmt::Debug for store_logic::queue::AfterBusy}]
-    Source: 'logic/src/queue.rs', lines 121:22-121:27 -/
+    Source: 'store/logic/src/queue.rs', lines 121:22-121:27 -/
 @[reducible]
 def queue.AfterBusy.Insts.CoreFmtDebug : core.fmt.Debug queue.AfterBusy := {
   fmt := queue.AfterBusy.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::queue::{impl core::cmp::PartialEq<store_logic::queue::AfterBusy> for store_logic::queue::AfterBusy}::eq]:
-    Source: 'logic/src/queue.rs', lines 121:29-121:38
+    Source: 'store/logic/src/queue.rs', lines 121:29-121:38
     Visibility: public -/
 def queue.AfterBusy.Insts.CoreCmpPartialEqAfterBusy.eq
   (self : queue.AfterBusy) (other : queue.AfterBusy) : Result Bool := do
@@ -1783,7 +1783,7 @@ def queue.AfterBusy.Insts.CoreCmpPartialEqAfterBusy.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::queue::{impl core::cmp::PartialEq<store_logic::queue::AfterBusy> for store_logic::queue::AfterBusy}]
-    Source: 'logic/src/queue.rs', lines 121:29-121:38 -/
+    Source: 'store/logic/src/queue.rs', lines 121:29-121:38 -/
 @[reducible]
 def queue.AfterBusy.Insts.CoreCmpPartialEqAfterBusy : core.cmp.PartialEq
   queue.AfterBusy queue.AfterBusy := {
@@ -1791,14 +1791,14 @@ def queue.AfterBusy.Insts.CoreCmpPartialEqAfterBusy : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::queue::{impl core::marker::StructuralPartialEq for store_logic::queue::AfterBusy}]
-    Source: 'logic/src/queue.rs', lines 121:29-121:38 -/
+    Source: 'store/logic/src/queue.rs', lines 121:29-121:38 -/
 @[reducible]
 def queue.AfterBusy.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq queue.AfterBusy := {
 }
 
 /-- Trait implementation: [store_logic::queue::{impl core::cmp::Eq for store_logic::queue::AfterBusy}]
-    Source: 'logic/src/queue.rs', lines 121:40-121:42 -/
+    Source: 'store/logic/src/queue.rs', lines 121:40-121:42 -/
 @[reducible]
 impl_def queue.AfterBusy.Insts.CoreCmpEq : core.cmp.Eq queue.AfterBusy := {
   partialEqInst := queue.AfterBusy.Insts.CoreCmpPartialEqAfterBusy
@@ -1807,7 +1807,7 @@ impl_def queue.AfterBusy.Insts.CoreCmpEq : core.cmp.Eq queue.AfterBusy := {
 }
 
 /-- [store_logic::queue::after_busy]:
-    Source: 'logic/src/queue.rs', lines 140:0-145:1
+    Source: 'store/logic/src/queue.rs', lines 140:0-145:1
     Visibility: public -/
 def queue.after_busy
   (rule : queue.Overflow) (resumable : Bool) : Result queue.AfterBusy := do
@@ -1819,7 +1819,7 @@ def queue.after_busy
   | queue.Overflow.Refuse => ok queue.AfterBusy.Report
 
 /-- [store_logic::recovery::Session]
-    Source: 'logic/src/recovery.rs', lines 13:0-18:1
+    Source: 'store/logic/src/recovery.rs', lines 13:0-18:1
     Visibility: public -/
 @[discriminant isize]
 inductive recovery.Session where
@@ -1827,14 +1827,14 @@ inductive recovery.Session where
 | Shared : recovery.Session
 
 /-- [store_logic::recovery::{impl core::clone::Clone for store_logic::recovery::Session}::clone]:
-    Source: 'logic/src/recovery.rs', lines 12:9-12:14
+    Source: 'store/logic/src/recovery.rs', lines 12:9-12:14
     Visibility: public -/
 def recovery.Session.Insts.CoreCloneClone.clone
   (self : recovery.Session) : Result recovery.Session := do
   ok self
 
 /-- Trait implementation: [store_logic::recovery::{impl core::clone::Clone for store_logic::recovery::Session}]
-    Source: 'logic/src/recovery.rs', lines 12:9-12:14 -/
+    Source: 'store/logic/src/recovery.rs', lines 12:9-12:14 -/
 @[reducible]
 def recovery.Session.Insts.CoreCloneClone : core.clone.Clone recovery.Session
   := {
@@ -1842,7 +1842,7 @@ def recovery.Session.Insts.CoreCloneClone : core.clone.Clone recovery.Session
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::marker::Copy for store_logic::recovery::Session}]
-    Source: 'logic/src/recovery.rs', lines 12:16-12:20 -/
+    Source: 'store/logic/src/recovery.rs', lines 12:16-12:20 -/
 @[reducible]
 def recovery.Session.Insts.CoreMarkerCopy : core.marker.Copy recovery.Session
   := {
@@ -1850,7 +1850,7 @@ def recovery.Session.Insts.CoreMarkerCopy : core.marker.Copy recovery.Session
 }
 
 /-- [store_logic::recovery::{impl core::fmt::Debug for store_logic::recovery::Session}::fmt]:
-    Source: 'logic/src/recovery.rs', lines 12:22-12:27
+    Source: 'store/logic/src/recovery.rs', lines 12:22-12:27
     Visibility: public -/
 def recovery.Session.Insts.CoreFmtDebug.fmt
   (self : recovery.Session) (f : core.fmt.Formatter) :
@@ -1862,14 +1862,14 @@ def recovery.Session.Insts.CoreFmtDebug.fmt
   | recovery.Session.Shared => core.fmt.Formatter.write_str f (toStr "Shared")
 
 /-- Trait implementation: [store_logic::recovery::{impl core::fmt::Debug for store_logic::recovery::Session}]
-    Source: 'logic/src/recovery.rs', lines 12:22-12:27 -/
+    Source: 'store/logic/src/recovery.rs', lines 12:22-12:27 -/
 @[reducible]
 def recovery.Session.Insts.CoreFmtDebug : core.fmt.Debug recovery.Session := {
   fmt := recovery.Session.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::recovery::{impl core::cmp::PartialEq<store_logic::recovery::Session> for store_logic::recovery::Session}::eq]:
-    Source: 'logic/src/recovery.rs', lines 12:29-12:38
+    Source: 'store/logic/src/recovery.rs', lines 12:29-12:38
     Visibility: public -/
 def recovery.Session.Insts.CoreCmpPartialEqSession.eq
   (self : recovery.Session) (other : recovery.Session) : Result Bool := do
@@ -1878,7 +1878,7 @@ def recovery.Session.Insts.CoreCmpPartialEqSession.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::recovery::{impl core::cmp::PartialEq<store_logic::recovery::Session> for store_logic::recovery::Session}]
-    Source: 'logic/src/recovery.rs', lines 12:29-12:38 -/
+    Source: 'store/logic/src/recovery.rs', lines 12:29-12:38 -/
 @[reducible]
 def recovery.Session.Insts.CoreCmpPartialEqSession : core.cmp.PartialEq
   recovery.Session recovery.Session := {
@@ -1886,14 +1886,14 @@ def recovery.Session.Insts.CoreCmpPartialEqSession : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::marker::StructuralPartialEq for store_logic::recovery::Session}]
-    Source: 'logic/src/recovery.rs', lines 12:29-12:38 -/
+    Source: 'store/logic/src/recovery.rs', lines 12:29-12:38 -/
 @[reducible]
 def recovery.Session.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq recovery.Session := {
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::cmp::Eq for store_logic::recovery::Session}]
-    Source: 'logic/src/recovery.rs', lines 12:40-12:42 -/
+    Source: 'store/logic/src/recovery.rs', lines 12:40-12:42 -/
 @[reducible]
 impl_def recovery.Session.Insts.CoreCmpEq : core.cmp.Eq recovery.Session := {
   partialEqInst := recovery.Session.Insts.CoreCmpPartialEqSession
@@ -1902,7 +1902,7 @@ impl_def recovery.Session.Insts.CoreCmpEq : core.cmp.Eq recovery.Session := {
 }
 
 /-- [store_logic::recovery::MainFile]
-    Source: 'logic/src/recovery.rs', lines 21:0-27:1
+    Source: 'store/logic/src/recovery.rs', lines 21:0-27:1
     Visibility: public -/
 @[discriminant isize]
 inductive recovery.MainFile where
@@ -1911,14 +1911,14 @@ inductive recovery.MainFile where
 | Present : recovery.MainFile
 
 /-- [store_logic::recovery::{impl core::clone::Clone for store_logic::recovery::MainFile}::clone]:
-    Source: 'logic/src/recovery.rs', lines 20:9-20:14
+    Source: 'store/logic/src/recovery.rs', lines 20:9-20:14
     Visibility: public -/
 def recovery.MainFile.Insts.CoreCloneClone.clone
   (self : recovery.MainFile) : Result recovery.MainFile := do
   ok self
 
 /-- Trait implementation: [store_logic::recovery::{impl core::clone::Clone for store_logic::recovery::MainFile}]
-    Source: 'logic/src/recovery.rs', lines 20:9-20:14 -/
+    Source: 'store/logic/src/recovery.rs', lines 20:9-20:14 -/
 @[reducible]
 def recovery.MainFile.Insts.CoreCloneClone : core.clone.Clone recovery.MainFile
   := {
@@ -1926,7 +1926,7 @@ def recovery.MainFile.Insts.CoreCloneClone : core.clone.Clone recovery.MainFile
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::marker::Copy for store_logic::recovery::MainFile}]
-    Source: 'logic/src/recovery.rs', lines 20:16-20:20 -/
+    Source: 'store/logic/src/recovery.rs', lines 20:16-20:20 -/
 @[reducible]
 def recovery.MainFile.Insts.CoreMarkerCopy : core.marker.Copy recovery.MainFile
   := {
@@ -1934,7 +1934,7 @@ def recovery.MainFile.Insts.CoreMarkerCopy : core.marker.Copy recovery.MainFile
 }
 
 /-- [store_logic::recovery::{impl core::fmt::Debug for store_logic::recovery::MainFile}::fmt]:
-    Source: 'logic/src/recovery.rs', lines 20:22-20:27
+    Source: 'store/logic/src/recovery.rs', lines 20:22-20:27
     Visibility: public -/
 def recovery.MainFile.Insts.CoreFmtDebug.fmt
   (self : recovery.MainFile) (f : core.fmt.Formatter) :
@@ -1948,7 +1948,7 @@ def recovery.MainFile.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "Present")
 
 /-- Trait implementation: [store_logic::recovery::{impl core::fmt::Debug for store_logic::recovery::MainFile}]
-    Source: 'logic/src/recovery.rs', lines 20:22-20:27 -/
+    Source: 'store/logic/src/recovery.rs', lines 20:22-20:27 -/
 @[reducible]
 def recovery.MainFile.Insts.CoreFmtDebug : core.fmt.Debug recovery.MainFile
   := {
@@ -1956,7 +1956,7 @@ def recovery.MainFile.Insts.CoreFmtDebug : core.fmt.Debug recovery.MainFile
 }
 
 /-- [store_logic::recovery::{impl core::cmp::PartialEq<store_logic::recovery::MainFile> for store_logic::recovery::MainFile}::eq]:
-    Source: 'logic/src/recovery.rs', lines 20:29-20:38
+    Source: 'store/logic/src/recovery.rs', lines 20:29-20:38
     Visibility: public -/
 def recovery.MainFile.Insts.CoreCmpPartialEqMainFile.eq
   (self : recovery.MainFile) (other : recovery.MainFile) : Result Bool := do
@@ -1965,7 +1965,7 @@ def recovery.MainFile.Insts.CoreCmpPartialEqMainFile.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::recovery::{impl core::cmp::PartialEq<store_logic::recovery::MainFile> for store_logic::recovery::MainFile}]
-    Source: 'logic/src/recovery.rs', lines 20:29-20:38 -/
+    Source: 'store/logic/src/recovery.rs', lines 20:29-20:38 -/
 @[reducible]
 def recovery.MainFile.Insts.CoreCmpPartialEqMainFile : core.cmp.PartialEq
   recovery.MainFile recovery.MainFile := {
@@ -1973,14 +1973,14 @@ def recovery.MainFile.Insts.CoreCmpPartialEqMainFile : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::marker::StructuralPartialEq for store_logic::recovery::MainFile}]
-    Source: 'logic/src/recovery.rs', lines 20:29-20:38 -/
+    Source: 'store/logic/src/recovery.rs', lines 20:29-20:38 -/
 @[reducible]
 def recovery.MainFile.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq recovery.MainFile := {
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::cmp::Eq for store_logic::recovery::MainFile}]
-    Source: 'logic/src/recovery.rs', lines 20:40-20:42 -/
+    Source: 'store/logic/src/recovery.rs', lines 20:40-20:42 -/
 @[reducible]
 impl_def recovery.MainFile.Insts.CoreCmpEq : core.cmp.Eq recovery.MainFile := {
   partialEqInst := recovery.MainFile.Insts.CoreCmpPartialEqMainFile
@@ -1989,7 +1989,7 @@ impl_def recovery.MainFile.Insts.CoreCmpEq : core.cmp.Eq recovery.MainFile := {
 }
 
 /-- [store_logic::recovery::Check]
-    Source: 'logic/src/recovery.rs', lines 30:0-37:1
+    Source: 'store/logic/src/recovery.rs', lines 30:0-37:1
     Visibility: public -/
 @[discriminant isize]
 inductive recovery.Check where
@@ -1999,28 +1999,28 @@ inductive recovery.Check where
 | Newer : recovery.Check
 
 /-- [store_logic::recovery::{impl core::clone::Clone for store_logic::recovery::Check}::clone]:
-    Source: 'logic/src/recovery.rs', lines 29:9-29:14
+    Source: 'store/logic/src/recovery.rs', lines 29:9-29:14
     Visibility: public -/
 def recovery.Check.Insts.CoreCloneClone.clone
   (self : recovery.Check) : Result recovery.Check := do
   ok self
 
 /-- Trait implementation: [store_logic::recovery::{impl core::clone::Clone for store_logic::recovery::Check}]
-    Source: 'logic/src/recovery.rs', lines 29:9-29:14 -/
+    Source: 'store/logic/src/recovery.rs', lines 29:9-29:14 -/
 @[reducible]
 def recovery.Check.Insts.CoreCloneClone : core.clone.Clone recovery.Check := {
   clone := recovery.Check.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::marker::Copy for store_logic::recovery::Check}]
-    Source: 'logic/src/recovery.rs', lines 29:16-29:20 -/
+    Source: 'store/logic/src/recovery.rs', lines 29:16-29:20 -/
 @[reducible]
 def recovery.Check.Insts.CoreMarkerCopy : core.marker.Copy recovery.Check := {
   cloneInst := recovery.Check.Insts.CoreCloneClone
 }
 
 /-- [store_logic::recovery::{impl core::fmt::Debug for store_logic::recovery::Check}::fmt]:
-    Source: 'logic/src/recovery.rs', lines 29:22-29:27
+    Source: 'store/logic/src/recovery.rs', lines 29:22-29:27
     Visibility: public -/
 def recovery.Check.Insts.CoreFmtDebug.fmt
   (self : recovery.Check) (f : core.fmt.Formatter) :
@@ -2034,14 +2034,14 @@ def recovery.Check.Insts.CoreFmtDebug.fmt
   | recovery.Check.Newer => core.fmt.Formatter.write_str f (toStr "Newer")
 
 /-- Trait implementation: [store_logic::recovery::{impl core::fmt::Debug for store_logic::recovery::Check}]
-    Source: 'logic/src/recovery.rs', lines 29:22-29:27 -/
+    Source: 'store/logic/src/recovery.rs', lines 29:22-29:27 -/
 @[reducible]
 def recovery.Check.Insts.CoreFmtDebug : core.fmt.Debug recovery.Check := {
   fmt := recovery.Check.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::recovery::{impl core::cmp::PartialEq<store_logic::recovery::Check> for store_logic::recovery::Check}::eq]:
-    Source: 'logic/src/recovery.rs', lines 29:29-29:38
+    Source: 'store/logic/src/recovery.rs', lines 29:29-29:38
     Visibility: public -/
 def recovery.Check.Insts.CoreCmpPartialEqCheck.eq
   (self : recovery.Check) (other : recovery.Check) : Result Bool := do
@@ -2050,7 +2050,7 @@ def recovery.Check.Insts.CoreCmpPartialEqCheck.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::recovery::{impl core::cmp::PartialEq<store_logic::recovery::Check> for store_logic::recovery::Check}]
-    Source: 'logic/src/recovery.rs', lines 29:29-29:38 -/
+    Source: 'store/logic/src/recovery.rs', lines 29:29-29:38 -/
 @[reducible]
 def recovery.Check.Insts.CoreCmpPartialEqCheck : core.cmp.PartialEq
   recovery.Check recovery.Check := {
@@ -2058,14 +2058,14 @@ def recovery.Check.Insts.CoreCmpPartialEqCheck : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::marker::StructuralPartialEq for store_logic::recovery::Check}]
-    Source: 'logic/src/recovery.rs', lines 29:29-29:38 -/
+    Source: 'store/logic/src/recovery.rs', lines 29:29-29:38 -/
 @[reducible]
 def recovery.Check.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq recovery.Check := {
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::cmp::Eq for store_logic::recovery::Check}]
-    Source: 'logic/src/recovery.rs', lines 29:40-29:42 -/
+    Source: 'store/logic/src/recovery.rs', lines 29:40-29:42 -/
 @[reducible]
 impl_def recovery.Check.Insts.CoreCmpEq : core.cmp.Eq recovery.Check := {
   partialEqInst := recovery.Check.Insts.CoreCmpPartialEqCheck
@@ -2074,7 +2074,7 @@ impl_def recovery.Check.Insts.CoreCmpEq : core.cmp.Eq recovery.Check := {
 }
 
 /-- [store_logic::recovery::Action]
-    Source: 'logic/src/recovery.rs', lines 40:0-54:1
+    Source: 'store/logic/src/recovery.rs', lines 40:0-54:1
     Visibility: public -/
 @[discriminant isize]
 inductive recovery.Action where
@@ -2086,14 +2086,14 @@ inductive recovery.Action where
 | LeaveAlone : recovery.Action
 
 /-- [store_logic::recovery::{impl core::clone::Clone for store_logic::recovery::Action}::clone]:
-    Source: 'logic/src/recovery.rs', lines 39:9-39:14
+    Source: 'store/logic/src/recovery.rs', lines 39:9-39:14
     Visibility: public -/
 def recovery.Action.Insts.CoreCloneClone.clone
   (self : recovery.Action) : Result recovery.Action := do
   ok self
 
 /-- Trait implementation: [store_logic::recovery::{impl core::clone::Clone for store_logic::recovery::Action}]
-    Source: 'logic/src/recovery.rs', lines 39:9-39:14 -/
+    Source: 'store/logic/src/recovery.rs', lines 39:9-39:14 -/
 @[reducible]
 def recovery.Action.Insts.CoreCloneClone : core.clone.Clone recovery.Action
   := {
@@ -2101,7 +2101,7 @@ def recovery.Action.Insts.CoreCloneClone : core.clone.Clone recovery.Action
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::marker::Copy for store_logic::recovery::Action}]
-    Source: 'logic/src/recovery.rs', lines 39:16-39:20 -/
+    Source: 'store/logic/src/recovery.rs', lines 39:16-39:20 -/
 @[reducible]
 def recovery.Action.Insts.CoreMarkerCopy : core.marker.Copy recovery.Action
   := {
@@ -2109,7 +2109,7 @@ def recovery.Action.Insts.CoreMarkerCopy : core.marker.Copy recovery.Action
 }
 
 /-- [store_logic::recovery::{impl core::fmt::Debug for store_logic::recovery::Action}::fmt]:
-    Source: 'logic/src/recovery.rs', lines 39:22-39:27
+    Source: 'store/logic/src/recovery.rs', lines 39:22-39:27
     Visibility: public -/
 def recovery.Action.Insts.CoreFmtDebug.fmt
   (self : recovery.Action) (f : core.fmt.Formatter) :
@@ -2133,14 +2133,14 @@ def recovery.Action.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "LeaveAlone")
 
 /-- Trait implementation: [store_logic::recovery::{impl core::fmt::Debug for store_logic::recovery::Action}]
-    Source: 'logic/src/recovery.rs', lines 39:22-39:27 -/
+    Source: 'store/logic/src/recovery.rs', lines 39:22-39:27 -/
 @[reducible]
 def recovery.Action.Insts.CoreFmtDebug : core.fmt.Debug recovery.Action := {
   fmt := recovery.Action.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::recovery::{impl core::cmp::PartialEq<store_logic::recovery::Action> for store_logic::recovery::Action}::eq]:
-    Source: 'logic/src/recovery.rs', lines 39:29-39:38
+    Source: 'store/logic/src/recovery.rs', lines 39:29-39:38
     Visibility: public -/
 def recovery.Action.Insts.CoreCmpPartialEqAction.eq
   (self : recovery.Action) (other : recovery.Action) : Result Bool := do
@@ -2166,7 +2166,7 @@ def recovery.Action.Insts.CoreCmpPartialEqAction.eq
   else ok false
 
 /-- Trait implementation: [store_logic::recovery::{impl core::cmp::PartialEq<store_logic::recovery::Action> for store_logic::recovery::Action}]
-    Source: 'logic/src/recovery.rs', lines 39:29-39:38 -/
+    Source: 'store/logic/src/recovery.rs', lines 39:29-39:38 -/
 @[reducible]
 def recovery.Action.Insts.CoreCmpPartialEqAction : core.cmp.PartialEq
   recovery.Action recovery.Action := {
@@ -2174,21 +2174,21 @@ def recovery.Action.Insts.CoreCmpPartialEqAction : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::marker::StructuralPartialEq for store_logic::recovery::Action}]
-    Source: 'logic/src/recovery.rs', lines 39:29-39:38 -/
+    Source: 'store/logic/src/recovery.rs', lines 39:29-39:38 -/
 @[reducible]
 def recovery.Action.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq recovery.Action := {
 }
 
 /-- [store_logic::recovery::{impl core::cmp::Eq for store_logic::recovery::Action}::assert_fields_are_eq]:
-    Source: 'logic/src/recovery.rs', lines 39:40-39:42
+    Source: 'store/logic/src/recovery.rs', lines 39:40-39:42
     Visibility: public -/
 def recovery.Action.Insts.CoreCmpEq.assert_fields_are_eq
   (self : recovery.Action) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [store_logic::recovery::{impl core::cmp::Eq for store_logic::recovery::Action}]
-    Source: 'logic/src/recovery.rs', lines 39:40-39:42 -/
+    Source: 'store/logic/src/recovery.rs', lines 39:40-39:42 -/
 @[reducible]
 def recovery.Action.Insts.CoreCmpEq : core.cmp.Eq recovery.Action := {
   partialEqInst := recovery.Action.Insts.CoreCmpPartialEqAction
@@ -2196,7 +2196,7 @@ def recovery.Action.Insts.CoreCmpEq : core.cmp.Eq recovery.Action := {
 }
 
 /-- [store_logic::recovery::open_action]:
-    Source: 'logic/src/recovery.rs', lines 94:0-113:1
+    Source: 'store/logic/src/recovery.rs', lines 94:0-113:1
     Visibility: public -/
 def recovery.open_action
   (session : recovery.Session) (marker : Bool) (file : recovery.MainFile)
@@ -2224,7 +2224,7 @@ def recovery.open_action
       | recovery.MainFile.Present => ok (recovery.Action.Open false)
 
 /-- [store_logic::recovery::replaces_file]:
-    Source: 'logic/src/recovery.rs', lines 116:0-121:1
+    Source: 'store/logic/src/recovery.rs', lines 116:0-121:1
     Visibility: public -/
 def recovery.replaces_file (action : recovery.Action) : Result Bool := do
   match action with
@@ -2236,7 +2236,7 @@ def recovery.replaces_file (action : recovery.Action) : Result Bool := do
   | recovery.Action.LeaveAlone => ok false
 
 /-- [store_logic::recovery::must_leave]:
-    Source: 'logic/src/recovery.rs', lines 125:0-127:1
+    Source: 'store/logic/src/recovery.rs', lines 125:0-127:1
     Visibility: public -/
 def recovery.must_leave
   (marker : Bool) (file_replaced : Bool) : Result Bool := do
@@ -2245,7 +2245,7 @@ def recovery.must_leave
   else ok file_replaced
 
 /-- [store_logic::recovery::EngineRule]
-    Source: 'logic/src/recovery.rs', lines 130:0-137:1
+    Source: 'store/logic/src/recovery.rs', lines 130:0-137:1
     Visibility: public -/
 @[discriminant isize]
 inductive recovery.EngineRule where
@@ -2254,14 +2254,14 @@ inductive recovery.EngineRule where
 | Go : recovery.EngineRule
 
 /-- [store_logic::recovery::{impl core::clone::Clone for store_logic::recovery::EngineRule}::clone]:
-    Source: 'logic/src/recovery.rs', lines 129:9-129:14
+    Source: 'store/logic/src/recovery.rs', lines 129:9-129:14
     Visibility: public -/
 def recovery.EngineRule.Insts.CoreCloneClone.clone
   (self : recovery.EngineRule) : Result recovery.EngineRule := do
   ok self
 
 /-- Trait implementation: [store_logic::recovery::{impl core::clone::Clone for store_logic::recovery::EngineRule}]
-    Source: 'logic/src/recovery.rs', lines 129:9-129:14 -/
+    Source: 'store/logic/src/recovery.rs', lines 129:9-129:14 -/
 @[reducible]
 def recovery.EngineRule.Insts.CoreCloneClone : core.clone.Clone
   recovery.EngineRule := {
@@ -2269,7 +2269,7 @@ def recovery.EngineRule.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::marker::Copy for store_logic::recovery::EngineRule}]
-    Source: 'logic/src/recovery.rs', lines 129:16-129:20 -/
+    Source: 'store/logic/src/recovery.rs', lines 129:16-129:20 -/
 @[reducible]
 def recovery.EngineRule.Insts.CoreMarkerCopy : core.marker.Copy
   recovery.EngineRule := {
@@ -2277,7 +2277,7 @@ def recovery.EngineRule.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [store_logic::recovery::{impl core::fmt::Debug for store_logic::recovery::EngineRule}::fmt]:
-    Source: 'logic/src/recovery.rs', lines 129:22-129:27
+    Source: 'store/logic/src/recovery.rs', lines 129:22-129:27
     Visibility: public -/
 def recovery.EngineRule.Insts.CoreFmtDebug.fmt
   (self : recovery.EngineRule) (f : core.fmt.Formatter) :
@@ -2291,7 +2291,7 @@ def recovery.EngineRule.Insts.CoreFmtDebug.fmt
   | recovery.EngineRule.Go => core.fmt.Formatter.write_str f (toStr "Go")
 
 /-- Trait implementation: [store_logic::recovery::{impl core::fmt::Debug for store_logic::recovery::EngineRule}]
-    Source: 'logic/src/recovery.rs', lines 129:22-129:27 -/
+    Source: 'store/logic/src/recovery.rs', lines 129:22-129:27 -/
 @[reducible]
 def recovery.EngineRule.Insts.CoreFmtDebug : core.fmt.Debug recovery.EngineRule
   := {
@@ -2299,7 +2299,7 @@ def recovery.EngineRule.Insts.CoreFmtDebug : core.fmt.Debug recovery.EngineRule
 }
 
 /-- [store_logic::recovery::{impl core::cmp::PartialEq<store_logic::recovery::EngineRule> for store_logic::recovery::EngineRule}::eq]:
-    Source: 'logic/src/recovery.rs', lines 129:29-129:38
+    Source: 'store/logic/src/recovery.rs', lines 129:29-129:38
     Visibility: public -/
 def recovery.EngineRule.Insts.CoreCmpPartialEqEngineRule.eq
   (self : recovery.EngineRule) (other : recovery.EngineRule) :
@@ -2310,7 +2310,7 @@ def recovery.EngineRule.Insts.CoreCmpPartialEqEngineRule.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::recovery::{impl core::cmp::PartialEq<store_logic::recovery::EngineRule> for store_logic::recovery::EngineRule}]
-    Source: 'logic/src/recovery.rs', lines 129:29-129:38 -/
+    Source: 'store/logic/src/recovery.rs', lines 129:29-129:38 -/
 @[reducible]
 def recovery.EngineRule.Insts.CoreCmpPartialEqEngineRule : core.cmp.PartialEq
   recovery.EngineRule recovery.EngineRule := {
@@ -2318,14 +2318,14 @@ def recovery.EngineRule.Insts.CoreCmpPartialEqEngineRule : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::marker::StructuralPartialEq for store_logic::recovery::EngineRule}]
-    Source: 'logic/src/recovery.rs', lines 129:29-129:38 -/
+    Source: 'store/logic/src/recovery.rs', lines 129:29-129:38 -/
 @[reducible]
 def recovery.EngineRule.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq recovery.EngineRule := {
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::cmp::Eq for store_logic::recovery::EngineRule}]
-    Source: 'logic/src/recovery.rs', lines 129:40-129:42 -/
+    Source: 'store/logic/src/recovery.rs', lines 129:40-129:42 -/
 @[reducible]
 impl_def recovery.EngineRule.Insts.CoreCmpEq : core.cmp.Eq recovery.EngineRule
   := {
@@ -2335,7 +2335,7 @@ impl_def recovery.EngineRule.Insts.CoreCmpEq : core.cmp.Eq recovery.EngineRule
 }
 
 /-- [store_logic::recovery::engine_rule]:
-    Source: 'logic/src/recovery.rs', lines 159:0-166:1
+    Source: 'store/logic/src/recovery.rs', lines 159:0-166:1
     Visibility: public -/
 def recovery.engine_rule
   (session : recovery.Session) (file : recovery.MainFile) (same_version : Bool)
@@ -2354,7 +2354,7 @@ def recovery.engine_rule
     | recovery.Session.Shared => ok recovery.EngineRule.Refuse
 
 /-- [store_logic::recovery::Suspicion]
-    Source: 'logic/src/recovery.rs', lines 169:0-175:1
+    Source: 'store/logic/src/recovery.rs', lines 169:0-175:1
     Visibility: public -/
 @[discriminant isize]
 inductive recovery.Suspicion where
@@ -2362,14 +2362,14 @@ inductive recovery.Suspicion where
 | GiveUp : recovery.Suspicion
 
 /-- [store_logic::recovery::{impl core::clone::Clone for store_logic::recovery::Suspicion}::clone]:
-    Source: 'logic/src/recovery.rs', lines 168:9-168:14
+    Source: 'store/logic/src/recovery.rs', lines 168:9-168:14
     Visibility: public -/
 def recovery.Suspicion.Insts.CoreCloneClone.clone
   (self : recovery.Suspicion) : Result recovery.Suspicion := do
   ok self
 
 /-- Trait implementation: [store_logic::recovery::{impl core::clone::Clone for store_logic::recovery::Suspicion}]
-    Source: 'logic/src/recovery.rs', lines 168:9-168:14 -/
+    Source: 'store/logic/src/recovery.rs', lines 168:9-168:14 -/
 @[reducible]
 def recovery.Suspicion.Insts.CoreCloneClone : core.clone.Clone
   recovery.Suspicion := {
@@ -2377,7 +2377,7 @@ def recovery.Suspicion.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::marker::Copy for store_logic::recovery::Suspicion}]
-    Source: 'logic/src/recovery.rs', lines 168:16-168:20 -/
+    Source: 'store/logic/src/recovery.rs', lines 168:16-168:20 -/
 @[reducible]
 def recovery.Suspicion.Insts.CoreMarkerCopy : core.marker.Copy
   recovery.Suspicion := {
@@ -2385,7 +2385,7 @@ def recovery.Suspicion.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [store_logic::recovery::{impl core::fmt::Debug for store_logic::recovery::Suspicion}::fmt]:
-    Source: 'logic/src/recovery.rs', lines 168:22-168:27
+    Source: 'store/logic/src/recovery.rs', lines 168:22-168:27
     Visibility: public -/
 def recovery.Suspicion.Insts.CoreFmtDebug.fmt
   (self : recovery.Suspicion) (f : core.fmt.Formatter) :
@@ -2398,7 +2398,7 @@ def recovery.Suspicion.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "GiveUp")
 
 /-- Trait implementation: [store_logic::recovery::{impl core::fmt::Debug for store_logic::recovery::Suspicion}]
-    Source: 'logic/src/recovery.rs', lines 168:22-168:27 -/
+    Source: 'store/logic/src/recovery.rs', lines 168:22-168:27 -/
 @[reducible]
 def recovery.Suspicion.Insts.CoreFmtDebug : core.fmt.Debug recovery.Suspicion
   := {
@@ -2406,7 +2406,7 @@ def recovery.Suspicion.Insts.CoreFmtDebug : core.fmt.Debug recovery.Suspicion
 }
 
 /-- [store_logic::recovery::{impl core::cmp::PartialEq<store_logic::recovery::Suspicion> for store_logic::recovery::Suspicion}::eq]:
-    Source: 'logic/src/recovery.rs', lines 168:29-168:38
+    Source: 'store/logic/src/recovery.rs', lines 168:29-168:38
     Visibility: public -/
 def recovery.Suspicion.Insts.CoreCmpPartialEqSuspicion.eq
   (self : recovery.Suspicion) (other : recovery.Suspicion) : Result Bool := do
@@ -2415,7 +2415,7 @@ def recovery.Suspicion.Insts.CoreCmpPartialEqSuspicion.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::recovery::{impl core::cmp::PartialEq<store_logic::recovery::Suspicion> for store_logic::recovery::Suspicion}]
-    Source: 'logic/src/recovery.rs', lines 168:29-168:38 -/
+    Source: 'store/logic/src/recovery.rs', lines 168:29-168:38 -/
 @[reducible]
 def recovery.Suspicion.Insts.CoreCmpPartialEqSuspicion : core.cmp.PartialEq
   recovery.Suspicion recovery.Suspicion := {
@@ -2423,14 +2423,14 @@ def recovery.Suspicion.Insts.CoreCmpPartialEqSuspicion : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::marker::StructuralPartialEq for store_logic::recovery::Suspicion}]
-    Source: 'logic/src/recovery.rs', lines 168:29-168:38 -/
+    Source: 'store/logic/src/recovery.rs', lines 168:29-168:38 -/
 @[reducible]
 def recovery.Suspicion.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq recovery.Suspicion := {
 }
 
 /-- Trait implementation: [store_logic::recovery::{impl core::cmp::Eq for store_logic::recovery::Suspicion}]
-    Source: 'logic/src/recovery.rs', lines 168:40-168:42 -/
+    Source: 'store/logic/src/recovery.rs', lines 168:40-168:42 -/
 @[reducible]
 impl_def recovery.Suspicion.Insts.CoreCmpEq : core.cmp.Eq recovery.Suspicion
   := {
@@ -2440,7 +2440,7 @@ impl_def recovery.Suspicion.Insts.CoreCmpEq : core.cmp.Eq recovery.Suspicion
 }
 
 /-- [store_logic::recovery::suspect]:
-    Source: 'logic/src/recovery.rs', lines 187:0-193:1
+    Source: 'store/logic/src/recovery.rs', lines 187:0-193:1
     Visibility: public -/
 def recovery.suspect
   (unconfirmed : Std.U32) (limit : Std.U32) : Result recovery.Suspicion := do
@@ -2449,14 +2449,14 @@ def recovery.suspect
   else ok recovery.Suspicion.GiveUp
 
 /-- [store_logic::retention::excess_rows]:
-    Source: 'logic/src/retention.rs', lines 15:0-17:1
+    Source: 'store/logic/src/retention.rs', lines 15:0-17:1
     Visibility: public -/
 def retention.excess_rows
   (rows : Std.U64) (limit : Std.U64) : Result Std.U64 := do
   ok (core.num.U64.saturating_sub rows limit)
 
 /-- [store_logic::retention::oldest_kept]:
-    Source: 'logic/src/retention.rs', lines 30:0-36:1
+    Source: 'store/logic/src/retention.rs', lines 30:0-36:1
     Visibility: public -/
 def retention.oldest_kept
   (now_ms : Std.I64) (max_age_ms : Std.U64) : Result Std.I64 := do
@@ -2468,13 +2468,13 @@ def retention.oldest_kept
     ok (core.num.I64.saturating_sub now_ms i1)
 
 /-- [store_logic::retention::slack]:
-    Source: 'logic/src/retention.rs', lines 41:0-43:1
+    Source: 'store/logic/src/retention.rs', lines 41:0-43:1
     Visibility: public -/
 def retention.slack (smallest_limit : Std.U64) : Result Std.U64 := do
   smallest_limit / 10#u64
 
 /-- [store_logic::retention::sweep_now]:
-    Source: 'logic/src/retention.rs', lines 46:0-48:1
+    Source: 'store/logic/src/retention.rs', lines 46:0-48:1
     Visibility: public -/
 def retention.sweep_now
   (changed_since_sweep : Std.U64) (slack : Std.U64) (interval_passed : Bool) :
@@ -2485,7 +2485,7 @@ def retention.sweep_now
   else ok (changed_since_sweep > slack)
 
 /-- [store_logic::snapshot::Verdict]
-    Source: 'logic/src/snapshot.rs', lines 6:0-10:1
+    Source: 'store/logic/src/snapshot.rs', lines 6:0-10:1
     Visibility: public -/
 @[discriminant isize]
 inductive snapshot.Verdict where
@@ -2494,14 +2494,14 @@ inductive snapshot.Verdict where
 | Bad : snapshot.Verdict
 
 /-- [store_logic::snapshot::{impl core::clone::Clone for store_logic::snapshot::Verdict}::clone]:
-    Source: 'logic/src/snapshot.rs', lines 5:9-5:14
+    Source: 'store/logic/src/snapshot.rs', lines 5:9-5:14
     Visibility: public -/
 def snapshot.Verdict.Insts.CoreCloneClone.clone
   (self : snapshot.Verdict) : Result snapshot.Verdict := do
   ok self
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::clone::Clone for store_logic::snapshot::Verdict}]
-    Source: 'logic/src/snapshot.rs', lines 5:9-5:14 -/
+    Source: 'store/logic/src/snapshot.rs', lines 5:9-5:14 -/
 @[reducible]
 def snapshot.Verdict.Insts.CoreCloneClone : core.clone.Clone snapshot.Verdict
   := {
@@ -2509,7 +2509,7 @@ def snapshot.Verdict.Insts.CoreCloneClone : core.clone.Clone snapshot.Verdict
 }
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::marker::Copy for store_logic::snapshot::Verdict}]
-    Source: 'logic/src/snapshot.rs', lines 5:16-5:20 -/
+    Source: 'store/logic/src/snapshot.rs', lines 5:16-5:20 -/
 @[reducible]
 def snapshot.Verdict.Insts.CoreMarkerCopy : core.marker.Copy snapshot.Verdict
   := {
@@ -2517,7 +2517,7 @@ def snapshot.Verdict.Insts.CoreMarkerCopy : core.marker.Copy snapshot.Verdict
 }
 
 /-- [store_logic::snapshot::{impl core::fmt::Debug for store_logic::snapshot::Verdict}::fmt]:
-    Source: 'logic/src/snapshot.rs', lines 5:22-5:27
+    Source: 'store/logic/src/snapshot.rs', lines 5:22-5:27
     Visibility: public -/
 def snapshot.Verdict.Insts.CoreFmtDebug.fmt
   (self : snapshot.Verdict) (f : core.fmt.Formatter) :
@@ -2530,14 +2530,14 @@ def snapshot.Verdict.Insts.CoreFmtDebug.fmt
   | snapshot.Verdict.Bad => core.fmt.Formatter.write_str f (toStr "Bad")
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::fmt::Debug for store_logic::snapshot::Verdict}]
-    Source: 'logic/src/snapshot.rs', lines 5:22-5:27 -/
+    Source: 'store/logic/src/snapshot.rs', lines 5:22-5:27 -/
 @[reducible]
 def snapshot.Verdict.Insts.CoreFmtDebug : core.fmt.Debug snapshot.Verdict := {
   fmt := snapshot.Verdict.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::snapshot::{impl core::cmp::PartialEq<store_logic::snapshot::Verdict> for store_logic::snapshot::Verdict}::eq]:
-    Source: 'logic/src/snapshot.rs', lines 5:29-5:38
+    Source: 'store/logic/src/snapshot.rs', lines 5:29-5:38
     Visibility: public -/
 def snapshot.Verdict.Insts.CoreCmpPartialEqVerdict.eq
   (self : snapshot.Verdict) (other : snapshot.Verdict) : Result Bool := do
@@ -2546,7 +2546,7 @@ def snapshot.Verdict.Insts.CoreCmpPartialEqVerdict.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::cmp::PartialEq<store_logic::snapshot::Verdict> for store_logic::snapshot::Verdict}]
-    Source: 'logic/src/snapshot.rs', lines 5:29-5:38 -/
+    Source: 'store/logic/src/snapshot.rs', lines 5:29-5:38 -/
 @[reducible]
 def snapshot.Verdict.Insts.CoreCmpPartialEqVerdict : core.cmp.PartialEq
   snapshot.Verdict snapshot.Verdict := {
@@ -2554,14 +2554,14 @@ def snapshot.Verdict.Insts.CoreCmpPartialEqVerdict : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::marker::StructuralPartialEq for store_logic::snapshot::Verdict}]
-    Source: 'logic/src/snapshot.rs', lines 5:29-5:38 -/
+    Source: 'store/logic/src/snapshot.rs', lines 5:29-5:38 -/
 @[reducible]
 def snapshot.Verdict.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq snapshot.Verdict := {
 }
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::cmp::Eq for store_logic::snapshot::Verdict}]
-    Source: 'logic/src/snapshot.rs', lines 5:40-5:42 -/
+    Source: 'store/logic/src/snapshot.rs', lines 5:40-5:42 -/
 @[reducible]
 impl_def snapshot.Verdict.Insts.CoreCmpEq : core.cmp.Eq snapshot.Verdict := {
   partialEqInst := snapshot.Verdict.Insts.CoreCmpPartialEqVerdict
@@ -2570,21 +2570,21 @@ impl_def snapshot.Verdict.Insts.CoreCmpEq : core.cmp.Eq snapshot.Verdict := {
 }
 
 /-- [store_logic::snapshot::Snapshot]
-    Source: 'logic/src/snapshot.rs', lines 13:0-16:1
+    Source: 'store/logic/src/snapshot.rs', lines 13:0-16:1
     Visibility: public -/
 structure snapshot.Snapshot where
   taken_ms : Std.I64
   verdict : snapshot.Verdict
 
 /-- [store_logic::snapshot::{impl core::clone::Clone for store_logic::snapshot::Snapshot}::clone]:
-    Source: 'logic/src/snapshot.rs', lines 12:9-12:14
+    Source: 'store/logic/src/snapshot.rs', lines 12:9-12:14
     Visibility: public -/
 def snapshot.Snapshot.Insts.CoreCloneClone.clone
   (self : snapshot.Snapshot) : Result snapshot.Snapshot := do
   ok self
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::clone::Clone for store_logic::snapshot::Snapshot}]
-    Source: 'logic/src/snapshot.rs', lines 12:9-12:14 -/
+    Source: 'store/logic/src/snapshot.rs', lines 12:9-12:14 -/
 @[reducible]
 def snapshot.Snapshot.Insts.CoreCloneClone : core.clone.Clone snapshot.Snapshot
   := {
@@ -2592,7 +2592,7 @@ def snapshot.Snapshot.Insts.CoreCloneClone : core.clone.Clone snapshot.Snapshot
 }
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::marker::Copy for store_logic::snapshot::Snapshot}]
-    Source: 'logic/src/snapshot.rs', lines 12:16-12:20 -/
+    Source: 'store/logic/src/snapshot.rs', lines 12:16-12:20 -/
 @[reducible]
 def snapshot.Snapshot.Insts.CoreMarkerCopy : core.marker.Copy snapshot.Snapshot
   := {
@@ -2600,7 +2600,7 @@ def snapshot.Snapshot.Insts.CoreMarkerCopy : core.marker.Copy snapshot.Snapshot
 }
 
 /-- [store_logic::snapshot::{impl core::fmt::Debug for store_logic::snapshot::Snapshot}::fmt]:
-    Source: 'logic/src/snapshot.rs', lines 12:22-12:27
+    Source: 'store/logic/src/snapshot.rs', lines 12:22-12:27
     Visibility: public -/
 def snapshot.Snapshot.Insts.CoreFmtDebug.fmt
   (self : snapshot.Snapshot) (f : core.fmt.Formatter) :
@@ -2614,7 +2614,7 @@ def snapshot.Snapshot.Insts.CoreFmtDebug.fmt
     "Snapshot taken_ms verdict") dyn dyn1
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::fmt::Debug for store_logic::snapshot::Snapshot}]
-    Source: 'logic/src/snapshot.rs', lines 12:22-12:27 -/
+    Source: 'store/logic/src/snapshot.rs', lines 12:22-12:27 -/
 @[reducible]
 def snapshot.Snapshot.Insts.CoreFmtDebug : core.fmt.Debug snapshot.Snapshot
   := {
@@ -2622,7 +2622,7 @@ def snapshot.Snapshot.Insts.CoreFmtDebug : core.fmt.Debug snapshot.Snapshot
 }
 
 /-- [store_logic::snapshot::{impl core::cmp::PartialEq<store_logic::snapshot::Snapshot> for store_logic::snapshot::Snapshot}::eq]:
-    Source: 'logic/src/snapshot.rs', lines 12:29-12:38
+    Source: 'store/logic/src/snapshot.rs', lines 12:29-12:38
     Visibility: public -/
 def snapshot.Snapshot.Insts.CoreCmpPartialEqSnapshot.eq
   (self : snapshot.Snapshot) (other : snapshot.Snapshot) : Result Bool := do
@@ -2633,7 +2633,7 @@ def snapshot.Snapshot.Insts.CoreCmpPartialEqSnapshot.eq
   else ok false
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::cmp::PartialEq<store_logic::snapshot::Snapshot> for store_logic::snapshot::Snapshot}]
-    Source: 'logic/src/snapshot.rs', lines 12:29-12:38 -/
+    Source: 'store/logic/src/snapshot.rs', lines 12:29-12:38 -/
 @[reducible]
 def snapshot.Snapshot.Insts.CoreCmpPartialEqSnapshot : core.cmp.PartialEq
   snapshot.Snapshot snapshot.Snapshot := {
@@ -2641,21 +2641,21 @@ def snapshot.Snapshot.Insts.CoreCmpPartialEqSnapshot : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::marker::StructuralPartialEq for store_logic::snapshot::Snapshot}]
-    Source: 'logic/src/snapshot.rs', lines 12:29-12:38 -/
+    Source: 'store/logic/src/snapshot.rs', lines 12:29-12:38 -/
 @[reducible]
 def snapshot.Snapshot.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq snapshot.Snapshot := {
 }
 
 /-- [store_logic::snapshot::{impl core::cmp::Eq for store_logic::snapshot::Snapshot}::assert_fields_are_eq]:
-    Source: 'logic/src/snapshot.rs', lines 12:40-12:42
+    Source: 'store/logic/src/snapshot.rs', lines 12:40-12:42
     Visibility: public -/
 def snapshot.Snapshot.Insts.CoreCmpEq.assert_fields_are_eq
   (self : snapshot.Snapshot) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::cmp::Eq for store_logic::snapshot::Snapshot}]
-    Source: 'logic/src/snapshot.rs', lines 12:40-12:42 -/
+    Source: 'store/logic/src/snapshot.rs', lines 12:40-12:42 -/
 @[reducible]
 def snapshot.Snapshot.Insts.CoreCmpEq : core.cmp.Eq snapshot.Snapshot := {
   partialEqInst := snapshot.Snapshot.Insts.CoreCmpPartialEqSnapshot
@@ -2664,7 +2664,7 @@ def snapshot.Snapshot.Insts.CoreCmpEq : core.cmp.Eq snapshot.Snapshot := {
 }
 
 /-- [store_logic::snapshot::Choice]
-    Source: 'logic/src/snapshot.rs', lines 19:0-24:1
+    Source: 'store/logic/src/snapshot.rs', lines 19:0-24:1
     Visibility: public -/
 @[discriminant isize]
 inductive snapshot.Choice where
@@ -2673,14 +2673,14 @@ inductive snapshot.Choice where
 | NoneUsable : snapshot.Choice
 
 /-- [store_logic::snapshot::{impl core::clone::Clone for store_logic::snapshot::Choice}::clone]:
-    Source: 'logic/src/snapshot.rs', lines 18:9-18:14
+    Source: 'store/logic/src/snapshot.rs', lines 18:9-18:14
     Visibility: public -/
 def snapshot.Choice.Insts.CoreCloneClone.clone
   (self : snapshot.Choice) : Result snapshot.Choice := do
   ok self
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::clone::Clone for store_logic::snapshot::Choice}]
-    Source: 'logic/src/snapshot.rs', lines 18:9-18:14 -/
+    Source: 'store/logic/src/snapshot.rs', lines 18:9-18:14 -/
 @[reducible]
 def snapshot.Choice.Insts.CoreCloneClone : core.clone.Clone snapshot.Choice
   := {
@@ -2688,7 +2688,7 @@ def snapshot.Choice.Insts.CoreCloneClone : core.clone.Clone snapshot.Choice
 }
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::marker::Copy for store_logic::snapshot::Choice}]
-    Source: 'logic/src/snapshot.rs', lines 18:16-18:20 -/
+    Source: 'store/logic/src/snapshot.rs', lines 18:16-18:20 -/
 @[reducible]
 def snapshot.Choice.Insts.CoreMarkerCopy : core.marker.Copy snapshot.Choice
   := {
@@ -2696,7 +2696,7 @@ def snapshot.Choice.Insts.CoreMarkerCopy : core.marker.Copy snapshot.Choice
 }
 
 /-- [store_logic::snapshot::{impl core::fmt::Debug for store_logic::snapshot::Choice}::fmt]:
-    Source: 'logic/src/snapshot.rs', lines 18:22-18:27
+    Source: 'store/logic/src/snapshot.rs', lines 18:22-18:27
     Visibility: public -/
 def snapshot.Choice.Insts.CoreFmtDebug.fmt
   (self : snapshot.Choice) (f : core.fmt.Formatter) :
@@ -2715,14 +2715,14 @@ def snapshot.Choice.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "NoneUsable")
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::fmt::Debug for store_logic::snapshot::Choice}]
-    Source: 'logic/src/snapshot.rs', lines 18:22-18:27 -/
+    Source: 'store/logic/src/snapshot.rs', lines 18:22-18:27 -/
 @[reducible]
 def snapshot.Choice.Insts.CoreFmtDebug : core.fmt.Debug snapshot.Choice := {
   fmt := snapshot.Choice.Insts.CoreFmtDebug.fmt
 }
 
 /-- [store_logic::snapshot::{impl core::cmp::PartialEq<store_logic::snapshot::Choice> for store_logic::snapshot::Choice}::eq]:
-    Source: 'logic/src/snapshot.rs', lines 18:29-18:38
+    Source: 'store/logic/src/snapshot.rs', lines 18:29-18:38
     Visibility: public -/
 def snapshot.Choice.Insts.CoreCmpPartialEqChoice.eq
   (self : snapshot.Choice) (other : snapshot.Choice) : Result Bool := do
@@ -2747,7 +2747,7 @@ def snapshot.Choice.Insts.CoreCmpPartialEqChoice.eq
   else ok false
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::cmp::PartialEq<store_logic::snapshot::Choice> for store_logic::snapshot::Choice}]
-    Source: 'logic/src/snapshot.rs', lines 18:29-18:38 -/
+    Source: 'store/logic/src/snapshot.rs', lines 18:29-18:38 -/
 @[reducible]
 def snapshot.Choice.Insts.CoreCmpPartialEqChoice : core.cmp.PartialEq
   snapshot.Choice snapshot.Choice := {
@@ -2755,21 +2755,21 @@ def snapshot.Choice.Insts.CoreCmpPartialEqChoice : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::marker::StructuralPartialEq for store_logic::snapshot::Choice}]
-    Source: 'logic/src/snapshot.rs', lines 18:29-18:38 -/
+    Source: 'store/logic/src/snapshot.rs', lines 18:29-18:38 -/
 @[reducible]
 def snapshot.Choice.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq snapshot.Choice := {
 }
 
 /-- [store_logic::snapshot::{impl core::cmp::Eq for store_logic::snapshot::Choice}::assert_fields_are_eq]:
-    Source: 'logic/src/snapshot.rs', lines 18:40-18:42
+    Source: 'store/logic/src/snapshot.rs', lines 18:40-18:42
     Visibility: public -/
 def snapshot.Choice.Insts.CoreCmpEq.assert_fields_are_eq
   (self : snapshot.Choice) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [store_logic::snapshot::{impl core::cmp::Eq for store_logic::snapshot::Choice}]
-    Source: 'logic/src/snapshot.rs', lines 18:40-18:42 -/
+    Source: 'store/logic/src/snapshot.rs', lines 18:40-18:42 -/
 @[reducible]
 def snapshot.Choice.Insts.CoreCmpEq : core.cmp.Eq snapshot.Choice := {
   partialEqInst := snapshot.Choice.Insts.CoreCmpPartialEqChoice
@@ -2777,7 +2777,7 @@ def snapshot.Choice.Insts.CoreCmpEq : core.cmp.Eq snapshot.Choice := {
 }
 
 /-- [store_logic::snapshot::better]:
-    Source: 'logic/src/snapshot.rs', lines 27:0-35:1 -/
+    Source: 'store/logic/src/snapshot.rs', lines 27:0-35:1 -/
 def snapshot.better
   (snapshots : Slice snapshot.Snapshot) (best : Option Std.Usize)
   (index : Std.Usize) :
@@ -2797,7 +2797,7 @@ def snapshot.better
       ok (s.taken_ms > s1.taken_ms)
 
 /-- [store_logic::snapshot::choose]: loop body 0:
-    Source: 'logic/src/snapshot.rs', lines 64:4-69:5
+    Source: 'store/logic/src/snapshot.rs', lines 64:4-69:5
     Visibility: public -/
 @[rust_loop_body]
 def snapshot.choose_loop.body
@@ -2817,7 +2817,7 @@ def snapshot.choose_loop.body
   else ok (done best)
 
 /-- [store_logic::snapshot::choose]: loop 0:
-    Source: 'logic/src/snapshot.rs', lines 64:4-69:5
+    Source: 'store/logic/src/snapshot.rs', lines 64:4-69:5
     Visibility: public -/
 @[rust_loop]
 def snapshot.choose_loop
@@ -2830,7 +2830,7 @@ def snapshot.choose_loop
     (best, index)
 
 /-- [store_logic::snapshot::choose]:
-    Source: 'logic/src/snapshot.rs', lines 61:0-77:1
+    Source: 'store/logic/src/snapshot.rs', lines 61:0-77:1
     Visibility: public -/
 def snapshot.choose
   (snapshots : Slice snapshot.Snapshot) : Result snapshot.Choice := do
@@ -2845,7 +2845,7 @@ def snapshot.choose
     | snapshot.Verdict.Bad => ok (snapshot.Choice.Check index)
 
 /-- [store_logic::snapshot::newer_than]: loop body 0:
-    Source: 'logic/src/snapshot.rs', lines 84:4-91:5 -/
+    Source: 'store/logic/src/snapshot.rs', lines 84:4-91:5 -/
 @[rust_loop_body]
 def snapshot.newer_than_loop.body
   (taken_ms : Slice Std.I64) (index : Std.Usize) (newer : Std.Usize)
@@ -2871,7 +2871,7 @@ def snapshot.newer_than_loop.body
   else ok (done newer)
 
 /-- [store_logic::snapshot::newer_than]: loop 0:
-    Source: 'logic/src/snapshot.rs', lines 84:4-91:5 -/
+    Source: 'store/logic/src/snapshot.rs', lines 84:4-91:5 -/
 @[rust_loop]
 def snapshot.newer_than_loop
   (taken_ms : Slice Std.I64) (index : Std.Usize) (newer : Std.Usize)
@@ -2884,14 +2884,14 @@ def snapshot.newer_than_loop
     (newer, other)
 
 /-- [store_logic::snapshot::newer_than]:
-    Source: 'logic/src/snapshot.rs', lines 81:0-93:1 -/
+    Source: 'store/logic/src/snapshot.rs', lines 81:0-93:1 -/
 @[reducible]
 def snapshot.newer_than
   (taken_ms : Slice Std.I64) (index : Std.Usize) : Result Std.Usize := do
   snapshot.newer_than_loop taken_ms index 0#usize 0#usize
 
 /-- [store_logic::snapshot::expired]: loop body 0:
-    Source: 'logic/src/snapshot.rs', lines 114:4-119:5
+    Source: 'store/logic/src/snapshot.rs', lines 114:4-119:5
     Visibility: public -/
 @[rust_loop_body]
 def snapshot.expired_loop.body
@@ -2913,7 +2913,7 @@ def snapshot.expired_loop.body
   else ok (done result)
 
 /-- [store_logic::snapshot::expired]: loop 0:
-    Source: 'logic/src/snapshot.rs', lines 114:4-119:5
+    Source: 'store/logic/src/snapshot.rs', lines 114:4-119:5
     Visibility: public -/
 @[rust_loop]
 def snapshot.expired_loop
@@ -2927,7 +2927,7 @@ def snapshot.expired_loop
     (result, index)
 
 /-- [store_logic::snapshot::expired]:
-    Source: 'logic/src/snapshot.rs', lines 110:0-121:1
+    Source: 'store/logic/src/snapshot.rs', lines 110:0-121:1
     Visibility: public -/
 def snapshot.expired
   (taken_ms : Slice Std.I64) (keep : Std.Usize) :

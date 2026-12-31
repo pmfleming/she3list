@@ -31,27 +31,27 @@ namespace kit_core
 axiom Bool.Insts.CoreCmpPartialEqBool.ne : Bool → Bool → Result Bool
 
 /-- [kit_core::core::ids::StateId]
-    Source: 'src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 12:0-15:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 12:0-15:1
     Visibility: public -/
 @[reducible]
 def core.ids.StateId := Std.U32
 
 /-- [kit_core::core::view::Homes]
-    Source: 'src/core/view.rs', lines 224:0-229:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 224:0-229:1
     Visibility: public -/
 structure core.view.Homes where
   after_settings : Option core.ids.StateId
   after_nothing : Option core.ids.StateId
 
 /-- [kit_core::core::view::SearchBox]
-    Source: 'src/core/view.rs', lines 215:0-220:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 215:0-220:1
     Visibility: public -/
 structure core.view.SearchBox where
   asleep : Bool
   text : alloc.vec.Vec Std.U32
 
 /-- [kit_core::core::view::Shape]
-    Source: 'src/core/view.rs', lines 202:0-211:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 202:0-211:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.view.Shape where
@@ -61,7 +61,7 @@ inductive core.view.Shape where
 | Wide : core.view.Shape
 
 /-- [kit_core::core::view::Goto]
-    Source: 'src/core/view.rs', lines 35:0-40:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 35:0-40:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.view.Goto where
@@ -69,13 +69,13 @@ inductive core.view.Goto where
 | Back : core.view.Goto
 
 /-- [kit_core::core::ids::Label]
-    Source: 'src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 40:0-44:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 40:0-44:1
     Visibility: public -/
 @[reducible]
 def core.ids.Label := Std.U32
 
 /-- [kit_core::core::view::Look]
-    Source: 'src/core/view.rs', lines 167:0-174:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 167:0-174:1
     Visibility: public -/
 structure core.view.Look where
   asleep : Bool
@@ -83,7 +83,7 @@ structure core.view.Look where
   goto : Option core.view.Goto
 
 /-- [kit_core::core::say::Tone]
-    Source: 'src/core/say.rs', lines 12:0-25:1
+    Source: 'ui/kit-core/src/core/say.rs', lines 12:0-25:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.say.Tone where
@@ -95,7 +95,7 @@ inductive core.say.Tone where
 | Why : core.say.Tone
 
 /-- [kit_core::core::view::Bar]
-    Source: 'src/core/view.rs', lines 179:0-197:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 179:0-197:1
     Visibility: public -/
 structure core.view.Bar where
   «says» : core.ids.Label
@@ -108,14 +108,14 @@ structure core.view.Bar where
   own_keys : Bool
 
 /-- [kit_core::core::view::Countdown]
-    Source: 'src/core/view.rs', lines 157:0-162:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 157:0-162:1
     Visibility: public -/
 structure core.view.Countdown where
   seconds : Std.U32
   in_bar : Bool
 
 /-- [kit_core::core::view::Question]
-    Source: 'src/core/view.rs', lines 145:0-152:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 145:0-152:1
     Visibility: public -/
 structure core.view.Question where
   «says» : core.ids.Label
@@ -123,7 +123,7 @@ structure core.view.Question where
   firm : Option core.ids.Label
 
 /-- [kit_core::core::view::Chord]
-    Source: 'src/core/view.rs', lines 13:0-30:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 13:0-30:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.view.Chord where
@@ -137,13 +137,13 @@ inductive core.view.Chord where
 | None : core.view.Chord
 
 /-- [kit_core::core::ids::TabId]
-    Source: 'src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 24:0-27:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 24:0-27:1
     Visibility: public -/
 @[reducible]
 def core.ids.TabId := Std.U32
 
 /-- [kit_core::core::view::Tab]
-    Source: 'src/core/view.rs', lines 127:0-140:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 127:0-140:1
     Visibility: public -/
 structure core.view.Tab where
   id : core.ids.TabId
@@ -154,20 +154,20 @@ structure core.view.Tab where
   leads_to : Option core.ids.StateId
 
 /-- [kit_core::core::view::Holding]
-    Source: 'src/core/view.rs', lines 81:0-86:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 81:0-86:1
     Visibility: public -/
 structure core.view.Holding where
   on : Bool
   name_on : Option core.ids.Label
 
 /-- [kit_core::core::ids::FieldId]
-    Source: 'src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 20:0-23:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 20:0-23:1
     Visibility: public -/
 @[reducible]
 def core.ids.FieldId := Std.U32
 
 /-- [kit_core::core::view::Role]
-    Source: 'src/core/view.rs', lines 63:0-76:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 63:0-76:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.view.Role where
@@ -179,13 +179,13 @@ inductive core.view.Role where
 | Copy : core.view.Role
 
 /-- [kit_core::core::ids::RowId]
-    Source: 'src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 16:0-19:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 16:0-19:1
     Visibility: public -/
 @[reducible]
 def core.ids.RowId := Std.U32
 
 /-- [kit_core::core::view::Place]
-    Source: 'src/core/view.rs', lines 45:0-58:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 45:0-58:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.view.Place where
@@ -197,13 +197,13 @@ inductive core.view.Place where
 | Bar : core.view.Place
 
 /-- [kit_core::core::ids::CommandId]
-    Source: 'src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 28:0-31:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 28:0-31:1
     Visibility: public -/
 @[reducible]
 def core.ids.CommandId := Std.U32
 
 /-- [kit_core::core::view::Command]
-    Source: 'src/core/view.rs', lines 91:0-122:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 91:0-122:1
     Visibility: public -/
 structure core.view.Command where
   id : core.ids.CommandId
@@ -223,13 +223,13 @@ structure core.view.Command where
   on_space : Bool
 
 /-- [kit_core::core::ids::KindId]
-    Source: 'src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 36:0-39:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 36:0-39:1
     Visibility: public -/
 @[reducible]
 def core.ids.KindId := Std.U32
 
 /-- [kit_core::core::find::Row]
-    Source: 'src/core/find.rs', lines 11:0-38:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 11:0-38:1
     Visibility: public -/
 structure core.find.Row where
   id : core.ids.RowId
@@ -247,13 +247,13 @@ structure core.find.Row where
   hidden : Bool
 
 /-- [kit_core::core::ids::OptionId]
-    Source: 'src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 32:0-35:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 8:8-8:34; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 32:0-35:1
     Visibility: public -/
 @[reducible]
 def core.ids.OptionId := Std.U32
 
 /-- [kit_core::core::field::Value]
-    Source: 'src/core/field.rs', lines 153:0-170:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 153:0-170:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.Value where
@@ -267,7 +267,7 @@ inductive core.field.Value where
 | Own : alloc.vec.Vec Std.U32 → core.field.Value
 
 /-- [kit_core::core::field::Failed]
-    Source: 'src/core/field.rs', lines 886:0-893:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 886:0-893:1
     Visibility: public -/
 structure core.field.Failed where
   «says» : Option core.ids.Label
@@ -275,7 +275,7 @@ structure core.field.Failed where
   theirs : Option core.field.Value
 
 /-- [kit_core::core::field::Zone]
-    Source: 'src/core/field.rs', lines 875:0-882:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 875:0-882:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.Zone where
@@ -284,7 +284,7 @@ inductive core.field.Zone where
 | Question : core.field.Zone
 
 /-- [kit_core::core::text::Selection]
-    Source: 'src/core/text.rs', lines 139:0-146:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 139:0-146:1
     Visibility: public -/
 structure core.text.Selection where
   start : Std.Usize
@@ -292,14 +292,14 @@ structure core.text.Selection where
   backward : Bool
 
 /-- [kit_core::core::ruler::Stop]
-    Source: 'src/core/ruler.rs', lines 10:0-15:1
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 10:0-15:1
     Visibility: public -/
 structure core.ruler.Stop where
   value : Std.I64
   percent : Std.I32
 
 /-- [kit_core::core::field::Mark]
-    Source: 'src/core/field.rs', lines 35:0-40:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 35:0-40:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.Mark where
@@ -307,7 +307,7 @@ inductive core.field.Mark where
 | Upper : core.field.Mark
 
 /-- [kit_core::core::field::Layout]
-    Source: 'src/core/field.rs', lines 23:0-30:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 23:0-30:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.Layout where
@@ -316,7 +316,7 @@ inductive core.field.Layout where
 | Reel : core.field.Layout
 
 /-- [kit_core::core::field::Choice]
-    Source: 'src/core/field.rs', lines 11:0-18:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 11:0-18:1
     Visibility: public -/
 structure core.field.Choice where
   id : core.ids.OptionId
@@ -324,7 +324,7 @@ structure core.field.Choice where
   asleep : Bool
 
 /-- [kit_core::core::field::Control]
-    Source: 'src/core/field.rs', lines 60:0-149:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 60:0-149:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.Control where
@@ -376,7 +376,7 @@ inductive core.field.Control where
   core.field.Control
 
 /-- [kit_core::core::field::Wording]
-    Source: 'src/core/field.rs', lines 49:0-56:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 49:0-56:1
     Visibility: public -/
 structure core.field.Wording where
   unit : core.ids.Label
@@ -384,7 +384,7 @@ structure core.field.Wording where
   format : Std.U32
 
 /-- [kit_core::core::field::Field]
-    Source: 'src/core/field.rs', lines 897:0-948:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 897:0-948:1
     Visibility: public -/
 structure core.field.Field where
   id : core.ids.FieldId
@@ -414,7 +414,7 @@ structure core.field.Field where
   does : Option core.ids.Label
 
 /-- [kit_core::core::view::View]
-    Source: 'src/core/view.rs', lines 233:0-266:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 233:0-266:1
     Visibility: public -/
 structure core.view.View where
   shape : core.view.Shape
@@ -435,14 +435,14 @@ structure core.view.View where
   start_on : Option core.ids.FieldId
 
 /-- [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::TabId> for kit_core::core::ids::TabId}::eq]:
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 24:0-27:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 24:0-27:1
     Visibility: public -/
 def core.ids.TabId.Insts.CoreCmpPartialEqTabId.eq
   (self : core.ids.TabId) (other : core.ids.TabId) : Result Bool := do
   ok (self = other)
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::tab_place]: loop body 0:
-    Source: 'src/core/view.rs', lines 409:8-418:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 409:8-418:5
     Visibility: public -/
 @[rust_loop_body]
 def core.view.View.tab_place_loop.body
@@ -470,7 +470,7 @@ def core.view.View.tab_place_loop.body
   else ok (done none)
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::tab_place]: loop 0:
-    Source: 'src/core/view.rs', lines 409:8-418:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 409:8-418:5
     Visibility: public -/
 @[rust_loop]
 def core.view.View.tab_place_loop
@@ -482,7 +482,7 @@ def core.view.View.tab_place_loop
     i
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::tab_place]:
-    Source: 'src/core/view.rs', lines 407:4-418:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 407:4-418:5
     Visibility: public -/
 @[reducible]
 def core.view.View.tab_place
@@ -492,14 +492,14 @@ def core.view.View.tab_place
   core.view.View.tab_place_loop self id 0#usize
 
 /-- [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::CommandId> for kit_core::core::ids::CommandId}::eq]:
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 28:0-31:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 28:0-31:1
     Visibility: public -/
 def core.ids.CommandId.Insts.CoreCmpPartialEqCommandId.eq
   (self : core.ids.CommandId) (other : core.ids.CommandId) : Result Bool := do
   ok (self = other)
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::command_place]: loop body 0:
-    Source: 'src/core/view.rs', lines 395:8-404:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 395:8-404:5
     Visibility: public -/
 @[rust_loop_body]
 def core.view.View.command_place_loop.body
@@ -527,7 +527,7 @@ def core.view.View.command_place_loop.body
   else ok (done none)
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::command_place]: loop 0:
-    Source: 'src/core/view.rs', lines 395:8-404:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 395:8-404:5
     Visibility: public -/
 @[rust_loop]
 def core.view.View.command_place_loop
@@ -539,7 +539,7 @@ def core.view.View.command_place_loop
     i
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::command_place]:
-    Source: 'src/core/view.rs', lines 393:4-404:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 393:4-404:5
     Visibility: public -/
 @[reducible]
 def core.view.View.command_place
@@ -549,14 +549,14 @@ def core.view.View.command_place
   core.view.View.command_place_loop self id 0#usize
 
 /-- [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::FieldId> for kit_core::core::ids::FieldId}::eq]:
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 20:0-23:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 20:0-23:1
     Visibility: public -/
 def core.ids.FieldId.Insts.CoreCmpPartialEqFieldId.eq
   (self : core.ids.FieldId) (other : core.ids.FieldId) : Result Bool := do
   ok (self = other)
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::TabId> for kit_core::core::ids::TabId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 24:0-27:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 24:0-27:1 -/
 @[reducible]
 impl_def core.ids.TabId.Insts.CoreCmpPartialEqTabId : core.cmp.PartialEq
   core.ids.TabId core.ids.TabId := {
@@ -566,7 +566,7 @@ impl_def core.ids.TabId.Insts.CoreCmpPartialEqTabId : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::field::{impl core::cmp::PartialEq<kit_core::core::field::Zone> for kit_core::core::field::Zone}::eq]:
-    Source: 'src/core/field.rs', lines 873:22-873:31
+    Source: 'ui/kit-core/src/core/field.rs', lines 873:22-873:31
     Visibility: public -/
 def core.field.Zone.Insts.CoreCmpPartialEqZone.eq
   (self : core.field.Zone) (other : core.field.Zone) : Result Bool := do
@@ -586,7 +586,7 @@ def core.field.Zone.Insts.CoreCmpPartialEqZone.eq
   else ok false
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::field_place]: loop body 0:
-    Source: 'src/core/view.rs', lines 373:8-382:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 373:8-382:5
     Visibility: public -/
 @[rust_loop_body]
 def core.view.View.field_place_loop.body
@@ -623,7 +623,7 @@ def core.view.View.field_place_loop.body
   else ok (done none)
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::field_place]: loop 0:
-    Source: 'src/core/view.rs', lines 373:8-382:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 373:8-382:5
     Visibility: public -/
 @[rust_loop]
 def core.view.View.field_place_loop
@@ -636,7 +636,7 @@ def core.view.View.field_place_loop
     i
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::field_place]:
-    Source: 'src/core/view.rs', lines 371:4-382:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 371:4-382:5
     Visibility: public -/
 @[reducible]
 def core.view.View.field_place
@@ -646,7 +646,7 @@ def core.view.View.field_place
   core.view.View.field_place_loop self id in_question 0#usize
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::any_field]:
-    Source: 'src/core/view.rs', lines 385:4-390:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 385:4-390:5
     Visibility: public -/
 def core.view.View.any_field
   (self : core.view.View) (id : core.ids.FieldId) :
@@ -658,7 +658,7 @@ def core.view.View.any_field
   | some _ => ok o
 
 /-- [kit_core::core::view::Service]
-    Source: 'src/core/view.rs', lines 271:0-278:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 271:0-278:1
     Visibility: public -/
 structure core.view.Service where
   «says» : core.ids.Label
@@ -666,7 +666,7 @@ structure core.view.Service where
   goto : Option core.view.Goto
 
 /-- [kit_core::core::view::StateFacts]
-    Source: 'src/core/view.rs', lines 283:0-300:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 283:0-300:1
     Visibility: public -/
 structure core.view.StateFacts where
   id : core.ids.StateId
@@ -679,7 +679,7 @@ structure core.view.StateFacts where
   in_search : Bool
 
 /-- [kit_core::core::view::Panel]
-    Source: 'src/core/view.rs', lines 304:0-328:1
+    Source: 'ui/kit-core/src/core/view.rs', lines 304:0-328:1
     Visibility: public -/
 structure core.view.Panel where
   states : alloc.vec.Vec core.view.StateFacts
@@ -695,14 +695,14 @@ structure core.view.Panel where
   retry : Std.U32
 
 /-- [kit_core::core::say::Left]
-    Source: 'src/core/say.rs', lines 195:0-200:1
+    Source: 'ui/kit-core/src/core/say.rs', lines 195:0-200:1
     Visibility: public -/
 structure core.say.Left where
   field : core.ids.FieldId
   «name» : core.ids.Label
 
 /-- [kit_core::core::say::Spoken]
-    Source: 'src/core/say.rs', lines 29:0-44:1
+    Source: 'ui/kit-core/src/core/say.rs', lines 29:0-44:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.say.Spoken where
@@ -715,7 +715,7 @@ inductive core.say.Spoken where
 | Words : alloc.vec.Vec Std.U32 → core.say.Spoken
 
 /-- [kit_core::core::say::Say]
-    Source: 'src/core/say.rs', lines 62:0-137:1
+    Source: 'ui/kit-core/src/core/say.rs', lines 62:0-137:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.say.Say where
@@ -749,7 +749,7 @@ inductive core.say.Say where
 | LogOpens : core.say.Say
 
 /-- [kit_core::core::say::Word]
-    Source: 'src/core/say.rs', lines 204:0-214:1
+    Source: 'ui/kit-core/src/core/say.rs', lines 204:0-214:1
     Visibility: public -/
 structure core.say.Word where
   say : core.say.Say
@@ -758,7 +758,7 @@ structure core.say.Word where
   «until» : Std.U64
 
 /-- [kit_core::core::plain::is]:
-    Source: 'src/core/plain.rs', lines 11:0-16:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 11:0-16:1
     Visibility: public -/
 def core.plain.is
   {T : Type _} (corecmpPartialEqInst : core.cmp.PartialEq T T)
@@ -770,7 +770,7 @@ def core.plain.is
   | some x => corecmpPartialEqInst.eq x wanted
 
 /-- [kit_core::core::memory::Owner]
-    Source: 'src/core/memory.rs', lines 14:0-23:1
+    Source: 'ui/kit-core/src/core/memory.rs', lines 14:0-23:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.memory.Owner where
@@ -780,7 +780,7 @@ inductive core.memory.Owner where
 | Thing : Std.U32 → core.memory.Owner
 
 /-- [kit_core::core::memory::Carried]
-    Source: 'src/core/memory.rs', lines 109:0-130:1
+    Source: 'ui/kit-core/src/core/memory.rs', lines 109:0-130:1
     Visibility: public -/
 structure core.memory.Carried where
   owner : core.memory.Owner
@@ -795,14 +795,14 @@ structure core.memory.Carried where
   chosen : Option core.text.Selection
 
 /-- [kit_core::core::memory::BehindLog]
-    Source: 'src/core/memory.rs', lines 171:0-176:1
+    Source: 'ui/kit-core/src/core/memory.rs', lines 171:0-176:1
     Visibility: public -/
 structure core.memory.BehindLog where
   «open» : Option core.memory.Carried
   field : Option core.ids.FieldId
 
 /-- [kit_core::core::memory::WasAt]
-    Source: 'src/core/memory.rs', lines 134:0-141:1
+    Source: 'ui/kit-core/src/core/memory.rs', lines 134:0-141:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.memory.WasAt where
@@ -811,7 +811,7 @@ inductive core.memory.WasAt where
 | Field : Option core.ids.FieldId → core.memory.WasAt
 
 /-- [kit_core::core::memory::BehindSettings]
-    Source: 'src/core/memory.rs', lines 158:0-167:1
+    Source: 'ui/kit-core/src/core/memory.rs', lines 158:0-167:1
     Visibility: public -/
 structure core.memory.BehindSettings where
   «from» : Option core.ids.StateId
@@ -820,7 +820,7 @@ structure core.memory.BehindSettings where
   caret : Option core.text.Selection
 
 /-- [kit_core::core::memory::OnItsWay]
-    Source: 'src/core/memory.rs', lines 72:0-89:1
+    Source: 'ui/kit-core/src/core/memory.rs', lines 72:0-89:1
     Visibility: public -/
 structure core.memory.OnItsWay where
   owner : core.memory.Owner
@@ -833,14 +833,14 @@ structure core.memory.OnItsWay where
   number : Std.U64
 
 /-- [kit_core::core::memory::LastTab]
-    Source: 'src/core/memory.rs', lines 63:0-68:1
+    Source: 'ui/kit-core/src/core/memory.rs', lines 63:0-68:1
     Visibility: public -/
 structure core.memory.LastTab where
   owner : core.memory.Owner
   tab : core.ids.TabId
 
 /-- [kit_core::core::memory::Pressed]
-    Source: 'src/core/memory.rs', lines 52:0-59:1
+    Source: 'ui/kit-core/src/core/memory.rs', lines 52:0-59:1
     Visibility: public -/
 structure core.memory.Pressed where
   owner : core.memory.Owner
@@ -848,7 +848,7 @@ structure core.memory.Pressed where
   on : Bool
 
 /-- [kit_core::core::memory::Kept]
-    Source: 'src/core/memory.rs', lines 41:0-48:1
+    Source: 'ui/kit-core/src/core/memory.rs', lines 41:0-48:1
     Visibility: public -/
 structure core.memory.Kept where
   owner : core.memory.Owner
@@ -856,7 +856,7 @@ structure core.memory.Kept where
   value : core.field.Value
 
 /-- [kit_core::core::memory::Memory]
-    Source: 'src/core/memory.rs', lines 180:0-213:1
+    Source: 'ui/kit-core/src/core/memory.rs', lines 180:0-213:1
     Visibility: public -/
 structure core.memory.Memory where
   values : alloc.vec.Vec core.memory.Kept
@@ -877,7 +877,7 @@ structure core.memory.Memory where
   log : Option core.memory.BehindLog
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::searching]:
-    Source: 'src/core/memory.rs', lines 361:4-363:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 361:4-363:5
     Visibility: public -/
 def core.memory.Memory.searching
   (self : core.memory.Memory) : Result Bool := do
@@ -887,7 +887,7 @@ def core.memory.Memory.searching
   else ok true
 
 /-- [kit_core::core::plain::alike]:
-    Source: 'src/core/plain.rs', lines 30:0-36:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 30:0-36:1
     Visibility: public -/
 def core.plain.alike
   {T : Type _} (corecmpPartialEqInst : core.cmp.PartialEq T T)
@@ -904,14 +904,14 @@ def core.plain.alike
     | some y => corecmpPartialEqInst.eq x y
 
 /-- [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::RowId> for kit_core::core::ids::RowId}::eq]:
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 16:0-19:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 16:0-19:1
     Visibility: public -/
 def core.ids.RowId.Insts.CoreCmpPartialEqRowId.eq
   (self : core.ids.RowId) (other : core.ids.RowId) : Result Bool := do
   ok (self = other)
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::RowId> for kit_core::core::ids::RowId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 16:0-19:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 16:0-19:1 -/
 @[reducible]
 impl_def core.ids.RowId.Insts.CoreCmpPartialEqRowId : core.cmp.PartialEq
   core.ids.RowId core.ids.RowId := {
@@ -921,35 +921,35 @@ impl_def core.ids.RowId.Insts.CoreCmpPartialEqRowId : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::RowId}::clone]:
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 16:0-19:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 16:0-19:1
     Visibility: public -/
 def core.ids.RowId.Insts.CoreCloneClone.clone
   (self : core.ids.RowId) : Result core.ids.RowId := do
   ok self
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::RowId}]
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 16:0-19:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 16:0-19:1 -/
 @[reducible]
 def core.ids.RowId.Insts.CoreCloneClone : core.clone.Clone core.ids.RowId := {
   clone := core.ids.RowId.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::Copy for kit_core::core::ids::RowId}]
-    Source: 'src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 16:0-19:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 16:0-19:1 -/
 @[reducible]
 def core.ids.RowId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.RowId := {
   cloneInst := core.ids.RowId.Insts.CoreCloneClone
 }
 
 /-- [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::StateId> for kit_core::core::ids::StateId}::eq]:
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 12:0-15:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 12:0-15:1
     Visibility: public -/
 def core.ids.StateId.Insts.CoreCmpPartialEqStateId.eq
   (self : core.ids.StateId) (other : core.ids.StateId) : Result Bool := do
   ok (self = other)
 
 /-- [kit_core::core::memory::{impl core::cmp::PartialEq<kit_core::core::memory::Owner> for kit_core::core::memory::Owner}::eq]:
-    Source: 'src/core/memory.rs', lines 26:4-34:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 26:4-34:5
     Visibility: public -/
 def core.memory.Owner.Insts.CoreCmpPartialEqOwner.eq
   (self : core.memory.Owner) (other : core.memory.Owner) : Result Bool := do
@@ -983,7 +983,7 @@ def core.memory.Owner.Insts.CoreCmpPartialEqOwner.eq
     | core.memory.Owner.Thing b => ok (a = b)
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::keep]: loop body 0:
-    Source: 'src/core/memory.rs', lines 272:8-286:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 272:8-286:5
     Visibility: public -/
 @[rust_loop_body]
 def core.memory.Memory.keep_loop.body
@@ -1043,7 +1043,7 @@ def core.memory.Memory.keep_loop.body
       self.stays, self.service, self.settings, self.log))
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::keep]: loop 0:
-    Source: 'src/core/memory.rs', lines 272:8-286:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 272:8-286:5
     Visibility: public -/
 @[rust_loop]
 def core.memory.Memory.keep_loop
@@ -1063,7 +1063,7 @@ def core.memory.Memory.keep_loop
     (self, i)
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::keep]:
-    Source: 'src/core/memory.rs', lines 270:4-286:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 270:4-286:5
     Visibility: public -/
 def core.memory.Memory.keep
   (self : core.memory.Memory) (owner : core.memory.Owner)
@@ -1093,7 +1093,7 @@ def core.memory.Memory.keep
     }
 
 /-- [kit_core::core::memory::Behind]
-    Source: 'src/core/memory.rs', lines 145:0-154:1
+    Source: 'ui/kit-core/src/core/memory.rs', lines 145:0-154:1
     Visibility: public -/
 structure core.memory.Behind where
   «at» : core.memory.WasAt
@@ -1102,7 +1102,7 @@ structure core.memory.Behind where
   caret : Option core.text.Selection
 
 /-- [kit_core::core::input::Act]
-    Source: 'src/core/input.rs', lines 130:0-188:1
+    Source: 'ui/kit-core/src/core/input.rs', lines 130:0-188:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.input.Act where
@@ -1139,7 +1139,7 @@ inductive core.input.Act where
 | Reset : core.input.Act
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::StateId> for kit_core::core::ids::StateId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 12:0-15:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 12:0-15:1 -/
 @[reducible]
 impl_def core.ids.StateId.Insts.CoreCmpPartialEqStateId : core.cmp.PartialEq
   core.ids.StateId core.ids.StateId := {
@@ -1149,14 +1149,14 @@ impl_def core.ids.StateId.Insts.CoreCmpPartialEqStateId : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::StateId}::clone]:
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 12:0-15:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 12:0-15:1
     Visibility: public -/
 def core.ids.StateId.Insts.CoreCloneClone.clone
   (self : core.ids.StateId) : Result core.ids.StateId := do
   ok self
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::StateId}]
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 12:0-15:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 12:0-15:1 -/
 @[reducible]
 def core.ids.StateId.Insts.CoreCloneClone : core.clone.Clone core.ids.StateId
   := {
@@ -1164,7 +1164,7 @@ def core.ids.StateId.Insts.CoreCloneClone : core.clone.Clone core.ids.StateId
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::Copy for kit_core::core::ids::StateId}]
-    Source: 'src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 12:0-15:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 12:0-15:1 -/
 @[reducible]
 def core.ids.StateId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.StateId
   := {
@@ -1172,7 +1172,7 @@ def core.ids.StateId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.StateId
 }
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::hold]:
-    Source: 'src/core/field.rs', lines 638:4-650:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 638:4-650:5
     Visibility: public -/
 def core.field.Control.hold
   (self : core.field.Control) (part : Std.U32) :
@@ -1198,7 +1198,7 @@ def core.field.Control.hold
     ok (core.field.Control.Own v part b b1 o)
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::settings]: loop body 0:
-    Source: 'src/core/view.rs', lines 348:8-357:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 348:8-357:5
     Visibility: public -/
 @[rust_loop_body]
 def core.view.Panel.settings_loop.body
@@ -1225,7 +1225,7 @@ def core.view.Panel.settings_loop.body
   else ok (done none)
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::settings]: loop 0:
-    Source: 'src/core/view.rs', lines 348:8-357:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 348:8-357:5
     Visibility: public -/
 @[rust_loop]
 def core.view.Panel.settings_loop
@@ -1237,7 +1237,7 @@ def core.view.Panel.settings_loop
     i
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::settings]:
-    Source: 'src/core/view.rs', lines 346:4-357:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 346:4-357:5
     Visibility: public -/
 @[reducible]
 def core.view.Panel.settings
@@ -1245,28 +1245,28 @@ def core.view.Panel.settings
   core.view.Panel.settings_loop self 0#usize
 
 /-- [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::TabId}::clone]:
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 24:0-27:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 24:0-27:1
     Visibility: public -/
 def core.ids.TabId.Insts.CoreCloneClone.clone
   (self : core.ids.TabId) : Result core.ids.TabId := do
   ok self
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::TabId}]
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 24:0-27:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 24:0-27:1 -/
 @[reducible]
 def core.ids.TabId.Insts.CoreCloneClone : core.clone.Clone core.ids.TabId := {
   clone := core.ids.TabId.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::Copy for kit_core::core::ids::TabId}]
-    Source: 'src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 24:0-27:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 24:0-27:1 -/
 @[reducible]
 def core.ids.TabId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.TabId := {
   cloneInst := core.ids.TabId.Insts.CoreCloneClone
 }
 
 /-- [kit_core::core::engine::Focus]
-    Source: 'src/core/engine/mod.rs', lines 48:0-55:1
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 48:0-55:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.engine.Focus where
@@ -1275,7 +1275,7 @@ inductive core.engine.Focus where
 | Field : core.engine.Focus
 
 /-- [kit_core::core::engine::Then]
-    Source: 'src/core/engine/mod.rs', lines 99:0-182:1 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 99:0-182:1 -/
 @[discriminant isize]
 inductive core.engine.Then where
 | Nothing : core.engine.Then
@@ -1333,13 +1333,13 @@ inductive core.engine.Then where
 | Reselect : core.engine.Focus → core.engine.Then
 
 /-- [kit_core::core::engine::stack::Todo]
-    Source: 'src/core/engine/stack.rs', lines 11:0-14:1 -/
+    Source: 'ui/kit-core/src/core/engine/stack.rs', lines 11:0-14:1 -/
 structure core.engine.stack.Todo where
   slots : alloc.vec.Vec core.engine.Then
   count : Std.Usize
 
 /-- [kit_core::core::engine::stack::{kit_core::core::engine::stack::Todo}::push]:
-    Source: 'src/core/engine/stack.rs', lines 31:4-41:5 -/
+    Source: 'ui/kit-core/src/core/engine/stack.rs', lines 31:4-41:5 -/
 def core.engine.stack.Todo.push
   (self : core.engine.stack.Todo) («then» : core.engine.Then) :
   Result core.engine.stack.Todo
@@ -1363,7 +1363,7 @@ def core.engine.stack.Todo.push
   ok { slots := v, count := i1 }
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::keep_tab]: loop body 0:
-    Source: 'src/core/memory.rs', lines 334:8-344:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 334:8-344:5
     Visibility: public -/
 @[rust_loop_body]
 def core.memory.Memory.keep_tab_loop.body
@@ -1413,7 +1413,7 @@ def core.memory.Memory.keep_tab_loop.body
       self.stays, self.service, self.settings, self.log))
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::keep_tab]: loop 0:
-    Source: 'src/core/memory.rs', lines 334:8-344:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 334:8-344:5
     Visibility: public -/
 @[rust_loop]
 def core.memory.Memory.keep_tab_loop
@@ -1433,7 +1433,7 @@ def core.memory.Memory.keep_tab_loop
     (self, i)
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::keep_tab]:
-    Source: 'src/core/memory.rs', lines 332:4-344:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 332:4-344:5
     Visibility: public -/
 def core.memory.Memory.keep_tab
   (self : core.memory.Memory) (owner : core.memory.Owner)
@@ -1463,14 +1463,14 @@ def core.memory.Memory.keep_tab
     }
 
 /-- [kit_core::core::ruler::Point]
-    Source: 'src/core/ruler.rs', lines 97:0-102:1
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 97:0-102:1
     Visibility: public -/
 structure core.ruler.Point where
   x : Std.I32
   width : Std.U32
 
 /-- [kit_core::core::input::Grip]
-    Source: 'src/core/input.rs', lines 117:0-126:1
+    Source: 'ui/kit-core/src/core/input.rs', lines 117:0-126:1
     Visibility: public -/
 structure core.input.Grip where
   point : core.ruler.Point
@@ -1479,7 +1479,7 @@ structure core.input.Grip where
   picture : Bool
 
 /-- [kit_core::core::input::Key]
-    Source: 'src/core/input.rs', lines 15:0-50:1
+    Source: 'ui/kit-core/src/core/input.rs', lines 15:0-50:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.input.Key where
@@ -1502,7 +1502,7 @@ inductive core.input.Key where
 | Other : core.input.Key
 
 /-- [kit_core::core::input::Effect]
-    Source: 'src/core/input.rs', lines 241:0-317:1
+    Source: 'ui/kit-core/src/core/input.rs', lines 241:0-317:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.input.Effect where
@@ -1533,7 +1533,7 @@ inductive core.input.Effect where
 | ScrollPage : Bool → core.input.Effect
 
 /-- [kit_core::core::plain::at]:
-    Source: 'src/core/plain.rs', lines 44:0-49:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 44:0-49:1
     Visibility: public -/
 def core.plain.at
   {T : Type _} (coremarkerCopyInst : core.marker.Copy T) (list : Slice T)
@@ -1547,7 +1547,7 @@ def core.plain.at
   | some _ => ok o
 
 /-- [kit_core::core::engine::Counting]
-    Source: 'src/core/engine/mod.rs', lines 88:0-95:1
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 88:0-95:1
     Visibility: public -/
 structure core.engine.Counting where
   left : Std.U32
@@ -1555,7 +1555,7 @@ structure core.engine.Counting where
   ended : Bool
 
 /-- [kit_core::core::engine::Gesture]
-    Source: 'src/core/engine/mod.rs', lines 70:0-83:1
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 70:0-83:1
     Visibility: public -/
 structure core.engine.Gesture where
   field : Std.Usize
@@ -1566,14 +1566,14 @@ structure core.engine.Gesture where
   mark : Option core.field.Mark
 
 /-- [kit_core::core::engine::Edit]
-    Source: 'src/core/engine/mod.rs', lines 59:0-65:1
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 59:0-65:1
     Visibility: public -/
 structure core.engine.Edit where
   before : core.field.Value
   mixed : Option core.field.Value
 
 /-- [kit_core::core::engine::Engine]
-    Source: 'src/core/engine/mod.rs', lines 375:0-417:1
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 375:0-417:1
     Visibility: public -/
 structure core.engine.Engine where
   panel : core.view.Panel
@@ -1610,7 +1610,7 @@ structure core.engine.Engine where
   out : alloc.vec.Vec core.input.Effect
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::focus_field]:
-    Source: 'src/core/engine/focus.rs', lines 302:4-306:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 302:4-306:5 -/
 def core.engine.focus.Engine.focus_field
   (self : core.engine.Engine) (place : Option Std.Usize) :
   Result core.engine.Engine
@@ -1620,14 +1620,14 @@ def core.engine.focus.Engine.focus_field
     }
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::tab_is_open]:
-    Source: 'src/core/engine/focus.rs', lines 44:4-46:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 44:4-46:5 -/
 def core.engine.focus.Engine.tab_is_open
   (self : core.engine.Engine) (tab : core.ids.TabId) : Result Bool := do
   core.plain.is core.ids.TabId.Insts.CoreCmpPartialEqTabId
     core.ids.TabId.Insts.CoreMarkerCopy self.view.open_tab tab
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::page_seen]:
-    Source: 'src/core/engine/focus.rs', lines 31:4-36:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 31:4-36:5
     Visibility: public -/
 def core.engine.focus.Engine.page_seen
   (self : core.engine.Engine) : Result Bool := do
@@ -1644,14 +1644,14 @@ def core.engine.focus.Engine.page_seen
   | core.view.Shape.Wide => ok true
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::asks]:
-    Source: 'src/core/engine/focus.rs', lines 26:4-28:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 26:4-28:5
     Visibility: public -/
 def core.engine.focus.Engine.asks
   (self : core.engine.Engine) : Result Bool := do
   ok (core.option.Option.is_some self.view.question)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::field_seen]:
-    Source: 'src/core/engine/focus.rs', lines 49:4-58:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 49:4-58:5
     Visibility: public -/
 def core.engine.focus.Engine.field_seen
   (self : core.engine.Engine) (place : Std.Usize) : Result Bool := do
@@ -1672,7 +1672,7 @@ def core.engine.focus.Engine.field_seen
     | core.field.Zone.Question => core.engine.focus.Engine.asks self
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::is_stop]:
-    Source: 'src/core/engine/focus.rs', lines 61:4-68:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 61:4-68:5
     Visibility: public -/
 def core.engine.focus.Engine.is_stop
   (self : core.engine.Engine) (place : Std.Usize) : Result Bool := do
@@ -1697,7 +1697,7 @@ def core.engine.focus.Engine.is_stop
       else ok false
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::stops]: loop body 0:
-    Source: 'src/core/engine/focus.rs', lines 74:8-79:9
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 74:8-79:9
     Visibility: public -/
 @[rust_loop_body]
 def core.engine.focus.Engine.stops_loop.body
@@ -1717,7 +1717,7 @@ def core.engine.focus.Engine.stops_loop.body
   else ok (done out)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::stops]: loop 0:
-    Source: 'src/core/engine/focus.rs', lines 74:8-79:9
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 74:8-79:9
     Visibility: public -/
 @[rust_loop]
 def core.engine.focus.Engine.stops_loop
@@ -1729,7 +1729,7 @@ def core.engine.focus.Engine.stops_loop
     (out, i)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::stops]:
-    Source: 'src/core/engine/focus.rs', lines 71:4-81:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 71:4-81:5
     Visibility: public -/
 @[reducible]
 def core.engine.focus.Engine.stops
@@ -1738,7 +1738,7 @@ def core.engine.focus.Engine.stops
     0#usize
 
 /-- [kit_core::core::engine::settings::{kit_core::core::engine::Engine}::focus_first_stop]:
-    Source: 'src/core/engine/settings.rs', lines 90:4-93:5 -/
+    Source: 'ui/kit-core/src/core/engine/settings.rs', lines 90:4-93:5 -/
 def core.engine.settings.Engine.focus_first_stop
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let v ← core.engine.focus.Engine.stops self
@@ -1747,7 +1747,7 @@ def core.engine.settings.Engine.focus_first_stop
   core.engine.focus.Engine.focus_field self first
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::tell]:
-    Source: 'src/core/engine/mod.rs', lines 765:4-767:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 765:4-767:5 -/
 def core.engine.Engine.tell
   (self : core.engine.Engine) (effect : core.input.Effect) :
   Result core.engine.Engine
@@ -1756,7 +1756,7 @@ def core.engine.Engine.tell
   ok { self with out := v }
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::field_id]:
-    Source: 'src/core/engine/focus.rs', lines 291:4-299:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 291:4-299:5
     Visibility: public -/
 def core.engine.focus.Engine.field_id
   (self : core.engine.Engine) : Result (Option core.ids.FieldId) := do
@@ -1772,7 +1772,7 @@ def core.engine.focus.Engine.field_id
     | some f => ok (some f.id)
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::facts]: loop body 0:
-    Source: 'src/core/view.rs', lines 334:8-343:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 334:8-343:5
     Visibility: public -/
 @[rust_loop_body]
 def core.view.Panel.facts_loop.body
@@ -1800,7 +1800,7 @@ def core.view.Panel.facts_loop.body
   else ok (done none)
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::facts]: loop 0:
-    Source: 'src/core/view.rs', lines 334:8-343:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 334:8-343:5
     Visibility: public -/
 @[rust_loop]
 def core.view.Panel.facts_loop
@@ -1812,7 +1812,7 @@ def core.view.Panel.facts_loop
     i
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::facts]:
-    Source: 'src/core/view.rs', lines 332:4-343:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 332:4-343:5
     Visibility: public -/
 @[reducible]
 def core.view.Panel.facts
@@ -1822,13 +1822,13 @@ def core.view.Panel.facts
   core.view.Panel.facts_loop self id 0#usize
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::facts]:
-    Source: 'src/core/engine/focus.rs', lines 13:4-15:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 13:4-15:5 -/
 def core.engine.focus.Engine.facts
   (self : core.engine.Engine) : Result (Option core.view.StateFacts) := do
   core.view.Panel.facts self.panel self.state
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::in_settings]:
-    Source: 'src/core/engine/focus.rs', lines 18:4-23:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 18:4-23:5
     Visibility: public -/
 def core.engine.focus.Engine.in_settings
   (self : core.engine.Engine) : Result Bool := do
@@ -1838,7 +1838,7 @@ def core.engine.focus.Engine.in_settings
   | some f => ok f.settings
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::owner]:
-    Source: 'src/core/engine/focus.rs', lines 105:4-113:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 105:4-113:5
     Visibility: public -/
 def core.engine.focus.Engine.owner
   (self : core.engine.Engine) : Result core.memory.Owner := do
@@ -1851,7 +1851,7 @@ def core.engine.focus.Engine.owner
     | some n => ok (core.memory.Owner.Thing n)
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::value]:
-    Source: 'src/core/field.rs', lines 482:4-493:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 482:4-493:5
     Visibility: public -/
 def core.field.Control.value
   (self : core.field.Control) : Result core.field.Value := do
@@ -1872,7 +1872,7 @@ def core.field.Control.value
     ok (core.field.Value.Own v)
 
 /-- [kit_core::core::text::stands_at]: loop body 0:
-    Source: 'src/core/text.rs', lines 38:4-49:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 38:4-49:1
     Visibility: public -/
 @[rust_loop_body]
 def core.text.stands_at_loop.body
@@ -1907,7 +1907,7 @@ def core.text.stands_at_loop.body
   else ok (done true)
 
 /-- [kit_core::core::text::stands_at]: loop 0:
-    Source: 'src/core/text.rs', lines 38:4-49:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 38:4-49:1
     Visibility: public -/
 @[rust_loop]
 def core.text.stands_at_loop
@@ -1920,7 +1920,7 @@ def core.text.stands_at_loop
     k
 
 /-- [kit_core::core::text::stands_at]:
-    Source: 'src/core/text.rs', lines 36:0-49:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 36:0-49:1
     Visibility: public -/
 @[reducible]
 def core.text.stands_at
@@ -1930,7 +1930,7 @@ def core.text.stands_at
   core.text.stands_at_loop hay needle «at» 0#usize
 
 /-- [kit_core::core::text::same]:
-    Source: 'src/core/text.rs', lines 77:0-79:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 77:0-79:1
     Visibility: public -/
 def core.text.same (a : Slice Std.U32) (b : Slice Std.U32) : Result Bool := do
   let i := Slice.len a
@@ -1940,14 +1940,14 @@ def core.text.same (a : Slice Std.U32) (b : Slice Std.U32) : Result Bool := do
   else ok false
 
 /-- [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::OptionId> for kit_core::core::ids::OptionId}::eq]:
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 32:0-35:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 32:0-35:1
     Visibility: public -/
 def core.ids.OptionId.Insts.CoreCmpPartialEqOptionId.eq
   (self : core.ids.OptionId) (other : core.ids.OptionId) : Result Bool := do
   ok (self = other)
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::OptionId> for kit_core::core::ids::OptionId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 32:0-35:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 32:0-35:1 -/
 @[reducible]
 impl_def core.ids.OptionId.Insts.CoreCmpPartialEqOptionId : core.cmp.PartialEq
   core.ids.OptionId core.ids.OptionId := {
@@ -1957,14 +1957,14 @@ impl_def core.ids.OptionId.Insts.CoreCmpPartialEqOptionId : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::OptionId}::clone]:
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 32:0-35:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 32:0-35:1
     Visibility: public -/
 def core.ids.OptionId.Insts.CoreCloneClone.clone
   (self : core.ids.OptionId) : Result core.ids.OptionId := do
   ok self
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::OptionId}]
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 32:0-35:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 32:0-35:1 -/
 @[reducible]
 def core.ids.OptionId.Insts.CoreCloneClone : core.clone.Clone core.ids.OptionId
   := {
@@ -1972,7 +1972,7 @@ def core.ids.OptionId.Insts.CoreCloneClone : core.clone.Clone core.ids.OptionId
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::Copy for kit_core::core::ids::OptionId}]
-    Source: 'src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 32:0-35:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 32:0-35:1 -/
 @[reducible]
 def core.ids.OptionId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.OptionId
   := {
@@ -1980,7 +1980,7 @@ def core.ids.OptionId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.OptionId
 }
 
 /-- [kit_core::core::field::part_at]:
-    Source: 'src/core/field.rs', lines 788:0-793:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 788:0-793:1 -/
 def core.field.part_at
   (parts : Array (Option Std.U32) 5#usize) («at» : Std.Usize) :
   Result (Option Std.U32)
@@ -1994,7 +1994,7 @@ def core.field.part_at
   | some p => ok p
 
 /-- [kit_core::core::field::same_address]: loop body 0:
-    Source: 'src/core/field.rs', lines 175:4-182:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 175:4-182:1 -/
 @[rust_loop_body]
 def core.field.same_address_loop.body
   (a : Array (Option Std.U32) 5#usize) (b : Array (Option Std.U32) 5#usize)
@@ -2013,7 +2013,7 @@ def core.field.same_address_loop.body
   else ok (done true)
 
 /-- [kit_core::core::field::same_address]: loop 0:
-    Source: 'src/core/field.rs', lines 175:4-182:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 175:4-182:1 -/
 @[rust_loop]
 def core.field.same_address_loop
   (a : Array (Option Std.U32) 5#usize) (b : Array (Option Std.U32) 5#usize)
@@ -2025,7 +2025,7 @@ def core.field.same_address_loop
     i
 
 /-- [kit_core::core::field::same_address]:
-    Source: 'src/core/field.rs', lines 173:0-182:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 173:0-182:1 -/
 @[reducible]
 def core.field.same_address
   (a : Array (Option Std.U32) 5#usize) (b : Array (Option Std.U32) 5#usize) :
@@ -2034,7 +2034,7 @@ def core.field.same_address
   core.field.same_address_loop a b 0#usize
 
 /-- [kit_core::core::field::{impl core::cmp::PartialEq<kit_core::core::field::Value> for kit_core::core::field::Value}::eq]:
-    Source: 'src/core/field.rs', lines 214:4-226:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 214:4-226:5
     Visibility: public -/
 def core.field.Value.Insts.CoreCmpPartialEqValue.eq
   (self : core.field.Value) (other : core.field.Value) : Result Bool := do
@@ -2132,7 +2132,7 @@ def core.field.Value.Insts.CoreCmpPartialEqValue.eq
       core.text.same s s1
 
 /-- Trait implementation: [kit_core::core::field::{impl core::cmp::PartialEq<kit_core::core::field::Value> for kit_core::core::field::Value}]
-    Source: 'src/core/field.rs', lines 201:0-227:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 201:0-227:1 -/
 @[reducible]
 impl_def core.field.Value.Insts.CoreCmpPartialEqValue : core.cmp.PartialEq
   core.field.Value core.field.Value := {
@@ -2142,7 +2142,7 @@ impl_def core.field.Value.Insts.CoreCmpPartialEqValue : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::is_changed]:
-    Source: 'src/core/engine/edit.rs', lines 23:4-31:5
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 23:4-31:5
     Visibility: public -/
 def core.engine.edit.Engine.is_changed
   (self : core.engine.Engine) : Result Bool := do
@@ -2164,7 +2164,7 @@ def core.engine.edit.Engine.is_changed
           core.field.Value.Insts.CoreCmpPartialEqValue v e.before
 
 /-- [kit_core::core::engine::settings::{kit_core::core::engine::Engine}::settings_tab]:
-    Source: 'src/core/engine/settings.rs', lines 76:4-87:5 -/
+    Source: 'ui/kit-core/src/core/engine/settings.rs', lines 76:4-87:5 -/
 def core.engine.settings.Engine.settings_tab
   (self : core.engine.Engine) (tab : core.ids.TabId) :
   Result core.engine.Engine
@@ -2190,7 +2190,7 @@ def core.engine.settings.Engine.settings_tab
     }
 
 /-- [kit_core::core::engine::settings::{kit_core::core::engine::Engine}::give_up_waiting]:
-    Source: 'src/core/engine/settings.rs', lines 67:4-73:5 -/
+    Source: 'ui/kit-core/src/core/engine/settings.rs', lines 67:4-73:5 -/
 def core.engine.settings.Engine.give_up_waiting
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (o, o1) := core.option.Option.take self.memory.settings.open
@@ -2238,7 +2238,7 @@ def core.engine.settings.Engine.give_up_waiting
         }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::FieldId> for kit_core::core::ids::FieldId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 20:0-23:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 20:0-23:1 -/
 @[reducible]
 impl_def core.ids.FieldId.Insts.CoreCmpPartialEqFieldId : core.cmp.PartialEq
   core.ids.FieldId core.ids.FieldId := {
@@ -2248,7 +2248,7 @@ impl_def core.ids.FieldId.Insts.CoreCmpPartialEqFieldId : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::view::{impl core::cmp::PartialEq<kit_core::core::view::Role> for kit_core::core::view::Role}::eq]:
-    Source: 'src/core/view.rs', lines 61:22-61:31
+    Source: 'ui/kit-core/src/core/view.rs', lines 61:22-61:31
     Visibility: public -/
 def core.view.Role.Insts.CoreCmpPartialEqRole.eq
   (self : core.view.Role) (other : core.view.Role) : Result Bool := do
@@ -2274,7 +2274,7 @@ def core.view.Role.Insts.CoreCmpPartialEqRole.eq
   else ok false
 
 /-- [kit_core::core::engine::settings::{kit_core::core::engine::Engine}::has_settings_button]: loop body 0:
-    Source: 'src/core/engine/settings.rs', lines 13:8-22:5 -/
+    Source: 'ui/kit-core/src/core/engine/settings.rs', lines 13:8-22:5 -/
 @[rust_loop_body]
 def core.engine.settings.Engine.has_settings_button_loop.body
   (self : core.engine.Engine) (i : Std.Usize) :
@@ -2303,7 +2303,7 @@ def core.engine.settings.Engine.has_settings_button_loop.body
   else ok (done false)
 
 /-- [kit_core::core::engine::settings::{kit_core::core::engine::Engine}::has_settings_button]: loop 0:
-    Source: 'src/core/engine/settings.rs', lines 13:8-22:5 -/
+    Source: 'ui/kit-core/src/core/engine/settings.rs', lines 13:8-22:5 -/
 @[rust_loop]
 def core.engine.settings.Engine.has_settings_button_loop
   (self : core.engine.Engine) (i : Std.Usize) : Result Bool := do
@@ -2313,14 +2313,14 @@ def core.engine.settings.Engine.has_settings_button_loop
     i
 
 /-- [kit_core::core::engine::settings::{kit_core::core::engine::Engine}::has_settings_button]:
-    Source: 'src/core/engine/settings.rs', lines 11:4-22:5 -/
+    Source: 'ui/kit-core/src/core/engine/settings.rs', lines 11:4-22:5 -/
 @[reducible]
 def core.engine.settings.Engine.has_settings_button
   (self : core.engine.Engine) : Result Bool := do
   core.engine.settings.Engine.has_settings_button_loop self 0#usize
 
 /-- [kit_core::core::view::{kit_core::core::view::Panel}::home]:
-    Source: 'src/core/view.rs', lines 360:4-365:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 360:4-365:5
     Visibility: public -/
 def core.view.Panel.home
   (self : core.view.Panel) : Result (Option core.ids.StateId) := do
@@ -2333,14 +2333,14 @@ def core.view.Panel.home
   | some s1 => ok (some s1.id)
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::home]:
-    Source: 'src/core/engine/search.rs', lines 18:4-20:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 18:4-20:5 -/
 def core.engine.search.Engine.home
   (self : core.engine.Engine) : Result core.ids.StateId := do
   let o ← core.view.Panel.home self.panel
   ok (core.option.Option.unwrap_or o self.state)
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::home_after_nothing]:
-    Source: 'src/core/engine/search.rs', lines 10:4-15:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 10:4-15:5 -/
 def core.engine.search.Engine.home_after_nothing
   (self : core.engine.Engine) : Result core.ids.StateId := do
   match self.view.homes.after_nothing with
@@ -2348,7 +2348,7 @@ def core.engine.search.Engine.home_after_nothing
   | some s => ok s
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::home_after_settings]:
-    Source: 'src/core/engine/search.rs', lines 23:4-35:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 23:4-35:5 -/
 def core.engine.search.Engine.home_after_settings
   (self : core.engine.Engine) : Result core.ids.StateId := do
   let «to» ←
@@ -2366,7 +2366,7 @@ def core.engine.search.Engine.home_after_settings
   else ok «to»
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::was_at]:
-    Source: 'src/core/engine/focus.rs', lines 282:4-288:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 282:4-288:5 -/
 def core.engine.focus.Engine.was_at
   (self : core.engine.Engine) : Result core.memory.WasAt := do
   match self.focus with
@@ -2377,7 +2377,7 @@ def core.engine.focus.Engine.was_at
     ok (core.memory.WasAt.Field o)
 
 /-- [kit_core::core::engine::{impl core::cmp::PartialEq<kit_core::core::engine::Focus> for kit_core::core::engine::Focus}::eq]:
-    Source: 'src/core/engine/mod.rs', lines 46:22-46:31
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 46:22-46:31
     Visibility: public -/
 def core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq
   (self : core.engine.Focus) (other : core.engine.Focus) : Result Bool := do
@@ -2386,7 +2386,7 @@ def core.engine.Focus.Insts.CoreCmpPartialEqFocus.eq
   ok (self1 = other1)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::search_caret]:
-    Source: 'src/core/engine/focus.rs', lines 273:4-279:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 273:4-279:5 -/
 def core.engine.focus.Engine.search_caret
   (self : core.engine.Engine) : Result (Option core.text.Selection) := do
   let b ←
@@ -2397,7 +2397,7 @@ def core.engine.focus.Engine.search_caret
   else ok none
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::held]:
-    Source: 'src/core/field.rs', lines 619:4-635:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 619:4-635:5
     Visibility: public -/
 def core.field.Control.held (self : core.field.Control) : Result Std.U32 := do
   match self with
@@ -2417,7 +2417,7 @@ def core.field.Control.held (self : core.field.Control) : Result Std.U32 := do
   | core.field.Control.Own _ held _ _ _ => ok held
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::selection]:
-    Source: 'src/core/field.rs', lines 606:4-611:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 606:4-611:5
     Visibility: public -/
 def core.field.Control.selection
   (self : core.field.Control) : Result (Option core.text.Selection) := do
@@ -2432,7 +2432,7 @@ def core.field.Control.selection
   | core.field.Control.Own _ _ _ _ _ => ok none
 
 /-- [kit_core::core::text::part]: loop body 0:
-    Source: 'src/core/text.rs', lines 114:4-119:5
+    Source: 'ui/kit-core/src/core/text.rs', lines 114:4-119:5
     Visibility: public -/
 @[rust_loop_body]
 def core.text.part_loop.body
@@ -2459,7 +2459,7 @@ def core.text.part_loop.body
   else ok (done out)
 
 /-- [kit_core::core::text::part]: loop 0:
-    Source: 'src/core/text.rs', lines 114:4-119:5
+    Source: 'ui/kit-core/src/core/text.rs', lines 114:4-119:5
     Visibility: public -/
 @[rust_loop]
 def core.text.part_loop
@@ -2472,7 +2472,7 @@ def core.text.part_loop
     (out, i)
 
 /-- [kit_core::core::text::part]:
-    Source: 'src/core/text.rs', lines 111:0-121:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 111:0-121:1
     Visibility: public -/
 @[reducible]
 def core.text.part
@@ -2482,7 +2482,7 @@ def core.text.part
   core.text.part_loop text «to» (alloc.vec.Vec.new Std.U32) «from»
 
 /-- [kit_core::core::text::copy]:
-    Source: 'src/core/text.rs', lines 106:0-108:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 106:0-108:1
     Visibility: public -/
 def core.text.copy
   (text : Slice Std.U32) : Result (alloc.vec.Vec Std.U32) := do
@@ -2490,7 +2490,7 @@ def core.text.copy
   core.text.part text 0#usize i
 
 /-- [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Value}::clone]:
-    Source: 'src/core/field.rs', lines 187:4-198:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 187:4-198:5
     Visibility: public -/
 def core.field.Value.Insts.CoreCloneClone.clone
   (self : core.field.Value) : Result core.field.Value := do
@@ -2511,7 +2511,7 @@ def core.field.Value.Insts.CoreCloneClone.clone
     ok (core.field.Value.Own v)
 
 /-- [kit_core::core::field::copied]:
-    Source: 'src/core/field.rs', lines 232:0-237:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 232:0-237:1
     Visibility: public -/
 def core.field.copied
   (value : Option core.field.Value) : Result (Option core.field.Value) := do
@@ -2522,7 +2522,7 @@ def core.field.copied
     ok (some v1)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::grab]:
-    Source: 'src/core/engine/edit.rs', lines 406:4-429:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 406:4-429:5 -/
 def core.engine.edit.Engine.grab
   (self : core.engine.Engine) : Result (Option core.memory.Carried) := do
   let b ← core.engine.focus.Engine.asks self
@@ -2580,7 +2580,7 @@ def core.engine.edit.Engine.grab
               })
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::left_word]:
-    Source: 'src/core/engine/edit.rs', lines 140:4-145:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 140:4-145:5 -/
 def core.engine.edit.Engine.left_word
   (self : core.engine.Engine) : Result (Option core.say.Left) := do
   match self.word with
@@ -2588,7 +2588,7 @@ def core.engine.edit.Engine.left_word
   | some w => ok w.left
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::field_name]:
-    Source: 'src/core/engine/edit.rs', lines 129:4-137:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 129:4-137:5 -/
 def core.engine.edit.Engine.field_name
   (self : core.engine.Engine) (place : Option Std.Usize) :
   Result (Option core.ids.Label)
@@ -2605,14 +2605,14 @@ def core.engine.edit.Engine.field_name
     | some f => ok (some f.name)
 
 /-- [kit_core::core::text::{kit_core::core::text::Selection}::at]:
-    Source: 'src/core/text.rs', lines 150:4-156:5
+    Source: 'ui/kit-core/src/core/text.rs', lines 150:4-156:5
     Visibility: public -/
 def core.text.Selection.at
   (place : Std.Usize) : Result core.text.Selection := do
   ok { start := place, «end» := place, backward := false }
 
 /-- [kit_core::core::ruler::clamp]:
-    Source: 'src/core/ruler.rs', lines 35:0-38:1
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 35:0-38:1
     Visibility: public -/
 def core.ruler.clamp
   (v : Std.I64) (low : Std.I64) (high : Std.I64) : Result Std.I64 := do
@@ -2624,7 +2624,7 @@ def core.ruler.clamp
   else ok v1
 
 /-- [kit_core::core::field::has_option]: loop body 0:
-    Source: 'src/core/field.rs', lines 419:4-428:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 419:4-428:1 -/
 @[rust_loop_body]
 def core.field.has_option_loop.body
   (options : Slice core.field.Choice) (id : core.ids.OptionId) (i : Std.Usize)
@@ -2651,7 +2651,7 @@ def core.field.has_option_loop.body
   else ok (done false)
 
 /-- [kit_core::core::field::has_option]: loop 0:
-    Source: 'src/core/field.rs', lines 419:4-428:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 419:4-428:1 -/
 @[rust_loop]
 def core.field.has_option_loop
   (options : Slice core.field.Choice) (id : core.ids.OptionId) (i : Std.Usize)
@@ -2663,7 +2663,7 @@ def core.field.has_option_loop
     i
 
 /-- [kit_core::core::field::has_option]:
-    Source: 'src/core/field.rs', lines 417:0-428:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 417:0-428:1 -/
 @[reducible]
 def core.field.has_option
   (options : Slice core.field.Choice) (id : core.ids.OptionId) :
@@ -2672,7 +2672,7 @@ def core.field.has_option
   core.field.has_option_loop options id 0#usize
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::put]:
-    Source: 'src/core/field.rs', lines 530:4-568:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 530:4-568:5
     Visibility: public -/
 def core.field.Control.put
   (self : core.field.Control) (new : core.field.Value) :
@@ -2780,7 +2780,7 @@ def core.field.Control.put
     | core.field.Value.Own v => ok (core.field.Control.Own v i b b1 o)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::put]:
-    Source: 'src/core/engine/edit.rs', lines 34:4-41:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 34:4-41:5 -/
 def core.engine.edit.Engine.put
   (self : core.engine.Engine) (place : Std.Usize) (value : core.field.Value) :
   Result core.engine.Engine
@@ -2803,7 +2803,7 @@ def core.engine.edit.Engine.put
     ok { self with view := { self.view with fields := v2 }, out := v1 }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::drop_edit]:
-    Source: 'src/core/engine/edit.rs', lines 83:4-103:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 83:4-103:5 -/
 def core.engine.edit.Engine.drop_edit
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (o, o1) := core.option.Option.take self.edit
@@ -2846,12 +2846,12 @@ def core.engine.edit.Engine.drop_edit
         ok { self1 with view := { self1.view with fields := v1 }, out := v }
 
 /-- [kit_core::core::engine::WORD_MS]
-    Source: 'src/core/engine/mod.rs', lines 33:0-33:30
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 33:0-33:30
     Visibility: public -/
 @[global_simps, irreducible] def core.engine.WORD_MS : Std.U64 := 2600#u64
 
 /-- [kit_core::core::say::{impl core::cmp::PartialEq<kit_core::core::say::Tone> for kit_core::core::say::Tone}::eq]:
-    Source: 'src/core/say.rs', lines 10:22-10:31
+    Source: 'ui/kit-core/src/core/say.rs', lines 10:22-10:31
     Visibility: public -/
 def core.say.Tone.Insts.CoreCmpPartialEqTone.eq
   (self : core.say.Tone) (other : core.say.Tone) : Result Bool := do
@@ -2860,7 +2860,7 @@ def core.say.Tone.Insts.CoreCmpPartialEqTone.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [kit_core::core::say::{impl core::cmp::PartialEq<kit_core::core::say::Tone> for kit_core::core::say::Tone}]
-    Source: 'src/core/say.rs', lines 10:22-10:31 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 10:22-10:31 -/
 @[reducible]
 impl_def core.say.Tone.Insts.CoreCmpPartialEqTone : core.cmp.PartialEq
   core.say.Tone core.say.Tone := {
@@ -2870,7 +2870,7 @@ impl_def core.say.Tone.Insts.CoreCmpPartialEqTone : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::say_for]:
-    Source: 'src/core/engine/draw.rs', lines 429:4-441:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 429:4-441:5 -/
 def core.engine.draw.Engine.say_for
   (self : core.engine.Engine) (say : core.say.Say) (tone : core.say.Tone)
   (ms : Std.U64) :
@@ -2906,7 +2906,7 @@ def core.engine.draw.Engine.say_for
       }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::say]:
-    Source: 'src/core/engine/draw.rs', lines 424:4-426:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 424:4-426:5 -/
 def core.engine.draw.Engine.say
   (self : core.engine.Engine) (say : core.say.Say) (tone : core.say.Tone) :
   Result core.engine.Engine
@@ -2914,7 +2914,7 @@ def core.engine.draw.Engine.say
   core.engine.draw.Engine.say_for self say tone core.engine.WORD_MS
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::leave]:
-    Source: 'src/core/engine/edit.rs', lines 107:4-126:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 107:4-126:5 -/
 def core.engine.edit.Engine.leave
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b := core.option.Option.is_none self.edit
@@ -2953,7 +2953,7 @@ def core.engine.edit.Engine.leave
       else ok self1
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::show]:
-    Source: 'src/core/engine/draw.rs', lines 16:4-21:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 16:4-21:5 -/
 def core.engine.draw.Engine.show
   (self : core.engine.Engine) (state : core.ids.StateId) :
   Result core.engine.Engine
@@ -2969,7 +2969,7 @@ def core.engine.draw.Engine.show
   else ok self
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::go]:
-    Source: 'src/core/engine/draw.rs', lines 24:4-52:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 24:4-52:5 -/
 def core.engine.draw.Engine.go
   (self : core.engine.Engine) (goto : core.view.Goto) :
   Result core.engine.Engine
@@ -3019,7 +3019,7 @@ def core.engine.draw.Engine.go
   core.engine.draw.Engine.show self2 target
 
 /-- [kit_core::core::engine::settings::{kit_core::core::engine::Engine}::settings]:
-    Source: 'src/core/engine/settings.rs', lines 26:4-63:5 -/
+    Source: 'ui/kit-core/src/core/engine/settings.rs', lines 26:4-63:5 -/
 def core.engine.settings.Engine.settings
   (self : core.engine.Engine) (tab : Option core.ids.TabId) :
   Result core.engine.Engine
@@ -3151,7 +3151,7 @@ def core.engine.settings.Engine.settings
     else ok self
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::leave_for_search]:
-    Source: 'src/core/engine/search.rs', lines 286:4-291:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 286:4-291:5 -/
 def core.engine.search.Engine.leave_for_search
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b ←
@@ -3164,7 +3164,7 @@ def core.engine.search.Engine.leave_for_search
   else ok self
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::row_place]: loop body 0:
-    Source: 'src/core/view.rs', lines 423:8-432:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 423:8-432:5
     Visibility: public -/
 @[rust_loop_body]
 def core.view.View.row_place_loop.body
@@ -3192,7 +3192,7 @@ def core.view.View.row_place_loop.body
   else ok (done none)
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::row_place]: loop 0:
-    Source: 'src/core/view.rs', lines 423:8-432:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 423:8-432:5
     Visibility: public -/
 @[rust_loop]
 def core.view.View.row_place_loop
@@ -3204,7 +3204,7 @@ def core.view.View.row_place_loop
     i
 
 /-- [kit_core::core::view::{kit_core::core::view::View}::row_place]:
-    Source: 'src/core/view.rs', lines 421:4-432:5
+    Source: 'ui/kit-core/src/core/view.rs', lines 421:4-432:5
     Visibility: public -/
 @[reducible]
 def core.view.View.row_place
@@ -3214,7 +3214,7 @@ def core.view.View.row_place
   core.view.View.row_place_loop self id 0#usize
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::row_leads_to]:
-    Source: 'src/core/engine/search.rs', lines 319:4-324:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 319:4-324:5 -/
 def core.engine.search.Engine.row_leads_to
   (self : core.engine.Engine) (place : Std.Usize) :
   Result (Option core.ids.StateId)
@@ -3228,7 +3228,7 @@ def core.engine.search.Engine.row_leads_to
   | some r => ok r.leads_to
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::lost]:
-    Source: 'src/core/engine/search.rs', lines 118:4-129:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 118:4-129:5 -/
 def core.engine.search.Engine.lost
   (self : core.engine.Engine) :
   Result ((Option core.say.Left) × core.engine.Engine)
@@ -3265,12 +3265,12 @@ def core.engine.search.Engine.lost
   else ok (none, self)
 
 /-- [kit_core::core::text::SPACE]
-    Source: 'src/core/text.rs', lines 19:0-19:31
+    Source: 'ui/kit-core/src/core/text.rs', lines 19:0-19:31
     Visibility: public -/
 @[global_simps, irreducible] def core.text.SPACE : Std.U32 := 32#u32
 
 /-- [kit_core::core::text::is_space]:
-    Source: 'src/core/text.rs', lines 30:0-33:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 30:0-33:1
     Visibility: public -/
 def core.text.is_space (c : Std.U32) : Result Bool := do
   if c = core.text.SPACE
@@ -3286,7 +3286,7 @@ def core.text.is_space (c : Std.U32) : Result Bool := do
            else ok (c = 160#u32)
 
 /-- [kit_core::core::text::words]: loop body 0:
-    Source: 'src/core/text.rs', lines 86:4-98:5
+    Source: 'ui/kit-core/src/core/text.rs', lines 86:4-98:5
     Visibility: public -/
 @[rust_loop_body]
 def core.text.words_loop.body
@@ -3323,7 +3323,7 @@ def core.text.words_loop.body
   else ok (done (all, word))
 
 /-- [kit_core::core::text::words]: loop 0:
-    Source: 'src/core/text.rs', lines 86:4-98:5
+    Source: 'ui/kit-core/src/core/text.rs', lines 86:4-98:5
     Visibility: public -/
 @[rust_loop]
 def core.text.words_loop
@@ -3336,7 +3336,7 @@ def core.text.words_loop
     (all, word, i)
 
 /-- [kit_core::core::text::words]:
-    Source: 'src/core/text.rs', lines 82:0-103:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 82:0-103:1
     Visibility: public -/
 def core.text.words
   (text : Slice Std.U32) : Result (alloc.vec.Vec (alloc.vec.Vec Std.U32)) := do
@@ -3349,7 +3349,7 @@ def core.text.words
   else alloc.vec.Vec.push all word
 
 /-- [kit_core::core::find::after]:
-    Source: 'src/core/find.rs', lines 225:0-227:1 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 225:0-227:1 -/
 def core.find.after
   (a : (Std.U32 × Std.Usize)) (b : (Std.U32 × Std.Usize)) : Result Bool := do
   let (i, i1) := a
@@ -3361,7 +3361,7 @@ def core.find.after
        else ok false
 
 /-- [kit_core::core::find::out_of_order]:
-    Source: 'src/core/find.rs', lines 244:0-249:1 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 244:0-249:1 -/
 def core.find.out_of_order
   (ranks : Slice (Std.U32 × Std.Usize)) (i : Std.Usize) : Result Bool := do
   let i1 ← lift (core.num.Usize.saturating_sub i 1#usize)
@@ -3374,7 +3374,7 @@ def core.find.out_of_order
               | some b => core.find.after a b
 
 /-- [kit_core::core::find::move_up]: loop body 0:
-    Source: 'src/core/find.rs', lines 255:4-259:5 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 255:4-259:5 -/
 @[rust_loop_body]
 def core.find.move_up_loop.body
   (rows : Slice core.find.Row) (ranks : Slice (Std.U32 × Std.Usize))
@@ -3405,7 +3405,7 @@ def core.find.move_up_loop.body
   else ok (done (rows, ranks))
 
 /-- [kit_core::core::find::move_up]: loop 0:
-    Source: 'src/core/find.rs', lines 255:4-259:5 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 255:4-259:5 -/
 @[rust_loop]
 def core.find.move_up_loop
   (rows : Slice core.find.Row) (ranks : Slice (Std.U32 × Std.Usize))
@@ -3417,7 +3417,7 @@ def core.find.move_up_loop
     (rows, ranks, i)
 
 /-- [kit_core::core::find::move_up]:
-    Source: 'src/core/find.rs', lines 253:0-260:1 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 253:0-260:1 -/
 @[reducible]
 def core.find.move_up
   (rows : Slice core.find.Row) (ranks : Slice (Std.U32 × Std.Usize))
@@ -3427,7 +3427,7 @@ def core.find.move_up
   core.find.move_up_loop rows ranks «from»
 
 /-- [kit_core::core::text::joined]: loop body 0:
-    Source: 'src/core/text.rs', lines 126:4-131:5
+    Source: 'ui/kit-core/src/core/text.rs', lines 126:4-131:5
     Visibility: public -/
 @[rust_loop_body]
 def core.text.joined_loop.body
@@ -3450,7 +3450,7 @@ def core.text.joined_loop.body
   else ok (done text)
 
 /-- [kit_core::core::text::joined]: loop 0:
-    Source: 'src/core/text.rs', lines 126:4-131:5
+    Source: 'ui/kit-core/src/core/text.rs', lines 126:4-131:5
     Visibility: public -/
 @[rust_loop]
 def core.text.joined_loop
@@ -3462,7 +3462,7 @@ def core.text.joined_loop
     (text, i)
 
 /-- [kit_core::core::text::joined]:
-    Source: 'src/core/text.rs', lines 124:0-133:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 124:0-133:1
     Visibility: public -/
 @[reducible]
 def core.text.joined
@@ -3472,7 +3472,7 @@ def core.text.joined
   core.text.joined_loop text more 0#usize
 
 /-- [kit_core::core::find::whole_search]: loop body 0:
-    Source: 'src/core/find.rs', lines 209:4-217:5
+    Source: 'ui/kit-core/src/core/find.rs', lines 209:4-217:5
     Visibility: public -/
 @[rust_loop_body]
 def core.find.whole_search_loop.body
@@ -3503,7 +3503,7 @@ def core.find.whole_search_loop.body
   else ok (done out)
 
 /-- [kit_core::core::find::whole_search]: loop 0:
-    Source: 'src/core/find.rs', lines 209:4-217:5
+    Source: 'ui/kit-core/src/core/find.rs', lines 209:4-217:5
     Visibility: public -/
 @[rust_loop]
 def core.find.whole_search_loop
@@ -3516,7 +3516,7 @@ def core.find.whole_search_loop
     (out, i)
 
 /-- [kit_core::core::find::whole_search]:
-    Source: 'src/core/find.rs', lines 206:0-219:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 206:0-219:1
     Visibility: public -/
 @[reducible]
 def core.find.whole_search
@@ -3526,7 +3526,7 @@ def core.find.whole_search
   core.find.whole_search_loop words (alloc.vec.Vec.new Std.U32) 0#usize
 
 /-- [kit_core::core::text::index_of]: loop body 0:
-    Source: 'src/core/text.rs', lines 54:4-63:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 54:4-63:1
     Visibility: public -/
 @[rust_loop_body]
 def core.text.index_of_loop.body
@@ -3545,7 +3545,7 @@ def core.text.index_of_loop.body
       ok (cont at1)
 
 /-- [kit_core::core::text::index_of]: loop 0:
-    Source: 'src/core/text.rs', lines 54:4-63:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 54:4-63:1
     Visibility: public -/
 @[rust_loop]
 def core.text.index_of_loop
@@ -3557,7 +3557,7 @@ def core.text.index_of_loop
     «at»
 
 /-- [kit_core::core::text::index_of]:
-    Source: 'src/core/text.rs', lines 52:0-63:1
+    Source: 'ui/kit-core/src/core/text.rs', lines 52:0-63:1
     Visibility: public -/
 @[reducible]
 def core.text.index_of
@@ -3567,7 +3567,7 @@ def core.text.index_of
   core.text.index_of_loop hay needle 0#usize
 
 /-- [kit_core::core::plain::is_small_letter]:
-    Source: 'src/core/plain.rs', lines 89:0-91:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 89:0-91:1
     Visibility: public -/
 def core.plain.is_small_letter (c : Std.U32) : Result Bool := do
   if c >= 97#u32
@@ -3575,7 +3575,7 @@ def core.plain.is_small_letter (c : Std.U32) : Result Bool := do
   else ok false
 
 /-- [kit_core::core::plain::digit]:
-    Source: 'src/core/plain.rs', lines 80:0-86:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 80:0-86:1
     Visibility: public -/
 def core.plain.digit (c : Std.U32) : Result (Option Std.U32) := do
   if c >= 48#u32
@@ -3587,7 +3587,7 @@ def core.plain.digit (c : Std.U32) : Result (Option Std.U32) := do
   else ok none
 
 /-- [kit_core::core::find::in_word]:
-    Source: 'src/core/find.rs', lines 164:0-166:1 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 164:0-166:1 -/
 def core.find.in_word (c : Std.U32) : Result Bool := do
   let b ← core.plain.is_small_letter c
   if b
@@ -3596,7 +3596,7 @@ def core.find.in_word (c : Std.U32) : Result Bool := do
        ok (core.option.Option.is_some o)
 
 /-- [kit_core::core::find::score]:
-    Source: 'src/core/find.rs', lines 170:0-185:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 170:0-185:1
     Visibility: public -/
 def core.find.score
   («name» : Slice Std.U32) (whole : Slice Std.U32) (word : Slice Std.U32) :
@@ -3626,7 +3626,7 @@ def core.find.score
         else ok 2#u32
 
 /-- [kit_core::core::find::rank_of]:
-    Source: 'src/core/find.rs', lines 188:0-195:1 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 188:0-195:1 -/
 def core.find.rank_of
   (row : core.find.Row) (whole : Slice Std.U32) (word : Slice Std.U32) :
   Result Std.U32
@@ -3638,7 +3638,7 @@ def core.find.rank_of
   else ok base
 
 /-- [kit_core::core::find::rank_in]:
-    Source: 'src/core/find.rs', lines 198:0-203:1 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 198:0-203:1 -/
 def core.find.rank_in
   (row : core.find.Row) (whole : Slice Std.U32)
   (words : Slice (alloc.vec.Vec Std.U32)) :
@@ -3654,7 +3654,7 @@ def core.find.rank_in
     core.find.rank_of row whole s
 
 /-- [kit_core::core::find::ranks_of]: loop body 0:
-    Source: 'src/core/find.rs', lines 234:4-239:5 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 234:4-239:5 -/
 @[rust_loop_body]
 def core.find.ranks_of_loop.body
   (rows : Slice core.find.Row) (words : Slice (alloc.vec.Vec Std.U32))
@@ -3682,7 +3682,7 @@ def core.find.ranks_of_loop.body
   else ok (done ranks)
 
 /-- [kit_core::core::find::ranks_of]: loop 0:
-    Source: 'src/core/find.rs', lines 234:4-239:5 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 234:4-239:5 -/
 @[rust_loop]
 def core.find.ranks_of_loop
   (rows : Slice core.find.Row) (words : Slice (alloc.vec.Vec Std.U32))
@@ -3696,7 +3696,7 @@ def core.find.ranks_of_loop
     (ranks, i)
 
 /-- [kit_core::core::find::ranks_of]:
-    Source: 'src/core/find.rs', lines 230:0-241:1 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 230:0-241:1 -/
 def core.find.ranks_of
   (rows : Slice core.find.Row) (words : Slice (alloc.vec.Vec Std.U32)) :
   Result (alloc.vec.Vec (Std.U32 × Std.Usize))
@@ -3706,7 +3706,7 @@ def core.find.ranks_of
     Std.Usize)) 0#usize
 
 /-- [kit_core::core::find::rank]: loop body 0:
-    Source: 'src/core/find.rs', lines 283:4-286:5
+    Source: 'ui/kit-core/src/core/find.rs', lines 283:4-286:5
     Visibility: public -/
 @[rust_loop_body]
 def core.find.rank_loop.body
@@ -3726,7 +3726,7 @@ def core.find.rank_loop.body
   else ok (done rows)
 
 /-- [kit_core::core::find::rank]: loop 0:
-    Source: 'src/core/find.rs', lines 283:4-286:5
+    Source: 'ui/kit-core/src/core/find.rs', lines 283:4-286:5
     Visibility: public -/
 @[rust_loop]
 def core.find.rank_loop
@@ -3739,7 +3739,7 @@ def core.find.rank_loop
     (rows, ranks, i)
 
 /-- [kit_core::core::find::rank]:
-    Source: 'src/core/find.rs', lines 280:0-287:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 280:0-287:1
     Visibility: public -/
 def core.find.rank
   (rows : Slice core.find.Row) (words : Slice (alloc.vec.Vec Std.U32)) :
@@ -3749,14 +3749,14 @@ def core.find.rank
   core.find.rank_loop rows ranks 0#usize
 
 /-- [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::KindId> for kit_core::core::ids::KindId}::eq]:
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 36:0-39:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 36:0-39:1
     Visibility: public -/
 def core.ids.KindId.Insts.CoreCmpPartialEqKindId.eq
   (self : core.ids.KindId) (other : core.ids.KindId) : Result Bool := do
   ok (self = other)
 
 /-- [kit_core::core::find::is_of]: loop body 0:
-    Source: 'src/core/find.rs', lines 85:4-94:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 85:4-94:1
     Visibility: public -/
 @[rust_loop_body]
 def core.find.is_of_loop.body
@@ -3784,7 +3784,7 @@ def core.find.is_of_loop.body
   else ok (done false)
 
 /-- [kit_core::core::find::is_of]: loop 0:
-    Source: 'src/core/find.rs', lines 85:4-94:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 85:4-94:1
     Visibility: public -/
 @[rust_loop]
 def core.find.is_of_loop
@@ -3796,7 +3796,7 @@ def core.find.is_of_loop
     i
 
 /-- [kit_core::core::find::is_of]:
-    Source: 'src/core/find.rs', lines 83:0-94:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 83:0-94:1
     Visibility: public -/
 @[reducible]
 def core.find.is_of
@@ -3804,7 +3804,7 @@ def core.find.is_of
   core.find.is_of_loop row kind 0#usize
 
 /-- [kit_core::core::find::word_finds]: loop body 0:
-    Source: 'src/core/find.rs', lines 57:4-66:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 57:4-66:1
     Visibility: public -/
 @[rust_loop_body]
 def core.find.word_finds_loop.body
@@ -3834,7 +3834,7 @@ def core.find.word_finds_loop.body
   else ok (done false)
 
 /-- [kit_core::core::find::word_finds]: loop 0:
-    Source: 'src/core/find.rs', lines 57:4-66:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 57:4-66:1
     Visibility: public -/
 @[rust_loop]
 def core.find.word_finds_loop
@@ -3847,7 +3847,7 @@ def core.find.word_finds_loop
     i
 
 /-- [kit_core::core::find::word_finds]:
-    Source: 'src/core/find.rs', lines 52:0-66:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 52:0-66:1
     Visibility: public -/
 def core.find.word_finds
   (row : core.find.Row) (word : Slice Std.U32) : Result Bool := do
@@ -3859,7 +3859,7 @@ def core.find.word_finds
   else core.find.word_finds_loop row.words word 0#usize
 
 /-- [kit_core::core::find::all_find]: loop body 0:
-    Source: 'src/core/find.rs', lines 71:4-80:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 71:4-80:1
     Visibility: public -/
 @[rust_loop_body]
 def core.find.all_find_loop.body
@@ -3888,7 +3888,7 @@ def core.find.all_find_loop.body
   else ok (done true)
 
 /-- [kit_core::core::find::all_find]: loop 0:
-    Source: 'src/core/find.rs', lines 71:4-80:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 71:4-80:1
     Visibility: public -/
 @[rust_loop]
 def core.find.all_find_loop
@@ -3901,7 +3901,7 @@ def core.find.all_find_loop
     i
 
 /-- [kit_core::core::find::all_find]:
-    Source: 'src/core/find.rs', lines 69:0-80:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 69:0-80:1
     Visibility: public -/
 @[reducible]
 def core.find.all_find
@@ -3911,7 +3911,7 @@ def core.find.all_find
   core.find.all_find_loop row words 0#usize
 
 /-- [kit_core::core::find::Ask]
-    Source: 'src/core/find.rs', lines 42:0-49:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 42:0-49:1
     Visibility: public -/
 structure core.find.Ask where
   words : Slice (alloc.vec.Vec Std.U32)
@@ -3919,7 +3919,7 @@ structure core.find.Ask where
   keep : Option core.ids.RowId
 
 /-- [kit_core::core::find::is_shown]:
-    Source: 'src/core/find.rs', lines 109:0-118:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 109:0-118:1
     Visibility: public -/
 def core.find.is_shown
   (row : core.find.Row) (ask : core.find.Ask) : Result Bool := do
@@ -3940,7 +3940,7 @@ def core.find.is_shown
     else ok false
 
 /-- [kit_core::core::find::sift]: loop body 0:
-    Source: 'src/core/find.rs', lines 150:4-159:5
+    Source: 'ui/kit-core/src/core/find.rs', lines 150:4-159:5
     Visibility: public -/
 @[rust_loop_body]
 def core.find.sift_loop.body
@@ -3977,7 +3977,7 @@ def core.find.sift_loop.body
   else ok (done (shown, rows))
 
 /-- [kit_core::core::find::sift]: loop 0:
-    Source: 'src/core/find.rs', lines 150:4-159:5
+    Source: 'ui/kit-core/src/core/find.rs', lines 150:4-159:5
     Visibility: public -/
 @[rust_loop]
 def core.find.sift_loop
@@ -3992,7 +3992,7 @@ def core.find.sift_loop
     (rows, shown, i)
 
 /-- [kit_core::core::find::sift]:
-    Source: 'src/core/find.rs', lines 147:0-161:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 147:0-161:1
     Visibility: public -/
 @[reducible]
 def core.find.sift
@@ -4002,7 +4002,7 @@ def core.find.sift
   core.find.sift_loop rows ask.words ask.only ask.keep 0#usize 0#usize
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::selected_hidden]:
-    Source: 'src/core/engine/focus.rs', lines 183:4-194:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 183:4-194:5 -/
 def core.engine.focus.Engine.selected_hidden
   (self : core.engine.Engine) : Result Bool := do
   match self.selected with
@@ -4021,7 +4021,7 @@ def core.engine.focus.Engine.selected_hidden
       | some r => ok r.hidden
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::sift]:
-    Source: 'src/core/engine/search.rs', lines 40:4-90:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 40:4-90:5 -/
 def core.engine.search.Engine.sift
   (self : core.engine.Engine) (quiet : Bool) :
   Result (Std.Usize × core.engine.Engine)
@@ -4544,7 +4544,7 @@ def core.engine.search.Engine.sift
           ok (shown, self3)
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::pick_row]:
-    Source: 'src/core/engine/search.rs', lines 133:4-167:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 133:4-167:5 -/
 def core.engine.search.Engine.pick_row
   (self : core.engine.Engine) (row : core.ids.RowId)
   («to» : core.engine.Focus) :
@@ -4671,7 +4671,7 @@ def core.engine.search.Engine.pick_row
       row)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::row_id]:
-    Source: 'src/core/engine/focus.rs', lines 333:4-341:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 333:4-341:5 -/
 def core.engine.focus.Engine.row_id
   (self : core.engine.Engine) (place : Option Std.Usize) :
   Result (Option core.ids.RowId)
@@ -4688,7 +4688,7 @@ def core.engine.focus.Engine.row_id
     | some r => ok (some r.id)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::first_row]: loop body 0:
-    Source: 'src/core/engine/focus.rs', lines 171:8-180:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 171:8-180:5
     Visibility: public -/
 @[rust_loop_body]
 def core.engine.focus.Engine.first_row_loop.body
@@ -4715,7 +4715,7 @@ def core.engine.focus.Engine.first_row_loop.body
   else ok (done none)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::first_row]: loop 0:
-    Source: 'src/core/engine/focus.rs', lines 171:8-180:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 171:8-180:5
     Visibility: public -/
 @[rust_loop]
 def core.engine.focus.Engine.first_row_loop
@@ -4725,7 +4725,7 @@ def core.engine.focus.Engine.first_row_loop
     i
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::first_row]:
-    Source: 'src/core/engine/focus.rs', lines 169:4-180:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 169:4-180:5
     Visibility: public -/
 @[reducible]
 def core.engine.focus.Engine.first_row
@@ -4733,7 +4733,7 @@ def core.engine.focus.Engine.first_row
   core.engine.focus.Engine.first_row_loop self 0#usize
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::search_now]:
-    Source: 'src/core/engine/search.rs', lines 294:4-316:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 294:4-316:5 -/
 def core.engine.search.Engine.search_now
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (shown, self1) ← core.engine.search.Engine.sift self false
@@ -4950,7 +4950,7 @@ def core.engine.search.Engine.search_now
       ok { self3 with memory := { self3.memory with stays := self3.selected } }
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::caret_again]:
-    Source: 'src/core/engine/focus.rs', lines 392:4-397:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 392:4-397:5 -/
 def core.engine.focus.Engine.caret_again
   (self : core.engine.Engine) : Result core.text.Selection := do
   match self.search_before with
@@ -4968,7 +4968,7 @@ def core.engine.focus.Engine.caret_again
          core.text.Selection.at i
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::mark_search]:
-    Source: 'src/core/engine/focus.rs', lines 251:4-257:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 251:4-257:5 -/
 def core.engine.focus.Engine.mark_search
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b ←
@@ -4987,7 +4987,7 @@ def core.engine.focus.Engine.mark_search
       ok { self with focus := core.engine.Focus.Search, search_chosen := s }
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::search_home]:
-    Source: 'src/core/engine/search.rs', lines 260:4-272:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 260:4-272:5 -/
 def core.engine.search.Engine.search_home
   (self : core.engine.Engine) (lost : Option core.say.Left) :
   Result core.engine.Engine
@@ -5015,7 +5015,7 @@ def core.engine.search.Engine.search_home
   else core.engine.search.Engine.search_now self2
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::look_up]:
-    Source: 'src/core/engine/search.rs', lines 246:4-257:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 246:4-257:5 -/
 def core.engine.search.Engine.look_up
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b ←
@@ -5037,7 +5037,7 @@ def core.engine.search.Engine.look_up
       { self with memory := { self.memory with stays := none } } none
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::owner_of]:
-    Source: 'src/core/engine/focus.rs', lines 116:4-121:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 116:4-121:5 -/
 def core.engine.focus.Engine.owner_of
   (self : core.engine.Engine) (zone : core.field.Zone) :
   Result core.memory.Owner
@@ -5048,7 +5048,7 @@ def core.engine.focus.Engine.owner_of
   | core.field.Zone.Question => ok (core.memory.Owner.Question self.state)
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::judges]:
-    Source: 'src/core/field.rs', lines 586:4-588:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 586:4-588:5
     Visibility: public -/
 def core.field.Control.judges (self : core.field.Control) : Result Bool := do
   match self with
@@ -5062,7 +5062,7 @@ def core.field.Control.judges (self : core.field.Control) : Result Bool := do
   | core.field.Control.Own _ _ _ _ _ => ok false
 
 /-- [kit_core::core::field::part_limit]:
-    Source: 'src/core/field.rs', lines 277:0-279:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 277:0-279:1
     Visibility: public -/
 def core.field.part_limit (i : Std.Usize) : Result Std.U32 := do
   if i < 4#usize
@@ -5070,7 +5070,7 @@ def core.field.part_limit (i : Std.Usize) : Result Std.U32 := do
   else ok 32#u32
 
 /-- [kit_core::core::field::wrong_part]: loop body 0:
-    Source: 'src/core/field.rs', lines 284:4-292:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 284:4-292:1
     Visibility: public -/
 @[rust_loop_body]
 def core.field.wrong_part_loop.body
@@ -5098,7 +5098,7 @@ def core.field.wrong_part_loop.body
   else ok (done none)
 
 /-- [kit_core::core::field::wrong_part]: loop 0:
-    Source: 'src/core/field.rs', lines 284:4-292:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 284:4-292:1
     Visibility: public -/
 @[rust_loop]
 def core.field.wrong_part_loop
@@ -5110,7 +5110,7 @@ def core.field.wrong_part_loop
     i
 
 /-- [kit_core::core::field::wrong_part]:
-    Source: 'src/core/field.rs', lines 282:0-292:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 282:0-292:1
     Visibility: public -/
 @[reducible]
 def core.field.wrong_part
@@ -5118,7 +5118,7 @@ def core.field.wrong_part
   core.field.wrong_part_loop parts 0#usize
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::wrong]:
-    Source: 'src/core/field.rs', lines 572:4-583:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 572:4-583:5
     Visibility: public -/
 def core.field.Control.wrong (self : core.field.Control) : Result Bool := do
   match self with
@@ -5139,7 +5139,7 @@ def core.field.Control.wrong (self : core.field.Control) : Result Bool := do
   | core.field.Control.Own _ _ _ _ _ => ok false
 
 /-- [kit_core::core::field::{kit_core::core::field::Field}::wrong]:
-    Source: 'src/core/field.rs', lines 968:4-974:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 968:4-974:5
     Visibility: public -/
 def core.field.Field.wrong (self : core.field.Field) : Result Bool := do
   let b ← core.field.Control.judges self.control
@@ -5148,14 +5148,14 @@ def core.field.Field.wrong (self : core.field.Field) : Result Bool := do
   else ok self.marked_wrong
 
 /-- [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::FieldId}::clone]:
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 20:0-23:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 20:0-23:1
     Visibility: public -/
 def core.ids.FieldId.Insts.CoreCloneClone.clone
   (self : core.ids.FieldId) : Result core.ids.FieldId := do
   ok self
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::FieldId}]
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 20:0-23:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 20:0-23:1 -/
 @[reducible]
 def core.ids.FieldId.Insts.CoreCloneClone : core.clone.Clone core.ids.FieldId
   := {
@@ -5163,7 +5163,7 @@ def core.ids.FieldId.Insts.CoreCloneClone : core.clone.Clone core.ids.FieldId
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::Copy for kit_core::core::ids::FieldId}]
-    Source: 'src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 20:0-23:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 20:0-23:1 -/
 @[reducible]
 def core.ids.FieldId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.FieldId
   := {
@@ -5171,7 +5171,7 @@ def core.ids.FieldId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.FieldId
 }
 
 /-- [kit_core::core::engine::edit::shown_kind]:
-    Source: 'src/core/engine/edit.rs', lines 472:0-477:1 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 472:0-477:1 -/
 def core.engine.edit.shown_kind
   (value : core.field.Value) : Result (Option core.ids.KindId) := do
   match value with
@@ -5190,7 +5190,7 @@ def core.engine.edit.shown_kind
   | core.field.Value.Own _ => ok none
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::commit_from]:
-    Source: 'src/core/engine/edit.rs', lines 220:4-261:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 220:4-261:5 -/
 def core.engine.edit.Engine.commit_from
   (self : core.engine.Engine) (place : Std.Usize)
   (before : Option core.field.Value) :
@@ -5287,7 +5287,7 @@ def core.engine.edit.Engine.commit_from
           (core.input.Effect.Save f.id value)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::save]:
-    Source: 'src/core/engine/edit.rs', lines 188:4-210:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 188:4-210:5 -/
 def core.engine.edit.Engine.save
   (self : core.engine.Engine) : Result core.engine.Engine := do
   match self.field with
@@ -5365,7 +5365,7 @@ def core.engine.edit.Engine.save
               { self with edit := none, todo := t } place (some before)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::zone_at]:
-    Source: 'src/core/engine/edit.rs', lines 180:4-185:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 180:4-185:5 -/
 def core.engine.edit.Engine.zone_at
   (self : core.engine.Engine) (place : Std.Usize) :
   Result (Option core.field.Zone)
@@ -5379,7 +5379,7 @@ def core.engine.edit.Engine.zone_at
   | some f => ok (some f.zone)
 
 /-- [kit_core::core::field::{kit_core::core::field::Field}::last_good]:
-    Source: 'src/core/field.rs', lines 952:4-957:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 952:4-957:5
     Visibility: public -/
 def core.field.Field.last_good
   (self : core.field.Field) : Result core.field.Value := do
@@ -5388,7 +5388,7 @@ def core.field.Field.last_good
   | some good => core.field.Value.Insts.CoreCloneClone.clone good
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::is_switch]:
-    Source: 'src/core/field.rs', lines 591:4-593:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 591:4-593:5
     Visibility: public -/
 def core.field.Control.is_switch
   (self : core.field.Control) : Result Bool := do
@@ -5403,7 +5403,7 @@ def core.field.Control.is_switch
   | core.field.Control.Own _ _ _ _ _ => ok false
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::busy_place]: loop body 0:
-    Source: 'src/core/memory.rs', lines 349:8-358:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 349:8-358:5
     Visibility: public -/
 @[rust_loop_body]
 def core.memory.Memory.busy_place_loop.body
@@ -5439,7 +5439,7 @@ def core.memory.Memory.busy_place_loop.body
   else ok (done none)
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::busy_place]: loop 0:
-    Source: 'src/core/memory.rs', lines 349:8-358:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 349:8-358:5
     Visibility: public -/
 @[rust_loop]
 def core.memory.Memory.busy_place_loop
@@ -5452,7 +5452,7 @@ def core.memory.Memory.busy_place_loop
     i
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::busy_place]:
-    Source: 'src/core/memory.rs', lines 347:4-358:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 347:4-358:5
     Visibility: public -/
 @[reducible]
 def core.memory.Memory.busy_place
@@ -5463,7 +5463,7 @@ def core.memory.Memory.busy_place
   core.memory.Memory.busy_place_loop self owner field 0#usize
 
 /-- Trait implementation: [kit_core::core::field::{impl core::cmp::PartialEq<kit_core::core::field::Zone> for kit_core::core::field::Zone}]
-    Source: 'src/core/field.rs', lines 873:22-873:31 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 873:22-873:31 -/
 @[reducible]
 impl_def core.field.Zone.Insts.CoreCmpPartialEqZone : core.cmp.PartialEq
   core.field.Zone core.field.Zone := {
@@ -5473,7 +5473,7 @@ impl_def core.field.Zone.Insts.CoreCmpPartialEqZone : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::is_ready]:
-    Source: 'src/core/engine/focus.rs', lines 85:4-102:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 85:4-102:5
     Visibility: public -/
 def core.engine.focus.Engine.is_ready
   (self : core.engine.Engine) (place : Std.Usize) : Result Bool := do
@@ -5502,7 +5502,7 @@ def core.engine.focus.Engine.is_ready
       else ok true
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::clear_word]:
-    Source: 'src/core/engine/edit.rs', lines 76:4-80:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 76:4-80:5 -/
 def core.engine.edit.Engine.clear_word
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let o ← core.engine.edit.Engine.left_word self
@@ -5512,7 +5512,7 @@ def core.engine.edit.Engine.clear_word
   else ok self
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::enter]:
-    Source: 'src/core/engine/edit.rs', lines 45:4-73:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 45:4-73:5 -/
 def core.engine.edit.Engine.enter
   (self : core.engine.Engine) (place : Std.Usize) :
   Result (Bool × core.engine.Engine)
@@ -5575,7 +5575,7 @@ def core.engine.edit.Engine.enter
   else ok (false, self)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::value_at]:
-    Source: 'src/core/engine/edit.rs', lines 15:4-20:5
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 15:4-20:5
     Visibility: public -/
 def core.engine.edit.Engine.value_at
   (self : core.engine.Engine) (place : Std.Usize) :
@@ -5591,7 +5591,7 @@ def core.engine.edit.Engine.value_at
               ok (some v)
 
 /-- [kit_core::core::view::{impl core::cmp::PartialEq<kit_core::core::view::Shape> for kit_core::core::view::Shape}::eq]:
-    Source: 'src/core/view.rs', lines 200:9-200:18
+    Source: 'ui/kit-core/src/core/view.rs', lines 200:9-200:18
     Visibility: public -/
 def core.view.Shape.Insts.CoreCmpPartialEqShape.eq
   (self : core.view.Shape) (other : core.view.Shape) : Result Bool := do
@@ -5600,7 +5600,7 @@ def core.view.Shape.Insts.CoreCmpPartialEqShape.eq
   ok (self1 = other1)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fold]:
-    Source: 'src/core/engine/draw.rs', lines 413:4-420:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 413:4-420:5 -/
 def core.engine.draw.Engine.fold
   (self : core.engine.Engine) (shut : Bool) : Result core.engine.Engine := do
   let can ←
@@ -5622,28 +5622,28 @@ def core.engine.draw.Engine.fold
   else ok self
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Tab}::clone]:
-    Source: 'src/core/view.rs', lines 125:9-125:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 125:9-125:14
     Visibility: public -/
 def core.view.Tab.Insts.CoreCloneClone.clone
   (self : core.view.Tab) : Result core.view.Tab := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Tab}]
-    Source: 'src/core/view.rs', lines 125:9-125:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 125:9-125:14 -/
 @[reducible]
 def core.view.Tab.Insts.CoreCloneClone : core.clone.Clone core.view.Tab := {
   clone := core.view.Tab.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Tab}]
-    Source: 'src/core/view.rs', lines 125:16-125:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 125:16-125:20 -/
 @[reducible]
 def core.view.Tab.Insts.CoreMarkerCopy : core.marker.Copy core.view.Tab := {
   cloneInst := core.view.Tab.Insts.CoreCloneClone
 }
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::cmp::PartialEq<kit_core::core::engine::Focus> for kit_core::core::engine::Focus}]
-    Source: 'src/core/engine/mod.rs', lines 46:22-46:31 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 46:22-46:31 -/
 @[reducible]
 impl_def core.engine.Focus.Insts.CoreCmpPartialEqFocus : core.cmp.PartialEq
   core.engine.Focus core.engine.Focus := {
@@ -5653,13 +5653,13 @@ impl_def core.engine.Focus.Insts.CoreCmpPartialEqFocus : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::focus_list]:
-    Source: 'src/core/engine/focus.rs', lines 309:4-313:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 309:4-313:5 -/
 def core.engine.focus.Engine.focus_list
   (self : core.engine.Engine) : Result core.engine.Engine := do
   ok { self with focus := core.engine.Focus.List, field := none, edit := none }
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::say_why]:
-    Source: 'src/core/engine/command.rs', lines 153:4-157:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 153:4-157:5 -/
 def core.engine.command.Engine.say_why
   (self : core.engine.Engine) (why : Option core.ids.Label) :
   Result core.engine.Engine
@@ -5670,7 +5670,7 @@ def core.engine.command.Engine.say_why
     core.engine.draw.Engine.say self (core.say.Say.Own why1) core.say.Tone.Why
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::open_tab]:
-    Source: 'src/core/engine/command.rs', lines 472:4-504:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 472:4-504:5 -/
 def core.engine.command.Engine.open_tab
   (self : core.engine.Engine) (place : Std.Usize) :
   Result core.engine.Engine
@@ -5772,7 +5772,7 @@ def core.engine.command.Engine.open_tab
         core.engine.draw.Engine.go self2 (core.view.Goto.State state)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::has_good_news]:
-    Source: 'src/core/engine/act.rs', lines 328:4-333:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 328:4-333:5 -/
 def core.engine.act.Engine.has_good_news
   (self : core.engine.Engine) : Result Bool := do
   match self.word with
@@ -5781,7 +5781,7 @@ def core.engine.act.Engine.has_good_news
     core.say.Tone.Insts.CoreCmpPartialEqTone.eq w.tone core.say.Tone.Ok
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_command]:
-    Source: 'src/core/engine/act.rs', lines 308:4-325:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 308:4-325:5 -/
 def core.engine.act.Engine.follow_command
   (self : core.engine.Engine) (new : core.view.Command) (bar : Bool) :
   Result core.engine.Engine
@@ -5828,7 +5828,7 @@ def core.engine.act.Engine.follow_command
   else ok self
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_commands]: loop body 0:
-    Source: 'src/core/engine/act.rs', lines 299:8-304:9 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 299:8-304:9 -/
 @[rust_loop_body]
 def core.engine.act.Engine.follow_commands_loop.body
   (new : Slice core.view.Command) (bar : Bool) (self : core.engine.Engine)
@@ -5850,7 +5850,7 @@ def core.engine.act.Engine.follow_commands_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_commands]: loop 0:
-    Source: 'src/core/engine/act.rs', lines 299:8-304:9 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 299:8-304:9 -/
 @[rust_loop]
 def core.engine.act.Engine.follow_commands_loop
   (self : core.engine.Engine) (new : Slice core.view.Command) (bar : Bool)
@@ -5863,7 +5863,7 @@ def core.engine.act.Engine.follow_commands_loop
     (self, i)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_commands]:
-    Source: 'src/core/engine/act.rs', lines 297:4-305:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 297:4-305:5 -/
 @[reducible]
 def core.engine.act.Engine.follow_commands
   (self : core.engine.Engine) (new : Slice core.view.Command) (bar : Bool) :
@@ -5872,7 +5872,7 @@ def core.engine.act.Engine.follow_commands
   core.engine.act.Engine.follow_commands_loop self new bar 0#usize
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::value]: loop body 0:
-    Source: 'src/core/memory.rs', lines 246:8-255:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 246:8-255:5
     Visibility: public -/
 @[rust_loop_body]
 def core.memory.Memory.value_loop.body
@@ -5910,7 +5910,7 @@ def core.memory.Memory.value_loop.body
   else ok (done none)
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::value]: loop 0:
-    Source: 'src/core/memory.rs', lines 246:8-255:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 246:8-255:5
     Visibility: public -/
 @[rust_loop]
 def core.memory.Memory.value_loop
@@ -5923,7 +5923,7 @@ def core.memory.Memory.value_loop
     i
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::value]:
-    Source: 'src/core/memory.rs', lines 244:4-255:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 244:4-255:5
     Visibility: public -/
 @[reducible]
 def core.memory.Memory.value
@@ -5934,7 +5934,7 @@ def core.memory.Memory.value
   core.memory.Memory.value_loop self owner field 0#usize
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_field]:
-    Source: 'src/core/engine/act.rs', lines 276:4-294:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 276:4-294:5 -/
 def core.engine.act.Engine.follow_field
   (self : core.engine.Engine) (place : Std.Usize) (new : core.field.Field) :
   Result (core.engine.Engine × core.field.Field)
@@ -5987,7 +5987,7 @@ def core.engine.act.Engine.follow_field
         ok ({ self with view := { self.view with fields := v } }, new1)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_fields]: loop body 0:
-    Source: 'src/core/engine/act.rs', lines 263:8-272:9 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 263:8-272:9 -/
 @[rust_loop_body]
 def core.engine.act.Engine.follow_fields_loop.body
   (self : core.engine.Engine) (new : alloc.vec.Vec core.field.Field)
@@ -6037,7 +6037,7 @@ def core.engine.act.Engine.follow_fields_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_fields]: loop 0:
-    Source: 'src/core/engine/act.rs', lines 263:8-272:9 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 263:8-272:9 -/
 @[rust_loop]
 def core.engine.act.Engine.follow_fields_loop
   (self : core.engine.Engine) (new : alloc.vec.Vec core.field.Field)
@@ -6050,7 +6050,7 @@ def core.engine.act.Engine.follow_fields_loop
     (self, new, i)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_fields]:
-    Source: 'src/core/engine/act.rs', lines 261:4-273:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 261:4-273:5 -/
 @[reducible]
 def core.engine.act.Engine.follow_fields
   (self : core.engine.Engine) (new : alloc.vec.Vec core.field.Field) :
@@ -6059,7 +6059,7 @@ def core.engine.act.Engine.follow_fields
   core.engine.act.Engine.follow_fields_loop self new 0#usize
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_row]:
-    Source: 'src/core/engine/act.rs', lines 247:4-257:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 247:4-257:5 -/
 def core.engine.act.Engine.follow_row
   (self : core.engine.Engine) (new : core.find.Row) :
   Result (core.engine.Engine × core.find.Row)
@@ -6085,7 +6085,7 @@ def core.engine.act.Engine.follow_row
       ok ({ self with view := { self.view with rows := v } }, new1)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_rows]: loop body 0:
-    Source: 'src/core/engine/act.rs', lines 238:8-243:9 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 238:8-243:9 -/
 @[rust_loop_body]
 def core.engine.act.Engine.follow_rows_loop.body
   (self : core.engine.Engine) (new : alloc.vec.Vec core.find.Row)
@@ -6117,7 +6117,7 @@ def core.engine.act.Engine.follow_rows_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_rows]: loop 0:
-    Source: 'src/core/engine/act.rs', lines 238:8-243:9 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 238:8-243:9 -/
 @[rust_loop]
 def core.engine.act.Engine.follow_rows_loop
   (self : core.engine.Engine) (new : alloc.vec.Vec core.find.Row)
@@ -6130,7 +6130,7 @@ def core.engine.act.Engine.follow_rows_loop
     (self, new, i)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow_rows]:
-    Source: 'src/core/engine/act.rs', lines 236:4-244:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 236:4-244:5 -/
 @[reducible]
 def core.engine.act.Engine.follow_rows
   (self : core.engine.Engine) (new : alloc.vec.Vec core.find.Row) :
@@ -6139,7 +6139,7 @@ def core.engine.act.Engine.follow_rows
   core.engine.act.Engine.follow_rows_loop self new 0#usize
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::follow]:
-    Source: 'src/core/engine/act.rs', lines 220:4-233:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 220:4-233:5 -/
 def core.engine.act.Engine.follow
   (self : core.engine.Engine) (new : core.view.View) (bar : Bool) :
   Result core.engine.Engine
@@ -6164,7 +6164,7 @@ def core.engine.act.Engine.follow
   else ok self3
 
 /-- [kit_core::core::find::show_all]: loop body 0:
-    Source: 'src/core/find.rs', lines 123:4-129:5
+    Source: 'ui/kit-core/src/core/find.rs', lines 123:4-129:5
     Visibility: public -/
 @[rust_loop_body]
 def core.find.show_all_loop.body
@@ -6188,7 +6188,7 @@ def core.find.show_all_loop.body
   else ok (done rows)
 
 /-- [kit_core::core::find::show_all]: loop 0:
-    Source: 'src/core/find.rs', lines 123:4-129:5
+    Source: 'ui/kit-core/src/core/find.rs', lines 123:4-129:5
     Visibility: public -/
 @[rust_loop]
 def core.find.show_all_loop
@@ -6200,7 +6200,7 @@ def core.find.show_all_loop
     (rows, i)
 
 /-- [kit_core::core::find::show_all]:
-    Source: 'src/core/find.rs', lines 121:0-130:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 121:0-130:1
     Visibility: public -/
 @[reducible]
 def core.find.show_all
@@ -6208,7 +6208,7 @@ def core.find.show_all
   core.find.show_all_loop rows 0#usize
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::new_rows]:
-    Source: 'src/core/engine/act.rs', lines 206:4-215:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 206:4-215:5 -/
 def core.engine.act.Engine.new_rows
   (self : core.engine.Engine) (rows : alloc.vec.Vec core.find.Row) :
   Result core.engine.Engine
@@ -6234,7 +6234,7 @@ def core.engine.act.Engine.new_rows
   ok self1
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::is_service]:
-    Source: 'src/core/engine/act.rs', lines 174:4-179:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 174:4-179:5 -/
 def core.engine.act.Engine.is_service
   (self : core.engine.Engine) (state : core.ids.StateId) : Result Bool := do
   let o ← core.view.Panel.facts self.panel state
@@ -6243,7 +6243,7 @@ def core.engine.act.Engine.is_service
   | some f => ok f.service
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::settle]:
-    Source: 'src/core/engine/act.rs', lines 141:4-171:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 141:4-171:5 -/
 def core.engine.act.Engine.settle
   (self : core.engine.Engine) (say : Option core.say.Say)
   (rest : Option core.ids.Label) :
@@ -6335,7 +6335,7 @@ def core.engine.act.Engine.settle
       } say1 core.say.Tone.Ok
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::new]:
-    Source: 'src/core/memory.rs', lines 217:4-241:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 217:4-241:5
     Visibility: public -/
 def core.memory.Memory.new : Result core.memory.Memory := do
   ok
@@ -6360,7 +6360,7 @@ def core.memory.Memory.new : Result core.memory.Memory := do
     }
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::reset]:
-    Source: 'src/core/engine/act.rs', lines 128:4-137:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 128:4-137:5 -/
 def core.engine.act.Engine.reset
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let m ← core.memory.Memory.new
@@ -6379,7 +6379,7 @@ def core.engine.act.Engine.reset
     }
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::put_marker]:
-    Source: 'src/core/engine/act.rs', lines 118:4-125:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 118:4-125:5 -/
 def core.engine.act.Engine.put_marker
   (self : core.engine.Engine) (place : Std.Usize) :
   Result core.engine.Engine
@@ -6402,7 +6402,7 @@ def core.engine.act.Engine.put_marker
   core.engine.focus.Engine.focus_field self1 (some place)
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::act]:
-    Source: 'src/core/engine/act.rs', lines 13:4-114:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 13:4-114:5 -/
 def core.engine.act.Engine.act
   (self : core.engine.Engine) (act : core.input.Act) :
   Result core.engine.Engine
@@ -6609,7 +6609,7 @@ def core.engine.act.Engine.act
   | core.input.Act.Reset => core.engine.act.Engine.reset self
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::lend]:
-    Source: 'src/core/engine/draw.rs', lines 281:4-292:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 281:4-292:5 -/
 def core.engine.draw.Engine.lend
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b := core.option.Option.is_some self.view.countdown
@@ -6646,7 +6646,7 @@ def core.engine.draw.Engine.lend
         }
 
 /-- [kit_core::core::engine::act::{kit_core::core::engine::Engine}::lay_over]:
-    Source: 'src/core/engine/act.rs', lines 183:4-203:5 -/
+    Source: 'ui/kit-core/src/core/engine/act.rs', lines 183:4-203:5 -/
 def core.engine.act.Engine.lay_over
   (self : core.engine.Engine) (state : core.ids.StateId)
   (service : core.view.Service) :
@@ -6698,7 +6698,7 @@ def core.engine.act.Engine.lay_over
     (core.input.Effect.LaidOver state)
 
 /-- [kit_core::core::engine::clock::Due]
-    Source: 'src/core/engine/clock.rs', lines 10:0-19:1 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 10:0-19:1 -/
 @[discriminant isize]
 inductive core.engine.clock.Due where
 | Begun : core.engine.clock.Due
@@ -6707,14 +6707,14 @@ inductive core.engine.clock.Due where
 | Second : core.engine.clock.Due
 
 /-- [kit_core::core::engine::clock::{impl core::clone::Clone for kit_core::core::engine::clock::Due}::clone]:
-    Source: 'src/core/engine/clock.rs', lines 9:9-9:14
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 9:9-9:14
     Visibility: public -/
 def core.engine.clock.Due.Insts.CoreCloneClone.clone
   (self : core.engine.clock.Due) : Result core.engine.clock.Due := do
   ok self
 
 /-- Trait implementation: [kit_core::core::engine::clock::{impl core::clone::Clone for kit_core::core::engine::clock::Due}]
-    Source: 'src/core/engine/clock.rs', lines 9:9-9:14 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 9:9-9:14 -/
 @[reducible]
 def core.engine.clock.Due.Insts.CoreCloneClone : core.clone.Clone
   core.engine.clock.Due := {
@@ -6722,7 +6722,7 @@ def core.engine.clock.Due.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::engine::clock::{impl core::marker::Copy for kit_core::core::engine::clock::Due}]
-    Source: 'src/core/engine/clock.rs', lines 9:16-9:20 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 9:16-9:20 -/
 @[reducible]
 def core.engine.clock.Due.Insts.CoreMarkerCopy : core.marker.Copy
   core.engine.clock.Due := {
@@ -6730,7 +6730,7 @@ def core.engine.clock.Due.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [kit_core::core::engine::clock::{impl core::cmp::PartialEq<kit_core::core::engine::clock::Due> for kit_core::core::engine::clock::Due}::eq]:
-    Source: 'src/core/engine/clock.rs', lines 9:22-9:31
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 9:22-9:31
     Visibility: public -/
 def core.engine.clock.Due.Insts.CoreCmpPartialEqDue.eq
   (self : core.engine.clock.Due) (other : core.engine.clock.Due) :
@@ -6754,7 +6754,7 @@ def core.engine.clock.Due.Insts.CoreCmpPartialEqDue.eq
   else ok false
 
 /-- Trait implementation: [kit_core::core::engine::clock::{impl core::cmp::PartialEq<kit_core::core::engine::clock::Due> for kit_core::core::engine::clock::Due}]
-    Source: 'src/core/engine/clock.rs', lines 9:22-9:31 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 9:22-9:31 -/
 @[reducible]
 impl_def core.engine.clock.Due.Insts.CoreCmpPartialEqDue : core.cmp.PartialEq
   core.engine.clock.Due core.engine.clock.Due := {
@@ -6764,21 +6764,21 @@ impl_def core.engine.clock.Due.Insts.CoreCmpPartialEqDue : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [kit_core::core::engine::clock::{impl core::marker::StructuralPartialEq for kit_core::core::engine::clock::Due}]
-    Source: 'src/core/engine/clock.rs', lines 9:22-9:31 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 9:22-9:31 -/
 @[reducible]
 def core.engine.clock.Due.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.engine.clock.Due := {
 }
 
 /-- [kit_core::core::engine::clock::{impl core::cmp::Eq for kit_core::core::engine::clock::Due}::assert_fields_are_eq]:
-    Source: 'src/core/engine/clock.rs', lines 9:33-9:35
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 9:33-9:35
     Visibility: public -/
 def core.engine.clock.Due.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.engine.clock.Due) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::engine::clock::{impl core::cmp::Eq for kit_core::core::engine::clock::Due}]
-    Source: 'src/core/engine/clock.rs', lines 9:33-9:35 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 9:33-9:35 -/
 @[reducible]
 def core.engine.clock.Due.Insts.CoreCmpEq : core.cmp.Eq core.engine.clock.Due
   := {
@@ -6788,7 +6788,7 @@ def core.engine.clock.Due.Insts.CoreCmpEq : core.cmp.Eq core.engine.clock.Due
 }
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::alt]:
-    Source: 'src/core/engine/clock.rs', lines 23:4-29:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 23:4-29:5 -/
 def core.engine.clock.Engine.alt
   (self : core.engine.Engine) (down : Bool) : Result core.engine.Engine := do
   if down
@@ -6800,12 +6800,12 @@ def core.engine.clock.Engine.alt
   else ok { self with alt_since := none }
 
 /-- [kit_core::core::engine::ALT_MS]
-    Source: 'src/core/engine/mod.rs', lines 41:0-41:28
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 41:0-41:28
     Visibility: public -/
 @[global_simps, irreducible] def core.engine.ALT_MS : Std.U64 := 250#u64
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::keys_are_lit]:
-    Source: 'src/core/engine/clock.rs', lines 32:4-37:5
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 32:4-37:5
     Visibility: public -/
 def core.engine.clock.Engine.keys_are_lit
   (self : core.engine.Engine) : Result Bool := do
@@ -6816,7 +6816,7 @@ def core.engine.clock.Engine.keys_are_lit
     ok (self.now >= i)
 
 /-- [kit_core::core::engine::clock::first_begun]: loop body 0:
-    Source: 'src/core/engine/clock.rs', lines 297:4-308:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 297:4-308:5 -/
 @[rust_loop_body]
 def core.engine.clock.first_begun_loop.body
   (busy : Slice core.memory.OnItsWay) (best : Option Std.U64) (i : Std.Usize) :
@@ -6847,7 +6847,7 @@ def core.engine.clock.first_begun_loop.body
   else ok (done best)
 
 /-- [kit_core::core::engine::clock::first_begun]: loop 0:
-    Source: 'src/core/engine/clock.rs', lines 297:4-308:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 297:4-308:5 -/
 @[rust_loop]
 def core.engine.clock.first_begun_loop
   (busy : Slice core.memory.OnItsWay) (best : Option Std.U64) (i : Std.Usize) :
@@ -6858,14 +6858,14 @@ def core.engine.clock.first_begun_loop
     (best, i)
 
 /-- [kit_core::core::engine::clock::first_begun]:
-    Source: 'src/core/engine/clock.rs', lines 294:0-310:1 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 294:0-310:1 -/
 @[reducible]
 def core.engine.clock.first_begun
   (busy : Slice core.memory.OnItsWay) : Result (Option Std.U64) := do
   core.engine.clock.first_begun_loop busy none 0#usize
 
 /-- [kit_core::core::engine::clock::first_done]: loop body 0:
-    Source: 'src/core/engine/clock.rs', lines 277:4-289:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 277:4-289:5 -/
 @[rust_loop_body]
 def core.engine.clock.first_done_loop.body
   (busy : Slice core.memory.OnItsWay) (best : Option (Std.U64 × Std.Usize))
@@ -6906,7 +6906,7 @@ def core.engine.clock.first_done_loop.body
   else ok (done best)
 
 /-- [kit_core::core::engine::clock::first_done]: loop 0:
-    Source: 'src/core/engine/clock.rs', lines 277:4-289:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 277:4-289:5 -/
 @[rust_loop]
 def core.engine.clock.first_done_loop
   (busy : Slice core.memory.OnItsWay) (best : Option (Std.U64 × Std.Usize))
@@ -6919,7 +6919,7 @@ def core.engine.clock.first_done_loop
     (best, number, i)
 
 /-- [kit_core::core::engine::clock::first_done]:
-    Source: 'src/core/engine/clock.rs', lines 273:0-291:1 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 273:0-291:1 -/
 @[reducible]
 def core.engine.clock.first_done
   (busy : Slice core.memory.OnItsWay) :
@@ -6928,7 +6928,7 @@ def core.engine.clock.first_done
   core.engine.clock.first_done_loop busy none 0#u64 0#usize
 
 /-- [kit_core::core::engine::clock::earlier]:
-    Source: 'src/core/engine/clock.rs', lines 264:0-269:1 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 264:0-269:1 -/
 def core.engine.clock.earlier
   (best : Option (Std.U64 × core.engine.clock.Due)) («at» : Std.U64)
   (due : core.engine.clock.Due) :
@@ -6943,7 +6943,7 @@ def core.engine.clock.earlier
     else ok (some («at», due))
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::due]:
-    Source: 'src/core/engine/clock.rs', lines 58:4-78:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 58:4-78:5 -/
 def core.engine.clock.Engine.due
   (self : core.engine.Engine) :
   Result (Option (Std.U64 × core.engine.clock.Due))
@@ -6984,7 +6984,7 @@ def core.engine.clock.Engine.due
     else ok best3
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::next_due]:
-    Source: 'src/core/engine/clock.rs', lines 40:4-55:5
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 40:4-55:5
     Visibility: public -/
 def core.engine.clock.Engine.next_due
   (self : core.engine.Engine) : Result (Option Std.U64) := do
@@ -7009,7 +7009,7 @@ def core.engine.clock.Engine.next_due
                        else ok (some lit)
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::second]:
-    Source: 'src/core/engine/clock.rs', lines 178:4-210:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 178:4-210:5 -/
 def core.engine.clock.Engine.second
   (self : core.engine.Engine) (time : Std.U64) :
   Result (Bool × core.engine.Engine)
@@ -7061,7 +7061,7 @@ def core.engine.clock.Engine.second
       })
 
 /-- [kit_core::core::memory::{kit_core::core::memory::OnItsWay}::none]:
-    Source: 'src/core/memory.rs', lines 93:4-104:5 -/
+    Source: 'ui/kit-core/src/core/memory.rs', lines 93:4-104:5 -/
 def core.memory.OnItsWay.none : Result core.memory.OnItsWay := do
   ok
     {
@@ -7076,7 +7076,7 @@ def core.memory.OnItsWay.none : Result core.memory.OnItsWay := do
     }
 
 /-- [kit_core::core::engine::clock::take_out]: loop body 0:
-    Source: 'src/core/engine/clock.rs', lines 249:4-259:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 249:4-259:5 -/
 @[rust_loop_body]
 def core.engine.clock.take_out_loop.body
   (i : Std.Usize) (busy : alloc.vec.Vec core.memory.OnItsWay)
@@ -7118,7 +7118,7 @@ def core.engine.clock.take_out_loop.body
   else ok (done (taken, busy))
 
 /-- [kit_core::core::engine::clock::take_out]: loop 0:
-    Source: 'src/core/engine/clock.rs', lines 249:4-259:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 249:4-259:5 -/
 @[rust_loop]
 def core.engine.clock.take_out_loop
   (busy : alloc.vec.Vec core.memory.OnItsWay) (i : Std.Usize)
@@ -7133,7 +7133,7 @@ def core.engine.clock.take_out_loop
     (busy, old, taken, j)
 
 /-- [kit_core::core::engine::clock::take_out]:
-    Source: 'src/core/engine/clock.rs', lines 244:0-261:1 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 244:0-261:1 -/
 def core.engine.clock.take_out
   (busy : alloc.vec.Vec core.memory.OnItsWay) (i : Std.Usize) :
   Result ((Option core.memory.OnItsWay) × (alloc.vec.Vec
@@ -7144,7 +7144,7 @@ def core.engine.clock.take_out
   core.engine.clock.take_out_loop busy1 i old none 0#usize
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::owned_field]: loop body 0:
-    Source: 'src/core/engine/clock.rs', lines 143:8-152:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 143:8-152:5 -/
 @[rust_loop_body]
 def core.engine.clock.Engine.owned_field_loop.body
   (self : core.engine.Engine) (owner : core.memory.Owner)
@@ -7179,7 +7179,7 @@ def core.engine.clock.Engine.owned_field_loop.body
   else ok (done none)
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::owned_field]: loop 0:
-    Source: 'src/core/engine/clock.rs', lines 143:8-152:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 143:8-152:5 -/
 @[rust_loop]
 def core.engine.clock.Engine.owned_field_loop
   (self : core.engine.Engine) (owner : core.memory.Owner)
@@ -7191,7 +7191,7 @@ def core.engine.clock.Engine.owned_field_loop
     i
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::owned_field]:
-    Source: 'src/core/engine/clock.rs', lines 141:4-152:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 141:4-152:5 -/
 @[reducible]
 def core.engine.clock.Engine.owned_field
   (self : core.engine.Engine) (owner : core.memory.Owner)
@@ -7201,7 +7201,7 @@ def core.engine.clock.Engine.owned_field
   core.engine.clock.Engine.owned_field_loop self owner id 0#usize
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::end_save]:
-    Source: 'src/core/engine/clock.rs', lines 156:4-174:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 156:4-174:5 -/
 def core.engine.clock.Engine.end_save
   (self : core.engine.Engine) (i : Std.Usize) : Result core.engine.Engine := do
   let (o, v) ← core.engine.clock.take_out self.memory.busy i
@@ -7264,7 +7264,7 @@ def core.engine.clock.Engine.end_save
           b.says core.say.Tone.Ok
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::whose_turn]:
-    Source: 'src/core/engine/clock.rs', lines 221:4-230:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 221:4-230:5 -/
 def core.engine.clock.Engine.whose_turn
   (self : core.engine.Engine) (i : Std.Usize) :
   Result ((Option (core.memory.Owner × core.ids.FieldId)) ×
@@ -7298,7 +7298,7 @@ def core.engine.clock.Engine.whose_turn
         ok (none, { self with memory := { self.memory with busy := v } })
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::begin_save]:
-    Source: 'src/core/engine/clock.rs', lines 128:4-138:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 128:4-138:5 -/
 def core.engine.clock.Engine.begin_save
   (self : core.engine.Engine) (i : Std.Usize) : Result core.engine.Engine := do
   let (o, self1) ← core.engine.clock.Engine.whose_turn self i
@@ -7326,7 +7326,7 @@ def core.engine.clock.Engine.begin_save
         ok { self1 with view := { self1.view with fields := v } }
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::begun]: loop body 0:
-    Source: 'src/core/engine/clock.rs', lines 121:8-124:9 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 121:8-124:9 -/
 @[rust_loop_body]
 def core.engine.clock.Engine.begun_loop.body
   (count : Std.Usize) (self : core.engine.Engine) (i : Std.Usize) :
@@ -7340,7 +7340,7 @@ def core.engine.clock.Engine.begun_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::begun]: loop 0:
-    Source: 'src/core/engine/clock.rs', lines 121:8-124:9 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 121:8-124:9 -/
 @[rust_loop]
 def core.engine.clock.Engine.begun_loop
   (self : core.engine.Engine) (count : Std.Usize) (i : Std.Usize) :
@@ -7352,14 +7352,14 @@ def core.engine.clock.Engine.begun_loop
     (self, i)
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::begun]:
-    Source: 'src/core/engine/clock.rs', lines 118:4-125:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 118:4-125:5 -/
 def core.engine.clock.Engine.begun
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let count := alloc.vec.Vec.len self.memory.busy
   core.engine.clock.Engine.begun_loop self count 0#usize
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::next_until]:
-    Source: 'src/core/engine/clock.rs', lines 88:4-115:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 88:4-115:5 -/
 def core.engine.clock.Engine.next_until
   (self : core.engine.Engine) (time : Std.U64) :
   Result (Bool × core.engine.Engine)
@@ -7406,7 +7406,7 @@ def core.engine.clock.Engine.next_until
       else ok (false, self)
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::until]: loop body 0:
-    Source: 'src/core/engine/clock.rs', lines 83:8-83:38 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 83:8-83:38 -/
 @[rust_loop_body]
 def core.engine.clock.Engine.until_loop.body
   (time : Std.U64) (self : core.engine.Engine) :
@@ -7418,7 +7418,7 @@ def core.engine.clock.Engine.until_loop.body
   else ok (done self1)
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::until]: loop 0:
-    Source: 'src/core/engine/clock.rs', lines 83:8-83:38 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 83:8-83:38 -/
 @[rust_loop]
 def core.engine.clock.Engine.until_loop
   (self : core.engine.Engine) (time : Std.U64) :
@@ -7429,7 +7429,7 @@ def core.engine.clock.Engine.until_loop
     self
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::until]:
-    Source: 'src/core/engine/clock.rs', lines 82:4-84:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 82:4-84:5 -/
 @[reducible]
 def core.engine.clock.Engine.until
   (self : core.engine.Engine) (time : Std.U64) :
@@ -7438,7 +7438,7 @@ def core.engine.clock.Engine.until
   core.engine.clock.Engine.until_loop self time
 
 /-- [kit_core::core::engine::clock::{kit_core::core::engine::Engine}::time_is_up]:
-    Source: 'src/core/engine/clock.rs', lines 214:4-218:5 -/
+    Source: 'ui/kit-core/src/core/engine/clock.rs', lines 214:4-218:5 -/
 def core.engine.clock.Engine.time_is_up
   (self : core.engine.Engine) : Result core.engine.Engine := do
   match self.view.question with
@@ -7446,7 +7446,7 @@ def core.engine.clock.Engine.time_is_up
   | some q => core.engine.draw.Engine.go self q.esc
 
 /-- [kit_core::core::engine::command::Hit]
-    Source: 'src/core/engine/command.rs', lines 12:0-25:1 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 12:0-25:1 -/
 @[discriminant isize]
 inductive core.engine.command.Hit where
 | Command : Std.Usize → core.engine.command.Hit
@@ -7457,14 +7457,14 @@ inductive core.engine.command.Hit where
 | Look : core.engine.command.Hit
 
 /-- [kit_core::core::engine::command::{impl core::clone::Clone for kit_core::core::engine::command::Hit}::clone]:
-    Source: 'src/core/engine/command.rs', lines 11:9-11:14
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 11:9-11:14
     Visibility: public -/
 def core.engine.command.Hit.Insts.CoreCloneClone.clone
   (self : core.engine.command.Hit) : Result core.engine.command.Hit := do
   ok self
 
 /-- Trait implementation: [kit_core::core::engine::command::{impl core::clone::Clone for kit_core::core::engine::command::Hit}]
-    Source: 'src/core/engine/command.rs', lines 11:9-11:14 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 11:9-11:14 -/
 @[reducible]
 def core.engine.command.Hit.Insts.CoreCloneClone : core.clone.Clone
   core.engine.command.Hit := {
@@ -7472,7 +7472,7 @@ def core.engine.command.Hit.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::engine::command::{impl core::marker::Copy for kit_core::core::engine::command::Hit}]
-    Source: 'src/core/engine/command.rs', lines 11:16-11:20 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 11:16-11:20 -/
 @[reducible]
 def core.engine.command.Hit.Insts.CoreMarkerCopy : core.marker.Copy
   core.engine.command.Hit := {
@@ -7480,7 +7480,7 @@ def core.engine.command.Hit.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [kit_core::core::engine::command::{impl core::cmp::PartialEq<kit_core::core::engine::command::Hit> for kit_core::core::engine::command::Hit}::eq]:
-    Source: 'src/core/engine/command.rs', lines 11:22-11:31
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 11:22-11:31
     Visibility: public -/
 def core.engine.command.Hit.Insts.CoreCmpPartialEqHit.eq
   (self : core.engine.command.Hit) (other : core.engine.command.Hit) :
@@ -7516,7 +7516,7 @@ def core.engine.command.Hit.Insts.CoreCmpPartialEqHit.eq
   else ok false
 
 /-- Trait implementation: [kit_core::core::engine::command::{impl core::cmp::PartialEq<kit_core::core::engine::command::Hit> for kit_core::core::engine::command::Hit}]
-    Source: 'src/core/engine/command.rs', lines 11:22-11:31 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 11:22-11:31 -/
 @[reducible]
 impl_def core.engine.command.Hit.Insts.CoreCmpPartialEqHit : core.cmp.PartialEq
   core.engine.command.Hit core.engine.command.Hit := {
@@ -7526,21 +7526,21 @@ impl_def core.engine.command.Hit.Insts.CoreCmpPartialEqHit : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [kit_core::core::engine::command::{impl core::marker::StructuralPartialEq for kit_core::core::engine::command::Hit}]
-    Source: 'src/core/engine/command.rs', lines 11:22-11:31 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 11:22-11:31 -/
 @[reducible]
 def core.engine.command.Hit.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.engine.command.Hit := {
 }
 
 /-- [kit_core::core::engine::command::{impl core::cmp::Eq for kit_core::core::engine::command::Hit}::assert_fields_are_eq]:
-    Source: 'src/core/engine/command.rs', lines 11:33-11:35
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 11:33-11:35
     Visibility: public -/
 def core.engine.command.Hit.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.engine.command.Hit) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::engine::command::{impl core::cmp::Eq for kit_core::core::engine::command::Hit}]
-    Source: 'src/core/engine/command.rs', lines 11:33-11:35 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 11:33-11:35 -/
 @[reducible]
 def core.engine.command.Hit.Insts.CoreCmpEq : core.cmp.Eq
   core.engine.command.Hit := {
@@ -7550,11 +7550,11 @@ def core.engine.command.Hit.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [kit_core::core::engine::command::DROP]
-    Source: 'src/core/engine/command.rs', lines 28:0-28:26 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 28:0-28:26 -/
 @[global_simps, irreducible] def core.engine.command.DROP : Std.U32 := 122#u32
 
 /-- [kit_core::core::view::{impl core::cmp::PartialEq<kit_core::core::view::Chord> for kit_core::core::view::Chord}::eq]:
-    Source: 'src/core/view.rs', lines 11:22-11:31
+    Source: 'ui/kit-core/src/core/view.rs', lines 11:22-11:31
     Visibility: public -/
 def core.view.Chord.Insts.CoreCmpPartialEqChord.eq
   (self : core.view.Chord) (other : core.view.Chord) : Result Bool := do
@@ -7604,7 +7604,7 @@ def core.view.Chord.Insts.CoreCmpPartialEqChord.eq
   else ok false
 
 /-- [kit_core::core::say::Source]
-    Source: 'src/core/say.rs', lines 259:0-278:1
+    Source: 'ui/kit-core/src/core/say.rs', lines 259:0-278:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.say.Source where
@@ -7619,7 +7619,7 @@ inductive core.say.Source where
 | Rest : core.say.Source
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::failed_field]: loop body 0:
-    Source: 'src/core/engine/command.rs', lines 397:8-406:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 397:8-406:5 -/
 @[rust_loop_body]
 def core.engine.command.Engine.failed_field_loop.body
   (self : core.engine.Engine) (i : Std.Usize) :
@@ -7646,7 +7646,7 @@ def core.engine.command.Engine.failed_field_loop.body
   else ok (done none)
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::failed_field]: loop 0:
-    Source: 'src/core/engine/command.rs', lines 397:8-406:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 397:8-406:5 -/
 @[rust_loop]
 def core.engine.command.Engine.failed_field_loop
   (self : core.engine.Engine) (i : Std.Usize) : Result (Option Std.Usize) := do
@@ -7655,14 +7655,14 @@ def core.engine.command.Engine.failed_field_loop
     i
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::failed_field]:
-    Source: 'src/core/engine/command.rs', lines 395:4-406:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 395:4-406:5 -/
 @[reducible]
 def core.engine.command.Engine.failed_field
   (self : core.engine.Engine) : Result (Option Std.Usize) := do
   core.engine.command.Engine.failed_field_loop self 0#usize
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::shows_offer]:
-    Source: 'src/core/engine/speak.rs', lines 332:4-334:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 332:4-334:5 -/
 def core.engine.speak.Engine.shows_offer
   (self : core.engine.Engine) : Result Bool := do
   if self.view.bar.own_keys
@@ -7676,7 +7676,7 @@ def core.engine.speak.Engine.shows_offer
       ok (core.option.Option.is_some o)
 
 /-- [kit_core::core::say::name_in]: loop body 0:
-    Source: 'src/core/say.rs', lines 331:4-340:1 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 331:4-340:1 -/
 @[rust_loop_body]
 def core.say.name_in_loop.body
   (options : Slice core.field.Choice) (id : core.ids.OptionId) (i : Std.Usize)
@@ -7703,7 +7703,7 @@ def core.say.name_in_loop.body
   else ok (done none)
 
 /-- [kit_core::core::say::name_in]: loop 0:
-    Source: 'src/core/say.rs', lines 331:4-340:1 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 331:4-340:1 -/
 @[rust_loop]
 def core.say.name_in_loop
   (options : Slice core.field.Choice) (id : core.ids.OptionId) (i : Std.Usize)
@@ -7715,7 +7715,7 @@ def core.say.name_in_loop
     i
 
 /-- [kit_core::core::say::name_in]:
-    Source: 'src/core/say.rs', lines 329:0-340:1 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 329:0-340:1 -/
 @[reducible]
 def core.say.name_in
   (options : Slice core.field.Choice) (id : core.ids.OptionId) :
@@ -7724,7 +7724,7 @@ def core.say.name_in
   core.say.name_in_loop options id 0#usize
 
 /-- [kit_core::core::say::option_name]:
-    Source: 'src/core/say.rs', lines 321:0-326:1 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 321:0-326:1 -/
 def core.say.option_name
   (field : core.field.Field) (id : core.ids.OptionId) :
   Result (Option core.ids.Label)
@@ -7742,7 +7742,7 @@ def core.say.option_name
   | core.field.Control.Own _ _ _ _ _ => ok none
 
 /-- [kit_core::core::say::spoken]:
-    Source: 'src/core/say.rs', lines 298:0-318:1
+    Source: 'ui/kit-core/src/core/say.rs', lines 298:0-318:1
     Visibility: public -/
 def core.say.spoken (field : core.field.Field) : Result core.say.Spoken := do
   match field.control with
@@ -7920,7 +7920,7 @@ def core.say.spoken (field : core.field.Field) : Result core.say.Spoken := do
     | some l => ok (core.say.Spoken.Named l)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::marked]:
-    Source: 'src/core/engine/speak.rs', lines 127:4-132:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 127:4-132:5
     Visibility: public -/
 def core.engine.speak.Engine.marked
   (self : core.engine.Engine) : Result (Option core.field.Field) := do
@@ -7936,7 +7936,7 @@ def core.engine.speak.Engine.marked
         core.field.Field) s i
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::says_choice]:
-    Source: 'src/core/engine/speak.rs', lines 176:4-193:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 176:4-193:5 -/
 def core.engine.speak.Engine.says_choice
   (self : core.engine.Engine) :
   Result (Option (core.say.Source × core.say.Say × core.say.Tone))
@@ -7985,7 +7985,7 @@ def core.engine.speak.Engine.says_choice
     else ok none
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::says_wrong]:
-    Source: 'src/core/engine/speak.rs', lines 135:4-147:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 135:4-147:5 -/
 def core.engine.speak.Engine.says_wrong
   (self : core.engine.Engine) :
   Result (Option (core.say.Source × core.say.Say × core.say.Tone))
@@ -8007,7 +8007,7 @@ def core.engine.speak.Engine.says_wrong
     else ok none
 
 /-- [kit_core::core::say::{impl core::clone::Clone for kit_core::core::say::Spoken}::clone]:
-    Source: 'src/core/say.rs', lines 47:4-57:5
+    Source: 'ui/kit-core/src/core/say.rs', lines 47:4-57:5
     Visibility: public -/
 def core.say.Spoken.Insts.CoreCloneClone.clone
   (self : core.say.Spoken) : Result core.say.Spoken := do
@@ -8024,7 +8024,7 @@ def core.say.Spoken.Insts.CoreCloneClone.clone
     ok (core.say.Spoken.Words v)
 
 /-- [kit_core::core::say::{impl core::clone::Clone for kit_core::core::say::Say}::clone]:
-    Source: 'src/core/say.rs', lines 142:4-189:5
+    Source: 'ui/kit-core/src/core/say.rs', lines 142:4-189:5
     Visibility: public -/
 def core.say.Say.Insts.CoreCloneClone.clone
   (self : core.say.Say) : Result core.say.Say := do
@@ -8057,7 +8057,7 @@ def core.say.Say.Insts.CoreCloneClone.clone
   | core.say.Say.LogOpens => ok core.say.Say.LogOpens
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::news]:
-    Source: 'src/core/engine/speak.rs', lines 110:4-116:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 110:4-116:5 -/
 def core.engine.speak.Engine.news
   (self : core.engine.Engine) :
   Result (Option (core.say.Source × core.say.Say × core.say.Tone))
@@ -8076,7 +8076,7 @@ def core.engine.speak.Engine.news
       ok (some (core.say.Source.News, s, w.tone))
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::refusal]:
-    Source: 'src/core/engine/speak.rs', lines 119:4-124:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 119:4-124:5 -/
 def core.engine.speak.Engine.refusal
   (self : core.engine.Engine) :
   Result (Option (core.say.Source × core.say.Say × core.say.Tone))
@@ -8098,7 +8098,7 @@ def core.engine.speak.Engine.refusal
     | core.say.Source.Rest => ok none
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::is_counting_aloud]:
-    Source: 'src/core/engine/speak.rs', lines 99:4-107:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 99:4-107:5 -/
 def core.engine.speak.Engine.is_counting_aloud
   (self : core.engine.Engine) : Result Bool := do
   let (o, in_bar) ←
@@ -8126,7 +8126,7 @@ def core.engine.speak.Engine.is_counting_aloud
   else ok false
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::spoke_in_question]:
-    Source: 'src/core/engine/speak.rs', lines 291:4-329:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 291:4-329:5 -/
 def core.engine.speak.Engine.spoke_in_question
   (self : core.engine.Engine) :
   Result (Option (core.say.Source × core.say.Say × core.say.Tone))
@@ -8204,7 +8204,7 @@ def core.engine.speak.Engine.spoke_in_question
                     core.say.Tone.Plain))
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::says_mark]:
-    Source: 'src/core/engine/speak.rs', lines 196:4-220:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 196:4-220:5 -/
 def core.engine.speak.Engine.says_mark
   (self : core.engine.Engine) :
   Result (Option (core.say.Source × core.say.Say × core.say.Tone))
@@ -8235,7 +8235,7 @@ def core.engine.speak.Engine.says_mark
       | core.field.Control.Own _ _ _ _ _ => ok none
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::says_field]:
-    Source: 'src/core/engine/speak.rs', lines 273:4-288:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 273:4-288:5 -/
 def core.engine.speak.Engine.says_field
   (self : core.engine.Engine) :
   Result (Option (core.say.Source × core.say.Say × core.say.Tone))
@@ -8259,7 +8259,7 @@ def core.engine.speak.Engine.says_field
   else ok said1
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::says_pointed]:
-    Source: 'src/core/engine/speak.rs', lines 265:4-270:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 265:4-270:5 -/
 def core.engine.speak.Engine.says_pointed
   (self : core.engine.Engine) :
   Result (Option (core.say.Source × core.say.Say × core.say.Tone))
@@ -8272,7 +8272,7 @@ def core.engine.speak.Engine.says_pointed
     ok (some (core.say.Source.Pointed, s, tone))
 
 /-- [kit_core::core::field::{kit_core::core::field::Field}::failure]:
-    Source: 'src/core/field.rs', lines 960:4-965:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 960:4-965:5
     Visibility: public -/
 def core.field.Field.failure
   (self : core.field.Field) : Result (Option core.ids.Label) := do
@@ -8281,7 +8281,7 @@ def core.field.Field.failure
   | some failed => ok failed.says
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::says_failed]:
-    Source: 'src/core/engine/speak.rs', lines 158:4-173:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 158:4-173:5 -/
 def core.engine.speak.Engine.says_failed
   (self : core.engine.Engine) :
   Result (Option (core.say.Source × core.say.Say × core.say.Tone))
@@ -8307,7 +8307,7 @@ def core.engine.speak.Engine.says_failed
           core.say.Tone.Err))
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::first_saving]: loop body 0:
-    Source: 'src/core/engine/speak.rs', lines 540:8-549:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 540:8-549:5 -/
 @[rust_loop_body]
 def core.engine.speak.Engine.first_saving_loop.body
   (v : core.view.View) (i : Std.Usize) :
@@ -8333,7 +8333,7 @@ def core.engine.speak.Engine.first_saving_loop.body
   else ok (done none)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::first_saving]: loop 0:
-    Source: 'src/core/engine/speak.rs', lines 540:8-549:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 540:8-549:5 -/
 @[rust_loop]
 def core.engine.speak.Engine.first_saving_loop
   (v : core.view.View) (i : Std.Usize) : Result (Option core.ids.Label) := do
@@ -8342,7 +8342,7 @@ def core.engine.speak.Engine.first_saving_loop
     i
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::first_saving]:
-    Source: 'src/core/engine/speak.rs', lines 535:4-549:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 535:4-549:5 -/
 def core.engine.speak.Engine.first_saving
   (self : core.engine.Engine) : Result (Option core.ids.Label) := do
   let s := alloc.vec.Vec.deref self.memory.busy
@@ -8354,7 +8354,7 @@ def core.engine.speak.Engine.first_saving
   | some b => ok (some b.name)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::says_saving]:
-    Source: 'src/core/engine/speak.rs', lines 150:4-155:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 150:4-155:5 -/
 def core.engine.speak.Engine.says_saving
   (self : core.engine.Engine) :
   Result (Option (core.say.Source × core.say.Say × core.say.Tone))
@@ -8367,7 +8367,7 @@ def core.engine.speak.Engine.says_saving
       core.say.Tone.Busy))
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::spoke]:
-    Source: 'src/core/engine/speak.rs', lines 223:4-262:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 223:4-262:5 -/
 def core.engine.speak.Engine.spoke
   (self : core.engine.Engine) :
   Result (Option (core.say.Source × core.say.Say × core.say.Tone))
@@ -8447,7 +8447,7 @@ def core.engine.speak.Engine.spoke
       else ok said6
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::offers_retry]:
-    Source: 'src/core/engine/speak.rs', lines 337:4-343:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 337:4-343:5 -/
 def core.engine.speak.Engine.offers_retry
   (self : core.engine.Engine) : Result Bool := do
   let b ← core.engine.speak.Engine.shows_offer self
@@ -8471,7 +8471,7 @@ def core.engine.speak.Engine.offers_retry
   else ok false
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::find_tab]: loop body 0:
-    Source: 'src/core/engine/command.rs', lines 89:8-98:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 89:8-98:5 -/
 @[rust_loop_body]
 def core.engine.command.Engine.find_tab_loop.body
   (self : core.engine.Engine) (key : core.view.Chord) (i : Std.Usize) :
@@ -8498,7 +8498,7 @@ def core.engine.command.Engine.find_tab_loop.body
   else ok (done none)
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::find_tab]: loop 0:
-    Source: 'src/core/engine/command.rs', lines 89:8-98:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 89:8-98:5 -/
 @[rust_loop]
 def core.engine.command.Engine.find_tab_loop
   (self : core.engine.Engine) (key : core.view.Chord) (i : Std.Usize) :
@@ -8509,7 +8509,7 @@ def core.engine.command.Engine.find_tab_loop
     i
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::find_tab]:
-    Source: 'src/core/engine/command.rs', lines 87:4-98:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 87:4-98:5 -/
 @[reducible]
 def core.engine.command.Engine.find_tab
   (self : core.engine.Engine) (key : core.view.Chord) :
@@ -8518,7 +8518,7 @@ def core.engine.command.Engine.find_tab
   core.engine.command.Engine.find_tab_loop self key 0#usize
 
 /-- [kit_core::core::view::{impl core::cmp::PartialEq<kit_core::core::view::Place> for kit_core::core::view::Place}::eq]:
-    Source: 'src/core/view.rs', lines 43:22-43:31
+    Source: 'ui/kit-core/src/core/view.rs', lines 43:22-43:31
     Visibility: public -/
 def core.view.Place.Insts.CoreCmpPartialEqPlace.eq
   (self : core.view.Place) (other : core.view.Place) : Result Bool := do
@@ -8552,14 +8552,14 @@ def core.view.Place.Insts.CoreCmpPartialEqPlace.eq
   else ok false
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::in_question]:
-    Source: 'src/core/engine/focus.rs', lines 328:4-330:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 328:4-330:5 -/
 def core.engine.focus.Engine.in_question
   (self : core.engine.Engine) (command : core.view.Command) : Result Bool := do
   core.view.Place.Insts.CoreCmpPartialEqPlace.eq command.place
     core.view.Place.Question
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::command_seen]:
-    Source: 'src/core/engine/focus.rs', lines 316:4-325:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 316:4-325:5 -/
 def core.engine.focus.Engine.command_seen
   (self : core.engine.Engine) (command : core.view.Command) (page_open : Bool)
   :
@@ -8588,7 +8588,7 @@ def core.engine.focus.Engine.command_seen
   | core.view.Place.Bar => ok true
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::find_command]: loop body 0:
-    Source: 'src/core/engine/command.rs', lines 71:8-84:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 71:8-84:5 -/
 @[rust_loop_body]
 def core.engine.command.Engine.find_command_loop.body
   (self : core.engine.Engine) (key : core.view.Chord) (in_bar : Bool)
@@ -8636,7 +8636,7 @@ def core.engine.command.Engine.find_command_loop.body
   else ok (done none)
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::find_command]: loop 0:
-    Source: 'src/core/engine/command.rs', lines 71:8-84:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 71:8-84:5 -/
 @[rust_loop]
 def core.engine.command.Engine.find_command_loop
   (self : core.engine.Engine) (key : core.view.Chord) (in_bar : Bool)
@@ -8649,7 +8649,7 @@ def core.engine.command.Engine.find_command_loop
     i
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::find_command]:
-    Source: 'src/core/engine/command.rs', lines 69:4-84:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 69:4-84:5 -/
 @[reducible]
 def core.engine.command.Engine.find_command
   (self : core.engine.Engine) (key : core.view.Chord) (in_bar : Bool)
@@ -8660,7 +8660,7 @@ def core.engine.command.Engine.find_command
     0#usize
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::find_key]:
-    Source: 'src/core/engine/command.rs', lines 33:4-66:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 33:4-66:5 -/
 def core.engine.command.Engine.find_key
   (self : core.engine.Engine) (key : core.view.Chord) :
   Result (Option core.engine.command.Hit)
@@ -8744,7 +8744,7 @@ def core.engine.command.Engine.find_key
     | some i => ok (some (core.engine.command.Hit.Command i))
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::folded_tab]:
-    Source: 'src/core/engine/command.rs', lines 101:4-109:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 101:4-109:5 -/
 def core.engine.command.Engine.folded_tab
   (self : core.engine.Engine) (key : core.view.Chord) : Result Bool := do
   let o ← core.engine.command.Engine.find_tab self key
@@ -8760,7 +8760,7 @@ def core.engine.command.Engine.folded_tab
     | some t => ok (core.option.Option.is_none t.asleep)
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::find_folded]: loop body 0:
-    Source: 'src/core/engine/command.rs', lines 114:8-124:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 114:8-124:5 -/
 @[rust_loop_body]
 def core.engine.command.Engine.find_folded_loop.body
   (self : core.engine.Engine) (key : core.view.Chord) (i : Std.Usize) :
@@ -8808,7 +8808,7 @@ def core.engine.command.Engine.find_folded_loop.body
   else ok (done none)
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::find_folded]: loop 0:
-    Source: 'src/core/engine/command.rs', lines 114:8-124:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 114:8-124:5 -/
 @[rust_loop]
 def core.engine.command.Engine.find_folded_loop
   (self : core.engine.Engine) (key : core.view.Chord) (i : Std.Usize) :
@@ -8819,7 +8819,7 @@ def core.engine.command.Engine.find_folded_loop
     i
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::find_folded]:
-    Source: 'src/core/engine/command.rs', lines 112:4-124:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 112:4-124:5 -/
 @[reducible]
 def core.engine.command.Engine.find_folded
   (self : core.engine.Engine) (key : core.view.Chord) :
@@ -8828,7 +8828,7 @@ def core.engine.command.Engine.find_folded
   core.engine.command.Engine.find_folded_loop self key 0#usize
 
 /-- [kit_core::core::engine::settings::{kit_core::core::engine::Engine}::open_log]:
-    Source: 'src/core/engine/settings.rs', lines 136:4-160:5 -/
+    Source: 'ui/kit-core/src/core/engine/settings.rs', lines 136:4-160:5 -/
 def core.engine.settings.Engine.open_log
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let o ← core.view.Panel.settings self.panel
@@ -8911,7 +8911,7 @@ def core.engine.settings.Engine.open_log
         } (core.view.Goto.State state)
 
 /-- [kit_core::core::engine::command::says_dropped]:
-    Source: 'src/core/engine/command.rs', lines 609:0-615:1 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 609:0-615:1 -/
 def core.engine.command.says_dropped
   (kept : Bool) («name» : core.ids.Label) : Result core.say.Say := do
   if kept
@@ -8919,7 +8919,7 @@ def core.engine.command.says_dropped
   else ok (core.say.Say.Unchanged «name»)
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::take_theirs]:
-    Source: 'src/core/engine/command.rs', lines 580:4-588:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 580:4-588:5 -/
 def core.engine.command.Engine.take_theirs
   (self : core.engine.Engine) (place : Std.Usize) :
   Result ((Option core.field.Value) × core.engine.Engine)
@@ -8946,7 +8946,7 @@ def core.engine.command.Engine.take_theirs
       ok (failed.theirs, { self with view := { self.view with fields := v } })
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::drop_failed]:
-    Source: 'src/core/engine/command.rs', lines 420:4-443:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 420:4-443:5 -/
 def core.engine.command.Engine.drop_failed
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let o ← core.engine.command.Engine.failed_field self
@@ -8983,7 +8983,7 @@ def core.engine.command.Engine.drop_failed
           (core.input.Effect.Dropped f.id)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::commit]:
-    Source: 'src/core/engine/edit.rs', lines 213:4-215:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 213:4-215:5 -/
 def core.engine.edit.Engine.commit
   (self : core.engine.Engine) (place : Std.Usize) :
   Result core.engine.Engine
@@ -8991,7 +8991,7 @@ def core.engine.edit.Engine.commit
   core.engine.edit.Engine.commit_from self place none
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::wanted_at]:
-    Source: 'src/core/engine/command.rs', lines 569:4-577:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 569:4-577:5 -/
 def core.engine.command.Engine.wanted_at
   (self : core.engine.Engine) (place : Std.Usize) :
   Result (Option core.field.Value)
@@ -9008,7 +9008,7 @@ def core.engine.command.Engine.wanted_at
     | some failed => core.field.copied failed.wanted
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::retry]:
-    Source: 'src/core/engine/command.rs', lines 409:4-417:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 409:4-417:5 -/
 def core.engine.command.Engine.retry
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let o ← core.engine.command.Engine.failed_field self
@@ -9023,7 +9023,7 @@ def core.engine.command.Engine.retry
     core.engine.edit.Engine.commit self1 place
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::lead]:
-    Source: 'src/core/engine/command.rs', lines 213:4-229:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 213:4-229:5 -/
 def core.engine.command.Engine.lead
   (self : core.engine.Engine) (effect : core.input.Effect)
   (goto : core.view.Goto) (done1 : Option core.ids.Label) :
@@ -9045,7 +9045,7 @@ def core.engine.command.Engine.lead
   core.engine.Engine.tell { self1 with todo := t1 } effect
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::f5]:
-    Source: 'src/core/engine/command.rs', lines 331:4-365:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 331:4-365:5 -/
 def core.engine.command.Engine.f5
   (self : core.engine.Engine) (id : Option core.ids.CommandId)
   (goto : Option core.view.Goto) (done1 : Option core.ids.Label) :
@@ -9116,7 +9116,7 @@ def core.engine.command.Engine.f5
         goto1 done1
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::look_again]:
-    Source: 'src/core/engine/command.rs', lines 314:4-328:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 314:4-328:5 -/
 def core.engine.command.Engine.look_again
   (self : core.engine.Engine) («from» : Option core.ids.CommandId) :
   Result core.engine.Engine
@@ -9140,14 +9140,14 @@ def core.engine.command.Engine.look_again
   else core.engine.command.Engine.f5 self none self.view.bar.look.goto none
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Command}::clone]:
-    Source: 'src/core/view.rs', lines 89:9-89:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 89:9-89:14
     Visibility: public -/
 def core.view.Command.Insts.CoreCloneClone.clone
   (self : core.view.Command) : Result core.view.Command := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Command}]
-    Source: 'src/core/view.rs', lines 89:9-89:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 89:9-89:14 -/
 @[reducible]
 def core.view.Command.Insts.CoreCloneClone : core.clone.Clone core.view.Command
   := {
@@ -9155,7 +9155,7 @@ def core.view.Command.Insts.CoreCloneClone : core.clone.Clone core.view.Command
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Command}]
-    Source: 'src/core/view.rs', lines 89:16-89:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 89:16-89:20 -/
 @[reducible]
 def core.view.Command.Insts.CoreMarkerCopy : core.marker.Copy core.view.Command
   := {
@@ -9163,7 +9163,7 @@ def core.view.Command.Insts.CoreMarkerCopy : core.marker.Copy core.view.Command
 }
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::clear_search]:
-    Source: 'src/core/engine/search.rs', lines 234:4-243:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 234:4-243:5 -/
 def core.engine.search.Engine.clear_search
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b ← alloc.vec.Vec.is_empty self.memory.query
@@ -9188,7 +9188,7 @@ def core.engine.search.Engine.clear_search
     }
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::focus_search]:
-    Source: 'src/core/engine/focus.rs', lines 239:4-247:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 239:4-247:5 -/
 def core.engine.focus.Engine.focus_search
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b ← core.engine.focus.Engine.asks self
@@ -9199,7 +9199,7 @@ def core.engine.focus.Engine.focus_search
     ok { self1 with field := none, edit := none }
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::hold_wrong_part]:
-    Source: 'src/core/field.rs', lines 653:4-659:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 653:4-659:5
     Visibility: public -/
 def core.field.Control.hold_wrong_part
   (self : core.field.Control) : Result core.field.Control := do
@@ -9218,7 +9218,7 @@ def core.field.Control.hold_wrong_part
   | core.field.Control.Own _ _ _ _ _ => ok self
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::asks_and_is_wrong]:
-    Source: 'src/core/engine/command.rs', lines 591:4-596:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 591:4-596:5 -/
 def core.engine.command.Engine.asks_and_is_wrong
   (self : core.engine.Engine) (place : Std.Usize) : Result Bool := do
   let s := alloc.vec.Vec.deref self.view.fields
@@ -9236,7 +9236,7 @@ def core.engine.command.Engine.asks_and_is_wrong
     else ok false
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::first_wrong]: loop body 0:
-    Source: 'src/core/engine/command.rs', lines 462:8-469:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 462:8-469:5 -/
 @[rust_loop_body]
 def core.engine.command.Engine.first_wrong_loop.body
   (self : core.engine.Engine) (i : Std.Usize) :
@@ -9253,7 +9253,7 @@ def core.engine.command.Engine.first_wrong_loop.body
   else ok (done none)
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::first_wrong]: loop 0:
-    Source: 'src/core/engine/command.rs', lines 462:8-469:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 462:8-469:5 -/
 @[rust_loop]
 def core.engine.command.Engine.first_wrong_loop
   (self : core.engine.Engine) (i : Std.Usize) : Result (Option Std.Usize) := do
@@ -9262,14 +9262,14 @@ def core.engine.command.Engine.first_wrong_loop
     i
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::first_wrong]:
-    Source: 'src/core/engine/command.rs', lines 460:4-469:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 460:4-469:5 -/
 @[reducible]
 def core.engine.command.Engine.first_wrong
   (self : core.engine.Engine) : Result (Option Std.Usize) := do
   core.engine.command.Engine.first_wrong_loop self 0#usize
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::refuse]:
-    Source: 'src/core/engine/command.rs', lines 447:4-457:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 447:4-457:5 -/
 def core.engine.command.Engine.refuse
   (self : core.engine.Engine) : Result (Bool × core.engine.Engine) := do
   let o ← core.engine.command.Engine.first_wrong self
@@ -9295,7 +9295,7 @@ def core.engine.command.Engine.refuse
       ok (true, { self1 with view := { self1.view with fields := v } })
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::reveal]:
-    Source: 'src/core/engine/command.rs', lines 297:4-311:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 297:4-311:5 -/
 def core.engine.command.Engine.reveal
   (self : core.engine.Engine) (place : Std.Usize) (field : core.ids.FieldId) :
   Result core.engine.Engine
@@ -9352,7 +9352,7 @@ def core.engine.command.Engine.reveal
   core.engine.Engine.tell self1 (core.input.Effect.Reveal field on)
 
 /-- [kit_core::core::plain::opposite]:
-    Source: 'src/core/plain.rs', lines 39:0-41:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 39:0-41:1
     Visibility: public -/
 def core.plain.opposite (b : Bool) : Result Bool := do
   if b
@@ -9360,7 +9360,7 @@ def core.plain.opposite (b : Bool) : Result Bool := do
   else ok true
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::press]: loop body 0:
-    Source: 'src/core/memory.rs', lines 305:8-315:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 305:8-315:5
     Visibility: public -/
 @[rust_loop_body]
 def core.memory.Memory.press_loop.body
@@ -9421,7 +9421,7 @@ def core.memory.Memory.press_loop.body
       self.stays, self.service, self.settings, self.log))
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::press]: loop 0:
-    Source: 'src/core/memory.rs', lines 305:8-315:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 305:8-315:5
     Visibility: public -/
 @[rust_loop]
 def core.memory.Memory.press_loop
@@ -9441,7 +9441,7 @@ def core.memory.Memory.press_loop
     (self, i)
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::press]:
-    Source: 'src/core/memory.rs', lines 303:4-315:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 303:4-315:5
     Visibility: public -/
 def core.memory.Memory.press
   (self : core.memory.Memory) (owner : core.memory.Owner)
@@ -9471,7 +9471,7 @@ def core.memory.Memory.press
     }
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::hold_command]:
-    Source: 'src/core/engine/command.rs', lines 288:4-294:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 288:4-294:5 -/
 def core.engine.command.Engine.hold_command
   (self : core.engine.Engine) (place : Std.Usize) (on : Bool) :
   Result core.engine.Engine
@@ -9497,7 +9497,7 @@ def core.engine.command.Engine.hold_command
       ok { self with view := { self.view with commands := v } }
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::act_at_once]:
-    Source: 'src/core/engine/command.rs', lines 264:4-285:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 264:4-285:5 -/
 def core.engine.command.Engine.act_at_once
   (self : core.engine.Engine) (place : Std.Usize) :
   Result core.engine.Engine
@@ -9622,7 +9622,7 @@ def core.engine.command.Engine.act_at_once
       (core.input.Effect.Command c.id on)
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::run_command]:
-    Source: 'src/core/engine/command.rs', lines 160:4-209:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 160:4-209:5 -/
 def core.engine.command.Engine.run_command
   (self : core.engine.Engine) (place : Std.Usize) :
   Result core.engine.Engine
@@ -9945,7 +9945,7 @@ def core.engine.command.Engine.run_command
                   (core.input.Effect.Command c.id none) goto c.done
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::run]:
-    Source: 'src/core/engine/command.rs', lines 127:4-136:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 127:4-136:5 -/
 def core.engine.command.Engine.run
   (self : core.engine.Engine) (hit : core.engine.command.Hit) :
   Result core.engine.Engine
@@ -9961,7 +9961,7 @@ def core.engine.command.Engine.run
     core.engine.command.Engine.look_again self none
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::run_by_id]:
-    Source: 'src/core/engine/command.rs', lines 139:4-143:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 139:4-143:5 -/
 def core.engine.command.Engine.run_by_id
   (self : core.engine.Engine) (id : core.ids.CommandId) :
   Result core.engine.Engine
@@ -9972,7 +9972,7 @@ def core.engine.command.Engine.run_by_id
   | some i => core.engine.command.Engine.run_command self i
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::primary]: loop body 0:
-    Source: 'src/core/engine/focus.rs', lines 348:8-362:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 348:8-362:5 -/
 @[rust_loop_body]
 def core.engine.focus.Engine.primary_loop.body
   (self : core.engine.Engine) (any : Option core.ids.CommandId) (i : Std.Usize)
@@ -10019,7 +10019,7 @@ def core.engine.focus.Engine.primary_loop.body
   else ok (done any)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::primary]: loop 0:
-    Source: 'src/core/engine/focus.rs', lines 348:8-362:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 348:8-362:5 -/
 @[rust_loop]
 def core.engine.focus.Engine.primary_loop
   (self : core.engine.Engine) (any : Option core.ids.CommandId) (i : Std.Usize)
@@ -10031,14 +10031,14 @@ def core.engine.focus.Engine.primary_loop
     (any, i)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::primary]:
-    Source: 'src/core/engine/focus.rs', lines 345:4-362:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 345:4-362:5 -/
 @[reducible]
 def core.engine.focus.Engine.primary
   (self : core.engine.Engine) : Result (Option core.ids.CommandId) := do
   core.engine.focus.Engine.primary_loop self none 0#usize
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::run_primary]:
-    Source: 'src/core/engine/command.rs', lines 146:4-150:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 146:4-150:5 -/
 def core.engine.command.Engine.run_primary
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let o ← core.engine.focus.Engine.primary self
@@ -10047,7 +10047,7 @@ def core.engine.command.Engine.run_primary
   | some id => core.engine.command.Engine.run_by_id self id
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::command_leads]:
-    Source: 'src/core/engine/command.rs', lines 233:4-244:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 233:4-244:5 -/
 def core.engine.command.Engine.command_leads
   (self : core.engine.Engine) (state : core.ids.StateId)
   (goto : core.view.Goto) (done1 : Option core.ids.Label)
@@ -10063,7 +10063,7 @@ def core.engine.command.Engine.command_leads
   else ok { self with todo := t }
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::say_left]:
-    Source: 'src/core/engine/search.rs', lines 112:4-115:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 112:4-115:5 -/
 def core.engine.search.Engine.say_left
   (self : core.engine.Engine) (left : core.say.Left) :
   Result core.engine.Engine
@@ -10074,7 +10074,7 @@ def core.engine.search.Engine.say_left
   ok { self1 with just_left := (some left) }
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::carried]:
-    Source: 'src/core/engine/mod.rs', lines 863:4-877:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 863:4-877:5
     Visibility: public -/
 def core.engine.Engine.carried
   (self : core.engine.Engine) : Result (Option core.memory.Carried) := do
@@ -10107,7 +10107,7 @@ def core.engine.Engine.carried
   | some _ => ok self.in_hand
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::command_led]:
-    Source: 'src/core/engine/command.rs', lines 247:4-261:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 247:4-261:5 -/
 def core.engine.command.Engine.command_led
   (self : core.engine.Engine) (done1 : Option core.ids.Label)
   (left : Option core.say.Left) :
@@ -10136,7 +10136,7 @@ def core.engine.command.Engine.command_led
       else ok self1
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::looked]:
-    Source: 'src/core/engine/command.rs', lines 369:4-392:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 369:4-392:5 -/
 def core.engine.command.Engine.looked
   (self : core.engine.Engine) (state : core.ids.StateId) (drawing : Std.U32)
   (words : Std.U32) (service : Bool) (bad : Bool) :
@@ -10172,7 +10172,7 @@ def core.engine.command.Engine.looked
                 core.say.Say.UpToDate core.say.Tone.Ok
 
 /-- [kit_core::core::plain::around]:
-    Source: 'src/core/plain.rs', lines 135:0-150:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 135:0-150:1
     Visibility: public -/
 def core.plain.around
   (now : Option Std.Usize) (count : Std.Usize) (forward : Bool) :
@@ -10195,7 +10195,7 @@ def core.plain.around
       | _ => ok (core.num.Usize.saturating_sub i 1#usize)
 
 /-- [kit_core::core::engine::command::next_in_ring]:
-    Source: 'src/core/engine/command.rs', lines 601:0-606:1 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 601:0-606:1 -/
 def core.engine.command.next_in_ring
   (now : Option Std.Usize) (count : Std.Usize) (forward : Bool) :
   Result Std.Usize
@@ -10208,7 +10208,7 @@ def core.engine.command.next_in_ring
   | some _ => core.plain.around now count forward
 
 /-- [kit_core::core::plain::place_in]: loop body 0:
-    Source: 'src/core/plain.rs', lines 115:4-122:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 115:4-122:1
     Visibility: public -/
 @[rust_loop_body]
 def core.plain.place_in_loop.body
@@ -10228,7 +10228,7 @@ def core.plain.place_in_loop.body
   else ok (done none)
 
 /-- [kit_core::core::plain::place_in]: loop 0:
-    Source: 'src/core/plain.rs', lines 115:4-122:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 115:4-122:1
     Visibility: public -/
 @[rust_loop]
 def core.plain.place_in_loop
@@ -10240,7 +10240,7 @@ def core.plain.place_in_loop
     i
 
 /-- [kit_core::core::plain::place_in]:
-    Source: 'src/core/plain.rs', lines 113:0-122:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 113:0-122:1
     Visibility: public -/
 @[reducible]
 def core.plain.place_in
@@ -10250,7 +10250,7 @@ def core.plain.place_in
   core.plain.place_in_loop list wanted 0#usize
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::open_among]:
-    Source: 'src/core/engine/command.rs', lines 558:4-566:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 558:4-566:5 -/
 def core.engine.command.Engine.open_among
   (self : core.engine.Engine) (tabs : Slice Std.Usize) :
   Result (Option Std.Usize)
@@ -10264,7 +10264,7 @@ def core.engine.command.Engine.open_among
     | some place => core.plain.place_in tabs place
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::why_a_tab_sleeps]: loop body 0:
-    Source: 'src/core/engine/command.rs', lines 546:8-555:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 546:8-555:5 -/
 @[rust_loop_body]
 def core.engine.command.Engine.why_a_tab_sleeps_loop.body
   (self : core.engine.Engine) (i : Std.Usize) :
@@ -10291,7 +10291,7 @@ def core.engine.command.Engine.why_a_tab_sleeps_loop.body
   else ok (done none)
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::why_a_tab_sleeps]: loop 0:
-    Source: 'src/core/engine/command.rs', lines 546:8-555:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 546:8-555:5 -/
 @[rust_loop]
 def core.engine.command.Engine.why_a_tab_sleeps_loop
   (self : core.engine.Engine) (i : Std.Usize) :
@@ -10302,14 +10302,14 @@ def core.engine.command.Engine.why_a_tab_sleeps_loop
     i
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::why_a_tab_sleeps]:
-    Source: 'src/core/engine/command.rs', lines 544:4-555:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 544:4-555:5 -/
 @[reducible]
 def core.engine.command.Engine.why_a_tab_sleeps
   (self : core.engine.Engine) : Result (Option core.ids.Label) := do
   core.engine.command.Engine.why_a_tab_sleeps_loop self 0#usize
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::awake_tabs]: loop body 0:
-    Source: 'src/core/engine/command.rs', lines 532:8-539:9 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 532:8-539:9 -/
 @[rust_loop_body]
 def core.engine.command.Engine.awake_tabs_loop.body
   (self : core.engine.Engine) (out : alloc.vec.Vec Std.Usize) (i : Std.Usize) :
@@ -10336,7 +10336,7 @@ def core.engine.command.Engine.awake_tabs_loop.body
   else ok (done out)
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::awake_tabs]: loop 0:
-    Source: 'src/core/engine/command.rs', lines 532:8-539:9 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 532:8-539:9 -/
 @[rust_loop]
 def core.engine.command.Engine.awake_tabs_loop
   (self : core.engine.Engine) (out : alloc.vec.Vec Std.Usize) (i : Std.Usize) :
@@ -10348,7 +10348,7 @@ def core.engine.command.Engine.awake_tabs_loop
     (out, i)
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::awake_tabs]:
-    Source: 'src/core/engine/command.rs', lines 529:4-541:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 529:4-541:5 -/
 @[reducible]
 def core.engine.command.Engine.awake_tabs
   (self : core.engine.Engine) : Result (alloc.vec.Vec Std.Usize) := do
@@ -10356,7 +10356,7 @@ def core.engine.command.Engine.awake_tabs
     0#usize
 
 /-- [kit_core::core::engine::command::{kit_core::core::engine::Engine}::next_tab]:
-    Source: 'src/core/engine/command.rs', lines 507:4-526:5 -/
+    Source: 'ui/kit-core/src/core/engine/command.rs', lines 507:4-526:5 -/
 def core.engine.command.Engine.next_tab
   (self : core.engine.Engine) (forward : Bool) :
   Result core.engine.Engine
@@ -10403,7 +10403,7 @@ def core.engine.command.Engine.next_tab
       | some place => core.engine.command.Engine.open_tab self place
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::tab]: loop body 0:
-    Source: 'src/core/memory.rs', lines 320:8-329:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 320:8-329:5
     Visibility: public -/
 @[rust_loop_body]
 def core.memory.Memory.tab_loop.body
@@ -10431,7 +10431,7 @@ def core.memory.Memory.tab_loop.body
   else ok (done none)
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::tab]: loop 0:
-    Source: 'src/core/memory.rs', lines 320:8-329:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 320:8-329:5
     Visibility: public -/
 @[rust_loop]
 def core.memory.Memory.tab_loop
@@ -10443,7 +10443,7 @@ def core.memory.Memory.tab_loop
     i
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::tab]:
-    Source: 'src/core/memory.rs', lines 318:4-329:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 318:4-329:5
     Visibility: public -/
 @[reducible]
 def core.memory.Memory.tab
@@ -10453,14 +10453,14 @@ def core.memory.Memory.tab
   core.memory.Memory.tab_loop self owner 0#usize
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::is_behind_same]:
-    Source: 'src/core/engine/focus.rs', lines 365:4-367:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 365:4-367:5 -/
 def core.engine.focus.Engine.is_behind_same
   (self : core.engine.Engine) (behind : core.memory.Behind) : Result Bool := do
   let o ← core.engine.focus.Engine.owner self
   core.memory.Owner.Insts.CoreCmpPartialEqOwner.eq behind.owner o
 
 /-- [kit_core::core::text::{kit_core::core::text::Selection}::within]:
-    Source: 'src/core/text.rs', lines 168:4-176:5
+    Source: 'ui/kit-core/src/core/text.rs', lines 168:4-176:5
     Visibility: public -/
 def core.text.Selection.within
   (self : core.text.Selection) (len : Std.Usize) :
@@ -10474,7 +10474,7 @@ def core.text.Selection.within
   else ok { self with «end» }
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::focus_search_at]:
-    Source: 'src/core/engine/focus.rs', lines 260:4-263:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 260:4-263:5 -/
 def core.engine.focus.Engine.focus_search_at
   (self : core.engine.Engine) (chosen : core.text.Selection) :
   Result core.engine.Engine
@@ -10485,7 +10485,7 @@ def core.engine.focus.Engine.focus_search_at
   ok { self1 with search_chosen := s }
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::search_open]:
-    Source: 'src/core/engine/focus.rs', lines 229:4-234:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 229:4-234:5
     Visibility: public -/
 def core.engine.focus.Engine.search_open
   (self : core.engine.Engine) : Result Bool := do
@@ -10494,7 +10494,7 @@ def core.engine.focus.Engine.search_open
   | some s => ok (¬ s.asleep)
 
 /-- Trait implementation: [kit_core::core::memory::{impl core::cmp::PartialEq<kit_core::core::memory::Owner> for kit_core::core::memory::Owner}]
-    Source: 'src/core/memory.rs', lines 25:0-35:1 -/
+    Source: 'ui/kit-core/src/core/memory.rs', lines 25:0-35:1 -/
 @[reducible]
 impl_def core.memory.Owner.Insts.CoreCmpPartialEqOwner : core.cmp.PartialEq
   core.memory.Owner core.memory.Owner := {
@@ -10504,7 +10504,7 @@ impl_def core.memory.Owner.Insts.CoreCmpPartialEqOwner : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::resume]:
-    Source: 'src/core/engine/edit.rs', lines 432:4-461:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 432:4-461:5 -/
 def core.engine.edit.Engine.resume
   (self : core.engine.Engine) (c : core.memory.Carried) :
   Result (Bool × core.engine.Engine)
@@ -10634,7 +10634,7 @@ def core.engine.edit.Engine.resume
       else ok (false, self)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::resume_or_tell]:
-    Source: 'src/core/engine/edit.rs', lines 464:4-468:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 464:4-468:5 -/
 def core.engine.edit.Engine.resume_or_tell
   (self : core.engine.Engine) (c : core.memory.Carried) :
   Result core.engine.Engine
@@ -10651,7 +10651,7 @@ def core.engine.edit.Engine.resume_or_tell
     else ok self1
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::drawn_text]:
-    Source: 'src/core/engine/draw.rs', lines 444:4-449:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 444:4-449:5 -/
 def core.engine.draw.Engine.drawn_text
   (self : core.engine.Engine) : Result (alloc.vec.Vec Std.U32) := do
   match self.view.search with
@@ -10660,7 +10660,7 @@ def core.engine.draw.Engine.drawn_text
               core.text.copy s1
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::finds_nothing]:
-    Source: 'src/core/engine/draw.rs', lines 394:4-410:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 394:4-410:5 -/
 def core.engine.draw.Engine.finds_nothing
   (self : core.engine.Engine) : Result (Option core.ids.StateId) := do
   let o ← core.engine.focus.Engine.facts self
@@ -10701,7 +10701,7 @@ def core.engine.draw.Engine.finds_nothing
           else ok none
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::begins_in_search]:
-    Source: 'src/core/engine/draw.rs', lines 386:4-391:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 386:4-391:5 -/
 def core.engine.draw.Engine.begins_in_search
   (self : core.engine.Engine) : Result Bool := do
   let o ← core.engine.focus.Engine.facts self
@@ -10710,7 +10710,7 @@ def core.engine.draw.Engine.begins_in_search
   | some f => ok f.in_search
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::first_of_question]: loop body 0:
-    Source: 'src/core/engine/draw.rs', lines 374:8-383:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 374:8-383:5 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.first_of_question_loop.body
   (self : core.engine.Engine) (i : Std.Usize) :
@@ -10748,7 +10748,7 @@ def core.engine.draw.Engine.first_of_question_loop.body
     ok (done o)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::first_of_question]: loop 0:
-    Source: 'src/core/engine/draw.rs', lines 374:8-383:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 374:8-383:5 -/
 @[rust_loop]
 def core.engine.draw.Engine.first_of_question_loop
   (self : core.engine.Engine) (i : Std.Usize) : Result (Option Std.Usize) := do
@@ -10757,14 +10757,14 @@ def core.engine.draw.Engine.first_of_question_loop
     i
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::first_of_question]:
-    Source: 'src/core/engine/draw.rs', lines 372:4-383:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 372:4-383:5 -/
 @[reducible]
 def core.engine.draw.Engine.first_of_question
   (self : core.engine.Engine) : Result (Option Std.Usize) := do
   core.engine.draw.Engine.first_of_question_loop self 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::is_awake_tab]:
-    Source: 'src/core/engine/draw.rs', lines 361:4-369:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 361:4-369:5 -/
 def core.engine.draw.Engine.is_awake_tab
   (self : core.engine.Engine) (tab : core.ids.TabId) : Result Bool := do
   let o ← core.view.View.tab_place self.view tab
@@ -10780,7 +10780,7 @@ def core.engine.draw.Engine.is_awake_tab
     | some t => ok (core.option.Option.is_none t.asleep)
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::is_pressed]: loop body 0:
-    Source: 'src/core/memory.rs', lines 291:8-300:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 291:8-300:5
     Visibility: public -/
 @[rust_loop_body]
 def core.memory.Memory.is_pressed_loop.body
@@ -10817,7 +10817,7 @@ def core.memory.Memory.is_pressed_loop.body
   else ok (done none)
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::is_pressed]: loop 0:
-    Source: 'src/core/memory.rs', lines 291:8-300:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 291:8-300:5
     Visibility: public -/
 @[rust_loop]
 def core.memory.Memory.is_pressed_loop
@@ -10830,7 +10830,7 @@ def core.memory.Memory.is_pressed_loop
     i
 
 /-- [kit_core::core::memory::{kit_core::core::memory::Memory}::is_pressed]:
-    Source: 'src/core/memory.rs', lines 289:4-300:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 289:4-300:5
     Visibility: public -/
 @[reducible]
 def core.memory.Memory.is_pressed
@@ -10841,7 +10841,7 @@ def core.memory.Memory.is_pressed
   core.memory.Memory.is_pressed_loop self owner command 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_command]:
-    Source: 'src/core/engine/draw.rs', lines 351:4-358:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 351:4-358:5 -/
 def core.engine.draw.Engine.fill_command
   (self : core.engine.Engine) (place : Std.Usize) (owner : core.memory.Owner) :
   Result core.engine.Engine
@@ -10857,7 +10857,7 @@ def core.engine.draw.Engine.fill_command
     | some on => core.engine.command.Engine.hold_command self place on
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_commands]: loop body 0:
-    Source: 'src/core/engine/draw.rs', lines 344:8-347:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 344:8-347:9 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.fill_commands_loop.body
   (owner : core.memory.Owner) (count : Std.Usize) (self : core.engine.Engine)
@@ -10872,7 +10872,7 @@ def core.engine.draw.Engine.fill_commands_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_commands]: loop 0:
-    Source: 'src/core/engine/draw.rs', lines 344:8-347:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 344:8-347:9 -/
 @[rust_loop]
 def core.engine.draw.Engine.fill_commands_loop
   (self : core.engine.Engine) (owner : core.memory.Owner) (count : Std.Usize)
@@ -10885,7 +10885,7 @@ def core.engine.draw.Engine.fill_commands_loop
     (self, i)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_commands]:
-    Source: 'src/core/engine/draw.rs', lines 340:4-348:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 340:4-348:5 -/
 def core.engine.draw.Engine.fill_commands
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let owner ← core.engine.focus.Engine.owner self
@@ -10893,7 +10893,7 @@ def core.engine.draw.Engine.fill_commands
   core.engine.draw.Engine.fill_commands_loop self owner count 0#usize
 
 /-- [kit_core::core::engine::edit::kind_value]:
-    Source: 'src/core/engine/edit.rs', lines 480:0-485:1 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 480:0-485:1 -/
 def core.engine.edit.kind_value
   («only» : Option core.ids.KindId) : Result core.field.Value := do
   match «only» with
@@ -10901,7 +10901,7 @@ def core.engine.edit.kind_value
   | some ki => ok (core.field.Value.Pick (some ki))
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::kept]:
-    Source: 'src/core/engine/draw.rs', lines 307:4-312:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 307:4-312:5 -/
 def core.engine.draw.Engine.kept
   (self : core.engine.Engine) (owner : core.memory.Owner)
   (id : core.ids.FieldId) (settings : Bool) :
@@ -10919,7 +10919,7 @@ def core.engine.draw.Engine.kept
   else core.memory.Memory.value self.memory owner id
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_field]:
-    Source: 'src/core/engine/draw.rs', lines 315:4-337:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 315:4-337:5 -/
 def core.engine.draw.Engine.fill_field
   (self : core.engine.Engine) (place : Std.Usize) (owner : core.memory.Owner)
   (settings : Bool) :
@@ -10986,7 +10986,7 @@ def core.engine.draw.Engine.fill_field
           ok { self with view := { self.view with fields := v } }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_fields]: loop body 0:
-    Source: 'src/core/engine/draw.rs', lines 300:8-303:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 300:8-303:9 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.fill_fields_loop.body
   (owner : core.memory.Owner) (settings : Bool) (count : Std.Usize)
@@ -11001,7 +11001,7 @@ def core.engine.draw.Engine.fill_fields_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_fields]: loop 0:
-    Source: 'src/core/engine/draw.rs', lines 300:8-303:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 300:8-303:9 -/
 @[rust_loop]
 def core.engine.draw.Engine.fill_fields_loop
   (self : core.engine.Engine) (owner : core.memory.Owner) (settings : Bool)
@@ -11014,7 +11014,7 @@ def core.engine.draw.Engine.fill_fields_loop
     (self, i)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::fill_fields]:
-    Source: 'src/core/engine/draw.rs', lines 295:4-304:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 295:4-304:5 -/
 def core.engine.draw.Engine.fill_fields
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let owner ← core.engine.focus.Engine.owner self
@@ -11023,7 +11023,7 @@ def core.engine.draw.Engine.fill_fields
   core.engine.draw.Engine.fill_fields_loop self owner settings count 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::draw_service]:
-    Source: 'src/core/engine/draw.rs', lines 253:4-278:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 253:4-278:5 -/
 def core.engine.draw.Engine.draw_service
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (p, l) ←
@@ -11106,7 +11106,7 @@ def core.engine.draw.Engine.draw_service
     }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::draw_rows]:
-    Source: 'src/core/engine/draw.rs', lines 238:4-250:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 238:4-250:5 -/
 def core.engine.draw.Engine.draw_rows
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (s, deref_mut_back) ← lift (alloc.vec.Vec.deref_mut self.view.rows)
@@ -11208,7 +11208,7 @@ def core.engine.draw.Engine.draw_rows
       }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::draw_shape]:
-    Source: 'src/core/engine/draw.rs', lines 224:4-235:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 224:4-235:5 -/
 def core.engine.draw.Engine.draw_shape
   (self : core.engine.Engine) (asks : Bool) : Result core.engine.Engine := do
   let narrow ←
@@ -11249,7 +11249,7 @@ def core.engine.draw.Engine.draw_shape
     ok { self with shut := narrow, memory := { self.memory with shut := o } }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::tell_refused]: loop body 0:
-    Source: 'src/core/engine/draw.rs', lines 215:8-220:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 215:8-220:9 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.tell_refused_loop.body
   (refused : Slice core.ids.FieldId) (self : core.engine.Engine)
@@ -11272,7 +11272,7 @@ def core.engine.draw.Engine.tell_refused_loop.body
   else ok (done self)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::tell_refused]: loop 0:
-    Source: 'src/core/engine/draw.rs', lines 215:8-220:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 215:8-220:9 -/
 @[rust_loop]
 def core.engine.draw.Engine.tell_refused_loop
   (self : core.engine.Engine) (refused : Slice core.ids.FieldId)
@@ -11285,7 +11285,7 @@ def core.engine.draw.Engine.tell_refused_loop
     (self, i)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::tell_refused]:
-    Source: 'src/core/engine/draw.rs', lines 213:4-221:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 213:4-221:5 -/
 @[reducible]
 def core.engine.draw.Engine.tell_refused
   (self : core.engine.Engine) (refused : Slice core.ids.FieldId) :
@@ -11294,7 +11294,7 @@ def core.engine.draw.Engine.tell_refused
   core.engine.draw.Engine.tell_refused_loop self refused 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::is_open]:
-    Source: 'src/core/engine/draw.rs', lines 193:4-195:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 193:4-195:5 -/
 def core.engine.draw.Engine.is_open
   (self : core.engine.Engine) (place : Std.Usize) : Result Bool := do
   let b := core.option.Option.is_some self.edit
@@ -11305,7 +11305,7 @@ def core.engine.draw.Engine.is_open
   else ok false
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::refused_values]: loop body 0:
-    Source: 'src/core/engine/draw.rs', lines 201:8-208:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 201:8-208:9 -/
 @[rust_loop_body]
 def core.engine.draw.Engine.refused_values_loop.body
   (self : core.engine.Engine) (out : alloc.vec.Vec core.ids.FieldId)
@@ -11345,7 +11345,7 @@ def core.engine.draw.Engine.refused_values_loop.body
   else ok (done out)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::refused_values]: loop 0:
-    Source: 'src/core/engine/draw.rs', lines 201:8-208:9 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 201:8-208:9 -/
 @[rust_loop]
 def core.engine.draw.Engine.refused_values_loop
   (self : core.engine.Engine) (out : alloc.vec.Vec core.ids.FieldId)
@@ -11358,7 +11358,7 @@ def core.engine.draw.Engine.refused_values_loop
     (out, i)
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::refused_values]:
-    Source: 'src/core/engine/draw.rs', lines 198:4-210:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 198:4-210:5 -/
 @[reducible]
 def core.engine.draw.Engine.refused_values
   (self : core.engine.Engine) : Result (alloc.vec.Vec core.ids.FieldId) := do
@@ -11366,7 +11366,7 @@ def core.engine.draw.Engine.refused_values
     core.ids.FieldId) 0#usize
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::put_behind]:
-    Source: 'src/core/engine/draw.rs', lines 178:4-190:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 178:4-190:5 -/
 def core.engine.draw.Engine.put_behind
   (self : core.engine.Engine) (in_hand : Option core.memory.Carried)
   («open» : Option core.memory.Carried) :
@@ -11393,7 +11393,7 @@ def core.engine.draw.Engine.put_behind
     }
 
 /-- [kit_core::core::engine::draw::{kit_core::core::engine::Engine}::drawn]:
-    Source: 'src/core/engine/draw.rs', lines 55:4-175:5 -/
+    Source: 'ui/kit-core/src/core/engine/draw.rs', lines 55:4-175:5 -/
 def core.engine.draw.Engine.drawn
   (self : core.engine.Engine) (state : core.ids.StateId)
   (view : core.view.View) :
@@ -11872,7 +11872,7 @@ def core.engine.draw.Engine.drawn
     core.engine.draw.Engine.show { self14 with todo := t } nothing
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::left_name]:
-    Source: 'src/core/engine/edit.rs', lines 148:4-153:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 148:4-153:5 -/
 def core.engine.edit.Engine.left_name
   (self : core.engine.Engine) : Result (Option core.ids.Label) := do
   let o ← core.engine.edit.Engine.left_word self
@@ -11881,14 +11881,14 @@ def core.engine.edit.Engine.left_name
   | some l => ok (some l.name)
 
 /-- [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Zone}::clone]:
-    Source: 'src/core/field.rs', lines 873:9-873:14
+    Source: 'ui/kit-core/src/core/field.rs', lines 873:9-873:14
     Visibility: public -/
 def core.field.Zone.Insts.CoreCloneClone.clone
   (self : core.field.Zone) : Result core.field.Zone := do
   ok self
 
 /-- Trait implementation: [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Zone}]
-    Source: 'src/core/field.rs', lines 873:9-873:14 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 873:9-873:14 -/
 @[reducible]
 def core.field.Zone.Insts.CoreCloneClone : core.clone.Clone core.field.Zone
   := {
@@ -11896,7 +11896,7 @@ def core.field.Zone.Insts.CoreCloneClone : core.clone.Clone core.field.Zone
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::marker::Copy for kit_core::core::field::Zone}]
-    Source: 'src/core/field.rs', lines 873:16-873:20 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 873:16-873:20 -/
 @[reducible]
 def core.field.Zone.Insts.CoreMarkerCopy : core.marker.Copy core.field.Zone
   := {
@@ -11904,7 +11904,7 @@ def core.field.Zone.Insts.CoreMarkerCopy : core.marker.Copy core.field.Zone
 }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::flip]:
-    Source: 'src/core/engine/edit.rs', lines 156:4-177:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 156:4-177:5 -/
 def core.engine.edit.Engine.flip
   (self : core.engine.Engine) (place : Std.Usize) :
   Result core.engine.Engine
@@ -11957,7 +11957,7 @@ def core.engine.edit.Engine.flip
   else ok self
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::queued_for]:
-    Source: 'src/core/engine/edit.rs', lines 264:4-270:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 264:4-270:5 -/
 def core.engine.edit.Engine.queued_for
   (self : core.engine.Engine) : Result Std.U64 := do
   if self.panel.single
@@ -11965,12 +11965,12 @@ def core.engine.edit.Engine.queued_for
   else ok 0#u64
 
 /-- [kit_core::core::engine::SAVE_MS]
-    Source: 'src/core/engine/mod.rs', lines 35:0-35:29
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 35:0-35:29
     Visibility: public -/
 @[global_simps, irreducible] def core.engine.SAVE_MS : Std.U64 := 450#u64
 
 /-- [kit_core::core::engine::edit::put_on_its_way]:
-    Source: 'src/core/engine/edit.rs', lines 505:0-513:1 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 505:0-513:1 -/
 def core.engine.edit.put_on_its_way
   (busy : alloc.vec.Vec core.memory.OnItsWay) (place : Option Std.Usize)
   (entry : core.memory.OnItsWay) :
@@ -11990,7 +11990,7 @@ def core.engine.edit.put_on_its_way
                 ok (deref_mut_back s1)
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::is_note]:
-    Source: 'src/core/field.rs', lines 614:4-616:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 614:4-616:5
     Visibility: public -/
 def core.field.Control.is_note (self : core.field.Control) : Result Bool := do
   match self with
@@ -12006,7 +12006,7 @@ def core.field.Control.is_note (self : core.field.Control) : Result Bool := do
   | core.field.Control.Own _ _ _ _ _ => ok false
 
 /-- [kit_core::core::engine::edit::says_saved]:
-    Source: 'src/core/engine/edit.rs', lines 488:0-501:1 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 488:0-501:1 -/
 def core.engine.edit.says_saved
   (f : core.field.Field) (after : Option core.ids.Label) :
   Result core.say.Say
@@ -12021,7 +12021,7 @@ def core.engine.edit.says_saved
          ok (core.say.Say.Became after f.name s)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::saved]:
-    Source: 'src/core/engine/edit.rs', lines 273:4-311:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 273:4-311:5 -/
 def core.engine.edit.Engine.saved
   (self : core.engine.Engine) (id : core.ids.FieldId) (place : Std.Usize)
   (state : core.ids.StateId) (drawing : Std.U32) :
@@ -12140,7 +12140,7 @@ def core.engine.edit.Engine.saved
                     }
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::is_saving]:
-    Source: 'src/core/engine/focus.rs', lines 161:4-166:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 161:4-166:5 -/
 def core.engine.focus.Engine.is_saving
   (self : core.engine.Engine) (place : Std.Usize) : Result Bool := do
   let s := alloc.vec.Vec.deref self.view.fields
@@ -12152,7 +12152,7 @@ def core.engine.focus.Engine.is_saving
   | some f => ok f.saving
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::step]: loop body 0:
-    Source: 'src/core/engine/focus.rs', lines 147:8-158:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 147:8-158:5
     Visibility: public -/
 @[rust_loop_body]
 def core.engine.focus.Engine.step_loop.body
@@ -12235,7 +12235,7 @@ def core.engine.focus.Engine.step_loop.body
   else ok (done none)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::step]: loop 0:
-    Source: 'src/core/engine/focus.rs', lines 147:8-158:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 147:8-158:5
     Visibility: public -/
 @[rust_loop]
 def core.engine.focus.Engine.step_loop
@@ -12264,7 +12264,7 @@ def core.engine.focus.Engine.step_loop
     (now, tries)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::step]:
-    Source: 'src/core/engine/focus.rs', lines 139:4-158:5
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 139:4-158:5
     Visibility: public -/
 def core.engine.focus.Engine.step
   (self : core.engine.Engine) (forward : Bool) :
@@ -12288,7 +12288,7 @@ def core.engine.focus.Engine.step
     self.out forward stops now 0#usize
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::next_field]:
-    Source: 'src/core/engine/edit.rs', lines 314:4-324:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 314:4-324:5 -/
 def core.engine.edit.Engine.next_field
   (self : core.engine.Engine) («from» : Std.Usize) (drawing : Std.U32)
   (forward : Bool) :
@@ -12318,7 +12318,7 @@ def core.engine.edit.Engine.next_field
           else ok self
 
 /-- [kit_core::core::plain::times]:
-    Source: 'src/core/plain.rs', lines 52:0-63:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 52:0-63:1
     Visibility: public -/
 def core.plain.times (a : Std.I64) (b : Std.I64) : Result Std.I64 := do
   let o ← lift (I64.checked_mul a b)
@@ -12330,7 +12330,7 @@ def core.plain.times (a : Std.I64) (b : Std.I64) : Result Std.I64 := do
   | some n => ok n
 
 /-- [kit_core::core::field::FieldKey]
-    Source: 'src/core/field.rs', lines 242:0-263:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 242:0-263:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.FieldKey where
@@ -12346,7 +12346,7 @@ inductive core.field.FieldKey where
 | Slash : core.field.FieldKey
 
 /-- [kit_core::core::field::first_digits]: loop body 0:
-    Source: 'src/core/field.rs', lines 297:4-299:5 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 297:4-299:5 -/
 @[rust_loop_body]
 def core.field.first_digits_loop.body
   (highest : Std.I64) (n : Std.I64) :
@@ -12360,7 +12360,7 @@ def core.field.first_digits_loop.body
   else ok (done n)
 
 /-- [kit_core::core::field::first_digits]: loop 0:
-    Source: 'src/core/field.rs', lines 297:4-299:5 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 297:4-299:5 -/
 @[rust_loop]
 def core.field.first_digits_loop
   (highest : Std.I64) (n : Std.I64) : Result Std.I64 := do
@@ -12369,14 +12369,14 @@ def core.field.first_digits_loop
     n
 
 /-- [kit_core::core::field::first_digits]:
-    Source: 'src/core/field.rs', lines 295:0-301:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 295:0-301:1 -/
 @[reducible]
 def core.field.first_digits
   (n : Std.I64) (highest : Std.I64) : Result Std.I64 := do
   core.field.first_digits_loop highest n
 
 /-- [kit_core::core::field::typed_part]:
-    Source: 'src/core/field.rs', lines 336:0-344:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 336:0-344:1 -/
 def core.field.typed_part
   (old : Option Std.U32) (fresh : Bool) (digit : Std.U32) :
   Result Std.U32
@@ -12398,7 +12398,7 @@ def core.field.typed_part
       else ok digit
 
 /-- [kit_core::core::field::Took]
-    Source: 'src/core/field.rs', lines 267:0-274:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 267:0-274:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.field.Took where
@@ -12407,7 +12407,7 @@ inductive core.field.Took where
 | Nothing : core.field.Took
 
 /-- [kit_core::core::field::{impl core::cmp::PartialEq<kit_core::core::field::FieldKey> for kit_core::core::field::FieldKey}::eq]:
-    Source: 'src/core/field.rs', lines 240:9-240:18
+    Source: 'ui/kit-core/src/core/field.rs', lines 240:9-240:18
     Visibility: public -/
 def core.field.FieldKey.Insts.CoreCmpPartialEqFieldKey.eq
   (self : core.field.FieldKey) (other : core.field.FieldKey) :
@@ -12443,7 +12443,7 @@ def core.field.FieldKey.Insts.CoreCmpPartialEqFieldKey.eq
   else ok false
 
 /-- [kit_core::core::field::address_key]:
-    Source: 'src/core/field.rs', lines 796:0-870:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 796:0-870:1 -/
 def core.field.address_key
   (parts : Array (Option Std.U32) 5#usize) (held : Std.Usize) (moved_on : Bool)
   (key : core.field.FieldKey) (shift : Bool) (fresh : Bool) :
@@ -12613,7 +12613,7 @@ def core.field.address_key
           ok (core.field.Took.Moved, parts, held1, false, true)
 
 /-- [kit_core::core::field::index_of]: loop body 0:
-    Source: 'src/core/field.rs', lines 405:4-414:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 405:4-414:1 -/
 @[rust_loop_body]
 def core.field.index_of_loop.body
   (list : Slice core.ids.OptionId) (id : core.ids.OptionId) (i : Std.Usize) :
@@ -12639,7 +12639,7 @@ def core.field.index_of_loop.body
   else ok (done none)
 
 /-- [kit_core::core::field::index_of]: loop 0:
-    Source: 'src/core/field.rs', lines 405:4-414:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 405:4-414:1 -/
 @[rust_loop]
 def core.field.index_of_loop
   (list : Slice core.ids.OptionId) (id : core.ids.OptionId) (i : Std.Usize) :
@@ -12650,7 +12650,7 @@ def core.field.index_of_loop
     i
 
 /-- [kit_core::core::field::index_of]:
-    Source: 'src/core/field.rs', lines 403:0-414:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 403:0-414:1 -/
 @[reducible]
 def core.field.index_of
   (list : Slice core.ids.OptionId) (id : core.ids.OptionId) :
@@ -12659,7 +12659,7 @@ def core.field.index_of
   core.field.index_of_loop list id 0#usize
 
 /-- [kit_core::core::field::awake]: loop body 0:
-    Source: 'src/core/field.rs', lines 391:4-398:5 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 391:4-398:5 -/
 @[rust_loop_body]
 def core.field.awake_loop.body
   (options : Slice core.field.Choice) (out : alloc.vec.Vec core.ids.OptionId)
@@ -12684,7 +12684,7 @@ def core.field.awake_loop.body
   else ok (done out)
 
 /-- [kit_core::core::field::awake]: loop 0:
-    Source: 'src/core/field.rs', lines 391:4-398:5 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 391:4-398:5 -/
 @[rust_loop]
 def core.field.awake_loop
   (options : Slice core.field.Choice) (out : alloc.vec.Vec core.ids.OptionId)
@@ -12696,7 +12696,7 @@ def core.field.awake_loop
     (out, i)
 
 /-- [kit_core::core::field::awake]:
-    Source: 'src/core/field.rs', lines 388:0-400:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 388:0-400:1 -/
 @[reducible]
 def core.field.awake
   (options : Slice core.field.Choice) :
@@ -12705,7 +12705,7 @@ def core.field.awake
   core.field.awake_loop options (alloc.vec.Vec.new core.ids.OptionId) 0#usize
 
 /-- [kit_core::core::field::next_option]:
-    Source: 'src/core/field.rs', lines 431:0-478:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 431:0-478:1 -/
 def core.field.next_option
   (options : Slice core.field.Choice) (chosen : Option core.ids.OptionId)
   (layout : core.field.Layout) (key : core.field.FieldKey) :
@@ -13087,7 +13087,7 @@ def core.field.next_option
     | core.field.FieldKey.Slash => ok none
 
 /-- [kit_core::core::field::moved_pair]:
-    Source: 'src/core/field.rs', lines 366:0-385:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 366:0-385:1
     Visibility: public -/
 def core.field.moved_pair
   (p : (Std.I64 × Std.I64)) (mark : core.field.Mark) («to» : Std.I64)
@@ -13113,7 +13113,7 @@ def core.field.moved_pair
     else ok (lower, upper1)
 
 /-- [kit_core::core::field::shorter_number]:
-    Source: 'src/core/field.rs', lines 328:0-333:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 328:0-333:1
     Visibility: public -/
 def core.field.shorter_number
   (old : Option Std.I64) : Result (Option Std.I64) := do
@@ -13127,7 +13127,7 @@ def core.field.shorter_number
          else ok none
 
 /-- [kit_core::core::field::typed_number]:
-    Source: 'src/core/field.rs', lines 315:0-325:1
+    Source: 'ui/kit-core/src/core/field.rs', lines 315:0-325:1
     Visibility: public -/
 def core.field.typed_number
   (old : Option Std.I64) (fresh : Bool) (digit : Std.U32) :
@@ -13170,7 +13170,7 @@ def core.field.typed_number
           else ok digit1
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::key]:
-    Source: 'src/core/field.rs', lines 676:4-784:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 676:4-784:5
     Visibility: public -/
 def core.field.Control.key
   (self : core.field.Control) (key : core.field.FieldKey) (shift : Bool)
@@ -13314,7 +13314,7 @@ def core.field.Control.key
     ok (core.field.Took.Nothing, self, fresh)
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::edit_key]:
-    Source: 'src/core/engine/edit.rs', lines 327:4-344:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 327:4-344:5 -/
 def core.engine.edit.Engine.edit_key
   (self : core.engine.Engine) (place : Std.Usize) (key : core.field.FieldKey)
   (shift : Bool) :
@@ -13350,7 +13350,7 @@ def core.engine.edit.Engine.edit_key
       ok (false, { self with view := { self.view with fields := v } })
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::typed]:
-    Source: 'src/core/engine/edit.rs', lines 347:4-364:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 347:4-364:5 -/
 def core.engine.edit.Engine.typed
   (self : core.engine.Engine) (new : alloc.vec.Vec Std.U32)
   («at» : core.text.Selection) :
@@ -13429,7 +13429,7 @@ def core.engine.edit.Engine.typed
             ok { self with view := { self.view with fields := v } }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::caret_moved]:
-    Source: 'src/core/engine/edit.rs', lines 367:4-383:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 367:4-383:5 -/
 def core.engine.edit.Engine.caret_moved
   (self : core.engine.Engine) («at» : core.text.Selection) :
   Result core.engine.Engine
@@ -13505,14 +13505,14 @@ def core.engine.edit.Engine.caret_moved
             ok { self with view := { self.view with fields := v } }
 
 /-- [kit_core::core::text::{kit_core::core::text::Selection}::all]:
-    Source: 'src/core/text.rs', lines 159:4-165:5
+    Source: 'ui/kit-core/src/core/text.rs', lines 159:4-165:5
     Visibility: public -/
 def core.text.Selection.all
   (len : Std.Usize) : Result core.text.Selection := do
   ok { start := 0#usize, «end» := len, backward := false }
 
 /-- [kit_core::core::engine::edit::{kit_core::core::engine::Engine}::choose_all]:
-    Source: 'src/core/engine/edit.rs', lines 386:4-402:5 -/
+    Source: 'ui/kit-core/src/core/engine/edit.rs', lines 386:4-402:5 -/
 def core.engine.edit.Engine.choose_all
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b := core.option.Option.is_none self.edit
@@ -13596,7 +13596,7 @@ def core.engine.edit.Engine.choose_all
             ok { self with view := { self.view with fields := v } }
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::is_narrow]:
-    Source: 'src/core/engine/focus.rs', lines 39:4-41:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 39:4-41:5 -/
 def core.engine.focus.Engine.is_narrow
   (self : core.engine.Engine) : Result Bool := do
   if self.view.has_page
@@ -13604,7 +13604,7 @@ def core.engine.focus.Engine.is_narrow
   else ok false
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::neighbour]: loop body 0:
-    Source: 'src/core/engine/focus.rs', lines 209:12-224:13 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 209:12-224:13 -/
 @[rust_loop_body]
 def core.engine.focus.Engine.neighbour_loop.body
   (v : core.view.View) (down : Bool) («at» : Std.Usize) (i : Std.Usize) :
@@ -13642,7 +13642,7 @@ def core.engine.focus.Engine.neighbour_loop.body
                   else ok (done i1)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::neighbour]: loop 0:
-    Source: 'src/core/engine/focus.rs', lines 209:12-224:13 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 209:12-224:13 -/
 @[rust_loop]
 def core.engine.focus.Engine.neighbour_loop
   (v : core.view.View) (down : Bool) («at» : Std.Usize) (i : Std.Usize) :
@@ -13653,7 +13653,7 @@ def core.engine.focus.Engine.neighbour_loop
     i
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::neighbour]:
-    Source: 'src/core/engine/focus.rs', lines 199:4-226:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 199:4-226:5 -/
 def core.engine.focus.Engine.neighbour
   (self : core.engine.Engine) (down : Bool) : Result (Option Std.Usize) := do
   match self.selected with
@@ -13671,7 +13671,7 @@ def core.engine.focus.Engine.neighbour
         ok (some i1)
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::keep_search]:
-    Source: 'src/core/engine/focus.rs', lines 266:4-270:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 266:4-270:5 -/
 def core.engine.focus.Engine.keep_search
   (self : core.engine.Engine) (chosen : core.text.Selection) :
   Result core.engine.Engine
@@ -13692,7 +13692,7 @@ def core.engine.focus.Engine.keep_search
   else ok self
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::field_key]:
-    Source: 'src/core/engine/focus.rs', lines 370:4-388:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 370:4-388:5 -/
 def core.engine.focus.Engine.field_key
   (key : core.input.Key) : Result (Option core.field.FieldKey) := do
   match key with
@@ -13723,7 +13723,7 @@ def core.engine.focus.Engine.field_key
   | core.input.Key.Other => ok none
 
 /-- [kit_core::core::engine::focus::{kit_core::core::engine::Engine}::acts_at]:
-    Source: 'src/core/engine/focus.rs', lines 401:4-406:5 -/
+    Source: 'ui/kit-core/src/core/engine/focus.rs', lines 401:4-406:5 -/
 def core.engine.focus.Engine.acts_at
   (self : core.engine.Engine) (place : Std.Usize) : Result Bool := do
   let s := alloc.vec.Vec.deref self.view.fields
@@ -13735,7 +13735,7 @@ def core.engine.focus.Engine.acts_at
   | some f => ok f.acts
 
 /-- Trait implementation: [kit_core::core::view::{impl core::cmp::PartialEq<kit_core::core::view::Chord> for kit_core::core::view::Chord}]
-    Source: 'src/core/view.rs', lines 11:22-11:31 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 11:22-11:31 -/
 @[reducible]
 impl_def core.view.Chord.Insts.CoreCmpPartialEqChord : core.cmp.PartialEq
   core.view.Chord core.view.Chord := {
@@ -13745,7 +13745,7 @@ impl_def core.view.Chord.Insts.CoreCmpPartialEqChord : core.cmp.PartialEq
 }
 
 /-- [kit_core::core::input::Spot]
-    Source: 'src/core/input.rs', lines 70:0-81:1
+    Source: 'ui/kit-core/src/core/input.rs', lines 70:0-81:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.input.Spot where
@@ -13756,7 +13756,7 @@ inductive core.input.Spot where
 | Part : Std.U32 → core.input.Spot
 
 /-- [kit_core::core::input::Target]
-    Source: 'src/core/input.rs', lines 85:0-100:1
+    Source: 'ui/kit-core/src/core/input.rs', lines 85:0-100:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.input.Target where
@@ -13769,7 +13769,7 @@ inductive core.input.Target where
 | Elsewhere : core.input.Target
 
 /-- [kit_core::core::engine::hand::option_at]: loop body 0:
-    Source: 'src/core/engine/hand.rs', lines 375:4-384:1 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 375:4-384:1 -/
 @[rust_loop_body]
 def core.engine.hand.option_at_loop.body
   (options : Slice core.field.Choice) (option : core.ids.OptionId)
@@ -13802,7 +13802,7 @@ def core.engine.hand.option_at_loop.body
   else ok (done none)
 
 /-- [kit_core::core::engine::hand::option_at]: loop 0:
-    Source: 'src/core/engine/hand.rs', lines 375:4-384:1 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 375:4-384:1 -/
 @[rust_loop]
 def core.engine.hand.option_at_loop
   (options : Slice core.field.Choice) (option : core.ids.OptionId)
@@ -13814,7 +13814,7 @@ def core.engine.hand.option_at_loop
     i
 
 /-- [kit_core::core::engine::hand::option_at]:
-    Source: 'src/core/engine/hand.rs', lines 370:0-384:1 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 370:0-384:1 -/
 def core.engine.hand.option_at
   (options : Slice core.field.Choice) (spot : core.input.Spot) :
   Result (Option core.ids.OptionId)
@@ -13828,7 +13828,7 @@ def core.engine.hand.option_at
   | core.input.Spot.Part _ => ok none
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::save_by_hand]:
-    Source: 'src/core/engine/hand.rs', lines 146:4-150:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 146:4-150:5 -/
 def core.engine.hand.Engine.save_by_hand
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b ← core.engine.focus.Engine.asks self
@@ -13837,7 +13837,7 @@ def core.engine.hand.Engine.save_by_hand
   else core.engine.edit.Engine.save self
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::enter_again]:
-    Source: 'src/core/engine/hand.rs', lines 138:4-143:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 138:4-143:5 -/
 def core.engine.hand.Engine.enter_again
   (self : core.engine.Engine) (place : Std.Usize) (id : core.ids.FieldId) :
   Result core.engine.Engine
@@ -13862,7 +13862,7 @@ def core.engine.hand.Engine.enter_again
   ok self2
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::enter_once]:
-    Source: 'src/core/engine/hand.rs', lines 69:4-73:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 69:4-73:5 -/
 def core.engine.hand.Engine.enter_once
   (self : core.engine.Engine) (place : Std.Usize) :
   Result core.engine.Engine
@@ -13881,7 +13881,7 @@ def core.engine.hand.Engine.enter_once
          ok self1
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::why_not]:
-    Source: 'src/core/engine/hand.rs', lines 57:4-66:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 57:4-66:5 -/
 def core.engine.hand.Engine.why_not
   (self : core.engine.Engine) (place : Std.Usize) :
   Result (Option core.say.Say)
@@ -13901,7 +13901,7 @@ def core.engine.hand.Engine.why_not
     | some why => ok (some (core.say.Say.Own why))
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::press_field]:
-    Source: 'src/core/engine/hand.rs', lines 76:4-134:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 76:4-134:5 -/
 def core.engine.hand.Engine.press_field
   (self : core.engine.Engine) (place : Std.Usize) (spot : core.input.Spot) :
   Result core.engine.Engine
@@ -14017,7 +14017,7 @@ def core.engine.hand.Engine.press_field
     | some say => core.engine.draw.Engine.say self say core.say.Tone.Plain
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::pressed]:
-    Source: 'src/core/engine/hand.rs', lines 13:4-54:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 13:4-54:5 -/
 def core.engine.hand.Engine.pressed
   (self : core.engine.Engine) (target : core.input.Target) :
   Result core.engine.Engine
@@ -14098,7 +14098,7 @@ def core.engine.hand.Engine.pressed
     | core.input.Target.Elsewhere => ok self
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::says_command]:
-    Source: 'src/core/engine/hand.rs', lines 153:4-176:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 153:4-176:5 -/
 def core.engine.hand.Engine.says_command
   (self : core.engine.Engine) (id : core.ids.CommandId) :
   Result (Option core.say.Say)
@@ -14175,7 +14175,7 @@ def core.engine.hand.Engine.says_command
             else ok (some (core.say.Say.Own c.name))
 
 /-- [kit_core::core::input::Pointed]
-    Source: 'src/core/input.rs', lines 104:0-113:1
+    Source: 'ui/kit-core/src/core/input.rs', lines 104:0-113:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.input.Pointed where
@@ -14185,7 +14185,7 @@ inductive core.input.Pointed where
 | Own : core.ids.Label → core.input.Pointed
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::point]:
-    Source: 'src/core/engine/hand.rs', lines 179:4-210:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 179:4-210:5 -/
 def core.engine.hand.Engine.point
   (self : core.engine.Engine) («at» : Option core.input.Pointed) :
   Result core.engine.Engine
@@ -14256,7 +14256,7 @@ def core.engine.hand.Engine.point
       ok { self with view := v, pointed := (some (say1, core.say.Tone.Plain)) }
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::reads_itself]:
-    Source: 'src/core/engine/hand.rs', lines 301:4-318:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 301:4-318:5 -/
 def core.engine.hand.Engine.reads_itself
   (self : core.engine.Engine) (place : Std.Usize) (picture : Bool) :
   Result (Option Bool)
@@ -14291,12 +14291,12 @@ def core.engine.hand.Engine.reads_itself
     | core.field.Control.Own _ _ _ _ _ => ok (some true)
 
 /-- [kit_core::core::engine::AWAY_PX]
-    Source: 'src/core/engine/mod.rs', lines 43:0-43:28
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 43:0-43:28
     Visibility: public -/
 @[global_simps, irreducible] def core.engine.AWAY_PX : Std.U32 := 60#u32
 
 /-- [kit_core::core::ruler::small]:
-    Source: 'src/core/ruler.rs', lines 135:0-143:1 -/
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 135:0-143:1 -/
 def core.ruler.small (n : Std.I128) (most : Std.I64) : Result Std.I64 := do
   if n <= 0#i128
   then ok 0#i64
@@ -14307,14 +14307,14 @@ def core.ruler.small (n : Std.I128) (most : Std.I64) : Result Std.I64 := do
     else ok (IScalar.cast .I64 n)
 
 /-- [kit_core::core::ruler::{kit_core::core::ruler::Point}::inside]:
-    Source: 'src/core/ruler.rs', lines 106:4-108:5 -/
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 106:4-108:5 -/
 def core.ruler.Point.inside (self : core.ruler.Point) : Result Std.I64 := do
   let i ← lift (IScalar.cast .I64 self.x)
   let i1 ← lift (UScalar.hcast .I64 self.width)
   core.ruler.clamp i 0#i64 i1
 
 /-- [kit_core::core::plain::times_wide]:
-    Source: 'src/core/plain.rs', lines 66:0-77:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 66:0-77:1
     Visibility: public -/
 def core.plain.times_wide (a : Std.I128) (b : Std.I128) : Result Std.I128 := do
   let o ← lift (I128.checked_mul a b)
@@ -14326,7 +14326,7 @@ def core.plain.times_wide (a : Std.I128) (b : Std.I128) : Result Std.I128 := do
   | some n => ok n
 
 /-- [kit_core::core::ruler::even]:
-    Source: 'src/core/ruler.rs', lines 197:0-212:1
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 197:0-212:1
     Visibility: public -/
 def core.ruler.even
   (point : core.ruler.Point) (min : Std.I64) (max : Std.I64) (step : Std.I64) :
@@ -14361,12 +14361,12 @@ def core.ruler.even
       ok (core.num.I64.saturating_add min i7)
 
 /-- [kit_core::core::ruler::HUNDRED]
-    Source: 'src/core/ruler.rs', lines 20:0-20:34 -/
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 20:0-20:34 -/
 @[global_simps, irreducible]
 def core.ruler.HUNDRED : Std.I128 := 100000000#i128
 
 /-- [kit_core::core::ruler::{kit_core::core::ruler::Point}::percent]:
-    Source: 'src/core/ruler.rs', lines 111:4-117:5
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 111:4-117:5
     Visibility: public -/
 def core.ruler.Point.percent (self : core.ruler.Point) : Result Std.I128 := do
   if self.width = 0#u32
@@ -14380,12 +14380,12 @@ def core.ruler.Point.percent (self : core.ruler.Point) : Result Std.I128 := do
     ok (core.option.Option.unwrap_or o 0#i128)
 
 /-- [kit_core::core::ruler::PERCENT]
-    Source: 'src/core/ruler.rs', lines 18:0-18:36
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 18:0-18:36
     Visibility: public -/
 @[global_simps, irreducible] def core.ruler.PERCENT : Std.I128 := 1000000#i128
 
 /-- [kit_core::core::ruler::between]:
-    Source: 'src/core/ruler.rs', lines 50:0-63:1 -/
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 50:0-63:1 -/
 def core.ruler.between
   («from» : core.ruler.Stop) («to» : core.ruler.Stop) (v : Std.I64) :
   Result Std.I128
@@ -14412,7 +14412,7 @@ def core.ruler.between
     | some extra => ok (core.num.I128.saturating_add start extra)
 
 /-- [kit_core::core::ruler::place]: loop body 0:
-    Source: 'src/core/ruler.rs', lines 82:4-92:1
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 82:4-92:1
     Visibility: public -/
 @[rust_loop_body]
 def core.ruler.place_loop.body
@@ -14454,7 +14454,7 @@ def core.ruler.place_loop.body
   else ok (done 0#i128)
 
 /-- [kit_core::core::ruler::place]: loop 0:
-    Source: 'src/core/ruler.rs', lines 82:4-92:1
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 82:4-92:1
     Visibility: public -/
 @[rust_loop]
 def core.ruler.place_loop
@@ -14466,7 +14466,7 @@ def core.ruler.place_loop
     j
 
 /-- [kit_core::core::ruler::place]:
-    Source: 'src/core/ruler.rs', lines 80:0-92:1
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 80:0-92:1
     Visibility: public -/
 @[reducible]
 def core.ruler.place
@@ -14474,14 +14474,14 @@ def core.ruler.place
   core.ruler.place_loop stops v 1#usize
 
 /-- [kit_core::core::ruler::apart]:
-    Source: 'src/core/ruler.rs', lines 41:0-47:1 -/
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 41:0-47:1 -/
 def core.ruler.apart (a : Std.I128) (b : Std.I128) : Result Std.I128 := do
   if a > b
   then ok (core.num.I128.saturating_sub a b)
   else ok (core.num.I128.saturating_sub b a)
 
 /-- [kit_core::core::ruler::nearest]: loop body 0:
-    Source: 'src/core/ruler.rs', lines 169:4-181:1
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 169:4-181:1
     Visibility: public -/
 @[rust_loop_body]
 def core.ruler.nearest_loop.body
@@ -14506,7 +14506,7 @@ def core.ruler.nearest_loop.body
   else ok (done best)
 
 /-- [kit_core::core::ruler::nearest]: loop 0:
-    Source: 'src/core/ruler.rs', lines 169:4-181:1
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 169:4-181:1
     Visibility: public -/
 @[rust_loop]
 def core.ruler.nearest_loop
@@ -14520,7 +14520,7 @@ def core.ruler.nearest_loop
     (best, best_far, v)
 
 /-- [kit_core::core::ruler::nearest]:
-    Source: 'src/core/ruler.rs', lines 163:0-181:1
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 163:0-181:1
     Visibility: public -/
 def core.ruler.nearest
   (stops : Slice core.ruler.Stop) (point : core.ruler.Point) (min : Std.I64)
@@ -14536,7 +14536,7 @@ def core.ruler.nearest
   core.ruler.nearest_loop stops max step1 target min best_far min
 
 /-- [kit_core::core::ruler::{kit_core::core::ruler::Point}::share]:
-    Source: 'src/core/ruler.rs', lines 120:4-131:5
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 120:4-131:5
     Visibility: public -/
 def core.ruler.Point.share
   (self : core.ruler.Point) (whole : Std.I64) : Result Std.I64 := do
@@ -14560,7 +14560,7 @@ def core.ruler.Point.share
       | some n => core.ruler.small n whole
 
 /-- [kit_core::core::engine::hand::place_apart]:
-    Source: 'src/core/engine/hand.rs', lines 387:0-394:1 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 387:0-394:1 -/
 def core.engine.hand.place_apart
   (stops : Slice core.ruler.Stop) (v : Std.I64) («at» : Std.I128) :
   Result Std.I128
@@ -14571,7 +14571,7 @@ def core.engine.hand.place_apart
   else ok (core.num.I128.saturating_sub «at» p)
 
 /-- [kit_core::core::engine::hand::nearer_mark]:
-    Source: 'src/core/engine/hand.rs', lines 452:0-458:1 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 452:0-458:1 -/
 def core.engine.hand.nearer_mark
   (stops : Slice core.ruler.Stop) (lower : Std.I64) (upper : Std.I64)
   («at» : Std.I128) :
@@ -14584,7 +14584,7 @@ def core.engine.hand.nearer_mark
   else ok core.field.Mark.Upper
 
 /-- [kit_core::core::engine::hand::under_the_hand]:
-    Source: 'src/core/engine/hand.rs', lines 399:0-448:1 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 399:0-448:1 -/
 def core.engine.hand.under_the_hand
   (control : core.field.Control) (held : Option core.field.Mark)
   (point : core.ruler.Point) :
@@ -14638,7 +14638,7 @@ def core.engine.hand.under_the_hand
   | core.field.Control.Own _ _ _ _ _ => ok none
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::slides]:
-    Source: 'src/core/engine/hand.rs', lines 361:4-366:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 361:4-366:5 -/
 def core.engine.hand.Engine.slides
   (self : core.engine.Engine) (place : Std.Usize) : Result Bool := do
   let s := alloc.vec.Vec.deref self.view.fields
@@ -14659,7 +14659,7 @@ def core.engine.hand.Engine.slides
     | core.field.Control.Own _ _ _ _ _ => ok false
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::hold_mark]:
-    Source: 'src/core/engine/hand.rs', lines 328:4-338:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 328:4-338:5 -/
 def core.engine.hand.Engine.hold_mark
   (self : core.engine.Engine) (place : Std.Usize) (mark : core.field.Mark) :
   Result core.engine.Engine
@@ -14691,7 +14691,7 @@ def core.engine.hand.Engine.hold_mark
       ok { self with view := { self.view with fields := v }, gesture := o }
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::hold_away]:
-    Source: 'src/core/engine/hand.rs', lines 321:4-325:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 321:4-325:5 -/
 def core.engine.hand.Engine.hold_away
   (self : core.engine.Engine) (away : Bool) : Result core.engine.Engine := do
   match self.gesture with
@@ -14699,7 +14699,7 @@ def core.engine.hand.Engine.hold_away
   | some g => ok { self with gesture := (some { g with away }) }
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::value_before]:
-    Source: 'src/core/engine/hand.rs', lines 292:4-297:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 292:4-297:5 -/
 def core.engine.hand.Engine.value_before
   (self : core.engine.Engine) : Result (Option core.field.Value) := do
   match self.edit with
@@ -14709,7 +14709,7 @@ def core.engine.hand.Engine.value_before
     ok (some v)
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::drag_move]:
-    Source: 'src/core/engine/hand.rs', lines 248:4-289:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 248:4-289:5 -/
 def core.engine.hand.Engine.drag_move
   (self : core.engine.Engine) (grip : core.input.Grip) :
   Result core.engine.Engine
@@ -14770,7 +14770,7 @@ def core.engine.hand.Engine.drag_move
             else ok self
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::drag_start]:
-    Source: 'src/core/engine/hand.rs', lines 213:4-245:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 213:4-245:5 -/
 def core.engine.hand.Engine.drag_start
   (self : core.engine.Engine) (id : core.ids.FieldId) (grip : core.input.Grip)
   :
@@ -14842,12 +14842,12 @@ def core.engine.hand.Engine.drag_start
     else ok { self with gesture := none, spent_until := 0#u64 }
 
 /-- [kit_core::core::engine::SPENT_MS]
-    Source: 'src/core/engine/mod.rs', lines 39:0-39:29
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 39:0-39:29
     Visibility: public -/
 @[global_simps, irreducible] def core.engine.SPENT_MS : Std.U64 := 80#u64
 
 /-- [kit_core::core::engine::hand::{kit_core::core::engine::Engine}::drag_end]:
-    Source: 'src/core/engine/hand.rs', lines 341:4-358:5 -/
+    Source: 'ui/kit-core/src/core/engine/hand.rs', lines 341:4-358:5 -/
 def core.engine.hand.Engine.drag_end
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (o, o1) := core.option.Option.take self.gesture
@@ -14933,7 +14933,7 @@ def core.engine.hand.Engine.drag_end
           else ok { self with gesture := o1, spent_until := i }
 
 /-- [kit_core::core::plain::small]:
-    Source: 'src/core/plain.rs', lines 94:0-100:1
+    Source: 'ui/kit-core/src/core/plain.rs', lines 94:0-100:1
     Visibility: public -/
 def core.plain.small (c : Std.U32) : Result Std.U32 := do
   if c >= 65#u32
@@ -14943,7 +14943,7 @@ def core.plain.small (c : Std.U32) : Result Std.U32 := do
   else ok c
 
 /-- [kit_core::core::engine::keys::with_alt]:
-    Source: 'src/core/engine/keys.rs', lines 11:0-18:1 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 11:0-18:1 -/
 def core.engine.keys.with_alt
   (key : core.input.Key) : Result core.view.Chord := do
   match key with
@@ -14968,7 +14968,7 @@ def core.engine.keys.with_alt
   | core.input.Key.Other => ok core.view.Chord.None
 
 /-- [kit_core::core::engine::keys::is_up_or_down]:
-    Source: 'src/core/engine/keys.rs', lines 21:0-23:1 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 21:0-23:1 -/
 def core.engine.keys.is_up_or_down (key : core.input.Key) : Result Bool := do
   match key with
   | core.input.Key.Char _ => ok false
@@ -14990,7 +14990,7 @@ def core.engine.keys.is_up_or_down (key : core.input.Key) : Result Bool := do
   | core.input.Key.Other => ok false
 
 /-- [kit_core::core::input::Handled]
-    Source: 'src/core/input.rs', lines 341:0-350:1
+    Source: 'ui/kit-core/src/core/input.rs', lines 341:0-350:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.input.Handled where
@@ -15000,7 +15000,7 @@ inductive core.input.Handled where
 | NotNow : core.input.Handled
 
 /-- [kit_core::core::input::Press]
-    Source: 'src/core/input.rs', lines 55:0-66:1
+    Source: 'ui/kit-core/src/core/input.rs', lines 55:0-66:1
     Visibility: public -/
 structure core.input.Press where
   key : core.input.Key
@@ -15010,7 +15010,7 @@ structure core.input.Press where
   «meta» : Bool
 
 /-- [kit_core::core::input::{impl core::cmp::PartialEq<kit_core::core::input::Handled> for kit_core::core::input::Handled}::eq]:
-    Source: 'src/core/input.rs', lines 339:9-339:18
+    Source: 'ui/kit-core/src/core/input.rs', lines 339:9-339:18
     Visibility: public -/
 def core.input.Handled.Insts.CoreCmpPartialEqHandled.eq
   (self : core.input.Handled) (other : core.input.Handled) : Result Bool := do
@@ -15019,7 +15019,7 @@ def core.input.Handled.Insts.CoreCmpPartialEqHandled.eq
   ok (self1 = other1)
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::walk]:
-    Source: 'src/core/engine/keys.rs', lines 557:4-574:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 557:4-574:5 -/
 def core.engine.keys.Engine.walk
   (self : core.engine.Engine) (down : Bool) : Result core.engine.Engine := do
   let o ← core.engine.focus.Engine.first_row self
@@ -15089,7 +15089,7 @@ def core.engine.keys.Engine.walk
             core.engine.Focus.List
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::on_switch]:
-    Source: 'src/core/engine/keys.rs', lines 320:4-328:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 320:4-328:5 -/
 def core.engine.keys.Engine.on_switch
   (self : core.engine.Engine) : Result (Option Std.Usize) := do
   match self.field with
@@ -15108,7 +15108,7 @@ def core.engine.keys.Engine.on_switch
       else ok none
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::enter_field_or_act]:
-    Source: 'src/core/engine/keys.rs', lines 462:4-485:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 462:4-485:5 -/
 def core.engine.keys.Engine.enter_field_or_act
   (self : core.engine.Engine) : Result core.engine.Engine := do
   match self.focus with
@@ -15204,7 +15204,7 @@ def core.engine.keys.Engine.enter_field_or_act
            ok self1
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::why_no_field]: loop body 0:
-    Source: 'src/core/engine/keys.rs', lines 449:8-458:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 449:8-458:5 -/
 @[rust_loop_body]
 def core.engine.keys.Engine.why_no_field_loop.body
   (self : core.engine.Engine) (i : Std.Usize) :
@@ -15236,7 +15236,7 @@ def core.engine.keys.Engine.why_no_field_loop.body
   else ok (done core.say.Say.NothingToChange)
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::why_no_field]: loop 0:
-    Source: 'src/core/engine/keys.rs', lines 449:8-458:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 449:8-458:5 -/
 @[rust_loop]
 def core.engine.keys.Engine.why_no_field_loop
   (self : core.engine.Engine) (i : Std.Usize) : Result core.say.Say := do
@@ -15245,14 +15245,14 @@ def core.engine.keys.Engine.why_no_field_loop
     i
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::why_no_field]:
-    Source: 'src/core/engine/keys.rs', lines 447:4-458:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 447:4-458:5 -/
 @[reducible]
 def core.engine.keys.Engine.why_no_field
   (self : core.engine.Engine) : Result core.say.Say := do
   core.engine.keys.Engine.why_no_field_loop self 0#usize
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::run_marked]: loop body 0:
-    Source: 'src/core/engine/keys.rs', lines 402:8-412:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 402:8-412:5 -/
 @[rust_loop_body]
 def core.engine.keys.Engine.run_marked_loop.body
   (self : core.engine.Engine) (esc : Bool) (i : Std.Usize) :
@@ -15305,7 +15305,7 @@ def core.engine.keys.Engine.run_marked_loop.body
   else ok (done (core.input.Handled.ToShell, self))
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::run_marked]: loop 0:
-    Source: 'src/core/engine/keys.rs', lines 402:8-412:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 402:8-412:5 -/
 @[rust_loop]
 def core.engine.keys.Engine.run_marked_loop
   (self : core.engine.Engine) (esc : Bool) (i : Std.Usize) :
@@ -15316,7 +15316,7 @@ def core.engine.keys.Engine.run_marked_loop
     i
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::run_marked]:
-    Source: 'src/core/engine/keys.rs', lines 400:4-412:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 400:4-412:5 -/
 @[reducible]
 def core.engine.keys.Engine.run_marked
   (self : core.engine.Engine) (esc : Bool) :
@@ -15325,7 +15325,7 @@ def core.engine.keys.Engine.run_marked
   core.engine.keys.Engine.run_marked_loop self esc 0#usize
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::browsing_key]:
-    Source: 'src/core/engine/keys.rs', lines 488:4-554:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 488:4-554:5 -/
 def core.engine.keys.Engine.browsing_key
   (self : core.engine.Engine) (p : core.input.Press) :
   Result (core.input.Handled × core.engine.Engine)
@@ -15572,7 +15572,7 @@ def core.engine.keys.Engine.browsing_key
     ok (core.input.Handled.ToShell, self)
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::is_own]:
-    Source: 'src/core/field.rs', lines 601:4-603:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 601:4-603:5
     Visibility: public -/
 def core.field.Control.is_own (self : core.field.Control) : Result Bool := do
   match self with
@@ -15586,7 +15586,7 @@ def core.field.Control.is_own (self : core.field.Control) : Result Bool := do
   | core.field.Control.Own _ _ _ _ _ => ok true
 
 /-- [kit_core::core::field::{kit_core::core::field::Control}::is_words]:
-    Source: 'src/core/field.rs', lines 596:4-598:5
+    Source: 'ui/kit-core/src/core/field.rs', lines 596:4-598:5
     Visibility: public -/
 def core.field.Control.is_words (self : core.field.Control) : Result Bool := do
   match self with
@@ -15600,7 +15600,7 @@ def core.field.Control.is_words (self : core.field.Control) : Result Bool := do
   | core.field.Control.Own _ _ _ _ _ => ok false
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::key_in_field]:
-    Source: 'src/core/engine/keys.rs', lines 331:4-357:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 331:4-357:5 -/
 def core.engine.keys.Engine.key_in_field
   (self : core.engine.Engine) (p : core.input.Press) (in_question : Bool) :
   Result (core.input.Handled × core.engine.Engine)
@@ -15647,7 +15647,7 @@ def core.engine.keys.Engine.key_in_field
             ok (core.input.Handled.Used, self1)
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::editing_key]:
-    Source: 'src/core/engine/keys.rs', lines 415:4-444:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 415:4-444:5 -/
 def core.engine.keys.Engine.editing_key
   (self : core.engine.Engine) (p : core.input.Press) :
   Result (core.input.Handled × core.engine.Engine)
@@ -15699,7 +15699,7 @@ def core.engine.keys.Engine.editing_key
     | core.input.Key.Other => core.engine.keys.Engine.key_in_field self p false
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::search_key]:
-    Source: 'src/core/engine/keys.rs', lines 360:4-396:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 360:4-396:5 -/
 def core.engine.keys.Engine.search_key
   (self : core.engine.Engine) (p : core.input.Press) :
   Result (core.input.Handled × core.engine.Engine)
@@ -15785,12 +15785,12 @@ def core.engine.keys.Engine.search_key
   | core.input.Key.Other => ok (core.input.Handled.ToText, self)
 
 /-- [kit_core::core::engine::CALM_MS]
-    Source: 'src/core/engine/mod.rs', lines 37:0-37:29
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 37:0-37:29
     Visibility: public -/
 @[global_simps, irreducible] def core.engine.CALM_MS : Std.U64 := 400#u64
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::question_primary]: loop body 0:
-    Source: 'src/core/engine/keys.rs', lines 242:8-251:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 242:8-251:5 -/
 @[rust_loop_body]
 def core.engine.keys.Engine.question_primary_loop.body
   (self : core.engine.Engine) (i : Std.Usize) :
@@ -15824,7 +15824,7 @@ def core.engine.keys.Engine.question_primary_loop.body
   else ok (done none)
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::question_primary]: loop 0:
-    Source: 'src/core/engine/keys.rs', lines 242:8-251:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 242:8-251:5 -/
 @[rust_loop]
 def core.engine.keys.Engine.question_primary_loop
   (self : core.engine.Engine) (i : Std.Usize) : Result (Option Std.Usize) := do
@@ -15833,14 +15833,14 @@ def core.engine.keys.Engine.question_primary_loop
     i
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::question_primary]:
-    Source: 'src/core/engine/keys.rs', lines 240:4-251:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 240:4-251:5 -/
 @[reducible]
 def core.engine.keys.Engine.question_primary
   (self : core.engine.Engine) : Result (Option Std.Usize) := do
   core.engine.keys.Engine.question_primary_loop self 0#usize
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::submit]:
-    Source: 'src/core/engine/keys.rs', lines 254:4-273:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 254:4-273:5 -/
 def core.engine.keys.Engine.submit
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (b, self1) ← core.engine.command.Engine.refuse self
@@ -15870,7 +15870,7 @@ def core.engine.keys.Engine.submit
             { self1 with edit := none, calm_until := i } place
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::question_key]:
-    Source: 'src/core/engine/keys.rs', lines 276:4-317:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 276:4-317:5 -/
 def core.engine.keys.Engine.question_key
   (self : core.engine.Engine) (p : core.input.Press) :
   Result (core.input.Handled × core.engine.Engine)
@@ -16016,7 +16016,7 @@ def core.engine.keys.Engine.question_key
       else ok (core.input.Handled.Used, self)
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::key_at_the_marker]:
-    Source: 'src/core/engine/keys.rs', lines 124:4-133:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 124:4-133:5 -/
 def core.engine.keys.Engine.key_at_the_marker
   (self : core.engine.Engine) (p : core.input.Press) :
   Result (core.input.Handled × core.engine.Engine)
@@ -16035,7 +16035,7 @@ def core.engine.keys.Engine.key_at_the_marker
       else core.engine.keys.Engine.browsing_key self p
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::name_folded]:
-    Source: 'src/core/engine/keys.rs', lines 203:4-221:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 203:4-221:5 -/
 def core.engine.keys.Engine.name_folded
   (self : core.engine.Engine) (place : Std.Usize) :
   Result core.engine.Engine
@@ -16086,7 +16086,7 @@ def core.engine.keys.Engine.name_folded
     core.engine.draw.Engine.say self1 say core.say.Tone.Why
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::ctrl_key]:
-    Source: 'src/core/engine/keys.rs', lines 224:4-237:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 224:4-237:5 -/
 def core.engine.keys.Engine.ctrl_key
   (self : core.engine.Engine) (c : Std.U32) :
   Result (core.input.Handled × core.engine.Engine)
@@ -16114,7 +16114,7 @@ def core.engine.keys.Engine.ctrl_key
     ok (core.input.Handled.Used, self1)
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::function_key]:
-    Source: 'src/core/engine/keys.rs', lines 155:4-161:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 155:4-161:5 -/
 def core.engine.keys.Engine.function_key
   (self : core.engine.Engine) (key : core.input.Key) :
   Result (Option core.view.Chord)
@@ -16150,7 +16150,7 @@ def core.engine.keys.Engine.function_key
   | core.input.Key.Other => ok none
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::key_of_a_command]:
-    Source: 'src/core/engine/keys.rs', lines 106:4-121:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 106:4-121:5 -/
 def core.engine.keys.Engine.key_of_a_command
   (self : core.engine.Engine) (p : core.input.Press) :
   Result ((Option core.input.Handled) × core.engine.Engine)
@@ -16195,7 +16195,7 @@ def core.engine.keys.Engine.key_of_a_command
       ok (some core.input.Handled.Used, self1)
 
 /-- [kit_core::core::engine::settings::{kit_core::core::engine::Engine}::close_log]:
-    Source: 'src/core/engine/settings.rs', lines 163:4-167:5 -/
+    Source: 'ui/kit-core/src/core/engine/settings.rs', lines 163:4-167:5 -/
 def core.engine.settings.Engine.close_log
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let (behind, o) := core.option.Option.take self.memory.log
@@ -16206,14 +16206,14 @@ def core.engine.settings.Engine.close_log
     core.view.Goto.Back
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::log_is_open]:
-    Source: 'src/core/engine/keys.rs', lines 150:4-152:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 150:4-152:5 -/
 def core.engine.keys.Engine.log_is_open
   (self : core.engine.Engine) : Result Bool := do
   core.plain.is core.ids.StateId.Insts.CoreCmpPartialEqStateId
     core.ids.StateId.Insts.CoreMarkerCopy self.panel.log self.state
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::is_on_the_log_tab]:
-    Source: 'src/core/engine/keys.rs', lines 99:4-103:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 99:4-103:5 -/
 def core.engine.keys.Engine.is_on_the_log_tab
   (self : core.engine.Engine) : Result Bool := do
   let b ← core.engine.focus.Engine.in_settings self
@@ -16229,7 +16229,7 @@ def core.engine.keys.Engine.is_on_the_log_tab
   else ok false
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::key_of_the_log]:
-    Source: 'src/core/engine/keys.rs', lines 83:4-96:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 83:4-96:5 -/
 def core.engine.keys.Engine.key_of_the_log
   (self : core.engine.Engine) (p : core.input.Press) :
   Result ((Option core.input.Handled) × core.engine.Engine)
@@ -16335,7 +16335,7 @@ def core.engine.keys.Engine.key_of_the_log
       else ok (none, self)
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::alt_key]:
-    Source: 'src/core/engine/keys.rs', lines 178:4-200:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 178:4-200:5 -/
 def core.engine.keys.Engine.alt_key
   (self : core.engine.Engine) (key : core.input.Key) :
   Result core.engine.Engine
@@ -16381,7 +16381,7 @@ def core.engine.keys.Engine.alt_key
   | some hit => core.engine.command.Engine.run self hit
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::open_page_on_tab]:
-    Source: 'src/core/engine/keys.rs', lines 164:4-175:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 164:4-175:5 -/
 def core.engine.keys.Engine.open_page_on_tab
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let self1 ← core.engine.draw.Engine.fold self false
@@ -16405,7 +16405,7 @@ def core.engine.keys.Engine.open_page_on_tab
         else ok self1
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::has_awake_tab]: loop body 0:
-    Source: 'src/core/engine/keys.rs', lines 138:8-147:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 138:8-147:5 -/
 @[rust_loop_body]
 def core.engine.keys.Engine.has_awake_tab_loop.body
   (self : core.engine.Engine) (i : Std.Usize) :
@@ -16432,7 +16432,7 @@ def core.engine.keys.Engine.has_awake_tab_loop.body
   else ok (done false)
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::has_awake_tab]: loop 0:
-    Source: 'src/core/engine/keys.rs', lines 138:8-147:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 138:8-147:5 -/
 @[rust_loop]
 def core.engine.keys.Engine.has_awake_tab_loop
   (self : core.engine.Engine) (i : Std.Usize) : Result Bool := do
@@ -16441,14 +16441,14 @@ def core.engine.keys.Engine.has_awake_tab_loop
     i
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::has_awake_tab]:
-    Source: 'src/core/engine/keys.rs', lines 136:4-147:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 136:4-147:5 -/
 @[reducible]
 def core.engine.keys.Engine.has_awake_tab
   (self : core.engine.Engine) : Result Bool := do
   core.engine.keys.Engine.has_awake_tab_loop self 0#usize
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::key_of_the_panel]:
-    Source: 'src/core/engine/keys.rs', lines 60:4-80:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 60:4-80:5 -/
 def core.engine.keys.Engine.key_of_the_panel
   (self : core.engine.Engine) (p : core.input.Press) :
   Result ((Option core.input.Handled) × core.engine.Engine)
@@ -16572,7 +16572,7 @@ def core.engine.keys.Engine.key_of_the_panel
     else ok (none, self1)
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::is_second_enter]:
-    Source: 'src/core/engine/keys.rs', lines 50:4-56:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 50:4-56:5 -/
 def core.engine.keys.Engine.is_second_enter
   (self : core.engine.Engine) (p : core.input.Press) :
   Result (Bool × core.engine.Engine)
@@ -16608,7 +16608,7 @@ def core.engine.keys.Engine.is_second_enter
   else ok (false, { self with calm_until := 0#u64 })
 
 /-- [kit_core::core::engine::keys::{kit_core::core::engine::Engine}::key]:
-    Source: 'src/core/engine/keys.rs', lines 27:4-46:5 -/
+    Source: 'ui/kit-core/src/core/engine/keys.rs', lines 27:4-46:5 -/
 def core.engine.keys.Engine.key
   (self : core.engine.Engine) (p : core.input.Press) :
   Result (core.input.Handled × core.engine.Engine)
@@ -16659,14 +16659,14 @@ def core.engine.keys.Engine.key
       | some handled => ok (handled, self2)
 
 /-- [kit_core::core::engine::{impl core::clone::Clone for kit_core::core::engine::Focus}::clone]:
-    Source: 'src/core/engine/mod.rs', lines 46:9-46:14
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 46:9-46:14
     Visibility: public -/
 def core.engine.Focus.Insts.CoreCloneClone.clone
   (self : core.engine.Focus) : Result core.engine.Focus := do
   ok self
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::clone::Clone for kit_core::core::engine::Focus}]
-    Source: 'src/core/engine/mod.rs', lines 46:9-46:14 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 46:9-46:14 -/
 @[reducible]
 def core.engine.Focus.Insts.CoreCloneClone : core.clone.Clone core.engine.Focus
   := {
@@ -16674,7 +16674,7 @@ def core.engine.Focus.Insts.CoreCloneClone : core.clone.Clone core.engine.Focus
 }
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::marker::Copy for kit_core::core::engine::Focus}]
-    Source: 'src/core/engine/mod.rs', lines 46:16-46:20 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 46:16-46:20 -/
 @[reducible]
 def core.engine.Focus.Insts.CoreMarkerCopy : core.marker.Copy core.engine.Focus
   := {
@@ -16682,14 +16682,14 @@ def core.engine.Focus.Insts.CoreMarkerCopy : core.marker.Copy core.engine.Focus
 }
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::marker::StructuralPartialEq for kit_core::core::engine::Focus}]
-    Source: 'src/core/engine/mod.rs', lines 46:22-46:31 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 46:22-46:31 -/
 @[reducible]
 def core.engine.Focus.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.engine.Focus := {
 }
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::cmp::Eq for kit_core::core::engine::Focus}]
-    Source: 'src/core/engine/mod.rs', lines 46:33-46:35 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 46:33-46:35 -/
 @[reducible]
 impl_def core.engine.Focus.Insts.CoreCmpEq : core.cmp.Eq core.engine.Focus := {
   partialEqInst := core.engine.Focus.Insts.CoreCmpPartialEqFocus
@@ -16698,14 +16698,14 @@ impl_def core.engine.Focus.Insts.CoreCmpEq : core.cmp.Eq core.engine.Focus := {
 }
 
 /-- [kit_core::core::engine::{impl core::clone::Clone for kit_core::core::engine::Gesture}::clone]:
-    Source: 'src/core/engine/mod.rs', lines 68:9-68:14
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 68:9-68:14
     Visibility: public -/
 def core.engine.Gesture.Insts.CoreCloneClone.clone
   (self : core.engine.Gesture) : Result core.engine.Gesture := do
   ok self
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::clone::Clone for kit_core::core::engine::Gesture}]
-    Source: 'src/core/engine/mod.rs', lines 68:9-68:14 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 68:9-68:14 -/
 @[reducible]
 def core.engine.Gesture.Insts.CoreCloneClone : core.clone.Clone
   core.engine.Gesture := {
@@ -16713,7 +16713,7 @@ def core.engine.Gesture.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::marker::Copy for kit_core::core::engine::Gesture}]
-    Source: 'src/core/engine/mod.rs', lines 68:16-68:20 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 68:16-68:20 -/
 @[reducible]
 def core.engine.Gesture.Insts.CoreMarkerCopy : core.marker.Copy
   core.engine.Gesture := {
@@ -16721,14 +16721,14 @@ def core.engine.Gesture.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [kit_core::core::engine::{impl core::clone::Clone for kit_core::core::engine::Counting}::clone]:
-    Source: 'src/core/engine/mod.rs', lines 86:9-86:14
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 86:9-86:14
     Visibility: public -/
 def core.engine.Counting.Insts.CoreCloneClone.clone
   (self : core.engine.Counting) : Result core.engine.Counting := do
   ok self
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::clone::Clone for kit_core::core::engine::Counting}]
-    Source: 'src/core/engine/mod.rs', lines 86:9-86:14 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 86:9-86:14 -/
 @[reducible]
 def core.engine.Counting.Insts.CoreCloneClone : core.clone.Clone
   core.engine.Counting := {
@@ -16736,7 +16736,7 @@ def core.engine.Counting.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::engine::{impl core::marker::Copy for kit_core::core::engine::Counting}]
-    Source: 'src/core/engine/mod.rs', lines 86:16-86:20 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 86:16-86:20 -/
 @[reducible]
 def core.engine.Counting.Insts.CoreMarkerCopy : core.marker.Copy
   core.engine.Counting := {
@@ -16744,7 +16744,7 @@ def core.engine.Counting.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [kit_core::core::input::Awaits]
-    Source: 'src/core/input.rs', lines 354:0-361:1
+    Source: 'ui/kit-core/src/core/input.rs', lines 354:0-361:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.input.Awaits where
@@ -16753,7 +16753,7 @@ inductive core.input.Awaits where
 | Answer : core.input.Awaits
 
 /-- [kit_core::core::engine::Outcome]
-    Source: 'src/core/engine/mod.rs', lines 421:0-428:1
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 421:0-428:1
     Visibility: public -/
 structure core.engine.Outcome where
   effects : alloc.vec.Vec core.input.Effect
@@ -16761,7 +16761,7 @@ structure core.engine.Outcome where
   awaits : core.input.Awaits
 
 /-- [kit_core::core::engine::blank]:
-    Source: 'src/core/engine/mod.rs', lines 431:0-466:1 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 431:0-466:1 -/
 def core.engine.blank : Result core.view.View := do
   ok
     {
@@ -16794,12 +16794,12 @@ def core.engine.blank : Result core.view.View := do
     }
 
 /-- [kit_core::core::engine::stack::{kit_core::core::engine::stack::Todo}::new]:
-    Source: 'src/core/engine/stack.rs', lines 18:4-23:5 -/
+    Source: 'ui/kit-core/src/core/engine/stack.rs', lines 18:4-23:5 -/
 def core.engine.stack.Todo.new : Result core.engine.stack.Todo := do
   ok { slots := (alloc.vec.Vec.new core.engine.Then), count := 0#usize }
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::new]:
-    Source: 'src/core/engine/mod.rs', lines 471:4-509:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 471:4-509:5
     Visibility: public -/
 def core.engine.Engine.new
   (panel : core.view.Panel) : Result core.engine.Engine := do
@@ -16848,7 +16848,7 @@ def core.engine.Engine.new
     }
 
 /-- [kit_core::core::input::Input]
-    Source: 'src/core/input.rs', lines 192:0-237:1
+    Source: 'ui/kit-core/src/core/input.rs', lines 192:0-237:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.input.Input where
@@ -16873,7 +16873,7 @@ inductive core.input.Input where
 | Act : core.input.Act → core.input.Input
 
 /-- [kit_core::core::engine::stack::{kit_core::core::engine::stack::Todo}::pop]:
-    Source: 'src/core/engine/stack.rs', lines 71:4-80:5 -/
+    Source: 'ui/kit-core/src/core/engine/stack.rs', lines 71:4-80:5 -/
 def core.engine.stack.Todo.pop
   (self : core.engine.stack.Todo) :
   Result ((Option core.engine.Then) × core.engine.stack.Todo)
@@ -16898,13 +16898,13 @@ def core.engine.stack.Todo.pop
       ok (some t, { slots := v, count := i })
 
 /-- [kit_core::core::engine::stack::{kit_core::core::engine::stack::Todo}::is_empty]:
-    Source: 'src/core/engine/stack.rs', lines 26:4-28:5 -/
+    Source: 'ui/kit-core/src/core/engine/stack.rs', lines 26:4-28:5 -/
 def core.engine.stack.Todo.is_empty
   (self : core.engine.stack.Todo) : Result Bool := do
   ok (self.count = 0#usize)
 
 /-- [kit_core::core::engine::settings::{kit_core::core::engine::Engine}::log_left]:
-    Source: 'src/core/engine/settings.rs', lines 170:4-187:5 -/
+    Source: 'ui/kit-core/src/core/engine/settings.rs', lines 170:4-187:5 -/
 def core.engine.settings.Engine.log_left
   (self : core.engine.Engine) (behind : Option core.memory.BehindLog) :
   Result core.engine.Engine
@@ -16943,7 +16943,7 @@ def core.engine.settings.Engine.log_left
           | some _ => core.engine.focus.Engine.focus_field self2 o
 
 /-- [kit_core::core::engine::settings::{kit_core::core::engine::Engine}::settings_left]:
-    Source: 'src/core/engine/settings.rs', lines 96:4-133:5 -/
+    Source: 'ui/kit-core/src/core/engine/settings.rs', lines 96:4-133:5 -/
 def core.engine.settings.Engine.settings_left
   (self : core.engine.Engine) (said : Option core.say.Left) :
   Result core.engine.Engine
@@ -17065,7 +17065,7 @@ def core.engine.settings.Engine.settings_left
       | some l => core.engine.search.Engine.say_left self2 l
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::search_again]:
-    Source: 'src/core/engine/search.rs', lines 275:4-282:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 275:4-282:5 -/
 def core.engine.search.Engine.search_again
   (self : core.engine.Engine) (had : Bool) : Result core.engine.Engine := do
   let self1 ← core.engine.focus.Engine.mark_search self
@@ -17074,7 +17074,7 @@ def core.engine.search.Engine.search_again
   else core.engine.search.Engine.leave_for_search self1
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::row_done]:
-    Source: 'src/core/engine/search.rs', lines 198:4-208:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 198:4-208:5 -/
 def core.engine.search.Engine.row_done
   (self : core.engine.Engine) («to» : core.engine.Focus)
   (left : Option core.say.Left) :
@@ -17092,7 +17092,7 @@ def core.engine.search.Engine.row_done
   | some l => core.engine.search.Engine.say_left self1 l
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::row_drawn]:
-    Source: 'src/core/engine/search.rs', lines 188:4-195:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 188:4-195:5 -/
 def core.engine.search.Engine.row_drawn
   (self : core.engine.Engine) (row : core.ids.RowId)
   («to» : core.engine.Focus) (left : Option core.say.Left) :
@@ -17110,7 +17110,7 @@ def core.engine.search.Engine.row_drawn
   core.engine.search.Engine.row_done { self with selected := o1 } «to» left
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::row_told]:
-    Source: 'src/core/engine/search.rs', lines 171:4-185:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 171:4-185:5 -/
 def core.engine.search.Engine.row_told
   (self : core.engine.Engine) (row : core.ids.RowId)
   (leads_to : Option core.ids.StateId) («to» : core.engine.Focus)
@@ -17126,7 +17126,7 @@ def core.engine.search.Engine.row_told
     core.engine.draw.Engine.show { self with todo := t } state
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::reselect]:
-    Source: 'src/core/engine/search.rs', lines 93:4-109:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 93:4-109:5 -/
 def core.engine.search.Engine.reselect
   (self : core.engine.Engine) («to» : core.engine.Focus) :
   Result core.engine.Engine
@@ -17156,7 +17156,7 @@ def core.engine.search.Engine.reselect
   else ok self
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::then]:
-    Source: 'src/core/engine/mod.rs', lines 707:4-762:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 707:4-762:5 -/
 def core.engine.Engine.then
   (self : core.engine.Engine) («then» : core.engine.Then) :
   Result core.engine.Engine
@@ -17209,7 +17209,7 @@ def core.engine.Engine.then
     core.engine.search.Engine.reselect self «to»
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::put_one_back]:
-    Source: 'src/core/engine/mod.rs', lines 696:4-704:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 696:4-704:5 -/
 def core.engine.Engine.put_one_back
   (self : core.engine.Engine) : Result (Bool × core.engine.Engine) := do
   let (o, t) ← core.engine.stack.Todo.pop self.after
@@ -17220,7 +17220,7 @@ def core.engine.Engine.put_one_back
     ok (true, { self with todo := t1, after := t })
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::put_back]: loop body 0:
-    Source: 'src/core/engine/mod.rs', lines 692:8-692:36 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 692:8-692:36 -/
 @[rust_loop_body]
 def core.engine.Engine.put_back_loop.body
   (self : core.engine.Engine) :
@@ -17232,7 +17232,7 @@ def core.engine.Engine.put_back_loop.body
   else ok (done self1)
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::put_back]: loop 0:
-    Source: 'src/core/engine/mod.rs', lines 692:8-692:36 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 692:8-692:36 -/
 @[rust_loop]
 def core.engine.Engine.put_back_loop
   (self : core.engine.Engine) : Result core.engine.Engine := do
@@ -17241,14 +17241,14 @@ def core.engine.Engine.put_back_loop
     self
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::put_back]:
-    Source: 'src/core/engine/mod.rs', lines 691:4-693:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 691:4-693:5 -/
 @[reducible]
 def core.engine.Engine.put_back
   (self : core.engine.Engine) : Result core.engine.Engine := do
   core.engine.Engine.put_back_loop self
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::go_one_step]:
-    Source: 'src/core/engine/mod.rs', lines 667:4-688:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 667:4-688:5 -/
 def core.engine.Engine.go_one_step
   (self : core.engine.Engine) : Result (Bool × core.engine.Engine) := do
   let (o, t) ← core.engine.stack.Todo.pop self.todo
@@ -17349,7 +17349,7 @@ def core.engine.Engine.go_one_step
       ok (true, self1)
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::go_on]: loop body 0:
-    Source: 'src/core/engine/mod.rs', lines 662:8-662:35 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 662:8-662:35 -/
 @[rust_loop_body]
 def core.engine.Engine.go_on_loop.body
   (self : core.engine.Engine) :
@@ -17361,7 +17361,7 @@ def core.engine.Engine.go_on_loop.body
   else ok (done self1)
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::go_on]: loop 0:
-    Source: 'src/core/engine/mod.rs', lines 662:8-662:35 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 662:8-662:35 -/
 @[rust_loop]
 def core.engine.Engine.go_on_loop
   (self : core.engine.Engine) : Result core.engine.Engine := do
@@ -17370,14 +17370,14 @@ def core.engine.Engine.go_on_loop
     self
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::go_on]:
-    Source: 'src/core/engine/mod.rs', lines 661:4-663:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 661:4-663:5 -/
 @[reducible]
 def core.engine.Engine.go_on
   (self : core.engine.Engine) : Result core.engine.Engine := do
   core.engine.Engine.go_on_loop self
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::go_into_search]:
-    Source: 'src/core/engine/search.rs', lines 211:4-217:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 211:4-217:5 -/
 def core.engine.search.Engine.go_into_search
   (self : core.engine.Engine) : Result core.engine.Engine := do
   let b ←
@@ -17398,7 +17398,7 @@ def core.engine.search.Engine.go_into_search
       else ok self
 
 /-- [kit_core::core::engine::search::{kit_core::core::engine::Engine}::search_typed]:
-    Source: 'src/core/engine/search.rs', lines 220:4-231:5 -/
+    Source: 'ui/kit-core/src/core/engine/search.rs', lines 220:4-231:5 -/
 def core.engine.search.Engine.search_typed
   (self : core.engine.Engine) (text : alloc.vec.Vec Std.U32)
   (folded : alloc.vec.Vec Std.U32) (chosen : core.text.Selection) :
@@ -17428,7 +17428,7 @@ def core.engine.search.Engine.search_typed
     else ok self
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::user]:
-    Source: 'src/core/engine/mod.rs', lines 629:4-658:5 -/
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 629:4-658:5 -/
 def core.engine.Engine.user
   (self : core.engine.Engine) (input : core.input.Input) :
   Result (core.input.Handled × core.engine.Engine)
@@ -17477,7 +17477,7 @@ def core.engine.Engine.user
   | core.input.Input.Act _ => ok (core.input.Handled.Used, self)
 
 /-- [kit_core::core::engine::stack::{kit_core::core::engine::stack::Todo}::next]:
-    Source: 'src/core/engine/stack.rs', lines 44:4-50:5 -/
+    Source: 'ui/kit-core/src/core/engine/stack.rs', lines 44:4-50:5 -/
 def core.engine.stack.Todo.next
   (self : core.engine.stack.Todo) : Result (Option core.engine.Then) := do
   if self.count = 0#usize
@@ -17489,7 +17489,7 @@ def core.engine.stack.Todo.next
       core.engine.Then) s i
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::awaits]:
-    Source: 'src/core/engine/mod.rs', lines 620:4-626:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 620:4-626:5
     Visibility: public -/
 def core.engine.Engine.awaits
   (self : core.engine.Engine) : Result core.input.Awaits := do
@@ -17525,7 +17525,7 @@ def core.engine.Engine.awaits
     | core.engine.Then.Reselect _ => ok core.input.Awaits.Nothing
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::handle]:
-    Source: 'src/core/engine/mod.rs', lines 561:4-607:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 561:4-607:5
     Visibility: public -/
 def core.engine.Engine.handle
   (self : core.engine.Engine) (now : Std.U64) (input : core.input.Input) :
@@ -17727,55 +17727,55 @@ def core.engine.Engine.handle
   ok ({ effects, handled, awaits := a2 }, { self1 with out := v })
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::panel]:
-    Source: 'src/core/engine/mod.rs', lines 772:4-774:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 772:4-774:5
     Visibility: public -/
 def core.engine.Engine.impl.panel
   (self : core.engine.Engine) : Result core.view.Panel := do
   ok self.panel
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::state]:
-    Source: 'src/core/engine/mod.rs', lines 777:4-779:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 777:4-779:5
     Visibility: public -/
 def core.engine.Engine.impl.state
   (self : core.engine.Engine) : Result core.ids.StateId := do
   ok self.state
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::view]:
-    Source: 'src/core/engine/mod.rs', lines 782:4-784:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 782:4-784:5
     Visibility: public -/
 def core.engine.Engine.impl.view
   (self : core.engine.Engine) : Result core.view.View := do
   ok self.view
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::is_shut]:
-    Source: 'src/core/engine/mod.rs', lines 787:4-789:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 787:4-789:5
     Visibility: public -/
 def core.engine.Engine.is_shut (self : core.engine.Engine) : Result Bool := do
   ok self.shut
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::selected]:
-    Source: 'src/core/engine/mod.rs', lines 792:4-794:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 792:4-794:5
     Visibility: public -/
 def core.engine.Engine.impl.selected
   (self : core.engine.Engine) : Result (Option core.ids.RowId) := do
   ok self.selected
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::focus]:
-    Source: 'src/core/engine/mod.rs', lines 797:4-799:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 797:4-799:5
     Visibility: public -/
 def core.engine.Engine.impl.focus
   (self : core.engine.Engine) : Result core.engine.Focus := do
   ok self.focus
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::field_place]:
-    Source: 'src/core/engine/mod.rs', lines 802:4-804:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 802:4-804:5
     Visibility: public -/
 def core.engine.Engine.field_place
   (self : core.engine.Engine) : Result (Option Std.Usize) := do
   ok self.field
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::edit]:
-    Source: 'src/core/engine/mod.rs', lines 807:4-812:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 807:4-812:5
     Visibility: public -/
 def core.engine.Engine.impl.edit
   (self : core.engine.Engine) : Result (Option core.engine.Edit) := do
@@ -17784,7 +17784,7 @@ def core.engine.Engine.impl.edit
   | some _ => ok self.edit
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::search]:
-    Source: 'src/core/engine/mod.rs', lines 815:4-817:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 815:4-817:5
     Visibility: public -/
 def core.engine.Engine.search
   (self : core.engine.Engine) :
@@ -17793,14 +17793,14 @@ def core.engine.Engine.search
   ok (self.search_text, self.search_chosen)
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::memory]:
-    Source: 'src/core/engine/mod.rs', lines 820:4-822:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 820:4-822:5
     Visibility: public -/
 def core.engine.Engine.impl.memory
   (self : core.engine.Engine) : Result core.memory.Memory := do
   ok self.memory
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::message]:
-    Source: 'src/core/engine/mod.rs', lines 826:4-831:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 826:4-831:5
     Visibility: public -/
 def core.engine.Engine.message
   (self : core.engine.Engine) : Result (Option core.say.Word) := do
@@ -17809,7 +17809,7 @@ def core.engine.Engine.message
   | some _ => ok self.word
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::held_back]:
-    Source: 'src/core/engine/mod.rs', lines 834:4-839:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 834:4-839:5
     Visibility: public -/
 def core.engine.Engine.held_back
   (self : core.engine.Engine) : Result (Option core.say.Say) := do
@@ -17819,7 +17819,7 @@ def core.engine.Engine.held_back
               ok (some say)
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::seconds_left]:
-    Source: 'src/core/engine/mod.rs', lines 842:4-847:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 842:4-847:5
     Visibility: public -/
 def core.engine.Engine.seconds_left
   (self : core.engine.Engine) : Result (Option Std.U32) := do
@@ -17828,7 +17828,7 @@ def core.engine.Engine.seconds_left
   | some c => ok (some c.left)
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::waiting_edit]:
-    Source: 'src/core/engine/mod.rs', lines 850:4-855:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 850:4-855:5
     Visibility: public -/
 def core.engine.Engine.waiting_edit
   (self : core.engine.Engine) : Result (Option core.memory.Carried) := do
@@ -17843,14 +17843,14 @@ def core.engine.Engine.waiting_edit
     else ok none
 
 /-- [kit_core::core::engine::{kit_core::core::engine::Engine}::gesture]:
-    Source: 'src/core/engine/mod.rs', lines 858:4-860:5
+    Source: 'ui/kit-core/src/core/engine/mod.rs', lines 858:4-860:5
     Visibility: public -/
 def core.engine.Engine.impl.gesture
   (self : core.engine.Engine) : Result (Option core.engine.Gesture) := do
   ok self.gesture
 
 /-- [kit_core::core::engine::speak::LookNow]
-    Source: 'src/core/engine/speak.rs', lines 13:0-20:1
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 13:0-20:1
     Visibility: public -/
 structure core.engine.speak.LookNow where
   asleep : Bool
@@ -17858,14 +17858,14 @@ structure core.engine.speak.LookNow where
   old : Bool
 
 /-- [kit_core::core::engine::speak::Heading]
-    Source: 'src/core/engine/speak.rs', lines 24:0-29:1
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 24:0-29:1
     Visibility: public -/
 structure core.engine.speak.Heading where
   hidden : Bool
   number : Option Std.Usize
 
 /-- [kit_core::core::say::Offer]
-    Source: 'src/core/say.rs', lines 248:0-253:1
+    Source: 'ui/kit-core/src/core/say.rs', lines 248:0-253:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.say.Offer where
@@ -17873,7 +17873,7 @@ inductive core.say.Offer where
 | YoursOrTheirs : core.say.Offer
 
 /-- [kit_core::core::say::EnterDoes]
-    Source: 'src/core/say.rs', lines 218:0-227:1
+    Source: 'ui/kit-core/src/core/say.rs', lines 218:0-227:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.say.EnterDoes where
@@ -17883,7 +17883,7 @@ inductive core.say.EnterDoes where
 | Own : core.ids.Label → core.say.EnterDoes
 
 /-- [kit_core::core::say::Hint]
-    Source: 'src/core/say.rs', lines 231:0-244:1
+    Source: 'ui/kit-core/src/core/say.rs', lines 231:0-244:1
     Visibility: public -/
 @[discriminant isize]
 inductive core.say.Hint where
@@ -17895,7 +17895,7 @@ inductive core.say.Hint where
 | TabNext : core.say.Hint
 
 /-- [kit_core::core::say::Line]
-    Source: 'src/core/say.rs', lines 282:0-295:1
+    Source: 'ui/kit-core/src/core/say.rs', lines 282:0-295:1
     Visibility: public -/
 structure core.say.Line where
   source : core.say.Source
@@ -17906,7 +17906,7 @@ structure core.say.Line where
   hints : alloc.vec.Vec core.say.Hint
 
 /-- [kit_core::core::engine::speak::arrows]:
-    Source: 'src/core/engine/speak.rs', lines 553:0-577:1 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 553:0-577:1 -/
 def core.engine.speak.arrows
   (control : core.field.Control) : Result (Bool × Bool) := do
   match control with
@@ -17932,7 +17932,7 @@ def core.engine.speak.arrows
          else ok (false, true)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::act_sleeps]: loop body 0:
-    Source: 'src/core/engine/speak.rs', lines 363:8-372:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 363:8-372:5 -/
 @[rust_loop_body]
 def core.engine.speak.Engine.act_sleeps_loop.body
   (self : core.engine.Engine) (i : Std.Usize) :
@@ -17971,7 +17971,7 @@ def core.engine.speak.Engine.act_sleeps_loop.body
   else ok (done false)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::act_sleeps]: loop 0:
-    Source: 'src/core/engine/speak.rs', lines 363:8-372:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 363:8-372:5 -/
 @[rust_loop]
 def core.engine.speak.Engine.act_sleeps_loop
   (self : core.engine.Engine) (i : Std.Usize) : Result Bool := do
@@ -17980,14 +17980,14 @@ def core.engine.speak.Engine.act_sleeps_loop
     i
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::act_sleeps]:
-    Source: 'src/core/engine/speak.rs', lines 361:4-372:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 361:4-372:5 -/
 @[reducible]
 def core.engine.speak.Engine.act_sleeps
   (self : core.engine.Engine) : Result Bool := do
   core.engine.speak.Engine.act_sleeps_loop self 0#usize
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::hints]:
-    Source: 'src/core/engine/speak.rs', lines 375:4-432:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 375:4-432:5 -/
 def core.engine.speak.Engine.hints
   (self : core.engine.Engine) : Result (alloc.vec.Vec core.say.Hint) := do
   let o ← core.engine.speak.Engine.marked self
@@ -18176,7 +18176,7 @@ def core.engine.speak.Engine.hints
           alloc.vec.Vec.push out core.say.Hint.TabNext
 
 /-- [kit_core::core::say::{impl core::cmp::PartialEq<kit_core::core::say::Source> for kit_core::core::say::Source}::eq]:
-    Source: 'src/core/say.rs', lines 257:22-257:31
+    Source: 'ui/kit-core/src/core/say.rs', lines 257:22-257:31
     Visibility: public -/
 def core.say.Source.Insts.CoreCmpPartialEqSource.eq
   (self : core.say.Source) (other : core.say.Source) : Result Bool := do
@@ -18185,7 +18185,7 @@ def core.say.Source.Insts.CoreCmpPartialEqSource.eq
   ok (self1 = other1)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::offer]:
-    Source: 'src/core/engine/speak.rs', lines 346:4-358:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 346:4-358:5 -/
 def core.engine.speak.Engine.offer
   (self : core.engine.Engine) : Result (Option core.say.Offer) := do
   let o ← core.engine.command.Engine.failed_field self
@@ -18208,7 +18208,7 @@ def core.engine.speak.Engine.offer
         else ok (some core.say.Offer.RetryOrDrop)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::offer_beside]:
-    Source: 'src/core/engine/speak.rs', lines 81:4-86:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 81:4-86:5 -/
 def core.engine.speak.Engine.offer_beside
   (self : core.engine.Engine) (source : core.say.Source) :
   Result (Option core.say.Offer)
@@ -18225,7 +18225,7 @@ def core.engine.speak.Engine.offer_beside
     else ok none
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::at_rest]:
-    Source: 'src/core/engine/speak.rs', lines 89:4-96:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 89:4-96:5 -/
 def core.engine.speak.Engine.at_rest
   (self : core.engine.Engine) :
   Result (core.say.Source × core.say.Say × core.say.Tone)
@@ -18244,7 +18244,7 @@ def core.engine.speak.Engine.at_rest
         ok (core.say.Source.Rest, core.say.Say.Own self.view.bar.says, s.tone)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::said_now]:
-    Source: 'src/core/engine/speak.rs', lines 73:4-78:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 73:4-78:5 -/
 def core.engine.speak.Engine.said_now
   (self : core.engine.Engine) :
   Result (core.say.Source × core.say.Say × core.say.Tone)
@@ -18255,7 +18255,7 @@ def core.engine.speak.Engine.said_now
   | some said => ok said
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::line]:
-    Source: 'src/core/engine/speak.rs', lines 60:4-70:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 60:4-70:5
     Visibility: public -/
 def core.engine.speak.Engine.line
   (self : core.engine.Engine) : Result core.say.Line := do
@@ -18266,7 +18266,7 @@ def core.engine.speak.Engine.line
   ok { source, say, tone, service := b, offer := o, hints := v }
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::tab_is_marked]: loop body 0:
-    Source: 'src/core/engine/speak.rs', lines 444:8-453:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 444:8-453:5
     Visibility: public -/
 @[rust_loop_body]
 def core.engine.speak.Engine.tab_is_marked_loop0.body
@@ -18306,7 +18306,7 @@ def core.engine.speak.Engine.tab_is_marked_loop0.body
   else ok (done false)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::tab_is_marked]: loop 0:
-    Source: 'src/core/engine/speak.rs', lines 444:8-453:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 444:8-453:5
     Visibility: public -/
 @[rust_loop]
 def core.engine.speak.Engine.tab_is_marked_loop0
@@ -18318,7 +18318,7 @@ def core.engine.speak.Engine.tab_is_marked_loop0
     i
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::tab_is_marked]: loop body 1:
-    Source: 'src/core/engine/speak.rs', lines 444:8-453:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 444:8-453:5
     Visibility: public -/
 @[rust_loop_body]
 def core.engine.speak.Engine.tab_is_marked_loop1.body
@@ -18358,7 +18358,7 @@ def core.engine.speak.Engine.tab_is_marked_loop1.body
   else ok (done false)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::tab_is_marked]: loop 1:
-    Source: 'src/core/engine/speak.rs', lines 444:8-453:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 444:8-453:5
     Visibility: public -/
 @[rust_loop]
 def core.engine.speak.Engine.tab_is_marked_loop1
@@ -18370,7 +18370,7 @@ def core.engine.speak.Engine.tab_is_marked_loop1
     i
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::tab_is_marked]: loop body 2:
-    Source: 'src/core/engine/speak.rs', lines 444:8-453:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 444:8-453:5
     Visibility: public -/
 @[rust_loop_body]
 def core.engine.speak.Engine.tab_is_marked_loop2.body
@@ -18410,7 +18410,7 @@ def core.engine.speak.Engine.tab_is_marked_loop2.body
   else ok (done false)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::tab_is_marked]: loop 2:
-    Source: 'src/core/engine/speak.rs', lines 444:8-453:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 444:8-453:5
     Visibility: public -/
 @[rust_loop]
 def core.engine.speak.Engine.tab_is_marked_loop2
@@ -18422,7 +18422,7 @@ def core.engine.speak.Engine.tab_is_marked_loop2
     i
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::tab_is_marked]:
-    Source: 'src/core/engine/speak.rs', lines 435:4-453:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 435:4-453:5
     Visibility: public -/
 def core.engine.speak.Engine.tab_is_marked
   (self : core.engine.Engine) (tab : core.ids.TabId) : Result Bool := do
@@ -18445,7 +18445,7 @@ def core.engine.speak.Engine.tab_is_marked
           0#usize
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::look]:
-    Source: 'src/core/engine/speak.rs', lines 456:4-468:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 456:4-468:5
     Visibility: public -/
 def core.engine.speak.Engine.look
   (self : core.engine.Engine) : Result core.engine.speak.LookNow := do
@@ -18481,7 +18481,7 @@ def core.engine.speak.Engine.look
       ok { asleep := self.view.bar.look.asleep, turning := b, old := false }
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::shown_rows]: loop body 0:
-    Source: 'src/core/engine/speak.rs', lines 474:8-481:9
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 474:8-481:9
     Visibility: public -/
 @[rust_loop_body]
 def core.engine.speak.Engine.shown_rows_loop.body
@@ -18507,7 +18507,7 @@ def core.engine.speak.Engine.shown_rows_loop.body
   else ok (done shown)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::shown_rows]: loop 0:
-    Source: 'src/core/engine/speak.rs', lines 474:8-481:9
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 474:8-481:9
     Visibility: public -/
 @[rust_loop]
 def core.engine.speak.Engine.shown_rows_loop
@@ -18520,7 +18520,7 @@ def core.engine.speak.Engine.shown_rows_loop
     (shown, i)
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::shown_rows]:
-    Source: 'src/core/engine/speak.rs', lines 471:4-483:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 471:4-483:5
     Visibility: public -/
 @[reducible]
 def core.engine.speak.Engine.shown_rows
@@ -18528,7 +18528,7 @@ def core.engine.speak.Engine.shown_rows
   core.engine.speak.Engine.shown_rows_loop self 0#usize 0#usize
 
 /-- [kit_core::core::find::has_words]: loop body 0:
-    Source: 'src/core/find.rs', lines 312:4-321:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 312:4-321:1
     Visibility: public -/
 @[rust_loop_body]
 def core.find.has_words_loop.body
@@ -18555,7 +18555,7 @@ def core.find.has_words_loop.body
   else ok (done false)
 
 /-- [kit_core::core::find::has_words]: loop 0:
-    Source: 'src/core/find.rs', lines 312:4-321:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 312:4-321:1
     Visibility: public -/
 @[rust_loop]
 def core.find.has_words_loop
@@ -18565,14 +18565,14 @@ def core.find.has_words_loop
     i
 
 /-- [kit_core::core::find::has_words]:
-    Source: 'src/core/find.rs', lines 310:0-321:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 310:0-321:1
     Visibility: public -/
 @[reducible]
 def core.find.has_words (text : Slice Std.U32) : Result Bool := do
   core.find.has_words_loop text 0#usize
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::looks_for_words]:
-    Source: 'src/core/engine/speak.rs', lines 486:4-488:5 -/
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 486:4-488:5 -/
 def core.engine.speak.Engine.looks_for_words
   (self : core.engine.Engine) : Result Bool := do
   if self.memory.rest
@@ -18581,7 +18581,7 @@ def core.engine.speak.Engine.looks_for_words
        core.find.has_words s
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::counted]:
-    Source: 'src/core/engine/speak.rs', lines 492:4-502:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 492:4-502:5
     Visibility: public -/
 def core.engine.speak.Engine.counted
   (self : core.engine.Engine) (total : Std.Usize) :
@@ -18603,7 +18603,7 @@ def core.engine.speak.Engine.counted
       else ok none
 
 /-- [kit_core::core::find::under]: loop body 0:
-    Source: 'src/core/find.rs', lines 294:4-305:5
+    Source: 'ui/kit-core/src/core/find.rs', lines 294:4-305:5
     Visibility: public -/
 @[rust_loop_body]
 def core.find.under_loop.body
@@ -18644,7 +18644,7 @@ def core.find.under_loop.body
   else ok (done (things, helpers))
 
 /-- [kit_core::core::find::under]: loop 0:
-    Source: 'src/core/find.rs', lines 294:4-305:5
+    Source: 'ui/kit-core/src/core/find.rs', lines 294:4-305:5
     Visibility: public -/
 @[rust_loop]
 def core.find.under_loop
@@ -18658,7 +18658,7 @@ def core.find.under_loop
     (things, helpers, i)
 
 /-- [kit_core::core::find::under]:
-    Source: 'src/core/find.rs', lines 290:0-307:1
+    Source: 'ui/kit-core/src/core/find.rs', lines 290:0-307:1
     Visibility: public -/
 @[reducible]
 def core.find.under
@@ -18668,7 +18668,7 @@ def core.find.under
   core.find.under_loop rows heading 0#usize 0#usize 0#usize
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::heading]:
-    Source: 'src/core/engine/speak.rs', lines 506:4-524:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 506:4-524:5
     Visibility: public -/
 def core.engine.speak.Engine.heading
   (self : core.engine.Engine) (heading : Std.U32) (keep : Bool) :
@@ -18718,7 +18718,7 @@ def core.engine.speak.Engine.heading
         else ok { hidden := b1, number := none }
 
 /-- [kit_core::core::engine::speak::{kit_core::core::engine::Engine}::marked_name]:
-    Source: 'src/core/engine/speak.rs', lines 527:4-532:5
+    Source: 'ui/kit-core/src/core/engine/speak.rs', lines 527:4-532:5
     Visibility: public -/
 def core.engine.speak.Engine.marked_name
   (self : core.engine.Engine) : Result (Option core.ids.Label) := do
@@ -18728,14 +18728,14 @@ def core.engine.speak.Engine.marked_name
   | some f => ok (some f.name)
 
 /-- [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Layout}::clone]:
-    Source: 'src/core/field.rs', lines 21:9-21:14
+    Source: 'ui/kit-core/src/core/field.rs', lines 21:9-21:14
     Visibility: public -/
 def core.field.Layout.Insts.CoreCloneClone.clone
   (self : core.field.Layout) : Result core.field.Layout := do
   ok self
 
 /-- Trait implementation: [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Layout}]
-    Source: 'src/core/field.rs', lines 21:9-21:14 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 21:9-21:14 -/
 @[reducible]
 def core.field.Layout.Insts.CoreCloneClone : core.clone.Clone core.field.Layout
   := {
@@ -18743,7 +18743,7 @@ def core.field.Layout.Insts.CoreCloneClone : core.clone.Clone core.field.Layout
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::marker::Copy for kit_core::core::field::Layout}]
-    Source: 'src/core/field.rs', lines 21:16-21:20 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 21:16-21:20 -/
 @[reducible]
 def core.field.Layout.Insts.CoreMarkerCopy : core.marker.Copy core.field.Layout
   := {
@@ -18751,14 +18751,14 @@ def core.field.Layout.Insts.CoreMarkerCopy : core.marker.Copy core.field.Layout
 }
 
 /-- [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Mark}::clone]:
-    Source: 'src/core/field.rs', lines 33:9-33:14
+    Source: 'ui/kit-core/src/core/field.rs', lines 33:9-33:14
     Visibility: public -/
 def core.field.Mark.Insts.CoreCloneClone.clone
   (self : core.field.Mark) : Result core.field.Mark := do
   ok self
 
 /-- Trait implementation: [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Mark}]
-    Source: 'src/core/field.rs', lines 33:9-33:14 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 33:9-33:14 -/
 @[reducible]
 def core.field.Mark.Insts.CoreCloneClone : core.clone.Clone core.field.Mark
   := {
@@ -18766,7 +18766,7 @@ def core.field.Mark.Insts.CoreCloneClone : core.clone.Clone core.field.Mark
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::marker::Copy for kit_core::core::field::Mark}]
-    Source: 'src/core/field.rs', lines 33:16-33:20 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 33:16-33:20 -/
 @[reducible]
 def core.field.Mark.Insts.CoreMarkerCopy : core.marker.Copy core.field.Mark
   := {
@@ -18774,14 +18774,14 @@ def core.field.Mark.Insts.CoreMarkerCopy : core.marker.Copy core.field.Mark
 }
 
 /-- [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Wording}::clone]:
-    Source: 'src/core/field.rs', lines 47:9-47:14
+    Source: 'ui/kit-core/src/core/field.rs', lines 47:9-47:14
     Visibility: public -/
 def core.field.Wording.Insts.CoreCloneClone.clone
   (self : core.field.Wording) : Result core.field.Wording := do
   ok self
 
 /-- Trait implementation: [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Wording}]
-    Source: 'src/core/field.rs', lines 47:9-47:14 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 47:9-47:14 -/
 @[reducible]
 def core.field.Wording.Insts.CoreCloneClone : core.clone.Clone
   core.field.Wording := {
@@ -18789,7 +18789,7 @@ def core.field.Wording.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::marker::Copy for kit_core::core::field::Wording}]
-    Source: 'src/core/field.rs', lines 47:16-47:20 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 47:16-47:20 -/
 @[reducible]
 def core.field.Wording.Insts.CoreMarkerCopy : core.marker.Copy
   core.field.Wording := {
@@ -18797,7 +18797,7 @@ def core.field.Wording.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::clone::Clone for kit_core::core::field::Value}]
-    Source: 'src/core/field.rs', lines 186:0-199:1 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 186:0-199:1 -/
 @[reducible]
 def core.field.Value.Insts.CoreCloneClone : core.clone.Clone core.field.Value
   := {
@@ -18805,7 +18805,7 @@ def core.field.Value.Insts.CoreCloneClone : core.clone.Clone core.field.Value
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::cmp::Eq for kit_core::core::field::Value}]
-    Source: 'src/core/field.rs', lines 229:0-229:20 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 229:0-229:20 -/
 @[reducible]
 impl_def core.field.Value.Insts.CoreCmpEq : core.cmp.Eq core.field.Value := {
   partialEqInst := core.field.Value.Insts.CoreCmpPartialEqValue
@@ -18814,7 +18814,7 @@ impl_def core.field.Value.Insts.CoreCmpEq : core.cmp.Eq core.field.Value := {
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::cmp::PartialEq<kit_core::core::field::FieldKey> for kit_core::core::field::FieldKey}]
-    Source: 'src/core/field.rs', lines 240:9-240:18 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 240:9-240:18 -/
 @[reducible]
 impl_def core.field.FieldKey.Insts.CoreCmpPartialEqFieldKey :
   core.cmp.PartialEq core.field.FieldKey core.field.FieldKey := {
@@ -18824,21 +18824,21 @@ impl_def core.field.FieldKey.Insts.CoreCmpPartialEqFieldKey :
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::marker::StructuralPartialEq for kit_core::core::field::FieldKey}]
-    Source: 'src/core/field.rs', lines 240:9-240:18 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 240:9-240:18 -/
 @[reducible]
 def core.field.FieldKey.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.field.FieldKey := {
 }
 
 /-- [kit_core::core::field::{impl core::cmp::Eq for kit_core::core::field::FieldKey}::assert_fields_are_eq]:
-    Source: 'src/core/field.rs', lines 240:20-240:22
+    Source: 'ui/kit-core/src/core/field.rs', lines 240:20-240:22
     Visibility: public -/
 def core.field.FieldKey.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.field.FieldKey) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::field::{impl core::cmp::Eq for kit_core::core::field::FieldKey}]
-    Source: 'src/core/field.rs', lines 240:20-240:22 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 240:20-240:22 -/
 @[reducible]
 def core.field.FieldKey.Insts.CoreCmpEq : core.cmp.Eq core.field.FieldKey := {
   partialEqInst := core.field.FieldKey.Insts.CoreCmpPartialEqFieldKey
@@ -18847,21 +18847,21 @@ def core.field.FieldKey.Insts.CoreCmpEq : core.cmp.Eq core.field.FieldKey := {
 }
 
 /-- Trait implementation: [kit_core::core::field::{impl core::marker::StructuralPartialEq for kit_core::core::field::Zone}]
-    Source: 'src/core/field.rs', lines 873:22-873:31 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 873:22-873:31 -/
 @[reducible]
 def core.field.Zone.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.field.Zone := {
 }
 
 /-- [kit_core::core::field::{impl core::cmp::Eq for kit_core::core::field::Zone}::assert_fields_are_eq]:
-    Source: 'src/core/field.rs', lines 873:33-873:35
+    Source: 'ui/kit-core/src/core/field.rs', lines 873:33-873:35
     Visibility: public -/
 def core.field.Zone.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.field.Zone) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::field::{impl core::cmp::Eq for kit_core::core::field::Zone}]
-    Source: 'src/core/field.rs', lines 873:33-873:35 -/
+    Source: 'ui/kit-core/src/core/field.rs', lines 873:33-873:35 -/
 @[reducible]
 def core.field.Zone.Insts.CoreCmpEq : core.cmp.Eq core.field.Zone := {
   partialEqInst := core.field.Zone.Insts.CoreCmpPartialEqZone
@@ -18869,56 +18869,56 @@ def core.field.Zone.Insts.CoreCmpEq : core.cmp.Eq core.field.Zone := {
 }
 
 /-- [kit_core::core::find::{impl core::clone::Clone for kit_core::core::find::Ask<'a>}::clone]:
-    Source: 'src/core/find.rs', lines 41:9-41:14
+    Source: 'ui/kit-core/src/core/find.rs', lines 41:9-41:14
     Visibility: public -/
 def core.find.Ask.Insts.CoreCloneClone.clone
   (self : core.find.Ask) : Result core.find.Ask := do
   ok self
 
 /-- Trait implementation: [kit_core::core::find::{impl core::clone::Clone for kit_core::core::find::Ask<'a>}]
-    Source: 'src/core/find.rs', lines 41:9-41:14 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 41:9-41:14 -/
 @[reducible]
 def core.find.Ask.Insts.CoreCloneClone : core.clone.Clone core.find.Ask := {
   clone := core.find.Ask.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::find::{impl core::marker::Copy for kit_core::core::find::Ask<'a>}]
-    Source: 'src/core/find.rs', lines 41:16-41:20 -/
+    Source: 'ui/kit-core/src/core/find.rs', lines 41:16-41:20 -/
 @[reducible]
 def core.find.Ask.Insts.CoreMarkerCopy : core.marker.Copy core.find.Ask := {
   cloneInst := core.find.Ask.Insts.CoreCloneClone
 }
 
 /-- [kit_core::core::fit::Size]
-    Source: 'src/core/fit.rs', lines 15:0-20:1
+    Source: 'ui/kit-core/src/core/fit.rs', lines 15:0-20:1
     Visibility: public -/
 structure core.fit.Size where
   height : Std.U32
   width : Std.U32
 
 /-- [kit_core::core::fit::{impl core::clone::Clone for kit_core::core::fit::Size}::clone]:
-    Source: 'src/core/fit.rs', lines 13:9-13:14
+    Source: 'ui/kit-core/src/core/fit.rs', lines 13:9-13:14
     Visibility: public -/
 def core.fit.Size.Insts.CoreCloneClone.clone
   (self : core.fit.Size) : Result core.fit.Size := do
   ok self
 
 /-- Trait implementation: [kit_core::core::fit::{impl core::clone::Clone for kit_core::core::fit::Size}]
-    Source: 'src/core/fit.rs', lines 13:9-13:14 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 13:9-13:14 -/
 @[reducible]
 def core.fit.Size.Insts.CoreCloneClone : core.clone.Clone core.fit.Size := {
   clone := core.fit.Size.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::fit::{impl core::marker::Copy for kit_core::core::fit::Size}]
-    Source: 'src/core/fit.rs', lines 13:16-13:20 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 13:16-13:20 -/
 @[reducible]
 def core.fit.Size.Insts.CoreMarkerCopy : core.marker.Copy core.fit.Size := {
   cloneInst := core.fit.Size.Insts.CoreCloneClone
 }
 
 /-- [kit_core::core::fit::SIZES]
-    Source: 'src/core/fit.rs', lines 23:0-48:2
+    Source: 'ui/kit-core/src/core/fit.rs', lines 23:0-48:2
     Visibility: public -/
 @[global_simps, irreducible]
 def core.fit.SIZES : Array core.fit.Size 6#usize :=
@@ -18932,22 +18932,22 @@ def core.fit.SIZES : Array core.fit.Size 6#usize :=
     ]
 
 /-- [kit_core::core::fit::SMALL]
-    Source: 'src/core/fit.rs', lines 51:0-51:23 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 51:0-51:23 -/
 @[global_simps, irreducible] def core.fit.SMALL : Std.Usize := 3#usize
 
 /-- [kit_core::core::fit::SMALLEST]
-    Source: 'src/core/fit.rs', lines 53:0-53:26 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 53:0-53:26 -/
 @[global_simps, irreducible] def core.fit.SMALLEST : Std.Usize := 5#usize
 
 /-- [kit_core::core::fit::Part]
-    Source: 'src/core/fit.rs', lines 57:0-62:1
+    Source: 'ui/kit-core/src/core/fit.rs', lines 57:0-62:1
     Visibility: public -/
 structure core.fit.Part where
   text : alloc.vec.Vec Std.U32
   least : Bool
 
 /-- [kit_core::core::fit::Way]
-    Source: 'src/core/fit.rs', lines 66:0-73:1
+    Source: 'ui/kit-core/src/core/fit.rs', lines 66:0-73:1
     Visibility: public -/
 structure core.fit.Way where
   text : alloc.vec.Vec Std.U32
@@ -18955,12 +18955,12 @@ structure core.fit.Way where
   tight : Bool
 
 /-- [kit_core::core::text::MIDDLE_DOT]
-    Source: 'src/core/text.rs', lines 25:0-25:36
+    Source: 'ui/kit-core/src/core/text.rs', lines 25:0-25:36
     Visibility: public -/
 @[global_simps, irreducible] def core.text.MIDDLE_DOT : Std.U32 := 183#u32
 
 /-- [kit_core::core::fit::sentence]: loop body 0:
-    Source: 'src/core/fit.rs', lines 79:4-89:5 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 79:4-89:5 -/
 @[rust_loop_body]
 def core.fit.sentence_loop.body
   (parts : Slice core.fit.Part) (count : Std.Usize)
@@ -18997,7 +18997,7 @@ def core.fit.sentence_loop.body
   else ok (done out)
 
 /-- [kit_core::core::fit::sentence]: loop 0:
-    Source: 'src/core/fit.rs', lines 79:4-89:5 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 79:4-89:5 -/
 @[rust_loop]
 def core.fit.sentence_loop
   (parts : Slice core.fit.Part) (count : Std.Usize)
@@ -19009,7 +19009,7 @@ def core.fit.sentence_loop
     (out, i)
 
 /-- [kit_core::core::fit::sentence]:
-    Source: 'src/core/fit.rs', lines 76:0-91:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 76:0-91:1 -/
 @[reducible]
 def core.fit.sentence
   (parts : Slice core.fit.Part) (count : Std.Usize) :
@@ -19018,7 +19018,7 @@ def core.fit.sentence
   core.fit.sentence_loop parts count (alloc.vec.Vec.new Std.U32) 0#usize
 
 /-- [kit_core::core::fit::in_sizes]: loop body 0:
-    Source: 'src/core/fit.rs', lines 96:4-105:5 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 96:4-105:5 -/
 @[rust_loop_body]
 def core.fit.in_sizes_loop.body
   (text : alloc.vec.Vec Std.U32) (tight : Bool)
@@ -19047,7 +19047,7 @@ def core.fit.in_sizes_loop.body
   else ok (done out)
 
 /-- [kit_core::core::fit::in_sizes]: loop 0:
-    Source: 'src/core/fit.rs', lines 96:4-105:5 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 96:4-105:5 -/
 @[rust_loop]
 def core.fit.in_sizes_loop
   (out : alloc.vec.Vec core.fit.Way) (text : alloc.vec.Vec Std.U32)
@@ -19059,7 +19059,7 @@ def core.fit.in_sizes_loop
     (out, i)
 
 /-- [kit_core::core::fit::in_sizes]:
-    Source: 'src/core/fit.rs', lines 94:0-106:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 94:0-106:1 -/
 @[reducible]
 def core.fit.in_sizes
   (out : alloc.vec.Vec core.fit.Way) (text : alloc.vec.Vec Std.U32)
@@ -19069,7 +19069,7 @@ def core.fit.in_sizes
   core.fit.in_sizes_loop out text tight «from»
 
 /-- [kit_core::core::fit::trimmed]: loop body 0:
-    Source: 'src/core/fit.rs', lines 111:4-118:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 111:4-118:1 -/
 @[rust_loop_body]
 def core.fit.trimmed_loop.body
   (text : alloc.vec.Vec Std.U32) (n : Std.Usize) :
@@ -19099,7 +19099,7 @@ def core.fit.trimmed_loop.body
   else ok (done (alloc.vec.Vec.new Std.U32))
 
 /-- [kit_core::core::fit::trimmed]: loop 0:
-    Source: 'src/core/fit.rs', lines 111:4-118:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 111:4-118:1 -/
 @[rust_loop]
 def core.fit.trimmed_loop
   (text : alloc.vec.Vec Std.U32) (n : Std.Usize) :
@@ -19110,14 +19110,14 @@ def core.fit.trimmed_loop
     n
 
 /-- [kit_core::core::fit::trimmed]:
-    Source: 'src/core/fit.rs', lines 109:0-118:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 109:0-118:1 -/
 def core.fit.trimmed
   (text : alloc.vec.Vec Std.U32) : Result (alloc.vec.Vec Std.U32) := do
   let n := alloc.vec.Vec.len text
   core.fit.trimmed_loop text n
 
 /-- [kit_core::core::fit::begun]: loop body 0:
-    Source: 'src/core/fit.rs', lines 123:4-130:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 123:4-130:1 -/
 @[rust_loop_body]
 def core.fit.begun_loop.body
   (text : alloc.vec.Vec Std.U32) (n : Std.Usize) :
@@ -19149,7 +19149,7 @@ def core.fit.begun_loop.body
   else ok (done (alloc.vec.Vec.new Std.U32))
 
 /-- [kit_core::core::fit::begun]: loop 0:
-    Source: 'src/core/fit.rs', lines 123:4-130:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 123:4-130:1 -/
 @[rust_loop]
 def core.fit.begun_loop
   (text : alloc.vec.Vec Std.U32) (n : Std.Usize) :
@@ -19160,19 +19160,19 @@ def core.fit.begun_loop
     n
 
 /-- [kit_core::core::fit::begun]:
-    Source: 'src/core/fit.rs', lines 121:0-130:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 121:0-130:1 -/
 @[reducible]
 def core.fit.begun
   (text : alloc.vec.Vec Std.U32) : Result (alloc.vec.Vec Std.U32) := do
   core.fit.begun_loop text 0#usize
 
 /-- [kit_core::core::text::ELLIPSIS]
-    Source: 'src/core/text.rs', lines 27:0-27:36
+    Source: 'ui/kit-core/src/core/text.rs', lines 27:0-27:36
     Visibility: public -/
 @[global_simps, irreducible] def core.text.ELLIPSIS : Std.U32 := 8230#u32
 
 /-- [kit_core::core::fit::shorter_names]: loop body 1:
-    Source: 'src/core/fit.rs', lines 143:12-152:13 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 143:12-152:13 -/
 @[rust_loop_body]
 def core.fit.shorter_names_loop0_loop0.body
   («name» : alloc.vec.Vec Std.U32) (before : alloc.vec.Vec Std.U32)
@@ -19201,7 +19201,7 @@ def core.fit.shorter_names_loop0_loop0.body
   else ok (done out)
 
 /-- [kit_core::core::fit::shorter_names]: loop 1:
-    Source: 'src/core/fit.rs', lines 143:12-152:13 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 143:12-152:13 -/
 @[rust_loop]
 def core.fit.shorter_names_loop0_loop0
   (out : alloc.vec.Vec core.fit.Way) («name» : alloc.vec.Vec Std.U32)
@@ -19215,7 +19215,7 @@ def core.fit.shorter_names_loop0_loop0
     (out, k)
 
 /-- [kit_core::core::fit::shorter_names]: loop body 0:
-    Source: 'src/core/fit.rs', lines 139:4-155:5 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 139:4-155:5 -/
 @[rust_loop_body]
 def core.fit.shorter_names_loop0.body
   («name» : alloc.vec.Vec Std.U32) (before : alloc.vec.Vec Std.U32)
@@ -19250,7 +19250,7 @@ def core.fit.shorter_names_loop0.body
   else ok (done out)
 
 /-- [kit_core::core::fit::shorter_names]: loop 0:
-    Source: 'src/core/fit.rs', lines 139:4-155:5 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 139:4-155:5 -/
 @[rust_loop]
 def core.fit.shorter_names_loop0
   (out : alloc.vec.Vec core.fit.Way) («name» : alloc.vec.Vec Std.U32)
@@ -19264,7 +19264,7 @@ def core.fit.shorter_names_loop0
     (out, i)
 
 /-- [kit_core::core::fit::shorter_names]:
-    Source: 'src/core/fit.rs', lines 135:0-156:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 135:0-156:1 -/
 def core.fit.shorter_names
   (out : alloc.vec.Vec core.fit.Way) (text : alloc.vec.Vec Std.U32)
   («name» : alloc.vec.Vec Std.U32) («at» : Std.Usize) :
@@ -19280,7 +19280,7 @@ def core.fit.shorter_names
   core.fit.shorter_names_loop0 out «name» before after core.fit.SMALL
 
 /-- [kit_core::core::fit::percent_up]:
-    Source: 'src/core/fit.rs', lines 159:0-162:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 159:0-162:1 -/
 def core.fit.percent_up
   (whole : Std.Usize) (n : Std.Usize) : Result Std.Usize := do
   let o ← lift (Usize.checked_mul whole n)
@@ -19290,7 +19290,7 @@ def core.fit.percent_up
   ok (core.option.Option.unwrap_or o1 0#usize)
 
 /-- [kit_core::core::fit::cut_in_the_middle]: loop body 0:
-    Source: 'src/core/fit.rs', lines 170:4-182:5 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 170:4-182:5 -/
 @[rust_loop_body]
 def core.fit.cut_in_the_middle_loop.body
   (text : alloc.vec.Vec Std.U32) (size : core.fit.Size)
@@ -19322,7 +19322,7 @@ def core.fit.cut_in_the_middle_loop.body
   else ok (done out)
 
 /-- [kit_core::core::fit::cut_in_the_middle]: loop 0:
-    Source: 'src/core/fit.rs', lines 170:4-182:5 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 170:4-182:5 -/
 @[rust_loop]
 def core.fit.cut_in_the_middle_loop
   (out : alloc.vec.Vec core.fit.Way) (text : alloc.vec.Vec Std.U32)
@@ -19334,7 +19334,7 @@ def core.fit.cut_in_the_middle_loop
     (out, k)
 
 /-- [kit_core::core::fit::cut_in_the_middle]:
-    Source: 'src/core/fit.rs', lines 165:0-183:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 165:0-183:1 -/
 def core.fit.cut_in_the_middle
   (out : alloc.vec.Vec core.fit.Way) (text : alloc.vec.Vec Std.U32) :
   Result (alloc.vec.Vec core.fit.Way)
@@ -19351,7 +19351,7 @@ def core.fit.cut_in_the_middle
     core.fit.cut_in_the_middle_loop out text size k
 
 /-- [kit_core::core::fit::find]: loop body 0:
-    Source: 'src/core/fit.rs', lines 191:4-198:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 191:4-198:1 -/
 @[rust_loop_body]
 def core.fit.find_loop.body
   (text : alloc.vec.Vec Std.U32) («name» : alloc.vec.Vec Std.U32)
@@ -19372,7 +19372,7 @@ def core.fit.find_loop.body
   else ok (done none)
 
 /-- [kit_core::core::fit::find]: loop 0:
-    Source: 'src/core/fit.rs', lines 191:4-198:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 191:4-198:1 -/
 @[rust_loop]
 def core.fit.find_loop
   (text : alloc.vec.Vec Std.U32) («name» : alloc.vec.Vec Std.U32)
@@ -19384,7 +19384,7 @@ def core.fit.find_loop
     «at»
 
 /-- [kit_core::core::fit::find]:
-    Source: 'src/core/fit.rs', lines 186:0-198:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 186:0-198:1 -/
 def core.fit.find
   (text : alloc.vec.Vec Std.U32) («name» : alloc.vec.Vec Std.U32) :
   Result (Option Std.Usize)
@@ -19395,7 +19395,7 @@ def core.fit.find
   else core.fit.find_loop text «name» 0#usize
 
 /-- [kit_core::core::fit::least_parts]:
-    Source: 'src/core/fit.rs', lines 203:0-211:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 203:0-211:1 -/
 def core.fit.least_parts
   (parts : Slice core.fit.Part) («name» : alloc.vec.Vec Std.U32)
   (all : alloc.vec.Vec Std.U32) :
@@ -19420,7 +19420,7 @@ def core.fit.least_parts
       else ok (Slice.len parts)
 
 /-- [kit_core::core::fit::may_go]:
-    Source: 'src/core/fit.rs', lines 214:0-219:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 214:0-219:1 -/
 def core.fit.may_go
   (parts : Slice core.fit.Part) (count : Std.Usize) : Result Bool := do
   let i ← lift (core.num.Usize.saturating_sub count 1#usize)
@@ -19434,7 +19434,7 @@ def core.fit.may_go
               else ok false
 
 /-- [kit_core::core::fit::last_text]:
-    Source: 'src/core/fit.rs', lines 222:0-227:1 -/
+    Source: 'ui/kit-core/src/core/fit.rs', lines 222:0-227:1 -/
 def core.fit.last_text
   (ways : Slice core.fit.Way) : Result (alloc.vec.Vec Std.U32) := do
   let i := Slice.len ways
@@ -19448,7 +19448,7 @@ def core.fit.last_text
               core.text.copy s
 
 /-- [kit_core::core::fit::ways]: loop body 0:
-    Source: 'src/core/fit.rs', lines 250:4-253:5
+    Source: 'ui/kit-core/src/core/fit.rs', lines 250:4-253:5
     Visibility: public -/
 @[rust_loop_body]
 def core.fit.ways_loop0.body
@@ -19466,7 +19466,7 @@ def core.fit.ways_loop0.body
   else ok (done (out, count))
 
 /-- [kit_core::core::fit::ways]: loop 0:
-    Source: 'src/core/fit.rs', lines 250:4-253:5
+    Source: 'ui/kit-core/src/core/fit.rs', lines 250:4-253:5
     Visibility: public -/
 @[rust_loop]
 def core.fit.ways_loop0
@@ -19479,7 +19479,7 @@ def core.fit.ways_loop0
     (out, count)
 
 /-- [kit_core::core::fit::ways]: loop body 1:
-    Source: 'src/core/fit.rs', lines 260:4-275:5
+    Source: 'ui/kit-core/src/core/fit.rs', lines 260:4-275:5
     Visibility: public -/
 @[rust_loop_body]
 def core.fit.ways_loop1.body
@@ -19513,7 +19513,7 @@ def core.fit.ways_loop1.body
   else ok (done out)
 
 /-- [kit_core::core::fit::ways]: loop 1:
-    Source: 'src/core/fit.rs', lines 260:4-275:5
+    Source: 'ui/kit-core/src/core/fit.rs', lines 260:4-275:5
     Visibility: public -/
 @[rust_loop]
 def core.fit.ways_loop1
@@ -19527,7 +19527,7 @@ def core.fit.ways_loop1
     (out, count, again)
 
 /-- [kit_core::core::fit::ways]:
-    Source: 'src/core/fit.rs', lines 243:0-280:1
+    Source: 'ui/kit-core/src/core/fit.rs', lines 243:0-280:1
     Visibility: public -/
 def core.fit.ways
   (parts : Slice core.fit.Part) («name» : alloc.vec.Vec Std.U32) :
@@ -19557,21 +19557,21 @@ def core.fit.ways
   core.fit.cut_in_the_middle out4 left
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::StructuralPartialEq for kit_core::core::ids::StateId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 12:0-15:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 12:0-15:1 -/
 @[reducible]
 def core.ids.StateId.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.ids.StateId := {
 }
 
 /-- [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::StateId}::assert_fields_are_eq]:
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 12:0-15:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 12:0-15:1
     Visibility: public -/
 def core.ids.StateId.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.ids.StateId) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::StateId}]
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 12:0-15:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 12:0-15:1 -/
 @[reducible]
 def core.ids.StateId.Insts.CoreCmpEq : core.cmp.Eq core.ids.StateId := {
   partialEqInst := core.ids.StateId.Insts.CoreCmpPartialEqStateId
@@ -19579,21 +19579,21 @@ def core.ids.StateId.Insts.CoreCmpEq : core.cmp.Eq core.ids.StateId := {
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::StructuralPartialEq for kit_core::core::ids::RowId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 16:0-19:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 16:0-19:1 -/
 @[reducible]
 def core.ids.RowId.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.ids.RowId := {
 }
 
 /-- [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::RowId}::assert_fields_are_eq]:
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 16:0-19:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 16:0-19:1
     Visibility: public -/
 def core.ids.RowId.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.ids.RowId) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::RowId}]
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 16:0-19:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 16:0-19:1 -/
 @[reducible]
 def core.ids.RowId.Insts.CoreCmpEq : core.cmp.Eq core.ids.RowId := {
   partialEqInst := core.ids.RowId.Insts.CoreCmpPartialEqRowId
@@ -19601,21 +19601,21 @@ def core.ids.RowId.Insts.CoreCmpEq : core.cmp.Eq core.ids.RowId := {
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::StructuralPartialEq for kit_core::core::ids::FieldId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 20:0-23:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 20:0-23:1 -/
 @[reducible]
 def core.ids.FieldId.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.ids.FieldId := {
 }
 
 /-- [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::FieldId}::assert_fields_are_eq]:
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 20:0-23:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 20:0-23:1
     Visibility: public -/
 def core.ids.FieldId.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.ids.FieldId) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::FieldId}]
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 20:0-23:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 20:0-23:1 -/
 @[reducible]
 def core.ids.FieldId.Insts.CoreCmpEq : core.cmp.Eq core.ids.FieldId := {
   partialEqInst := core.ids.FieldId.Insts.CoreCmpPartialEqFieldId
@@ -19623,21 +19623,21 @@ def core.ids.FieldId.Insts.CoreCmpEq : core.cmp.Eq core.ids.FieldId := {
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::StructuralPartialEq for kit_core::core::ids::TabId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 24:0-27:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 24:0-27:1 -/
 @[reducible]
 def core.ids.TabId.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.ids.TabId := {
 }
 
 /-- [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::TabId}::assert_fields_are_eq]:
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 24:0-27:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 24:0-27:1
     Visibility: public -/
 def core.ids.TabId.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.ids.TabId) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::TabId}]
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 24:0-27:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 24:0-27:1 -/
 @[reducible]
 def core.ids.TabId.Insts.CoreCmpEq : core.cmp.Eq core.ids.TabId := {
   partialEqInst := core.ids.TabId.Insts.CoreCmpPartialEqTabId
@@ -19645,14 +19645,14 @@ def core.ids.TabId.Insts.CoreCmpEq : core.cmp.Eq core.ids.TabId := {
 }
 
 /-- [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::CommandId}::clone]:
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 28:0-31:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 28:0-31:1
     Visibility: public -/
 def core.ids.CommandId.Insts.CoreCloneClone.clone
   (self : core.ids.CommandId) : Result core.ids.CommandId := do
   ok self
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::CommandId}]
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 28:0-31:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 28:0-31:1 -/
 @[reducible]
 def core.ids.CommandId.Insts.CoreCloneClone : core.clone.Clone
   core.ids.CommandId := {
@@ -19660,7 +19660,7 @@ def core.ids.CommandId.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::Copy for kit_core::core::ids::CommandId}]
-    Source: 'src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 28:0-31:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 28:0-31:1 -/
 @[reducible]
 def core.ids.CommandId.Insts.CoreMarkerCopy : core.marker.Copy
   core.ids.CommandId := {
@@ -19668,7 +19668,7 @@ def core.ids.CommandId.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::CommandId> for kit_core::core::ids::CommandId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 28:0-31:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 28:0-31:1 -/
 @[reducible]
 impl_def core.ids.CommandId.Insts.CoreCmpPartialEqCommandId :
   core.cmp.PartialEq core.ids.CommandId core.ids.CommandId := {
@@ -19678,21 +19678,21 @@ impl_def core.ids.CommandId.Insts.CoreCmpPartialEqCommandId :
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::StructuralPartialEq for kit_core::core::ids::CommandId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 28:0-31:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 28:0-31:1 -/
 @[reducible]
 def core.ids.CommandId.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.ids.CommandId := {
 }
 
 /-- [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::CommandId}::assert_fields_are_eq]:
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 28:0-31:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 28:0-31:1
     Visibility: public -/
 def core.ids.CommandId.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.ids.CommandId) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::CommandId}]
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 28:0-31:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 28:0-31:1 -/
 @[reducible]
 def core.ids.CommandId.Insts.CoreCmpEq : core.cmp.Eq core.ids.CommandId := {
   partialEqInst := core.ids.CommandId.Insts.CoreCmpPartialEqCommandId
@@ -19701,21 +19701,21 @@ def core.ids.CommandId.Insts.CoreCmpEq : core.cmp.Eq core.ids.CommandId := {
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::StructuralPartialEq for kit_core::core::ids::OptionId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 32:0-35:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 32:0-35:1 -/
 @[reducible]
 def core.ids.OptionId.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.ids.OptionId := {
 }
 
 /-- [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::OptionId}::assert_fields_are_eq]:
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 32:0-35:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 32:0-35:1
     Visibility: public -/
 def core.ids.OptionId.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.ids.OptionId) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::OptionId}]
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 32:0-35:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 32:0-35:1 -/
 @[reducible]
 def core.ids.OptionId.Insts.CoreCmpEq : core.cmp.Eq core.ids.OptionId := {
   partialEqInst := core.ids.OptionId.Insts.CoreCmpPartialEqOptionId
@@ -19724,14 +19724,14 @@ def core.ids.OptionId.Insts.CoreCmpEq : core.cmp.Eq core.ids.OptionId := {
 }
 
 /-- [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::KindId}::clone]:
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 36:0-39:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 36:0-39:1
     Visibility: public -/
 def core.ids.KindId.Insts.CoreCloneClone.clone
   (self : core.ids.KindId) : Result core.ids.KindId := do
   ok self
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::KindId}]
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 36:0-39:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 36:0-39:1 -/
 @[reducible]
 def core.ids.KindId.Insts.CoreCloneClone : core.clone.Clone core.ids.KindId
   := {
@@ -19739,7 +19739,7 @@ def core.ids.KindId.Insts.CoreCloneClone : core.clone.Clone core.ids.KindId
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::Copy for kit_core::core::ids::KindId}]
-    Source: 'src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 36:0-39:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 36:0-39:1 -/
 @[reducible]
 def core.ids.KindId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.KindId
   := {
@@ -19747,7 +19747,7 @@ def core.ids.KindId.Insts.CoreMarkerCopy : core.marker.Copy core.ids.KindId
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::KindId> for kit_core::core::ids::KindId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 36:0-39:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 36:0-39:1 -/
 @[reducible]
 impl_def core.ids.KindId.Insts.CoreCmpPartialEqKindId : core.cmp.PartialEq
   core.ids.KindId core.ids.KindId := {
@@ -19757,21 +19757,21 @@ impl_def core.ids.KindId.Insts.CoreCmpPartialEqKindId : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::StructuralPartialEq for kit_core::core::ids::KindId}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 36:0-39:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 36:0-39:1 -/
 @[reducible]
 def core.ids.KindId.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.ids.KindId := {
 }
 
 /-- [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::KindId}::assert_fields_are_eq]:
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 36:0-39:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 36:0-39:1
     Visibility: public -/
 def core.ids.KindId.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.ids.KindId) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::KindId}]
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 36:0-39:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 36:0-39:1 -/
 @[reducible]
 def core.ids.KindId.Insts.CoreCmpEq : core.cmp.Eq core.ids.KindId := {
   partialEqInst := core.ids.KindId.Insts.CoreCmpPartialEqKindId
@@ -19779,35 +19779,35 @@ def core.ids.KindId.Insts.CoreCmpEq : core.cmp.Eq core.ids.KindId := {
 }
 
 /-- [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::Label}::clone]:
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 40:0-44:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 40:0-44:1
     Visibility: public -/
 def core.ids.Label.Insts.CoreCloneClone.clone
   (self : core.ids.Label) : Result core.ids.Label := do
   ok self
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::clone::Clone for kit_core::core::ids::Label}]
-    Source: 'src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 40:0-44:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:17-6:22; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 40:0-44:1 -/
 @[reducible]
 def core.ids.Label.Insts.CoreCloneClone : core.clone.Clone core.ids.Label := {
   clone := core.ids.Label.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::Copy for kit_core::core::ids::Label}]
-    Source: 'src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 40:0-44:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:24-6:28; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 40:0-44:1 -/
 @[reducible]
 def core.ids.Label.Insts.CoreMarkerCopy : core.marker.Copy core.ids.Label := {
   cloneInst := core.ids.Label.Insts.CoreCloneClone
 }
 
 /-- [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::Label> for kit_core::core::ids::Label}::eq]:
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 40:0-44:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 40:0-44:1
     Visibility: public -/
 def core.ids.Label.Insts.CoreCmpPartialEqLabel.eq
   (self : core.ids.Label) (other : core.ids.Label) : Result Bool := do
   ok (self = other)
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::PartialEq<kit_core::core::ids::Label> for kit_core::core::ids::Label}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 40:0-44:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 40:0-44:1 -/
 @[reducible]
 impl_def core.ids.Label.Insts.CoreCmpPartialEqLabel : core.cmp.PartialEq
   core.ids.Label core.ids.Label := {
@@ -19817,21 +19817,21 @@ impl_def core.ids.Label.Insts.CoreCmpPartialEqLabel : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::marker::StructuralPartialEq for kit_core::core::ids::Label}]
-    Source: 'src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 40:0-44:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:30-6:39; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 40:0-44:1 -/
 @[reducible]
 def core.ids.Label.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.ids.Label := {
 }
 
 /-- [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::Label}::assert_fields_are_eq]:
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 40:0-44:1
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 40:0-44:1
     Visibility: public -/
 def core.ids.Label.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.ids.Label) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::ids::{impl core::cmp::Eq for kit_core::core::ids::Label}]
-    Source: 'src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'src/core/ids.rs', lines 40:0-44:1 -/
+    Source: 'ui/kit-core/src/core/ids.rs', lines 6:41-6:43; this code is generated from a macro invocation at: 'ui/kit-core/src/core/ids.rs', lines 40:0-44:1 -/
 @[reducible]
 def core.ids.Label.Insts.CoreCmpEq : core.cmp.Eq core.ids.Label := {
   partialEqInst := core.ids.Label.Insts.CoreCmpPartialEqLabel
@@ -19839,35 +19839,35 @@ def core.ids.Label.Insts.CoreCmpEq : core.cmp.Eq core.ids.Label := {
 }
 
 /-- [kit_core::core::input::{impl core::clone::Clone for kit_core::core::input::Key}::clone]:
-    Source: 'src/core/input.rs', lines 13:9-13:14
+    Source: 'ui/kit-core/src/core/input.rs', lines 13:9-13:14
     Visibility: public -/
 def core.input.Key.Insts.CoreCloneClone.clone
   (self : core.input.Key) : Result core.input.Key := do
   ok self
 
 /-- Trait implementation: [kit_core::core::input::{impl core::clone::Clone for kit_core::core::input::Key}]
-    Source: 'src/core/input.rs', lines 13:9-13:14 -/
+    Source: 'ui/kit-core/src/core/input.rs', lines 13:9-13:14 -/
 @[reducible]
 def core.input.Key.Insts.CoreCloneClone : core.clone.Clone core.input.Key := {
   clone := core.input.Key.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::input::{impl core::marker::Copy for kit_core::core::input::Key}]
-    Source: 'src/core/input.rs', lines 13:16-13:20 -/
+    Source: 'ui/kit-core/src/core/input.rs', lines 13:16-13:20 -/
 @[reducible]
 def core.input.Key.Insts.CoreMarkerCopy : core.marker.Copy core.input.Key := {
   cloneInst := core.input.Key.Insts.CoreCloneClone
 }
 
 /-- [kit_core::core::input::{impl core::clone::Clone for kit_core::core::input::Press}::clone]:
-    Source: 'src/core/input.rs', lines 53:9-53:14
+    Source: 'ui/kit-core/src/core/input.rs', lines 53:9-53:14
     Visibility: public -/
 def core.input.Press.Insts.CoreCloneClone.clone
   (self : core.input.Press) : Result core.input.Press := do
   ok self
 
 /-- Trait implementation: [kit_core::core::input::{impl core::clone::Clone for kit_core::core::input::Press}]
-    Source: 'src/core/input.rs', lines 53:9-53:14 -/
+    Source: 'ui/kit-core/src/core/input.rs', lines 53:9-53:14 -/
 @[reducible]
 def core.input.Press.Insts.CoreCloneClone : core.clone.Clone core.input.Press
   := {
@@ -19875,7 +19875,7 @@ def core.input.Press.Insts.CoreCloneClone : core.clone.Clone core.input.Press
 }
 
 /-- Trait implementation: [kit_core::core::input::{impl core::marker::Copy for kit_core::core::input::Press}]
-    Source: 'src/core/input.rs', lines 53:16-53:20 -/
+    Source: 'ui/kit-core/src/core/input.rs', lines 53:16-53:20 -/
 @[reducible]
 def core.input.Press.Insts.CoreMarkerCopy : core.marker.Copy core.input.Press
   := {
@@ -19883,7 +19883,7 @@ def core.input.Press.Insts.CoreMarkerCopy : core.marker.Copy core.input.Press
 }
 
 /-- [kit_core::core::input::{kit_core::core::input::Effect}::needs_answer]:
-    Source: 'src/core/input.rs', lines 322:4-335:5
+    Source: 'ui/kit-core/src/core/input.rs', lines 322:4-335:5
     Visibility: public -/
 def core.input.Effect.needs_answer
   (self : core.input.Effect) : Result Bool := do
@@ -19915,7 +19915,7 @@ def core.input.Effect.needs_answer
   | core.input.Effect.ScrollPage _ => ok false
 
 /-- Trait implementation: [kit_core::core::input::{impl core::cmp::PartialEq<kit_core::core::input::Handled> for kit_core::core::input::Handled}]
-    Source: 'src/core/input.rs', lines 339:9-339:18 -/
+    Source: 'ui/kit-core/src/core/input.rs', lines 339:9-339:18 -/
 @[reducible]
 impl_def core.input.Handled.Insts.CoreCmpPartialEqHandled : core.cmp.PartialEq
   core.input.Handled core.input.Handled := {
@@ -19925,14 +19925,14 @@ impl_def core.input.Handled.Insts.CoreCmpPartialEqHandled : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [kit_core::core::input::{impl core::marker::StructuralPartialEq for kit_core::core::input::Handled}]
-    Source: 'src/core/input.rs', lines 339:9-339:18 -/
+    Source: 'ui/kit-core/src/core/input.rs', lines 339:9-339:18 -/
 @[reducible]
 def core.input.Handled.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.input.Handled := {
 }
 
 /-- Trait implementation: [kit_core::core::input::{impl core::cmp::Eq for kit_core::core::input::Handled}]
-    Source: 'src/core/input.rs', lines 339:20-339:22 -/
+    Source: 'ui/kit-core/src/core/input.rs', lines 339:20-339:22 -/
 @[reducible]
 impl_def core.input.Handled.Insts.CoreCmpEq : core.cmp.Eq core.input.Handled
   := {
@@ -19942,46 +19942,46 @@ impl_def core.input.Handled.Insts.CoreCmpEq : core.cmp.Eq core.input.Handled
 }
 
 /-- [kit_core::core::layout::LIST_WIDTH]
-    Source: 'src/core/layout.rs', lines 7:0-7:32
+    Source: 'ui/kit-core/src/core/layout.rs', lines 7:0-7:32
     Visibility: public -/
 @[global_simps, irreducible] def core.layout.LIST_WIDTH : Std.U32 := 453#u32
 
 /-- [kit_core::core::layout::OPEN_WIDTH]
-    Source: 'src/core/layout.rs', lines 9:0-9:33
+    Source: 'ui/kit-core/src/core/layout.rs', lines 9:0-9:33
     Visibility: public -/
 @[global_simps, irreducible] def core.layout.OPEN_WIDTH : Std.U32 := 1040#u32
 
 /-- [kit_core::core::layout::HEIGHT]
-    Source: 'src/core/layout.rs', lines 11:0-11:28
+    Source: 'ui/kit-core/src/core/layout.rs', lines 11:0-11:28
     Visibility: public -/
 @[global_simps, irreducible] def core.layout.HEIGHT : Std.U32 := 815#u32
 
 /-- [kit_core::core::layout::LEAST_MARK]
-    Source: 'src/core/layout.rs', lines 13:0-13:31
+    Source: 'ui/kit-core/src/core/layout.rs', lines 13:0-13:31
     Visibility: public -/
 @[global_simps, irreducible] def core.layout.LEAST_MARK : Std.U32 := 24#u32
 
 /-- [kit_core::core::layout::MARGIN]
-    Source: 'src/core/layout.rs', lines 16:0-16:26
+    Source: 'ui/kit-core/src/core/layout.rs', lines 16:0-16:26
     Visibility: public -/
 @[global_simps, irreducible] def core.layout.MARGIN : Std.U32 := 4#u32
 
 /-- [kit_core::core::layout::BOTH_MARGINS]
-    Source: 'src/core/layout.rs', lines 18:0-18:28 -/
+    Source: 'ui/kit-core/src/core/layout.rs', lines 18:0-18:28 -/
 @[global_simps, irreducible] def core.layout.BOTH_MARGINS : Std.U32 := 8#u32
 
 /-- [kit_core::core::layout::LINE]
-    Source: 'src/core/layout.rs', lines 21:0-21:25
+    Source: 'ui/kit-core/src/core/layout.rs', lines 21:0-21:25
     Visibility: public -/
 @[global_simps, irreducible] def core.layout.LINE : Std.U32 := 36#u32
 
 /-- [kit_core::core::layout::PAGE_STEP]
-    Source: 'src/core/layout.rs', lines 23:0-23:31
+    Source: 'ui/kit-core/src/core/layout.rs', lines 23:0-23:31
     Visibility: public -/
 @[global_simps, irreducible] def core.layout.PAGE_STEP : Std.U32 := 300#u32
 
 /-- [kit_core::core::layout::width]:
-    Source: 'src/core/layout.rs', lines 37:0-49:1
+    Source: 'ui/kit-core/src/core/layout.rs', lines 37:0-49:1
     Visibility: public -/
 def core.layout.width
   (shape : core.view.Shape) (shut : Bool) : Result Std.U32 := do
@@ -19998,7 +19998,7 @@ def core.layout.width
   | core.view.Shape.Wide => ok core.layout.OPEN_WIDTH
 
 /-- [kit_core::core::layout::scale]:
-    Source: 'src/core/layout.rs', lines 63:0-69:1
+    Source: 'ui/kit-core/src/core/layout.rs', lines 63:0-69:1
     Visibility: public -/
 def core.layout.scale
   (width : Std.U32) (room : Std.U32) : Result (Std.U32 × Std.U32) := do
@@ -20009,14 +20009,14 @@ def core.layout.scale
   else ok (1#u32, 1#u32)
 
 /-- [kit_core::core::layout::ScrollMark]
-    Source: 'src/core/layout.rs', lines 73:0-78:1
+    Source: 'ui/kit-core/src/core/layout.rs', lines 73:0-78:1
     Visibility: public -/
 structure core.layout.ScrollMark where
   top : Std.U32
   length : Std.U32
 
 /-- [kit_core::core::layout::share]:
-    Source: 'src/core/layout.rs', lines 81:0-89:1 -/
+    Source: 'ui/kit-core/src/core/layout.rs', lines 81:0-89:1 -/
 def core.layout.share
   (a : Std.U32) (b : Std.U32) (c : Std.U32) (most : Std.U32) :
   Result Std.U32
@@ -20036,7 +20036,7 @@ def core.layout.share
     else ok most
 
 /-- [kit_core::core::layout::scroll_mark]:
-    Source: 'src/core/layout.rs', lines 106:0-119:1
+    Source: 'ui/kit-core/src/core/layout.rs', lines 106:0-119:1
     Visibility: public -/
 def core.layout.scroll_mark
   (window : Std.U32) (content : Std.U32) (scroll : Std.U32) :
@@ -20063,7 +20063,7 @@ def core.layout.scroll_mark
       ok (some { top := i2, length })
 
 /-- [kit_core::core::layout::centred]:
-    Source: 'src/core/layout.rs', lines 123:0-128:1
+    Source: 'ui/kit-core/src/core/layout.rs', lines 123:0-128:1
     Visibility: public -/
 def core.layout.centred
   (line_top : Std.U32) (line_height : Std.U32) (window : Std.U32)
@@ -20080,7 +20080,7 @@ def core.layout.centred
   else ok «to»
 
 /-- [kit_core::core::layout::kept_in_view]:
-    Source: 'src/core/layout.rs', lines 143:0-152:1
+    Source: 'ui/kit-core/src/core/layout.rs', lines 143:0-152:1
     Visibility: public -/
 def core.layout.kept_in_view
   (line_top : Std.U32) (window : Std.U32) (scroll : Std.U32) :
@@ -20097,14 +20097,14 @@ def core.layout.kept_in_view
     else ok scroll
 
 /-- [kit_core::core::memory::{impl core::clone::Clone for kit_core::core::memory::Owner}::clone]:
-    Source: 'src/core/memory.rs', lines 12:9-12:14
+    Source: 'ui/kit-core/src/core/memory.rs', lines 12:9-12:14
     Visibility: public -/
 def core.memory.Owner.Insts.CoreCloneClone.clone
   (self : core.memory.Owner) : Result core.memory.Owner := do
   ok self
 
 /-- Trait implementation: [kit_core::core::memory::{impl core::clone::Clone for kit_core::core::memory::Owner}]
-    Source: 'src/core/memory.rs', lines 12:9-12:14 -/
+    Source: 'ui/kit-core/src/core/memory.rs', lines 12:9-12:14 -/
 @[reducible]
 def core.memory.Owner.Insts.CoreCloneClone : core.clone.Clone core.memory.Owner
   := {
@@ -20112,7 +20112,7 @@ def core.memory.Owner.Insts.CoreCloneClone : core.clone.Clone core.memory.Owner
 }
 
 /-- Trait implementation: [kit_core::core::memory::{impl core::marker::Copy for kit_core::core::memory::Owner}]
-    Source: 'src/core/memory.rs', lines 12:16-12:20 -/
+    Source: 'ui/kit-core/src/core/memory.rs', lines 12:16-12:20 -/
 @[reducible]
 def core.memory.Owner.Insts.CoreMarkerCopy : core.marker.Copy core.memory.Owner
   := {
@@ -20120,7 +20120,7 @@ def core.memory.Owner.Insts.CoreMarkerCopy : core.marker.Copy core.memory.Owner
 }
 
 /-- Trait implementation: [kit_core::core::memory::{impl core::cmp::Eq for kit_core::core::memory::Owner}]
-    Source: 'src/core/memory.rs', lines 37:0-37:20 -/
+    Source: 'ui/kit-core/src/core/memory.rs', lines 37:0-37:20 -/
 @[reducible]
 impl_def core.memory.Owner.Insts.CoreCmpEq : core.cmp.Eq core.memory.Owner := {
   partialEqInst := core.memory.Owner.Insts.CoreCmpPartialEqOwner
@@ -20129,14 +20129,14 @@ impl_def core.memory.Owner.Insts.CoreCmpEq : core.cmp.Eq core.memory.Owner := {
 }
 
 /-- [kit_core::core::memory::{impl core::default::Default for kit_core::core::memory::Memory}::default]:
-    Source: 'src/core/memory.rs', lines 367:4-369:5
+    Source: 'ui/kit-core/src/core/memory.rs', lines 367:4-369:5
     Visibility: public -/
 def core.memory.Memory.Insts.CoreDefaultDefault.default
   : Result core.memory.Memory := do
   core.memory.Memory.new
 
 /-- Trait implementation: [kit_core::core::memory::{impl core::default::Default for kit_core::core::memory::Memory}]
-    Source: 'src/core/memory.rs', lines 366:0-370:1 -/
+    Source: 'ui/kit-core/src/core/memory.rs', lines 366:0-370:1 -/
 @[reducible]
 def core.memory.Memory.Insts.CoreDefaultDefault : core.default.Default
   core.memory.Memory := {
@@ -20144,14 +20144,14 @@ def core.memory.Memory.Insts.CoreDefaultDefault : core.default.Default
 }
 
 /-- [kit_core::core::ruler::{impl core::clone::Clone for kit_core::core::ruler::Stop}::clone]:
-    Source: 'src/core/ruler.rs', lines 8:9-8:14
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 8:9-8:14
     Visibility: public -/
 def core.ruler.Stop.Insts.CoreCloneClone.clone
   (self : core.ruler.Stop) : Result core.ruler.Stop := do
   ok self
 
 /-- Trait implementation: [kit_core::core::ruler::{impl core::clone::Clone for kit_core::core::ruler::Stop}]
-    Source: 'src/core/ruler.rs', lines 8:9-8:14 -/
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 8:9-8:14 -/
 @[reducible]
 def core.ruler.Stop.Insts.CoreCloneClone : core.clone.Clone core.ruler.Stop
   := {
@@ -20159,7 +20159,7 @@ def core.ruler.Stop.Insts.CoreCloneClone : core.clone.Clone core.ruler.Stop
 }
 
 /-- Trait implementation: [kit_core::core::ruler::{impl core::marker::Copy for kit_core::core::ruler::Stop}]
-    Source: 'src/core/ruler.rs', lines 8:16-8:20 -/
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 8:16-8:20 -/
 @[reducible]
 def core.ruler.Stop.Insts.CoreMarkerCopy : core.marker.Copy core.ruler.Stop
   := {
@@ -20167,14 +20167,14 @@ def core.ruler.Stop.Insts.CoreMarkerCopy : core.marker.Copy core.ruler.Stop
 }
 
 /-- [kit_core::core::ruler::{impl core::clone::Clone for kit_core::core::ruler::Point}::clone]:
-    Source: 'src/core/ruler.rs', lines 95:9-95:14
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 95:9-95:14
     Visibility: public -/
 def core.ruler.Point.Insts.CoreCloneClone.clone
   (self : core.ruler.Point) : Result core.ruler.Point := do
   ok self
 
 /-- Trait implementation: [kit_core::core::ruler::{impl core::clone::Clone for kit_core::core::ruler::Point}]
-    Source: 'src/core/ruler.rs', lines 95:9-95:14 -/
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 95:9-95:14 -/
 @[reducible]
 def core.ruler.Point.Insts.CoreCloneClone : core.clone.Clone core.ruler.Point
   := {
@@ -20182,7 +20182,7 @@ def core.ruler.Point.Insts.CoreCloneClone : core.clone.Clone core.ruler.Point
 }
 
 /-- Trait implementation: [kit_core::core::ruler::{impl core::marker::Copy for kit_core::core::ruler::Point}]
-    Source: 'src/core/ruler.rs', lines 95:16-95:20 -/
+    Source: 'ui/kit-core/src/core/ruler.rs', lines 95:16-95:20 -/
 @[reducible]
 def core.ruler.Point.Insts.CoreMarkerCopy : core.marker.Copy core.ruler.Point
   := {
@@ -20190,35 +20190,35 @@ def core.ruler.Point.Insts.CoreMarkerCopy : core.marker.Copy core.ruler.Point
 }
 
 /-- [kit_core::core::say::{impl core::clone::Clone for kit_core::core::say::Tone}::clone]:
-    Source: 'src/core/say.rs', lines 10:9-10:14
+    Source: 'ui/kit-core/src/core/say.rs', lines 10:9-10:14
     Visibility: public -/
 def core.say.Tone.Insts.CoreCloneClone.clone
   (self : core.say.Tone) : Result core.say.Tone := do
   ok self
 
 /-- Trait implementation: [kit_core::core::say::{impl core::clone::Clone for kit_core::core::say::Tone}]
-    Source: 'src/core/say.rs', lines 10:9-10:14 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 10:9-10:14 -/
 @[reducible]
 def core.say.Tone.Insts.CoreCloneClone : core.clone.Clone core.say.Tone := {
   clone := core.say.Tone.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::say::{impl core::marker::Copy for kit_core::core::say::Tone}]
-    Source: 'src/core/say.rs', lines 10:16-10:20 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 10:16-10:20 -/
 @[reducible]
 def core.say.Tone.Insts.CoreMarkerCopy : core.marker.Copy core.say.Tone := {
   cloneInst := core.say.Tone.Insts.CoreCloneClone
 }
 
 /-- Trait implementation: [kit_core::core::say::{impl core::marker::StructuralPartialEq for kit_core::core::say::Tone}]
-    Source: 'src/core/say.rs', lines 10:22-10:31 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 10:22-10:31 -/
 @[reducible]
 def core.say.Tone.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.say.Tone := {
 }
 
 /-- Trait implementation: [kit_core::core::say::{impl core::cmp::Eq for kit_core::core::say::Tone}]
-    Source: 'src/core/say.rs', lines 10:33-10:35 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 10:33-10:35 -/
 @[reducible]
 impl_def core.say.Tone.Insts.CoreCmpEq : core.cmp.Eq core.say.Tone := {
   partialEqInst := core.say.Tone.Insts.CoreCmpPartialEqTone
@@ -20227,7 +20227,7 @@ impl_def core.say.Tone.Insts.CoreCmpEq : core.cmp.Eq core.say.Tone := {
 }
 
 /-- Trait implementation: [kit_core::core::say::{impl core::clone::Clone for kit_core::core::say::Spoken}]
-    Source: 'src/core/say.rs', lines 46:0-58:1 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 46:0-58:1 -/
 @[reducible]
 def core.say.Spoken.Insts.CoreCloneClone : core.clone.Clone core.say.Spoken
   := {
@@ -20235,42 +20235,42 @@ def core.say.Spoken.Insts.CoreCloneClone : core.clone.Clone core.say.Spoken
 }
 
 /-- Trait implementation: [kit_core::core::say::{impl core::clone::Clone for kit_core::core::say::Say}]
-    Source: 'src/core/say.rs', lines 141:0-190:1 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 141:0-190:1 -/
 @[reducible]
 def core.say.Say.Insts.CoreCloneClone : core.clone.Clone core.say.Say := {
   clone := core.say.Say.Insts.CoreCloneClone.clone
 }
 
 /-- [kit_core::core::say::{impl core::clone::Clone for kit_core::core::say::Left}::clone]:
-    Source: 'src/core/say.rs', lines 193:9-193:14
+    Source: 'ui/kit-core/src/core/say.rs', lines 193:9-193:14
     Visibility: public -/
 def core.say.Left.Insts.CoreCloneClone.clone
   (self : core.say.Left) : Result core.say.Left := do
   ok self
 
 /-- Trait implementation: [kit_core::core::say::{impl core::clone::Clone for kit_core::core::say::Left}]
-    Source: 'src/core/say.rs', lines 193:9-193:14 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 193:9-193:14 -/
 @[reducible]
 def core.say.Left.Insts.CoreCloneClone : core.clone.Clone core.say.Left := {
   clone := core.say.Left.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::say::{impl core::marker::Copy for kit_core::core::say::Left}]
-    Source: 'src/core/say.rs', lines 193:16-193:20 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 193:16-193:20 -/
 @[reducible]
 def core.say.Left.Insts.CoreMarkerCopy : core.marker.Copy core.say.Left := {
   cloneInst := core.say.Left.Insts.CoreCloneClone
 }
 
 /-- [kit_core::core::say::{impl core::clone::Clone for kit_core::core::say::Source}::clone]:
-    Source: 'src/core/say.rs', lines 257:9-257:14
+    Source: 'ui/kit-core/src/core/say.rs', lines 257:9-257:14
     Visibility: public -/
 def core.say.Source.Insts.CoreCloneClone.clone
   (self : core.say.Source) : Result core.say.Source := do
   ok self
 
 /-- Trait implementation: [kit_core::core::say::{impl core::clone::Clone for kit_core::core::say::Source}]
-    Source: 'src/core/say.rs', lines 257:9-257:14 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 257:9-257:14 -/
 @[reducible]
 def core.say.Source.Insts.CoreCloneClone : core.clone.Clone core.say.Source
   := {
@@ -20278,7 +20278,7 @@ def core.say.Source.Insts.CoreCloneClone : core.clone.Clone core.say.Source
 }
 
 /-- Trait implementation: [kit_core::core::say::{impl core::marker::Copy for kit_core::core::say::Source}]
-    Source: 'src/core/say.rs', lines 257:16-257:20 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 257:16-257:20 -/
 @[reducible]
 def core.say.Source.Insts.CoreMarkerCopy : core.marker.Copy core.say.Source
   := {
@@ -20286,7 +20286,7 @@ def core.say.Source.Insts.CoreMarkerCopy : core.marker.Copy core.say.Source
 }
 
 /-- Trait implementation: [kit_core::core::say::{impl core::cmp::PartialEq<kit_core::core::say::Source> for kit_core::core::say::Source}]
-    Source: 'src/core/say.rs', lines 257:22-257:31 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 257:22-257:31 -/
 @[reducible]
 impl_def core.say.Source.Insts.CoreCmpPartialEqSource : core.cmp.PartialEq
   core.say.Source core.say.Source := {
@@ -20296,14 +20296,14 @@ impl_def core.say.Source.Insts.CoreCmpPartialEqSource : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [kit_core::core::say::{impl core::marker::StructuralPartialEq for kit_core::core::say::Source}]
-    Source: 'src/core/say.rs', lines 257:22-257:31 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 257:22-257:31 -/
 @[reducible]
 def core.say.Source.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.say.Source := {
 }
 
 /-- Trait implementation: [kit_core::core::say::{impl core::cmp::Eq for kit_core::core::say::Source}]
-    Source: 'src/core/say.rs', lines 257:33-257:35 -/
+    Source: 'ui/kit-core/src/core/say.rs', lines 257:33-257:35 -/
 @[reducible]
 impl_def core.say.Source.Insts.CoreCmpEq : core.cmp.Eq core.say.Source := {
   partialEqInst := core.say.Source.Insts.CoreCmpPartialEqSource
@@ -20312,24 +20312,24 @@ impl_def core.say.Source.Insts.CoreCmpEq : core.cmp.Eq core.say.Source := {
 }
 
 /-- [kit_core::core::text::FULL_STOP]
-    Source: 'src/core/text.rs', lines 21:0-21:35
+    Source: 'ui/kit-core/src/core/text.rs', lines 21:0-21:35
     Visibility: public -/
 @[global_simps, irreducible] def core.text.FULL_STOP : Std.U32 := 46#u32
 
 /-- [kit_core::core::text::SLASH]
-    Source: 'src/core/text.rs', lines 23:0-23:31
+    Source: 'ui/kit-core/src/core/text.rs', lines 23:0-23:31
     Visibility: public -/
 @[global_simps, irreducible] def core.text.SLASH : Std.U32 := 47#u32
 
 /-- [kit_core::core::text::{impl core::clone::Clone for kit_core::core::text::Selection}::clone]:
-    Source: 'src/core/text.rs', lines 137:9-137:14
+    Source: 'ui/kit-core/src/core/text.rs', lines 137:9-137:14
     Visibility: public -/
 def core.text.Selection.Insts.CoreCloneClone.clone
   (self : core.text.Selection) : Result core.text.Selection := do
   ok self
 
 /-- Trait implementation: [kit_core::core::text::{impl core::clone::Clone for kit_core::core::text::Selection}]
-    Source: 'src/core/text.rs', lines 137:9-137:14 -/
+    Source: 'ui/kit-core/src/core/text.rs', lines 137:9-137:14 -/
 @[reducible]
 def core.text.Selection.Insts.CoreCloneClone : core.clone.Clone
   core.text.Selection := {
@@ -20337,7 +20337,7 @@ def core.text.Selection.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::text::{impl core::marker::Copy for kit_core::core::text::Selection}]
-    Source: 'src/core/text.rs', lines 137:16-137:20 -/
+    Source: 'ui/kit-core/src/core/text.rs', lines 137:16-137:20 -/
 @[reducible]
 def core.text.Selection.Insts.CoreMarkerCopy : core.marker.Copy
   core.text.Selection := {
@@ -20345,14 +20345,14 @@ def core.text.Selection.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Chord}::clone]:
-    Source: 'src/core/view.rs', lines 11:9-11:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 11:9-11:14
     Visibility: public -/
 def core.view.Chord.Insts.CoreCloneClone.clone
   (self : core.view.Chord) : Result core.view.Chord := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Chord}]
-    Source: 'src/core/view.rs', lines 11:9-11:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 11:9-11:14 -/
 @[reducible]
 def core.view.Chord.Insts.CoreCloneClone : core.clone.Clone core.view.Chord
   := {
@@ -20360,7 +20360,7 @@ def core.view.Chord.Insts.CoreCloneClone : core.clone.Clone core.view.Chord
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Chord}]
-    Source: 'src/core/view.rs', lines 11:16-11:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 11:16-11:20 -/
 @[reducible]
 def core.view.Chord.Insts.CoreMarkerCopy : core.marker.Copy core.view.Chord
   := {
@@ -20368,21 +20368,21 @@ def core.view.Chord.Insts.CoreMarkerCopy : core.marker.Copy core.view.Chord
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::StructuralPartialEq for kit_core::core::view::Chord}]
-    Source: 'src/core/view.rs', lines 11:22-11:31 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 11:22-11:31 -/
 @[reducible]
 def core.view.Chord.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.view.Chord := {
 }
 
 /-- [kit_core::core::view::{impl core::cmp::Eq for kit_core::core::view::Chord}::assert_fields_are_eq]:
-    Source: 'src/core/view.rs', lines 11:33-11:35
+    Source: 'ui/kit-core/src/core/view.rs', lines 11:33-11:35
     Visibility: public -/
 def core.view.Chord.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.view.Chord) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::view::{impl core::cmp::Eq for kit_core::core::view::Chord}]
-    Source: 'src/core/view.rs', lines 11:33-11:35 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 11:33-11:35 -/
 @[reducible]
 def core.view.Chord.Insts.CoreCmpEq : core.cmp.Eq core.view.Chord := {
   partialEqInst := core.view.Chord.Insts.CoreCmpPartialEqChord
@@ -20390,35 +20390,35 @@ def core.view.Chord.Insts.CoreCmpEq : core.cmp.Eq core.view.Chord := {
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Goto}::clone]:
-    Source: 'src/core/view.rs', lines 33:9-33:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 33:9-33:14
     Visibility: public -/
 def core.view.Goto.Insts.CoreCloneClone.clone
   (self : core.view.Goto) : Result core.view.Goto := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Goto}]
-    Source: 'src/core/view.rs', lines 33:9-33:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 33:9-33:14 -/
 @[reducible]
 def core.view.Goto.Insts.CoreCloneClone : core.clone.Clone core.view.Goto := {
   clone := core.view.Goto.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Goto}]
-    Source: 'src/core/view.rs', lines 33:16-33:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 33:16-33:20 -/
 @[reducible]
 def core.view.Goto.Insts.CoreMarkerCopy : core.marker.Copy core.view.Goto := {
   cloneInst := core.view.Goto.Insts.CoreCloneClone
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Place}::clone]:
-    Source: 'src/core/view.rs', lines 43:9-43:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 43:9-43:14
     Visibility: public -/
 def core.view.Place.Insts.CoreCloneClone.clone
   (self : core.view.Place) : Result core.view.Place := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Place}]
-    Source: 'src/core/view.rs', lines 43:9-43:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 43:9-43:14 -/
 @[reducible]
 def core.view.Place.Insts.CoreCloneClone : core.clone.Clone core.view.Place
   := {
@@ -20426,7 +20426,7 @@ def core.view.Place.Insts.CoreCloneClone : core.clone.Clone core.view.Place
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Place}]
-    Source: 'src/core/view.rs', lines 43:16-43:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 43:16-43:20 -/
 @[reducible]
 def core.view.Place.Insts.CoreMarkerCopy : core.marker.Copy core.view.Place
   := {
@@ -20434,7 +20434,7 @@ def core.view.Place.Insts.CoreMarkerCopy : core.marker.Copy core.view.Place
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::cmp::PartialEq<kit_core::core::view::Place> for kit_core::core::view::Place}]
-    Source: 'src/core/view.rs', lines 43:22-43:31 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 43:22-43:31 -/
 @[reducible]
 impl_def core.view.Place.Insts.CoreCmpPartialEqPlace : core.cmp.PartialEq
   core.view.Place core.view.Place := {
@@ -20444,21 +20444,21 @@ impl_def core.view.Place.Insts.CoreCmpPartialEqPlace : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::StructuralPartialEq for kit_core::core::view::Place}]
-    Source: 'src/core/view.rs', lines 43:22-43:31 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 43:22-43:31 -/
 @[reducible]
 def core.view.Place.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.view.Place := {
 }
 
 /-- [kit_core::core::view::{impl core::cmp::Eq for kit_core::core::view::Place}::assert_fields_are_eq]:
-    Source: 'src/core/view.rs', lines 43:33-43:35
+    Source: 'ui/kit-core/src/core/view.rs', lines 43:33-43:35
     Visibility: public -/
 def core.view.Place.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.view.Place) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::view::{impl core::cmp::Eq for kit_core::core::view::Place}]
-    Source: 'src/core/view.rs', lines 43:33-43:35 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 43:33-43:35 -/
 @[reducible]
 def core.view.Place.Insts.CoreCmpEq : core.cmp.Eq core.view.Place := {
   partialEqInst := core.view.Place.Insts.CoreCmpPartialEqPlace
@@ -20466,28 +20466,28 @@ def core.view.Place.Insts.CoreCmpEq : core.cmp.Eq core.view.Place := {
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Role}::clone]:
-    Source: 'src/core/view.rs', lines 61:9-61:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 61:9-61:14
     Visibility: public -/
 def core.view.Role.Insts.CoreCloneClone.clone
   (self : core.view.Role) : Result core.view.Role := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Role}]
-    Source: 'src/core/view.rs', lines 61:9-61:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 61:9-61:14 -/
 @[reducible]
 def core.view.Role.Insts.CoreCloneClone : core.clone.Clone core.view.Role := {
   clone := core.view.Role.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Role}]
-    Source: 'src/core/view.rs', lines 61:16-61:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 61:16-61:20 -/
 @[reducible]
 def core.view.Role.Insts.CoreMarkerCopy : core.marker.Copy core.view.Role := {
   cloneInst := core.view.Role.Insts.CoreCloneClone
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::cmp::PartialEq<kit_core::core::view::Role> for kit_core::core::view::Role}]
-    Source: 'src/core/view.rs', lines 61:22-61:31 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 61:22-61:31 -/
 @[reducible]
 impl_def core.view.Role.Insts.CoreCmpPartialEqRole : core.cmp.PartialEq
   core.view.Role core.view.Role := {
@@ -20497,21 +20497,21 @@ impl_def core.view.Role.Insts.CoreCmpPartialEqRole : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::StructuralPartialEq for kit_core::core::view::Role}]
-    Source: 'src/core/view.rs', lines 61:22-61:31 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 61:22-61:31 -/
 @[reducible]
 def core.view.Role.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.view.Role := {
 }
 
 /-- [kit_core::core::view::{impl core::cmp::Eq for kit_core::core::view::Role}::assert_fields_are_eq]:
-    Source: 'src/core/view.rs', lines 61:33-61:35
+    Source: 'ui/kit-core/src/core/view.rs', lines 61:33-61:35
     Visibility: public -/
 def core.view.Role.Insts.CoreCmpEq.assert_fields_are_eq
   (self : core.view.Role) : Result Unit := do
   ok ()
 
 /-- Trait implementation: [kit_core::core::view::{impl core::cmp::Eq for kit_core::core::view::Role}]
-    Source: 'src/core/view.rs', lines 61:33-61:35 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 61:33-61:35 -/
 @[reducible]
 def core.view.Role.Insts.CoreCmpEq : core.cmp.Eq core.view.Role := {
   partialEqInst := core.view.Role.Insts.CoreCmpPartialEqRole
@@ -20519,14 +20519,14 @@ def core.view.Role.Insts.CoreCmpEq : core.cmp.Eq core.view.Role := {
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Holding}::clone]:
-    Source: 'src/core/view.rs', lines 79:9-79:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 79:9-79:14
     Visibility: public -/
 def core.view.Holding.Insts.CoreCloneClone.clone
   (self : core.view.Holding) : Result core.view.Holding := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Holding}]
-    Source: 'src/core/view.rs', lines 79:9-79:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 79:9-79:14 -/
 @[reducible]
 def core.view.Holding.Insts.CoreCloneClone : core.clone.Clone core.view.Holding
   := {
@@ -20534,7 +20534,7 @@ def core.view.Holding.Insts.CoreCloneClone : core.clone.Clone core.view.Holding
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Holding}]
-    Source: 'src/core/view.rs', lines 79:16-79:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 79:16-79:20 -/
 @[reducible]
 def core.view.Holding.Insts.CoreMarkerCopy : core.marker.Copy core.view.Holding
   := {
@@ -20542,14 +20542,14 @@ def core.view.Holding.Insts.CoreMarkerCopy : core.marker.Copy core.view.Holding
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Question}::clone]:
-    Source: 'src/core/view.rs', lines 143:9-143:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 143:9-143:14
     Visibility: public -/
 def core.view.Question.Insts.CoreCloneClone.clone
   (self : core.view.Question) : Result core.view.Question := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Question}]
-    Source: 'src/core/view.rs', lines 143:9-143:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 143:9-143:14 -/
 @[reducible]
 def core.view.Question.Insts.CoreCloneClone : core.clone.Clone
   core.view.Question := {
@@ -20557,7 +20557,7 @@ def core.view.Question.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Question}]
-    Source: 'src/core/view.rs', lines 143:16-143:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 143:16-143:20 -/
 @[reducible]
 def core.view.Question.Insts.CoreMarkerCopy : core.marker.Copy
   core.view.Question := {
@@ -20565,14 +20565,14 @@ def core.view.Question.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Countdown}::clone]:
-    Source: 'src/core/view.rs', lines 155:9-155:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 155:9-155:14
     Visibility: public -/
 def core.view.Countdown.Insts.CoreCloneClone.clone
   (self : core.view.Countdown) : Result core.view.Countdown := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Countdown}]
-    Source: 'src/core/view.rs', lines 155:9-155:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 155:9-155:14 -/
 @[reducible]
 def core.view.Countdown.Insts.CoreCloneClone : core.clone.Clone
   core.view.Countdown := {
@@ -20580,7 +20580,7 @@ def core.view.Countdown.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Countdown}]
-    Source: 'src/core/view.rs', lines 155:16-155:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 155:16-155:20 -/
 @[reducible]
 def core.view.Countdown.Insts.CoreMarkerCopy : core.marker.Copy
   core.view.Countdown := {
@@ -20588,49 +20588,49 @@ def core.view.Countdown.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Look}::clone]:
-    Source: 'src/core/view.rs', lines 165:9-165:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 165:9-165:14
     Visibility: public -/
 def core.view.Look.Insts.CoreCloneClone.clone
   (self : core.view.Look) : Result core.view.Look := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Look}]
-    Source: 'src/core/view.rs', lines 165:9-165:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 165:9-165:14 -/
 @[reducible]
 def core.view.Look.Insts.CoreCloneClone : core.clone.Clone core.view.Look := {
   clone := core.view.Look.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Look}]
-    Source: 'src/core/view.rs', lines 165:16-165:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 165:16-165:20 -/
 @[reducible]
 def core.view.Look.Insts.CoreMarkerCopy : core.marker.Copy core.view.Look := {
   cloneInst := core.view.Look.Insts.CoreCloneClone
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Bar}::clone]:
-    Source: 'src/core/view.rs', lines 177:9-177:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 177:9-177:14
     Visibility: public -/
 def core.view.Bar.Insts.CoreCloneClone.clone
   (self : core.view.Bar) : Result core.view.Bar := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Bar}]
-    Source: 'src/core/view.rs', lines 177:9-177:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 177:9-177:14 -/
 @[reducible]
 def core.view.Bar.Insts.CoreCloneClone : core.clone.Clone core.view.Bar := {
   clone := core.view.Bar.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Bar}]
-    Source: 'src/core/view.rs', lines 177:16-177:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 177:16-177:20 -/
 @[reducible]
 def core.view.Bar.Insts.CoreMarkerCopy : core.marker.Copy core.view.Bar := {
   cloneInst := core.view.Bar.Insts.CoreCloneClone
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::cmp::PartialEq<kit_core::core::view::Shape> for kit_core::core::view::Shape}]
-    Source: 'src/core/view.rs', lines 200:9-200:18 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 200:9-200:18 -/
 @[reducible]
 impl_def core.view.Shape.Insts.CoreCmpPartialEqShape : core.cmp.PartialEq
   core.view.Shape core.view.Shape := {
@@ -20640,14 +20640,14 @@ impl_def core.view.Shape.Insts.CoreCmpPartialEqShape : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::StructuralPartialEq for kit_core::core::view::Shape}]
-    Source: 'src/core/view.rs', lines 200:9-200:18 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 200:9-200:18 -/
 @[reducible]
 def core.view.Shape.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq core.view.Shape := {
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::cmp::Eq for kit_core::core::view::Shape}]
-    Source: 'src/core/view.rs', lines 200:20-200:22 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 200:20-200:22 -/
 @[reducible]
 impl_def core.view.Shape.Insts.CoreCmpEq : core.cmp.Eq core.view.Shape := {
   partialEqInst := core.view.Shape.Insts.CoreCmpPartialEqShape
@@ -20656,14 +20656,14 @@ impl_def core.view.Shape.Insts.CoreCmpEq : core.cmp.Eq core.view.Shape := {
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Service}::clone]:
-    Source: 'src/core/view.rs', lines 269:9-269:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 269:9-269:14
     Visibility: public -/
 def core.view.Service.Insts.CoreCloneClone.clone
   (self : core.view.Service) : Result core.view.Service := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::Service}]
-    Source: 'src/core/view.rs', lines 269:9-269:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 269:9-269:14 -/
 @[reducible]
 def core.view.Service.Insts.CoreCloneClone : core.clone.Clone core.view.Service
   := {
@@ -20671,7 +20671,7 @@ def core.view.Service.Insts.CoreCloneClone : core.clone.Clone core.view.Service
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::Service}]
-    Source: 'src/core/view.rs', lines 269:16-269:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 269:16-269:20 -/
 @[reducible]
 def core.view.Service.Insts.CoreMarkerCopy : core.marker.Copy core.view.Service
   := {
@@ -20679,14 +20679,14 @@ def core.view.Service.Insts.CoreMarkerCopy : core.marker.Copy core.view.Service
 }
 
 /-- [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::StateFacts}::clone]:
-    Source: 'src/core/view.rs', lines 281:9-281:14
+    Source: 'ui/kit-core/src/core/view.rs', lines 281:9-281:14
     Visibility: public -/
 def core.view.StateFacts.Insts.CoreCloneClone.clone
   (self : core.view.StateFacts) : Result core.view.StateFacts := do
   ok self
 
 /-- Trait implementation: [kit_core::core::view::{impl core::clone::Clone for kit_core::core::view::StateFacts}]
-    Source: 'src/core/view.rs', lines 281:9-281:14 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 281:9-281:14 -/
 @[reducible]
 def core.view.StateFacts.Insts.CoreCloneClone : core.clone.Clone
   core.view.StateFacts := {
@@ -20694,7 +20694,7 @@ def core.view.StateFacts.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [kit_core::core::view::{impl core::marker::Copy for kit_core::core::view::StateFacts}]
-    Source: 'src/core/view.rs', lines 281:16-281:20 -/
+    Source: 'ui/kit-core/src/core/view.rs', lines 281:16-281:20 -/
 @[reducible]
 def core.view.StateFacts.Insts.CoreMarkerCopy : core.marker.Copy
   core.view.StateFacts := {
