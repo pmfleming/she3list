@@ -32,12 +32,10 @@ impl Engine {
                 .with_io(turso::IoBackend::Syscall)
                 .build(),
         )
-        .map_err(|error| match engine_error(error) {
+        .map_err(|error| match error {
             // Of a schema that nobody wrote, or that is no longer whole.
-            error if error.to_string().starts_with("Parse error") => {
-                BackendError::damaged(error.to_string())
-            }
-            error => error,
+            turso::Error::Error(said) if said.starts_with("Parse error") => unreadable(&said),
+            error => engine_error(error),
         })?;
         let conn = database.connect().map_err(engine_error)?;
         Ok(Self {
@@ -181,12 +179,17 @@ impl Engine {
 fn engine_error(error: turso::Error) -> BackendError {
     let message = error.to_string();
     match error {
-        turso::Error::Corrupt(_) | turso::Error::NotAdb(_) => BackendError::damaged(message),
-        _ if message.contains("short read") => BackendError::damaged(message),
+        turso::Error::Corrupt(_) | turso::Error::NotAdb(_) => unreadable(&message),
+        _ if message.contains("short read") => unreadable(&message),
         // Only what an older history says can break the rules of the tables.
         turso::Error::Constraint(_) => BackendError::new(BackendErrorKind::InvalidData, message),
         _ => operation_error(message),
     }
+}
+
+/// What the engine found is of help only to who knows it, but it is all there is to say.
+pub(super) fn unreadable(found: &str) -> BackendError {
+    BackendError::damaged(format!("The history database cannot be read: {found}"))
 }
 
 fn normalize_schema(sql: &str) -> String {

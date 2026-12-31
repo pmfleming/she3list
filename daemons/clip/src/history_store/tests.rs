@@ -94,7 +94,7 @@ fn fenced_worker_shutdown_failure_is_latched_for_every_clone() {
     let dir = tempfile::tempdir().unwrap();
     let s = HistoryStore::open(&dir.path().join("history.db")).unwrap();
     s.call(|db| {
-        db.blocked = true;
+        db.blocked = Some("made-up reason".into());
         Ok(())
     })
     .unwrap();
@@ -134,4 +134,45 @@ fn writes_and_shutdown_signal_changes_but_reads_do_not() {
     changes.mark_unchanged();
     s.shutdown().unwrap();
     assert!(changes.has_changed().unwrap());
+}
+
+/// A panic of the engine is not the end of the storage thread, or everyone who asks would be
+/// told nothing, or wait for ever.
+#[test]
+fn a_panic_fences_the_storage_and_every_refusal_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = HistoryStore::open(&dir.path().join("history.db")).unwrap();
+    let mut policy = s.policy().unwrap();
+    policy.admission = true;
+    s.apply_policy(policy).unwrap();
+    s.insert("text/plain", b"made-up").unwrap();
+    let mut changes = s.subscribe_changes();
+    changes.mark_unchanged();
+    let failed = s.call(|_| -> BackendResult<()> { panic!("made-up panic") });
+    // Whoever watches the history learns of it.
+    assert!(changes.has_changed().unwrap());
+    let search = s
+        .search("made", false)
+        .and_then(|it| {
+            futures_lite::future::block_on(it.found(1));
+            s.search_page(&it, 0, 1)
+        })
+        .map(drop);
+    for refused in [
+        failed,
+        s.revision().map(drop),
+        s.policy().map(drop),
+        s.insert("text/plain", b"later").map(drop),
+        s.wipe().map(drop),
+        search,
+    ] {
+        let refused = refused.unwrap_err();
+        assert!(refused.is_uncertain(), "{refused}");
+        assert!(refused.to_string().contains("made-up panic"), "{refused}");
+    }
+    assert!(s.shutdown().is_err());
+    drop(s);
+    let s = HistoryStore::open(&dir.path().join("history.db")).unwrap();
+    assert_eq!(s.revision().unwrap(), 2);
+    s.shutdown().unwrap();
 }

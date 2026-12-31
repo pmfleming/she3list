@@ -11,7 +11,7 @@
 use super::{
     ArtifactRecord, InlineEchoRecord, StorePolicy,
     contents::{Contents, INLINE_BYTES, Pending},
-    engine::{APP_ID, Engine, IDENTITY, in_range, sql_int},
+    engine::{APP_ID, Engine, IDENTITY, in_range, sql_int, unreadable},
     replacement,
 };
 use crate::backend::{BackendError, BackendResult, invalid_data, operation_error};
@@ -283,7 +283,7 @@ fn read_error(error: LimboError) -> BackendError {
             | CompletionError::Aborted
             | CompletionError::ShortWrite,
         ) => operation_error(error),
-        _ => BackendError::damaged(error.to_string()),
+        _ => unreadable(&error.to_string()),
     }
 }
 

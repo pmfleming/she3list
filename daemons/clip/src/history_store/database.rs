@@ -1,7 +1,7 @@
 use super::{
     ArtifactRecord, InlineEchoRecord, MAX_ENTRY_BYTES, StorePolicy,
     contents::{Contents, same},
-    engine::{Engine, in_range, integer, sql_int, text, unsigned},
+    engine::{Engine, in_range, integer, sql_int, text, unreadable, unsigned},
     files::{
         Owner, SIDECARS, directory, exists_unfollowed, open_private, protect_sidecars,
         secure_directory, sidecar, sync_directory,
@@ -18,6 +18,7 @@ use crate::{
 use std::{
     collections::{HashSet, VecDeque},
     fs::{self, File},
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -61,7 +62,8 @@ pub(super) struct Database {
     _owner: Option<Owner>,
     path: PathBuf,
     contents: Contents,
-    pub(super) blocked: bool,
+    /// Why nothing may be read or written any more, until the next start.
+    pub(super) blocked: Option<String>,
     /// The entry last put on the clipboard (captured, or restored by us); not
     /// merely the newest row. A deleted current entry leaves nothing current.
     /// Seeded from the newest row at open, since the clipboard outlives restarts.
@@ -98,7 +100,14 @@ impl Database {
         let (contents, log) = (sidecar(path, CONTENTS), sidecar(path, "-wal"));
         let had_contents = exists_unfollowed(&contents)?;
         let had_log = exists_unfollowed(&log)?;
-        match Self::open_owned(path) {
+        // The engine may panic over a damaged file.
+        let opened = catch_unwind(AssertUnwindSafe(|| Self::open_owned(path)));
+        match opened.unwrap_or_else(|panic| {
+            Err(unreadable(&format!(
+                "the storage engine gave up on it ({})",
+                said(&*panic)
+            )))
+        }) {
             Ok(db) => Ok(Self {
                 _owner: Some(owner),
                 ..db
@@ -163,7 +172,7 @@ impl Database {
             _owner: None,
             path: path.to_owned(),
             contents: Contents::open(sidecar(path, CONTENTS))?,
-            blocked: false,
+            blocked: None,
             current: None,
             held: Held::default(),
             doomed: Vec::new(),
@@ -177,6 +186,33 @@ impl Database {
         db.revision()?;
         protect_sidecars(path)?;
         Ok(db)
+    }
+    /// Do one piece of work. If the engine panics over it, nobody knows what it left behind,
+    /// so that was the last one before the next start.
+    pub(super) fn run<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> BackendResult<T>,
+    ) -> BackendResult<T> {
+        self.ensure_open()?;
+        catch_unwind(AssertUnwindSafe(|| work(self))).unwrap_or_else(|panic| {
+            let said = said(&*panic);
+            tracing::error!(%said, "The clipboard history is closed until the next start");
+            Err(self.fence(&format!(
+                "The storage engine gave up; restart required: {said}"
+            )))
+        })
+    }
+    fn ensure_open(&self) -> BackendResult<()> {
+        match &self.blocked {
+            Some(why) => Err(BackendError::uncertain(format!(
+                "History storage is fenced. {why}"
+            ))),
+            None => Ok(()),
+        }
+    }
+    fn fence(&mut self, why: &str) -> BackendError {
+        self.blocked = Some(why.to_owned());
+        BackendError::uncertain(why)
     }
     /// The files of the contents, for writing new ones outside the storage thread.
     pub(super) fn contents(&self) -> Contents {
@@ -240,9 +276,7 @@ impl Database {
         &mut self,
         f: impl FnOnce(&mut Self) -> BackendResult<T>,
     ) -> BackendResult<T> {
-        if self.blocked {
-            return Err(BackendError::uncertain("History storage is fenced"));
-        }
+        self.ensure_open()?;
         // A failed BEGIN opened nothing, so its error is a definite non-commit.
         self.exec("BEGIN IMMEDIATE", ())?;
         let (held, doomed) = (self.held, self.doomed.len());
@@ -268,8 +302,7 @@ impl Database {
             self.doomed.truncate(doomed);
         }
         if let Err(message) = settled {
-            self.blocked = true;
-            return Err(BackendError::uncertain(message));
+            return Err(self.fence(message));
         }
         // Only now: until the commit, a file still had its row.
         if let Err(error) = self.remove_doomed() {
@@ -851,9 +884,7 @@ impl Database {
     /// hundred thousand entries as for one, and leaves no freed pages. Once the
     /// replacement is decided, a crash cannot keep it from being finished.
     pub(super) fn wipe(&mut self) -> BackendResult<()> {
-        if self.blocked {
-            return Err(BackendError::uncertain("History storage is fenced"));
-        }
+        self.ensure_open()?;
         let engine = Engine::create(&replacement::begin(&self.path)?)?;
         engine.set_policy(&self.policy()?)?;
         for record in self.artifacts()? {
@@ -874,10 +905,7 @@ impl Database {
             replacement::finish(&self.path)
         });
         if replaced.is_err() {
-            self.blocked = true;
-            return Err(BackendError::uncertain(
-                "The history could not be wiped completely; restart required",
-            ));
+            return Err(self.fence("The history could not be wiped completely; restart required"));
         }
         self.held = Held::default();
         self.current = None;
@@ -887,8 +915,7 @@ impl Database {
         match Engine::reopen(&self.path) {
             Ok(engine) => self.engine = Some(engine),
             Err(error) => {
-                self.blocked = true;
-                return Err(BackendError::uncertain(format!(
+                return Err(self.fence(&format!(
                     "The history is wiped, but the new one cannot be opened; restart required: {error}"
                 )));
             }
@@ -1037,7 +1064,7 @@ impl Database {
         self.write("DELETE FROM inline_echoes", ())
     }
     pub(super) fn shutdown(&mut self) -> BackendResult<()> {
-        if self.blocked {
+        if self.blocked.is_some() {
             return Err(BackendError::unavailable(
                 "Fenced history storage cannot confirm clean shutdown",
             ));
@@ -1061,6 +1088,14 @@ impl Engine {
     }
 }
 
+/// What a panic said.
+fn said(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied())
+        .unwrap_or("no reason given")
+}
 fn allowed_size(policy: &StorePolicy, size: usize) -> BackendResult<()> {
     if size as u64 > policy.max_entry_bytes.min(policy.max_total_bytes) {
         return Err(invalid_data(
@@ -1264,7 +1299,7 @@ mod tests {
                 }),
             };
             assert!(result.unwrap_err().is_uncertain(), "{case}");
-            assert!(db.blocked);
+            assert!(db.blocked.is_some());
             assert!(db.apply_policy(StorePolicy::default()).is_err());
             drop(db);
             let _ = fs::remove_file(sidecar(&path, "-shm"));
@@ -1288,7 +1323,7 @@ mod tests {
             Err(invalid_data("injected failure after the deletion"))
         });
         assert!(!result.unwrap_err().is_uncertain());
-        assert!(!db.blocked && db.doomed.is_empty());
+        assert!(db.blocked.is_none() && db.doomed.is_empty());
         assert_eq!(db.revision().unwrap(), revision);
         assert_eq!((db.held.regular, db.held.bytes), (held.regular, held.bytes));
         assert_eq!(bytes(&db, &small.id), b"small");
@@ -1562,6 +1597,10 @@ mod tests {
                         .err()
                         .unwrap_or_else(|| panic!("{name}, log {log}: opened"));
                     assert_eq!(error.kind, BackendErrorKind::Damaged, "{name}: {error}");
+                    // A person is to decide about it, so it says what was found.
+                    let said = error.to_string();
+                    assert!(said.contains("database"), "{name}: {error}");
+                    assert!(!said.contains("worker"), "{name}: {error}");
                 }
             }
         }

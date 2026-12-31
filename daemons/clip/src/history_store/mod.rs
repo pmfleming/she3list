@@ -192,8 +192,7 @@ impl HistoryStore {
             .map_err(crate::backend::operation_error)?;
         match initialized
             .recv()
-            // The engine may panic over a damaged file.
-            .map_err(|_| BackendError::damaged("History worker failed during startup"))?
+            .map_err(|_| BackendError::unavailable("History worker ended during startup"))?
         {
             Ok(contents) => Ok(Self {
                 inner: Arc::new(Inner {
@@ -264,17 +263,13 @@ impl HistoryStore {
         wait: bool,
         f: impl FnOnce(&mut database::Database) -> BackendResult<T> + Send + 'static,
     ) -> BackendResult<T> {
-        let changes = writes.then(|| self.inner.changes.clone());
+        let changes = self.inner.changes.clone();
         let (sender, receiver) = mpsc::sync_channel(1);
         let job: Job = Box::new(move |db| {
-            let result = if db.blocked {
-                Err(BackendError::uncertain(
-                    "History storage is fenced; restart required",
-                ))
-            } else {
-                f(db)
-            };
-            if let Some(changes) = changes {
+            let open = db.blocked.is_none();
+            let result = db.run(f);
+            // That it is closed now concerns whoever watches the history too.
+            if writes || (open && db.blocked.is_some()) {
                 changes.send_replace(());
             }
             drop(reservation);
