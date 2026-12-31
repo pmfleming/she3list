@@ -4,6 +4,8 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{collections::HashMap, fs::File, io::Read, os::unix::fs::PermissionsExt, path::Path};
 
+use crate::Config;
+
 #[derive(Default)]
 pub(super) struct Catalog(HashMap<[u8; 3], Model>);
 #[derive(Deserialize)]
@@ -18,11 +20,11 @@ pub(super) struct Model {
 }
 
 impl Catalog {
-    pub fn load_default() -> Result<Self> {
-        let path = std::env::var_os("BT_DAEMON_FAST_PAIR_METADATA")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| "/etc/bluetooth/fast-pair-models.json".into());
-        Self::load(&path)
+    pub fn configured(config: &Config) -> Result<Self> {
+        match &config.fast_pair_models {
+            Some(path) => Self::load(path),
+            None => Ok(Self::default()),
+        }
     }
     fn load(path: &Path) -> Result<Self> {
         let file = match File::open(path) {

@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use bt_api::model::{Battery, FastPairFeatures, FastPairMultipoint, FastPairNoiseControl};
 
-use crate::identity::DeviceIdentityRegistry;
+use crate::{Config, identity::DeviceIdentityRegistry};
 
 mod audio_switch;
 mod capabilities;
@@ -622,10 +622,11 @@ impl FastPairBatteryProvider {
         identities: Arc<DeviceIdentityRegistry>,
         management: Arc<crate::management::ManagementStore>,
         changes: broadcast::Sender<()>,
+        config: &Config,
     ) -> Result<Arc<Self>> {
         let uuids = FastPairUuids::parse().context("parse fixed Fast Pair UUIDs")?;
-        let account_keys = AccountKeyStore::load_default()?;
-        let catalog = metadata::Catalog::load_default().unwrap_or_else(|error| {
+        let account_keys = AccountKeyStore::configured(config)?;
+        let catalog = metadata::Catalog::configured(config).unwrap_or_else(|error| {
             tracing::warn!(%error, "trusted Fast Pair metadata unavailable; battery monitoring remains enabled");
             metadata::Catalog::default()
         });

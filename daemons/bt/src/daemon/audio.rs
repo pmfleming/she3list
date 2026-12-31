@@ -10,25 +10,66 @@ use tokio::sync::broadcast;
 use super::subscription::SharedAudio;
 use crate::{api::Answer, audio, pairing::PairingBroker};
 
-pub(super) fn start_monitor(events: broadcast::Sender<()>) -> Result<()> {
+/// The thread that watches PipeWire. Dropping it asks the thread to end.
+pub(super) struct Monitor {
+    stop: Arc<audio::MonitorStop>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Monitor {
+    pub(super) fn start(events: broadcast::Sender<()>) -> Result<Self> {
+        let stop = Arc::<audio::MonitorStop>::default();
+        let thread = watch(events, Arc::clone(&stop))?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// Returns when the thread has ended.
+    pub(super) async fn stop(mut self) {
+        self.stop.request();
+        if let Some(thread) = self.thread.take() {
+            let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+        }
+    }
+}
+
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        self.stop.request();
+    }
+}
+
+fn watch(
+    events: broadcast::Sender<()>,
+    stop: Arc<audio::MonitorStop>,
+) -> Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("bt-pipewire-monitor".into())
         .spawn(move || {
             loop {
                 let sender = events.clone();
                 let notify = Arc::new(move || drop(sender.send(())));
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| audio::monitor(notify))) {
+                let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    audio::monitor(notify, &stop)
+                }));
+                if stop.requested_within(std::time::Duration::ZERO) {
+                    return;
+                }
+                match ended {
                     Ok(Err(error)) => tracing::warn!(error = %error, error_chain = %format!("{error:#}"), "PipeWire audio monitor is retrying"),
                     Err(_) => tracing::error!("PipeWire audio monitor panicked; rebuilding connection"),
                     Ok(Ok(())) => {}
                 }
                 // Force a probe/unavailable event even if no globals were removed.
                 let _ = events.send(());
-                std::thread::sleep(std::time::Duration::from_secs(1));
+                if stop.requested_within(std::time::Duration::from_secs(1)) {
+                    return;
+                }
             }
         })
-        .context("start PipeWire audio monitor thread")?;
-    Ok(())
+        .context("start PipeWire audio monitor thread")
 }
 
 async fn devices() -> Result<Vec<audio::AudioDevice>, bt_api::ApiError> {

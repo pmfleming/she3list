@@ -11,7 +11,7 @@ use bt_api::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::state;
+use crate::{Config, state};
 
 const RUNTIME_VERSION: u8 = 1;
 const DEVICE_POLICY_VERSION: u8 = 1;
@@ -84,12 +84,11 @@ pub struct ManagementStore {
 }
 
 impl ManagementStore {
-    pub fn load_default() -> Result<Self> {
-        let directory = state::directory()?;
+    pub fn configured(config: &Config) -> Result<Self> {
         Self::load(
-            Some(directory.join("management-policy.json")),
-            Some(directory.join("runtime-state.json")),
-            Some(directory.join("device-policy.json")),
+            Some(config.state_file("management-policy.json")?),
+            Some(config.state_file("runtime-state.json")?),
+            Some(config.state_file("device-policy.json")?),
         )
     }
 

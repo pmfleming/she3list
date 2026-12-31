@@ -5,11 +5,7 @@ use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
 use bt_daemon::{
-    api, audio,
-    backend::BluetoothBackend,
-    bluez::{BluezBackend, RecoveringBackend},
-    client, daemon,
-    pairing::PairingBroker,
+    Config, api, audio, backend::BluetoothBackend, bluez::BluezBackend, client, daemon,
 };
 
 #[derive(Debug, Parser)]
@@ -66,18 +62,11 @@ async fn run() -> Result<()> {
     match cli.command {
         Command::Daemon => {
             let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
-            let recovering = RecoveringBackend::load_default()?;
-            let identities = recovering.identity_registry();
-            let pairing = PairingBroker::new(Arc::clone(&identities));
-            recovering.start_recovery(Arc::clone(&pairing));
-            let backend: Arc<dyn BluetoothBackend> = recovering;
-            let result = daemon::run(backend, pairing, shutdown).await;
-            identities.flush().await?;
-            result
+            bt_daemon::run(Config::from_environment(), shutdown.wait()).await
         }
         Command::Client => client::run().await,
         Command::ProbeBluez => {
-            let bluez = Arc::new(BluezBackend::new().await?);
+            let bluez = Arc::new(BluezBackend::new(&Config::from_environment()).await?);
             bluez.start_monitoring();
             let backend: Arc<dyn BluetoothBackend> = bluez;
             println!(

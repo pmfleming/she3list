@@ -19,6 +19,7 @@ use bt_api::{
 };
 
 use crate::{
+    Config,
     backend::{
         BackendErrorKind, BluetoothBackend, ObexRemote, ObexTarget, OperationProgress, needed,
     },
@@ -100,10 +101,11 @@ pub struct BluezBackend {
 }
 
 impl BluezBackend {
-    pub async fn new() -> Result<Self> {
+    pub async fn new(config: &Config) -> Result<Self> {
         Self::with_state(
-            DeviceIdentityRegistry::load_default()?,
-            Arc::new(ManagementStore::load_default()?),
+            DeviceIdentityRegistry::configured(config)?,
+            Arc::new(ManagementStore::configured(config)?),
+            config,
         )
         .await
     }
@@ -111,6 +113,7 @@ impl BluezBackend {
     async fn with_state(
         identities: Arc<DeviceIdentityRegistry>,
         management: Arc<ManagementStore>,
+        config: &Config,
     ) -> Result<Self> {
         tracing::info!("initializing BlueZ backend");
         let (changes, _) = broadcast::channel(64);
@@ -139,6 +142,7 @@ impl BluezBackend {
                 Arc::clone(&identities),
                 Arc::clone(&management),
                 changes.clone(),
+                config,
             )
             .await,
             "Fast Pair component battery",
@@ -187,6 +191,15 @@ impl BluezBackend {
         if let Some(provider) = &self.providers.maestro {
             provider.shutdown().await;
         }
+    }
+
+    /// What [`Self::shutdown`] does, without waiting for any of it.
+    fn abort(&self) {
+        self.tasks.abort();
+        if let Ok(mut discoveries) = self.discovery_tasks.try_lock() {
+            discoveries.drain().for_each(|(_, task)| task.abort());
+        }
+        self.providers.abort();
     }
 
     async fn sony_noise_control(&self, address: bluer::Address) -> bool {

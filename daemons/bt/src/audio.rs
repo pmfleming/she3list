@@ -274,9 +274,54 @@ fn bind_monitor_object(
     Ok(())
 }
 
-/// Run the blocking PipeWire change monitor until its connection ends.
-/// Invoke on a dedicated thread; callbacks should return promptly.
-pub fn monitor(on_change: ChangeCallback) -> Result<()> {
+/// Ends [`monitor`] from another thread.
+#[derive(Default)]
+pub struct MonitorStop {
+    state: std::sync::Mutex<Stopping>,
+    changed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Stopping {
+    requested: bool,
+    /// Wakes the loop that runs now.
+    running: Option<pw::channel::Sender<()>>,
+}
+
+impl MonitorStop {
+    fn state(&self) -> std::sync::MutexGuard<'_, Stopping> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn request(&self) {
+        let mut state = self.state();
+        state.requested = true;
+        if let Some(running) = state.running.take() {
+            let _ = running.send(());
+        }
+        self.changed.notify_all();
+    }
+
+    /// Waits for the request, but no longer than `limit`, and says whether it was made.
+    pub fn requested_within(&self, limit: Duration) -> bool {
+        self.changed
+            .wait_timeout_while(self.state(), limit, |state| !state.requested)
+            .unwrap_or_else(|p| p.into_inner())
+            .0
+            .requested
+    }
+
+    /// False if the request was made already.
+    fn wakes(&self, running: pw::channel::Sender<()>) -> bool {
+        let mut state = self.state();
+        state.running = Some(running);
+        !state.requested
+    }
+}
+
+/// Run the blocking PipeWire change monitor until its connection ends or `stop` is
+/// requested. Invoke on a dedicated thread; callbacks should return promptly.
+pub fn monitor(on_change: ChangeCallback, stop: &MonitorStop) -> Result<()> {
     let PipewireSession {
         main_loop,
         core,
@@ -335,6 +380,12 @@ pub fn monitor(on_change: ChangeCallback) -> Result<()> {
             }
         })
         .register();
+    let (sender, receiver) = pw::channel::channel();
+    let stopped_loop = main_loop.clone();
+    let _stop = receiver.attach(main_loop.loop_(), move |()| stopped_loop.quit());
+    if !stop.wakes(sender) {
+        return Ok(());
+    }
     main_loop.run();
     anyhow::bail!(
         failed

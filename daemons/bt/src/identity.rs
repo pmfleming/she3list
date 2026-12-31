@@ -13,6 +13,7 @@ use uuid::Uuid;
 use bt_api::model::Battery;
 
 use crate::{
+    Config,
     presentation::{presentation_component_order, presentation_components, presentation_type},
     state,
 };
@@ -65,9 +66,8 @@ pub struct DeviceIdentityRegistry {
 }
 
 impl DeviceIdentityRegistry {
-    pub fn load_default() -> Result<Arc<Self>> {
-        let path = state::directory()?.join("device-identities.json");
-        Self::load(path)
+    pub fn configured(config: &Config) -> Result<Arc<Self>> {
+        Self::load(config.state_file("device-identities.json")?)
     }
 
     #[cfg(test)]

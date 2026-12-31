@@ -277,6 +277,21 @@ impl OperationCoordinator {
         }
     }
 
+    /// Ends the operations that still run, without a word to their callers.
+    pub(super) async fn shutdown(&self) {
+        let running = {
+            let mut state = self.state.lock().await;
+            let ids: Vec<_> = state.active.iter().map(|(id, _)| id.to_owned()).collect();
+            ids.iter()
+                .filter_map(|id| state.active.get_mut(id)?.handle.take())
+                .collect::<Vec<_>>()
+        };
+        for handle in running {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+
     fn retain_terminal(&self, state: &mut OperationState, update: Update) {
         state.recent.record(
             update.event.request_id.clone(),

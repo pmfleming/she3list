@@ -22,6 +22,7 @@
       ./src
       ./test_support
       ./resource
+      ./tests/in_process.rs
       ./tests/startup_signal.rs
       ./tests/wire_text
       ../../api/bt

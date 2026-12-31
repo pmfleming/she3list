@@ -9,7 +9,7 @@ use shelllist_daemon_tokio::OwnedTaskRegistry;
 use tokio::sync::{Mutex, broadcast, watch};
 use zbus::{connection, message::Header, object_server::SignalEmitter};
 
-use crate::{backend::BluetoothBackend, pairing::PairingBroker};
+use crate::{Config, backend::BluetoothBackend, bluez::RecoveringBackend, pairing::PairingBroker};
 
 mod audio;
 mod fixture;
@@ -188,12 +188,13 @@ fn nameless() -> Refusal {
     )
 }
 
-/// Export the session service and run until shutdown is requested.
+/// Export the session service and run until `stop`.
 /// Returns an error if service registration or monitor startup fails.
-pub async fn run(
+async fn serve(
     backend: Arc<dyn BluetoothBackend>,
     pairing: Arc<PairingBroker>,
-    shutdown: shelllist_daemon_tokio::Shutdown,
+    config: &Config,
+    stop: impl Future<Output = ()>,
 ) -> Result<()> {
     let mut changes = backend.subscribe_changes();
     let (snapshots, _) = watch::channel(Published::new(SharedSnapshot::Loading));
@@ -201,8 +202,8 @@ pub async fn run(
     let (audio_events, _) = broadcast::channel(32);
     let operations = OperationCoordinator::new(Arc::clone(&backend));
     let scans = ScanCoordinator::new(Arc::clone(&backend));
-    let obex = ObexCoordinator::new(Arc::clone(&backend));
-    audio::start_monitor(audio_events.clone())?;
+    let obex = ObexCoordinator::new(Arc::clone(&backend), config);
+    let audio_monitor = audio::Monitor::start(audio_events.clone())?;
     let mut audio_changes = audio_events.subscribe();
     let (audio_snapshots, _) = watch::channel(Published::new(subscription::audio_loading()));
     let subscriptions = Arc::new(OwnedTaskRegistry::default());
@@ -218,8 +219,8 @@ pub async fn run(
                 subscriptions: Arc::clone(&subscriptions),
                 scan_owner_watches: Arc::new(Mutex::new(HashSet::new())),
                 tasks: Arc::clone(&tasks),
-                operations,
-                scans,
+                operations: Arc::clone(&operations),
+                scans: scans.clone(),
                 snapshots: snapshots.clone(),
                 audio_snapshots: audio_snapshots.clone(),
                 obex: Arc::clone(&obex),
@@ -256,11 +257,15 @@ pub async fn run(
         "bt-daemon started"
     );
     let (socket_stop, stopped) = tokio::sync::oneshot::channel();
-    let mut socket_task = tokio::spawn(socket::listen(connection.clone(), async {
-        let _ = stopped.await;
-    }));
+    let mut socket_task = tokio::spawn(socket::listen(
+        connection.clone(),
+        config.runtime_dir.clone(),
+        async {
+            let _ = stopped.await;
+        },
+    ));
     let (mut result, joined) = tokio::select! {
-        () = shutdown.wait() => (Ok(()), false),
+        () = stop => (Ok(()), false),
         result = &mut socket_task => (result.context("join Bluetooth socket listener").and_then(|result| result), true),
     };
     let _ = socket_stop.send(());
@@ -274,7 +279,35 @@ pub async fn run(
     }
     subscriptions.shutdown().await;
     tasks.shutdown().await;
-    drop(connection);
+    obex.shutdown().await;
+    // Not dropped but closed: what is exported on it holds it too, and with it the name.
+    if let Err(error) = connection.close().await {
+        tracing::warn!(%error, "could not close the session bus connection");
+    }
+    operations.shutdown().await;
+    scans.shutdown().await;
+    audio_monitor.stop().await;
+    result
+}
+
+/// The whole daemon, from its files to its socket, until `stop` ends.
+///
+/// `stop` is first looked at when the daemon has started. When this returns, nothing of
+/// the daemon runs any more, with two exceptions, neither of which holds anything that
+/// another daemon needs. A change of an adapter that BlueZ has not answered yet is not
+/// cut off in the middle. And the library `bluer` keeps a connection to the system bus,
+/// with two idle tasks, for every session with BlueZ that it had; it does so while the
+/// daemon runs too, each time that BlueZ is restarted.
+pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
+    let backend = RecoveringBackend::load(&config)?;
+    let identities = backend.identity_registry();
+    let pairing = PairingBroker::new(Arc::clone(&identities));
+    backend.start_recovery(Arc::clone(&pairing));
+    let result = serve(backend.clone(), Arc::clone(&pairing), &config, stop).await;
+    let saved = identities.flush().await;
+    backend.shutdown().await;
+    pairing.shutdown().await;
+    saved?;
     result
 }
 

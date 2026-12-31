@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex as StdMutex, OnceLock,
+        Arc, Mutex as StdMutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -18,7 +18,10 @@ use futures::StreamExt;
 use tokio::sync::{Mutex, broadcast, oneshot};
 use zbus::{DBusError, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, fdo::PropertiesProxy};
 
-use crate::backend::{BluetoothBackend, ObexRemote};
+use crate::{
+    backend::{BluetoothBackend, ObexRemote},
+    task::TaskGroup,
+};
 
 mod authorization;
 #[cfg(test)]
@@ -181,29 +184,48 @@ pub struct IncomingBroker {
     events: broadcast::Sender<ObexEvent>,
     sequence: AtomicU64,
     available: AtomicBool,
-    connection: OnceLock<zbus::Connection>,
+    /// The connection holds this broker too, by the agent that is exported on it.
+    connection: StdMutex<Option<zbus::Connection>>,
     pending: StdMutex<HashMap<String, oneshot::Sender<AuthorizationDecision>>>,
     cancellations: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>,
+    download_dir: Option<PathBuf>,
+    tasks: Arc<TaskGroup>,
 }
 
 impl IncomingBroker {
+    /// `tasks` holds the watch over obexd and the transfers that were accepted.
     pub fn new(
         backend: Arc<dyn BluetoothBackend>,
         events: broadcast::Sender<ObexEvent>,
+        download_dir: Option<PathBuf>,
+        tasks: Arc<TaskGroup>,
     ) -> Arc<Self> {
         Arc::new(Self {
             backend,
             events,
+            download_dir,
+            tasks,
             sequence: AtomicU64::new(1),
             available: AtomicBool::new(false),
-            connection: OnceLock::new(),
+            connection: StdMutex::default(),
             pending: StdMutex::new(HashMap::new()),
             cancellations: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
+    fn connection(&self) -> std::sync::MutexGuard<'_, Option<zbus::Connection>> {
+        self.connection.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     pub fn set_connection(&self, connection: zbus::Connection) {
-        let _ = self.connection.set(connection);
+        self.connection().get_or_insert(connection);
+    }
+
+    /// Ends the watch over obexd and the transfers that still run.
+    pub(crate) async fn shutdown(&self) {
+        self.tasks.shutdown().await;
+        let connection = self.connection().take();
+        drop(connection);
     }
 
     pub fn is_available(&self) -> bool {
@@ -286,7 +308,7 @@ impl IncomingBroker {
         &self,
         transfer_path: OwnedObjectPath,
     ) -> Result<IncomingAuthorization, ObexAgentError> {
-        let connection = self.connection.get().cloned().ok_or_else(|| {
+        let connection = self.connection().clone().ok_or_else(|| {
             ObexAgentError::Canceled("OBEX agent connection is unavailable".into())
         })?;
         let details = incoming_details(&connection, &transfer_path)
@@ -298,7 +320,12 @@ impl IncomingBroker {
             .await
             .map_err(rejected)?;
         let file_name = safe_file_name(&details.name);
-        let destination = reserve_incoming_destination(&file_name).map_err(rejected)?;
+        let destination = self
+            .download_dir
+            .as_deref()
+            .context("no incoming Bluetooth download directory is configured")
+            .and_then(|directory| reserve_incoming_destination(directory, &file_name))
+            .map_err(rejected)?;
         let request_id = format!(
             "obex-incoming-{}",
             self.sequence.fetch_add(1, Ordering::Relaxed)
@@ -390,7 +417,7 @@ impl IncomingBroker {
             .into_owned();
         authorization.destination.accepted = true;
         tracing::info!(request_id = %authorization.request_id, device_key = %authorization.remote.device_key, file_name = %authorization.file_name, "incoming OBEX transfer queued");
-        crate::task::spawn("incoming-obex-transfer", async move {
+        self.tasks.spawn("incoming-obex-transfer", async move {
             let result = crate::task::catch("incoming OBEX transfer", async {
                 monitor_transfer(
                     &authorization.connection,
@@ -482,7 +509,8 @@ pub async fn register_agent(
 
 /// Monitor obexd ownership and restore an explicitly enabled agent after restarts.
 pub fn monitor_agent_owner(connection: zbus::Connection, broker: Arc<IncomingBroker>) {
-    crate::task::spawn("obex-agent-owner", async move {
+    let tasks = Arc::clone(&broker.tasks);
+    tasks.spawn("obex-agent-owner", async move {
         loop {
             let result = watch_agent_owner(&connection, &broker).await;
             broker.available.store(false, Ordering::Relaxed);
@@ -783,16 +811,7 @@ pub(crate) fn lifecycle_event(status: &str) -> &'static str {
     }
 }
 
-fn reserve_incoming_destination(file_name: &str) -> Result<PathBuf> {
-    let directory = std::env::var_os("BT_DAEMON_DOWNLOAD_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("XDG_DOWNLOAD_DIR").map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Downloads")))
-        .context("no incoming Bluetooth download directory is configured")?;
-    reserve_incoming_destination_in(&directory, file_name)
-}
-
-fn reserve_incoming_destination_in(directory: &Path, file_name: &str) -> Result<PathBuf> {
+fn reserve_incoming_destination(directory: &Path, file_name: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(directory).with_context(|| {
         format!(
             "create Bluetooth download directory {}",
@@ -893,7 +912,7 @@ fn borrowed_u64(value: &Variant<'_>) -> Option<u64> {
 mod tests {
     use std::fs;
 
-    use super::{reserve_incoming_destination_in, safe_file_name, validate_outgoing_path};
+    use super::{reserve_incoming_destination, safe_file_name, validate_outgoing_path};
 
     #[test]
     fn refreshed_and_incremental_transfer_states_publish_consistent_events() {
@@ -969,17 +988,16 @@ mod tests {
             ("..", "bluetooth-transfer"),
             ("bad\nname.txt", "badname.txt"),
         ] {
-            let reserved =
-                reserve_incoming_destination_in(&directory, &safe_file_name(name)).unwrap();
+            let reserved = reserve_incoming_destination(&directory, &safe_file_name(name)).unwrap();
             assert_eq!(reserved, directory.join(safe));
             assert!(reserved.is_file());
         }
         assert_eq!(
-            reserve_incoming_destination_in(&directory, "example.txt").unwrap(),
+            reserve_incoming_destination(&directory, "example.txt").unwrap(),
             directory.join("example (1).txt")
         );
         assert_eq!(
-            reserve_incoming_destination_in(&directory, "example.txt").unwrap(),
+            reserve_incoming_destination(&directory, "example.txt").unwrap(),
             directory.join("example (2).txt")
         );
         assert_eq!(
@@ -987,7 +1005,7 @@ mod tests {
             b"existing"
         );
         for accepted in [false, true] {
-            let path = reserve_incoming_destination_in(&directory, "reservation.txt").unwrap();
+            let path = reserve_incoming_destination(&directory, "reservation.txt").unwrap();
             drop(super::authorization::Destination {
                 path: path.clone(),
                 accepted,

@@ -176,7 +176,7 @@ fn daemon(
     let receiver = operations.subscribe();
     let scans = ScanCoordinator::new(Arc::clone(&backend));
     let scan_receiver = scans.subscribe();
-    let obex = ObexCoordinator::new(Arc::clone(&backend));
+    let obex = ObexCoordinator::new(Arc::clone(&backend), &crate::Config::default());
     let (snapshots, _) = watch::channel(super::Published::new(SharedSnapshot::Available(
         Arc::new(Snapshot::default()),
     )));

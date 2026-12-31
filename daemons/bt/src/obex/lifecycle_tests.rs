@@ -37,7 +37,8 @@ offline_backend! {
 
 fn broker() -> (Arc<IncomingBroker>, broadcast::Receiver<ObexEvent>) {
     let (events, receiver) = broadcast::channel(16);
-    (IncomingBroker::new(Arc::new(Offline), events), receiver)
+    let broker = IncomingBroker::new(Arc::new(Offline), events, None, Default::default());
+    (broker, receiver)
 }
 fn pending(broker: &IncomingBroker, id: &str) -> oneshot::Receiver<AuthorizationDecision> {
     let (sender, receiver) = oneshot::channel();

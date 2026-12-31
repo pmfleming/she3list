@@ -14,24 +14,44 @@ use bt_api::{
 use tokio::sync::{Mutex, broadcast, oneshot};
 
 use crate::{
+    Config,
     api::{self, Answer},
     backend::BluetoothBackend,
     obex,
+    task::TaskGroup,
 };
 
 pub(super) const AGENT_PATH: &str = obex::AGENT_PATH;
 pub(super) struct ObexCoordinator {
     pub(super) outgoing: OutgoingTransfers,
     pub(super) incoming: Arc<obex::IncomingBroker>,
+    receives_files: bool,
 }
 
 impl ObexCoordinator {
-    pub(super) fn new(backend: Arc<dyn BluetoothBackend>) -> Arc<Self> {
+    pub(super) fn new(backend: Arc<dyn BluetoothBackend>, config: &Config) -> Arc<Self> {
         let (events, _) = broadcast::channel(32);
+        let tasks = Arc::<TaskGroup>::default();
         Arc::new(Self {
-            outgoing: OutgoingTransfers::new(Arc::clone(&backend), events.clone()),
-            incoming: obex::IncomingBroker::new(backend, events),
+            outgoing: OutgoingTransfers::new(
+                Arc::clone(&backend),
+                events.clone(),
+                Arc::clone(&tasks),
+            ),
+            incoming: obex::IncomingBroker::new(
+                backend,
+                events,
+                config.download_dir.clone(),
+                tasks,
+            ),
+            receives_files: config.receives_files,
         })
+    }
+
+    /// Ends the transfers that still run, and the watch over obexd.
+    pub(super) async fn shutdown(&self) {
+        // They share one group of tasks.
+        self.incoming.shutdown().await;
     }
 
     pub(super) fn subscribe(&self) -> broadcast::Receiver<ObexEvent> {
@@ -48,7 +68,7 @@ impl ObexCoordinator {
         // Do not take ownership from Blueman or leave invisible prompts waiting
         // for 60 seconds. Only an explicitly configured, OBEX-capable API client
         // should enable our incoming agent. Outgoing API transfers remain usable.
-        if !incoming_agent_enabled(std::env::var("BT_DAEMON_OBEX_INCOMING").ok().as_deref()) {
+        if !self.receives_files {
             tracing::info!(
                 "incoming OBEX agent disabled: Shelllist does not support file transfers"
             );
@@ -77,10 +97,6 @@ impl ObexCoordinator {
         (self.outgoing.cancel(request_id).await || self.incoming.cancel_transfer(request_id).await)
             .then_some(RequestKind::ObexTransfer)
     }
-}
-
-fn incoming_agent_enabled(value: Option<&str>) -> bool {
-    value == Some("1")
 }
 
 pub(super) async fn respond(
@@ -113,18 +129,21 @@ pub(super) struct OutgoingTransfers {
     sequence: AtomicU64,
     events: broadcast::Sender<ObexEvent>,
     cancellations: Arc<Mutex<HashMap<String, OutgoingCancellation>>>,
+    tasks: Arc<TaskGroup>,
 }
 
 impl OutgoingTransfers {
     pub(super) fn new(
         backend: Arc<dyn BluetoothBackend>,
         events: broadcast::Sender<ObexEvent>,
+        tasks: Arc<TaskGroup>,
     ) -> Self {
         Self {
             backend,
             sequence: AtomicU64::new(1),
             events,
             cancellations: Arc::new(Mutex::new(HashMap::new())),
+            tasks,
         }
     }
 
@@ -171,7 +190,7 @@ impl OutgoingTransfers {
         let cancellations = Arc::clone(&self.cancellations);
         let task_id = request_id;
         let receipt = queued.clone();
-        crate::task::spawn("outgoing-obex-transfer", async move {
+        self.tasks.spawn("outgoing-obex-transfer", async move {
             let result = crate::task::catch(
                 "outgoing OBEX transfer",
                 transfer.run(cancel_receiver, |update| {
@@ -229,6 +248,7 @@ mod tests {
         let transfers = OutgoingTransfers::new(
             crate::daemon::tests::test_backend(false, false, Arc::default()),
             broadcast::channel(1).0,
+            Arc::default(),
         );
         let mut receivers = Vec::new();
         for (id, owner) in [

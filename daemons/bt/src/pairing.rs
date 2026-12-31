@@ -131,6 +131,7 @@ pub struct PairingBroker {
     events: broadcast::Sender<PairingEvent>,
     identities: Arc<DeviceIdentityRegistry>,
     prompt_timeout: Duration,
+    tasks: crate::task::TaskGroup,
 }
 
 impl PairingBroker {
@@ -150,6 +151,7 @@ impl PairingBroker {
             events,
             identities,
             prompt_timeout,
+            tasks: crate::task::TaskGroup::default(),
         })
     }
 
@@ -187,6 +189,11 @@ impl PairingBroker {
         for display in displays.into_values() {
             self.emit(ended(display, event::CANCELLED, reason));
         }
+    }
+
+    /// Forgets the deadlines of the prompts, which would outlive the daemon.
+    pub(crate) async fn shutdown(&self) {
+        self.tasks.shutdown().await;
     }
 
     pub fn device_key(&self, adapter: &str, address: Address) -> String {
@@ -340,7 +347,7 @@ impl PairingBroker {
 
     fn schedule_timeout(self: &Arc<Self>, request_id: String) {
         let broker = Arc::clone(self);
-        crate::task::spawn("pairing-timeout", async move {
+        self.tasks.spawn("pairing-timeout", async move {
             tokio::time::sleep(broker.prompt_timeout).await;
             broker.cancel_pending(&request_id, "timeout");
         });
@@ -454,9 +461,10 @@ fn begin_display(
     cancel: oneshot::Receiver<()>,
 ) -> ReqResult<()> {
     let id = broker.display(kind, &adapter, device, value.0, value.1);
-    crate::task::spawn("pairing-display", async move {
+    let ended = Arc::clone(&broker);
+    broker.tasks.spawn("pairing-display", async move {
         let _ = cancel.await;
-        broker.cancelled(id, kind, &adapter, device, "cancelled");
+        ended.cancelled(id, kind, &adapter, device, "cancelled");
     });
     Ok(())
 }

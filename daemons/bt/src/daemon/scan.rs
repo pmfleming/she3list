@@ -196,6 +196,15 @@ impl ScanCoordinator {
         })
     }
 
+    /// Ends the waiting for the searches that still run. The backend ends the searches.
+    pub(super) async fn shutdown(&self) {
+        let running = std::mem::take(&mut *self.tasks.lock().await);
+        for task in running.into_values() {
+            task.handle.abort();
+            let _ = task.handle.await;
+        }
+    }
+
     pub(super) async fn stop_owner(&self, owner: &str) {
         let request_ids = self
             .tasks

@@ -1,6 +1,6 @@
 //! In-process adapter to the exact object exported on D-Bus. No proxy/bus call.
 use super::{BluetoothDaemon, subscription};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bt_api::{OBJECT_PATH, SOCKET};
 use shelllist_daemon_tokio::{
     JsonlListener, JsonlSocketConfig, SocketSession, TextJsonlService, TextService,
@@ -70,11 +70,12 @@ impl TextJsonlService for Service {
 
 pub(super) async fn listen(
     connection: zbus::Connection,
+    runtime_dir: Option<std::path::PathBuf>,
     stop: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for the Bluetooth socket"))?;
-    let listener = JsonlListener::bind(std::path::Path::new(&runtime), SOCKET).await?;
+    let runtime_dir =
+        runtime_dir.context("XDG_RUNTIME_DIR is required for the Bluetooth socket")?;
+    let listener = JsonlListener::bind(&runtime_dir, SOCKET).await?;
     listener
         .serve(
             Arc::new(Service::new(&connection).await?),
