@@ -10,7 +10,7 @@ use chrono_tz::Tz;
 
 use super::{
     config::CalendarSourceConfig,
-    model::ActivityEvent,
+    model::{ActivityEvent, chronological},
     provider::{CalendarProvider, ProviderFuture},
 };
 
@@ -179,7 +179,7 @@ fn load_source_blocking(
                 files: current,
             },
         );
-    events.sort_by(ActivityEvent::chronological_cmp);
+    events.sort_by(chronological);
     Ok(events)
 }
 

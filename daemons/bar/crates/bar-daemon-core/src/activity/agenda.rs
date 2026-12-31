@@ -16,13 +16,6 @@ pub(crate) struct ListRequest {
     pub cursor: Option<String>,
     pub limit: Option<usize>,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct CatalogInfo {
-    pub catalog_revision: u64,
-    pub import_revision: u64,
-    pub today: String,
-    pub timezone: String,
-}
 #[derive(Serialize)]
 pub(crate) struct Summary {
     pub summary: bool,

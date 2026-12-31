@@ -1,9 +1,20 @@
+use bar_api::{
+    NoParams,
+    activity::{
+        self, Refreshed,
+        location::{Add, LocationControl, Place, Remove, Request as Control, Saved, Search},
+    },
+    replies::ErrorCode,
+};
+
 use crate::{
     activity::ActivityService,
     protocol::activity_wire::{
         self, CompleteTodoRequest, CreateTodoRequest, Failure, RangeRequest, TodoRequest,
     },
+    protocol::{self, Refusal},
     state::StateStore,
+    timezone,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -28,35 +39,44 @@ impl ActivityApi {
         Self { state, activity }
     }
     pub(super) async fn dispatch(&self, method: &str, params: Value) -> Value {
-        let result = match method {
+        match method {
+            method if activity::Method::parse(method).is_some() => {
+                self.declared(method, params).await
+            }
             "agenda.list" | "agenda.get" | "agenda.create" | "agenda.patch" | "agenda.delete"
             | "agenda.markers" | "agenda.receipt" | "agenda.schedule" => {
-                return match self.agenda(method, params).await {
+                match self.agenda(method, params).await {
                     Ok(data) => super::success(data),
                     Err(error) => super::error("agenda-error", error.to_string()),
-                };
+                }
             }
-            "activity.queryRange" => return self.activity_query_range(params).await,
-            "activity.refresh" => return self.activity_refresh().await,
-            "todos.create" => return self.todo_create(params).await,
-            "todos.complete" => return self.todo_complete(params).await,
-            "todos.delete" => return self.todo_delete(params).await,
-            "locations.search" | "locations.add" | "locations.remove" => {
-                self.locations(method, params).await
-            }
-            "location.status"
-            | "location.setManual"
-            | "location.returnToAutomatic"
-            | "location.detect"
-            | "location.resume" => {
-                crate::timezone::location_control(&self.state, method, params).await
-            }
-            _ => return super::unsupported_method(method),
-        };
-        match result {
-            Ok(data) => super::success(data),
-            Err(error) => super::error("location-error", error.to_string()),
+            "activity.queryRange" => self.activity_query_range(params).await,
+            "todos.create" => self.todo_create(params).await,
+            "todos.complete" => self.todo_complete(params).await,
+            "todos.delete" => self.todo_delete(params).await,
+            _ => super::unsupported_method(method),
         }
+    }
+
+    async fn declared(&self, method: &str, params: Value) -> Value {
+        let request = activity::Request::decode(method, params);
+        // These go to a service on the system bus. Without the bus that is the answer,
+        // whatever the parameters are.
+        if method.starts_with("location.")
+            && request.is_err()
+            && let Err(error) = zbus::Connection::system().await
+        {
+            return protocol::answer(Err::<(), _>(location_failed(error)));
+        }
+        match request {
+            Ok(request) => protocol::answer(request.dispatch(self, None).await),
+            Err(error) => protocol::refuse(method, error),
+        }
+    }
+
+    async fn saved(&self, id: String) -> Saved {
+        let activity = self.state.read(|s| s.activity.clone()).await;
+        Saved { id, activity }
     }
 
     async fn agenda(&self, method: &str, params: Value) -> anyhow::Result<Value> {
@@ -119,49 +139,6 @@ impl ActivityApi {
         })
     }
 
-    async fn locations(&self, method: &str, params: Value) -> anyhow::Result<Value> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Search {
-            query: String,
-        }
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Add {
-            place: crate::location_place::Place,
-            revision: u64,
-        }
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Remove {
-            id: String,
-            revision: u64,
-        }
-        let id = match method {
-            "locations.search" => {
-                let request: Search = serde_json::from_value(params)?;
-                return Ok(
-                    serde_json::json!({"places":crate::activity::place_search::search(&request.query).await?}),
-                );
-            }
-            "locations.add" => {
-                let request: Add = serde_json::from_value(params)?;
-                self.activity
-                    .add_city(request.place, request.revision)
-                    .await?
-            }
-            "locations.remove" => {
-                let request: Remove = serde_json::from_value(params)?;
-                self.activity
-                    .remove_city(&request.id, request.revision)
-                    .await?;
-                request.id
-            }
-            _ => anyhow::bail!("Unknown location operation"),
-        };
-        Ok(serde_json::json!({"id":id,"activity":self.state.read(|s|s.activity.clone()).await}))
-    }
-
     async fn activity_query_range(&self, params: Value) -> Value {
         let request = request!(params, RangeRequest, "activity.queryRange");
         activity_wire::range(
@@ -169,10 +146,6 @@ impl ActivityApi {
                 .query_range(request.from_unix_ms, request.to_unix_ms)
                 .await,
         )
-    }
-    async fn activity_refresh(&self) -> Value {
-        self.activity.request_refresh().await;
-        activity_wire::refreshed(self.state.read(|s| s.activity.clone()).await)
     }
     async fn todo_create(&self, params: Value) -> Value {
         let request = request!(params, CreateTodoRequest, "todos.create");
@@ -209,6 +182,88 @@ impl ActivityApi {
         let id = request.id.clone();
         let result = finish_mutation(async move { activity.delete_todo(&id).await }).await;
         activity_wire::deleted(request.id, result)
+    }
+}
+
+fn location_failed(error: impl std::fmt::Display) -> Refusal {
+    Refusal::new(ErrorCode::LocationError, error.to_string())
+}
+
+impl activity::Handler for ActivityApi {
+    type Error = Refusal;
+
+    async fn refresh(&self, _: NoParams, _: Option<String>) -> Result<Refreshed, Refusal> {
+        self.activity.request_refresh().await;
+        let activity = self.state.read(|s| s.activity.clone()).await;
+        Ok(activity_wire::refreshed(activity))
+    }
+
+    async fn search_locations(
+        &self,
+        request: Search,
+        _: Option<String>,
+    ) -> Result<Vec<Place>, Refusal> {
+        let places = crate::activity::place_search::search(&request.query).await;
+        places.map_err(location_failed)
+    }
+
+    async fn add_location(&self, request: Add, _: Option<String>) -> Result<Saved, Refusal> {
+        let added = self.activity.add_city(request.place, request.revision);
+        Ok(self.saved(added.await.map_err(location_failed)?).await)
+    }
+
+    async fn remove_location(&self, request: Remove, _: Option<String>) -> Result<Saved, Refusal> {
+        let removed = self.activity.remove_city(&request.id, request.revision);
+        removed.await.map_err(location_failed)?;
+        Ok(self.saved(request.id).await)
+    }
+
+    async fn location_status(
+        &self,
+        _: NoParams,
+        _: Option<String>,
+    ) -> Result<LocationControl, Refusal> {
+        timezone::control_status().await.map_err(location_failed)
+    }
+
+    async fn set_manual_location(
+        &self,
+        request: Control,
+        _: Option<String>,
+    ) -> Result<LocationControl, Refusal> {
+        let method = activity::Method::SetManualLocation;
+        let control = timezone::control_location(&self.state, method, request);
+        control.await.map_err(location_failed)
+    }
+
+    async fn return_to_automatic_location(
+        &self,
+        request: Control,
+        _: Option<String>,
+    ) -> Result<LocationControl, Refusal> {
+        let method = activity::Method::ReturnToAutomaticLocation;
+        let control = timezone::control_location(&self.state, method, request);
+        control.await.map_err(location_failed)
+    }
+
+    async fn detect_location(
+        &self,
+        request: Control,
+        _: Option<String>,
+    ) -> Result<LocationControl, Refusal> {
+        let method = activity::Method::DetectLocation;
+        let control = timezone::control_location(&self.state, method, request);
+        control.await.map_err(location_failed)
+    }
+
+    async fn resume_location(
+        &self,
+        request: Control,
+        _: Option<String>,
+    ) -> Result<LocationControl, Refusal> {
+        let method = activity::Method::ResumeLocation;
+        let control = timezone::control_location(&self.state, method, request);
+        control.await.map_err(location_failed)
     }
 }
 

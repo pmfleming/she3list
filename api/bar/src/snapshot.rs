@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Published,
+    activity::{ActivityState, location::TimezoneState},
     replies::success,
     status::media::MediaState,
     stream::{self, Stream},
@@ -47,7 +48,9 @@ macro_rules! states {
 }
 
 states! {
+    Activity(ActivityState) in activity, stream::ACTIVITY;
     Media(MediaState) in media, stream::MEDIA;
+    Timezone(TimezoneState) in timezone, stream::TIMEZONE;
 }
 
 /// Which streams to read; without a list, all that the daemon has.

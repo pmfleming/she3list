@@ -3,19 +3,6 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct TodoItem {
-    pub id: String,
-    pub source_id: String,
-    pub title: String,
-    pub completed: bool,
-    pub priority: u8,
-    pub due_unix_ms: Option<i64>,
-    pub due_date: Option<String>,
-    pub created_unix_ms: i64,
-    pub completed_unix_ms: Option<i64>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ItemKind {

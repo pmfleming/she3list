@@ -4,6 +4,7 @@ use crate::activity::{
     agenda, agenda_adapter, agenda_projection::Projection, agenda_store::model::*, model::TodoItem,
 };
 use anyhow::{Context, Result, ensure};
+use bar_api::activity::agenda::CatalogInfo;
 use chrono::Utc;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
@@ -54,16 +55,13 @@ impl ActivityService {
             zone.name().into(),
         ))
     }
-    pub(crate) async fn agenda_info(&self) -> Option<agenda::CatalogInfo> {
+    pub(crate) async fn agenda_info(&self) -> Option<CatalogInfo> {
         self.agenda_info_at(Utc::now()).await
     }
-    pub(super) async fn agenda_info_at(
-        &self,
-        now: chrono::DateTime<Utc>,
-    ) -> Option<agenda::CatalogInfo> {
+    pub(super) async fn agenda_info_at(&self, now: chrono::DateTime<Utc>) -> Option<CatalogInfo> {
         let (p, timezone) = self.agenda_context_at(now).await.ok()?;
         let data = self.data.read().await;
-        Some(agenda::CatalogInfo {
+        Some(CatalogInfo {
             catalog_revision: data.agenda_snapshot.as_ref()?.catalog_revision,
             import_revision: data.import_revision,
             today: p.today.to_string(),

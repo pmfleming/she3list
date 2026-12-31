@@ -77,9 +77,11 @@
 //! contract are sorted here when they are made. `serde_json::to_string` of a type from
 //! here is **not** what is sent.
 
+pub mod activity;
 pub mod component;
 pub mod events;
 pub mod fixtures;
+pub mod params;
 pub mod publication;
 pub mod replies;
 pub mod snapshot;
@@ -87,6 +89,7 @@ pub mod status;
 pub mod stream;
 
 pub use component::Component;
+pub use params::NoParams;
 pub use publication::{Publication, Published};
 pub use shelllist_daemon_core::{
     ApiError, Call, CallError, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage,
@@ -133,4 +136,4 @@ macro_rules! modules {
     };
 }
 
-modules!(snapshot, status);
+modules!(snapshot, status, activity);

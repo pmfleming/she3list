@@ -1,5 +1,6 @@
 //! Activity/todo v1 boundary. Refresh acceptance is not provider completion.
 use crate::activity::model::{ActivityRange, ActivityState, TodoItem};
+use bar_api::activity::{RefreshOperation, RefreshState, Refreshed};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -31,30 +32,11 @@ pub(crate) struct TodoRequest {
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "kebab-case")]
-enum RefreshState {
-    Accepted,
-}
-#[derive(Serialize)]
-struct RefreshOperation {
-    state: RefreshState,
-}
-#[derive(Serialize)]
 #[serde(untagged)]
 enum Reply<'a> {
-    Range {
-        activity_range: &'a ActivityRange,
-    },
-    Refresh {
-        activity: &'a ActivityState,
-        operation: RefreshOperation,
-    },
-    Todo {
-        todo: &'a TodoItem,
-    },
-    Deleted {
-        deleted: &'a str,
-    },
+    Range { activity_range: &'a ActivityRange },
+    Todo { todo: &'a TodoItem },
+    Deleted { deleted: &'a str },
 }
 #[derive(Clone, Copy)]
 pub(crate) enum Failure {
@@ -84,13 +66,12 @@ pub(crate) fn range(result: anyhow::Result<ActivityRange>) -> Value {
         Err(error) => Failure::Query.reply(error),
     }
 }
-pub(crate) fn refreshed(activity: ActivityState) -> Value {
-    super::serialized_success(Reply::Refresh {
-        activity: &activity,
-        operation: RefreshOperation {
-            state: RefreshState::Accepted,
-        },
-    })
+pub(crate) fn refreshed(activity: ActivityState) -> Refreshed {
+    let state = RefreshState::Accepted;
+    Refreshed {
+        activity,
+        operation: RefreshOperation { state },
+    }
 }
 pub(crate) fn todo(result: anyhow::Result<TodoItem>, failure: Failure) -> Value {
     match result {

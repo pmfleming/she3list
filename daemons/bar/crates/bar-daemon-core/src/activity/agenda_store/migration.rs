@@ -47,7 +47,7 @@ impl Database {
             bytes.as_ref().is_none_or(|b| b.len() <= 32 * 1024 * 1024),
             "legacy todo file too large"
         );
-        let todos: Vec<TodoItem> = match &bytes {
+        let todos: Vec<bar_api::activity::calendar::TodoItem> = match &bytes {
             Some(bytes) => serde_json::from_slice(bytes)
                 .context("parse legacy todo store; original preserved")?,
             None => Vec::new(),

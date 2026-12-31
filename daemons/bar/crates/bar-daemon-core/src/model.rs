@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use crate::activity::notifications::model::{NotificationActiveState, NotificationState};
 
 pub(crate) use crate::activity::model::ActivityState;
+pub(crate) use bar_api::activity::location::{
+    AcceptedLocation, LocationControl, LocationSource, TimezoneState,
+};
 pub(crate) use bar_api::status::media::{
     MediaContentType, MediaContentTypeSource, MediaControlMode, MediaPlayer, MediaSource,
     MediaSourceService, MediaState,
@@ -106,63 +109,6 @@ pub(crate) struct SleepInhibitor {
     pub mode: String,
     pub uid: u32,
     pub pid: u32,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum LocationSource {
-    Ip,
-    NonIp,
-    Manual,
-    #[default]
-    #[serde(other)]
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct AcceptedLocation {
-    pub timezone: String,
-    pub latitude: f64,
-    pub longitude: f64,
-    pub verified_at: f64,
-    #[serde(default)]
-    pub source: LocationSource,
-    #[serde(default)]
-    pub accuracy_meters: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct LocationControl {
-    pub available: bool,
-    pub revision: u64,
-    pub manual: bool,
-    pub paused: bool,
-    pub uncertain: bool,
-    pub effective_place: Option<crate::location_place::Place>,
-    pub operation_id: Option<String>,
-    pub operation_status: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct TimezoneState {
-    pub available: bool,
-    pub timezone: String,
-    pub city: String,
-    pub abbreviation: String,
-    pub utc_offset_seconds: i32,
-    pub timezone_region_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accepted_location: Option<AcceptedLocation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location_control: Option<LocationControl>,
-    /// What the location authority is doing; informational, never a warning.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location_status: Option<String>,
-    /// Why the location authority could not be read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location_error: Option<String>,
-    /// The system timezone itself could not be read.
-    pub error: Option<String>,
 }
 
 pub(crate) use shelllist_update_status::api::UpdateState;

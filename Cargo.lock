@@ -868,8 +868,8 @@ name = "bar-location-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bar-api",
  "chrono-tz",
- "serde",
 ]
 
 [[package]]

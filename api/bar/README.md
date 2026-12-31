@@ -19,7 +19,7 @@ had before the row moved.
 | 0 | Freeze | all | 99 | 18 | | done |
 | 1 | Media | `bar-daemon` | `media.operation` | `media.changed` | parameters, results and state; dispatch by hand | done |
 | 1 | Snapshots, subscriptions, the parts of every event | all | `bar.snapshot` | | by hand | done |
-| 2 | Locations, weather, time zone | `activity-daemon` | `activity.refresh`, `locations.*` (3), `location.*` (5) | `activity.changed`, `timezone.changed` | state typed except the texts for display; the parameters inside functions; replies with `json!` | planned |
+| 2 | Locations, weather, time zone | `activity-daemon` | `activity.refresh`, `locations.*` (3), `location.*` (5) | `activity.changed`, `timezone.changed` | state typed except the texts for display; the parameters inside functions; replies with `json!` | done |
 | 3 | Calendar range, to-dos | `activity-daemon` | `activity.queryRange`, `todos.*` (3) | (the above) | yes | planned |
 | 3 | Agenda | `activity-daemon` | `agenda.*` (8) | (the above) | parameters yes; some results with `json!` | planned |
 | 4 | Audio, brightness, hardware state | `bar-daemon` | `audio.*` (3), `brightness.*` (2) | `audio.changed`, `brightness.changed`, `osd-hardware.changed` | yes; audio already declared with a macro | planned |

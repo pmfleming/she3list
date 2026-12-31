@@ -49,7 +49,7 @@ pub(super) async fn fixture() -> Value {
         "failed":Failure::Delete.reply(anyhow::anyhow!("todo missing was not found")), "rejected":rejected::<TodoRequest>("todos.delete")}));
     let mut refreshing = state.clone();
     refreshing.syncing = true;
-    cases.insert("refresh".into(), json!({"method":"activity.refresh", "params":{}, "success":activity_wire::refreshed(refreshing.clone())}));
+    cases.insert("refresh".into(), json!({"method":"activity.refresh", "params":{}, "success":super::answer(Ok(activity_wire::refreshed(refreshing.clone())))}));
     let mut events = Map::new();
     for (key, state) in [("refreshing", refreshing), ("completed", state)] {
         let (_, mut receiver) = store.snapshot_and_subscribe().await;

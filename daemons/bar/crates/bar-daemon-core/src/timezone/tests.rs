@@ -440,8 +440,23 @@ async fn private_bus_monitor_is_idle_locally_and_recovers_updates_failures_and_o
 fn control_methods_name_their_intent_and_keep_older_requests_implicit() {
     let place = serde_json::json!({"name":"Dublin","country":"Ireland","region":"",
         "timezone":"Europe/Dublin","latitude":53.35,"longitude":-6.26});
+    let ask = |method: &str, params: serde_json::Value| {
+        use bar_api::activity::Request::{
+            DetectLocation, ResumeLocation, ReturnToAutomaticLocation, SetManualLocation,
+        };
+        let request = match bar_api::activity::Request::decode(method, params) {
+            Ok(
+                SetManualLocation(request)
+                | ReturnToAutomaticLocation(request)
+                | DetectLocation(request)
+                | ResumeLocation(request),
+            ) => request,
+            other => anyhow::bail!("{other:?}"),
+        };
+        control_request(bar_api::activity::Method::parse(method).unwrap(), request)
+    };
     let request = |method: &str, place: serde_json::Value| {
-        control_request(
+        ask(
             method,
             serde_json::json!({"request_id":"r","revision":3,"place":place}),
         )
@@ -462,7 +477,7 @@ fn control_methods_name_their_intent_and_keep_older_requests_implicit() {
     assert!(request("location.setManual", serde_json::Value::Null).is_err());
     assert!(request("location.unknown", serde_json::Value::Null).is_err());
     assert!(
-        control_request(
+        ask(
             "location.detect",
             serde_json::json!({"request_id":"r","revision":3,"intent":"manual"})
         )

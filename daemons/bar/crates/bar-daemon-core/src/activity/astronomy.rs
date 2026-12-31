@@ -1,57 +1,11 @@
 //! Approximate, timestamped metadata; no ephemeris accuracy is implied.
+use bar_api::activity::sky::{LunarPhase, LunarPhaseName, SolarNoon, SubsolarPoint};
 use chrono::{DateTime, Datelike, Offset, Timelike, Utc};
 use chrono_tz::Tz;
-use serde::{Deserialize, Serialize};
 
 const DAY_MS: i64 = 86_400_000;
 const SYNODIC_DAYS: f64 = 29.530_588_853;
 const NEW_MOON_MS: i64 = 947_182_440_000; // 2000-01-06 18:14 UTC
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum LunarPhaseName {
-    NewMoon,
-    WaxingCrescent,
-    FirstQuarter,
-    WaxingGibbous,
-    FullMoon,
-    WaningGibbous,
-    LastQuarter,
-    WaningCrescent,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct LunarPhase {
-    pub phase: LunarPhaseName,
-    pub fraction: f64,
-    pub illumination_percent: u8,
-    pub age_days: f64,
-    pub evaluated_unix_ms: i64,
-    pub approximate: bool,
-    pub method: String,
-    pub time_basis: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct SolarNoon {
-    pub unix_ms: i64,
-    pub evaluated_unix_ms: i64,
-    pub local_date: String,
-    pub timezone: String,
-    pub utc_offset_seconds: i32,
-    pub approximate: bool,
-    pub method: String,
-}
-
-/// The point on Earth where the sun is overhead; the map shades night from it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct SubsolarPoint {
-    pub latitude: f64,
-    pub longitude: f64,
-    pub evaluated_unix_ms: i64,
-    pub approximate: bool,
-    pub method: String,
-}
 
 fn timestamp(value: i64) -> Option<DateTime<Utc>> {
     let time = DateTime::from_timestamp_millis(value)?;

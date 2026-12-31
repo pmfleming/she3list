@@ -102,6 +102,9 @@ pub(crate) fn answer(result: Result<impl serde::Serialize, Refusal>) -> Value {
 pub(crate) fn refuse(method: &str, error: CallError) -> Value {
     match error {
         CallError::UnknownMethod => unsupported_method(method),
+        CallError::Params(error) if method.starts_with("location") => {
+            bar_api::replies::error(ErrorCode::LocationError, error.to_string())
+        }
         CallError::Params(error) => bar_api::replies::error(
             ErrorCode::ValidationError,
             format!("{method} parameters are invalid: {error}"),
@@ -273,6 +276,9 @@ pub(crate) fn method_policy(name: &str) -> Option<shelllist_daemon_core::MethodP
         policy.request_bytes = 32 * 1024 * 1024;
         return Some(policy);
     }
+    if let Some(policy) = bar_api::method_policy(name) {
+        return Some(policy);
+    }
     if let Some(method) = audio_wire::Method::parse(name) {
         return method.policy();
     }
@@ -306,7 +312,7 @@ pub fn registry() -> Value {
             control_wire::contract::<crate::theme::ThemeRequest, crate::theme::ThemeRoles>("theme.resolve", "theme", json!({"seed":"#6750a4", "dark":false})),
             method_entry("bar.snapshot"),
             { "name": "activity.queryRange", "params": { "from_unix_ms": 1767225600000_i64, "to_unix_ms": 1769904000000_i64 }, "result": "activity_range" },
-            { "name": "activity.refresh", "params": {}, "result": "activity" },
+            method_entry("activity.refresh"),
             { "name": "agenda.list", "params": {"query":"", "day":null, "cursor":null, "limit":100}, "result":"items,next_cursor,catalog_revision,today,timezone" },
             { "name": "agenda.get", "params": {"id":"local-1"}, "result":"item,catalog_revision" },
             { "name": "agenda.create", "params": {"request_id":"create-1", "item":{"kind":"event","title":"Plan release"}}, "result":"item,catalog_revision,request_id" },
@@ -315,14 +321,14 @@ pub fn registry() -> Value {
             { "name": "agenda.markers", "params": {"from_date":"2026-10-01","to_date":"2026-10-31"}, "result":"days,catalog_revision,today,timezone" },
             { "name": "agenda.receipt", "params": {"request_id":"create-1"}, "result":"receipt" },
             { "name": "agenda.schedule", "params": {"mode":"timed","start_text":"2026-10-27T10:00:00+01:00","end_text":"","timezone":"Europe/Berlin"}, "result":"schedule" },
-            { "name": "locations.search", "params": {"query":"string"}, "result": "places" },
-            { "name": "locations.add", "params": {"place":"object", "revision":"integer"}, "result": "activity" },
-            { "name": "locations.remove", "params": {"id":"string", "revision":"integer"}, "result": "activity" },
-            { "name": "location.status", "params": {}, "result": "location_control" },
-            { "name": "location.setManual", "params": {"place":"object", "revision":"integer", "request_id":"string"}, "result": "location_control" },
-            { "name": "location.returnToAutomatic", "params": {"place":"null", "revision":"integer", "request_id":"string"}, "result": "location_control" },
-            { "name": "location.detect", "params": {"revision":"integer", "request_id":"string"}, "result": "location_control" },
-            { "name": "location.resume", "params": {"revision":"integer", "request_id":"string"}, "result": "location_control" },
+            method_entry("locations.search"),
+            method_entry("locations.add"),
+            method_entry("locations.remove"),
+            method_entry("location.status"),
+            method_entry("location.setManual"),
+            method_entry("location.returnToAutomatic"),
+            method_entry("location.detect"),
+            method_entry("location.resume"),
             { "name": "todos.create", "params": { "title": "Plan release", "due_unix_ms": null, "due_date": "2026-01-20", "priority": 3 }, "result": "todo" },
             { "name": "todos.complete", "params": { "id": "local-1", "completed": true }, "result": "todo" },
             { "name": "todos.delete", "params": { "id": "local-1" }, "result": "deleted" },

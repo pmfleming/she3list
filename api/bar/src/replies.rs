@@ -35,6 +35,8 @@ codes! {
     /// The method belongs to a connection, and the caller has none.
     OwnerRequired = "owner-required",
     MediaOperationFailed = "media-operation-failed",
+    /// Of every method about places, also when its parameters are wrong.
+    LocationError = "location-error",
 }
 
 impl ErrorCode {

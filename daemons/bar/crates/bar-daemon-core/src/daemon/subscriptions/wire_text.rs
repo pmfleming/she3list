@@ -264,7 +264,7 @@ fn full() -> BarSnapshot {
     let event = activity.next_event.as_mut().unwrap();
     event.start_date = Some("2026-01-15".into());
     event.end_date = Some("2026-01-15".into());
-    activity.agenda = Some(crate::activity::agenda::CatalogInfo {
+    activity.agenda = Some(bar_api::activity::agenda::CatalogInfo {
         catalog_revision: 4,
         import_revision: 2,
         today: "2025-12-22".into(),
@@ -345,9 +345,9 @@ fn full() -> BarSnapshot {
     activity.locations = vec![row, computed, polar, nowhere, bare];
     let now = chrono::DateTime::from_timestamp_millis(NOW_MS).unwrap();
     crate::activity::presentation::update(activity, now);
-    raw.display = Value::Null;
-    raw.hourly[0].display = Value::Null;
-    raw.daily[0].display = Value::Null;
+    raw.display = None;
+    raw.hourly[0].display = None;
+    raw.daily[0].display = None;
     activity.weather_locations.push(raw);
     activity.locations[4].subsolar = None;
 
@@ -893,15 +893,31 @@ fn location(lines: &mut Lines, control: &LocationControl) {
             ),
         ] {
             lines.add(&format!("request {method}"), label, &params.to_string());
-            match crate::timezone::control_request(method, params) {
-                // What the service is asked is no message of the socket, but it has to
-                // stay the same too.
-                Ok(asked) => lines.add(&format!("asked {method}"), label, &asked),
-                Err(error) => {
-                    let refusal = api::error("location-error", error.to_string());
-                    lines.message(Some(method), label, &refusal.to_string());
+            use bar_api::activity::Request::{
+                DetectLocation, ResumeLocation, ReturnToAutomaticLocation, SetManualLocation,
+            };
+            let refusal = match bar_api::activity::Request::decode(method, params) {
+                Ok(
+                    SetManualLocation(request)
+                    | ReturnToAutomaticLocation(request)
+                    | DetectLocation(request)
+                    | ResumeLocation(request),
+                ) => {
+                    let method = bar_api::activity::Method::parse(method).unwrap();
+                    match crate::timezone::control_request(method, request) {
+                        // What the service is asked is no message of the socket, but it
+                        // has to stay the same too.
+                        Ok(asked) => {
+                            lines.add(&format!("asked {}", method.name()), label, &asked);
+                            continue;
+                        }
+                        Err(error) => api::error("location-error", error.to_string()),
+                    }
                 }
-            }
+                Ok(other) => panic!("{other:?}"),
+                Err(error) => protocol::refuse(method, error),
+            };
+            lines.message(Some(method), label, &refusal.to_string());
         }
     }
     let places = json!({"places": [control.effective_place]});
