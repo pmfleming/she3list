@@ -90,17 +90,21 @@ ones marked **decided by the owner** are settled.
 
 ## Approvals
 
-23. **SSH signatures, made by `ssh-keygen`.** The owner has not chosen a key yet
-    (owner). No first-party cryptography,
-    passphrases and security tokens work, and Git uses the same mechanism. The
-    signature covers the statement hash and has a namespace of its own.
+23. **SSH signatures, made by `ssh-keygen`; one key, kept in the login keyring (decided
+    by the owner, 31 December 2026).** No first-party cryptography, passphrases and
+    security tokens work, and Git uses the same mechanism. The signature covers the
+    statement hash and has a namespace of its own. The key is not made yet. It will be
+    one SSH key whose passphrase is an item in the GNOME Login keyring, used as it is
+    for now. "Only the owner approves or retires" is therefore a rule for every agent
+    and not a lock: a program that runs as the owner could use the key. Stronger
+    protection, such as a security token, is put off.
 24. **Who may sign is a file outside the ledger and the repository**, because
     agents write to both. CI must supply it from a protected place.
 25. **`tv approve` reads the statement from the code**, not from the ledger, so a
     forged row cannot change what is signed.
 26. **A key without a passphrase gives a warning, not a refusal.** An agent that
     can run `tv` could equally run `ssh-keygen`, so refusing would protect
-    nothing. The protection is a key that agents cannot use.
+    nothing. What would protect is a key that agents cannot use (see 23).
 27. **The date of an approval is not signed.** The paper's signature covers the
     statement hash only.
 
@@ -167,9 +171,10 @@ ones marked **decided by the owner** are settled.
     to one makes every T4 proof of the workspace stale. That is more than needed and
     never less. Re-proving costs machine time, not a signature.
 43. **Lean's own libraries, Aeneas and Mathlib are covered by the toolchain hash, not
-    by the signature (owner).** A new Aeneas could in principle change what
-    `Std.Usize` means. It then asks for new proofs, not for new signatures. Asking for
-    all signatures after each update would teach people to sign without reading.
+    by the signature (decided by the owner, 31 December 2026).** A new Aeneas could in
+    principle change what `Std.Usize` means. After an update of the tools a new proof is
+    enough; statements are not signed again. Asking for all signatures after each update
+    would teach people to sign without reading.
 44. **A statement's own definitions are signed with it.** A contract names one Lean file
     (`definitions = "specs/undo.lean"`). Its digest is in the signed document, and
     `tv approve` prints its text. Lean itself then lists which hand-written files the
@@ -221,10 +226,10 @@ ones marked **decided by the owner** are settled.
     report, generated model, statements, proof, axiom list, kernel report, logs. Two
     things are left out because they follow from the code: the copy of the source and
     Charon's intermediate file, which is large.
-54. **A proof row names the file it came from** relative to the folder above the proof
-    repository, so that no user name gets into the ledger.
-55. **`tv prove` writes the generated files into the proof repository**, because a person
-    needs them to write a proof. Nothing reads them back.
+54. **A proof row names the file it came from** relative to the folder above the proofs
+    (`proofs/KitCore/Proof.lean`), so that no user name gets into the ledger.
+55. **`tv prove` writes the generated files into the folder with the proofs**, because a
+    person needs them to write a proof. Nothing reads them back.
 
 ## Portable approvals and cards
 
@@ -252,13 +257,28 @@ ones marked **decided by the owner** are settled.
     stale. The features still have to be additive: the proof is about the items that
     both builds share. A setting that `tv` does not know is an error.
 
+## Where the proofs live
+
+62. **The proofs and the signed approvals live in this repository, in `proofs/` (decided
+    by the owner, 31 December 2026).** They had a repository of their own before. A
+    change to the code and the proof it needs are now one change, a checkout has all
+    that a check needs, and a branch or a worktree finds its own proofs.
+63. **`tv` recognises the folder by its `lakefile.toml`**, since `proofs` is a common name.
+    It looks in the workspace and in every folder above it, so that the samples, which
+    are workspaces of their own, find it too. `TV_PROOFS` and `--proofs` name another.
+64. **Approvals are committed, the signers file is not.** `proofs/approvals` is where
+    `tv approvals export` puts them. Whoever can change the repository can delete or
+    add a file there, but not make a signature that counts; and a deleted file shows
+    up in a review. Nothing reads the folder by itself: an import is a step that
+    somebody takes, because it writes to a ledger.
+
 ## Known limits
 
 - **The gate cannot notice deleted approvals of deleted contracts.** Whoever can
   write the ledger file can delete rows. Deleting never makes an item that is in
   the code pass, but it can hide that an approved contract was removed. The
   protection is a ledger file that agents cannot write, or review of the diff.
-  Exported approval files in Git help: their deletion shows up in a review.
+  The approval files in `proofs/approvals` help: their deletion shows up in a review.
 - **Tests run as ordinary programs.** A test that is written to deceive the runner
   can do so, because it has the same rights. Review of the test's card is the
   answer to that.

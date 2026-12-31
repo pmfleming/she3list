@@ -77,9 +77,9 @@ translate it. `f x = .ok r` means "`f x` returns `r` without panicking".
 ```
 
 `tv prove` writes the theorem `contract_undo_newest_first` without a proof into
-`UndoSample/Spec.lean` in the proof repository. Write the same theorem with a proof
-into `UndoSample/Proof.lean`, and run `tv prove` again. The proof imports the model
-and the definitions, never `Spec`.
+`UndoSample/Spec.lean` in `proofs/` at the root of the repository. Write the same
+theorem with a proof into `UndoSample/Proof.lean`, and run `tv prove` again. The proof
+imports the model and the definitions, never `Spec`.
 
 A proof holds only for builds with overflow checks, and Cargo takes that setting from
 the root of the workspace, wherever the crate is used. Put
@@ -150,17 +150,28 @@ builds the pinned tools, which takes about half an hour.
 | Ledger | `--ledger` | `TV_LEDGER` | `$XDG_STATE_HOME/she3list-dev/ledger.db` |
 | Allowed signers | `--allowed-signers` | `TV_ALLOWED_SIGNERS` | `$XDG_CONFIG_HOME/she3list-dev/allowed_signers` |
 | Proof tools | `--toolchain` | `TV_TOOLCHAIN` | `lenses/tv/toolchain` below a folder above the workspace |
-| Proof repository | `tv prove --proofs` | `TV_PROOFS` | `she3list-proofs` in a folder above the workspace |
+| Proofs | `tv prove --proofs` | `TV_PROOFS` | `proofs`, with a `lakefile.toml`, in the workspace or a folder above it |
 | Workspace | `--workspace` | | the current directory |
 
 One ledger serves one workspace. Use another file for another project.
 
+In a checkout of this repository nothing has to be set for the proofs: `tv` takes the
+ones of that checkout, so every branch and every worktree is checked against its own.
+`tv prove` writes the generated files there, and only `Proof.lean` is written by hand.
+
 ### Approvals
 
-An approval is an SSH signature over the statement hash. To set it up:
+An approval is an SSH signature over the statement hash. **Only the owner approves or
+retires a contract.** For every agent that is a rule and not a lock: the key, which is
+not made yet, will be one SSH key whose passphrase is an item in the owner's login
+keyring, and a program that runs as the owner could use it. An agent never runs
+`tv approve`, with or without `--retire` or `--model`, and never makes a key. Stronger
+protection is put off (decided on 31 December 2026).
 
-1. Make a key that agents cannot use: one with a passphrase that is not loaded
-   in an agent, or one on a security token.
+To set it up:
+
+1. Make a key with a passphrase. One that agents cannot use at all, on a security
+   token or with a passphrase that is stored nowhere, protects more.
    `ssh-keygen -t ed25519 -f ~/.ssh/tv_approval`
 2. Put one line in the allowed-signers file: a name, then the public key.
    `owner ssh-ed25519 AAAA…`
@@ -175,7 +186,8 @@ but the owner.
 
 `tv approvals export <dir>` writes each valid approval and retirement as one text
 file: what was signed, its hash, and the signature. The files are stable and can be
-committed. `tv approvals import <dir>` verifies every signature against the
+committed: their place in this repository is [`proofs/approvals`](../../proofs/approvals/README.md).
+`tv approvals import <dir>` verifies every signature against the
 allowed-signers file, which stays outside the repository, and reads all files or
 none. On a fresh ledger, run `tv prove` and `tv test` after the import, then the gate.
 
@@ -185,6 +197,31 @@ A signature can be checked without `tv`:
 echo "$hash" | ssh-keygen -Y verify -n she3list-tv-approval \
     -f allowed_signers -I owner -s signature
 ```
+
+### In CI
+
+There is no CI yet. This is how a run gets what it needs:
+
+1. **Code, proofs and approvals** come with one checkout of the repository. Nothing
+   else is fetched, and the three always belong together.
+2. **The allowed-signers file** comes from a protected setting of the CI system, not
+   from the checkout, because whoever can change the repository could add a key to it.
+   `TV_ALLOWED_SIGNERS` names it.
+3. **The ledger** starts empty. `TV_LEDGER` names a file outside the checkout.
+4. **The proof tools** come from the flake in `toolchain`, through a binary cache that
+   the project controls: building them takes half an hour, and nobody else keeps the
+   compiled Mathlib modules for certain.
+
+```sh
+tv approvals import proofs/approvals    # refuses all if one signature is not valid
+tv prove
+tv test
+tv gate
+git diff --exit-code -- proofs          # the generated files are the ones committed
+```
+
+The import fails while `proofs/approvals` holds no approval, and so does the gate then.
+A change that deletes a file there needs the same look as one that deletes a contract.
 
 ## What the hashes cover
 
