@@ -2,6 +2,7 @@
 //! stops or betrays them, and then judges the file against their ledgers.
 mod engine_layer;
 mod judge;
+mod large;
 mod ledger;
 mod store_layer;
 
@@ -41,11 +42,17 @@ struct Options {
     worker: usize,
     sync: String,
     guard: bool,
+    /// Size of the large transactions of worker 0 in MiB. 0: there are none.
+    large_mib: usize,
+    rounds: usize,
+    case: String,
 }
 
 const USAGE: &str = "usage: store-stress run [--layer engine|store] [--seconds N] [--workers N] \
 [--kill-every-ms N] [--stall-every-ms N] [--stall-ms N] [--damage-at SECONDS] [--seed N] \
-[--rows N] [--keep N] [--sync FULL|NORMAL|OFF] [--guard 1] [--dir PATH]";
+[--rows N] [--keep N] [--sync FULL|NORMAL|OFF] [--guard 1] [--dir PATH]
+       store-stress large [--case survivor|joiner|cold|cleanup] [--large-mib N] [--rounds N] \
+[--seed N] [--dir PATH]";
 
 impl Options {
     fn parse(arguments: &[String]) -> Self {
@@ -78,6 +85,27 @@ impl Options {
             worker: value("--worker", 0) as usize,
             sync: given("--sync").map_or("FULL", String::as_str).to_owned(),
             guard: value("--guard", 0) > 0,
+            large_mib: value("--large-mib", 0) as usize,
+            rounds: value("--rounds", 20) as usize,
+            case: given("--case").map_or("cold", String::as_str).to_owned(),
+        }
+    }
+
+    /// How many transactions a worker keeps, and in which it deletes the rest.
+    fn keeps(&self, worker: usize) -> (i64, i64) {
+        if self.large_mib > 0 && worker == 0 {
+            (large::KEEP, large::KEEP)
+        } else {
+            (self.keep, 16)
+        }
+    }
+
+    fn config(&self) -> store::StoreConfig {
+        let config = store_layer::config(&self.data());
+        if self.large_mib > 0 {
+            large::config(config)
+        } else {
+            config
         }
     }
 
@@ -90,6 +118,10 @@ impl Options {
     }
 
     fn spawn(&self, worker: usize, seed: u64) -> Child {
+        self.spawn_as("worker", worker, seed)
+    }
+
+    fn spawn_as(&self, role: &str, worker: usize, seed: u64) -> Child {
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -100,7 +132,7 @@ impl Options {
             Layer::Store => "store",
         };
         let mut command = Command::new(std::env::current_exe().expect("own path"));
-        command.arg("worker").arg("--dir").arg(&self.directory);
+        command.arg(role).arg("--dir").arg(&self.directory);
         for (name, value) in [
             ("--layer", layer.to_owned()),
             ("--worker", worker.to_string()),
@@ -111,6 +143,7 @@ impl Options {
             ("--seed", seed.to_string()),
             ("--sync", self.sync.clone()),
             ("--guard", u8::from(self.guard).to_string()),
+            ("--large-mib", self.large_mib.to_string()),
         ] {
             command.args([name, &value]);
         }
@@ -127,6 +160,9 @@ fn main() -> ExitCode {
     match arguments.first().map(String::as_str) {
         Some("run") => drive(&options),
         Some("worker") => worker(&options),
+        Some("large") => large::drive(&options),
+        Some("peek") => large::peek(&options),
+        Some("probe") => large::probe(&options),
         Some("hold") => hold(&options),
         Some("idle") => idle(&options),
         _ => {
@@ -149,8 +185,11 @@ fn worker(options: &Options) -> ExitCode {
     };
     let work = || match options.layer {
         Layer::Engine => engine_layer::work(&options.database(), &mut ledger, &settings),
+        Layer::Store if options.large_mib > 0 && options.worker == 0 => {
+            large::work(options, &mut ledger)
+        }
         Layer::Store => store_layer::work(
-            &options.data(),
+            options.config(),
             &mut ledger,
             &settings,
             options.damage_at > 0,
@@ -203,13 +242,15 @@ fn damage(options: &Options) {
     println!("damaged {} of {pages} pages", garbage.len() / 4096);
 }
 
-fn drive(options: &Options) -> ExitCode {
+fn make_directory(options: &Options) {
+    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(options.data()).expect("directory");
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let private = std::fs::Permissions::from_mode(0o700);
-        std::fs::set_permissions(options.data(), private).expect("permissions");
-    }
+    let private = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(options.data(), private).expect("permissions");
+}
+
+fn drive(options: &Options) -> ExitCode {
+    make_directory(options);
     let mut rng = Rng::new(options.seed);
     let mut children: Vec<Child> = (0..options.workers)
         .map(|worker| options.spawn(worker, rng.next()))
