@@ -56,6 +56,8 @@ struct State {
     watches: HashMap<u64, Arc<Watch>>,
     /// Nobody can ask for anything any more.
     left: bool,
+    /// The task with the connection has ended.
+    stopped: bool,
 }
 
 struct Pending {
@@ -91,12 +93,14 @@ impl State {
                 Word::NotSent(id, why) => (id, Error::NotSent(why)),
                 Word::Unknown(id, why) => (id, Error::Unknown(why)),
                 Word::Presence(presence) => {
-                    for watch in self.watches.values().cloned() {
+                    for watch in self.watches.values() {
+                        let watch = watch.clone();
                         let presence = presence.clone();
                         errands.push(Box::new(move || watch.put(|it| *it = Some(presence))));
                     }
                     if let Presence::Away(why) = presence {
-                        for reader in self.readers.values().cloned() {
+                        for reader in self.readers.values() {
+                            let reader = reader.clone();
                             let why = why.clone();
                             errands.push(Box::new(move || reader.away(why)));
                         }
@@ -124,6 +128,7 @@ impl Shared {
                 readers: HashMap::new(),
                 watches: HashMap::new(),
                 left: false,
+                stopped: false,
             }),
             limits,
             driver: AtomicWaker::new(),
@@ -188,6 +193,10 @@ impl Shared {
 
     pub(crate) fn subscribe(&self, id: SubId, streams: Vec<String>, reader: Arc<dyn Reader>) {
         let mut state = self.lock();
+        if state.stopped {
+            drop(state);
+            return reader.close();
+        }
         // Under the lock, so that nothing newer can come before it.
         if let Presence::Away(why) = state.machine.presence() {
             reader.away(why.clone());
@@ -214,6 +223,9 @@ impl Shared {
     pub(crate) fn watch(&self, id: u64) -> Arc<Watch> {
         let mut state = self.lock();
         let watch = Arc::new(Watch::new(Some(state.machine.presence().clone())));
+        if state.stopped {
+            watch.close();
+        }
         state.watches.insert(id, watch.clone());
         watch
     }
@@ -473,6 +485,7 @@ impl Shared {
     /// The connection has no task any more.
     pub(crate) fn stop(&self) {
         let mut state = self.lock();
+        state.stopped = true;
         let words = state.machine.stop();
         let errands = state.errands(words);
         let readers = std::mem::take(&mut state.readers);

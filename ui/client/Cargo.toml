@@ -20,6 +20,7 @@ shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" 
 [dev-dependencies]
 app-api = { path = "../../api/app" }
 proptest = "1"
+rustix = { version = "1", features = ["process"] }
 tempfile = "3"
 
 [lints.rust]

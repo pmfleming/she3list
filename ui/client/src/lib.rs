@@ -264,7 +264,6 @@ impl Client {
     }
 
     /// The presence now, and whenever it changes. A slow reader gets the last only.
-    #[must_use]
     pub fn presences(&self) -> Presences {
         let id = self.shared().new_id();
         Presences {
