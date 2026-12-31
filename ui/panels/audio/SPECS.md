@@ -91,6 +91,22 @@ A level nobody knows is "–". A level that was asked for and not confirmed is a
 question mark. A group without rows has no heading, but *Outputs* always has one: that
 there is none is worth knowing.
 
+### More than can be shown
+
+A program can open any number of streams, and can call itself what it likes. So there are
+bounds:
+
+| What | At most |
+|---|---|
+| outputs, and microphones | 40 of each. The one in use is always among them. |
+| programs | 120 |
+| a name, a title | 200 letters, then "…" |
+| a key | 1000 letters. A thing with a longer one is only counted. |
+
+What is told first is kept. The rest has no row and is not found by the search; the heading
+says how many there are: "120 of 10002". An open microphone among the rest counts for the
+switch, which shuts it with all others.
+
 ### The page
 
 **Head.** The picture, the name, and what it is now ("In use", "Not in use", "Follows …",
@@ -338,6 +354,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.list.here` | Only what is connected has a row, and it has one. | P |
 | `audio.list.order` | The device in use is the first of its kind; the others keep their places. | P |
 | `audio.list.chosen` | The chosen thing is one of those in the list, and there is one whenever the list has any. | P |
+| `audio.list.most` | However much the daemon tells, no more is kept than the bounds of "More than can be shown"; the device in use is always kept, what is left out is counted, and an open microphone among it is not called shut. | |
 | `audio.ask.one` | One change is under way at a time, beside the microphone's and the levels. Every request is followed until it is shown or refused; if a level needs two, the second goes after the answer to the first. | P |
 | `audio.ask.offered` | A command that is offered does something, and one that is not offered sends nothing and says why. | P |
 | `audio.ask.truth` | That something is done is said only when the daemon has told it. | |

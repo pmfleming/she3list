@@ -4,12 +4,13 @@ use crate::gate::Gate;
 use crate::hand::Hand;
 use crate::level::known;
 use crate::model::{
-    Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LOST_MS, Model, Reading, SHOW_MS,
-    Service, Thing, Went, holds, is, is_later, place_in, with_key, with_some_key,
+    Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LONGEST_KEY, LOST_MS, Model, Reading,
+    Rest, SHOW_MS, Service, Thing, Went, holds, is, is_later, most, place_in, with_key,
+    with_some_key,
 };
 use crate::seam::{Ask, Kind, News, Now, Reply, State, ThingId, Told};
 use crate::show::Word;
-use crate::text::copy;
+use crate::text::{Text, copy, same, short_copy};
 
 /// What follows from something that happened.
 #[cfg_attr(feature = "desk", derive(Debug, Clone, PartialEq, Eq))]
@@ -35,11 +36,19 @@ impl Turn {
     }
 }
 
-/// A copy of a key that may not be there.
-fn copy_some(text: &Option<crate::text::Text>) -> Option<crate::text::Text> {
+/// A copy of a key that may not be there. One that is too long belongs to nothing.
+fn copy_key(text: &Option<Text>) -> Option<Text> {
     match text {
-        Some(text) => Some(copy(text)),
-        None => None,
+        Some(text) if text.len() <= LONGEST_KEY => Some(copy(text)),
+        _ => None,
+    }
+}
+
+/// Is this the key that is meant, if one is?
+fn is_key(meant: &Option<Text>, key: &Text) -> bool {
+    match meant {
+        Some(meant) => same(meant, key),
+        None => false,
     }
 }
 
@@ -48,23 +57,28 @@ fn copy_told(told: &Told) -> Told {
     Told {
         kind: told.kind,
         key: copy(&told.key),
-        name: copy(&told.name),
-        full: copy(&told.full),
+        name: short_copy(&told.name),
+        full: short_copy(&told.full),
         shape: told.shape,
         link: told.link,
         level: told.level,
         muted: told.muted,
-        pair: copy_some(&told.pair),
+        pair: copy_key(&told.pair),
         call: told.call,
         plays: told.plays,
         paused: told.paused,
         listens: told.listens,
-        at: copy_some(&told.at),
-        hears: copy_some(&told.hears),
+        at: copy_key(&told.at),
+        hears: copy_key(&told.hears),
         goal: match &told.goal {
             Some(goal) => Some(crate::seam::Goal {
-                key: copy(&goal.key),
-                name: copy(&goal.name),
+                // One that is too long belongs to nothing that is kept.
+                key: if goal.key.len() > LONGEST_KEY {
+                    short_copy(&goal.key)
+                } else {
+                    copy(&goal.key)
+                },
+                name: short_copy(&goal.name),
             }),
             None => None,
         },
@@ -195,25 +209,7 @@ impl Model {
             microphone: self.microphone,
             things: std::mem::take(&mut self.things),
         };
-        let mut i = 0;
-        while i < state.things.len() {
-            if let Some(told) = state.things.get(i) {
-                if with_key(&self.things, told.kind, &told.key).is_none() {
-                    let id = match with_key(&before.things, told.kind, &told.key) {
-                        Some(id) => id,
-                        None => {
-                            self.last_thing = self.last_thing.saturating_add(1);
-                            ThingId(self.last_thing)
-                        }
-                    };
-                    self.things.push(Thing {
-                        id,
-                        told: copy_told(told),
-                    });
-                }
-            }
-            i = i.saturating_add(1);
-        }
+        self.take_in(state, &before);
         self.output = with_some_key(&self.things, Kind::Output, &state.output);
         self.microphone = with_some_key(&self.things, Kind::Microphone, &state.microphone);
         self.sort();
@@ -247,6 +243,48 @@ impl Model {
                 Some(id) => Word::GateUnsure(self.name(id), true),
                 None => Word::NothingOpened,
             });
+        }
+    }
+
+    /// Keeps the things that were told: the devices in use wherever they stand, and of the
+    /// others the first ones. The rest is only counted.
+    fn take_in(&mut self, state: &State, before: &Before) {
+        self.rest = Rest::nothing();
+        let mut kept = Rest::nothing();
+        let mut i = 0;
+        while i < state.things.len() {
+            if let Some(told) = state.things.get(i) {
+                let used = match told.kind {
+                    Kind::Output => is_key(&state.output, &told.key),
+                    Kind::Microphone => is_key(&state.microphone, &told.key),
+                    Kind::Program => false,
+                };
+                // One place is for the device in use.
+                let mut room = most(told.kind);
+                if told.kind != Kind::Program {
+                    room = room.saturating_sub(1);
+                }
+                let full = !used && kept.of(told.kind) >= room;
+                if full || told.key.len() > LONGEST_KEY {
+                    self.rest.count(told);
+                } else if with_key(&self.things, told.kind, &told.key).is_none() {
+                    let id = match with_key(&before.things, told.kind, &told.key) {
+                        Some(id) => id,
+                        None => {
+                            self.last_thing = self.last_thing.saturating_add(1);
+                            ThingId(self.last_thing)
+                        }
+                    };
+                    self.things.push(Thing {
+                        id,
+                        told: copy_told(told),
+                    });
+                    if !used {
+                        kept.count(told);
+                    }
+                }
+            }
+            i = i.saturating_add(1);
         }
     }
 

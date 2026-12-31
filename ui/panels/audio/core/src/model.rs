@@ -20,6 +20,75 @@ pub const HEARD_MS: u64 = 1500;
 /// starts again is not seen.
 pub const LOST_MS: u64 = 1000;
 
+/// So many outputs, and so many microphones, are kept at most.
+pub const DEVICES: usize = 40;
+/// So many programs.
+pub const PROGRAMS: usize = 120;
+/// A thing whose key is longer than this is not kept: a key has to be whole.
+pub const LONGEST_KEY: usize = 1000;
+
+/// So many of a kind are kept.
+pub(crate) fn most(kind: Kind) -> usize {
+    match kind {
+        Kind::Output | Kind::Microphone => DEVICES,
+        Kind::Program => PROGRAMS,
+    }
+}
+
+/// What was told and is not kept, because there is too much of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub struct Rest {
+    /// So many outputs.
+    pub outputs: usize,
+    /// So many microphones.
+    pub microphones: usize,
+    /// So many programs.
+    pub programs: usize,
+    /// So many of the microphones are open.
+    pub open: usize,
+    /// Of so many nobody knows whether they are.
+    pub unsure: usize,
+}
+
+impl Rest {
+    /// Everything is kept.
+    pub(crate) fn nothing() -> Rest {
+        Rest {
+            outputs: 0,
+            microphones: 0,
+            programs: 0,
+            open: 0,
+            unsure: 0,
+        }
+    }
+
+    /// So many of a kind.
+    pub fn of(&self, kind: Kind) -> usize {
+        match kind {
+            Kind::Output => self.outputs,
+            Kind::Microphone => self.microphones,
+            Kind::Program => self.programs,
+        }
+    }
+
+    /// One more is not kept.
+    pub(crate) fn count(&mut self, told: &Told) {
+        match told.kind {
+            Kind::Output => self.outputs = self.outputs.saturating_add(1),
+            Kind::Program => self.programs = self.programs.saturating_add(1),
+            Kind::Microphone => {
+                self.microphones = self.microphones.saturating_add(1);
+                match told.muted {
+                    Some(true) => {}
+                    Some(false) => self.open = self.open.saturating_add(1),
+                    None => self.unsure = self.unsure.saturating_add(1),
+                }
+            }
+        }
+    }
+}
+
 /// A thing of the list.
 #[cfg_attr(feature = "desk", derive(Debug, Clone, PartialEq, Eq))]
 pub struct Thing {
@@ -188,6 +257,8 @@ pub struct Model {
     pub settings: Settings,
     /// The things, in the order of their rows.
     pub things: Vec<Thing>,
+    /// See [`Rest`].
+    pub rest: Rest,
     /// The output in use.
     pub output: Option<ThingId>,
     /// The microphone in use.
@@ -325,6 +396,7 @@ impl Model {
                 mute_unplugged: None,
             },
             things: Vec::new(),
+            rest: Rest::nothing(),
             output: None,
             microphone: None,
             chosen: None,

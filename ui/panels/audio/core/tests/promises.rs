@@ -13,11 +13,14 @@ mod common;
 use audio_core::gate::Gate;
 use audio_core::hand::{LevelKey, Touch};
 use audio_core::level;
-use audio_core::model::{ANSWER_MS, Doing, GUARD_MS, Goes, LOST_MS, Model, SHOW_MS, Service};
+use audio_core::model::{
+    ANSWER_MS, Doing, GUARD_MS, Goes, LONGEST_KEY, LOST_MS, Model, SHOW_MS, Service,
+};
 use audio_core::news::Turn;
 use audio_core::seam::*;
 use audio_core::seats::window;
 use audio_core::show::{Bottom, End, Pin, Stage, Why, Word};
+use audio_core::text::LONGEST;
 use audio_core::wish::{Walk, Wish};
 use common::*;
 
@@ -826,6 +829,69 @@ fn what_is_not_connected_has_no_row() {
     twice.things.push(output("Box"));
     tell(&mut m, 6, twice);
     assert_eq!(m.things.len(), 7);
+}
+
+/// `audio.list.most`: whatever the daemon tells, only so much of it is kept.
+#[test]
+fn no_more_is_kept_than_can_be_shown() {
+    let long = |name: &str| format!("{name} ").repeat(100);
+    let mut state = room();
+    state.things.truncate(3);
+    for n in 0..10_000 {
+        state.things.push(player(&format!("Program {n}"), "Box"));
+        state.things.push(output(&format!("Output {n}")));
+        state.things.push(microphone(&format!("Microphone {n}")));
+    }
+    // What is in use is kept wherever it stands.
+    state.things.push(output(&long("Last")));
+    state.output = state.things.last().map(|it| it.key.clone());
+    state.things.push(microphone("Desk"));
+    let start = std::time::Instant::now();
+    let mut m = panel_of(state.clone());
+    state.things.reverse();
+    tell(&mut m, 5, state.clone());
+    let took = start.elapsed();
+    assert!(took.as_millis() < 2000, "{took:?} for two messages");
+    let kinds = [Kind::Output, Kind::Microphone, Kind::Program];
+    let counts = kinds.map(|kind| (m.all(kind).len(), m.rest.of(kind)));
+    let of = |most: usize, all: usize| (most, all - most);
+    assert_eq!(counts, [of(40, 10_004), of(40, 10_001), of(120, 10_000)]);
+    assert_eq!(m.microphone, Some(id_of(&m, "Desk")));
+    // Its name is cut, and its key is whole.
+    let used = &m.thing(m.output.unwrap()).unwrap().told;
+    assert_eq!(
+        (used.name.len(), used.name.last()),
+        (LONGEST, Some(&u32::from('…')))
+    );
+    assert_eq!(used.key, text(&format!("key {}", long("Last"))));
+
+    // One that is not kept is open: the switch shuts it too, and says so.
+    state.things.reverse();
+    let last = state
+        .things
+        .iter()
+        .rposition(|it| it.name == text("Microphone 9999"));
+    state.things[last.unwrap()].muted = Some(false);
+    tell(&mut m, 6, state.clone());
+    assert_eq!((m.is_open(), m.count_open()), (Some(true), 1));
+    let shut = m.wish(at(7), Wish::Gate);
+    assert_eq!(only(&shut).want, Want::Shut);
+    done(&mut m, 8, &shut);
+    assert_eq!(tell(&mut m, 9, state.clone()).says, vec![]);
+    state.things[last.unwrap()].muted = None;
+    tell(&mut m, 10, state.clone());
+    assert_eq!(m.is_open(), None);
+    state.things[last.unwrap()].muted = Some(true);
+    assert!(matches!(
+        said(&tell(&mut m, 11, state)),
+        Some(Word::Shut(_, 1))
+    ));
+
+    // A key that is longer than any is none.
+    let mut state = room();
+    state.things[1].key = text(&"k".repeat(LONGEST_KEY + 1));
+    let m = panel_of(state);
+    assert_eq!((m.all(Kind::Output).len(), m.rest.outputs), (2, 1));
 }
 
 /// `audio.list.order`

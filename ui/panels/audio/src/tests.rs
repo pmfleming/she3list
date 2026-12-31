@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use audio_core::model::{Doing, Goes, Thing};
 use audio_core::seam::{Ask, Goal, Kind, News, Reply, Setting, Want};
-use frame::PanelView;
 use frame::Looks as _;
+use frame::PanelView;
+use frame::looks::ListLook;
 use gpui::{
     AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
     VisualTestContext, point, px, size,
@@ -554,6 +555,36 @@ fn the_switch_over_the_list_acts_at_once() {
     assert_eq!(desk.asked(), [(String::new(), Want::Shut)]);
     desk.wait(600);
     assert_eq!(desk.says(), "Laptop microphone shut");
+}
+
+/// What there is too much of is counted, and does not make the panel slow.
+#[test]
+fn ten_thousand_programs_are_counted_and_not_drawn() {
+    let mut desk = Desk::open();
+    let start = std::time::Instant::now();
+    desk.change(|it| {
+        let mut one = it.of("burrow").clone();
+        for n in 0..10_000 {
+            one.key = letters(&format!("boat {n}"));
+            one.name = letters(&"Paper Boat ".repeat(400));
+            it.things.push(one.clone());
+        }
+    });
+    desk.keys("right escape");
+    let took = start.elapsed();
+    assert!(
+        took.as_millis() < 5000,
+        "{took:?} for one message and two keys"
+    );
+    assert_eq!(desk.rows().len(), 125);
+    let ListLook::Rows(headings) = desk.look(|view| view.panel().list(view.engine())) else {
+        panic!("no rows")
+    };
+    let counts: Vec<_> = headings
+        .iter()
+        .map(|it| it.count.clone().unwrap())
+        .collect();
+    assert_eq!(counts, ["3", "2", "120 of 10002"]);
 }
 
 /// The switch, the row, the picture and the search all say the same: nobody knows yet.

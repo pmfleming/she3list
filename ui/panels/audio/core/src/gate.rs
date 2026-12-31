@@ -300,14 +300,21 @@ impl Model {
         if self.service == crate::model::Service::New || self.is_down() {
             return None;
         }
-        if !self.gates(Gate::Open).is_empty() {
+        if self.count_open() > 0 {
             return Some(true);
         }
-        if self.gates(Gate::Unsure).is_empty() {
+        // One that was to be opened may be among those that are not kept.
+        let rest = self.rest.unsure > 0 || self.rest.microphones > 0 && !self.adrift.is_empty();
+        if self.gates(Gate::Unsure).is_empty() && !rest {
             Some(false)
         } else {
             None
         }
+    }
+
+    /// So many microphones are open, those that are not kept among them.
+    pub fn count_open(&self) -> usize {
+        self.gates(Gate::Open).len().saturating_add(self.rest.open)
     }
 
     /// The next press of the switch shuts, whatever stands there.
@@ -317,7 +324,8 @@ impl Model {
                 return true;
             }
         }
-        !self.gates(Gate::Open).is_empty() || !self.gates(Gate::Unsure).is_empty()
+        let rest = self.rest.open > 0 || self.rest.unsure > 0;
+        rest || !self.gates(Gate::Open).is_empty() || !self.gates(Gate::Unsure).is_empty()
     }
 
     /// Why the switch cannot be pressed.
@@ -377,7 +385,12 @@ impl Model {
         }
         let first = match self.first_to_shut() {
             Some(id) => Some(id),
-            None => self.microphone,
+            None if self.microphone.is_some() => self.microphone,
+            // It is one that is not kept.
+            None => match self.all(Kind::Microphone).get(0) {
+                Some(id) => Some(*id),
+                None => None,
+            },
         };
         let Some(id) = first else {
             return;
@@ -390,7 +403,7 @@ impl Model {
         self.turning = Some(Turning {
             open: !shut,
             id,
-            count: self.gates(Gate::Open).len(),
+            count: self.count_open(),
             ask: ask.number,
             said: false,
             told: false,
@@ -467,6 +480,9 @@ impl Model {
 
     /// The daemon has told of every microphone that it is shut.
     fn are_told_shut(&self) -> bool {
+        if self.rest.open > 0 || self.rest.unsure > 0 {
+            return false;
+        }
         let all = self.all(Kind::Microphone);
         let mut i = 0;
         while i < all.len() {

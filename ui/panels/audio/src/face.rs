@@ -730,7 +730,15 @@ impl Looks for Audio {
             };
             HeadingLook {
                 name: self.words.show(name),
-                count: Some(count.to_string().into()),
+                count: Some(match self.model.rest.of(kind) {
+                    0 => count.to_string().into(),
+                    more => {
+                        let all = count.saturating_add(more).to_string();
+                        self.words
+                            .fill("{} of {}", &[&count.to_string(), &all])
+                            .into()
+                    }
+                }),
                 // That there is no output is worth knowing.
                 keep: kind == Kind::Output && count == 0,
                 ..HeadingLook::default()

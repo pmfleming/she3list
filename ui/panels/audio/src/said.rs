@@ -588,12 +588,14 @@ impl Voice<'_> {
     pub fn gate(&self) -> String {
         let model = self.model;
         let open = model.gates(Gate::Open);
+        let count = model.count_open();
         match (model.is_open(), open.as_slice(), model.microphone) {
             (None, ..) if model.why(Wish::Gate).is_some() => self.say("Microphone not known"),
             (None, ..) => self.say("It may be open: shut the microphone"),
-            (_, [only], _) => self.fill("Shut {}", &[&self.name(*only)]),
-            (_, [_, ..], _) => self.fill("Shut all {} microphones", &[&open.len().to_string()]),
-            (_, [], Some(id)) => self.fill("Open {}", &[&self.name(id)]),
+            (_, [only], _) if count == 1 => self.fill("Shut {}", &[&self.name(*only)]),
+            _ if count == 1 => self.say("Shut the microphone"),
+            _ if count > 0 => self.fill("Shut all {} microphones", &[&count.to_string()]),
+            (_, _, Some(id)) => self.fill("Open {}", &[&self.name(id)]),
             _ => self.say("No microphone to use"),
         }
     }
