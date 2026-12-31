@@ -1297,6 +1297,26 @@ fn open_microphones_are_kept_first() {
     }
 }
 
+/// `audio.list.most`: a program that plays or listens is kept before those that rest.
+#[test]
+fn what_plays_is_kept_first() {
+    let mut state = room();
+    state.things.truncate(5);
+    for n in 0..125 {
+        let one = player(&format!("Program {n}"), "Box");
+        state.things.push(Told {
+            paused: true,
+            ..one
+        });
+    }
+    state.things.push(player("Radio", "Box"));
+    state.things.push(listener("Talk", "Desk"));
+    let m = panel_of(state);
+    assert_eq!((m.all(Kind::Program).len(), m.rest.programs), (120, 7));
+    assert_eq!(m.playing_on(id_of(&m, "Box")), [id_of(&m, "Radio")]);
+    assert_eq!(m.listening_to(id_of(&m, "Desk")), [id_of(&m, "Talk")]);
+}
+
 /// `audio.list.order`
 #[test]
 fn what_is_in_use_stands_first() {

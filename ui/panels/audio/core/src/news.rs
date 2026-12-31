@@ -91,8 +91,8 @@ fn copy_told(told: &Told) -> Told {
 enum Standing {
     /// The device in use.
     Used,
-    /// A microphone that is open, or may be.
-    Open,
+    /// A microphone that is open, or may be; a program that plays or listens.
+    Busy,
     /// Any other.
     Any,
     /// A socket that says that it is empty.
@@ -109,11 +109,15 @@ fn standing(state: &State, doubts: &[Text], told: &Told) -> Standing {
         Kind::Microphone => is_key(&state.microphone, &told.key),
         Kind::Program => false,
     };
+    let busy = match told.kind {
+        Kind::Output => false,
+        Kind::Microphone => told.muted != Some(true) || has(doubts, &told.key),
+        Kind::Program => told.listens || told.plays && !told.paused,
+    };
     if used {
         Standing::Used
-    } else if told.kind == Kind::Microphone && (told.muted != Some(true) || has(doubts, &told.key))
-    {
-        Standing::Open
+    } else if busy {
+        Standing::Busy
     } else if told.empty && told.kind != Kind::Program {
         Standing::Empty
     } else {
