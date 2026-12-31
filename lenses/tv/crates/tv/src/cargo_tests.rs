@@ -32,6 +32,12 @@ struct Message {
     package_id: Option<String>,
     target: Option<MessageTarget>,
     executable: Option<PathBuf>,
+    profile: Option<Profile>,
+}
+
+#[derive(Deserialize)]
+struct Profile {
+    test: bool,
 }
 
 #[derive(Deserialize)]
@@ -119,7 +125,9 @@ fn build(workspace: &Workspace, log: &mut Vec<u8>) -> Result<Option<Vec<Program>
         else {
             continue;
         };
-        if message.reason != "compiler-artifact" {
+        // Cargo also builds the plain programs that integration tests start.
+        let is_test = message.profile.is_some_and(|p| p.test);
+        if message.reason != "compiler-artifact" || !is_test {
             continue;
         }
         let package = workspace.members().find(|p| p.id == id);

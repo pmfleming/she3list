@@ -201,7 +201,17 @@ fn every_test_is_recorded_with_a_category() {
          cases!(one never_panics);\n",
     );
     let manifest = fixture.read("ws/Cargo.toml");
-    fixture.write("ws/Cargo.toml", &manifest.replace("doctest = false\n", ""));
+    fixture.write(
+        "ws/Cargo.toml",
+        &format!(
+            "{}[[test]]\nname = \"own\"\nharness = false\n",
+            manifest.replace("doctest = false\n", "")
+        ),
+    );
+    // A program that integration tests can start, and a test program with its
+    // own harness.
+    fixture.write("ws/src/main.rs", "fn main() {}\n#[test]\nfn starts() {}\n");
+    fixture.write("ws/tests/own.rs", "fn main() {}\n");
     let lib = fixture.read("ws/src/lib.rs");
     fixture.write(
         "ws/src/lib.rs",
@@ -210,7 +220,7 @@ fn every_test_is_recorded_with_a_category() {
     fixture.approve("demo.double", "owner").succeeds();
     let text = fixture.tv(&["test"]).succeeds();
     assert!(
-        text.contains("5 passed, 0 failed, 0 ignored; 1 name a specification"),
+        text.contains("7 passed, 0 failed, 0 ignored; 1 name a specification"),
         "{text}"
     );
     let text = fixture.tv(&["status"]).succeeds();
@@ -218,11 +228,11 @@ fn every_test_is_recorded_with_a_category() {
         "demo.double: tested",
         "tested: current",
         "signed for the current statement",
-        "Recorded tests: 5",
-        "behaviour: 3",
+        "Recorded tests: 7",
+        "behaviour: 5",
         "panic_freedom: 1",
         "round_trip: 1",
-        "unreviewed: 5",
+        "unreviewed: 7",
     ] {
         assert!(text.contains(line), "no {line:?} in:\n{text}");
     }
