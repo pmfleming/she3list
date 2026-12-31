@@ -140,8 +140,10 @@ pub struct Model {
     pub modes: Option<Modes>,
     /// Sleeping. `None` before anything was told.
     pub sleep: Option<Sleep>,
-    /// Sleeping by itself, if it does.
+    /// The idle times, if they are known.
     pub idle: Option<Idle>,
+    /// Somebody acts on them.
+    pub acts: bool,
     /// Somebody looks at the panel.
     pub open: bool,
     /// The chosen row.
@@ -190,6 +192,7 @@ impl Model {
             modes: None,
             sleep: None,
             idle: None,
+            acts: false,
             open: false,
             row: Row::Battery,
             page: Page::First,
@@ -349,6 +352,11 @@ impl Model {
             Some(sleep) => Some(sleep.reserve),
             None => None,
         }
+    }
+
+    /// Does the computer sleep by itself, and do its lid and its idle times count?
+    pub fn dozes(&self) -> bool {
+        self.acts && self.idle.is_some()
     }
 
     /// The idle times as they were set last.

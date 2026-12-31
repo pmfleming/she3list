@@ -90,6 +90,8 @@ impl<P: Looks> PanelView<P> {
             sign: look.sign,
             name: self.words(name),
             key: match look.chip {
+                // Its key stands somewhere else.
+                Some("") => None,
                 Some(chip) => Some(chip.into()),
                 None => chip(command.key),
             },
@@ -557,6 +559,9 @@ impl<P: Looks> PanelView<P> {
             shape,
         };
         let mut row = FieldRow::new(data, value, reporter);
+        if let Some(name) = look.name {
+            row = row.name_width(px(name));
+        }
         let shows = |command: &&Command| command.role == Role::Reveal(field.id);
         if let Some(eye) = self.commands().find(shows) {
             let data = ButtonData {
@@ -656,6 +661,9 @@ impl<P: Looks> PanelView<P> {
                     editing,
                     arrangement: match layout {
                         _ if look.pictures => Arrangement::Pictures,
+                        _ if look.signs.is_some() => {
+                            Arrangement::Signs(look.signs.unwrap_or_default())
+                        }
                         Layout::Grid(columns) => Arrangement::Lines(*columns as usize),
                         Layout::Line | Layout::Reel => Arrangement::Line,
                     },
@@ -666,7 +674,7 @@ impl<P: Looks> PanelView<P> {
                         Reel::new(data, look.lines, &self.reel(field.id), reporter)
                             .into_any_element(),
                     ),
-                    Layout::Grid(_) if !look.pictures => (
+                    Layout::Grid(_) if !look.pictures && look.signs.is_none() => (
                         FieldShape::Tall(px(36.)),
                         Choice::new(data, reporter).into_any_element(),
                     ),
@@ -861,6 +869,9 @@ impl<P: Looks> PanelView<P> {
 
     /// How much of the countdown is left.
     fn share_left(&self) -> Option<f32> {
+        if let Some(left) = self.panel.left() {
+            return Some(left);
+        }
         let left = self.engine.seconds_left()?;
         let begun = self.engine.view().countdown.map(|count| count.seconds);
         let all = self.panel.seconds().or(begun)?;

@@ -293,6 +293,7 @@ impl Model {
         let counts = told.sleep.counts;
         self.sleep = Some(told.sleep);
         self.idle = told.idle;
+        self.acts = told.dozes;
         self.settle();
         let counted = self.count.is_some();
         self.hear_count(match counts {

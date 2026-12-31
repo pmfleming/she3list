@@ -273,7 +273,7 @@ impl Model {
                 }
             }
             Want::Idle(idle) => {
-                if self.idle.is_none() {
+                if !self.dozes() {
                     Some(Why::NoIdle)
                 } else if self.is_busy(Kind::Idle) {
                     Some(Why::Saving)

@@ -215,12 +215,14 @@ fn some_told() -> impl Strategy<Value = Told> {
         some(some_modes),
         some_sleep,
         some(some_idle),
+        any::<bool>(),
     )
-        .prop_map(|(battery, modes, sleep, idle)| Told {
+        .prop_map(|(battery, modes, sleep, idle, dozes)| Told {
             battery,
             modes,
             sleep,
             idle,
+            dozes,
         })
 }
 
@@ -373,6 +375,7 @@ fn as_told(m: &Model) -> Told {
         modes: m.modes.clone(),
         sleep: m.sleep.clone().unwrap_or_else(sleep),
         idle: m.idle,
+        dozes: m.acts,
     }
 }
 

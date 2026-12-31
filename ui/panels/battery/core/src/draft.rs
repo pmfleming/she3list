@@ -322,6 +322,9 @@ impl Model {
 
     /// Takes a handle on the line of idle time.
     pub fn hold_idle(&mut self, plugged: bool, hand: Hand) {
+        if !self.dozes() {
+            return;
+        }
         self.draft = match self.times() {
             Some(times) => {
                 let now = pair(if plugged {
@@ -626,7 +629,7 @@ impl Model {
             },
             Some(Draft::Limits(_)) => self.limits().is_some() && !self.is_calibrating(),
             Some(Draft::Level(_)) => self.battery.is_some(),
-            Some(Draft::Idle(_)) => self.idle.is_some(),
+            Some(Draft::Idle(_)) => self.dozes(),
         };
         if !stays {
             self.draft = None;

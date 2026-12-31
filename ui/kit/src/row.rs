@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::button::{Button, ButtonData, Place};
 use crate::chart::{Mark, Pen, paint};
-use crate::chip::Badge;
+use crate::chip::{Badge, Chip};
 use crate::icons::{Art, Icon, Sign, art, sign};
 use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
@@ -33,6 +33,23 @@ pub enum Fact {
     Told(Sign, SharedString, Tone),
     /// What time it is there, and what the weather is like.
     There(There),
+    /// A few words, and after them a value that stands out or a key.
+    Ends(Ends),
+}
+
+/// A right end of up to three parts, of which each can be empty.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Ends {
+    /// A few words.
+    pub words: SharedString,
+    /// They take its colour.
+    pub tone: Tone,
+    /// They only say what could be: fainter than a plain fact.
+    pub faint: bool,
+    /// What one looks for on this row, large.
+    pub value: SharedString,
+    /// The key that does with a thing what its row is about.
+    pub key: SharedString,
 }
 
 /// A place in a list of places. The columns stand under each other in all rows.
@@ -348,6 +365,34 @@ impl RenderOnce for Row {
             _ => space::ROW_GAP,
         };
         let fact = match data.fact {
+            Fact::Ends(ends) => {
+                let Ends {
+                    words: said,
+                    tone,
+                    faint,
+                    value,
+                    key,
+                } = ends;
+                let said = (!said.is_empty()).then(|| {
+                    let said = words(said, tone);
+                    match (faint, filled) {
+                        (true, false) => said.text_color(colours.ink_faint),
+                        _ => said,
+                    }
+                });
+                let large = TextSpec {
+                    size: px(17.),
+                    ..text::ROW_LIVE
+                };
+                let value = (!value.is_empty()).then(|| {
+                    let value = div().flex_none().text(large).child(value);
+                    value.text_color(colours.ink)
+                });
+                let key = (!key.is_empty()).then(|| Chip::new(key, colours.ink).lit(lit));
+                let ends = div().flex().flex_none().items_center().gap(space::GAP);
+                let ends = ends.children(said).children(value).children(key);
+                Some(ends.into_any_element())
+            }
             Fact::There(there) => Some(there.draw(colours).into_any_element()),
             _ if filled && !data.actions.is_empty() => None,
             Fact::None => None,

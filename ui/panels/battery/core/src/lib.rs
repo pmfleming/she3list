@@ -21,4 +21,4 @@ pub mod seam;
 pub mod show;
 pub mod text;
 pub mod used;
-mod wish;
+pub mod wish;

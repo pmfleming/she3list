@@ -195,6 +195,19 @@ pub fn wide(text: &str, letters: Letters, window: &Window) -> f32 {
     f32::from(line.width()) - letters.closer() * gaps
 }
 
+/// The same without a window, from the widths of the letters alone.
+pub fn measured(cx: &App) -> impl Fn(&str, Letters) -> f32 + use<> {
+    let system = cx.text_system().clone();
+    move |text, letters| {
+        let font = system.resolve_font(&letters.font());
+        let size = px(letters.size);
+        let each = text.chars();
+        let each = each.map(|letter| system.layout_width(font, size, letter));
+        let gaps = text.chars().count().saturating_sub(1) as f32;
+        each.map(f32::from).sum::<f32>() - letters.closer() * gaps
+    }
+}
+
 fn shape(text: SharedString, letters: Letters, ink: Rgba, window: &Window) -> gpui::ShapedLine {
     let run = TextRun {
         len: text.len(),

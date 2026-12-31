@@ -127,8 +127,21 @@ pub fn scenes() -> Vec<Scene> {
     let time = time_weather::SCENES
         .into_iter()
         .map(|name| time_state(name, Instead::new()));
-    let panels = states.chain(media).chain(time);
+    let battery = battery::SCENES
+        .into_iter()
+        .map(|name| battery_state(name, Instead::new()));
+    let panels = states.chain(media).chain(time).chain(battery);
     parts.into_iter().chain(panels).collect()
+}
+
+/// A state of the Battery panel, as a scene.
+pub fn battery_state(name: &'static str, instead: Instead) -> Scene {
+    Scene {
+        name: format!("state-battery-{name}").into(),
+        size: panel_size(name == "shut"),
+        build: Rc::new(move |_, cx| battery::open(name, instead.clone(), cx).into()),
+        steps: Vec::new(),
+    }
 }
 
 /// A state of the Time and weather panel, as a scene.

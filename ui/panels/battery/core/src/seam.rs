@@ -340,8 +340,10 @@ pub struct Told {
     pub modes: Option<Modes>,
     /// Locking and sleeping.
     pub sleep: Sleep,
-    /// `None` if nothing sleeps by itself here.
+    /// The idle times as they are written down, `None` if nobody has them.
     pub idle: Option<Idle>,
+    /// Somebody acts on them. If not, nothing sleeps by itself, whatever is written.
+    pub dozes: bool,
 }
 
 /// A point of the history.

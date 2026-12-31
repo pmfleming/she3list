@@ -628,11 +628,14 @@ fn it_says_why_not() {
     assert_eq!(m.why(Wish::Rest(Rest::Lock)), None);
     let mut told = common::told();
     told.sleep.hibernate = Can::No;
-    told.idle = None;
-    let m = panel_of(told);
+    told.dozes = false;
+    let mut m = panel_of(told);
     let cannot = Some(Why::Cannot(Rest::Hibernate));
     assert_eq!(m.why(Wish::Rest(Rest::Hibernate)), cannot);
     assert_eq!(m.why(Wish::Idle(common::idle())), Some(Why::NoIdle));
+    assert_eq!(m.times(), Some(common::idle()), "what is written is shown");
+    m.hold_idle(false, Hand::Suspend);
+    assert!(m.draft.is_none(), "but nobody can move it");
 }
 
 /// `battery.ask.truth`

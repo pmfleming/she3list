@@ -23,7 +23,7 @@ mod scale;
 pub use ahead::{Ahead, Mile, Place, Way, places};
 pub use bars::{Bars, Upright, clear};
 pub use drawing::{
-    Drawing, From, Letters, Mark, Paint, Pen, Spot, Step, Wide, circle, paint, slice, under, wide,
+    Drawing, From, Letters, Mark, Paint, Pen, Spot, Step, Wide, circle, measured, paint, slice, under, wide,
 };
 pub use fitted::{Fitted, fit, scaled};
 pub use graph::{Chart, ChartData, Joined, Looked, Margins, Plan, Present, bands, low_high, trace};

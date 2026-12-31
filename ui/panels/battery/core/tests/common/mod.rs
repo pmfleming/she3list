@@ -140,6 +140,7 @@ pub fn told() -> Told {
         modes: Some(modes()),
         sleep: sleep(),
         idle: Some(idle()),
+        dozes: true,
     }
 }
 

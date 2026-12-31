@@ -33,12 +33,16 @@ pub struct FieldLook {
     pub sign: Sign,
     /// Its options are pictures; only the chosen one has its name beside them.
     pub pictures: bool,
+    /// The same as wide as there is room and so high, without that name.
+    pub signs: Option<u16>,
     /// How many lines of a long list are seen.
     pub lines: usize,
     /// Its text stands in the middle, as a short code does.
     pub centred: bool,
     /// Said while its text is empty.
     pub placeholder: SharedString,
+    /// How wide the place of its name is, for a page whose names are longer than most.
+    pub name: Option<f32>,
     /// Up to here a linked pair cannot go.
     pub forbidden: Option<i64>,
     /// Figures under a linked pair while it is edited.
@@ -64,9 +68,11 @@ impl Default for FieldLook {
         Self {
             sign: Sign::Tag,
             pictures: false,
+            signs: None,
             lines: 3,
             centred: false,
             placeholder: SharedString::default(),
+            name: None,
             forbidden: None,
             ticks: Vec::new(),
             several: Vec::new(),
@@ -110,7 +116,7 @@ pub struct CommandLook {
     pub hidden: bool,
     /// It stands out among its neighbours: Enter runs it now.
     pub accent: bool,
-    /// What stands on it in the place of its key.
+    /// What stands on it in the place of its key; nothing at all if it is empty.
     pub chip: Option<&'static str>,
     /// It looks as if it could not be used, although a press on it is taken: the panel
     /// answers that itself.
@@ -370,6 +376,12 @@ pub trait Looks: Host + Texts + 'static {
 
     /// The seconds a countdown started with, if the engine joined it later.
     fn seconds(&self) -> Option<u32> {
+        None
+    }
+
+    /// How much is left of a countdown that the panel counts by itself, 0 to 1, for a
+    /// status line with the engine's `told`.
+    fn left(&self) -> Option<f32> {
         None
     }
 

@@ -94,6 +94,7 @@ pub struct FieldRow {
     data: FieldData,
     value: AnyElement,
     end: Option<AnyElement>,
+    name_width: Pixels,
     reporter: Reporter,
 }
 
@@ -105,8 +106,16 @@ impl FieldRow {
             data,
             value: value.into_any_element(),
             end: None,
+            name_width: size::FIELD_NAME,
             reporter: reporter.clone(),
         }
+    }
+
+    /// How wide the place of its name is, if that is before the value.
+    #[must_use]
+    pub fn name_width(mut self, width: Pixels) -> Self {
+        self.name_width = width;
+        self
     }
 
     /// Something at the right end of the box, such as a button that shows a secret.
@@ -243,7 +252,7 @@ impl RenderOnce for FieldRow {
         let label = div().text(text::TEXT).text_color(colours.ink).truncate();
         let label = match shape {
             FieldShape::End => label.flex_1().min_w_0(),
-            _ => label.flex_none().w(size::FIELD_NAME),
+            _ => label.flex_none().w(self.name_width),
         };
         let line = div()
             .id(("field", id))
