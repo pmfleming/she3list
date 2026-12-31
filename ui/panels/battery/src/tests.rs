@@ -23,6 +23,7 @@ use kit_core::core::view::{Chord, View};
 use kit_core::desk::words::{Texts as _, letters, sentence};
 
 use crate::ids::*;
+use crate::levels::{self, Taken};
 use crate::panel::{Battery, tab_of};
 use crate::pretend::Pretend;
 use crate::source::Source;
@@ -617,6 +618,56 @@ fn a_limit_is_dragged_on_the_battery() {
         // Far to the side it is let go.
         desk.pull(&grip(LIMITS, 0), (300., one * 20.));
         assert_eq!((desk.asked(), desk.edits()), (vec![], None));
+    }
+}
+
+/// Each line can be dragged by its knob, also where several knobs stand beside each other.
+#[test]
+fn a_knob_is_a_knob_in_every_column() {
+    let mut desk = Desk::with(
+        "charge=74 plugged flow=0 limits=14-15 low=13:saver critical=12:saver reserve=11:60",
+    );
+    desk.keys("f7").pull(&grip(CRITICAL, 0), (0., 27.));
+    let asked = desk.asked();
+    assert!(
+        matches!(asked[..], [Want::Levels(it)] if it.critical.at == 7),
+        "{asked:?}"
+    );
+    desk.wait(700)
+        .change(|it| it.battery().levels.critical.at = 12);
+    desk.pull(&grip(RESERVE_AT, 0), (0., 27.));
+    let asked = desk.asked();
+    assert!(
+        matches!(asked[..], [Want::Reserve(it)] if it.at == 6),
+        "{asked:?}"
+    );
+    desk.wait(700);
+    // Whatever the levels are, the middle of a place is what is drawn there.
+    let mut chance = Chance(7);
+    for _ in 0..200 {
+        let mut near = |low: u64, high: u64| (low + chance.below(high - low)) as u32;
+        let low = near(0, 101);
+        let (critical, reserve) = (near(0, u64::from(low) + 1), near(1, 21));
+        desk.change(|it| {
+            let levels = &mut it.battery().levels;
+            (levels.low.at, levels.critical.at) = (low, critical);
+            it.told.sleep.reserve.as_mut().unwrap().at = reserve;
+        });
+        desk.look(|it| {
+            let model = &it.panel().model;
+            for id in [LIMITS, LOW, CRITICAL, RESERVE_AT] {
+                for (at, (line, area)) in levels::places(model, id, 618.).iter().enumerate() {
+                    let middle = ((area.left + area.right) / 2., (area.top + area.bottom) / 2.);
+                    let taken = levels::taken(model, id, middle, 618.);
+                    let number = matches!(taken, Some(Taken::Number(it)) if it == *line);
+                    let held = matches!(taken, Some(Taken::Line(it, _)) if it == *line);
+                    // A knob, the line if it has room, and the number.
+                    let boxed = levels::number_box(*line, &levels::rows(false, 618.));
+                    let right = if area.left == boxed[0] { number } else { held };
+                    assert!(right, "{low} {critical} {reserve}: {id:?} {at}: {taken:?}");
+                }
+            }
+        });
     }
 }
 

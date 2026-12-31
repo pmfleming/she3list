@@ -17,8 +17,6 @@ use kit_core::core::ids::FieldId;
 
 /// Left of the number boxes, and how large they are.
 const BOX: (f32, f32, f32) = (334., 72., 36.);
-/// From here to the right the hand is on a number, not on the battery.
-const NUMBERS: f32 = 200.;
 
 /// The heights of the lines beside the battery.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -177,7 +175,7 @@ pub fn taken(model: &Model, id: FieldId, at: (f32, f32), high: f32) -> Option<Ta
     let places = places(model, id, high);
     let area = |it: &Area| [it.left, it.top, it.right - it.left, it.bottom - it.top];
     let (line, _) = places.iter().find(|(_, it)| holds(area(it), at))?;
-    if at.0 > NUMBERS {
+    if at.0 >= BOX.0 {
         return Some(Taken::Number(*line));
     }
     let charge = model.line_at(*line)?;
