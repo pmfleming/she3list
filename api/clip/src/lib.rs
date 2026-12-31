@@ -70,6 +70,15 @@
 //! once, and the limit of a request can fall from 128 MiB to that of ordinary messages.
 //! For the same reason `entry.edit.commit` need not send back the text it was just given.
 //!
+//! # What a deletion does
+//!
+//! `entries.delete` and the action `delete` take entries out of the history and remove the
+//! files and thumbnails made of their contents. They do **not** clean the database file: the text of
+//! a deleted entry may stay in there until something else is written over it, and so may
+//! what an entry said before `entry.edit.commit`. Only a wipe leaves nothing, as it makes
+//! a new file. The message of a deletion ends with [`LEFT_AFTER_DELETING`], and a window
+//! that asks before it deletes can say the same.
+//!
 //! # Changing a message
 //!
 //! The other side may be older: the QML shell reads the same socket, and a daemon can
@@ -157,6 +166,9 @@ pub const MAX_TEXT_BYTES: usize = 256 * 1024;
 /// So many operations are remembered, and for so long.
 pub const MAX_OPERATIONS: usize = 256;
 pub const OPERATION_RETENTION_SECONDS: u64 = 300;
+/// What whoever deletes some entries should know. A wipe leaves nothing.
+pub const LEFT_AFTER_DELETING: &str = "Deleted text may stay in the database file until \
+    something overwrites it; only a wipe of the whole history leaves nothing.";
 /// What confirms that the history is to be wiped.
 pub const WIPE: &str = "WIPE";
 

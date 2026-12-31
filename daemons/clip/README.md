@@ -80,15 +80,12 @@ physical-device power-loss or real-login test.
   the history is in a file of the daemon. If something could not be removed, all the rest
   still is; it answers with an error and tries again at the next start. A generated image
   that is less than a minute old by then goes a minute later.
-- **Deleting an entry** removes its row and its content file before the answer. Its bytes in
-  the database file are overwritten with zeros afterwards: a second after the last of
-  several deletions, five seconds after the first at the latest. If the daemon is killed
-  before that, or another program has the database open just then, it does so after the next
-  deletion or at the next start. The same goes for the old text of an edited
-  entry. What the limits push out is overwritten with the next deletion or when the daemon
-  stops.
-- The overwriting can be turned off with `CLIP_DAEMON_LEAVE_DELETED_BYTES=1`. Then the text
-  of a deleted entry stays in the file until something else is written there, or a wipe.
+- **Deleting one or some entries** takes them out of the history and removes their content
+  files and thumbnails before the answer. **It does not clean the database file:** the
+  engine does not overwrite what it deletes, so their text may stay there, with its preview
+  and digest, until something else happens to be written over it. The same goes for what an
+  entry said before it was edited, and for what the limits push out. Only a wipe leaves
+  nothing. The answer to a deletion says so, for whoever shows it to the person.
 - **This clears the daemon's files, not the disk underneath.** The blocks of a removed file
   or of a shortened log are free, not overwritten, and an SSD keeps old blocks as it
   likes; so do snapshots and backups of the file system. Against that only an encrypted

@@ -721,7 +721,11 @@ mod tests {
             })
             .collect();
         let removed = backend.remove_many(&targets).await.unwrap();
-        assert_eq!(removed.message, "2 clipboard entries deleted");
+        let expected = format!(
+            "2 clipboard entries deleted. {}",
+            clip_api::LEFT_AFTER_DELETING
+        );
+        assert_eq!(removed.message, expected);
         assert_eq!(
             store.revision().unwrap(),
             backend.change_token().await.unwrap()

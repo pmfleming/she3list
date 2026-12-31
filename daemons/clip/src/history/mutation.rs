@@ -12,6 +12,7 @@ use crate::{
     model::{EntryKind, OperationResult, status},
     selection::{effective_limit, read_path, validate_size},
 };
+use clip_api::LEFT_AFTER_DELETING;
 use std::{
     borrow::Cow,
     fs,
@@ -162,7 +163,10 @@ impl HistoryBackend {
             expected_revision: store.summary(id, expected)?.revision,
         }])?;
         self.remove_lost_thumbnails()?;
-        Ok(crate::model::completed("delete", "Clipboard entry deleted"))
+        Ok(crate::model::completed(
+            "delete",
+            &format!("Clipboard entry deleted. {LEFT_AFTER_DELETING}"),
+        ))
     }
     pub(super) fn remove_entries(&self, targets: &[EntryTarget]) -> BackendResult<OperationResult> {
         // The worker validates every target and deletes in one SQL transaction.
@@ -172,7 +176,7 @@ impl HistoryBackend {
         Ok(crate::model::completed(
             "delete-many",
             &format!(
-                "{count} clipboard {} deleted",
+                "{count} clipboard {} deleted. {LEFT_AFTER_DELETING}",
                 if count == 1 { "entry" } else { "entries" }
             ),
         ))
@@ -510,7 +514,9 @@ mod tests {
             entries.push((entry, std::path::PathBuf::from(thumbnail.path)));
         }
         let there = || entries.iter().map(|it| it.1.exists()).collect::<Vec<_>>();
-        backend.remove_entry(&entries[0].0.id, None).unwrap();
+        let deleted = backend.remove_entry(&entries[0].0.id, None).unwrap();
+        // Whoever deletes is told what that does not do.
+        assert!(deleted.message.ends_with(clip_api::LEFT_AFTER_DELETING));
         assert_eq!(there(), [false, true, true]);
         let target = crate::backend::EntryTarget {
             opaque_id: entries[1].0.id.clone(),

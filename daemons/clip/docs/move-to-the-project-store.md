@@ -12,9 +12,8 @@ In short:
    `contents()` directory of the namespace. **Built.**
 3. **The history needs a namespace without snapshots**, in a file of its own like every
    namespace. A store directory of its own is not needed.
-4. **Two things have to change to keep a wipe a wipe**: how everything is deleted at once, and
-   how single deleted rows are erased. The second needs something the store does not
-   offer. See [Deleted has to mean deleted](#deleted-has-to-mean-deleted).
+4. **One thing has to change to keep a wipe a wipe**: how everything is deleted at once. The
+   store does not offer that yet. See [Deleted has to mean deleted](#deleted-has-to-mean-deleted).
 5. **The daemon has to learn to run without its history.** Today it does not start.
 
 ## Today
@@ -26,7 +25,7 @@ input may wait for it. Large contents are read, written and compared by the thre
 
 | Table | Key | Rows | Kept |
 |---|---|---|---|
-| `store_meta` | `1` | one: identity, revision, sequence, and whether deleted rows are still to be erased | overwritten |
+| `store_meta` | `1` | one: identity, revision, sequence | overwritten |
 | `effective_policy` | `1` | one: is recording on, and the limits | overwritten |
 | `entries` | `n`, and `id` for callers | one per entry: MIME type, kind, size, digest, preview, favorite, `recency`, whether it can be searched, the name of its content file | 1000 and 100 favorites by default; 100,000 and 10,000 at most |
 | `payloads` | `n` | a content of up to 64 KiB | with its entry |
@@ -143,38 +142,17 @@ owner.**
 
 Turso does not overwrite what it deletes. The text of a deleted row stays in the unused parts
 of the file until something else is written there; `tests/turso_facts.rs` fails once that
-changes. So today:
+changes. **Decided: only a wipe leaves nothing.** So today:
 
 * **A wipe** makes a new file, renames it into the place of the old one and removes that, its
   log and all content files. It takes 0.1 to 0.3 s for 100,000 entries.
-* **Deleting some** is answered when the rows are gone, and a second later `erase.rs`
-  overwrites the free bytes of the database file with zeros. For that it checkpoints, closes the
-  database, takes the engine's lock on the file itself, looks whether anyone was at it in
-  between, and opens it again. That takes 0.18 s for the
-  full history in memory and 0.3 to 0.5 s on a busy disk, and every other question waits
-  for it. It can be turned off, and whether it stays is with the owner.
+* **Deleting one or some, and editing,** leaves the old text in the file until something else is
+  written there. The README and the answer to a deletion say so. This needs nothing from the
+  store.
 
-**What the store has to offer for the first:** a way to start a namespace empty on purpose,
+**What the store has to offer for the wipe:** a way to start a namespace empty on purpose,
 with a new file, also when nothing is wrong with it. Its `StartEmpty` does that only for a
 broken database. Deleting all rows instead would leave their bytes in the file.
-
-**What the store has to offer for the second:** the database of a namespace, closed and
-exclusively held for a moment. In detail:
-
-* no connection of the namespace is open, for reading or writing, in any process, and new
-  ones wait;
-* the log has been written into the file completely and is empty, and nobody was between that
-  and the lock;
-* a function of the daemon, or better the store itself, gets the open file and the root
-  pages of all tables and indexes, `rootpage` in `sqlite_schema`;
-* then the database is opened again, and not through anything the engine kept in memory,
-  because old pages in there would be written again.
-
-It is the same moment in which the store swaps a file for a snapshot, so the closing and
-waiting are there already. With one file for each namespace nobody else waits. `erase.rs`
-itself needs nothing of the clipboard and could move into the store as it is, for every
-namespace without snapshots. If the store writes its files with other settings, such as
-another size of a page, `erase.rs` refuses them until its `FORM` says the same.
 
 ## What has to change
 
@@ -212,10 +190,7 @@ the first start. With the move the new namespace starts empty. Then
   version and `import-history` with the new one. The archive has everything in plain text and
   must be deleted afterwards;
 * the rows of `artifacts` are gone: images already in the picture folder are not cleaned up
-  any more;
-* **the old file must not stay behind.** It has the whole history in plain text. The new daemon
-  has to remove `clip-daemon/history` or tell the person about it. That is a question for the
-  owner when the move is made.
+  any more.
 
 Settings are in `settings.json`, not in the database, and stay.
 
@@ -251,8 +226,7 @@ In `tests/turso_storage.rs` unless another place is named.
 | Only our own images are deleted, also after a restart | `artifact_ownership_references_and_cleanup_survive_restart_and_wipe` |
 | A write that failed leaves nothing | `history_store::database::tests::a_failed_change_keeps_entries_files_counters_and_revision` |
 | Rows and content files agree after a start | `history_store::database::tests::rows_and_files_are_matched_at_the_next_start` |
-| A wipe leaves no byte, a deletion none after a moment, also after a kill in the middle | all of `tests/turso_erasure.rs` |
-| Erasing never changes a row, and touches nothing it does not know | `history_store::erase::tests` |
+| A wipe leaves no byte; a kill in the middle of it, of a deletion or of the takeover leaves all or nothing | all of `tests/turso_wipe.rs` |
 | Pictures made from an entry go with it | `history::mutation::tests::deleting_and_wiping_take_the_pictures_along` |
 | An uncertain write closes the store | `history_store::database::tests::uncertain_transaction_outcomes_fence_until_restart_recovery` |
 | A failed write loses one copy, not the recording | `capture::worker::tests::definite_storage_failure_drops_one_capture_and_keeps_capturing`, `history::capture::tests::rolled_back_insert_is_a_definite_drop_and_the_next_capture_is_stored` |
@@ -286,3 +260,5 @@ paused; and favorites through export and import into the new store.
   not needed: every namespace has a file of its own now.
 - **Nothing is carried over** from the old history, also not the pinned entries. No importer was
   built. What this daemon itself recorded is kept until the move.
+- **Only a wipe cleans.** Deleting one entry or some takes them out of the history, and
+  their text may stay in the database file until something overwrites it. Built.
