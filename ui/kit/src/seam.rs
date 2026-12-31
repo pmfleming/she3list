@@ -68,7 +68,9 @@ pub enum Event {
 
 /// Who hears the events. Cheap to clone; every component takes one.
 #[derive(Clone)]
-pub struct Reporter(Rc<dyn Fn(Event, &mut Window, &mut App)>);
+pub struct Reporter(Rc<Listener>);
+
+type Listener = dyn Fn(Event, &mut Window, &mut App);
 
 impl Reporter {
     /// Reports go to `listener`.

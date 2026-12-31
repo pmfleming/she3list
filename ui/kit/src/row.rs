@@ -240,7 +240,7 @@ impl RenderOnce for Row {
                 Some(sign(name, size::SIGN_SMALL, tone_colour(tone, colours)).into_any_element())
             }
         };
-        let actions = is_chosen.then_some(data.actions).unwrap_or_default();
+        let actions = if is_chosen { data.actions } else { Vec::new() };
         let actions = actions
             .into_iter()
             .map(|action| Button::new(action, Place::Row, &reporter).lit(lit));

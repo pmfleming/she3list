@@ -38,10 +38,10 @@ impl Render for Stage {
 type Heard = Rc<RefCell<Vec<Event>>>;
 
 /// Shows one component in a window and records what it reports.
-fn show<'a>(
-    cx: &'a mut TestAppContext,
+fn show(
+    cx: &mut TestAppContext,
     draw: impl Fn(&Reporter, &mut Window, &mut App) -> AnyElement + 'static,
-) -> (Heard, &'a mut VisualTestContext) {
+) -> (Heard, &mut VisualTestContext) {
     let heard = Heard::default();
     let hearing = heard.clone();
     let reporter = Reporter::new(move |event, _, _| hearing.borrow_mut().push(event));
@@ -296,7 +296,7 @@ impl Render for Typing {
 fn the_owner_sees_every_key_before_the_text(cx: &mut TestAppContext) {
     let (typing, cx) = cx.add_window_view(|_, cx| Typing {
         focus: cx.focus_handle(),
-        field: cx.new(|cx| TextField::new(cx)),
+        field: cx.new(TextField::new),
         keys: Rc::default(),
     });
     let (focus, field, heard) = typing.read_with(cx, |typing, _| {
