@@ -1,5 +1,6 @@
-/target/
-**/target/
 /result
 /result-*
 /shots-out/
+**/target/
+/target/
+target/

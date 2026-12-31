@@ -1,0 +1,2451 @@
+V|1
+view|O|1|0\t|lamp|0|one||||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:0,d:Deep:0||||about mode|||||||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:0,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1|||||||||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Lamp\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||p||Connected|||
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||a|It makes no sound||||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||h||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|three|Third|F4||0|any
+bar|Lamp rests|1||||
+end
+V|2
+view|O|1|0\t|lamp|0|one|It ends by itself\tmain\t|4\t0||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:0,d:Deep:0||||about mode|||||||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:0,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1|||||||||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Lamp\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||p||Connected|||
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||a|It makes no sound||||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||h||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+cmd|Esc@Q|Esc|Cancel|Q||||||main|
+cmd|Q@Q|Q|Keep it|Q||p||Kept||back|
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|three|Third|F4||0|any
+bar|Lamp rests|1||||
+end
+V|3
+view|O|1|0\t|pump|0|one||||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:0,d:Deep:0||||about mode|||||1\t\tb\t||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:0,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1|||||||||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Long pump\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||p||||ask|
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||a|It makes no sound||||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||ho||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|Third|Third|F4|No third here|0|
+bar|Long pump rests|1||||
+end
+V|4
+view|O|1|0\t|pump|0|one|It forgets all\tmain\t|||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:0,d:Deep:0||||about mode|||||1\t\tb\t||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:0,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1|||||||||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Long pump\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||p||||ask|
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||a|It makes no sound||||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||ho||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+cmd|Esc@Q|Esc|Cancel|Q||||||main|
+cmd|L@Q|L|Later|Q||||Later then|||
+cmd|Y@Q|Y|Forget it|Q||p||Forgotten||main|
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|Third|Third|F4|No third here|0|
+bar|Long pump rests|1||||
+end
+V|5
+view|O|1|0\t||1|||||main|
+head|0
+cmd|Esc@U|Esc|Clear|U|clear||||||
+cmd|Alt↵@U|Alt↵|Settings|U|settings||||||
+bar|Nothing found|0||||
+end
+V|6
+view|O|1|0\t|fan|0|one||||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:1,d:Deep:0||||about mode|||||||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:1,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1||||||m|||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Fan\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||ap|Fan is alone||||
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||||It calls|||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||h||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|Third|Third|F4|No third here|0|
+bar|Fan rests|1||||
+end
+V|7
+view|O|1|0\t|lamp|0|general||||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|only|Show|T:general|seg|G2\t\t:Everything:0,light:Light:0,water:Water:0,none:Nothing:0|||||||||||
+field|hide|Hide soil|T:general|toggle|0|||||||||||
+field|days|Days|T:general|num|7\t0\t30\t1|||||||||||
+field|keep|Keep|T:log|num|9\t0\t99\t1|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+tab|general|General|||0|
+tab|log|Log|||0|
+bar|Lamp rests|1||||
+end
+V|8
+view|O|1|0\t|soil|0|one||||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:0,d:Deep:0||||about mode|||||||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:0,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1|||||||||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Soil\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||p||Connected|||
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||a|It makes no sound||||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||h||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|Third|Third|F4|No third here|0|
+bar|Soil rests|1||||
+end
+V|9
+view|O|1|0\t|mist|0|one||||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:0,d:Deep:0||||about mode|||||||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:0,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1|||||||||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Mist lamp\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||p||Connected|||
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||a|It makes no sound||||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||h||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|Third|Third|F4|No third here|0|
+bar|Mist lamp rests|1||||
+end
+V|10
+view|O|1|0\t|mist|0|general||||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|only|Show|T:general|seg|G2\t\t:Everything:0,light:Light:0,water:Water:0,none:Nothing:0|||||||||||
+field|hide|Hide soil|T:general|toggle|0|||||||||||
+field|days|Days|T:general|num|7\t0\t30\t1|||||||||||
+field|keep|Keep|T:log|num|9\t0\t99\t1|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+tab|general|General|||0|
+tab|log|Log|||0|
+bar|Mist lamp rests|1||||
+end
+V|11
+view|O|1|0\t|lamp|0|one||5\t1||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:0,d:Deep:0||||about mode|||||||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:0,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1|||||||||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Lamp\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||p||Connected|||
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||a|It makes no sound||||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||h||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|three|Third|F4||0|any
+bar|Back in  s|0|warn|t||
+end
+V|12
+view|O|1|0\t|lamp|0|two||||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:0,d:Deep:0||||about mode|||||||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:0,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1|||||||||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Lamp\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||p||Connected|||
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||a|It makes no sound||||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||h||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|three|Third|F4||0|any
+bar|Lamp rests|1||||
+end
+V|13
+view|O|1|0\t|lamp|0|one|It forgets all\tmain\t|||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:0,d:Deep:0||||about mode|||||||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:0,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1|||||||||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Lamp\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||p||Connected|||
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||a|It makes no sound||||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||h||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+cmd|Esc@Q|Esc|Cancel|Q||||||main|
+cmd|L@Q|L|Later|Q||||Later then|||
+cmd|Y@Q|Y|Forget it|Q||p||Forgotten||main|
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|three|Third|F4||0|any
+bar|Lamp rests|1||||
+end
+V|14
+view|O|1|0\t|lamp|0|one|Fill this in\tback\t|||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:0,d:Deep:0||||about mode|||||||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:0,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1|||||||||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Lamp\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+field|often|Often|Q|num|3\t0\t9\t1||||about often||f|||||
+field|sure|Sure|Q|toggle|0|||||||||||
+field|why|Why|Q|text|so\t0|||||||||||
+field|to|To|Q|ip|1.2.3.4/8\t0|||||||||||
+field|kind|Kind|Q|seg|G2\tx\tx:Ex:0,y:Why:0|||||||||||
+field|more|More|Q|text|\t1|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||p||Connected|||
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||a|It makes no sound||||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||h||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+cmd|Esc@Q|Esc|Cancel|Q||||||back|
+cmd|G@Q|G|Send it|Q||p||Sent||main|
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|three|Third|F4||0|any
+bar|Lamp rests|1||||
+end
+V|15
+view|O|1|0\t|lamp|0|one||||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:0,d:Deep:0||||about mode|||||||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:0,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1|||||||||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Lamp\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||p||Connected|||
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||a|It makes no sound||||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||h||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|three|Third|F4||0|any
+bar|Old data|0|warn|||fresh
+end
+V|16
+view|O|1|0\t|add|0|one||||main|
+head|3
+row|lamp|lamp|lampsub lamp|bulb warm|light|a|main||1
+row|pump|long pump|long pumpsub pumpk|motor|water|a|main||1
+row|fan|fan|fansub fan|motor|air light|a|main||1
+head|2
+row|mist|mist lamp|mist lampsub mistk|spray|water|a|main||2
+row|soil|soil|soilsub soil|ground|air|qa|main|del|2
+row|add|add a lamp|add a lampsub add|new||ha|||2
+field|auto|Auto|T:one|toggle|1||||about auto|||||||
+field|lvl|Level|T:one|slider|40\t0\t100\t5\t0\t|%|Never||about level|||||||
+field|bend|Bend|T:one|slider|10\t0\t100\t10\t3\t0:0,20:50,100:100|||||||||||
+field|mode|Mode|T:one|seg|L\ta\ta:Auto:0,b:Fast:0,c:Calm:0,d:Deep:0||||about mode|||||||
+field|grid|Grid|T:one|seg|G2\t2\t1:One:0,2:Two:0,3:Three:0,4:Four:0,5:Five:0|||||||||||
+field|idle|Sleep|T:one|num|15\t5\t60\t5| min|||about sleep|Takes 5 to 60 minutes||||||
+field|slow|Slow|T:one|num|3\t0\t9\t1||||||||The service is busy|||
+field|goes|Goes|T:one|num|3\t0\t9\t1||||||||||any|
+field|some|Some|T:one|num|7\t0\t9\t1|||||||||||
+field|does|Does|T:one|num|2\t0\t9\t1||||||a|||||send
+field|look|Zoom|T:one|slider|50\t0\t100\t1\t0\t||||||v|||||
+field|gone|Gone|T:one|num|1\t0\t100\t1||||||o|It is not here||||
+field|dull|Dull|T:one|num|1\t0\t100\t1||||||o|||||
+field|name|Name|T:two|text|Add a lamp\t0||||about name|||||||
+field|pass|Pass|T:two|text|abc\t0||||||s|||||
+field|note|Note|T:two|text|one two\t1|||||||||||
+field|span|Span|T:two|range|30\t80\t0\t100\t10\tb\t0:0,100:100|||pct||||||||
+field|addr|Address|T:two|ip|10.1.0.7/24\t0|||||Each part takes 0 to 255, the last 0 to 32||||||
+field|own|Own|T:two|custom|v0\t0\t1\tas drawn\t0|||||||||||
+field|reel|Reel|T:two|reel|R\tq\tp:Pear:0,q:Quince:0,r:Rose:0,s:Sage:0,t:Thyme:0|||||||||||
+cmd|F5@U|F5|Look again|U|look||||||
+cmd|W@U|W|Turn all off|U||ho|||||
+cmd|Alt↵@U|Alt↵|Garden settings|U|settings||||||
+cmd|K@R:pump|K|Ring it|R:pump||||It rings|||
+cmd|K@R:mist|K|Ring mist|R:mist||||||ask|
+cmd|C@P|C|Connect it|P||p||Connected|||
+cmd|R@P|R|Restart it|P||||It restarts|||
+cmd|N@P|N|Name call|P||a|It makes no sound||||
+cmd|D@P|D|Forget it|P||||||del|
+cmd|A@P|A|Ask form|P||||||ask|
+cmd|H@P|H|Hold it|P||h||Held|Let go||Let it go
+cmd|X@P|X|Open elsewhere|P||d||Opened|||
+cmd|Del@P|Del|Remove it|P||||||del|
+cmd|Ctrl+s@P|Ctrl+s|Store it|P||||Stored|||
+cmd|O@P|O|Count down|P||||||count|
+cmd|B@P|B|Go away|P||||Went away||back|
+cmd|V@T:two|V|Show pass|T:two|reveal:pass|h|||||Hide pass
+tab|one|First|F2||0|
+tab|two|Second|F3||0|
+tab|Third|Third|F4|No third here|0|
+bar|Add a lamp rests|1||||
+end
+panel|none|fresh||log|only|sth|R|Garden
+state|main||
+state|shut||
+state|prefs|py|
+state|none||
+state|ask||
+state|del||
+state|count||
+state|soon||
+state|any|n|
+state|old|s|
+state|fresh|s|Looking around\tbusy\t
+state|off|ay|
+state|runs||
+state|edit||
+s|main|1
+e|state|main<main
+o|st=main|at=l|shut=0|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=-|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Lamp rests|tone=|keys=|way=|f5=on fresh|lit=0|marks=|held=W1,H0|heads=3,2|left=-
+i|key|Enter|S
+e|command|C
+u|1
+o|bar=Connected|tone=ok
+i|key|Tab|S
+u|1
+o|at=flook|bar=Zoom|tone=|keys=Enter edit,Tab next
+i|dstart|look|50|296|7|0
+e|start|look
+o|at=flook*|v.look=17/|keys=← →,Enter save,Esc drop
+i|dmove|148|296|19|0
+o|v.look=50/
+i|dmove|160|296|8|0
+o|v.look=54/
+i|dend
+e|save|look=54
+o|at=flook|keys=Enter edit,Tab next
+i|press|field|look|
+o|
+i|key|Escape|
+u|1
+o|at=l|bar=Lamp rests|keys=
+i|key|ArrowUp|
+u|1
+o|at=s|caret=0-0
+i|search
+o|
+i|press|field|dull|-
+o|bar=Dull is not available
+i|key|ArrowDown|
+e|row|lamp
+s|main|1
+e|state|main<main
+u|1
+o|at=l|caret=-|bar=Lamp rests
+i|tick|79
+o|
+i|key|Enter|
+e|command|C
+u|1
+o|bar=Connected|tone=ok
+i|key|o|A
+e|command|O
+s|count|2
+e|state|count<main
+u|1
+o|st=count|at=f-|bar=It ends by itself|tone=|left=4
+i|key|ArrowUp|
+u|1
+o|
+i|key|ArrowDown|S
+u|1
+o|
+i|key|ArrowDown|
+u|1
+o|
+i|key|Escape|
+e|cancel|
+s|main|1
+e|state|main<count
+u|1
+o|st=main|at=l|bar=Lamp rests|left=-
+i|key|Enter|
+e|command|C
+u|1
+o|bar=Connected|tone=ok
+i|act|go|back
+s|main|1
+e|state|main<main
+o|bar=Lamp rests|tone=
+i|key|Tab|
+u|1
+o|at=fauto|bar=about auto|keys=Enter flip,Tab next
+i|key|ArrowDown|
+e|row|pump
+s|main|3
+e|state|main<main
+u|1
+o|at=l|sel=pump|v.mode=a/x|v.look=50/|v.name=Long pump/|bar=Mode not saved|tone=err|keys=|way=retry,drop|marks=one|held=W1,H1
+i|key|F5|A
+e|command|F5
+u|1
+o|f5=off fresh
+i|key|Delete|
+e|command|Del
+s|del|4
+e|state|del<main
+u|1
+o|st=del|at=f-|bar=It forgets all|tone=|way=
+i|tick|2600
+o|
+i|key|F3|
+u|1
+o|
+i|key|Escape|
+e|cancel|
+s|main|3
+e|state|main<del
+u|1
+o|st=main|at=l|bar=Mode not saved|tone=err|way=retry,drop
+i|key|F5|
+e|refused|F5
+u|1
+o|bar=Still looking|tone=
+i|key|Tab|
+u|1
+o|at=fauto|bar=Mode not saved|tone=err|keys=Enter flip,Tab next
+i|key|F2|S
+e|tab|one
+u|1
+o|at=l|keys=
+i|press|field|grid|v4
+e|start|grid
+e|save|grid=4
+o|at=fgrid|v.grid=4/g|keys=Enter edit,Tab next
+i|key|b|A
+e|command|B
+s|main|3
+e|state|main<main
+u|1
+o|at=l|keys=
+i|key|F5|A
+e|refused|F5
+u|1
+o|bar=Still looking|tone=
+i|key|.|
+u|0
+o|at=s|caret=0-0
+i|text|search|.|1|1
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=.|caret=1-1|bar=Saving Grid|tone=busy|way=|f5=off |marks=|held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|F7|
+u|0
+o|
+i|key|Escape|
+s|main|3
+e|state|main<none
+u|1
+o|st=main|sel=pump|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/x|v.grid=4/g|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Long pump/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Mode not saved|tone=err|way=retry,drop|f5=off fresh|marks=one|held=W1,H1|heads=3,2
+i|key|End|
+u|0
+o|
+i|key|ArrowDown|
+e|row|lamp
+s|main|1
+e|state|main<main
+u|1
+o|at=l|sel=lamp|caret=-|v.mode=a/|v.grid=2/|v.look=54/|v.name=Lamp/|bar=Saving Grid|tone=busy|way=|marks=|held=W1,H0
+i|key|ArrowDown|
+e|row|pump
+s|main|3
+e|state|main<main
+u|1
+o|sel=pump|v.mode=a/x|v.grid=4/g|v.look=50/|v.name=Long pump/|bar=Mode not saved|tone=err|way=retry,drop|marks=one|held=W1,H1
+i|press|field|slow|
+e|start|slow
+o|at=fslow*|keys=← →,Enter save,Esc drop
+i|key|Enter|
+e|save|slow=3
+u|1
+o|at=fslow|v.slow=3/g|keys=Enter edit,Tab next
+i|key|Tab|C
+e|tab|two
+u|1
+o|at=l|tab=two|keys=
+i|dstart|own|-10|0|15|1
+e|start|own
+e|drag|own:1
+o|at=fown*|keys=← →,Enter save,Esc drop
+i|dend
+o|at=fown|keys=Enter edit,Tab next
+i|key|ArrowDown|
+e|row|fan
+s|main|6
+e|state|main<main
+u|1
+o|at=l|sel=fan|tab=one|v.mode=a/|v.grid=2/|v.slow=3/|v.some=7/m|v.name=Fan/|bar=Saving Grid|tone=busy|keys=|way=|marks=|held=W1,H0
+i|key|Tab|S
+u|1
+o|at=flook|keys=Enter edit,Tab next
+i|key|End|
+u|0
+o|
+i|key|u|C
+u|0
+o|
+i|tick|200
+o|
+i|key|p|
+u|0
+o|at=s|caret=0-0|keys=
+i|text|search|p|1|1
+e|sift|4
+e|row|lamp
+s|main|1
+e|state|main<main
+o|sel=lamp|rows=lamp,pump,mist,add|q=p|caret=1-1|v.some=7/|v.look=54/|v.name=Lamp/|heads=2,1
+i|tick|400
+o|bar=Saving Slow
+i|key|Escape|
+e|sift|6
+u|1
+o|rows=lamp,pump,fan,mist,soil,add|q=|caret=0-0|heads=3,2
+i|key|F1|
+s|prefs|7
+e|state|prefs<main
+u|1
+o|st=prefs|at=fkeep|tab=log|caret=-|v.only=/|v.hide=false/|v.days=7/|v.keep=9/|keys=Enter edit,Tab next|held=W1|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|Enter|
+e|start|keep
+u|1
+o|at=fkeep*|keys=← →,Enter save,Esc drop
+i|press|row|soil
+e|discard|keep
+e|row|soil
+s|main|8
+e|state|main<prefs
+o|st=main|at=l|sel=soil|tab=one|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Soil/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|keys=|held=W1,H0|-v.only|-v.hide|-v.days|-v.keep
+i|key|ArrowUp|
+e|row|mist
+s|main|9
+e|state|main<main
+u|1
+o|sel=mist|v.name=Mist lamp/
+i|key|9|
+u|0
+o|at=s|caret=0-0
+i|text|search|9|1|1
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=9|caret=1-1|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|l|A
+u|1
+o|
+i|key|F3|
+u|0
+o|
+i|key|m|
+u|0
+o|
+i|text|search|9m|2|2
+s|main|9
+s|none|5
+e|state|none<main
+o|q=9m|caret=2-2
+i|key|F7|
+u|0
+o|
+i|key|F1|
+s|prefs|10
+e|state|prefs<none
+u|1
+o|st=prefs|at=fkeep|sel=mist|tab=log|caret=-|v.only=/|v.hide=false/|v.days=7/|v.keep=9/|keys=Enter edit,Tab next|f5=off fresh|held=W1|heads=-,-
+i|tick|450
+o|bar=Slow 3|tone=ok
+i|key|7|A
+u|1
+o|
+i|press|cmd|W@U
+e|command|W:0
+o|held=W0
+i|tick|200
+o|
+i|key|F4|
+u|0
+o|
+i|key|End|
+u|0
+o|
+i|key|a|A
+u|1
+o|
+i|key|m|
+u|0
+o|at=s|caret=2-2|keys=
+i|text|search|9mm|3|3
+s|main|9
+s|none|5
+e|state|none<main
+s|main|9
+s|none|5
+e|state|none<main
+o|st=none|sel=-|tab=-|q=9mm|caret=3-3|bar=Nothing found|tone=svc|f5=off |held=|heads=0|-v.only|-v.hide|-v.days|-v.keep
+i|key|Tab|S
+u|1
+o|
+i|key|Escape|
+s|main|9
+e|state|main<none
+u|1
+o|st=main|sel=mist|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Mist lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Looking around|f5=off fresh|held=W1,H0|heads=3,2
+i|tick|5000
+o|
+i|key|p|
+u|0
+o|
+i|text|search|p|1|1
+e|sift|4
+o|rows=lamp,pump,mist,add|q=p|caret=1-1|heads=2,1
+i|key|m|M
+u|0
+o|
+i|key|m|
+u|0
+o|
+i|text|search|pm|2|2
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=pm|caret=2-2|bar=Nothing found|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|m|M
+u|0
+o|
+i|key|l|
+u|0
+o|
+i|text|search|pml|3|3
+s|main|9
+s|none|5
+e|state|none<main
+o|q=pml|caret=3-3
+i|key|Escape|
+s|main|9
+e|state|main<none
+u|1
+o|st=main|sel=mist|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Mist lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Looking around|f5=off fresh|held=W1,H0|heads=3,2
+i|point|field|some
+o|bar=Some|tone=
+i|key|Escape|
+u|0
+o|bar=Looking around|tone=svc
+i|key|ArrowUp|
+u|1
+o|
+i|key|ArrowDown|
+e|row|lamp
+s|main|1
+e|state|main<main
+u|1
+o|at=l|sel=lamp|caret=-|v.look=54/|v.name=Lamp/
+i|key|l|S
+u|0
+o|at=s|caret=0-0
+i|text|search|l|1|1
+e|sift|5
+o|rows=lamp,pump,mist,soil,add|q=l|caret=1-1|heads=2,2
+i|point|field|auto
+o|bar=about auto|tone=
+i|key|Enter|
+e|command|C
+u|1
+o|bar=Connected|tone=ok
+i|tick|1
+o|
+i|key|z|
+u|0
+o|
+i|text|search|lz|2|2
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=lz|caret=2-2|bar=Nothing found|tone=svc|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|Enter|A
+s|prefs|7
+e|state|prefs<none
+u|1
+o|st=prefs|at=fkeep|sel=lamp|tab=log|caret=-|v.only=/|v.hide=false/|v.days=7/|v.keep=9/|bar=Keep|tone=|keys=Enter edit,Tab next|f5=off fresh|held=W0|heads=-,-
+i|key|F2|
+u|0
+o|
+i|key|z|
+u|0
+o|at=s|caret=2-2|bar=Looking around|tone=svc|keys=
+i|text|search|lzz|3|3
+s|main|1
+s|none|5
+e|state|none<main
+s|main|1
+s|none|5
+e|state|none<main
+o|st=none|sel=-|tab=-|q=lzz|caret=3-3|bar=Nothing found|f5=off |held=|heads=0|-v.only|-v.hide|-v.days|-v.keep
+i|key|l|
+u|0
+o|
+i|text|search|lzzl|4|4
+s|main|1
+s|none|5
+e|state|none<main
+o|q=lzzl|caret=4-4
+i|key|a|
+u|0
+o|
+i|text|search|lzzla|5|5
+s|main|1
+s|none|5
+e|state|none<main
+o|q=lzzla|caret=5-5
+i|key|ArrowDown|
+u|1
+o|
+i|key|Backspace|
+u|0
+o|
+i|text|search|lzzl|4|4
+s|main|1
+s|none|5
+e|state|none<main
+o|q=lzzl|caret=4-4
+i|key|a|A
+u|1
+o|
+i|key|F4|
+u|0
+o|
+i|key|k|A
+u|1
+o|
+i|key|Tab|
+u|1
+o|
+i|key|Backspace|
+u|0
+o|
+i|text|search|lzz|3|3
+s|main|1
+s|none|5
+e|state|none<main
+o|q=lzz|caret=3-3
+i|key|Backspace|
+u|0
+o|
+i|text|search|lz|2|2
+s|main|1
+s|none|5
+e|state|none<main
+o|q=lz|caret=2-2
+i|key|a|
+u|0
+o|
+i|text|search|lza|3|3
+s|main|1
+s|none|5
+e|state|none<main
+o|q=lza|caret=3-3
+i|key|Escape|
+s|main|1
+e|state|main<none
+u|1
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=54/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Looking around|f5=off fresh|held=W1,H0|heads=3,2
+i|key|/|
+u|0
+o|
+i|text|search|/|1|1
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=/|caret=1-1|bar=Nothing found|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|m|M
+u|0
+o|
+i|key|u|CS
+u|0
+o|
+i|key|z|
+u|0
+o|
+i|text|search|/z|2|2
+s|main|1
+s|none|5
+e|state|none<main
+o|q=/z|caret=2-2
+i|key|F2|
+u|0
+o|
+i|key|Backspace|
+u|0
+o|
+i|text|search|/|1|1
+s|main|1
+s|none|5
+e|state|none<main
+o|q=/|caret=1-1
+i|key|x|A
+u|1
+o|
+i|key|F4|
+u|0
+o|
+i|key|Enter|
+u|1
+o|
+i|key|Tab|C
+u|1
+o|
+i|key|Backspace|
+u|0
+o|
+i|text|search||0|0
+s|main|1
+e|state|main<none
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=54/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Looking around|f5=off fresh|held=W1,H0|heads=3,2
+i|key|Enter|
+e|command|C
+u|1
+o|bar=Connected|tone=ok
+i|key|1|
+u|0
+o|
+i|text|search|1|1|1
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=1|caret=1-1|bar=Nothing found|tone=svc|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|m|
+u|0
+o|
+i|text|search|1m|2|2
+s|main|1
+s|none|5
+e|state|none<main
+o|q=1m|caret=2-2
+i|key|m|S
+u|0
+o|
+i|text|search|1mm|3|3
+s|main|1
+s|none|5
+e|state|none<main
+o|q=1mm|caret=3-3
+i|key|ArrowDown|
+u|1
+o|
+i|key|ArrowDown|
+u|1
+o|
+i|key|a|
+u|0
+o|
+i|text|search|1mma|4|4
+s|main|1
+s|none|5
+e|state|none<main
+o|q=1mma|caret=4-4
+i|key|Tab|
+u|1
+o|
+i|key|Enter|
+u|1
+o|
+i|key|Delete|
+u|0
+o|
+i|key|a|
+u|0
+o|
+i|text|search|1mmaa|5|5
+s|main|1
+s|none|5
+e|state|none<main
+o|q=1mmaa|caret=5-5
+i|key|F3|
+u|0
+o|
+i|key|v|A
+u|1
+o|
+i|act|forget
+o|
+i|key|Backspace|
+u|0
+o|
+i|text|search|1mma|4|4
+s|main|1
+s|none|5
+e|state|none<main
+o|q=1mma|caret=4-4
+i|key|a|
+u|0
+o|
+i|text|search|1mmaa|5|5
+s|main|1
+s|none|5
+e|state|none<main
+o|q=1mmaa|caret=5-5
+i|key|ArrowDown|
+u|1
+o|
+i|key|r|A
+u|1
+o|
+i|press|cmd|Alt↵@U
+s|prefs|7
+e|state|prefs<none
+o|st=prefs|at=fkeep|sel=lamp|tab=log|caret=-|v.only=/|v.hide=false/|v.days=7/|v.keep=9/|bar=Keep|tone=|keys=Enter edit,Tab next|f5=off fresh|held=W0|heads=-,-
+i|key|ArrowUp|
+u|1
+o|
+i|key|Enter|
+e|start|keep
+u|1
+o|at=fkeep*|keys=← →,Enter save,Esc drop
+i|key|ArrowDown|
+u|1
+o|v.keep=8/
+i|key|Enter|
+e|save|keep=8
+u|1
+o|at=fkeep|v.keep=8/g|bar=Saving Keep|tone=busy|keys=Enter edit,Tab next
+i|key|Escape|
+s|main|1
+s|none|5
+e|state|none<main
+u|1
+o|st=none|at=s|sel=-|tab=-|caret=5-5|keys=|f5=off |held=|heads=0|-v.only|-v.hide|-v.days|-v.keep
+i|key|Escape|
+s|main|1
+e|state|main<none
+u|1
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=54/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|f5=off fresh|held=W1,H0|heads=3,2
+i|press|cmd|Ctrl+s@P
+e|command|Ctrl+s
+o|
+i|tick|200
+o|
+i|point|tab|three
+o|
+i|reset|soon
+s|soon|11
+e|state|soon<main
+o|st=soon|at=l|caret=-|v.look=50/|bar=Back in 5 s|tone=warn|f5=on fresh|left=5
+i|key|1|
+u|0
+o|at=s|caret=0-0
+i|text|search|1|1|1
+e|sift|0
+s|none|5
+e|state|none<soon
+o|st=none|sel=-|rows=|tab=-|q=1|caret=1-1|bar=Nothing found|tone=|f5=on |held=|heads=0|left=-|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|l|A
+u|1
+o|
+i|key|PageDown|
+u|0
+o|
+i|key|m|
+u|0
+o|
+i|text|search|1m|2|2
+s|main|1
+s|none|5
+e|state|none<main
+o|q=1m|caret=2-2
+i|key|Enter|
+u|1
+o|
+i|key|a|
+u|0
+o|
+i|text|search|1ma|3|3
+s|main|1
+s|none|5
+e|state|none<main
+o|q=1ma|caret=3-3
+i|key|Home|
+u|0
+o|
+i|caret|0|1
+o|caret=0-1
+i|key|ArrowDown|
+u|1
+o|
+i|tick|79
+o|
+i|key|l|
+u|0
+o|
+i|text|search|lma|1|1
+s|main|1
+s|none|5
+e|state|none<main
+o|q=lma|caret=1-1
+i|key|Backspace|
+u|0
+o|
+i|text|search|ma|0|0
+s|main|1
+s|none|5
+e|state|none<main
+o|q=ma|caret=0-0
+i|key|m|
+u|0
+o|
+i|text|search|mma|1|1
+s|main|1
+s|none|5
+e|state|none<main
+o|q=mma|caret=1-1
+i|key|Enter|
+u|1
+o|
+i|key|ArrowUp|
+u|1
+o|
+i|key|Backspace|
+u|0
+o|
+i|text|search|ma|0|0
+s|main|1
+s|none|5
+e|state|none<main
+o|q=ma|caret=0-0
+i|key|ArrowDown|
+u|1
+o|
+i|key|Backspace|
+u|0
+o|
+i|key|Home|
+u|0
+o|
+i|caret|0|1
+o|caret=0-1
+i|key|F3|
+u|0
+o|
+i|press|cmd|Esc@U
+s|main|1
+e|state|main<none
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Lamp rests|f5=on fresh|held=W1,H0|heads=3,2
+i|point|cmd|O@P
+o|bar=Count down
+i|key|a|
+u|0
+o|bar=Lamp rests
+i|text|search|a|1|1
+e|sift|4
+o|rows=lamp,fan,mist,add|q=a|caret=1-1|heads=2,1
+i|key|Escape|
+e|sift|6
+u|1
+o|rows=lamp,pump,fan,mist,soil,add|q=|caret=0-0|heads=3,2
+i|key|m|
+u|0
+o|
+i|text|search|m|1|1
+e|sift|5
+o|rows=lamp,pump,fan,mist,add|q=m|caret=1-1|heads=3,1
+i|key|ArrowDown|
+e|row|lamp
+s|main|1
+e|state|main<main
+u|1
+o|at=l|caret=-
+i|key|0|
+u|0
+o|at=s|caret=1-1
+i|text|search|m0|2|2
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=m0|caret=2-2|bar=Nothing found|f5=on |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|tick|450
+o|
+i|key|a|
+u|0
+o|
+i|text|search|m0a|3|3
+s|main|1
+s|none|5
+e|state|none<main
+o|q=m0a|caret=3-3
+i|key|1|
+u|0
+o|
+i|text|search|m0a1|4|4
+s|main|1
+s|none|5
+e|state|none<main
+o|q=m0a1|caret=4-4
+i|key|F3|
+u|0
+o|
+i|key|Escape|
+s|main|1
+e|state|main<none
+u|1
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Lamp rests|f5=on fresh|held=W1,H0|heads=3,2
+i|key|ArrowRight|
+u|0
+o|
+i|key|ArrowDown|
+e|row|lamp
+s|main|1
+e|state|main<main
+u|1
+o|at=l|caret=-
+i|tick|1
+o|
+i|reset|count
+s|count|2
+e|state|count<main
+o|st=count|at=f-|bar=It ends by itself|left=4
+i|key|m|M
+u|1
+o|
+i|key|Tab|
+u|1
+o|
+i|key|m|
+u|1
+o|
+i|key|Enter|
+e|command|Q
+s|main|1
+e|state|main<count
+u|1
+o|st=main|at=l|bar=Kept|tone=ok|left=-
+i|key|F4|
+s|any|12
+e|state|any<main
+u|1
+o|st=any|tab=two|bar=Lamp rests|tone=
+i|key|ArrowUp|
+u|1
+o|at=s|caret=0-0
+i|tick|450
+o|
+i|key|l|
+u|0
+o|
+i|text|search|l|1|1
+e|sift|5
+o|rows=lamp,pump,mist,soil,add|q=l|caret=1-1|heads=2,2
+i|key|ArrowDown|
+e|row|lamp
+s|main|1
+e|state|main<any
+u|1
+o|st=main|at=l|tab=one|caret=-
+i|key|y|A
+u|1
+o|
+i|key|Delete|
+e|command|Del
+s|del|13
+e|state|del<main
+u|1
+o|st=del|at=f-|bar=It forgets all
+i|tick|1000
+o|
+i|key|F3|S
+u|1
+o|
+i|key|o|A
+u|1
+o|
+i|key|/|
+u|1
+o|
+i|key|Tab|
+u|1
+o|
+i|key|ArrowRight|
+u|1
+o|
+i|key|l|A
+e|command|L
+u|1
+o|
+i|point|cmd|Esc@Q
+o|
+i|key|o|A
+u|1
+o|
+i|key|x|A
+u|1
+o|
+i|key|l|
+u|1
+o|
+i|tick|200
+o|
+i|key| |
+u|1
+o|
+i|tick|400
+o|
+i|key|F4|
+u|1
+o|
+i|point|off
+o|
+i|key|ArrowUp|
+u|1
+o|
+i|key|Enter|
+e|command|Y
+s|main|1
+e|state|main<del
+u|1
+o|st=main|at=l|bar=Forgotten|tone=ok
+i|key|Enter|
+u|1
+o|
+i|act|say|News|why
+o|bar=News|tone=
+i|key|1|
+u|0
+o|at=s|caret=1-1
+i|text|search|l1|2|2
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=l1|caret=2-2|bar=Nothing found|f5=on |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|ArrowUp|
+u|1
+o|
+i|key|ArrowDown|
+u|1
+o|
+i|key|F2|
+u|0
+o|
+i|act|say|News|why
+o|bar=News
+i|key|l|
+u|0
+o|
+i|text|search|l1l|3|3
+s|main|1
+s|none|5
+e|state|none<main
+o|q=l1l|caret=3-3|bar=Nothing found
+i|key|Escape|
+s|main|1
+e|state|main<none
+u|1
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Lamp rests|f5=on fresh|held=W1,H0|heads=3,2
+i|key|Escape|
+u|0
+o|
+i|key|ArrowRight|
+u|0
+o|
+i|key|y|A
+u|1
+o|
+i|key|Tab|
+u|1
+o|at=l|caret=-
+i|key|Backspace|S
+u|0
+o|
+i|dstart|bend|240|296|4|0
+e|start|bend
+o|at=fbend*|v.bend=70/|bar=Bend|keys=← →,Enter save,Esc drop
+i|dmove|214|296|4|0
+o|v.bend=60/
+i|dend
+e|save|bend=60
+o|at=fbend|v.bend=60/g|bar=Saving Bend|tone=busy|keys=Enter edit,Tab next
+i|key|Tab|
+u|1
+o|at=fmode
+i|key|F5|A
+e|command|F5
+u|1
+o|f5=off fresh
+i|key|Escape|
+u|1
+o|at=l|keys=
+i|key|Tab|
+u|1
+o|at=fauto|keys=Enter flip,Tab next
+i|key|.|
+u|0
+o|at=s|caret=0-0|keys=
+i|text|search|.|1|1
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=.|caret=1-1|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|Backspace|
+u|0
+o|
+i|text|search||0|0
+s|main|1
+e|state|main<none
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=60/g|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|f5=off fresh|held=W1,H0|heads=3,2
+i|key|l|
+u|0
+o|
+i|text|search|l|1|1
+e|sift|5
+o|rows=lamp,pump,mist,soil,add|q=l|caret=1-1|heads=2,2
+i|point|cmd|F5@U
+o|
+i|key|m|
+u|0
+o|
+i|text|search|lm|2|2
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=lm|caret=2-2|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|F3|
+u|0
+o|
+i|key|F5|
+u|1
+o|
+i|key|Escape|
+s|main|1
+e|state|main<none
+u|1
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=60/g|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|f5=off fresh|held=W1,H0|heads=3,2
+i|key|Backspace|
+u|0
+o|
+i|key|/|
+u|0
+o|
+i|text|search|/|1|1
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=/|caret=1-1|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|Escape|
+s|main|1
+e|state|main<none
+u|1
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=60/g|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|f5=off fresh|held=W1,H0|heads=3,2
+i|key|v|A
+u|1
+o|
+i|key|a|
+u|0
+o|
+i|text|search|a|1|1
+e|sift|4
+o|rows=lamp,fan,mist,add|q=a|caret=1-1|heads=2,1
+i|key|a|A
+e|command|A
+s|ask|14
+e|start|often
+e|state|ask<main
+u|1
+o|st=ask|at=foften*|caret=-|v.often?=3/|v.sure?=false/|v.why?=so/|v.to?=1.2.3.4/8/|v.kind?=x/|v.more?=/|bar=Fill this in|tone=|keys=← →,Enter save
+i|key|w|A
+u|1
+o|
+i|key|m|
+u|1
+o|
+i|key|F5|
+u|1
+o|
+i|dstart|to|4|200|15|0
+e|start|to
+o|at=fto*|v.to?=1.2.3.4/1/|keys=↑ ↓,← →,Enter save
+i|dend
+o|
+i|press|field|to|
+o|
+i|key|a|A
+u|1
+o|
+i|key|c|A
+u|1
+o|
+i|key|1|
+u|1
+o|
+i|key|Tab|
+e|start|kind
+u|1
+o|at=fkind*|bar=Kind: Ex|keys=← →,Enter save
+i|press|field|to|p2
+e|start|to
+o|at=fto*|bar=Fill this in|keys=↑ ↓,← →,Enter save
+i|key|Delete|
+u|1
+o|
+i|key|Tab|C
+u|1
+o|
+i|key|Tab|C
+u|1
+o|
+i|key|ArrowUp|S
+u|1
+o|v.to?=1.2.13.4/1/
+i|key|ArrowDown|
+u|1
+o|v.to?=1.2.12.4/1/
+i|key|ArrowDown|S
+u|1
+o|v.to?=1.2.2.4/1/
+i|key|p|
+u|1
+o|
+i|key|p|
+u|1
+o|
+i|key|0|
+u|1
+o|v.to?=1.2.0.4/1/
+i|key|9|
+u|1
+o|v.to?=1.2.9.4/1/
+i|key|ArrowRight|
+u|1
+o|
+i|key|a|A
+u|1
+o|
+i|key|m|
+u|1
+o|
+i|point|tab|three
+o|
+i|key|7|A
+u|1
+o|
+i|key|w|A
+u|1
+o|
+i|key|Home|
+u|1
+o|
+i|key|9|
+u|1
+o|v.to?=1.2.9.9/1/
+i|key|ArrowDown|
+u|1
+o|v.to?=1.2.9.8/1/
+i|key|Enter|
+e|command|G
+s|main|1
+e|state|main<ask
+u|1
+o|st=main|at=s|caret=1-1|bar=Saving Bend|tone=busy|keys=|-v.often?|-v.sure?|-v.why?|-v.to?|-v.kind?|-v.more?
+i|key|End|
+u|0
+o|
+i|key|End|
+u|0
+o|
+i|key|Escape|
+e|sift|6
+u|1
+o|rows=lamp,pump,fan,mist,soil,add|q=|caret=0-0|heads=3,2
+i|key|Delete|
+u|0
+o|
+i|dstart|look|6|296|73|0
+e|start|look
+o|at=flook*|caret=-|keys=← →,Enter save,Esc drop
+i|dend
+e|discard|look
+o|at=flook|keys=Enter edit,Tab next
+i|press|field|look|
+o|
+i|key|Escape|
+u|1
+o|at=l|keys=
+i|key|/|
+u|0
+o|at=s|caret=0-0
+i|text|search|/|1|1
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=/|caret=1-1|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|a|
+u|0
+o|
+i|text|search|/a|2|2
+s|main|1
+s|none|5
+e|state|none<main
+o|q=/a|caret=2-2
+i|key|ArrowUp|
+u|1
+o|
+i|key|a|S
+u|0
+o|
+i|text|search|/aa|3|3
+s|main|1
+s|none|5
+e|state|none<main
+o|q=/aa|caret=3-3
+i|reset|old
+s|old|15
+e|state|old<none
+o|st=old|at=l|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=-|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Old data|tone=svc|f5=on fresh|held=W1,H0|heads=3,2
+i|key|0|
+u|0
+o|at=s|caret=0-0
+i|text|search|0|1|1
+e|sift|0
+s|none|5
+e|state|none<old
+o|st=none|sel=-|rows=|tab=-|q=0|caret=1-1|bar=Nothing found|held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|Tab|
+u|1
+o|
+i|key|Escape|
+s|main|1
+e|state|main<none
+u|1
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Old data|held=W1,H0|heads=3,2
+i|key|a|
+u|0
+o|
+i|text|search|a|1|1
+e|sift|4
+o|rows=lamp,fan,mist,add|q=a|caret=1-1|heads=2,1
+i|act|keep|soil
+o|
+i|key|Home|
+u|0
+o|
+i|caret|0|1
+o|caret=0-1
+i|key|F5|
+e|command|F5
+u|1
+o|bar=Looking around|f5=off fresh
+i|key|F3|S
+e|tab|two
+u|1
+o|tab=two
+i|key|ArrowUp|
+u|1
+o|
+i|act|put|lvl|40
+o|
+i|key|ArrowDown|
+e|row|lamp
+s|main|1
+e|state|main<main
+u|1
+o|at=l|caret=-
+i|key|ArrowLeft|
+u|1
+o|shut=1
+i|key|/|
+u|0
+o|at=s|caret=1-1
+i|text|search|a/|2|2
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=a/|caret=2-2|bar=Nothing found|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|z|
+u|0
+o|
+i|text|search|a/z|3|3
+s|main|1
+s|none|5
+e|state|none<main
+o|q=a/z|caret=3-3
+i|key|Enter|
+u|1
+o|
+i|key|l|
+u|0
+o|
+i|text|search|a/zl|4|4
+s|main|1
+s|none|5
+e|state|none<main
+o|q=a/zl|caret=4-4
+i|key|Backspace|
+u|0
+o|
+i|text|search|a/z|3|3
+s|main|1
+s|none|5
+e|state|none<main
+o|q=a/z|caret=3-3
+i|key|5|
+u|0
+o|
+i|text|search|a/z5|4|4
+s|main|1
+s|none|5
+e|state|none<main
+o|q=a/z5|caret=4-4
+i|tick|200
+o|
+i|tick|200
+o|
+i|key|z|A
+u|1
+o|
+i|key|Backspace|
+u|0
+o|
+i|text|search|a/z|3|3
+s|main|1
+s|none|5
+e|state|none<main
+o|q=a/z|caret=3-3
+i|key|m|
+u|0
+o|
+i|text|search|a/zm|4|4
+s|main|1
+s|none|5
+e|state|none<main
+o|q=a/zm|caret=4-4
+i|tick|500
+o|
+i|key|ArrowDown|
+u|1
+o|
+i|key|ArrowRight|
+u|0
+o|
+i|key|Tab|
+u|1
+o|
+i|key|p|
+u|0
+o|
+i|text|search|a/zmp|5|5
+s|main|1
+s|none|5
+e|state|none<main
+o|q=a/zmp|caret=5-5
+i|key|ArrowDown|
+u|1
+o|
+i|key|l|
+u|0
+o|
+i|text|search|a/zmpl|6|6
+s|main|1
+s|none|5
+e|state|none<main
+o|q=a/zmpl|caret=6-6
+i|key|x|A
+u|1
+o|
+i|act|again
+s|main|1
+s|none|5
+e|state|none<main
+o|
+i|key|ArrowDown|
+u|1
+o|
+i|key|Escape|
+s|main|1
+e|state|main<none
+u|1
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=two|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Looking around|f5=off fresh|held=W1,H0|heads=3,2
+i|key|m|
+u|0
+o|
+i|text|search|m|1|1
+e|sift|5
+o|rows=lamp,pump,fan,mist,add|q=m|caret=1-1|heads=3,1
+i|key|Escape|
+e|sift|6
+u|1
+o|rows=lamp,pump,fan,mist,soil,add|q=|caret=0-0|heads=3,2
+i|key|a|
+u|0
+o|
+i|text|search|a|1|1
+e|sift|4
+o|rows=lamp,fan,mist,add|q=a|caret=1-1|heads=2,1
+i|press|row|lamp
+e|row|lamp
+s|main|1
+e|state|main<main
+o|at=l|caret=-
+i|key|F4|
+s|any|12
+e|state|any<main
+u|1
+o|st=any|shut=0|rows=lamp,pump,fan,mist,soil,add|q=|heads=3,2
+i|key|Escape|
+u|1
+o|shut=1
+i|key|z|S
+u|0
+o|at=s|caret=0-0
+i|text|search|z|1|1
+e|sift|0
+s|none|5
+e|state|none<any
+o|st=none|sel=-|rows=|tab=-|q=z|caret=1-1|bar=Nothing found|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|m|
+u|0
+o|
+i|text|search|zm|2|2
+s|main|1
+s|none|5
+e|state|none<main
+o|q=zm|caret=2-2
+i|key|F4|
+u|0
+o|
+i|key|.|S
+u|0
+o|
+i|text|search|zm.|3|3
+s|main|1
+s|none|5
+e|state|none<main
+o|q=zm.|caret=3-3
+i|key|Home|
+u|0
+o|
+i|caret|0|1
+o|caret=0-1
+i|key|h|A
+u|1
+o|
+i|key|t|A
+u|1
+o|
+i|key|o|A
+u|1
+o|
+i|key|Enter|
+u|1
+o|
+i|tick|1
+o|
+i|key|a|
+u|0
+o|
+i|text|search|am.|1|1
+s|main|1
+s|none|5
+e|state|none<main
+o|q=am.|caret=1-1
+i|key|Escape|
+s|main|1
+e|state|main<none
+u|1
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=two|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Looking around|f5=off fresh|held=W1,H0|heads=3,2
+i|key|5|
+u|0
+o|
+i|text|search|5|1|1
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=5|caret=1-1|bar=Nothing found|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|Enter|
+u|1
+o|
+i|key|l|
+u|0
+o|
+i|text|search|5l|2|2
+s|main|1
+s|none|5
+e|state|none<main
+o|q=5l|caret=2-2
+i|key| |
+u|0
+o|
+i|text|search|5l |3|3
+s|main|1
+s|none|5
+e|state|none<main
+o|q=5l |caret=3-3
+i|key|Enter|S
+u|1
+o|
+i|key|Backspace|
+u|0
+o|
+i|text|search|5l|2|2
+s|main|1
+s|none|5
+e|state|none<main
+o|q=5l|caret=2-2
+i|key|Escape|
+s|main|1
+e|state|main<none
+u|1
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=two|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Looking around|f5=off fresh|held=W1,H0|heads=3,2
+i|key|l|
+u|0
+o|
+i|text|search|l|1|1
+e|sift|5
+o|rows=lamp,pump,mist,soil,add|q=l|caret=1-1|heads=2,2
+i|point|cmd|W@U
+o|bar=Turn all off|tone=
+i|key|Enter|
+e|command|C
+u|1
+o|bar=Connected|tone=ok
+i|key|ArrowDown|
+e|row|lamp
+s|main|1
+e|state|main<main
+u|1
+o|at=l|caret=-|bar=Looking around|tone=svc
+i|press|row|add
+e|row|add
+o|sel=add
+i|key|a|A
+u|1
+o|shut=0|bar=Ask form: Alt A|tone=
+i|key|Tab|
+u|1
+o|at=fname|bar=about name|keys=Enter edit,Tab next
+i|key|Backspace|S
+u|0
+o|
+i|key|Tab|
+u|1
+o|at=fpass|bar=Pass
+i|key|PageDown|
+u|1
+o|
+i|dstart|addr|36|200|3|0
+e|start|addr
+o|at=faddr*|v.addr=10.1.0.7/6/|bar=Address|keys=↑ ↓,← →,Enter save,Esc drop
+i|dend
+e|save|addr=10.1.0.7/6
+o|at=faddr|v.addr=10.1.0.7/6/g|bar=Saving Address|tone=busy|keys=Enter edit,Tab next
+i|press|field|addr|
+o|
+i|key|Backspace|
+u|0
+o|
+i|press|field|note|
+e|start|note
+o|at=fnote*|caret=0-0|keys=Enter save,Esc drop
+i|caret|7|7
+o|caret=7-7
+i|press|field|note|
+o|
+i|caret|5|5
+o|caret=5-5
+i|tick|5000
+o|v.addr=10.1.0.7/6/|bar=Note|tone=
+i|key|r|A
+e|command|R
+u|1
+o|bar=It restarts|tone=ok
+i|point|cmd|B@P
+o|
+i|act|set|idle|48
+o|v.idle=48/
+i|key|Enter|
+e|save|note=one two
+u|1
+o|at=fnote|caret=-|v.note=one two/g|bar=Saving Note|tone=busy|keys=Enter edit,Tab next
+i|key|F7|
+u|0
+o|
+i|key|Delete|A
+u|1
+o|
+i|key|z|A
+u|1
+o|
+i|key|u|C
+u|0
+o|
+i|tick|5000
+o|v.note=one two/|bar=Note|tone=
+i|key|0|
+u|0
+o|at=s|caret=1-1|bar=Looking around|tone=svc|keys=
+i|text|search|l0|2|2
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=l0|caret=2-2|bar=Nothing found|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|s|C
+u|0
+o|
+i|tick|1000
+o|
+i|key|Escape|
+s|main|16
+e|state|main<none
+u|1
+o|st=main|sel=add|rows=lamp,pump,fan,mist,soil,add|tab=one|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=48/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Add a lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/6/|v.own=v0/|v.reel=q/|bar=Looking around|f5=off fresh|held=W1,H0|heads=3,2
+i|key|Escape|
+u|0
+o|
+i|key|Enter|
+e|command|C
+u|1
+o|bar=Connected|tone=ok
+i|key|Escape|
+u|0
+o|
+i|key|a|
+u|0
+o|
+i|text|search|a|1|1
+e|sift|4
+o|rows=lamp,fan,mist,add|q=a|caret=1-1|heads=2,1
+i|press|cmd|X@P
+e|command|X
+a|say|It is open|say|1000
+o|bar=It is open|tone=
+i|key|Enter|
+e|command|C
+u|1
+o|bar=Connected|tone=ok
+i|key|Escape|
+e|sift|6
+u|1
+o|rows=lamp,pump,fan,mist,soil,add|q=|caret=0-0|heads=3,2
+i|key|s|C
+e|command|Ctrl+s
+u|1
+o|bar=Stored
+i|key|Escape|
+u|0
+o|
+i|key|Escape|
+u|0
+o|
+i|key|ArrowDown|
+e|row|lamp
+s|main|1
+e|state|main<main
+u|1
+o|at=l|sel=lamp|tab=two|caret=-|v.idle=15/|v.name=Lamp/|v.addr=10.1.0.7/24/|bar=Looking around|tone=svc
+i|key|/|
+u|0
+o|at=s|caret=0-0
+i|text|search|/|1|1
+e|sift|0
+s|none|5
+e|state|none<main
+o|st=none|sel=-|rows=|tab=-|q=/|caret=1-1|bar=Nothing found|f5=off |held=|heads=0|-v.auto|-v.lvl|-v.bend|-v.mode|-v.grid|-v.idle|-v.slow|-v.goes|-v.some|-v.does|-v.look|-v.gone|-v.dull|-v.name|-v.pass|-v.note|-v.span|-v.addr|-v.own|-v.reel
+i|key|5|
+u|0
+o|
+i|text|search|/5|2|2
+s|main|1
+s|none|5
+e|state|none<main
+o|q=/5|caret=2-2
+i|key|ArrowDown|
+u|1
+o|
+i|key|Escape|
+s|main|1
+e|state|main<none
+u|1
+o|st=main|sel=lamp|rows=lamp,pump,fan,mist,soil,add|tab=two|q=|caret=0-0|v.auto=true/|v.lvl=40/|v.bend=10/|v.mode=a/|v.grid=2/|v.idle=15/|v.slow=3/|v.goes=3/|v.some=7/|v.does=2/|v.look=50/|v.gone=1/|v.dull=1/|v.name=Lamp/|v.pass=abc/|v.note=one two/|v.span=30-80/|v.addr=10.1.0.7/24/|v.own=v0/|v.reel=q/|bar=Looking around|f5=off fresh|held=W1,H0|heads=3,2
+i|key|Tab|
+u|1
+o|at=l|caret=-
+i|key|ArrowRight|
+u|1
+o|
+i|key|b|A
+e|command|B
+s|main|1
+e|state|main<main
+u|1
+o|bar=Went away|tone=ok
+i|key|m|
+u|0
+o|at=s|caret=0-0
+i|text|search|m|1|1
+e|sift|5
+o|rows=lamp,pump,fan,mist,add|q=m|caret=1-1|heads=3,1
+i|key|Delete|A
+u|1
+o|
+i|press|tab|one
+e|tab|one
+o|tab=one
