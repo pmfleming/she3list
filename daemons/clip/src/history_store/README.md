@@ -47,22 +47,12 @@ to `history.db-ready` is the decision. Then the old file, its log and the conten
 removed, and the new file gets the name. A start finishes what was decided and removes what
 was not.
 
-## Erasing deleted rows
+## Deleted rows
 
-The engine leaves the bytes of a deleted row in the file. `erase.rs` overwrites them, on the
-closed file, a moment after the deletion was answered. Its head says why that cannot hurt a
-row and why it may be killed at any byte. It refuses to touch a file with anything it does not
-know, which is logged and counted in `HistoryStore::erasures`, and the person who deleted
-never sees an error from it. It also refuses when the file, its log or the lock show that
-anyone else was at it since the engine was closed. A program that only reads the file and
-takes no lock, such as `cp`, cannot be noticed; it finds all rows as they are, and zeros where
-nothing is. While it runs, the storage thread does nothing else: a paste or a
-page that comes in the middle waits for the end, up to about half a second with 100,000
-entries.
-
-It is behind the setting `leave_deleted_bytes` of `Config` and can be taken out without
-touching anything else: `erase.rs`, what `database.rs` and `mod.rs` call of it, the column
-`residue`, and its tests. If a released version has written the column, leave it.
+The engine leaves the bytes of a deleted or edited row in the file, and in its log until the
+next checkpoint, and nothing here overwrites them. They go when the engine puts something else
+there, or with the whole file in a wipe. `--test turso_facts` fails once the engine does it
+itself.
 
 ## An older history
 
@@ -131,6 +121,6 @@ schema rejection, normal restart, and abrupt subprocess-exit WAL recovery.
 `cargo test --locked --lib history_store::` additionally tests deterministic queue
 and byte bounds, draining, latched shutdown failures, real-engine constraints and
 query plans, the search, the takeover of an older file, and ambiguous commit/failed rollback
-fencing. `--test turso_erasure` reads the files of the store byte by byte after deleting and
-wiping, also after a kill in the middle. `--test turso_facts` holds what is worked around in the
+fencing. `--test turso_wipe` reads the files of the store byte by byte after a wipe, and kills
+the process in the middle of a wipe, a deletion and the takeover of an older file. `--test turso_facts` holds what is worked around in the
 engine, and fails when that is no longer needed.

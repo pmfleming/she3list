@@ -39,8 +39,6 @@ struct Held {
     regular: u64,
     favorites: u64,
     bytes: u64,
-    /// The file may still have bytes of deleted rows; see [`super::erase`].
-    pub(super) residue: bool,
 }
 impl Held {
     fn of(&mut self, favorite: bool) -> &mut u64 {
@@ -146,10 +144,7 @@ impl Database {
         self.contents.clone()
     }
     fn count(&mut self) -> BackendResult<()> {
-        let mut held = Held {
-            residue: self.scalar("SELECT residue FROM store_meta WHERE id=1", ())? != 0,
-            ..Held::default()
-        };
+        let mut held = Held::default();
         for row in self.rows(
             "SELECT favorite,count(*),coalesce(sum(byte_size),0) FROM entries GROUP BY favorite",
             (),
@@ -744,7 +739,6 @@ impl Database {
             db.exec("DELETE FROM entry_artifacts WHERE entry_id=?1", [id])?;
             db.exec("UPDATE entries SET revision=?1,mime=?2,byte_size=?3,digest=?4,preview=?5,kind=?6,resolved_mime=?7,searchable=?8,file=NULL,echo_source_id=NULL WHERE id=?9", params![sql_int(revision), new.mime.as_str(), sql_int(new.size), new.digest.as_slice(), new.preview.as_str(), new.kind, new.resolved_mime.as_str(), i64::from(new.searchable), id])?;
             db.exec("UPDATE entries SET echo_source_id=NULL WHERE echo_source_id=?1", [id])?;
-            db.leave_residue()?;
             db.write_content(id, new, &body)?;
             db.held.bytes = db.held.bytes - old.byte_size + new.size as u64;
             db.retain(&policy, Some(id))?;
@@ -866,19 +860,11 @@ impl Database {
         if rows.is_empty() {
             return Ok(());
         }
-        self.leave_residue()?;
         for row in &rows {
             self.exec("DELETE FROM entries WHERE n=?1", [integer(row, 0)?])?;
             *self.held.of(integer(row, 1)? != 0) -= 1;
             self.held.bytes -= unsigned::<u64>(row, 2)?;
             self.doomed.extend(optional(row, 3)?);
-        }
-        Ok(())
-    }
-    fn leave_residue(&mut self) -> BackendResult<()> {
-        if !self.held.residue {
-            self.exec("UPDATE store_meta SET residue=1 WHERE id=1", ())?;
-            self.held.residue = true;
         }
         Ok(())
     }
@@ -1197,7 +1183,6 @@ mod tests {
         assert!(!db.blocked && db.doomed.is_empty());
         assert_eq!(db.revision().unwrap(), revision);
         assert_eq!((db.held.regular, db.held.bytes), (held.regular, held.bytes));
-        assert!(!db.held.residue);
         assert_eq!(bytes(&db, &small.id), b"small");
         assert_eq!(bytes(&db, &large.id), text.as_bytes());
         db.shutdown().unwrap();

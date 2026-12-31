@@ -452,6 +452,8 @@ fn child_process() {
             begins();
             store.remove_many(&targets).unwrap();
             fs::write(root.join("answered"), "").unwrap();
+            // Which moves the log into the file, where a kill may come as well.
+            store.shutdown().unwrap();
         }
         _ => panic!("unknown mode {mode}"),
     }
