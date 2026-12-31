@@ -268,6 +268,12 @@ fn found(hand: &Hand) -> u32 {
     if hand.moved { hand.level } else { hand.was }
 }
 
+/// If something quieter is told after the answer, somebody else has set that.
+fn lowered(m: &Model, id: ThingId) -> Option<u32> {
+    let wait = m.wait(id).filter(|it| it.said && it.told)?;
+    m.told_level(id).filter(|it| *it < wait.sent)
+}
+
 /// The hand on the fan, so far beside the bright wave.
 fn beside(m: &Model, by: i64) -> Option<Touch> {
     let level = i64::from(level::settable(found(&m.hand?)));
@@ -992,13 +998,9 @@ proptest! {
                 })?;
                 // audio.level.leap
                 if let Some(wait) = m.waits.iter().find(|it| it.ask == ask.number) {
-                    let told = then.told_level(wait.id);
-                    // What is told quieter after the answer has been set by others.
-                    let last = then.wait(wait.id).map(|it| match told {
-                        Some(told) if it.said && it.told => told.min(it.sent),
-                        _ => it.sent,
-                    });
-                    let last = last.or(told).unwrap();
+                    let sent = then.wait(wait.id).map(|it| it.sent);
+                    let last = lowered(&then, wait.id).or(sent);
+                    let last = last.or(then.told_level(wait.id)).unwrap();
                     let (to, id) = (wait.sent, wait.id);
                     let is_meant = meant.iter().any(|it| it.0 == id && to <= it.1);
                     meant.retain(|it| it.0 != id);
@@ -1037,7 +1039,8 @@ proptest! {
             if let (Some(id), Some(ask)) = (louder, turn.asks.first())
                 && let Want::Level { to, .. } = ask.want
             {
-                prop_assert!(then.level(id).is_some_and(|it| to > it), "louder made it quieter");
+                let from = lowered(&then, id).or(then.level(id));
+                prop_assert!(from.is_some_and(|it| to > it), "louder made it quieter");
             }
             if let (Event::Drag(_), Some(old), Some(new)) = (event, then.hand, m.hand)
                 && level::settable(old.level) == level::settable(new.level)
