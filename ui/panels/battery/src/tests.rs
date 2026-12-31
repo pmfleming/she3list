@@ -1446,18 +1446,28 @@ fn what_was_said_long_ago_is_forgotten() {
 /// accent.
 #[test]
 fn a_long_text_is_cut_between_letters() {
-    let mut desk = Desk::open();
-    // Two code points each, and one that has seven.
+    // The core cuts after 199 characters. That is within each of these: they have two
+    // characters, seven, and three, one of them after two others.
     let family = "\u{1f469}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
-    let all = [("e\u{301}", 1), (family, 0), ("a\u{301}\u{323}", 0)];
-    for (letter, extra) in all {
+    let all = [("e\u{301}", 0), (family, 0), ("a\u{301}\u{323}", 2)];
+    // The daemon tells it by itself, or in answer to a question, when the clock brings it.
+    for ((letter, extra), asked) in all.into_iter().flat_map(|it| [(it, false), (it, true)]) {
+        let mut desk = Desk::open();
         let why = "x".repeat(extra) + &letter.repeat(150);
-        desk.change(|it| {
+        let end = why.chars().nth(199).unwrap();
+        assert!(letter.chars().skip(1).any(|it| it == end), "{letter}");
+        let block = |it: &mut Pretend| {
             it.told.sleep.block = Some(Block {
                 app: letters("Lantern"),
                 why: letters(&why),
             });
-        });
+        };
+        if asked {
+            block(&mut desk.daemon.borrow_mut());
+            desk.keys("f5").wait(3_000);
+        } else {
+            desk.change(block);
+        }
         let sleep = |it: &Panel| {
             let sleep = it.panel().model.sleep.as_ref().unwrap();
             kit_core::desk::words::string(&sleep.block.as_ref().unwrap().why)

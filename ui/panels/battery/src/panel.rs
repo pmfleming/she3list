@@ -1959,7 +1959,8 @@ impl Battery {
     pub(crate) fn passes(&mut self, now: u64) -> Vec<Act> {
         self.at(now);
         let mut turns = Vec::new();
-        for news in self.source.pass(self.ms) {
+        for mut news in self.source.pass(self.ms) {
+            crate::heard::cut_all(&mut news);
             turns.push(self.model.hear(self.now(), news));
         }
         turns.push(self.model.pass(self.now()));
