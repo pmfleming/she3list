@@ -30,6 +30,7 @@ pub struct Buffer {
     head: usize,
     marked: Option<Range<usize>>,
     secret: bool,
+    revealed: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// Whether the next typed letter joins the last undo step.
@@ -160,6 +161,28 @@ impl Buffer {
         self.place(range.end, true);
     }
 
+    /// Selects a range; with `backward` the caret is at its start.
+    pub fn choose(&mut self, range: Range<usize>, backward: bool) {
+        let (anchor, head) = if backward {
+            (range.end, range.start)
+        } else {
+            (range.start, range.end)
+        };
+        self.place(anchor, false);
+        self.place(head, true);
+    }
+
+    /// Shows a secret, or hides it again. It stays a secret for the clipboard and
+    /// the history.
+    pub fn reveal(&mut self, shown: bool) {
+        self.revealed = shown;
+    }
+
+    /// Whether the letters are dots now.
+    pub fn is_hidden(&self) -> bool {
+        self.secret && !self.revealed
+    }
+
     /// Selects the word, or the space between words, around `offset`.
     pub fn select_word(&mut self, offset: usize) {
         let offset = self.floor(offset);
@@ -250,7 +273,7 @@ impl Buffer {
 
     /// What is drawn: the text, or a dot per letter.
     pub fn shown(&self) -> String {
-        if self.secret {
+        if self.is_hidden() {
             DOT.repeat(self.text.graphemes(true).count())
         } else {
             self.text.clone()
@@ -260,7 +283,7 @@ impl Buffer {
     /// The place in [`Buffer::shown`] of an offset in the text.
     pub fn to_shown(&self, offset: usize) -> usize {
         let offset = self.floor(offset);
-        if self.secret {
+        if self.is_hidden() {
             self.text[..offset].graphemes(true).count() * DOT.len()
         } else {
             offset
@@ -269,7 +292,7 @@ impl Buffer {
 
     /// The nearest edge of a letter for an offset in [`Buffer::shown`].
     pub fn from_shown(&self, shown: usize) -> usize {
-        if self.secret {
+        if self.is_hidden() {
             let letter = shown / DOT.len();
             let mut letters = self.text.grapheme_indices(true);
             return letters.nth(letter).map_or(self.text.len(), |it| it.0);

@@ -84,6 +84,9 @@ pub struct List {
     items: Vec<Item>,
     chosen: Option<Id>,
     page_open: bool,
+    marked: bool,
+    aside: bool,
+    ghost: bool,
     lit: bool,
     handle: ScrollHandle,
     reporter: Reporter,
@@ -96,6 +99,9 @@ impl List {
             items,
             chosen: None,
             page_open: false,
+            marked: false,
+            aside: false,
+            ghost: false,
             lit: false,
             handle: handle.clone(),
             reporter: reporter.clone(),
@@ -107,6 +113,27 @@ impl List {
     pub fn chosen(mut self, chosen: Option<Id>, page_open: bool) -> Self {
         self.chosen = chosen;
         self.page_open = page_open;
+        self
+    }
+
+    /// The marker of the keyboard is on the chosen row.
+    #[must_use]
+    pub fn marked(mut self, marked: bool) -> Self {
+        self.marked = marked;
+        self
+    }
+
+    /// The page beside the list is not about the chosen row.
+    #[must_use]
+    pub fn aside(mut self, aside: bool) -> Self {
+        self.aside = aside;
+        self
+    }
+
+    /// Only shades of rows, see [`Row::ghost`].
+    #[must_use]
+    pub fn ghost(mut self, ghost: bool) -> Self {
+        self.ghost = ghost;
         self
     }
 
@@ -145,7 +172,7 @@ impl RenderOnce for List {
         // Critically damped, so it does not overshoot; settles in `glide`.
         let speed = 6. / motion::GLIDE.as_secs_f32();
         let glide = SpringConfig::new(speed * speed, 2. * speed, 1.);
-        let fill = chosen_top.map(|top| {
+        let fill = chosen_top.filter(|_| !self.aside).map(|top| {
             div()
                 .absolute()
                 .left_0()
@@ -153,6 +180,7 @@ impl RenderOnce for List {
                 .h(size::ROW)
                 .rounded(radius::CORNER)
                 .bg(colours.chosen)
+                .debug_selector(|| format!("chosen-row-{}", chosen.unwrap_or_default()))
                 .with_spring(
                     "chosen",
                     SpringAnimation::new(glide).to(f32::from(top)),
@@ -162,6 +190,7 @@ impl RenderOnce for List {
 
         let count = self.items.iter().filter_map(row_of).count();
         let (reporter, page_open, lit) = (self.reporter, self.page_open, self.lit);
+        let (marked, aside, ghost) = (self.marked, self.aside, self.ghost);
         let shown = self
             .items
             .into_iter()
@@ -175,10 +204,13 @@ impl RenderOnce for List {
                 Item::Row(row) => {
                     let state = match (chosen == Some(row.id), page_open) {
                         (false, _) => Chosen::No,
+                        (true, _) if aside => Chosen::Aside,
                         (true, true) => Chosen::Open,
                         (true, false) => Chosen::Closed,
                     };
-                    place.child(Row::new(row, state, &reporter).lit(lit))
+                    let marked = marked && state != Chosen::No;
+                    let row = Row::new(row, state, &reporter).lit(lit);
+                    place.child(row.marked(marked).ghost(ghost))
                 }
             }
         });

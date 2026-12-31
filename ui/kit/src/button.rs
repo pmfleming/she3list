@@ -1,13 +1,15 @@
 //! Buttons, in the four places the design has for them.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, px,
 };
 
 use crate::chip::Chip;
 use crate::icons::{Sign, sign};
+use crate::row::tone_colour;
 use crate::seam::{Id, Part, Reporter};
+use crate::status::Tone;
 use crate::theme::{TextStyled as _, palette};
 use crate::tip::Tip;
 use crate::tokens::{radius, size, space, text};
@@ -26,6 +28,16 @@ pub enum Place {
     Head,
     /// Inside the search box.
     Search,
+    /// On the shelf under the cards of a page.
+    Shelf,
+    /// Beside the pictures of what is picked.
+    Pick,
+    /// Inside a field or a line, without a ground of its own.
+    Flat,
+    /// The way out of a question.
+    Cancel,
+    /// What a question is about.
+    Act,
 }
 
 /// The data of a button.
@@ -47,6 +59,8 @@ pub struct ButtonData {
     pub danger: bool,
     /// It is working on the last press.
     pub busy: bool,
+    /// Colours its sign: something is on its way, or old.
+    pub tone: Tone,
 }
 
 impl ButtonData {
@@ -61,6 +75,7 @@ impl ButtonData {
             on: None,
             danger: false,
             busy: false,
+            tone: Tone::Plain,
         }
     }
 
@@ -78,6 +93,8 @@ pub struct Button {
     data: ButtonData,
     place: Place,
     lit: bool,
+    enter: bool,
+    width: Option<Pixels>,
     reporter: Reporter,
 }
 
@@ -88,6 +105,8 @@ impl Button {
             data,
             place,
             lit: false,
+            enter: false,
+            width: None,
             reporter: reporter.clone(),
         }
     }
@@ -96,6 +115,20 @@ impl Button {
     #[must_use]
     pub fn lit(mut self, lit: bool) -> Self {
         self.lit = lit;
+        self
+    }
+
+    /// Enter presses it now; its lower corner says so.
+    #[must_use]
+    pub fn enter(mut self, enter: bool) -> Self {
+        self.enter = enter;
+        self
+    }
+
+    /// Another width than that of its place.
+    #[must_use]
+    pub fn width(mut self, width: Pixels) -> Self {
+        self.width = Some(width);
         self
     }
 }
@@ -107,6 +140,8 @@ impl RenderOnce for Button {
             data,
             place,
             lit,
+            enter,
+            width,
             reporter,
         } = self;
         let asleep = data.asleep.is_some();
@@ -114,21 +149,25 @@ impl RenderOnce for Button {
         let clear = gpui::rgba(0);
 
         let (ground, over, ink) = match place {
-            _ if asleep && place == Place::Main => {
+            _ if asleep && matches!(place, Place::Main | Place::Act) => {
                 (colours.control, colours.control, colours.ink_faint)
             }
             _ if asleep => (clear, clear, colours.outline),
-            _ if on => (colours.accent, colours.accent_over, colours.on_accent),
-            Place::Main if data.danger => (colours.error, colours.error_soft, colours.on_error),
-            Place::Main => (colours.accent, colours.accent_over, colours.on_accent),
+            _ if on => (colours.chosen, colours.chosen, colours.on_chosen),
+            Place::Main | Place::Act if data.danger => {
+                (colours.error, colours.error_soft, colours.on_error)
+            }
+            Place::Main | Place::Act => (colours.accent, colours.accent_over, colours.on_accent),
             Place::Row => (colours.veil_row, colours.veil_row_over, colours.on_chosen),
             Place::Search => (clear, colours.control_over, colours.ink_strong),
+            Place::Flat => (clear, colours.veil, colours.ink_soft),
             _ if data.danger => (colours.control, colours.control_over, colours.error),
             _ => (colours.control, colours.control_over, colours.ink),
         };
         let glyph = match place {
             Place::Main => size::SIGN_PRIMARY,
             Place::Search => px(22.),
+            Place::Flat => size::SIGN,
             _ => size::SIGN_BUTTON,
         };
 
@@ -166,6 +205,14 @@ impl RenderOnce for Button {
                 .min_w(size::SEAT_WIDTH)
                 .h(size::SEAT_HEIGHT)
                 .px(px(5.)),
+            Place::Shelf => shape.min_w(px(64.)).h(size::SEAT_HEIGHT).px(px(9.)),
+            Place::Pick => shape.w(px(92.)).h(size::SEAT_HEIGHT).gap(space::ITEM),
+            Place::Flat => shape.h(size::SWITCH_HEIGHT).px(space::ITEM).gap(px(7.)),
+            Place::Cancel => shape
+                .w(size::PRIMARY_WIDTH)
+                .h(size::PRIMARY_HEIGHT)
+                .gap(px(14.)),
+            Place::Act => shape.w(px(140.)).h(size::PRIMARY_HEIGHT).gap(px(14.)),
             Place::Row => shape
                 .min_w(size::ROW_ACTION_WIDTH)
                 .h(size::ROW_ACTION_HEIGHT)
@@ -181,23 +228,34 @@ impl RenderOnce for Button {
             Some(on) => shape.aria_toggled(if on { Toggled::True } else { Toggled::False }),
             None => shape,
         };
-        let shape = if asleep && place != Place::Main && place != Place::Search {
+        let shape = match width {
+            Some(width) => shape.w(width),
+            None => shape,
+        };
+        let framed = matches!(
+            place,
+            Place::Seat | Place::Shelf | Place::Pick | Place::Row | Place::Head
+        );
+        let shape = if asleep && framed {
             shape.border_1().border_color(colours.control)
         } else {
             shape
         };
         let shape = shape
             .child(if data.busy {
-                crate::field_row::turning_ring(("busy", data.id), glyph - px(4.), ink)
+                crate::ring::turning(("busy", data.id), glyph - px(4.), ink)
             } else {
+                let ink = match data.tone {
+                    Tone::Plain => ink,
+                    tone => tone_colour(tone, colours),
+                };
                 sign(data.sign, glyph, ink).into_any_element()
             })
             .children(data.key.map(|key| {
                 let chip = Chip::new(key, ink).lit(lit && !asleep);
                 div().opacity(if asleep { 0.55 } else { 1. }).child(chip)
             }))
-            .children((place == Place::Main && !asleep).then(|| {
-                // Enter presses this one.
+            .children((enter && !asleep).then(|| {
                 div()
                     .absolute()
                     .right(px(-7.))

@@ -30,6 +30,8 @@ pub struct TabData {
     pub sign: Sign,
     /// Its name.
     pub name: SharedString,
+    /// A key that opens it.
+    pub key: Option<SharedString>,
     /// See [`Mark`].
     pub mark: Option<Mark>,
     /// Why it cannot be opened.
@@ -40,7 +42,7 @@ pub struct TabData {
 #[derive(IntoElement)]
 pub struct Tabs {
     tabs: Vec<TabData>,
-    chosen: Id,
+    chosen: Option<Id>,
     key: Option<SharedString>,
     lit: bool,
     reporter: Reporter,
@@ -48,7 +50,7 @@ pub struct Tabs {
 
 impl Tabs {
     /// The tabs, with `chosen` open.
-    pub fn new(tabs: Vec<TabData>, chosen: Id, reporter: &Reporter) -> Self {
+    pub fn new(tabs: Vec<TabData>, chosen: Option<Id>, reporter: &Reporter) -> Self {
         Self {
             tabs,
             chosen,
@@ -79,7 +81,7 @@ impl RenderOnce for Tabs {
         } = self;
         let count = tabs.len();
         let tabs = tabs.into_iter().enumerate().map(|(at, tab)| {
-            let open = tab.id == chosen;
+            let open = Some(tab.id) == chosen;
             let ink = match () {
                 () if tab.asleep.is_some() => colours.control_over,
                 () if open => colours.on_chosen,
@@ -117,6 +119,7 @@ impl RenderOnce for Tabs {
                 );
             let pill = if open {
                 pill.bg(colours.chosen)
+                    .debug_selector(|| format!("open-tab-{}", tab.id))
             } else if tab.asleep.is_none() {
                 pill.group_hover("tab", |style| style.bg(colours.veil))
             } else {
@@ -124,7 +127,7 @@ impl RenderOnce for Tabs {
             };
             let tip = Tip {
                 text: tab.asleep.unwrap_or_else(|| tab.name.clone()),
-                key: None,
+                key: tab.key.clone(),
             };
             let place = div()
                 .id(("tab", tab.id))
@@ -140,8 +143,10 @@ impl RenderOnce for Tabs {
                 .h_full()
                 .items_center()
                 .justify_center()
+                .gap(px(7.))
                 .tooltip(tip.build())
-                .child(pill);
+                .child(pill)
+                .children(tab.key.map(|key| Chip::new(key, colours.ink_soft)));
             reporter.attach(place, Part::Tab(tab.id))
         });
         div()

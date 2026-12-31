@@ -1,8 +1,8 @@
 //! The two lines at the top: the search over the list, and the name over a page.
 
 use gpui::{
-    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    Rgba, SharedString, Styled as _, Window, div, px,
+    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, Rgba, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::button::{Button, ButtonData, Place};
@@ -12,8 +12,8 @@ use crate::seam::{Part, Reporter};
 use crate::status::Tone;
 use crate::switch::{Switch, SwitchData};
 use crate::text_field::TextField;
-use crate::theme::{TextStyled as _, mix, palette};
-use crate::tokens::{self, Hue, radius, size, space, text};
+use crate::theme::{TextStyled as _, measure, mix, palette};
+use crate::tokens::{self, Hue, TextSpec, radius, size, space, text};
 
 /// The line over the list: search, the switch of the panel, the settings.
 #[derive(IntoElement)]
@@ -28,6 +28,8 @@ pub struct ListHead {
     pub switch: Option<SwitchData>,
     /// Buttons at the right end, such as the settings.
     pub buttons: Vec<ButtonData>,
+    /// The list is being looked through again: a line runs under the search.
+    pub busy: bool,
     /// Lights the keys.
     pub lit: bool,
     /// Who hears of presses.
@@ -43,6 +45,7 @@ impl RenderOnce for ListHead {
             inside,
             switch,
             buttons,
+            busy,
             lit,
             reporter,
         } = self;
@@ -65,7 +68,7 @@ impl RenderOnce for ListHead {
             .bg(colours.control)
             .border_2()
             .border_color(if searching {
-                colours.accent
+                colours.accent_over
             } else {
                 colours.control
             })
@@ -73,6 +76,7 @@ impl RenderOnce for ListHead {
             .child(div().flex_1().min_w_0().child(search))
             .children(inside.into_iter().map(button(Place::Search)));
         div()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -82,22 +86,32 @@ impl RenderOnce for ListHead {
             .child(reporter.attach(shape, Part::Search))
             .children(switch.map(|data| Switch::new(data, &reporter)))
             .children(buttons.into_iter().map(button(Place::Head)))
+            .children(busy.then(|| crate::page::busy(colours.accent)))
     }
+}
+
+/// What stands for the thing a page is about.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Tile {
+    /// Its picture, on a ground of its hue.
+    Icon(Icon, Hue),
+    /// How many there are.
+    Number(SharedString),
 }
 
 /// The name over a page, what it is doing, and what can be done with it.
 #[derive(IntoElement)]
 pub struct PageHead {
     /// What stands for the thing.
-    pub icon: Icon,
-    /// The colour of its tile.
-    pub hue: Hue,
+    pub tile: Tile,
     /// Its name.
     pub name: SharedString,
-    /// Its state in a few words, with a dot in the colour of the tone.
-    pub state: Option<(SharedString, Tone)>,
-    /// The button that Enter presses.
+    /// Its state in a few words, with a dot in the colour of the tone, if any.
+    pub state: Option<(SharedString, Option<Tone>)>,
+    /// The main button.
     pub main: Option<ButtonData>,
+    /// Whether Enter presses it now.
+    pub enter: bool,
     /// The others.
     pub seats: Vec<ButtonData>,
     /// Lights the keys.
@@ -106,8 +120,34 @@ pub struct PageHead {
     pub reporter: Reporter,
 }
 
+/// The size, the width of the letters and the number of lines in which a name
+/// stands whole in `room`: in one line if it can, then in two. The last way is
+/// taken for a name that is longer still, and cut.
+fn name_fits(name: &str, room: Pixels, window: &Window) -> (TextSpec, u32, usize) {
+    let spec = |size: f32, line: f32| TextSpec {
+        size: px(size),
+        line: px(line),
+        weight: text::NAME.weight,
+    };
+    let ways = [
+        (text::NAME, 106, 1),
+        (text::NAME_LONG, 100, 2),
+        (spec(15., 18.), 92, 2),
+        (spec(14., 17.), 84, 2),
+        (spec(13., 16.), 76, 2),
+        (spec(12., 15.), 70, 2),
+    ];
+    let fits = |(spec, stretch, lines): &(TextSpec, u32, usize)| {
+        // A line breaks between words, so two lines hold a little less than twice.
+        let share = if *lines == 1 { 1. } else { 1.8 };
+        measure(name, *spec, *stretch, window) <= room * share
+    };
+    let found = ways.into_iter().find(fits);
+    found.unwrap_or((spec(12., 13.), 70, 3))
+}
+
 impl RenderOnce for PageHead {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
         let reporter = self.reporter;
         let lit = self.lit;
@@ -115,8 +155,18 @@ impl RenderOnce for PageHead {
             a: 1.,
             ..colours.view
         };
-        let long = self.name.chars().count() > 24;
-        let spec = if long { text::NAME_LONG } else { text::NAME };
+        // The panel is as narrow as a list: one large button over the others.
+        let narrow = !crate::frame::has_room(window.viewport_size().width);
+        let main_width = if narrow { px(124.) } else { size::PRIMARY_WIDTH };
+        let sides = space::PAGE * 2. + size::HEAD_TILE + space::ROW_GAP * 2.;
+        let main = self.main.as_ref().map_or(px(0.), |_| main_width);
+        let whole = if narrow {
+            window.viewport_size().width
+        } else {
+            window.viewport_size().width - size::LIST_WIDTH
+        };
+        let room = whole - sides - main;
+        let (spec, stretch, lines) = name_fits(&self.name, room, window);
         let words = div()
             .flex()
             .flex_col()
@@ -126,8 +176,10 @@ impl RenderOnce for PageHead {
             .child(
                 div()
                     .text(spec)
+                    .stretch(stretch)
+                    .debug_selector(|| "page-name".into())
                     .text_color(colours.ink)
-                    .line_clamp(2)
+                    .line_clamp(lines)
                     .text_ellipsis()
                     .child(self.name),
             )
@@ -139,16 +191,17 @@ impl RenderOnce for PageHead {
                     .text(text::STATUS)
                     .line_height(px(22.))
                     .text_color(colours.ink_soft)
-                    .child(
+                    .children(tone.map(|tone| {
                         div()
                             .flex_none()
                             .size(px(8.))
                             .rounded_full()
                             .bg(match tone {
                                 Tone::Plain => colours.ink_faint,
+                                Tone::Error => colours.error,
                                 tone => tone_colour(tone, colours),
-                            }),
-                    )
+                            })
+                    }))
                     .child(div().min_w_0().truncate().child(state))
             }));
         div()
@@ -169,11 +222,31 @@ impl RenderOnce for PageHead {
                             .justify_center()
                             .size(size::HEAD_TILE)
                             .rounded(radius::CORNER)
-                            .bg(mix(self.hue.rgba(), tokens::mix::HUE_HEAD, ground))
-                            .child(self.icon.draw(size::HEAD_ART, colours.ink)),
+                            .map(|tile| match self.tile {
+                                Tile::Icon(icon, hue) => tile
+                                    .bg(mix(hue.rgba(), tokens::mix::HUE_HEAD, ground))
+                                    .child(match icon {
+                                        Icon::Sign(_) => icon.draw(px(28.), colours.ink),
+                                        Icon::Art(_) => icon.draw(size::HEAD_ART, colours.ink),
+                                    }),
+                                Tile::Number(number) => tile
+                                    .bg(colours.chosen)
+                                    .text(TextSpec {
+                                        size: px(30.),
+                                        line: px(36.),
+                                        ..text::NAME
+                                    })
+                                    .text_color(colours.on_chosen)
+                                    .child(number),
+                            }),
                     )
                     .child(words)
-                    .children((self.main).map(|main| Button::new(main, Place::Main, &reporter))),
+                    .children((self.main).map(|main| {
+                        Button::new(main, Place::Main, &reporter)
+                            .lit(lit)
+                            .enter(self.enter)
+                            .width(main_width)
+                    })),
             )
             .children((!self.seats.is_empty()).then(|| {
                 let seats = self.seats.into_iter();

@@ -1,0 +1,311 @@
+//! Values on a line: one, or two that keep a distance.
+
+use gpui::{
+    App, Div, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels,
+    RenderOnce, Rgba, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div, point, px, relative,
+};
+
+use crate::seam::{Id, Reporter};
+use crate::theme::{TextStyled as _, palette};
+use crate::tokens::{Palette, radius, text};
+
+/// How thick the line is.
+const LINE: Pixels = px(16.);
+/// How far the ends of a linked pair are from the ends of its place.
+const PAIR_INSET: Pixels = px(16.);
+/// How high a linked pair is, and how high the part is that its name stands beside.
+pub const PAIR_HEIGHT: Pixels = px(82.);
+/// See [`PAIR_HEIGHT`].
+pub const PAIR_BAND: Pixels = px(76.);
+
+/// The data of a slider. Places are shares of the line, 0 to 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SliderData {
+    /// The field it belongs to.
+    pub id: Id,
+    /// Its name, for assistive technology.
+    pub name: SharedString,
+    /// Where the value stands.
+    pub at: f32,
+    /// Where the values of several things stand, when they differ.
+    pub several: Vec<f32>,
+    /// The value in words.
+    pub value: SharedString,
+    /// It is being moved.
+    pub editing: bool,
+}
+
+/// Draws a [`SliderData`].
+#[derive(IntoElement)]
+pub struct Slider {
+    data: SliderData,
+    reporter: Reporter,
+}
+
+impl Slider {
+    /// A slider.
+    pub fn new(data: SliderData, reporter: &Reporter) -> Self {
+        Self {
+            data,
+            reporter: reporter.clone(),
+        }
+    }
+}
+
+/// A handle with the ground of the card around it. `width` is that of the mark.
+fn handle(at: f32, width: Pixels, height: Pixels, gap: Pixels, colours: &Palette) -> Div {
+    let whole = (width + gap * 2., height + gap * 2.);
+    div()
+        .absolute()
+        .left(relative(at.clamp(0., 1.)))
+        .top((LINE - whole.1) / 2.)
+        .ml(-whole.0 / 2.)
+        .w(whole.0)
+        .h(whole.1)
+        .p(gap)
+        .rounded(px(6.))
+        .bg(colours.card)
+        .child(div().size_full().rounded(px(2.)).bg(colours.accent_over))
+}
+
+impl RenderOnce for Slider {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colours = palette(cx);
+        let data = self.data;
+        let mixed = !data.several.is_empty();
+        let line = div()
+            .relative()
+            .flex_1()
+            .h(LINE)
+            .rounded_full()
+            .bg(colours.control);
+        let line = if mixed {
+            line.children(data.several.iter().map(|at| {
+                div()
+                    .absolute()
+                    .left(relative(at.clamp(0., 1.)))
+                    .top_0()
+                    .ml(-LINE / 2.)
+                    .size(LINE)
+                    .rounded_full()
+                    .border_2()
+                    .border_color(colours.accent)
+                    .bg(colours.card)
+            }))
+        } else {
+            let width = if data.editing { px(2.) } else { px(4.) };
+            line.child(
+                div()
+                    .h_full()
+                    .w(relative(data.at.clamp(0., 1.)))
+                    .rounded_l_full()
+                    .bg(colours.accent),
+            )
+            .child(handle(data.at, width, px(32.), px(5.), colours))
+        };
+        // The hand may take hold a little above and below the line.
+        let hold = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(-8.))
+            .bottom(px(-8.));
+        div()
+            .id(("slider", data.id))
+            .debug_selector(|| format!("slider-{}", data.id))
+            .role(Role::Slider)
+            .aria_label(data.name)
+            .aria_value(data.value.clone())
+            .flex()
+            .flex_1()
+            .items_center()
+            .px(px(10.))
+            .child(line.child(hold.child(self.reporter.track(data.id, false))))
+            .child(
+                div()
+                    .debug_selector(|| format!("value-{}", data.id))
+                    .flex_none()
+                    .w(px(54.))
+                    .mr(px(-10.))
+                    .ml(px(10.))
+                    .text_right()
+                    .whitespace_nowrap()
+                    .children((!mixed).then_some(data.value)),
+            )
+    }
+}
+
+/// One of the two marks of a linked pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(missing_docs, reason = "the names say it")]
+pub enum End {
+    Lower,
+    Upper,
+}
+
+/// The data of a linked pair. Places are shares of the line, 0 to 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PairData {
+    /// The field it belongs to.
+    pub id: Id,
+    /// Its name, for assistive technology.
+    pub name: SharedString,
+    /// Where the lower mark stands.
+    pub lower: f32,
+    /// Where the upper mark stands.
+    pub upper: f32,
+    /// Both values in words.
+    pub values: [SharedString; 2],
+    /// How far the least distance reaches, counted from the lower mark.
+    pub least: f32,
+    /// The beginning of the line, up to here, cannot be taken.
+    pub forbidden: f32,
+    /// The mark that the keys move, while it is being edited.
+    pub held: Option<End>,
+    /// Places with their words, shown while it is being edited.
+    pub ticks: Vec<(f32, SharedString)>,
+}
+
+/// Draws a [`PairData`].
+#[derive(IntoElement)]
+pub struct Pair {
+    data: PairData,
+    reporter: Reporter,
+}
+
+impl Pair {
+    /// A linked pair.
+    pub fn new(data: PairData, reporter: &Reporter) -> Self {
+        Self {
+            data,
+            reporter: reporter.clone(),
+        }
+    }
+}
+
+impl RenderOnce for Pair {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colours = palette(cx);
+        let PairData {
+            id,
+            name,
+            lower,
+            upper,
+            values: [low, high],
+            least,
+            forbidden,
+            held,
+            ticks,
+        } = self.data;
+        let part = |from: f32, to: f32, colour: Rgba| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(from.clamp(0., 1.)))
+                .w(relative((to.min(1.) - from).max(0.)))
+                .bg(colour)
+        };
+        let mark = |end, at| {
+            let width = if held == Some(end) { px(2.) } else { px(4.) };
+            handle(at, width, px(28.), px(4.), colours)
+        };
+        let figure = |end: End, at: f32, words: SharedString| {
+            let ink = match held {
+                Some(other) if other != end => colours.ink_soft,
+                _ => colours.ink,
+            };
+            // Both figures hang outward, so that they never touch.
+            let place = div()
+                .absolute()
+                .top(px(-31.))
+                .left(relative(at))
+                .w(px(60.))
+                .text(text::HEADING)
+                .text_size(text::STATUS.size)
+                .text_color(ink)
+                .whitespace_nowrap()
+                .child(words);
+            match end {
+                End::Lower => place.ml(px(-53.)).text_right(),
+                End::Upper => place.ml(px(-6.)),
+            }
+        };
+        let hatch = canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                    let mut x = bounds.left() - bounds.size.height;
+                    while x < bounds.right() {
+                        let mut path = PathBuilder::stroke(px(1.5));
+                        path.move_to(point(x, bounds.bottom()));
+                        path.line_to(point(x + bounds.size.height, bounds.top()));
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, colours.ink_faint);
+                        }
+                        x += px(6.);
+                    }
+                });
+            },
+        );
+        let line = div()
+            .absolute()
+            .top(px(30.))
+            .left(PAIR_INSET)
+            .right(PAIR_INSET)
+            .h(LINE)
+            .rounded_full()
+            .bg(colours.control_over)
+            .children((forbidden > 0.).then(|| {
+                part(0., forbidden, colours.control)
+                    .rounded_l_full()
+                    .border_r_1()
+                    .border_color(colours.card)
+                    .child(hatch.size_full())
+            }))
+            .child(part(lower, upper, colours.accent))
+            .child(part(lower, least.min(upper), colours.selection))
+            .child(mark(End::Lower, lower))
+            .child(mark(End::Upper, upper))
+            .child(figure(End::Lower, lower, low.clone()))
+            .child(figure(End::Upper, upper, high.clone()))
+            .children(
+                (if held.is_some() { ticks } else { Vec::new() }).into_iter().map(
+                    |(at, words)| {
+                        div()
+                            .absolute()
+                            .top(px(26.))
+                            .left(relative(at))
+                            .ml(px(-30.))
+                            .w(px(60.))
+                            .text_center()
+                            .text(text::HINT)
+                            .text_size(px(11.))
+                            .text_color(colours.ink_faint)
+                            .child(words)
+                    },
+                ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(-8.))
+                    .bottom(px(-8.))
+                    .child(self.reporter.track(id, false)),
+            );
+        div()
+            .id(("pair", id))
+            .debug_selector(|| format!("pair-{id}"))
+            .role(Role::Slider)
+            .aria_label(name)
+            .aria_value(format!("{low} to {high}"))
+            .relative()
+            .flex_1()
+            .h(PAIR_HEIGHT)
+            .rounded(radius::CORNER)
+            .child(line)
+    }
+}

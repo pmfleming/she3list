@@ -10,12 +10,16 @@ use gpui::{
     px, size,
 };
 use kit::button::{Button, ButtonData, Place};
-use kit::field_row::{FieldData, FieldRow, FieldShape, FieldState};
+use kit::address::{Address, AddressData};
+use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
+use kit::field_row::{FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
 use kit::list::{Item, List, show_row};
 use kit::row::RowData;
-use kit::seam::{Event, Id, Key, KeyAnswer, Part, Reporter, Spot, keys};
+use kit::seam::{Event, Hand, Id, Key, KeyAnswer, KeyPress, Part, Reporter, Spot, hand, keys};
+use kit::slider::{Slider, SliderData};
 use kit::status::StatusData;
+use kit::stepper::{Stepper, StepperData};
 use kit::switch::{Position, Switch, SwitchData};
 use kit::tabs::{TabData, Tabs};
 use kit::text_field::TextField;
@@ -65,7 +69,7 @@ fn presses(heard: &Heard) -> Vec<Part> {
     let heard = heard.borrow();
     let presses = heard.iter().filter_map(|event| match event {
         Event::Press(part) => Some(*part),
-        Event::Point(_) => None,
+        _ => None,
     });
     presses.collect()
 }
@@ -87,10 +91,13 @@ fn a_button_reports_presses_and_the_pointer_even_asleep(cx: &mut TestAppContext)
     press(cx, "button-1");
     press(cx, "button-2");
     assert_eq!(presses(&heard), [Part::Command(1), Part::Command(2)]);
-    let pointed = Event::Point(Some(Part::Command(2)));
-    assert!(heard.borrow().contains(&pointed));
+    let pointed = |inside| Event::Point {
+        part: Part::Command(2),
+        inside,
+    };
+    assert!(heard.borrow().contains(&pointed(true)));
     cx.simulate_mouse_move(point(px(900.), px(500.)), None, Modifiers::default());
-    assert_eq!(heard.borrow().last(), Some(&Event::Point(None)));
+    assert_eq!(heard.borrow().last(), Some(&pointed(false)));
 }
 
 #[gpui::test]
@@ -124,7 +131,8 @@ fn a_switch_and_its_line_report_once(cx: &mut TestAppContext) {
             id: 7,
             sign: Sign::Bell,
             name: "Example".into(),
-            state: FieldState::Rest,
+            marker: Marker::None,
+            trouble: Trouble::None,
             shape: FieldShape::End,
         };
         let line = FieldRow::new(field, Switch::new(switch, reporter), reporter);
@@ -143,12 +151,13 @@ fn tabs_report_which(cx: &mut TestAppContext) {
             id,
             sign: Sign::Home,
             name: "Tab".into(),
+            key: None,
             mark: None,
             asleep: asleep.then(|| "Empty".into()),
         };
         Tabs::new(
             vec![tab(1, false), tab(2, false), tab(3, true)],
-            1,
+            Some(1),
             reporter,
         )
         .into_any_element()
@@ -269,6 +278,159 @@ fn nothing_behind_a_question_can_be_pressed(cx: &mut TestAppContext) {
     assert_eq!(presses(&heard), [Part::Command(2)]);
 }
 
+fn line(id: Id, value: impl IntoElement, reporter: &Reporter) -> AnyElement {
+    let field = FieldData {
+        id,
+        sign: Sign::Bell,
+        name: "Example".into(),
+        marker: Marker::None,
+        trouble: Trouble::None,
+        shape: FieldShape::Bare,
+    };
+    FieldRow::new(field, value, reporter).into_any_element()
+}
+
+fn choice(id: Id, arrangement: Arrangement) -> ChoiceData {
+    let option = |id: Id| OptionData {
+        id,
+        icon: Some(Art::Disk.into()),
+        name: format!("Option {id}").into(),
+        asleep: id == 3,
+    };
+    ChoiceData {
+        id,
+        name: "Example".into(),
+        options: (0..6).map(option).collect(),
+        chosen: Some(1),
+        wanted: None,
+        editing: false,
+        arrangement,
+    }
+}
+
+/// An option, a sign or a part of an address is reported once, and not also as the
+/// line it stands in.
+#[gpui::test]
+fn a_part_of_a_field_is_reported_alone(cx: &mut TestAppContext) {
+    let (heard, cx) = show(cx, |reporter, _, _| {
+        let number = StepperData {
+            id: 4,
+            name: "Example".into(),
+            value: "5".into(),
+            unit: "".into(),
+            invalid: false,
+            editing: false,
+            fresh: false,
+        };
+        let address = AddressData {
+            id: 5,
+            name: "Example".into(),
+            parts: ["198", "51", "100", "7", "24"].map(Into::into),
+            network: 24,
+            held: None,
+            wrong: None,
+        };
+        let pick = |id, arrangement| Choice::new(choice(id, arrangement), reporter);
+        let reel = Reel::new(
+            choice(6, Arrangement::Line),
+            3,
+            &ScrollHandle::new(),
+            reporter,
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(line(1, pick(1, Arrangement::Line), reporter))
+            .child(line(2, pick(2, Arrangement::Lines(4)), reporter))
+            .child(line(3, pick(3, Arrangement::Pictures), reporter))
+            .child(line(4, Stepper::new(number, reporter), reporter))
+            .child(line(5, Address::new(address, reporter), reporter))
+            .child(line(6, reel, reporter))
+            .into_any_element()
+    });
+    for part in [
+        "option-1-3",
+        "chosen-2-1",
+        "option-3-5",
+        "Less-4",
+        "More-4",
+        "value-4",
+        "part-5-4",
+        "option-6-2",
+    ] {
+        press(cx, part);
+    }
+    assert_eq!(
+        presses(&heard),
+        [
+            Part::Field(1, Spot::Option(3)),
+            Part::Field(2, Spot::Option(1)),
+            Part::Field(3, Spot::Option(5)),
+            Part::Field(4, Spot::Less),
+            Part::Field(4, Spot::More),
+            Part::Field(4, Spot::Whole),
+            Part::Field(5, Spot::Part(4)),
+            Part::Field(6, Spot::Option(2)),
+        ]
+    );
+}
+
+/// What the hand does, in the order in which it is reported.
+#[gpui::test]
+fn a_drag_ends_before_its_click(cx: &mut TestAppContext) {
+    let hands = Rc::new(RefCell::new(Vec::new()));
+    let kept = hands.clone();
+    let (heard, cx) = show(cx, move |reporter, _, _| {
+        let slider = SliderData {
+            id: 7,
+            name: "Example".into(),
+            at: 0.5,
+            several: Vec::new(),
+            value: "50%".into(),
+            editing: false,
+        };
+        let (moves, order) = (kept.clone(), reporter.clone());
+        div()
+            .size_full()
+            .child(line(7, Slider::new(slider, reporter), reporter))
+            .child(hand(move |hand, window, cx| {
+                if hand == Hand::LetGo {
+                    // Into the same record, to see the order.
+                    order.report(Event::Press(Part::Search), window, cx);
+                }
+                moves.borrow_mut().push(hand);
+            }))
+            .into_any_element()
+    });
+    let slider = cx.debug_bounds("slider-7").unwrap();
+    let start = point(slider.left() + px(60.), slider.center().y);
+    let (left, none) = (gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_down(start, left, none);
+    let track = match heard.borrow().last() {
+        Some(Event::Grab(7, track, at)) => {
+            assert_eq!(*at, start);
+            *track
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(track.grip(start).x, 50);
+    // Outside of everything it is still heard of.
+    let far = point(px(900.), px(550.));
+    cx.simulate_mouse_move(far, Some(left), none);
+    cx.simulate_mouse_move(start, Some(left), none);
+    cx.simulate_mouse_up(start, left, none);
+    assert_eq!(
+        *hands.borrow(),
+        [Hand::Moved(far), Hand::Moved(start), Hand::LetGo]
+    );
+    assert_eq!(
+        presses(&heard),
+        [Part::Search, Part::Field(7, Spot::Whole)],
+        "the end comes first"
+    );
+}
+
 struct Typing {
     focus: FocusHandle,
     field: Entity<TextField>,
@@ -279,9 +441,10 @@ impl Render for Typing {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let heard = self.keys.clone();
         keys(&self.focus, move |press, _, _| {
-            heard.borrow_mut().push(press.key);
+            let key = KeyPress::from(press).key;
+            heard.borrow_mut().push(key);
             // The owner keeps `j` for itself, as the engine does in browse mode.
-            match press.key {
+            match key {
                 Key::Char('j') | Key::Tab => KeyAnswer::Used,
                 _ => KeyAnswer::Pass,
             }

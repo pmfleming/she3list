@@ -1,0 +1,123 @@
+//! A sheet: a panel without a list, whose cards stand in columns.
+
+use gpui::{
+    AnyElement, App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
+    Window, div, px,
+};
+
+use crate::theme::{TextStyled as _, palette};
+use crate::tokens::{TextSpec, radius, space, text};
+
+/// A card with a title.
+#[derive(IntoElement)]
+pub struct SheetCard {
+    /// A short mark before the title, such as a number.
+    pub mark: Option<SharedString>,
+    /// The title.
+    pub title: SharedString,
+    /// What is in it, one under the other.
+    pub content: Vec<AnyElement>,
+    /// What it means, in small letters at the end.
+    pub text: Option<SharedString>,
+}
+
+impl RenderOnce for SheetCard {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colours = palette(cx);
+        let title = TextSpec {
+            size: px(15.),
+            ..text::ROW_LIVE
+        };
+        let small = TextSpec {
+            size: px(12.),
+            line: px(16.),
+            ..text::STATUS
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(space::GAP)
+            .p(space::GAP)
+            .px(space::PAGE)
+            .rounded(radius::CORNER)
+            .bg(colours.tile)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .children(self.mark.map(|mark| {
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(22.))
+                            .rounded_full()
+                            .bg(colours.chosen)
+                            .text(text::BADGE)
+                            .text_color(colours.on_chosen)
+                            .child(mark)
+                    }))
+                    .child(div().text(title).child(self.title)),
+            )
+            .children(self.content)
+            .children(self.text.map(|words| {
+                div()
+                    .text(small)
+                    .text_color(colours.ink_soft)
+                    .child(words)
+            }))
+    }
+}
+
+/// The sheet: a title over columns of cards.
+#[derive(IntoElement)]
+pub struct Sheet {
+    /// The title.
+    pub title: SharedString,
+    /// The columns, all as wide, each with its cards.
+    pub columns: Vec<Vec<AnyElement>>,
+}
+
+impl RenderOnce for Sheet {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let title = TextSpec {
+            size: px(20.),
+            ..text::QUESTION
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(60.))
+                    .px(px(20.))
+                    .text(title)
+                    .child(self.title),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .px(space::PAGE)
+                    .gap(space::GAP)
+                    .children(self.columns.into_iter().map(|cards| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(space::GAP)
+                            .children(cards)
+                    })),
+            )
+    }
+}

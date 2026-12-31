@@ -39,7 +39,10 @@ impl Chip {
 impl RenderOnce for Chip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let (ground, ink) = if self.lit {
+        let (ground, ink) = if self.lit && self.ink == colours.on_accent {
+            // On a button that is all accent.
+            (colours.on_accent, colours.accent_over)
+        } else if self.lit {
             (colours.accent, colours.on_accent)
         } else {
             (self.ink.opacity(mix::CHIP), self.ink)

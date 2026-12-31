@@ -1,38 +1,48 @@
 //! A line of a page: a sign, a name, and what can be set.
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathBuilder, Pixels, RenderOnce, Rgba, SharedString, Styled as _, Window,
-    canvas, div, point, px,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels,
+    RenderOnce, Rgba, SharedString, Styled as _, Window, canvas, div, px,
 };
 
 use crate::icons::{Sign, sign};
+use crate::ring;
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
-use crate::tokens::{motion, radius, size, space, text};
+use crate::tokens::{radius, size, space, text};
 
-/// How a field stands.
+/// What the keyboard does with a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FieldState {
-    /// As it was saved.
+pub enum Marker {
+    /// It is somewhere else.
     #[default]
-    Rest,
-    /// The marker of the keyboard is on it.
-    Marked,
+    None,
+    /// The marker is on it.
+    On,
     /// It is being edited.
-    Editing,
+    Open,
+}
+
+/// What stands in the way of a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Trouble {
+    /// Nothing.
+    #[default]
+    None,
     /// Its value is not one that can be saved.
     Invalid,
-    /// It is being saved.
-    Saving,
     /// Saving it failed.
     Failed,
+    /// It is being saved.
+    Saving,
+    /// It waits until another one is saved.
+    Waiting,
     /// It does not apply now.
     Absent,
 }
 
 /// How the value takes its place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum FieldShape {
     /// A box that fills the line, for text.
     #[default]
@@ -41,10 +51,13 @@ pub enum FieldShape {
     Bare,
     /// As wide as it needs, at the right end, for a switch or a number.
     End,
+    /// Something higher than a line. The name stands beside its first part, which
+    /// is this high.
+    Tall(Pixels),
 }
 
 /// The data of a field, without its value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FieldData {
     /// Reported as [`Part::Field`].
     pub id: Id,
@@ -52,8 +65,10 @@ pub struct FieldData {
     pub sign: Sign,
     /// Its name.
     pub name: SharedString,
-    /// How it stands.
-    pub state: FieldState,
+    /// See [`Marker`].
+    pub marker: Marker,
+    /// See [`Trouble`].
+    pub trouble: Trouble,
     /// See [`FieldShape`].
     pub shape: FieldShape,
 }
@@ -63,6 +78,7 @@ pub struct FieldData {
 pub struct FieldRow {
     data: FieldData,
     value: AnyElement,
+    end: Option<AnyElement>,
     reporter: Reporter,
 }
 
@@ -73,8 +89,16 @@ impl FieldRow {
         Self {
             data,
             value: value.into_any_element(),
+            end: None,
             reporter: reporter.clone(),
         }
+    }
+
+    /// Something at the right end of the box, such as a button that shows a secret.
+    #[must_use]
+    pub fn end(mut self, end: impl IntoElement) -> Self {
+        self.end = Some(end.into_any_element());
+        self
     }
 }
 
@@ -85,14 +109,22 @@ impl RenderOnce for FieldRow {
             id,
             sign: name_sign,
             name,
-            state,
+            marker,
+            trouble,
             shape,
         } = self.data;
-        let seat = match state {
-            FieldState::Invalid => sign(Sign::Warn, size::SIGN, colours.error).into_any_element(),
-            FieldState::Failed => sign(Sign::Failed, size::SIGN, colours.error).into_any_element(),
-            FieldState::Saving => turning_ring(("saving", id), size::SIGN_SMALL, colours.accent),
-            _ => sign(name_sign, size::SIGN, colours.ink_soft).into_any_element(),
+        let at_work = marker != Marker::None;
+        let band = match shape {
+            FieldShape::Tall(band) => Some(band),
+            _ => None,
+        };
+        let plain = |size| {
+            let ink = if at_work {
+                colours.accent_over
+            } else {
+                colours.ink_soft
+            };
+            sign(name_sign, size, ink).into_any_element()
         };
         let seat = div()
             .relative()
@@ -101,11 +133,25 @@ impl RenderOnce for FieldRow {
             .items_center()
             .justify_center()
             .w(size::SEAT_MARK)
-            .child(seat)
-            .children((state == FieldState::Absent).then(|| slash(colours.ink_soft)));
-        let ring = match state {
-            FieldState::Editing => Some(colours.accent),
-            FieldState::Invalid | FieldState::Failed => Some(colours.error),
+            .h(size::SEAT_MARK)
+            .child(match trouble {
+                Trouble::Invalid => sign(Sign::Warn, size::SIGN, colours.error).into_any_element(),
+                Trouble::Failed => sign(Sign::Failed, size::SIGN, colours.error).into_any_element(),
+                Trouble::Saving => plain(size::SIGN_SMALL),
+                _ => plain(size::SIGN),
+            })
+            .children((trouble == Trouble::Saving).then(|| {
+                div().absolute().inset_0().child(ring::turning(
+                    ("saving", id),
+                    size::SEAT_MARK,
+                    colours.accent_over,
+                ))
+            }))
+            .children((trouble == Trouble::Absent).then(|| slash(colours.ink_soft)));
+        let ring = match (marker, trouble) {
+            (_, Trouble::Invalid) => Some(colours.error),
+            (Marker::Open, _) => Some(colours.accent_over),
+            (_, Trouble::Failed) => Some(colours.error),
             _ => None,
         };
         let value = match shape {
@@ -116,8 +162,9 @@ impl RenderOnce for FieldRow {
                 .min_w_0()
                 .items_center()
                 .h(size::FIELD_BOX)
-                .pl(px(16.))
+                .pl(px(17.))
                 .pr(space::SMALL)
+                .gap(space::TIGHT)
                 .rounded(radius::CORNER)
                 .bg(colours.control)
                 .text(text::TEXT)
@@ -130,8 +177,9 @@ impl RenderOnce for FieldRow {
                         .border_2()
                         .border_color(colour)
                 }))
-                .child(self.value),
-            FieldShape::Bare => div()
+                .child(div().flex_1().min_w_0().child(self.value))
+                .children(self.end),
+            FieldShape::Bare | FieldShape::Tall(_) => div()
                 .flex()
                 .flex_1()
                 .min_w_0()
@@ -139,6 +187,11 @@ impl RenderOnce for FieldRow {
                 .text(text::TEXT)
                 .child(self.value),
             FieldShape::End => div().flex().flex_none().items_center().child(self.value),
+        };
+        let value = if matches!(trouble, Trouble::Saving | Trouble::Waiting) {
+            value.opacity(0.72)
+        } else {
+            value
         };
         let label = div().text(text::TEXT).text_color(colours.ink).truncate();
         let label = match shape {
@@ -151,29 +204,34 @@ impl RenderOnce for FieldRow {
             .relative()
             .flex()
             .flex_none()
-            .items_center()
             .w_full()
-            .min_h(size::FIELD)
             .gap(space::GAP)
-            .opacity(if state == FieldState::Absent {
-                0.55
-            } else {
-                1.
-            })
-            .children((state == FieldState::Marked).then(|| {
+            .opacity(if trouble == Trouble::Absent { 0.45 } else { 1. })
+            .children((marker == Marker::On).then(|| {
                 div()
+                    .debug_selector(|| format!("marker-{id}"))
                     .absolute()
                     .left(px(-13.))
-                    .top((size::FIELD - size::MARKER_HEIGHT) / 2.)
+                    .top((band.unwrap_or(size::FIELD) - size::MARKER_HEIGHT) / 2.)
                     .w(size::MARKER_WIDTH)
                     .h(size::MARKER_HEIGHT)
                     .rounded_full()
                     .bg(colours.accent_over)
-            }))
-            .child(seat)
-            .child(label.child(name))
-            .child(value);
-        self.reporter.attach(line, Part::Field(id, Spot::Whole))
+            }));
+        let line = match band {
+            // The seat and the name fill the first part, whatever comes under it.
+            Some(band) => line
+                .items_start()
+                .child(div().flex().items_center().h(band).child(seat))
+                .child(label.child(name).line_height(band)),
+            None => line
+                .min_h(size::FIELD)
+                .items_center()
+                .child(seat)
+                .child(label.child(name)),
+        };
+        self.reporter
+            .attach(line.child(value), Part::Field(id, Spot::Whole))
     }
 }
 
@@ -183,8 +241,8 @@ fn slash(colour: Rgba) -> impl IntoElement {
         |_, _, _| {},
         move |bounds, (), window, _| {
             let mut path = PathBuilder::stroke(px(2.));
-            path.move_to(bounds.bottom_left());
-            path.line_to(bounds.top_right());
+            path.move_to(bounds.origin);
+            path.line_to(bounds.bottom_right());
             if let Ok(path) = path.build() {
                 window.paint_path(path, colour);
             }
@@ -192,46 +250,8 @@ fn slash(colour: Rgba) -> impl IntoElement {
     )
     .absolute()
     .left(px(4.))
-    .top_0()
+    .top(px(4.))
     .size(size::SIGN)
-}
-
-/// The ring that turns while something is on its way.
-pub(crate) fn turning_ring(id: impl Into<ElementId>, size: Pixels, ink: Rgba) -> AnyElement {
-    div()
-        .flex_none()
-        .size(size)
-        .with_animation(
-            id,
-            Animation::new(motion::TURN).repeat().with_max_fps(30.),
-            move |ring, turn| {
-                ring.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, (), window, _| {
-                            let radius = bounds.size.width / 2. - px(1.);
-                            let mut path = PathBuilder::stroke(px(2.));
-                            // Three quarters of a circle.
-                            for step in 0..=36 {
-                                let part = turn + step as f32 / 48.;
-                                let (sin, cos) = (part * std::f32::consts::TAU).sin_cos();
-                                let at = bounds.center() + point(radius * cos, radius * sin);
-                                if step == 0 {
-                                    path.move_to(at);
-                                } else {
-                                    path.line_to(at);
-                                }
-                            }
-                            if let Ok(path) = path.build() {
-                                window.paint_path(path, ink);
-                            }
-                        },
-                    )
-                    .size_full(),
-                )
-            },
-        )
-        .into_any_element()
 }
 
 /// A card that holds the fields that belong together.

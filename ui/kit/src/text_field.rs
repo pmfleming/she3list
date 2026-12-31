@@ -47,6 +47,7 @@ pub struct TextField {
     spec: TextSpec,
     ink: Option<Hsla>,
     editable: bool,
+    centred: bool,
     dragging: bool,
     /// At the last drawing. A field may move to a new window when its panel is
     /// reopened, so it cannot rely on the focus events of one window.
@@ -70,6 +71,7 @@ impl TextField {
             spec: text::TEXT,
             ink: None,
             editable: true,
+            centred: false,
             dragging: false,
             layout: None,
             scroll: px(0.),
@@ -105,6 +107,13 @@ impl TextField {
         self
     }
 
+    /// Stands in the middle of its place, for a short code.
+    #[must_use]
+    pub fn centred(mut self) -> Self {
+        self.centred = true;
+        self
+    }
+
     /// The text and selection.
     pub fn buffer(&self) -> &Buffer {
         &self.buffer
@@ -126,6 +135,49 @@ impl TextField {
         self.buffer.select(range);
         cx.emit(TextFieldEvent::Moved);
         cx.notify();
+    }
+
+    /// Selects a range of bytes from outside; with `backward` the caret is at its
+    /// start. Reports nothing.
+    pub fn choose(&mut self, range: Range<usize>, backward: bool, cx: &mut Context<Self>) {
+        if (self.buffer.selection(), self.buffer.is_reversed()) != (range.clone(), backward) {
+            self.buffer.choose(range, backward);
+            cx.notify();
+        }
+    }
+
+    /// Shows the letters of a secret, or hides them again.
+    pub fn reveal(&mut self, shown: bool, cx: &mut Context<Self>) {
+        self.buffer.reveal(shown);
+        cx.notify();
+    }
+
+    /// Does what a key does in this field, wherever the focus is. Says whether the
+    /// key meant anything here.
+    ///
+    /// GPUI hands characters to the field that had the focus when the window was
+    /// last drawn. When one key both opens a field and belongs into it, that would
+    /// be the wrong one, so whoever decides where keys go calls this instead.
+    pub fn take_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let stroke = &event.keystroke;
+        if let Some(edit) = edit_for(&stroke.key, stroke.modifiers) {
+            self.apply(edit, window, cx);
+            return true;
+        }
+        let held = stroke.modifiers;
+        match &stroke.key_char {
+            Some(text) if !held.control && !held.alt && !held.platform => {
+                let before = self.buffer.clone();
+                self.replace_text_in_range(None, text, window, cx);
+                self.buffer != before
+            }
+            _ => false,
+        }
     }
 
     /// Draws the text in another colour, such as that of a failure.
@@ -248,8 +300,10 @@ impl TextField {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Otherwise GPUI would focus the field on its own.
+        // Otherwise GPUI would focus the field on its own, and what stands around
+        // it would report the same press once more.
         window.prevent_default();
+        cx.stop_propagation();
         let at = self.offset_at(event.position);
         match event.click_count {
             1 => self.buffer.place(at, event.modifiers.shift),
@@ -450,10 +504,10 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let (line, _) = self.layout.as_ref()?;
+        let (line, place) = self.layout.as_ref()?;
         let range = self.buffer.from_utf16(range);
         let x = |offset| {
-            let x = bounds.left() + line.x_for_index(self.buffer.to_shown(offset)) - self.scroll;
+            let x = place.left() + line.x_for_index(self.buffer.to_shown(offset)) - self.scroll;
             x.clamp(bounds.left(), bounds.right())
         };
         Some(Bounds::from_corners(
@@ -518,7 +572,8 @@ struct Drawn {
     line: ShapedLine,
     selection: Option<Bounds<Pixels>>,
     caret: Option<Bounds<Pixels>>,
-    scroll: Pixels,
+    /// Where the text begins; left of the field when it is scrolled.
+    start: Pixels,
 }
 
 impl Element for Line {
@@ -618,16 +673,22 @@ impl Element for Line {
             .max(caret - room);
         // An untouched field shows its beginning.
         let scroll = if focused { scroll } else { px(0.) };
-        let x = |offset| bounds.left() + line.x_for_index(offset) - scroll;
+        let start = bounds.left() - scroll
+            + if field.centred {
+                let width = if empty { line.width() } else { width };
+                ((room - width) / 2.).max(px(0.))
+            } else {
+                px(0.)
+            };
         let selection = (focused && !empty && !selected.is_empty()).then(|| {
             Bounds::from_corners(
-                point(x(selected.start), bounds.top()),
-                point(x(selected.end), bounds.bottom()),
+                point(start + line.x_for_index(selected.start), bounds.top()),
+                point(start + line.x_for_index(selected.end), bounds.bottom()),
             )
         });
         let caret = (focused && field.editable).then(|| {
             Bounds::new(
-                point(bounds.left() + caret - scroll, bounds.top()),
+                point(start + caret, bounds.top()),
                 size(CARET, bounds.size.height),
             )
         });
@@ -638,13 +699,15 @@ impl Element for Line {
             }
             field.was_focused = focused;
             field.scroll = scroll;
-            field.layout = Some((line.clone(), bounds));
+            let mut place = bounds;
+            place.origin.x = start + scroll;
+            field.layout = Some((line.clone(), place));
         });
         Drawn {
             line,
             selection,
             caret,
-            scroll,
+            start,
         }
     }
 
@@ -685,7 +748,7 @@ impl Element for Line {
             if let Some(selection) = drawn.selection {
                 window.paint_quad(fill(selection, colours.selection));
             }
-            let origin = bounds.origin - point(drawn.scroll, px(0.));
+            let origin = point(drawn.start, bounds.top());
             let height = window.line_height();
             // Fails only if a glyph cannot be drawn; the rest is still shown.
             let _ = drawn

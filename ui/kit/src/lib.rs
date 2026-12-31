@@ -7,24 +7,34 @@
 //!
 //! Everything is drawn from [`tokens`] and the icons generated from `design/`.
 
+pub mod address;
 pub mod assets;
 pub mod buffer;
 pub mod button;
 pub mod chip;
+pub mod choice;
 pub mod field_row;
 pub mod frame;
 pub mod head;
 mod icons;
+pub mod lines;
 pub mod list;
+pub mod page;
+pub mod question;
+pub mod ring;
 pub mod row;
 pub mod scroll;
 pub mod seam;
+pub mod sheet;
+pub mod slider;
 pub mod status;
+pub mod stepper;
 pub mod switch;
 pub mod tabs;
 pub mod text_field;
 pub mod theme;
 pub mod tip;
+pub mod toast;
 pub mod tokens;
 
 pub use icons::{Art, Icon, Sign, art, sign};

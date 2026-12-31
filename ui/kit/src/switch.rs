@@ -138,7 +138,8 @@ impl RenderOnce for Switch {
                         |knob, left| knob.left(px(left)),
                     ),
             );
-        let shape = if data.asleep {
+        // One with a letter stands over the list, where nothing is dashed.
+        let shape = if data.asleep && matches!(data.part, Part::Field(..)) {
             shape.border_dashed()
         } else {
             shape

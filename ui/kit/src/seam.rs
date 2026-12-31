@@ -7,12 +7,15 @@
 //! |---|---|
 //! | [`Event::Press`] | `Input::Press`; [`Part`] mirrors its `Target` |
 //! | [`Event::Point`] | `Input::Point`; mirrors `Pointed` |
+//! | [`Event::Grab`], then [`hand`] | `Input::DragStart`, `DragMove`, `DragEnd`; [`Grip`] mirrors its `Grip` |
 //! | [`KeyPress`] from [`keys`] | `Input::Key`; [`Key`] mirrors its `Key` |
+//! | [`alt`] | `Input::Alt` |
 //! | [`crate::text_field::TextFieldEvent`] | `Input::Typed`, `Input::Search`, `Input::Chosen` |
 //! | [`KeyAnswer`] | the reverse way: `Handled` |
 //!
-//! `kit-core` counts characters in code points and the kit in bytes; converting
-//! is part of the connection. Two rules belong to whoever connects them:
+//! The connection itself is the crate `frame`. `kit-core` counts characters in code
+//! points and the kit in bytes; converting is part of the connection. Two rules
+//! belong to whoever connects them:
 //!
 //! * Keys arrive only while something inside [`keys`] has GPUI's focus. When the
 //!   engine leaves a text field, focus the handle given to [`keys`], not nothing.
@@ -21,7 +24,11 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Div, FocusHandle, InteractiveElement as _, KeyDownEvent, Stateful, Window, div};
+use gpui::{
+    App, Bounds, DispatchPhase, Div, FocusHandle, HitboxBehavior, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Stateful, Styled as _, Window, canvas, div, px,
+};
 
 /// The caller's name for a command, a tab, a row, a field or an option.
 pub type Id = u32;
@@ -54,16 +61,69 @@ pub enum Spot {
     Less,
     /// On the plus sign.
     More,
+    /// On this part of an address, counted from 0.
+    Part(u32),
+}
+
+/// A line, a row of bits or a picture that is dragged on, where it lay when the
+/// hand took hold of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Track {
+    /// Where it is in the window.
+    pub bounds: Bounds<Pixels>,
+    /// It is a picture, which its owner reads by itself.
+    pub picture: bool,
+}
+
+/// The hand on a [`Track`], in whole pixels as `kit-core` counts them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Grip {
+    /// From the start of the line. May lie outside it.
+    pub x: i32,
+    /// The length of the line.
+    pub width: u32,
+    /// From the top.
+    pub y: i32,
+    /// How far above or below the line the hand is.
+    pub beyond: u32,
+    /// See [`Track::picture`].
+    pub picture: bool,
+}
+
+impl Track {
+    /// The hand at `at`, a place in the window.
+    pub fn grip(&self, at: Point<Pixels>) -> Grip {
+        let whole = |pixels: Pixels| f32::from(pixels).round() as i32;
+        let above = self.bounds.top() - at.y;
+        let below = at.y - self.bounds.bottom();
+        Grip {
+            x: whole(at.x - self.bounds.left()),
+            width: whole(self.bounds.size.width).max(0) as u32,
+            y: whole(at.y - self.bounds.top()),
+            beyond: whole(above.max(below)).max(0) as u32,
+            picture: self.picture,
+        }
+    }
 }
 
 /// What a component reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     /// The left button was pressed and released on it. Sleeping parts report
     /// too: the engine answers with the reason.
     Press(Part),
-    /// The pointer came onto a part, or left it.
-    Point(Option<Part>),
+    /// The pointer came onto a part, or left it. A part may lie on another one,
+    /// such as a button on a row; then the pointer is on both. GPUI does not tell
+    /// that the pointer has left something that is no longer drawn.
+    Point {
+        /// Which part.
+        part: Part,
+        /// Whether the pointer is on it now.
+        inside: bool,
+    },
+    /// The left button went down on the line or the picture of a field. What the
+    /// hand does next comes from [`hand`].
+    Grab(Id, Track, Point<Pixels>),
 }
 
 /// Who hears the events. Cheap to clone; every component takes one.
@@ -98,10 +158,81 @@ impl Reporter {
                 press.report(Event::Press(part), window, cx);
             })
             .on_hover(move |inside, window, cx| {
-                let part = inside.then_some(part);
-                point.report(Event::Point(part), window, cx);
+                let inside = *inside;
+                point.report(Event::Point { part, inside }, window, cx);
             })
     }
+
+    /// Something laid over a line or a picture that lets the hand take hold of it.
+    pub fn track(&self, id: Id, picture: bool) -> impl IntoElement + use<> {
+        let reporter = self.clone();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
+                let track = Track { bounds, picture };
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && event.button == MouseButton::Left
+                        && hitbox.is_hovered(window)
+                    {
+                        reporter.report(Event::Grab(id, track, event.position), window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+/// What the hand does while it holds something.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Hand {
+    /// It is here in the window.
+    Moved(Point<Pixels>),
+    /// The left button is up.
+    LetGo,
+}
+
+/// Follows the hand in all of the window after an [`Event::Grab`]. Give it to the
+/// window's root all the time, and ignore what it says while nothing is held. It
+/// hears of everything before the parts under the pointer do: a click that ends a
+/// drag comes after the drag's end.
+pub fn hand(listener: impl Fn(Hand, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    let listener = Rc::new(listener);
+    canvas(
+        |_, _, _| {},
+        move |_, (), window, _| {
+            let moved = listener.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    // Let go outside the window.
+                    let held = event.pressed_button == Some(MouseButton::Left);
+                    let hand = if held {
+                        Hand::Moved(event.position)
+                    } else {
+                        Hand::LetGo
+                    };
+                    moved(hand, window, cx);
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                    listener(Hand::LetGo, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size(px(0.))
+}
+
+/// Tells `listener` when Alt goes down or up. Modifiers come to the focused
+/// element, so this belongs on the area of [`keys`].
+pub fn alt(area: Div, listener: impl Fn(bool, &mut Window, &mut App) + 'static) -> Div {
+    area.on_modifiers_changed(move |event: &ModifiersChangedEvent, window, cx| {
+        listener(event.modifiers.alt, window, cx);
+    })
 }
 
 /// A key, named as `kit-core` names it.
@@ -194,15 +325,16 @@ pub enum KeyAnswer {
 }
 
 /// An area whose keys go to `listener` first, before any text field inside it.
-/// `focus` is what to focus while no text field is open.
+/// `focus` is what to focus while no text field is open. `KeyPress::from` names the
+/// key as the engine does.
 pub fn keys(
     focus: &FocusHandle,
-    listener: impl Fn(KeyPress, &mut Window, &mut App) -> KeyAnswer + 'static,
+    listener: impl Fn(&KeyDownEvent, &mut Window, &mut App) -> KeyAnswer + 'static,
 ) -> Div {
     div()
         .track_focus(focus)
         .capture_key_down(move |event, window, cx| {
-            if listener(event.into(), window, cx) == KeyAnswer::Used {
+            if listener(event, window, cx) == KeyAnswer::Used {
                 cx.stop_propagation();
             }
         })
@@ -210,7 +342,7 @@ pub fn keys(
 
 #[cfg(test)]
 mod tests {
-    use gpui::Keystroke;
+    use gpui::{Keystroke, point, size};
 
     use super::*;
 
@@ -222,6 +354,21 @@ mod tests {
             is_held: false,
             prefer_character_input: false,
         })
+    }
+
+    #[test]
+    fn a_grip_counts_from_the_line() {
+        let track = Track {
+            bounds: Bounds::new(point(px(100.), px(50.)), size(px(200.), px(16.))),
+            picture: false,
+        };
+        let grip = |x, y| {
+            let grip = track.grip(point(px(x), px(y)));
+            (grip.x, grip.width, grip.y, grip.beyond)
+        };
+        assert_eq!(grip(150.4, 60.), (50, 200, 10, 0));
+        assert_eq!(grip(90., 40.), (-10, 200, -10, 10));
+        assert_eq!(grip(400., 126.), (300, 200, 76, 60));
     }
 
     #[test]

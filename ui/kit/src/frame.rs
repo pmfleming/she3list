@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce,
-    Role, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Rgba, Role, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::status::{Status, StatusData};
@@ -38,8 +38,7 @@ struct Page {
 /// The shell. It fills the window it is in.
 #[derive(IntoElement)]
 pub struct Frame {
-    head: AnyElement,
-    list: AnyElement,
+    list: Option<(AnyElement, AnyElement)>,
     status: StatusData,
     page: Option<Page>,
     over: Option<AnyElement>,
@@ -49,10 +48,23 @@ impl Frame {
     /// `head` stands over the list, `status` under it.
     pub fn new(head: impl IntoElement, list: impl IntoElement, status: StatusData) -> Self {
         Self {
-            head: head.into_any_element(),
-            list: list.into_any_element(),
+            list: Some((head.into_any_element(), list.into_any_element())),
             status,
             page: None,
+            over: None,
+        }
+    }
+
+    /// A panel without a list: only `content`, with `status` under it.
+    pub fn alone(content: impl IntoElement, status: StatusData) -> Self {
+        let page = Page {
+            content: content.into_any_element(),
+            tabs: None,
+        };
+        Self {
+            list: None,
+            status,
+            page: Some(page),
             over: None,
         }
     }
@@ -69,7 +81,8 @@ impl Frame {
     }
 
     /// Something laid over everything, such as a question. Behind it nothing can
-    /// be pressed.
+    /// be pressed. The status line stays in the light: it says what the question
+    /// means.
     #[must_use]
     pub fn over(mut self, over: impl IntoElement) -> Self {
         self.over = Some(over.into_any_element());
@@ -77,21 +90,60 @@ impl Frame {
     }
 }
 
+/// The shade of a question: over everything but the status line, which is `width`
+/// wide at the lower left, or as wide as the panel.
+fn shade(corner: Pixels, width: Option<Pixels>, colour: Rgba) -> impl IntoElement {
+    let above = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom(size::BAND)
+        .rounded_t(corner)
+        .bg(colour);
+    let beside = width.map(|width| {
+        div()
+            .absolute()
+            .bottom_0()
+            .right_0()
+            .left(width)
+            .h(size::BAND)
+            .rounded_br(corner)
+            .bg(colour)
+    });
+    div().absolute().inset_0().child(above).children(beside)
+}
+
 impl RenderOnce for Frame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colours = palette(cx);
-        let page = self.page.filter(|_| has_room(window.viewport_size().width));
-        let alone = page.is_none();
         let corner = radius::CORNER - px(1.);
-        let column = div().flex().flex_col().h_full().min_h_0();
-        let list = column
-            .child(self.head)
-            .child(self.list)
-            .child(Status::new(self.status).rounded_right(alone));
-        let list = if alone {
-            list.flex_1().min_w_0()
+        let mut status = Some(self.status);
+        let mut page = self.page;
+        let list = match self.list {
+            Some((head, list)) => {
+                page = page.filter(|_| has_room(window.viewport_size().width));
+                let status = status.take().map(Status::new);
+                let alone = page.is_none();
+                let column = div().flex().flex_col().h_full().min_h_0();
+                let column = column
+                    .child(head)
+                    .child(list)
+                    .children(status.map(|status| status.rounded_right(alone)));
+                Some(if alone {
+                    column.flex_1().min_w_0()
+                } else {
+                    column.flex_none().w(size::LIST_WIDTH - px(2.))
+                })
+            }
+            None => None,
+        };
+        let beside = list.is_some();
+        // Where the status line is, for the shade of a question.
+        let status_width = if beside && page.is_some() {
+            Some(size::LIST_WIDTH - px(2.))
         } else {
-            list.flex_none().w(size::LIST_WIDTH - px(2.))
+            None
         };
         div()
             .id("frame")
@@ -105,9 +157,15 @@ impl RenderOnce for Frame {
             .border_1()
             .border_color(colours.frame)
             .bg(colours.window)
-            .child(list)
+            .children(list)
             .children(page.map(|page| {
-                div()
+                let place = div();
+                let place = if beside {
+                    place.border_l_1().border_color(colours.hairline)
+                } else {
+                    place
+                };
+                place
                     .debug_selector(|| "page".into())
                     .flex()
                     .flex_col()
@@ -115,8 +173,6 @@ impl RenderOnce for Frame {
                     .min_w_0()
                     .h_full()
                     .min_h_0()
-                    .border_l_1()
-                    .border_color(colours.hairline)
                     .child(
                         div()
                             .flex()
@@ -126,6 +182,7 @@ impl RenderOnce for Frame {
                             .child(page.content),
                     )
                     .children(page.tabs)
+                    .children(status.map(|status| Status::new(status).rounded_right(true)))
             }))
             .children(self.over.map(|over| {
                 div()
@@ -136,8 +193,7 @@ impl RenderOnce for Frame {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(corner)
-                    .bg(colours.scrim)
+                    .child(shade(corner, status_width, colours.scrim))
                     .child(over)
             }))
     }

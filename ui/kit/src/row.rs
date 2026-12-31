@@ -108,6 +108,9 @@ pub enum Chosen {
     Closed,
     /// Chosen; its page is open beside the list.
     Open,
+    /// Chosen, but the page beside the list is about something else, such as the
+    /// settings.
+    Aside,
 }
 
 /// Draws a [`RowData`]. The fill of the chosen row is drawn by the list, which
@@ -116,6 +119,8 @@ pub enum Chosen {
 pub struct Row {
     data: RowData,
     chosen: Chosen,
+    marked: bool,
+    ghost: bool,
     lit: bool,
     reporter: Reporter,
 }
@@ -126,9 +131,25 @@ impl Row {
         Self {
             data,
             chosen,
+            marked: false,
+            ghost: false,
             lit: false,
             reporter: reporter.clone(),
         }
+    }
+
+    /// The marker of the keyboard is on it.
+    #[must_use]
+    pub fn marked(mut self, marked: bool) -> Self {
+        self.marked = marked;
+        self
+    }
+
+    /// Only a shade of a row: everything is switched off, and nothing answers.
+    #[must_use]
+    pub fn ghost(mut self, ghost: bool) -> Self {
+        self.ghost = ghost;
+        self
     }
 
     /// Lights the keys of its buttons.
@@ -145,10 +166,13 @@ impl RenderOnce for Row {
         let Self {
             data,
             chosen,
+            marked,
+            ghost,
             lit,
             reporter,
         } = self;
         let is_chosen = chosen != Chosen::No;
+        let filled = matches!(chosen, Chosen::Open | Chosen::Closed);
         let id = data.id;
         let ground = Rgba {
             a: 1.,
@@ -182,7 +206,7 @@ impl RenderOnce for Row {
                     .size(size::LAMP)
                     .rounded_full()
                     .border_3()
-                    .border_color(if is_chosen { colours.chosen } else { ground })
+                    .border_color(if filled { colours.chosen } else { ground })
                     .bg(tone_colour(tone, colours))
             }))
             .children(data.tick.map(|picked| {
@@ -222,7 +246,7 @@ impl RenderOnce for Row {
                 .child(words)
         };
         let fact = match data.fact {
-            _ if is_chosen && !data.actions.is_empty() => None,
+            _ if filled && !data.actions.is_empty() => None,
             Fact::None => None,
             Fact::Text(text, tone) => Some(words(text, tone).into_any_element()),
             Fact::Level(level, text) => Some(
@@ -240,10 +264,10 @@ impl RenderOnce for Row {
                 Some(sign(name, size::SIGN_SMALL, tone_colour(tone, colours)).into_any_element())
             }
         };
-        let actions = if is_chosen { data.actions } else { Vec::new() };
-        let actions = actions
-            .into_iter()
-            .map(|action| Button::new(action, Place::Row, &reporter).lit(lit));
+        let actions = if filled { data.actions } else { Vec::new() };
+        let actions: Vec<_> = (actions.into_iter())
+            .map(|action| Button::new(action, Place::Row, &reporter).lit(lit))
+            .collect();
 
         let shape = div()
             .id(("row", id))
@@ -262,18 +286,25 @@ impl RenderOnce for Row {
             .pr(px(36.))
             .gap(space::ROW_GAP)
             .rounded(radius::CORNER)
-            .children((!is_chosen).then(|| {
+            .children((!filled).then(|| {
                 let picked = mix(colours.chosen, tokens::mix::PICKED, colours.row);
                 let fill = div().absolute().inset_0().rounded(radius::CORNER);
-                if data.tick == Some(true) {
+                if chosen == Chosen::Aside {
+                    fill.debug_selector(|| format!("chosen-row-{id}"))
+                        .border_2()
+                        .border_color(colours.chosen)
+                } else if data.tick == Some(true) {
                     fill.bg(picked)
+                } else if ghost {
+                    fill.bg(colours.row)
                 } else {
                     fill.bg(colours.row)
                         .group_hover("row", |style| style.bg(colours.control))
                 }
             }))
-            .children(is_chosen.then(|| {
+            .children(marked.then(|| {
                 div()
+                    .debug_selector(|| format!("marker-row-{id}"))
                     .absolute()
                     .left(px(5.))
                     .top((size::ROW - px(22.)) / 2.)
@@ -294,7 +325,7 @@ impl RenderOnce for Row {
                     .truncate()
                     .opacity(if data.quiet { 0.62 } else { 1. })
                     .text(if data.live { text::ROW_LIVE } else { text::ROW })
-                    .text_color(if is_chosen {
+                    .text_color(if filled {
                         colours.on_chosen
                     } else {
                         colours.ink
@@ -302,13 +333,15 @@ impl RenderOnce for Row {
                     .child(data.name),
             )
             .children(fact)
-            .child(div().flex().flex_none().gap(space::TIGHT).children(actions))
+            .children((!actions.is_empty()).then(|| {
+                div().flex().flex_none().gap(space::TIGHT).children(actions)
+            }))
             .children(match chosen {
-                Chosen::No => None,
+                Chosen::No | Chosen::Aside => None,
                 Chosen::Open => Some(
                     sign(Sign::Left, px(14.), colours.accent_over)
                         .absolute()
-                        .right(px(16.)),
+                        .right(px(17.)),
                 ),
                 Chosen::Closed => Some(
                     sign(Sign::Right, px(14.), colours.accent_over)
@@ -335,6 +368,9 @@ impl RenderOnce for Row {
                     Work::Running => line.child(wave(id, colours.accent)),
                 }
             }));
+        if ghost {
+            return shape.opacity(0.4);
+        }
         reporter.attach(shape, Part::Row(id))
     }
 }

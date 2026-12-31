@@ -1,12 +1,19 @@
 //! The status line: what just happened, what Enter does, which keys help.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Rgba, Role,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Rgba, Role,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, relative,
 };
 
-use crate::theme::{TextStyled as _, mix, palette};
-use crate::tokens::{self, radius, size, space, text};
+use crate::theme::{TextStyled as _, measure, mix, palette};
+use crate::tokens::{self, TextSpec, radius, size, space, text};
+
+/// The room between the parts of the line.
+const GAP: Pixels = space::ROW_GAP;
+/// The room between a key and what it does.
+const KEY_GAP: Pixels = px(5.);
+/// The right edge.
+const EDGE: Pixels = px(16.);
 
 /// How the line sounds. The same tones as `kit-core`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,14 +38,51 @@ pub enum Tone {
 pub struct StatusData {
     /// The sentence.
     pub text: SharedString,
+    /// So many bytes at its beginning stand out.
+    pub strong: usize,
+    /// The size of its letters and how wide they are, in percent, when the usual
+    /// ones do not fit. See [`sentence_fits`].
+    pub fit: Option<(TextSpec, u32)>,
     /// Its tone.
     pub tone: Tone,
-    /// What Enter does now.
-    pub enter: Option<SharedString>,
+    /// What Enter does now, and whether it can.
+    pub enter: Option<(SharedString, bool)>,
     /// Other keys and what they do.
     pub hints: Vec<(SharedString, SharedString)>,
     /// How much of a countdown is left, 0 to 1.
     pub left: Option<f32>,
+}
+
+/// How wide a key is with what it does.
+fn key_width(key: &str, does: &str, spec: TextSpec, window: &Window) -> Pixels {
+    let bold = TextSpec {
+        weight: text::HINT_KEY.weight,
+        ..spec
+    };
+    let does = match does {
+        "" => px(0.),
+        does => KEY_GAP + measure(does, spec, 100, window),
+    };
+    measure(key, bold, 100, window) + does
+}
+
+/// Whether `words` stand whole in the status line of a panel `width` wide, beside
+/// the keys of `data`, in these letters.
+pub fn sentence_fits(
+    words: &str,
+    (spec, stretch): (TextSpec, u32),
+    data: &StatusData,
+    width: Pixels,
+    window: &Window,
+) -> bool {
+    let hints = (data.hints.iter()).map(|(key, does)| key_width(key, does, text::HINT, window));
+    let enter = (data.enter.iter()).map(|(does, _)| key_width("Enter", does, text::STATUS, window));
+    let keys: Pixels = hints
+        .chain(enter)
+        .fold(px(0.), |all, width| all + GAP + width);
+    // The line around the panel, one on each side.
+    let room = width - px(2.) - space::PAGE - EDGE - keys;
+    measure(words, spec, stretch, window) <= room
 }
 
 /// Draws a [`StatusData`].
@@ -81,7 +125,12 @@ impl RenderOnce for Status {
             ),
             Tone::Warn => (
                 mix(colours.warn, tokens::mix::BAR_WARN, opaque),
-                colours.warn,
+                // Amber words belong to a countdown.
+                if data.left.is_some() {
+                    colours.warn
+                } else {
+                    colours.ink_soft
+                },
             ),
             Tone::Busy => (colours.card, colours.accent_over),
             Tone::Ok => (colours.card, colours.ok),
@@ -94,7 +143,7 @@ impl RenderOnce for Status {
             div()
                 .flex()
                 .flex_none()
-                .gap(px(5.))
+                .gap(KEY_GAP)
                 .text(spec)
                 .child(
                     div()
@@ -102,8 +151,12 @@ impl RenderOnce for Status {
                         .font_weight(gpui::FontWeight(text::HINT_KEY.weight))
                         .child(key),
                 )
-                .child(div().text_color(ink).child(does))
+                .children((!does.is_empty()).then(|| div().text_color(ink).child(does)))
         };
+        let (spec, stretch) = data.fit.unwrap_or((text::STATUS, 100));
+        let strong = data.text.get(..data.strong).unwrap_or_default().to_owned();
+        let rest = data.text.get(strong.len()..).unwrap_or_default().to_owned();
+        let selector = data.text.clone();
         div()
             .id("status")
             .debug_selector(|| "status".into())
@@ -115,8 +168,8 @@ impl RenderOnce for Status {
             .items_center()
             .h(size::BAND)
             .pl(space::PAGE)
-            .pr(px(16.))
-            .gap(space::ROW_GAP)
+            .pr(EDGE)
+            .gap(GAP)
             .rounded_bl(corner)
             .rounded_br(right)
             .border_t_1()
@@ -139,17 +192,31 @@ impl RenderOnce for Status {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text(text::STATUS)
+                    .debug_selector(|| format!("says-{selector}"))
+                    .text(spec)
+                    .stretch(stretch)
                     .text_color(ink)
-                    .child(data.text),
+                    .flex()
+                    .children((!strong.is_empty()).then(|| {
+                        div()
+                            .flex_none()
+                            .font_weight(gpui::FontWeight(600.))
+                            .text_color(colours.accent_over)
+                            .whitespace_nowrap()
+                            .child(strong)
+                    }))
+                    .child(div().min_w_0().truncate().child(rest)),
             )
             .children(
                 (data.hints.into_iter())
-                    .map(|(name, does)| key(name, does, colours.ink_faint, text::HINT)),
+                    .map(|(name, does)| key(name, does, colours.ink_soft, text::HINT)),
             )
             .children(
                 data.enter
-                    .map(|does| key("Enter".into(), does, colours.accent_over, text::STATUS)),
+                    .map(|(does, can)| {
+                        key("Enter".into(), does, colours.accent_over, text::STATUS)
+                            .opacity(if can { 1. } else { 0.45 })
+                    }),
             )
     }
 }
