@@ -190,13 +190,21 @@ impl Journal {
 /// report an operation that never ran. Unlike a permanent poison flag, one
 /// transient write failure (a full runtime directory, an interrupted rename)
 /// no longer disables durable launches until the compositor session restarts.
-#[derive(Default)]
 pub(super) struct LaunchJournal {
+    runtime_dir: Option<PathBuf>,
     loaded: Option<(PathBuf, Journal)>,
     dirty: bool,
 }
 
 impl LaunchJournal {
+    pub(super) fn in_directory(runtime_dir: Option<PathBuf>) -> Self {
+        Self {
+            runtime_dir,
+            loaded: None,
+            dirty: false,
+        }
+    }
+
     fn load(&mut self) -> Result<&mut Journal> {
         let loaded = match self.loaded.take() {
             Some(loaded) => loaded,
@@ -206,9 +214,9 @@ impl LaunchJournal {
                     .instance_signature()?
                     .context("compositor session required")?
                     .to_owned();
-                let root =
-                    std::env::var_os("XDG_RUNTIME_DIR").context("runtime directory required")?;
-                let path = PathBuf::from(root)
+                let root = self.runtime_dir.as_ref();
+                let path = root
+                    .context("runtime directory required")?
                     .join("app-daemon")
                     .join(format!("launches-{session}.json"));
                 let journal = Journal::read(&path, &session)?;
@@ -399,6 +407,7 @@ mod tests {
     fn journal(path: PathBuf) -> LaunchJournal {
         let loaded = Journal::read(&path, "test-session").unwrap();
         LaunchJournal {
+            runtime_dir: None,
             loaded: Some((path, loaded)),
             dirty: false,
         }

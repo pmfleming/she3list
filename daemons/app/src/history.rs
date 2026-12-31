@@ -11,7 +11,6 @@ use anyhow::Context;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures::executor::block_on;
 use serde::{Deserialize, Serialize};
-use shelllist_daemon_core::{XdgRoot, resolve_xdg_path};
 
 use crate::{
     metrics::{available_label, merge_label, rounded},
@@ -117,14 +116,16 @@ impl From<HistoryStore> for History {
 }
 
 impl History {
-    /// Open the default store, or disable history for this run.
-    pub fn open_default() -> Self {
-        Self::open_with(HistoryStore::open_default)
+    /// Open the store, or disable history for this run.
+    pub(crate) fn open(path: Option<&Path>) -> Self {
+        Self::open_with(|| {
+            HistoryStore::open(path.context("cannot resolve application history state directory")?)
+        })
     }
 
     #[cfg(test)]
     pub(crate) fn open_at(path: &Path) -> Self {
-        Self::open_with(|| HistoryStore::open(path))
+        Self::open(Some(path))
     }
 
     fn open_with(open: impl Fn() -> anyhow::Result<HistoryStore>) -> Self {
@@ -196,16 +197,6 @@ impl History {
 }
 
 impl HistoryStore {
-    pub fn open_default() -> anyhow::Result<Self> {
-        let path = resolve_xdg_path(
-            XdgRoot::State,
-            "app-daemon",
-            Path::new("resource-history-turso-v1.db"),
-        )
-        .context("cannot resolve application history state directory")?;
-        Self::open(&path)
-    }
-
     pub(crate) fn open(path: &Path) -> anyhow::Result<Self> {
         let mut store = Self {
             database: block_on(Database::open(path))?,

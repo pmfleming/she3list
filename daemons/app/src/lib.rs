@@ -1,9 +1,11 @@
+//! The app daemon as a library: [`run`] is the whole daemon, `main.rs` the program around it.
 pub mod api;
 mod autostart;
 #[cfg(feature = "benchmarks")]
 pub mod benchmarks;
 pub mod catalog;
 pub mod client;
+mod config;
 pub mod daemon;
 #[cfg(test)]
 mod frontend_contract;
@@ -21,3 +23,6 @@ pub mod service;
 pub mod settings;
 pub mod software;
 mod store_recovery;
+
+pub use config::Config;
+pub use daemon::run;

@@ -1,11 +1,11 @@
 //! In-process ingress through the same admitted service methods as D-Bus.
 use super::AppDaemon;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use app_api::{OBJECT_PATH, SOCKET};
 use shelllist_daemon_tokio::{
     JsonlListener, JsonlSocketConfig, SocketSession, TextJsonlService, TextService,
 };
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use zbus::object_server::InterfaceRef;
 
 /// Parameters reach `call_owned` as the client's text and its reply text is
@@ -63,11 +63,11 @@ mod qualification;
 
 pub(super) async fn listen(
     connection: zbus::Connection,
+    runtime_dir: Option<PathBuf>,
     stop: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR is required for the app socket"))?;
-    JsonlListener::bind(std::path::Path::new(&runtime), SOCKET)
+    let runtime_dir = runtime_dir.context("XDG_RUNTIME_DIR is required for the app socket")?;
+    JsonlListener::bind(&runtime_dir, SOCKET)
         .await?
         .serve(
             Arc::new(Service::new(&connection).await?),

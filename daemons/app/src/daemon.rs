@@ -15,6 +15,7 @@ use app_api::{
 };
 
 use crate::{
+    Config,
     api::{ApiService, unsupported_method},
     service::{ApplicationService, StateRevision},
 };
@@ -315,15 +316,15 @@ fn revision_changes(
     .filter_map(|(changed, stream, revision)| changed.then_some((stream, revision)))
 }
 
-pub async fn run() -> Result<()> {
-    // Register before publishing D-Bus readiness. A client may request shutdown
-    // while launch recovery is still running; retain that signal for cleanup
-    // instead of allowing the default SIGTERM action to kill the process.
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .context("listen for SIGTERM")?;
-    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-        .context("listen for SIGINT")?;
-    let applications = ApplicationService::new().await?;
+/// Runs until `stop` is ready and everything is put away, or until it fails: the bus or
+/// the socket cannot be had, or the compositor session is gone.
+///
+/// It answers on the bus before old launches are recovered, so `stop` must already be
+/// watching when it is passed in. Only one can run in a process: the connection to the
+/// compositor belongs to the process.
+pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
+    let runtime_dir = config.runtime_dir.clone();
+    let applications = ApplicationService::new(config).await?;
     let shutdown_applications = Arc::clone(&applications);
     let subscriptions = Arc::new(OwnedTaskRegistry::default());
     let daemon = AppDaemon {
@@ -344,17 +345,16 @@ pub async fn run() -> Result<()> {
         object_path = OBJECT_PATH,
         "app-daemon started"
     );
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let mut listener = tokio::spawn(socket::listen(connection.clone(), async {
-        let _ = stopped.await;
+    let (close, closed) = tokio::sync::oneshot::channel();
+    let mut listener = tokio::spawn(socket::listen(connection.clone(), runtime_dir, async {
+        let _ = closed.await;
     }));
     let (mut result, joined) = tokio::select! {
-        _ = terminate.recv() => (Ok(()), false),
-        _ = interrupt.recv() => (Ok(()), false),
+        () = stop => (Ok(()), false),
         error = shutdown_applications.compositor_failure() => (Err(error), false),
         result = &mut listener => (result.context("join app socket listener").and_then(|r| r), true),
     };
-    let _ = stop.send(());
+    let _ = close.send(());
     if !joined {
         result = result.and(
             listener

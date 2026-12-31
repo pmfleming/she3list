@@ -4,6 +4,8 @@ mod bridge;
 mod declarations;
 #[path = "session/extra.rs"]
 mod extra;
+#[path = "session/in_process.rs"]
+mod in_process;
 #[path = "session/ownership.rs"]
 mod ownership;
 #[path = "session/placement.rs"]

@@ -22,7 +22,6 @@ notify = "8"
 rustix = { version = "1", features = ["net", "fs", "process"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-schemars = "1.2.3"
 # Co-development invariant: every daemon uses the framework in this workspace.
 # Never vendor or revision-pin these crates; test changes across all consumers.
 app-api = { path = "../../api/app" }

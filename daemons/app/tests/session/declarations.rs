@@ -1,8 +1,25 @@
 use anyhow::{Context, Result};
-use app_api::{fixtures, methods::Method};
+use app_api::{
+    API, WireError, fixtures,
+    methods::{self, Method},
+    read_result, replies,
+};
 use serde_json::{Value, json};
 
-use super::support::{Session, raw_call};
+use super::support::Session;
+
+/// What a caller reads from a live reply, written again: nothing may be lost.
+fn again(method: Method, text: &str) -> Result<String, WireError> {
+    macro_rules! reply {
+        ($($name:ident)*) => {
+            match method {
+                $(Method::$name => methods::$name::reply(read_result::<methods::$name>(API, text)?),)*
+            }
+        };
+    }
+    let reply = reply!(Catalog Query Revision History EnergyOverview Refresh Execute OperationStatus UpdateSettings);
+    Ok(replies::success(reply).to_string())
+}
 
 #[tokio::test]
 async fn every_declared_method_reaches_its_typed_handler_on_the_private_bus() -> Result<()> {
@@ -58,7 +75,9 @@ async fn every_declared_method_reaches_its_typed_handler_on_the_private_bus() ->
         if method == Method::OperationStatus {
             params["operation_id"] = json!(operation_id);
         }
-        let response = raw_call(&proxy, name, &params.to_string()).await?;
+        let text: String = proxy.call("Call", &(name, params.to_string())).await?;
+        assert_eq!(again(method, &text)?, text, "{name}");
+        let response: Value = serde_json::from_str(&text)?;
         assert_eq!(response["protocol"], app_api::NAME);
         assert_eq!(response["version"], app_api::VERSION);
         assert_eq!(response["ok"], true, "{name}: {response}");

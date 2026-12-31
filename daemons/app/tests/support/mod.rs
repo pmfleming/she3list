@@ -22,7 +22,7 @@ use zbus::{Connection, Proxy, proxy::SignalStream};
 
 pub const DEADLINE: Duration = Duration::from_secs(20);
 
-mod private_bus;
+pub mod private_bus;
 
 pub struct Session {
     pub root: tempfile::TempDir,
@@ -50,18 +50,7 @@ impl Session {
         let root = tempfile::Builder::new()
             .prefix("ad-test-")
             .tempdir_in("/tmp")?;
-        for dir in [
-            "bin",
-            "data/applications",
-            "config",
-            "state",
-            "cache",
-            "run",
-            "empty",
-        ] {
-            fs::create_dir_all(root.path().join(dir))?;
-        }
-        fs::set_permissions(root.path().join("run"), fs::Permissions::from_mode(0o700))?;
+        directories(root.path())?;
         let shell = tool("sh")?;
         let sleeper = tool("sleep")?;
         executable(
@@ -122,38 +111,9 @@ impl Session {
         let mut command = Command::new(env!("CARGO_BIN_EXE_app-daemon"));
         command
             .arg("daemon")
-            .env_clear()
-            .env("DBUS_SESSION_BUS_ADDRESS", &address)
-            .env("DBUS_SYSTEM_BUS_ADDRESS", &address)
-            .env("HOME", root.path())
-            .env("PATH", root.path().join("bin"))
-            .env("XDG_DATA_DIRS", root.path().join("empty"))
-            .env(
-                "APP_DAEMON_UPDATE_WORKER",
-                "/nonexistent/fixture-update-worker",
-            )
-            .env("HYPRLAND_INSTANCE_SIGNATURE", "fixture")
-            // Preserve the legacy standalone-launch qualification as rollback
-            // coverage. workspace_journey exercises the coordinated Rust owner.
-            .env("SHELLLIST_TEMPORARY_WORKSPACES", "0")
-            .env("RUST_LOG", "error")
-            .env("TOKIO_WORKER_THREADS", daemon_workers.to_string())
             .stdout(Stdio::null())
             .kill_on_drop(true);
-        for (variable, dir) in [
-            ("XDG_DATA_HOME", "data"),
-            ("XDG_CONFIG_HOME", "config"),
-            ("XDG_STATE_HOME", "state"),
-            ("XDG_CACHE_HOME", "cache"),
-            ("XDG_RUNTIME_DIR", "run"),
-        ] {
-            command.env(variable, root.path().join(dir));
-        }
-        // Keep instrumented children in cargo-llvm-cov's collection directory
-        // without exposing the rest of the host environment to the fixture.
-        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-            command.env("LLVM_PROFILE_FILE", profile);
-        }
+        environment(&mut command, root.path(), &address, daemon_workers);
         let daemon = command.spawn()?;
         let session = Self {
             root,
@@ -286,6 +246,58 @@ impl Session {
     }
 }
 
+/// The folders that [`environment`] points to.
+pub fn directories(root: &Path) -> Result<()> {
+    for dir in [
+        "bin",
+        "data/applications",
+        "config",
+        "state",
+        "cache",
+        "run",
+        "empty",
+    ] {
+        fs::create_dir_all(root.join(dir))?;
+    }
+    fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+/// Gives the daemon the private bus, compositor and folders, and nothing of the host.
+pub fn environment(command: &mut Command, root: &Path, address: &str, daemon_workers: usize) {
+    command
+        .env_clear()
+        .env("DBUS_SESSION_BUS_ADDRESS", address)
+        .env("DBUS_SYSTEM_BUS_ADDRESS", address)
+        .env("HOME", root)
+        .env("PATH", root.join("bin"))
+        .env("XDG_DATA_DIRS", root.join("empty"))
+        .env(
+            "APP_DAEMON_UPDATE_WORKER",
+            "/nonexistent/fixture-update-worker",
+        )
+        .env("HYPRLAND_INSTANCE_SIGNATURE", "fixture")
+        // Preserve the legacy standalone-launch qualification as rollback
+        // coverage. workspace_journey exercises the coordinated Rust owner.
+        .env("SHELLLIST_TEMPORARY_WORKSPACES", "0")
+        .env("RUST_LOG", "error")
+        .env("TOKIO_WORKER_THREADS", daemon_workers.to_string());
+    for (variable, dir) in [
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_RUNTIME_DIR", "run"),
+    ] {
+        command.env(variable, root.join(dir));
+    }
+    // Keep instrumented children in cargo-llvm-cov's collection directory
+    // without exposing the rest of the host environment to the fixture.
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         for name in ["handoff.pid", "handoff-peer.pid", "direct.pid"] {
@@ -372,7 +384,7 @@ impl CompositorState {
     }
 }
 impl MockCompositor {
-    async fn start(root: &Path) -> Result<Self> {
+    pub async fn start(root: &Path) -> Result<Self> {
         let path = root.join("run/hypr/fixture");
         fs::create_dir_all(&path)?;
         let command = UnixListener::bind(path.join(".socket.sock"))?;
