@@ -209,6 +209,28 @@ fn turn(e: &mut Engine, now: u64, input: Input, draw: &dyn Fn(StateId) -> View) 
     }
 }
 
+/// The same, and the first time the panel is waited for, it does `acts` before it
+/// answers.
+fn turn_doing(
+    e: &mut Engine,
+    now: u64,
+    input: Input,
+    acts: Vec<Act>,
+    draw: &dyn Fn(StateId) -> View,
+) -> Vec<Effect> {
+    let out = e.handle(now, input);
+    assert_eq!(out.awaits, Awaits::Answer);
+    let mut told = out.effects;
+    for act in acts {
+        told.append(&mut e.handle(now, Input::Act(act)).effects);
+        while let Awaits::Drawing(state) = e.awaits() {
+            told.append(&mut e.handle(now, Input::Drawn(Box::new(draw(state)))).effects);
+        }
+    }
+    told.append(&mut turn(e, now, Input::Answered, draw));
+    told
+}
+
 fn start(panel: Panel, draw: &dyn Fn(StateId) -> View) -> Engine {
     let mut e = Engine::new(panel);
     turn(&mut e, 0, Input::Drawn(Box::new(draw(StateId(1)))), draw);
@@ -465,6 +487,210 @@ fn a_field_the_panel_opens_again_is_told() {
     assert!(e.edit().is_some() && !e.is_changed());
 }
 
+// ---- where nobody else keeps a draft, the panel hears of it ----
+
+/// A question that Escape leads out of, to a state.
+fn asks(esc: u32) -> Option<Question> {
+    Some(Question {
+        says: NAME,
+        esc: Goto::State(StateId(esc)),
+        firm: None,
+    })
+}
+
+/// A command takes a draft along to a question. Before it answers, the panel
+/// opens another field and changes that. Only one of the two can wait behind the
+/// question: the first does, and the panel hears of the other.
+#[test]
+fn a_draft_opened_on_the_way_to_a_question_is_told() {
+    const OTHER: FieldId = FieldId(6);
+    let draw = |state: StateId| {
+        let mut view = empty();
+        if state.0 == 1 {
+            let other = Field {
+                id: OTHER,
+                ..words()
+            };
+            view.fields = vec![words(), other];
+            view.commands = vec![leads_to(2)];
+        } else {
+            view.question = asks(1);
+        }
+        view
+    };
+    let mut e = start(panel(false, false), &draw);
+    type_b(&mut e, 1, &draw);
+    let acts = vec![
+        Act::Edit(OTHER, true),
+        Act::Put(OTHER, Value::Words(vec![67])),
+    ];
+    let told = turn_doing(&mut e, 2, command(), acts, &draw);
+    assert_eq!(e.state(), StateId(2));
+    assert_eq!(waiting(&e), Some((FIELD, Value::Words(vec![66]))));
+    assert!(told.contains(&Effect::DraftLost(OTHER)));
+    assert!(!told.contains(&Effect::DraftLost(FIELD)));
+}
+
+/// The panel looks again while a field of "nothing found" is edited. The list is
+/// drawn first, now with a question over it, and as nothing is found there
+/// either, "nothing found" comes back. The marker was in the search by then, so
+/// it goes back there, and the draft has no place left.
+#[test]
+fn a_draft_that_a_question_gives_back_to_the_search_is_told() {
+    let asked = Cell::new(false);
+    let draw = |state: StateId| {
+        let mut view = empty();
+        view.search = Some(SearchBox {
+            asleep: false,
+            text: vec![],
+        });
+        if state.0 == 2 {
+            view.fields = vec![words()];
+        } else {
+            view.rows = vec![row(1)];
+            view.question = if asked.get() { asks(2) } else { None };
+        }
+        view
+    };
+    let mut finds_nothing = panel(false, false);
+    finds_nothing.nothing = Some(StateId(2));
+    let mut e = start(finds_nothing, &draw);
+    let looked_for = Input::Search {
+        text: vec![90],
+        folded: vec![90],
+        chosen: END,
+    };
+    turn(&mut e, 1, looked_for, &draw);
+    assert_eq!(e.state(), StateId(2));
+    type_b(&mut e, 2, &draw);
+    asked.set(true);
+    let told = turn(&mut e, 3, Input::Act(Act::Again), &draw);
+    assert_eq!((e.state(), e.asks()), (StateId(2), false));
+    assert_eq!((e.focus(), e.edit().is_some()), (Focus::Search, false));
+    assert_eq!(waiting(&e), None);
+    assert!(told.contains(&Effect::DraftLost(FIELD)));
+}
+
+/// State 1 has the field, 2 is the settings. Both have the button for them and a
+/// command that does its work where it stands.
+fn with_settings(state: StateId) -> View {
+    let mut view = empty();
+    let button = Command {
+        id: CommandId(8),
+        role: Role::Settings,
+        goto: None,
+        ..leads_to(1)
+    };
+    let works = Command {
+        goto: None,
+        ..leads_to(1)
+    };
+    view.commands = vec![button, works];
+    if state.0 == 1 {
+        view.fields = vec![words()];
+    }
+    view
+}
+
+/// A draft of state 1 waits behind the settings.
+fn behind_the_settings(draw: &dyn Fn(StateId) -> View) -> Engine {
+    let mut panel = panel(false, false);
+    panel.states[1].settings = true;
+    let mut e = start(panel, draw);
+    type_b(&mut e, 1, draw);
+    turn(&mut e, 1, Input::Act(Act::Settings(None)), draw);
+    assert_eq!(e.state(), StateId(2));
+    assert_eq!(waiting(&e), Some((FIELD, Value::Words(vec![66]))));
+    e
+}
+
+/// The settings are closed over a drawing that now asks something and has a
+/// field of its own open. There is no bar to say it in, so the panel hears.
+#[test]
+fn a_draft_behind_the_settings_that_finds_a_question_is_told() {
+    let asked = Cell::new(false);
+    let draw = |state: StateId| {
+        let mut view = with_settings(state);
+        if state.0 == 1 && asked.get() {
+            view.question = asks(1);
+            view.fields = vec![Field {
+                id: FieldId(6),
+                zone: Zone::Question,
+                ..words()
+            }];
+        }
+        view
+    };
+    let mut e = behind_the_settings(&draw);
+    asked.set(true);
+    let told = turn(&mut e, 2, Input::Act(Act::Settings(None)), &draw);
+    assert_eq!((e.state(), e.field_id()), (StateId(1), Some(FieldId(6))));
+    assert!(e.edit().is_some());
+    assert_eq!(waiting(&e), None);
+    assert!(told.contains(&Effect::DraftLost(FIELD)));
+}
+
+/// A command in the settings makes the panel close them, and the field is gone
+/// there. The bar says that it was left unchanged, and that is enough. But if
+/// the panel says something else in the same breath, nobody can read it.
+#[test]
+fn a_word_about_a_draft_that_is_covered_at_once_is_told() {
+    let gone = Cell::new(false);
+    let draw = |state: StateId| {
+        let mut view = with_settings(state);
+        if gone.get() {
+            view.fields = vec![];
+        }
+        view
+    };
+    for covered in [false, true] {
+        gone.set(false);
+        let mut e = behind_the_settings(&draw);
+        gone.set(true);
+        let mut acts = vec![Act::Settings(None)];
+        if covered {
+            acts.push(Act::Say(Say::Copied, Tone::Ok, None));
+        }
+        let told = turn_doing(&mut e, 2, command(), acts, &draw);
+        assert_eq!((e.state(), waiting(&e)), (StateId(1), None));
+        let said = e.message().map(|w| w.say.clone());
+        assert_eq!(said == Some(Say::Unchanged(NAME)), !covered);
+        assert_eq!(told.contains(&Effect::DraftLost(FIELD)), covered);
+    }
+}
+
+/// The same when a countdown in the settings runs out and the clock comes so
+/// late that the message is over before anybody could read it.
+#[test]
+fn a_word_about_a_draft_that_is_over_at_once_is_told() {
+    let gone = Cell::new(false);
+    let draw = |state: StateId| {
+        let mut view = with_settings(state);
+        if gone.get() {
+            view.fields = vec![];
+        }
+        if state.0 == 2 {
+            view.countdown = Some(Countdown {
+                seconds: 1,
+                in_bar: false,
+            });
+        }
+        view
+    };
+    let mut e = behind_the_settings(&draw);
+    gone.set(true);
+    let told = turn_doing(
+        &mut e,
+        60_000,
+        Input::Tick,
+        vec![Act::Settings(None)],
+        &draw,
+    );
+    assert_eq!((e.state(), waiting(&e)), (StateId(1), None));
+    assert_eq!(e.message(), None);
+    assert!(told.contains(&Effect::DraftLost(FIELD)));
+}
+
 // ---- the marker goes on when the search falls asleep ----
 
 /// A command leads to the same state, and there the search box now sleeps. The
@@ -561,6 +787,29 @@ fn a_countdown_starts_when_the_one_before_it_ran_out() {
             turn(&mut e, *now, Input::Tick, &draw);
         }
         assert_eq!((e.state(), e.seconds_left()), (StateId(2), Some(98)));
+        all.push(e);
+    }
+    assert!(all.iter().all(|e| Some(e) == all.first()));
+}
+
+/// What is due at the same moment as a second comes before it, also if the
+/// clock comes late and several seconds are counted at once: the message that
+/// ends with the countdown is gone when the panel hears that time is up.
+#[test]
+fn what_is_due_with_a_second_comes_first() {
+    let draw = |_| counts(2, 1);
+    let mut all = vec![];
+    for pieces in [&[5000][..], &[1999, 5000], &[1000, 1999, 5000]] {
+        let mut e = start(panel(false, false), &draw);
+        let say = Act::Say(Say::Copied, Tone::Why, Some(2000));
+        turn(&mut e, 0, Input::Act(say), &draw);
+        assert!(e.message().is_some());
+        let mut told = vec![];
+        for now in pieces {
+            told.append(&mut e.handle(*now, Input::Tick).effects);
+        }
+        assert_eq!(told, [Effect::TimeUp]);
+        assert_eq!((e.awaits(), e.message()), (Awaits::Answer, None));
         all.push(e);
     }
     assert!(all.iter().all(|e| Some(e) == all.first()));
