@@ -302,14 +302,14 @@ be set, and can go back.
 
 ## 4. What the panel promises
 
-Each has a test of the same name in `core/tests/promises.rs`; those marked P are also
+Each is named by its test in `core/tests/promises.rs`; those marked P are also
 tried on random input in `core/tests/chance.rs`. Those marked D are about the drawing and
 are tested in `src/wave.rs`, `src/land.rs` and `ui/kit/src/chart`, without a window.
 
 | Name | Promise | |
 |---|---|---|
 | `time.clock.minute` | A shown time is the minute of the clock that was given, plus the city's offset. | P |
-| `time.clock.wake` | The panel wakes when the shown minute changes, and not before. | P |
+| `time.clock.wake` | The panel wakes when the shown minute changes or something is due, and never again for the same thing. | P |
 | `time.clock.sure` | No time is shown for a city after its clock has changed. | P |
 | `time.date.right` | The date and the weekday are right, on every day of four hundred years. | P |
 | `time.move.range` | The moved time lies after now, at most 24 hours ahead, and before the chosen city's clock changes. | P |
@@ -338,6 +338,7 @@ are tested in `src/wave.rs`, `src/land.rs` and `ui/kit/src/chart`, without a win
 | `chart.line.true` | The line of a chart passes through its points and stays between them. | D P |
 | `chart.scale.back` | A place on a scale leads back to its value. | D P |
 | `chart.names.apart` | No two numbers on a chart touch. | D P |
+| `chart.fits` | On a low screen the picture is shown whole, smaller, and is never larger than it was drawn. | D P |
 | `time.names.apart` | No name of a city touches another, or a pole. | D P |
 
 ## 5. Questions for the owner
@@ -358,3 +359,9 @@ are tested in `src/wave.rs`, `src/land.rs` and `ui/kit/src/chart`, without a win
    six hours without a network only 18 are left.
 6. **Is a found place worth its weather?** It has none before it is saved. The daemon
    could read a forecast for a place that is only looked at.
+7. **What on a low screen?** With 720 pixels in height the design's picture does not fit.
+   The panel shows it whole and a quarter smaller. The other way is a picture of another
+   shape, which would have to be drawn.
+8. **Who drew the design's weather signs?** They are used here as the design has them, and
+   it does not say. Please confirm it before the repository is published, together with
+   the others in `design/README.md`.
