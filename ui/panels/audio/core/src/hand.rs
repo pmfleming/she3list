@@ -678,7 +678,11 @@ impl Model {
             _ => hand.was,
         };
         let held = hand.typed.unwrap_or(settable(hand.level));
-        if settable(level) != held {
+        if hand.typed.is_some() && settable(level) == settable(hand.level) {
+            // Back from where it waited: nothing was heard, and nothing changes.
+            let typed = None;
+            self.hand = Some(Hand { typed, ..hand });
+        } else if settable(level) != held {
             if let Some(why) = self.why_not(Wish::Level, hand.id) {
                 turn.say(Word::Why(why));
                 return turn;

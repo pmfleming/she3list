@@ -220,6 +220,20 @@ fn a_leap_upwards_waits_for_enter() {
     assert_eq!((m.hand.unwrap().typed, m.is_leap()), (Some(90), true));
 }
 
+/// `audio.level.leap`: what waited and was pulled back has changed nothing, not even a mute.
+#[test]
+fn a_leap_that_is_pulled_back_leaves_the_mute() {
+    let quiet = |it: &mut Told| (it.level, it.muted) = (Some(10), Some(true));
+    for back in [None, on(10)] {
+        let mut m = panel_of(with(room(), "Box", quiet));
+        m.take(at(0));
+        m.grab(at(1), on(80));
+        assert!(m.is_leap());
+        assert_eq!(m.drag(at(2), back), Turn::nothing());
+        assert_eq!((in_hand(&m), keep(&mut m)), (10, Turn::nothing()));
+    }
+}
+
 /// `audio.level.leap`: a key that is held does not run away from a slow daemon.
 #[test]
 fn steps_wait_for_the_daemon() {
@@ -455,7 +469,7 @@ fn a_pull_reaches_both_ends() {
     for (from, to) in [(60, 65), (60, 55), (98, 100), (2, 0)] {
         let mut m = panel_of(with(room(), "Box", |it| it.level = Some(from)));
         m.take(at(0));
-        assert_eq!(level_of(&m.grab(at(0), on(to))), to as u32);
+        assert_eq!(level_of(&m.grab(at(0), on(to))), to);
     }
 }
 
