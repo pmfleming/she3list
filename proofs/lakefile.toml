@@ -1,6 +1,6 @@
 name = "she3list-proofs"
 version = "0.1.0"
-defaultTargets = ["FocusSample", "UndoSample", "KitCore"]
+defaultTargets = ["FocusSample", "KitCore", "StoreLogic", "UndoSample"]
 
 # The pinned toolchain supplies a compiled copy of this package and of
 # everything it depends on, through `.lake/package-overrides.json`. The address
@@ -25,3 +25,7 @@ globs = ["UndoSample.+"]
 [[lean_lib]]
 name = "KitCore"
 globs = ["KitCore.+"]
+
+[[lean_lib]]
+name = "StoreLogic"
+globs = ["StoreLogic.+"]
