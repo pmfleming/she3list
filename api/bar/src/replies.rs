@@ -155,7 +155,8 @@ pub fn read_snapshot(reply: &str) -> Result<Option<Snapshot>, WireError> {
     read_body::<Body>(API, reply).map(|body| body.snapshot)
 }
 
-/// Puts the published states beside a reply whose body has a field called like them.
+/// Puts the published states beside a reply whose body has a field called like them. The
+/// keys stay sorted.
 /// `project` is [`crate::publication::project`] of the state of a stream.
 pub fn attach_snapshot(reply: &mut Value, project: impl Fn(&'static Stream) -> Value) {
     let body = &reply["data"];
@@ -166,5 +167,6 @@ pub fn attach_snapshot(reply: &mut Value, project: impl Fn(&'static Stream) -> V
     let states = by_key(states.map(|stream| (stream, project(stream))));
     if !states.is_empty() {
         reply["data"]["snapshot"] = states.into();
+        reply.sort_all_objects();
     }
 }

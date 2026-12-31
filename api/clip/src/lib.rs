@@ -208,7 +208,7 @@ pub fn registry() -> Value {
     let mut registry = json!({
         "protocol": NAME,
         "version": VERSION,
-        "methods": methods::Method::ALL.iter().map(|method| methods::registry_entry(*method)).collect::<Vec<_>>(),
+        "methods": methods::Method::ALL.iter().map(|method| method.registry_entry()).collect::<Vec<_>>(),
         "streams": STREAMS.iter().map(|name| events::registry(name)).collect::<Vec<_>>(),
     });
     registry.sort_all_objects();

@@ -146,6 +146,13 @@ fn an_older_caller_reads_a_newer_daemon() -> Result<(), WireError> {
 }
 
 /// What a caller writes is what the daemon reads.
+/// The table and the crate name the same socket.
+#[test]
+fn the_methods_are_tied_to_the_clip_daemon() {
+    assert_eq!(methods::SOCKETS, [clip_api::SOCKET]);
+    assert_eq!(clip_api::SOCKET, "clip-daemon");
+}
+
 #[test]
 fn the_example_of_every_method_is_a_call() -> Result<(), WireError> {
     fn call<C: Call>(params: Value) -> Result<(), WireError>
@@ -205,6 +212,17 @@ fn the_registry_is_the_frozen_one_and_sorted() {
 }
 
 /// The example is older than `snapshot_revision`, which every daemon of this version has.
+/// There is one entry of a method, whoever asks for it.
+#[test]
+fn a_method_gives_the_entry_that_the_registry_has() {
+    let registry = clip_api::registry();
+    let published = registry["methods"].as_array().unwrap();
+    assert_eq!(published.len(), Method::ALL.len());
+    for (method, published) in Method::ALL.iter().zip(published) {
+        assert_eq!(method.registry_entry(), *published, "{}", method.name());
+    }
+}
+
 #[test]
 fn the_page_of_the_contract_is_a_page() -> serde_json::Result<()> {
     let mut example = contract()["history_example"].take();

@@ -154,24 +154,9 @@ impl ApiService {
 
     /// Serves a method as `owner`; methods owned elsewhere are unsupported.
     async fn dispatch_for(&self, owner: Component, method: &str, params: Value) -> Value {
-        let response = match (method, owner) {
-            ("bar.snapshot", _) => self.snapshot(params).await,
-            (_, Component::Bar) => self.route_bar(method, params).await,
-            (_, Component::Power) => self.route_power(method, params).await,
-            (_, Component::Compositor) => self.route_compositor(method, params).await,
-            (_, Component::Activity) => match self.activity.as_ref() {
-                Some(activity) if Component::method_owner(method) == Component::Activity => {
-                    activity.dispatch(method, params).await
-                }
-                _ => unsupported_method(method),
-            },
-            (_, Component::Notifications) => {
-                if Component::method_owner(method) == Component::Notifications {
-                    self.notifications.dispatch(method, params).await
-                } else {
-                    unsupported_method(method)
-                }
-            }
+        let response = match Route::find(owner, method) {
+            Some(route) => self.answer(route, method, params).await,
+            None => unsupported_method(method),
         };
         // Cached projections already captured health + publication atomically.
         // Never overlay a later failure onto an older stamped read.
@@ -196,52 +181,70 @@ impl ApiService {
         self.dispatch_for(Component::Power, method, params).await
     }
 
-    async fn route_bar(&self, method: &str, params: Value) -> Value {
-        match method {
-            method if status::Method::parse(method).is_some() => {
-                answer!(status, &self.effects, method, params)
-            }
-            "updates.refresh" => self.effects.updates_refresh().await,
-            "updates.getOverview"
-            | "updates.readLog"
-            | "updates.queryHistory"
-            | "updates.listGenerations"
-            | "updates.getGeneration"
-            | "updates.getPackagePolicy"
-            | "updates.setPackagePolicy"
-            | "updates.runAction" => updates::dispatch(method, params).await,
-            _ => unsupported_method(method),
-        }
-    }
-
-    async fn route_power(&self, method: &str, params: Value) -> Value {
-        match method {
-            method if power::battery::Method::parse(method).is_some() => {
-                answer!(power::battery, &self.battery, method, params)
-            }
-            method if power::profile::Method::parse(method).is_some() => {
-                answer!(power::profile, &self.effects, method, params)
-            }
-            method if power::sleep::Method::parse(method).is_some() => {
+    async fn answer(&self, route: Route, method: &str, params: Value) -> Value {
+        match route {
+            Route::Snapshot => self.snapshot(params).await,
+            Route::Status => answer!(status, &self.effects, method, params),
+            Route::RefreshUpdates => self.effects.updates_refresh().await,
+            Route::Updates => updates::dispatch(method, params).await,
+            Route::Battery => answer!(power::battery, &self.battery, method, params),
+            Route::PowerProfile => answer!(power::profile, &self.effects, method, params),
+            Route::Sleep => {
                 answer!(power::sleep, &sleep::SleepApi(&self.state), method, params)
             }
-            _ => unsupported_method(method),
-        }
-    }
-
-    async fn route_compositor(&self, method: &str, params: Value) -> Value {
-        match method {
-            "workspace.focus" => self.effects.focus_workspace(params).await,
-            method if method.starts_with("workspace.") => {
+            Route::FocusWorkspace => self.effects.focus_workspace(params).await,
+            Route::Workspace => {
                 self.state
                     .workspace_lifecycle
                     .dispatch(method, params)
                     .await
             }
-            method if displays::Method::parse(method).is_some() => {
-                display::answer(&self.state, method, params).await
-            }
-            _ => unsupported_method(method),
+            Route::Displays => display::answer(&self.state, method, params).await,
+            Route::Activity => match self.activity.as_ref() {
+                Some(activity) => activity.dispatch(method, params).await,
+                None => unsupported_method(method),
+            },
+            Route::Notifications => self.notifications.dispatch(method, params).await,
         }
+    }
+}
+
+/// Who serves a method inside a daemon.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Route {
+    Snapshot,
+    Status,
+    RefreshUpdates,
+    Updates,
+    Battery,
+    PowerProfile,
+    Sleep,
+    FocusWorkspace,
+    Workspace,
+    Displays,
+    Activity,
+    Notifications,
+}
+
+impl Route {
+    /// `None` for what the daemon `owner` does not answer. This only looks: a method
+    /// without parameters acts whenever it is sent, so a test must not send it.
+    pub(crate) fn find(owner: Component, method: &str) -> Option<Self> {
+        let is = |table: &[&str]| table.contains(&method);
+        Some(match owner {
+            _ if method == "bar.snapshot" => Self::Snapshot,
+            Component::Bar if is(status::METHODS) => Self::Status,
+            Component::Bar if method == "updates.refresh" => Self::RefreshUpdates,
+            Component::Bar if is(updates::METHODS) => Self::Updates,
+            Component::Power if is(power::battery::METHODS) => Self::Battery,
+            Component::Power if is(power::profile::METHODS) => Self::PowerProfile,
+            Component::Power if is(power::sleep::METHODS) => Self::Sleep,
+            Component::Compositor if method == "workspace.focus" => Self::FocusWorkspace,
+            Component::Compositor if method.starts_with("workspace.") => Self::Workspace,
+            Component::Compositor if is(displays::METHODS) => Self::Displays,
+            Component::Activity if is(bar_api::activity::METHODS) => Self::Activity,
+            Component::Notifications if is(bar_api::notifications::METHODS) => Self::Notifications,
+            _ => return None,
+        })
     }
 }

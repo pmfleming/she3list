@@ -7,10 +7,10 @@
 //! ```no_run
 //! use std::time::Duration;
 //! use app_api::{AppDaemon, events::Event, methods::Revision, stream};
-//! use client::{Client, Options, Update, session_socket};
+//! use client::{Client, Options, Update};
 //!
 //! # async fn example(spawn: impl Fn(futures::future::BoxFuture<'static, ()>)) -> Option<()> {
-//! let (client, work) = Client::new(Options::new(AppDaemon, session_socket(AppDaemon)?));
+//! let (client, work) = Client::new(Options::session(AppDaemon)?);
 //! // On any executor. Dropping it ends the client.
 //! spawn(Box::pin(work));
 //!
@@ -163,7 +163,15 @@ pub struct Options<T> {
 }
 
 impl<T: Target> Options<T> {
-    /// `daemon` is the type of the daemon in its `api` crate, such as `app_api::AppDaemon`.
+    /// The daemon of this session. `daemon` is its type in its `api` crate, such as
+    /// `app_api::AppDaemon`. `None` without `XDG_RUNTIME_DIR`.
+    #[must_use]
+    pub fn session(daemon: T) -> Option<Self> {
+        Some(Self::new(daemon, session_socket(daemon)?))
+    }
+
+    /// A daemon that listens somewhere else, as in tests. For the one of the session,
+    /// [`Options::session`] takes the socket from the type, so that the two always fit.
     #[must_use]
     pub fn new(_daemon: T, socket: impl Into<PathBuf>) -> Self {
         Self {
@@ -404,5 +412,19 @@ impl Stream for Presences {
 impl Drop for Presences {
     fn drop(&mut self) {
         self.handle.0.unwatch(self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Options, session_socket};
+    use clip_api::ClipDaemon;
+
+    /// Without a session there is no path, and then no client either.
+    #[test]
+    fn the_daemon_alone_says_where_its_socket_is() {
+        let socket = Options::session(ClipDaemon).map(|options| options.socket);
+        assert_eq!(socket, session_socket(ClipDaemon));
+        assert!(socket.is_none_or(|it| it.ends_with("clip-daemon.sock")));
     }
 }

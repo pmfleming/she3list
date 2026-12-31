@@ -51,7 +51,7 @@ fn entry(edge: Option<u32>) -> EntryParams {
 
 shelllist_daemon_core::declare_api! {
     daemons: [crate::ClipDaemon];
-    reply: Reply;
+    reply: Reply, published: published;
     SessionBegin {
         name: "clipboard.session.begin", params: Value, result: Session, handler: session_begin,
         reply: |session| Reply::Session { session }, response_key: "session",
@@ -187,9 +187,8 @@ shelllist_daemon_core::declare_api! {
     }
 }
 
-/// A method in the frozen contract of clip.
-pub(crate) fn registry_entry(method: Method) -> Value {
-    let mut entry = method.registry_entry();
+/// The entry of a method in the frozen contract of clip.
+fn published(method: Method, mut entry: Value) -> Value {
     if let Some(entry) = entry.as_object_mut() {
         // There, a method without a stream says so.
         entry.entry("stream").or_insert(Value::Null);
