@@ -47,6 +47,17 @@ enum Leave {
     Recover(String),
 }
 
+impl Leave {
+    /// What the namespaces are told meanwhile.
+    fn explained(&self) -> (Waiting, &str) {
+        match self {
+            Self::Stop => (Waiting::Unavailable, "the store was shut down"),
+            Self::Reopen(detail) => (Waiting::Reopening, detail),
+            Self::Recover(detail) => (Waiting::Recovery, detail),
+        }
+    }
+}
+
 /// How a transaction ended.
 enum End {
     Committed,
@@ -71,10 +82,7 @@ struct Undo {
 
 impl From<EngineError> for Undo {
     fn from(error: EngineError) -> Self {
-        let damage = match &error {
-            EngineError::Unreadable(message) => Some(message.clone()),
-            _ => None,
-        };
+        let damage = error.alarm();
         Self {
             error: error.into(),
             damage,
@@ -140,10 +148,14 @@ impl Writer {
             let ran = catch_unwind(AssertUnwindSafe(|| self.session()));
             let (pause, waiting, detail) = match ran.unwrap_or_else(|_| self.collapse()) {
                 Ok(Leave::Stop) => break,
-                Ok(Leave::Reopen(detail)) => (Duration::ZERO, Waiting::Reopening, detail),
-                Ok(Leave::Recover(detail)) => {
+                Ok(leave) => {
+                    let (waiting, detail) = leave.explained();
                     // Others need a moment to see the marker as well.
-                    (Duration::from_millis(50), Waiting::Recovery, detail)
+                    let pause = match waiting {
+                        Waiting::Recovery => Duration::from_millis(50),
+                        _ => Duration::ZERO,
+                    };
+                    (pause, waiting, detail.to_owned())
                 }
                 Err(failure) => (config.retry, failure.waiting, failure.detail),
             };
@@ -170,10 +182,10 @@ impl Writer {
             self.shared
                 .event(index, Event::UncertainWrite, "the writer failed");
         }
-        Err(session::NotOpened {
-            waiting: Waiting::Unavailable,
-            detail: "the writer failed and is starting again".into(),
-        })
+        Err(session::NotOpened::new(
+            Waiting::Unavailable,
+            "the writer failed and is starting again",
+        ))
     }
 
     /// From opening the database to closing it.
@@ -181,12 +193,16 @@ impl Writer {
         let shared = Arc::clone(&self.shared);
         let config = &shared.config;
         if suspect(self.false_alarms, FALSE_ALARMS) == Suspicion::GiveUp {
-            return Err(session::NotOpened {
-                waiting: Waiting::Unavailable,
-                detail: "this process keeps finding damage that a check does not confirm".into(),
-            });
+            return Err(session::NotOpened::new(
+                Waiting::Unavailable,
+                "this process keeps finding damage that a check does not confirm",
+            ));
         }
-        let opened = session::open(config, &shared.layout, || shared.stopping())?;
+        let opened = session::open(config, &shared.layout, || shared.stopping());
+        if opened.as_ref().is_err_and(|refused| refused.alarmed) {
+            self.suspected = session::identity(&shared.layout.main()).ok();
+        }
+        let mut opened = opened?;
         // The same file again means the check found nothing wrong with it.
         if let Some(suspected) = self.suspected.take() {
             self.false_alarms = if suspected == opened.file {
@@ -197,12 +213,15 @@ impl Writer {
         }
         let connection = {
             let _reading = turns::reading(&shared.layout, config.busy_wait)?;
-            let connection = opened.database.connect()?;
+            let connection = opened.connections.pop().ok_or_else(|| {
+                EngineError::Other("the database was opened without connections".into())
+            })?;
             engine::configure_writer(&connection, config.busy_wait, config.cache_kib)?;
             connection
         };
         let file = opened.file;
-        let live = Arc::new(Live::new(opened, config.clone(), shared.layout.clone()));
+        let live = Live::new(opened, config.clone(), shared.layout.clone())?;
+        let live = Arc::new(live);
         shared.set_live(Some(Arc::clone(&live)));
         shared.attend(|inner| {
             inner.open = true;
@@ -210,6 +229,10 @@ impl Writer {
             inner.detail.clear();
         });
         let leave = self.serve(&connection, &live);
+        // Said before the database is taken away, so that nobody who is told
+        // that a namespace is ready finds it gone.
+        let (waiting, detail) = leave.explained();
+        shared.file_closed(waiting, detail);
         shared.set_live(None);
         drop(connection);
         live.close();
@@ -257,10 +280,10 @@ impl Writer {
             self.shared.config.busy_wait,
         ) {
             Ok(()) | Err(EngineError::Busy) => None,
-            Err(EngineError::Unreadable(message)) => Some(Leave::Recover(message)),
-            Err(error) => Some(Leave::Reopen(format!(
-                "the log could not be emptied: {error}"
-            ))),
+            Err(error) => Some(match error.alarm() {
+                Some(reason) => Leave::Recover(reason),
+                None => Leave::Reopen(format!("the log could not be emptied: {error}")),
+            }),
         }
     }
 
@@ -347,10 +370,10 @@ impl Writer {
             Err(NotPrepared::Rejected(refusal, detail)) => {
                 shared.event(index, Event::Rejected(refusal), &detail);
             }
-            Err(NotPrepared::Later(EngineError::Unreadable(message))) => {
-                return Some(Leave::Recover(message));
-            }
             Err(NotPrepared::Later(error)) => {
+                if let Some(reason) = error.alarm() {
+                    return Some(Leave::Recover(reason));
+                }
                 // Still waiting; the next tick tries again. A transaction that
                 // could not be closed needs a new connection.
                 let detail = error.to_string();
@@ -446,10 +469,10 @@ impl Writer {
         ) {
             Ok(turn) => turn,
             Err(error) => {
-                let leave = match &error {
-                    EngineError::Busy => None,
-                    EngineError::Unreadable(message) => Some(Leave::Recover(message.clone())),
-                    other => Some(Leave::Reopen(other.to_string())),
+                let leave = match error.alarm() {
+                    Some(reason) => Some(Leave::Recover(reason)),
+                    None if error == EngineError::Busy => None,
+                    None => Some(Leave::Reopen(error.to_string())),
                 };
                 return Ended {
                     end: End::NotBegun(error),
@@ -490,7 +513,10 @@ impl Writer {
             rollback = Step::Succeeded;
         }
         let settled = settle(commit, rollback);
-        if settled != Settled::Uncertain {
+        // After an alarm nobody knows what the engine left in the shared index.
+        // Then the note stays, and the next writer cleans up.
+        let alarmed = undo.as_ref().is_some_and(|undo| undo.damage.is_some());
+        if settled != Settled::Uncertain && !alarmed {
             turn.finish();
         }
         match settled {

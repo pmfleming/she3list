@@ -44,10 +44,20 @@ pub(crate) struct Output {
 }
 
 /// An engine panic must not take the store down with it. It is reported like
-/// any other failure, and the file is then checked again.
-fn contained<T>(body: impl FnOnce() -> Result<T, EngineError>) -> Result<T, EngineError> {
-    catch_unwind(AssertUnwindSafe(body))
-        .unwrap_or_else(|_| Err(EngineError::Unreadable("the engine panicked".into())))
+/// any other failure, but it proves nothing about the file: on 0.8.4 a sound
+/// one can make the engine panic once.
+pub(crate) fn contained<T>(
+    body: impl FnOnce() -> Result<T, EngineError>,
+) -> Result<T, EngineError> {
+    catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|payload| {
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied());
+        Err(EngineError::Panicked(
+            message.unwrap_or("without a message").to_owned(),
+        ))
+    })
 }
 
 fn classify(error: LimboError) -> EngineError {

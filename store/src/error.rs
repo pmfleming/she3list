@@ -111,9 +111,13 @@ pub(crate) enum EngineError {
     /// Another process changed the schema after this connection read it.
     #[error("the database schema changed")]
     SchemaChanged,
-    /// The contents are damaged, or the engine lost its footing.
+    /// The engine or a check says that the contents are damaged.
     #[error("{0}")]
     Unreadable(String),
+    /// The engine panicked. The file may be damaged or perfectly sound, so
+    /// this is a reason to look again, and never one to replace the file.
+    #[error("the engine panicked: {0}")]
+    Panicked(String),
     #[error("{0}")]
     Locked(String),
     #[error("{0}")]
@@ -122,13 +126,22 @@ pub(crate) enum EngineError {
     Other(String),
 }
 
+impl EngineError {
+    /// Why every process should close the file so that it can be checked.
+    pub(crate) fn alarm(&self) -> Option<String> {
+        matches!(self, Self::Unreadable(_) | Self::Panicked(_)).then(|| self.to_string())
+    }
+}
+
 impl From<EngineError> for WriteError {
     fn from(error: EngineError) -> Self {
         match error {
             EngineError::Busy => Self::FileBusy,
             EngineError::TimedOut => Self::TimedOut,
             EngineError::Constraint(message) => Self::Constraint(message),
-            EngineError::SchemaChanged => Self::Failed(error.to_string()),
+            EngineError::SchemaChanged | EngineError::Panicked(_) => {
+                Self::Failed(error.to_string())
+            }
             EngineError::Unreadable(message)
             | EngineError::Locked(message)
             | EngineError::Other(message) => Self::Failed(message),
@@ -141,7 +154,9 @@ impl From<EngineError> for ReadError {
         match error {
             EngineError::Busy => Self::FileBusy,
             EngineError::TimedOut => Self::TimedOut,
-            EngineError::SchemaChanged => Self::Failed(error.to_string()),
+            EngineError::SchemaChanged | EngineError::Panicked(_) => {
+                Self::Failed(error.to_string())
+            }
             EngineError::Unreadable(message)
             | EngineError::Locked(message)
             | EngineError::Constraint(message)

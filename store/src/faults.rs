@@ -7,6 +7,12 @@ use std::{io, path::Path};
 pub enum Fault {
     /// The database cannot be opened.
     Open,
+    /// The engine panics while the first process checks the file.
+    CheckPanics,
+    /// The check finds damage that is not there.
+    CheckErrs,
+    /// The engine panics while the file is opened for use.
+    OpenPanics,
     /// The next transaction fails before it commits.
     Write,
     /// The next commit is stored, but the store hears an error.
@@ -89,7 +95,8 @@ impl Faults {
         }
         let message = format!("injected fault: {fault:?}");
         Err(match fault {
-            Fault::Damage => EngineError::Unreadable(message),
+            Fault::CheckPanics | Fault::OpenPanics => panic!("{message}"),
+            Fault::Damage | Fault::CheckErrs => EngineError::Unreadable(message),
             _ => EngineError::Other(message),
         })
     }

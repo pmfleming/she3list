@@ -74,6 +74,19 @@ pub(crate) fn begin(
     Ok(turn)
 }
 
+/// Keep every transaction away, in this process and in all others, while a new
+/// connection is made. On 0.8.4 that can free the reader slots of the
+/// connections this process has already: the engine then panics when such a
+/// reader ends, and until then no checkpoint in another process sees it.
+pub(crate) fn connecting(layout: &Layout, limit: Duration) -> Result<(Lock, Lock), EngineError> {
+    let started = Instant::now();
+    let turn = Lock::exclusive_within(&layout.turn(), limit, || false)?.ok_or(EngineError::Busy)?;
+    let left = limit.saturating_sub(started.elapsed());
+    let readers =
+        Lock::exclusive_within(&layout.readers(), left, || false)?.ok_or(EngineError::Busy)?;
+    Ok((turn, readers))
+}
+
 /// Keep checkpoints away while reading.
 pub(crate) fn reading(layout: &Layout, limit: Duration) -> Result<Lock, EngineError> {
     Lock::shared_within(&layout.readers(), limit)?.ok_or(EngineError::Busy)

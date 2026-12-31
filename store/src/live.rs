@@ -12,17 +12,33 @@ use crate::{
 };
 use std::{
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 use store_logic::lifecycle::Waiting;
 
+/// Reads that can run at the same time in one process. More of them wait.
+const READERS: usize = 4;
+
+/// All connections of a process: those of the readers, one for snapshots and
+/// one that writes. They are made together when the file is opened.
+pub(crate) const CONNECTIONS: usize = READERS + 2;
+
+#[derive(Default)]
+struct Readers {
+    idle: Vec<Connection>,
+    /// Thrown away after a failure. Made again when somebody needs one.
+    missing: usize,
+}
+
 pub(crate) struct Live {
     // Dropped in this order: connections, then the database and its lock.
-    idle: Mutex<Vec<Connection>>,
+    readers: Mutex<Readers>,
+    returned: Condvar,
     active: Mutex<Vec<Connection>>,
+    for_snapshots: Connection,
     closing: AtomicBool,
     config: StoreConfig,
     layout: Layout,
@@ -61,10 +77,7 @@ impl From<ReadError> for Unread {
 
 impl From<EngineError> for Unread {
     fn from(error: EngineError) -> Self {
-        let damage = match &error {
-            EngineError::Unreadable(message) => Some(message.clone()),
-            _ => None,
-        };
+        let damage = error.alarm();
         Self {
             stale: error == EngineError::SchemaChanged,
             error: error.into(),
@@ -73,16 +86,60 @@ impl From<EngineError> for Unread {
     }
 }
 
+/// A reader's connection, which `close` can interrupt. It goes back to the
+/// others at the end, unless something is wrong with it.
+struct Borrowed<'a> {
+    live: &'a Live,
+    connection: Connection,
+    broken: bool,
+}
+
+impl Drop for Borrowed<'_> {
+    fn drop(&mut self) {
+        locked(&self.live.active).retain(|other| !Arc::ptr_eq(other, &self.connection));
+        let mut readers = locked(&self.live.readers);
+        if self.broken || engine::in_transaction(&self.connection) {
+            readers.missing += 1;
+        } else {
+            readers.idle.push(self.connection.clone());
+        }
+        drop(readers);
+        self.live.returned.notify_one();
+    }
+}
+
+fn configure(connection: &Connection, config: &StoreConfig) -> Result<(), EngineError> {
+    let patience = config.busy_wait.min(config.read_limit);
+    engine::configure_reader(connection, patience, config.cache_kib)
+}
+
 impl Live {
-    pub(crate) fn new(opened: Opened, config: StoreConfig, layout: Layout) -> Self {
-        Self {
-            idle: Mutex::default(),
+    pub(crate) fn new(
+        mut opened: Opened,
+        config: StoreConfig,
+        layout: Layout,
+    ) -> Result<Self, EngineError> {
+        let for_snapshots = opened.connections.pop().ok_or_else(|| {
+            EngineError::Other("the database was opened without connections".into())
+        })?;
+        for_snapshots.set_busy_timeout(config.busy_wait);
+        let idle = std::mem::take(&mut opened.connections);
+        {
+            let _reading = turns::reading(&layout, config.busy_wait)?;
+            for connection in &idle {
+                configure(connection, &config)?;
+            }
+        }
+        Ok(Self {
+            readers: Mutex::new(Readers { idle, missing: 0 }),
+            returned: Condvar::new(),
             active: Mutex::default(),
+            for_snapshots,
             closing: AtomicBool::new(false),
             config,
             layout,
             opened,
-        }
+        })
     }
 
     fn check_open(&self) -> Result<(), ReadError> {
@@ -109,42 +166,73 @@ impl Live {
         }
         self.check_open()?;
         self.config.faults.fail(Fault::Read)?;
-        // Until the connection is idle again or gone.
+        let mut borrowed = self.borrow(self.config.read_limit)?;
+        let connection = &borrowed.connection;
+        // Until the last statement has ended.
         let _reading = turns::reading(&self.layout, self.config.read_limit)?;
-        let connection = match locked(&self.idle).pop() {
-            Some(connection) => connection,
-            None => {
-                let connection = self.opened.database.connect()?;
-                engine::configure_reader(
-                    &connection,
-                    self.config.busy_wait.min(self.config.read_limit),
-                    self.config.cache_kib,
-                )?;
-                connection
-            }
-        };
-        locked(&self.active).push(connection.clone());
         let deadline = Instant::now() + self.config.read_limit;
-        let mut result = self.read_on(&connection, expected.as_ref(), statements, deadline);
+        let mut result = self.read_on(connection, expected.as_ref(), statements, deadline);
         // The engine cannot learn about another process's new tables inside a
         // transaction. Outside of one, any statement makes it look.
         for _ in 0..3 {
             if !matches!(&result, Err(unread) if unread.stale) {
                 break;
             }
-            result = engine::run(&connection, engine::LOOK, &[], Some(deadline))
+            result = engine::run(connection, engine::LOOK, &[], Some(deadline))
                 .map_err(Unread::from)
-                .and_then(|_| self.read_on(&connection, expected.as_ref(), statements, deadline));
+                .and_then(|_| self.read_on(connection, expected.as_ref(), statements, deadline));
         }
-        locked(&self.active).retain(|other| !Arc::ptr_eq(other, &connection));
-        // A connection that could not finish its transaction is not reused.
-        if result.is_ok() && !engine::in_transaction(&connection) {
-            let mut idle = locked(&self.idle);
-            if idle.len() < 2 {
-                idle.push(connection);
-            }
-        }
+        borrowed.broken = matches!(&result, Err(unread) if unread.damage.is_some());
         result
+    }
+
+    /// Wait for a connection that nobody reads with.
+    fn borrow(&self, limit: Duration) -> Result<Borrowed<'_>, ReadError> {
+        let started = Instant::now();
+        let mut readers = locked(&self.readers);
+        let connection = loop {
+            self.check_open()?;
+            if let Some(connection) = readers.idle.pop() {
+                break connection;
+            }
+            let left = limit.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(ReadError::TimedOut);
+            }
+            if readers.missing > 0 {
+                readers.missing -= 1;
+                drop(readers);
+                match self.replacement(left) {
+                    Ok(connection) => break connection,
+                    Err(error) => {
+                        locked(&self.readers).missing += 1;
+                        return Err(error.into());
+                    }
+                }
+            }
+            // Not for longer, so that a closing store is noticed.
+            readers = self
+                .returned
+                .wait_timeout(readers, left.min(Duration::from_millis(50)))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        };
+        locked(&self.active).push(connection.clone());
+        Ok(Borrowed {
+            live: self,
+            connection,
+            broken: false,
+        })
+    }
+
+    fn replacement(&self, limit: Duration) -> Result<Connection, EngineError> {
+        let connection = {
+            let _alone = turns::connecting(&self.layout, limit)?;
+            self.opened.database.connect()?
+        };
+        let _reading = turns::reading(&self.layout, limit)?;
+        configure(&connection, &self.config)?;
+        Ok(connection)
     }
 
     fn read_on(
@@ -201,17 +289,17 @@ impl Live {
         }
     }
 
-    /// A separate connection that `close` can interrupt, for a snapshot.
+    /// The connection for snapshots, which `close` can interrupt. The caller
+    /// takes one snapshot at a time.
     pub(crate) fn with_connection<T>(
         &self,
         body: impl FnOnce(&Connection) -> T,
     ) -> Result<T, EngineError> {
         let _reading = turns::reading(&self.layout, self.config.busy_wait)?;
-        let connection = self.opened.database.connect()?;
-        connection.set_busy_timeout(self.config.busy_wait);
+        let connection = &self.for_snapshots;
         locked(&self.active).push(connection.clone());
-        let result = body(&connection);
-        locked(&self.active).retain(|other| !Arc::ptr_eq(other, &connection));
+        let result = body(connection);
+        locked(&self.active).retain(|other| !Arc::ptr_eq(other, connection));
         Ok(result)
     }
 }
