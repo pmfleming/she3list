@@ -53,6 +53,8 @@ fn again(name: &str, text: &str) -> Result<Value, WireError> {
         "applications.execute" | "execute" => method!(Execute),
         "applications.operation.status" | "status" => method!(OperationStatus),
         "applications.settings.update" | "settings" => method!(UpdateSettings),
+        "applications.persistence" | "persistence" => method!(Persistence),
+        "applications.persistence.choose" => method!(ChoosePersistence),
         "subscribe" => Reply::Subscribed(read_body::<Subscribed>(API, text)?),
         "cancel-subscription" | "cancel-operation" => {
             Reply::Cancelled(read_body::<Cancelled>(API, text)?)
@@ -169,6 +171,8 @@ fn the_example_of_every_method_is_a_call() -> Result<(), WireError> {
             Method::EnergyOverview => call::<methods::EnergyOverview>(params),
             Method::Execute => call::<methods::Execute>(params),
             Method::OperationStatus => call::<methods::OperationStatus>(params),
+            Method::Persistence => call::<methods::Persistence>(params),
+            Method::ChoosePersistence => call::<methods::ChoosePersistence>(params),
             Method::UpdateSettings => call::<methods::UpdateSettings>(params),
         }?;
     }

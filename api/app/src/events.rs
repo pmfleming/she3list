@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use shelllist_daemon_core::{
     Correlation, ReceivedEvent, WireError,
+    persistence::PersistenceData,
     wire::{Event as Envelope, Gap},
 };
 
@@ -43,6 +44,9 @@ pub enum Data<'a> {
     Changed(ChangedData),
     /// An operation of this connection moved on.
     Operation(Box<OperationData<'a>>),
+    /// Whether the daemon can keep its data, whenever that changes and right after
+    /// `subscribed`.
+    Persistence(Box<PersistenceData>),
     /// Events were lost: ask for the status of the operations that are still open.
     Gap(Gap),
 }
@@ -89,6 +93,11 @@ impl<'a> Event<'a> {
         Self::new(stream::OPERATION, "gap", subscription_id, data)
     }
 
+    pub fn persistence(subscription_id: &'a str, data: PersistenceData) -> Self {
+        let data = Data::Persistence(Box::new(data));
+        Self::new(stream::PERSISTENCE, "changed", subscription_id, data)
+    }
+
     fn new(stream: &'a str, name: &'a str, subscription_id: &'a str, data: Data<'a>) -> Self {
         Self {
             stream: Cow::Borrowed(stream),
@@ -127,6 +136,7 @@ impl Event<'static> {
             (stream::APPLICATIONS | stream::WINDOWS | stream::CATALOG, "changed") => {
                 Data::Changed(serde_json::from_str(data)?)
             }
+            (stream::PERSISTENCE, "changed") => Data::Persistence(serde_json::from_str(data)?),
             _ => return Ok(None),
         };
         Ok(Some(Self {
@@ -147,13 +157,22 @@ fn schema<T: JsonSchema>() -> Value {
 
 pub(crate) fn registry(stream: &str) -> Value {
     let mut events = vec![json!({"name":"subscribed", "data_schema":schema::<SubscribedData>()})];
-    if stream == stream::OPERATION {
-        for name in status::ALL {
-            events.push(json!({"name":name, "data_schema":schema::<OperationData<'_>>()}));
+    let semantics = match stream {
+        stream::OPERATION => {
+            for name in status::ALL {
+                events.push(json!({"name":name, "data_schema":schema::<OperationData<'_>>()}));
+            }
+            events.push(json!({"name":"gap", "data_schema":schema::<Gap>()}));
+            "transitions"
         }
-        events.push(json!({"name":"gap", "data_schema":schema::<Gap>()}));
-    } else {
-        events.push(json!({"name":"changed", "data_schema":schema::<ChangedData>()}));
-    }
-    json!({"name":stream, "semantics":if stream == stream::OPERATION {"transitions"} else {"invalidation"}, "events":events})
+        stream::PERSISTENCE => {
+            events.push(json!({"name":"changed", "data_schema":schema::<PersistenceData>()}));
+            "state"
+        }
+        _ => {
+            events.push(json!({"name":"changed", "data_schema":schema::<ChangedData>()}));
+            "invalidation"
+        }
+    };
+    json!({"name":stream, "semantics":semantics, "events":events})
 }

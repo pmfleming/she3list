@@ -1,7 +1,7 @@
 //! What the daemon answers: the body of a reply, or why it refused.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use shelllist_daemon_core::ApiError;
+use shelllist_daemon_core::{ApiError, persistence::Persistence};
 
 use crate::API;
 use crate::model::{
@@ -34,6 +34,9 @@ pub enum Reply {
     },
     OperationStatus {
         operation_status: OperationResult,
+    },
+    Persistence {
+        persistence: Persistence,
     },
     Subscribed(Subscribed),
     Cancelled(Cancelled),

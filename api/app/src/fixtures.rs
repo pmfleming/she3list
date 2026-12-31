@@ -5,6 +5,8 @@
 //! show them.
 use serde_json::{Map, Value};
 
+use shelllist_daemon_core::persistence::{Persistence, PersistenceData};
+
 use crate::{
     STREAMS, VERSION,
     events::{Event, SubscribedData},
@@ -65,6 +67,12 @@ pub fn event_contract_fixture() -> Value {
             Event::changed(stream, id, u64::MAX - 42).into_value(),
         );
     }
+    let persistence = Persistence::example();
+    let data = PersistenceData { persistence };
+    fixture.insert(
+        stream::PERSISTENCE.into(),
+        Event::persistence(id, data).into_value(),
+    );
     sorted(fixture)
 }
 
@@ -188,6 +196,16 @@ pub fn reply_contract_fixture() -> Value {
             methods::OperationStatus::reply(operation("completed")),
         ),
         (
+            Method::Persistence.name(),
+            methods::Persistence::reply(Persistence::ready(None)),
+        ),
+        (
+            Method::ChoosePersistence.name(),
+            methods::ChoosePersistence::reply(Persistence::ready(
+                Persistence::example().last_recovery,
+            )),
+        ),
+        (
             "subscribe",
             Reply::Subscribed(Subscribed {
                 subscription: Subscription {
@@ -278,6 +296,10 @@ pub fn messages() -> Vec<(String, Value)> {
         (
             "full settings",
             methods::UpdateSettings::reply(examples::settings()),
+        ),
+        (
+            "full persistence",
+            methods::Persistence::reply(Persistence::example()),
         ),
     ]
     .map(|(name, reply)| (name, replies::success(reply)));
