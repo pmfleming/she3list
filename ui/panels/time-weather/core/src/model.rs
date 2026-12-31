@@ -410,8 +410,10 @@ impl Model {
         if let Some(reading) = self.reading {
             due = least(due, reading.until);
         }
-        if let Some(find) = self.find.due() {
-            due = least(due, find);
+        if !self.is_down() {
+            if let Some(find) = self.find.due() {
+                due = least(due, find);
+            }
         }
         Some(due)
     }

@@ -200,7 +200,8 @@ impl Model {
             id = with_place(&self.cities, &one.place, told);
         }
         if id.is_none() {
-            id = with_place(&self.found, &one.place, told);
+            // What was found may have the same key as the city that was made of it.
+            id = with_place(&self.found, &one.place, &[]);
         }
         if let Some(id) = id {
             if place_in(new, id).is_none() {

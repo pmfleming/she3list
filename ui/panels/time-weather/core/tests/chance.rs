@@ -349,6 +349,10 @@ fn is_consistent(m: &Model) -> Result<(), TestCaseError> {
     let due = m.due().unwrap();
     let next = (m.minute() + 1) * 60_000;
     prop_assert!(due <= m.now.ms + (next - m.now.utc) as u64);
+    // After a call nothing is due any more: it would be called again and again.
+    let mut later = m.clone();
+    later.pass(m.now);
+    prop_assert!(later.due().unwrap() > m.now.ms);
     Ok(())
 }
 

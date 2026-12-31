@@ -435,6 +435,26 @@ fn a_found_place_is_saved_only_when_that_is_wanted_and_then_stays_chosen() {
     assert_eq!(chosen(&m), "Prague");
 }
 
+/// `time.find.kept`, with a daemon that gives a city the key of the place that was found.
+#[test]
+fn a_saved_place_stays_the_same_one_under_the_same_key() {
+    let mut m = panel();
+    let ask = look_for(&mut m, "pr", 0);
+    m.hear(after(2000), &catch(ask, &["Prague"]));
+    choose(&mut m, "Prague");
+    let id = m.chosen;
+    m.wish(after(3000), Wish::Save);
+    let mut cities = four();
+    cities.push(Told {
+        key: text("found Prague"),
+        ..city("Prague", 60)
+    });
+    let turn = m.hear(after(3500), &told(cities, whereabouts("Oslo")));
+    assert_eq!(turn.says, Some(Word::Saved(text("Prague"))));
+    assert_eq!(m.chosen, id);
+    assert!(m.found.is_empty());
+}
+
 #[test]
 fn a_cleared_search_leads_back_to_who_was_chosen_before() {
     let mut m = panel();
@@ -533,6 +553,18 @@ fn a_daemon_that_goes_silent_ends_what_was_asked() {
     assert_eq!(m.why(Wish::Read), None, "it can be asked again");
     let turn = m.hear(after(20), &told(four(), whereabouts("Oslo")));
     assert_eq!(turn.says, Some(Word::Back));
+}
+
+/// `time.clock.wake`, `time.ask.end`
+#[test]
+fn a_search_waits_for_a_daemon_that_is_gone() {
+    let mut m = panel();
+    m.search(&text("pra"));
+    m.hear(after(100), &News::Down);
+    assert!(m.pass(after(5000)).asks.is_empty());
+    assert_eq!(m.due(), Some(1_000_000 + 60_000), "nothing but the minute");
+    m.hear(after(9000), &told(four(), whereabouts("Oslo")));
+    number(&m.pass(after(9000 + REST_MS)));
 }
 
 // ---- The weather ----
