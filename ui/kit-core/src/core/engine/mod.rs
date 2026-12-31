@@ -216,11 +216,10 @@ module_contract! {
 
 module_contract! {
     id = "kit.focus.search",
-    promise = "The marker is never in the search while a question is open. And if the panel draws a search box in every drawing that is not a question, the marker is in the search only if there is one.",
+    promise = "The marker is in the search only while there is one that can be used, and never while a question is open.",
     statement = r#"
-        (∀ (e : core.engine.Engine), Rest e → e.focus = .Search → ¬ Asking e) ∧
-          (∀ (p : core.view.Panel) (e : core.engine.Engine), ReachBy DrawnWithSearch p e →
-            core.engine.Engine.awaits e = ok .Nothing → e.focus = .Search → e.view.search ≠ none)
+        ∀ (e : core.engine.Engine), Rest e → e.focus = .Search →
+          core.engine.focus.Engine.search_open e = ok true ∧ ¬ Asking e
     "#,
     definitions = "specs/engine.lean",
     tier = T4,
@@ -231,8 +230,22 @@ module_contract! {
     promise = "What the user does never takes the marker out of sight.",
     statement = r#"
         ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect), Rest e →
-          User i → InSight e → ¬ Asking e → Turn AnyDrawing NoAct now e i es e' → e'.view.start_on = none →
-            ¬ (e'.state ≠ e.state ∧ e'.focus = .Search) → InSight e'
+          User i → InSight e → ¬ Asking e → Turn AnyDrawing NoAct now e i es e' → e'.view.start_on = none → InSight e'
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.focus.escape",
+    promise = "Escape in the list leads one step outwards: it folds an open page away, and if there is none to fold the shell gets it and closes the panel. Nothing else happens. This is for a list that no question, settings or log lies over, and where no command is marked for Escape.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (o : core.engine.Outcome), Rest e →
+          e.focus = .List → ¬ Covered e → (∀ c ∈ e.view.commands.val, c.on_esc = false) →
+            press.key = .Escape → press.alt = false → press.ctrl = false →
+              core.engine.Engine.handle e now (.Key press) = ok (o, e') →
+                o.effects.val = [] ∧ o.awaits = .Nothing ∧ e'.state = e.state ∧ e'.view = e.view ∧ e'.focus = .List ∧
+                  e'.selected = e.selected ∧ (FoldsAway e → o.handled = .Used ∧ e'.shut = true) ∧ (¬ FoldsAway e → o.handled = .ToShell ∧ e'.shut = e.shut)
     "#,
     definitions = "specs/engine.lean",
     tier = T4,
@@ -523,11 +536,11 @@ impl Engine {
     )]
     #[contract(
         id = "kit.step.not_now",
-        promise = "An input the engine cannot take now is refused, and nothing changes but the clock.",
+        promise = "An input the engine cannot take now is refused, and nothing changes, not even the clock.",
         statement = r#"
             ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
               core.engine.Engine.handle e now i = ok (o, e') → o.handled = .NotNow →
-                o.effects.val = [] ∧ e' = AtTime e now
+                o.effects.val = [] ∧ e' = e
         "#,
         definitions = "specs/engine.lean",
         tier = T4,

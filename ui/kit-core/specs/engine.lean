@@ -73,10 +73,6 @@ def DrawnQuiet : core.input.Input → Prop
   | .Drawn view => ∀ f ∈ view.fields.val, f.saving = false ∧ f.waits = false
   | _ => True
 
-/-- The same engine at the time `now`. Its clock never runs backwards. -/
-def AtTime (e : core.engine.Engine) (now : Std.U64) : core.engine.Engine :=
-  { e with now := if now > e.now then now else e.now }
-
 /-- A sentence for the bar: where it comes from, what it says and in what tone. -/
 abbrev Sentence := core.say.Source × core.say.Say × core.say.Tone
 
@@ -92,11 +88,6 @@ def Sentences (e : core.engine.Engine) : List (Result (Option Sentence)) :=
 def FirstToSpeak (list : List (Result (Option Sentence))) (s : Sentence) : Prop :=
   ∃ before after, list = before ++ ok (some s) :: after ∧ ∀ x ∈ before, x = ok none
 
-/-- The panel draws a search box in every drawing that is not a question. -/
-def DrawnWithSearch : core.input.Input → Prop
-  | .Drawn view => view.question = none → view.search ≠ none
-  | _ => True
-
 /-- The field's control can hold this value: when it is put in, it is there. -/
 def Holds (c : core.field.Control) (v : core.field.Value) : Prop :=
   ∃ c', core.field.Control.put c v = ok c' ∧ core.field.Control.value c' = ok v
@@ -111,6 +102,20 @@ def InSight (e : core.engine.Engine) : Prop :=
   | .List => ¬ Asking e
   | .Field => ∀ k, e.field = some k → core.engine.focus.Engine.field_seen e k = ok true
 
+/-- A question, the panel's settings or its log lies over the list. -/
+def Covered (e : core.engine.Engine) : Prop :=
+  Asking e ∨ core.engine.focus.Engine.in_settings e = ok true ∨ e.panel.log = some e.state
+
+/-- There is a list with an open page beside it that can be folded away. -/
+def FoldsAway (e : core.engine.Engine) : Prop :=
+  core.engine.focus.Engine.first_row e ≠ ok none ∧ e.view.has_page = true ∧ e.shut = false ∧
+    (e.view.shape = .Open ∨ e.view.shape = .Narrow)
+
+/-- `c` is an open edit that is kept behind something: a question, the settings or the log. -/
+def SetAside (e : core.engine.Engine) (c : core.memory.Carried) : Prop :=
+  e.in_hand = some c ∨ (∃ b, e.behind = some b ∧ b.open = some c) ∨ e.memory.settings.open = some c ∨
+    ∃ b, e.memory.log = some b ∧ b.open = some c
+
 /-- `e` holds a draft of the field `id`, called `label`, with the value `v`: it is being edited and was
 changed, or it is kept behind something, or it was refused and is still shown. -/
 inductive Draft (e : core.engine.Engine) : core.ids.FieldId → core.ids.Label → core.field.Value → Prop
@@ -118,8 +123,7 @@ inductive Draft (e : core.engine.Engine) : core.ids.FieldId → core.ids.Label �
       ¬ Asking e → e.edit = some d → e.field = some k → e.view.fields.val[k.val]? = some f → f.mixed = false →
       core.field.Control.value f.control = ok v → v ≠ d.before → Draft e f.id f.name v
   | carried (c : core.memory.Carried) :
-      core.engine.Engine.carried e = ok (some c) → c.draft ≠ c.before → c.mixed = false →
-      Draft e c.field c.name c.draft
+      SetAside e c → c.draft ≠ c.before → c.mixed = false → Draft e c.field c.name c.draft
   | refused (k : Std.Usize) (f : core.field.Field) (v : core.field.Value) :
       e.view.fields.val[k.val]? = some f → e.field ≠ some k → f.good ≠ none → f.zone ≠ .Question →
       core.field.Control.value f.control = ok v → Draft e f.id f.name v
@@ -150,7 +154,7 @@ shown as refused, or the step told the panel of it, or the bar tells of it. -/
 def Accounted (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value)
     (es : List core.input.Effect) (e : core.engine.Engine) : Prop :=
   (e.edit ≠ none ∧ core.engine.focus.Engine.field_id e = ok (some id)) ∨
-  (∃ c, core.engine.Engine.carried e = ok (some c) ∧ c.field = id) ∨
+  (∃ c, SetAside e c ∧ c.field = id) ∨
   (∃ f ∈ e.view.fields.val, f.id = id ∧ f.good ≠ none ∧ core.field.Control.value f.control = ok v) ∨
   (∃ w, .Save id w ∈ es) ∨ .Invalid id ∈ es ∨ .DraftLost id ∈ es ∨ (∃ w, w ≠ v ∧ .Changed id w ∈ es) ∨
   BarTells e id label
