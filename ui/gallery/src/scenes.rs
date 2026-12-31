@@ -26,6 +26,7 @@ use sample::Instead;
 
 use crate::charts;
 use crate::demo::{self, Demo};
+use crate::levels;
 use crate::parts::{choices, lines, numbers, questions, stand_ins, toasts};
 use crate::playing;
 
@@ -90,6 +91,9 @@ pub fn scenes() -> Vec<Scene> {
         scene("players", 453., 500., |_, cx| view(cx, playing::players)),
         scene("charts", 620., 700., |_, cx| view(cx, charts::charts)),
         scene("marks", 500., 390., |_, cx| view(cx, charts::marks)),
+        scene("histories", 620., 860., |_, cx| view(cx, levels::histories)),
+        scene("levels", 620., 620., |_, cx| view(cx, levels::levels)),
+        scene("lanes", 580., 800., |_, cx| view(cx, levels::lanes)),
         scene("picker", 453., 720., |_, cx| view(cx, charts::picker)),
         scene("questions", 900., 470., |_, cx| view(cx, questions)),
         scene("toasts", 430., 420., |_, cx| view(cx, toasts)),

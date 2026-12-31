@@ -63,6 +63,12 @@ pub enum FieldShape {
     Page,
     /// Something under the name, as wide as the card.
     Under,
+    /// Only the value: its name stands elsewhere.
+    Only,
+    /// Parts of a larger picture, which is as large as what is around the field. The
+    /// marker stands at this place, its middle. What can be pressed says so itself, see
+    /// [`crate::vessel::Grips`].
+    Free(f32, f32),
 }
 
 /// The data of a field, without its value.
@@ -167,6 +173,24 @@ impl RenderOnce for FieldRow {
             FieldShape::Whole(height) | FieldShape::Wide(height) => Some(height),
             _ => None,
         };
+        if let FieldShape::Free(x, y) = shape {
+            let line = div()
+                .debug_selector(|| format!("field-{id}"))
+                .absolute()
+                .inset_0()
+                .children((marker == Marker::On).then(|| {
+                    div()
+                        .debug_selector(|| format!("marker-{id}"))
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y) - size::MARKER_HEIGHT / 2.)
+                        .w(size::MARKER_WIDTH)
+                        .h(size::MARKER_HEIGHT)
+                        .rounded_full()
+                        .bg(colours.accent_over)
+                }));
+            return line.child(self.value).into_any_element();
+        }
         let value = match shape {
             FieldShape::Box => div()
                 .relative()
@@ -198,7 +222,11 @@ impl RenderOnce for FieldRow {
                     let open = marker == Marker::Open;
                     around(colour).when(open, |it| it.debug_selector(|| format!("open-{id}")))
                 })),
-            FieldShape::Bare | FieldShape::Tall(_) | FieldShape::Under => div()
+            FieldShape::Bare
+            | FieldShape::Tall(_)
+            | FieldShape::Under
+            | FieldShape::Only
+            | FieldShape::Free(..) => div()
                 .flex()
                 .flex_1()
                 .min_w_0()
@@ -238,13 +266,13 @@ impl RenderOnce for FieldRow {
                     .left(px(match shape {
                         FieldShape::Whole(_) => -15.,
                         FieldShape::Wide(_) => -3.,
-                        FieldShape::Page => -11.,
+                        FieldShape::Page | FieldShape::Only => -11.,
                         _ => -13.,
                     }))
                     .map(|it| match shape {
                         // Beside the line, which is not in the middle.
                         FieldShape::Wide(_) => it.top(px(14.)),
-                        FieldShape::Page => {
+                        FieldShape::Page | FieldShape::Only => {
                             it.top(gpui::relative(0.5)).mt(-size::MARKER_HEIGHT / 2.)
                         }
                         _ => {
@@ -281,6 +309,7 @@ impl RenderOnce for FieldRow {
             }
             None if matches!(shape, FieldShape::Wide(_)) => line.w_auto().mx(px(-10.)).mt(px(7.)),
             None if shape == FieldShape::Page => line.h_full(),
+            None if shape == FieldShape::Only => line.h_full().items_center(),
             None if whole.is_some() => line.w_auto().mx(px(-2.)).my(px(6.)),
             None => line
                 .min_h(size::FIELD)
@@ -290,6 +319,7 @@ impl RenderOnce for FieldRow {
         };
         self.reporter
             .attach(line.child(value), Part::Field(id, Spot::Whole))
+            .into_any_element()
     }
 }
 

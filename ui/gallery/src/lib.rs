@@ -6,6 +6,7 @@
 
 mod charts;
 pub mod demo;
+mod levels;
 mod parts;
 mod playing;
 mod scenes;

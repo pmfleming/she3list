@@ -1,6 +1,9 @@
 //! The design's icons, generated from `design/icons`.
 
-use gpui::{Img, IntoElement, Pixels, Rgba, Styled as _, StyledImage as _, Svg, img, svg};
+use gpui::{Img, IntoElement, Pixels, Rgba, Styled as _, StyledImage as _, Svg, canvas, img, svg};
+
+use crate::chart::{Mark, Paint, Step, paint, scaled};
+use crate::tokens::Hue;
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 
@@ -38,6 +41,81 @@ pub enum Icon {
     Sign(Sign),
     /// Drawn in its own colours.
     Art(Art),
+    /// A battery that is as full as it says.
+    Cell(Cell),
+}
+
+/// How it stands with a charge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Fill {
+    /// There is enough.
+    #[default]
+    Good,
+    /// It is low.
+    Low,
+    /// It is nearly empty.
+    Critical,
+    /// Nobody knows it now.
+    Quiet,
+}
+
+impl Fill {
+    fn ink(self) -> Rgba {
+        match self {
+            Self::Good => Hue::Sage.rgba(),
+            Self::Low => Hue::Sand.rgba(),
+            Self::Critical => gpui::rgba(0xd9a5_9fff),
+            Self::Quiet => Hue::Stone.rgba(),
+        }
+    }
+}
+
+/// A small battery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cell {
+    /// How full it is, in per cent.
+    pub percent: u8,
+    /// How it stands with that.
+    pub fill: Fill,
+    /// It is being charged.
+    pub charges: bool,
+}
+
+impl Cell {
+    /// On a ground of 32 pixels.
+    fn marks(self) -> Vec<Mark> {
+        let flat = |value: u32| Paint::Flat(gpui::rgba(value));
+        let high = 20. * f32::from(self.percent.min(100)) / 100.;
+        let fill = Paint::Flat(self.fill.ink());
+        let mut marks = vec![
+            Mark::Box([11.5, 1.5, 9., 4.], 1.5, flat(0x9a99_9eff)),
+            Mark::Box([6.5, 4., 19., 26.], 4.5, flat(0x4a4f_57ff)),
+            Mark::Box([9.5, 27. - high, 13., high], high.min(3.) / 2., fill),
+        ];
+        if self.charges {
+            let bolt = [
+                (17.5, 9.),
+                (11.5, 17.),
+                (15.5, 17.),
+                (14.5, 23.),
+                (20.5, 15.),
+            ];
+            let mut steps: Vec<_> = bolt.into_iter().map(Step::Line).collect();
+            steps[0] = Step::To(bolt[0]);
+            steps.extend([Step::Line((16.5, 15.)), Step::Close]);
+            marks.push(Mark::Fill(steps, flat(0xf4f5_faff)));
+        }
+        marks
+    }
+
+    fn draw(self, size: Pixels) -> gpui::AnyElement {
+        let marks = scaled(self.marks(), f32::from(size) / 32.);
+        let picture = canvas(
+            |_, _, _| {},
+            move |bounds, (), window, cx| paint(&marks, bounds.origin, window, cx),
+        );
+        picture.size(size).flex_none().into_any_element()
+    }
 }
 
 impl Icon {
@@ -46,6 +124,7 @@ impl Icon {
         match self {
             Self::Sign(name) => sign(name, size, colour).into_any_element(),
             Self::Art(name) => art(name, size).into_any_element(),
+            Self::Cell(cell) => cell.draw(size),
         }
     }
 }
@@ -56,6 +135,10 @@ impl Icon {
         match self {
             Self::Sign(name) => sign(name, size, colour).into_any_element(),
             Self::Art(name) => art(name, size).grayscale(true).into_any_element(),
+            Self::Cell(cell) => {
+                let fill = Fill::Quiet;
+                Cell { fill, ..cell }.draw(size)
+            }
         }
     }
 }
@@ -69,5 +152,11 @@ impl From<Sign> for Icon {
 impl From<Art> for Icon {
     fn from(art: Art) -> Self {
         Self::Art(art)
+    }
+}
+
+impl From<Cell> for Icon {
+    fn from(cell: Cell) -> Self {
+        Self::Cell(cell)
     }
 }

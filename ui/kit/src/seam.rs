@@ -29,7 +29,7 @@ use gpui::{
     App, Bounds, DispatchPhase, Div, FocusHandle, HitboxBehavior, InteractiveElement as _,
     IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseExitEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Stateful, Styled as _, Window,
-    canvas, div, px,
+    canvas, div, point, px, size,
 };
 
 /// The caller's name for a command, a tab, a row, a field or an option.
@@ -166,10 +166,32 @@ impl Reporter {
 
     /// Something laid over a line or a picture that lets the hand take hold of it.
     pub fn track(&self, id: Id, picture: bool) -> impl IntoElement + use<> {
+        self.hold(id, picture, None)
+    }
+
+    /// The same over a piece of a larger picture. The piece lies at `at` on it, and the
+    /// hand is counted from the corner of the whole, which is so large.
+    pub fn piece(&self, id: Id, at: (f32, f32), whole: (f32, f32)) -> impl IntoElement + use<> {
+        self.hold(id, true, Some((at, whole)))
+    }
+
+    fn hold(
+        &self,
+        id: Id,
+        picture: bool,
+        part: Option<((f32, f32), (f32, f32))>,
+    ) -> impl IntoElement + use<> {
         let (reporter, over) = (self.clone(), self.clone());
         let hold = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
+                let bounds = match part {
+                    None => bounds,
+                    Some(((left, top), (wide, high))) => Bounds::new(
+                        bounds.origin - point(px(left), px(top)),
+                        size(px(wide), px(high)),
+                    ),
+                };
                 let track = Track { bounds, picture };
                 let over_box = hitbox.clone();
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -365,7 +387,7 @@ pub fn keys(
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Keystroke, point, size};
+    use gpui::Keystroke;
 
     use super::*;
 

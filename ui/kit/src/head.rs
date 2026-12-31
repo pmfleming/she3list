@@ -260,7 +260,7 @@ impl RenderOnce for PageHead {
                                     .bg(mix(hue.rgba(), tokens::mix::HUE_HEAD, ground))
                                     .child(match icon {
                                         Icon::Sign(_) => icon.draw(px(28.), colours.ink),
-                                        Icon::Art(_) => icon.draw(size::HEAD_ART, colours.ink),
+                                        _ => icon.draw(size::HEAD_ART, colours.ink),
                                     }),
                                 Tile::Number(number) => tile
                                     .bg(colours.chosen)
