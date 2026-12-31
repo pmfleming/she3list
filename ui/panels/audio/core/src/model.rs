@@ -523,63 +523,44 @@ impl Model {
 
     /// The programs that play, wherever that is.
     pub fn players(&self) -> Vec<ThingId> {
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < self.things.len() {
-            if let Some(thing) = self.things.get(i) {
-                if thing.told.kind == Kind::Program && thing.told.plays {
-                    out.push(thing.id);
-                }
-            }
-            i = i.saturating_add(1);
-        }
-        out
+        self.programs(Kind::Output, None)
     }
 
     /// Those that listen, whatever they listen to.
     pub fn listeners(&self) -> Vec<ThingId> {
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < self.things.len() {
-            if let Some(thing) = self.things.get(i) {
-                if thing.told.kind == Kind::Program && thing.told.listens {
-                    out.push(thing.id);
-                }
-            }
-            i = i.saturating_add(1);
-        }
-        out
+        self.programs(Kind::Microphone, None)
     }
 
     /// Those of [`Model::players`] that are heard on this output and do not rest.
     pub fn playing_on(&self, id: ThingId) -> Vec<ThingId> {
-        let mut out = Vec::new();
-        let all = self.players();
-        let mut i = 0;
-        while i < all.len() {
-            if let Some(one) = all.get(i) {
-                if let Some(thing) = self.thing(*one) {
-                    if is(self.place(thing), id) && !thing.told.paused {
-                        out.push(*one);
-                    }
-                }
-            }
-            i = i.saturating_add(1);
-        }
-        out
+        self.programs(Kind::Output, Some(id))
     }
 
     /// Those that listen to this microphone.
     pub fn listening_to(&self, id: ThingId) -> Vec<ThingId> {
+        self.programs(Kind::Microphone, Some(id))
+    }
+
+    /// The programs that use a kind of device; only those that use this one now, if one is
+    /// named.
+    fn programs(&self, kind: Kind, device: Option<ThingId>) -> Vec<ThingId> {
         let mut out = Vec::new();
-        let all = self.listeners();
         let mut i = 0;
-        while i < all.len() {
-            if let Some(one) = all.get(i) {
-                if let Some(thing) = self.thing(*one) {
-                    if is(self.hears(thing), id) {
-                        out.push(*one);
-                    }
+        while i < self.things.len() {
+            if let Some(thing) = self.things.get(i) {
+                let told = &thing.told;
+                let (uses, at) = if kind == Kind::Output {
+                    let at = if told.paused { None } else { self.place(thing) };
+                    (told.plays, at)
+                } else {
+                    (told.listens, self.hears(thing))
+                };
+                let here = match device {
+                    Some(id) => is(at, id),
+                    None => true,
+                };
+                if told.kind == Kind::Program && uses && here {
+                    out.push(thing.id);
                 }
             }
             i = i.saturating_add(1);

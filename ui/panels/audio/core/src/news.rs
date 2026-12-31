@@ -757,14 +757,13 @@ impl Model {
                 }
                 self.look_at_errand(turn);
             }
-            Reply::Refused => {
+            Reply::Refused | Reply::Unknown => {
                 if let Some(errand) = self.errand.take() {
-                    turn.say(Word::NotDone(errand.doing, errand.name, errand.to));
-                }
-            }
-            Reply::Unknown => {
-                if let Some(errand) = self.errand.take() {
-                    turn.say(Word::NoAnswer(errand.doing, errand.name, errand.to));
+                    let say = match reply {
+                        Reply::Refused => Word::NotDone,
+                        _ => Word::NoAnswer,
+                    };
+                    turn.say(say(errand.doing, errand.name, errand.to));
                 }
             }
         }
