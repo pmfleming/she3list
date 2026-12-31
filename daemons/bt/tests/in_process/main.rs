@@ -549,7 +549,10 @@ fn what_was_asked_before_a_stop_is_not_undone_by_the_next_start() {
                 .await
                 .unwrap();
             until("the connection", async || {
-                world.remembered()["connected_device_keys"] == json!([lantern])
+                // A device takes one operation at a time.
+                let now = ask::<GetRequests>(&mut daemon.caller, &json!({})).await;
+                now.unwrap().operations.active.is_empty()
+                    && world.remembered()["connected_device_keys"] == json!([lantern])
             })
             .await;
             assert_eq!(world.remembered()["adapter_power"][&study], true);
