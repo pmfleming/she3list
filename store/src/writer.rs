@@ -442,7 +442,8 @@ impl Writer {
             };
         }
         let connection = {
-            let _reading = turns::reading(&shared.layout, config.busy_wait)?;
+            let stopping = || shared.stopping();
+            let _reading = turns::reading(&shared.layout, config.busy_wait, stopping)?;
             let connection = opened.connections.pop().ok_or_else(|| {
                 EngineError::Other("the database was opened without connections".into())
             })?;
@@ -458,7 +459,9 @@ impl Writer {
             connection
         };
         let file = opened.file;
-        let live = Live::new(opened, config.clone(), shared.layout.clone())?;
+        let live = Live::new(opened, config.clone(), shared.layout.clone(), || {
+            shared.stopping()
+        })?;
         #[cfg(test)]
         let _ = live.writer.set(connection.clone());
         let live = Arc::new(live);

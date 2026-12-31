@@ -520,8 +520,13 @@ impl Lock {
         Self::within(path, limit, cancelled, File::try_lock)
     }
 
-    pub(crate) fn shared_within(path: &Path, limit: Duration) -> io::Result<Option<Self>> {
-        Self::within(path, limit, || false, File::try_lock_shared)
+    /// The same, together with others.
+    pub(crate) fn shared_within(
+        path: &Path,
+        limit: Duration,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<Option<Self>> {
+        Self::within(path, limit, cancelled, File::try_lock_shared)
     }
 
     /// The pauses are short and uneven, so that a process that takes the lock
