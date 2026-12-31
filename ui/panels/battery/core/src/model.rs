@@ -171,8 +171,8 @@ pub struct Model {
     pub period: Period,
     /// The energy, and of which period.
     pub used: Option<(Period, Used)>,
-    /// When it was told.
-    pub used_at: u64,
+    /// When it was told. `None` if it has to be read again before it counts as known.
+    pub used_at: Option<u64>,
     /// What the owner has in the hand.
     pub draft: Option<Draft>,
     /// The countdown.
@@ -210,7 +210,7 @@ impl Model {
             range,
             period,
             used: None,
-            used_at: 0,
+            used_at: None,
             draft: None,
             count: None,
             ended: false,

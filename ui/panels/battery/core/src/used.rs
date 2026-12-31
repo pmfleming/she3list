@@ -184,7 +184,10 @@ impl Model {
                     Used::Adding => ADD_MS,
                     _ => USED_MS,
                 };
-                Some(self.used_at.saturating_add(wait))
+                match self.used_at {
+                    Some(at) => Some(at.saturating_add(wait)),
+                    None => Some(self.now.ms),
+                }
             }
             _ => Some(self.now.ms),
         }

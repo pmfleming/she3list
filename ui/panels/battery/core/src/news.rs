@@ -182,7 +182,7 @@ impl Model {
             Want::Past => {}
             Want::Used(period) => {
                 self.used = Some((period, Used::Failed));
-                self.used_at = self.now.ms;
+                self.used_at = Some(self.now.ms);
             }
             Want::Limits(id, resume, stop) => {
                 // It took the wish and keeps to something else.
@@ -235,7 +235,7 @@ impl Model {
                 if let Some(errand) = self.take_answer(ask) {
                     if let Want::Used(period) = errand.ask.want {
                         self.used = Some((period, used));
-                        self.used_at = self.now.ms;
+                        self.used_at = Some(self.now.ms);
                         self.settle_draft();
                         self.look_at_sums(&mut turn);
                     }
@@ -416,7 +416,8 @@ impl Model {
         match (want, reply) {
             (Want::Read, Reply::Done) => {
                 turn.says = Some(Word::Read);
-                self.used_at = 0;
+                self.used_at = None;
+                self.look_at_sums(turn);
                 if self.service == Service::Well && self.past.is_none() && self.battery.is_some() {
                     self.fetch(Want::Past, turn);
                 }
@@ -425,7 +426,7 @@ impl Model {
             (Want::Past, _) => {}
             (Want::Used(period), _) => {
                 self.used = Some((period, Used::Failed));
-                self.used_at = self.now.ms;
+                self.used_at = Some(self.now.ms);
             }
             (_, Reply::Done) => turn.says = Some(Word::Done(want)),
             (_, Reply::Refused) => self.fail(want, false, turn),

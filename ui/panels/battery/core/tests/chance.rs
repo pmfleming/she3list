@@ -32,6 +32,8 @@ enum Event {
     /// The daemon does what one of the last requests asked, and tells it.
     Does(u32),
     Answer(u32, Reply),
+    /// It answers the oldest thing that waits, as it should.
+    Serves(Used),
     Past(u32, Vec<Point>),
     Used(u32, Used),
     Wish(Wish),
@@ -336,6 +338,7 @@ fn event() -> impl Strategy<Value = Event> {
         6 => (0..4u32).prop_map(Event::Does),
         1 => Just(Event::News(News::Down)),
         4 => (0..4u32, one(&replies)).prop_map(|(n, reply)| Event::Answer(n, reply)),
+        6 => some_used().prop_map(Event::Serves),
         3 => (0..4u32, some_past()).prop_map(|(n, points)| Event::Past(n, points)),
         2 => (0..4u32, some_used()).prop_map(|(n, used)| Event::Used(n, used)),
         10 => some_wish().prop_map(Event::Wish),
@@ -349,7 +352,8 @@ fn event() -> impl Strategy<Value = Event> {
         1 => Just(Event::PutBack),
         1 => Just(Event::LetGo),
         3 => Just(Event::Save),
-        3 => (0..7usize, one(&pages)).prop_map(|(row, page)| Event::Turn(row, page)),
+        // Half of them on the row that has all the tabs.
+        3 => (prop_oneof![Just(0usize), 0..7usize], one(&pages)).prop_map(|(row, page)| Event::Turn(row, page)),
         1 => one(&[0u32, 7]).prop_map(Event::Pack),
         1 => one(&[Range::Hours, Range::Day, Range::Week]).prop_map(Event::Range),
         1 => one(&[Period::Charge, Period::Week]).prop_map(Event::Since),
@@ -392,6 +396,24 @@ fn run(m: &mut Model, now: Now, event: &Event) -> Turn {
             return m.hear(now, News::Told(told));
         }
         Event::Answer(n, reply) => return m.hear(now, answer(back(m, *n), *reply)),
+        Event::Serves(used) => {
+            let Some(errand) = m.errands.first() else {
+                return m.pass(now);
+            };
+            let ask = errand.ask.number;
+            let news = match errand.ask.want {
+                Want::Past => News::Past {
+                    ask,
+                    points: vec![point(90, 70, -9_000), point(10, 69, -9_000)],
+                },
+                Want::Used(_) => News::Used {
+                    ask,
+                    used: used.clone(),
+                },
+                _ => answer(ask, Reply::Done),
+            };
+            return m.hear(now, news);
+        }
         Event::Past(n, points) => {
             let ask = m.errand(Kind::Past).map_or(back(m, *n), |e| e.ask.number);
             let points = points.clone();
@@ -666,13 +688,21 @@ fn may_be_asked(m: &Model, want: &Want) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// How many of each. `SHE3LIST_CASES=100000` tries more.
+fn cases() -> u32 {
+    let wanted = std::env::var("SHE3LIST_CASES").ok();
+    wanted.and_then(|it| it.parse().ok()).unwrap_or(4_000)
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(4000))]
+    #![proptest_config(ProptestConfig::with_cases(cases()))]
 
     #[test]
-    fn whatever_happens_the_record_makes_sense(events in events()) {
+    fn whatever_happens_the_record_makes_sense(events in events(), young in any::<bool>()) {
         let mut m = Model::new(Range::Hours, Period::Week);
-        m.open(start());
+        // The count of milliseconds may just have begun, or not.
+        let begun = if young { start().ms } else { 0 };
+        m.open(Now { ms: start().ms - begun, ..start() });
         let (mut ms, mut set) = (0, 0);
         for (wait, event) in &events {
             ms += wait;
@@ -680,7 +710,7 @@ proptest! {
                 set += by * MINUTE;
             }
             let now = after(ms);
-            let now = Now { utc: now.utc + set, ..now };
+            let now = Now { ms: now.ms - begun, utc: now.utc + set, ..now };
             let mut before = m.clone();
             let turn = run(&mut m, now, event);
             is_consistent(&m).map_err(|e| {
@@ -727,9 +757,15 @@ proptest! {
                     },
                 }
             }
+            // To read again is to read all of it.
+            if turn.says == Some(Word::Read) && m.open && m.row == Row::Battery
+                && m.page == Page::Used && m.battery.is_some() && !m.is_down() {
+                prop_assert!(m.is_busy(Kind::Used));
+            }
             // battery.ask.truth
             if let Some(Word::Done(want)) = turn.says {
-                prop_assert!(matches!(event, Event::News(_) | Event::Does(_) | Event::Answer(..)));
+                prop_assert!(matches!(event, Event::News(_) | Event::Does(_)
+                    | Event::Answer(..) | Event::Serves(_)));
                 prop_assert!(!m.is_busy(kind(&want)));
             }
             // battery.draft.leaves

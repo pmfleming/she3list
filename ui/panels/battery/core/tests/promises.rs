@@ -936,3 +936,41 @@ fn every_flow_is_in_a_bar() {
     let bars = hear(&mut m, Range::Hours, &[360, 10]);
     assert_eq!(bars[0].from, 6 * HOUR);
 }
+
+/// What is read again is all read again, also right after the panel has begun.
+#[test]
+fn reading_again_reads_the_energy_too() {
+    let at = |ms| Now { ms, ..start() };
+    let mut m = Model::new(Range::Hours, Period::Week);
+    let turn = m.hear(at(100), News::Told(told()));
+    let ask = number(&turn);
+    m.hear(
+        at(110),
+        News::Past {
+            ask,
+            points: Vec::new(),
+        },
+    );
+    m.open(at(200));
+    let used = |ask| News::Used {
+        ask,
+        used: Used::Failed,
+    };
+    let turn = m.turn_to(at(10_000), Row::Battery, Page::Used);
+    m.hear(at(10_100), used(number(&turn)));
+    let turn = m.wish(at(10_200), Wish::Read);
+    let turn = m.hear(at(10_300), answer(number(&turn), Reply::Done));
+    assert_eq!(turn.says, Some(Word::Read));
+    assert_eq!(want(&turn), Want::Used(Period::Week));
+    m.hear(at(10_400), used(number(&turn)));
+    // Nobody looks: it is read when somebody does.
+    m.turn_to(at(10_500), Row::Battery, Page::First);
+    let turn = m.wish(at(10_600), Wish::Read);
+    assert!(
+        m.hear(at(10_700), answer(number(&turn), Reply::Done))
+            .asks
+            .is_empty()
+    );
+    let turn = m.turn_to(at(10_800), Row::Battery, Page::Used);
+    assert_eq!(want(&turn), Want::Used(Period::Week));
+}
