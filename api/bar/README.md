@@ -42,11 +42,8 @@ a panel needs and no daemon says yet is not in this plan; it would be a new mess
 A method or stream without a type still works as before; `methods()` and `State::STREAMS`
 do not have it, and `LATER_STREAMS` in `tests/wire.rs` names the streams. In this order:
 
-**8. Displays**, for the panel Displays. Freeze more first, then move:
+**8. Displays**, for the panel Displays. The frozen text is ready for it. What to know:
 
-* The frozen text has no layout with an identity, a place relative to another display,
-  profiles, or a display with HDR, and only one operation of `displayProfiles.set`. Add
-  them to `display_policy/contract_examples.rs` and the harness *before* anything moves.
 * An output on the wire has seven fields that the daemon makes while it writes
   (`display_policy/layout/outputs.rs`), and reads its own state back without them. Make it
   a type of its own around `Output`, and let the monitor make it when it stores the state.

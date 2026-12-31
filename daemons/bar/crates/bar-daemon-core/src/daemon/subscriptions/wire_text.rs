@@ -931,6 +931,192 @@ fn location(lines: &mut Lines, control: &LocationControl) {
     );
 }
 
+/// The displays with everything set: two screens of a desk and the laptop between them.
+/// The fixtures of `protocol` have the plain cases.
+fn display_state() -> crate::display_policy::DisplayPolicyState {
+    let identity = json!({"make": "Example", "model": "Desk 27", "serial": "DESK-1", "description": "Example Desk 27"});
+    let laptop = json!({
+        "name": "eDP-1", "mode": "1920x1200@60.00Hz", "x": 0, "y": 0, "scale": 1.25, "transform": 0,
+        "enabled": true, "mirror_of": "", "match_connector": true, "advanced": {},
+    });
+    let desk = json!({
+        "name": "DP-1", "mode": "3840x2160@120.00Hz", "x": 1536, "y": -40, "scale": 1.5, "transform": 1,
+        "enabled": true, "mirror_of": "", "identity": identity,
+        "relative": {"reference": "eDP-1", "side": "right", "alignment": "center", "gap": 8},
+        "match_connector": false,
+        "advanced": {"vrr": true, "bit_depth": 10, "color": "hdr", "sdr_brightness": 1.2, "sdr_saturation": 0.9},
+    });
+    let mirror = json!({
+        "name": "HDMI-A-1", "mode": "1920x1080@60.00Hz", "x": 0, "y": 0, "scale": 1.0, "transform": 0,
+        "enabled": true, "mirror_of": "eDP-1", "match_connector": false, "advanced": {},
+    });
+    let all = json!({"outputs": [laptop, desk, mirror]});
+    let one = json!({"outputs": [laptop]});
+    let state = json!({
+        "available": true, "baseline": "baseline-desk", "policy": {"prefer_external": false},
+        "status": "layout-preview", "docking_state": "failed", "error": "Layout rollback failed",
+        "outputs": [
+            {
+                "id": 0, "name": "eDP-1", "make": "Example", "model": "Panel 14", "serial": "",
+                "width": 1920, "height": 1200, "disabled": false, "focused": true, "scale": 1.25,
+                "refreshRate": 60.0, "availableModes": ["1920x1200@60.00Hz", "not-a-mode"],
+                "mirrorOf": "none", "currentFormat": "XRGB8888",
+            },
+            {
+                "id": 1, "name": "DP-1", "description": "Example Desk 27", "make": "Example",
+                "model": "Desk 27", "serial": "DESK-1", "width": 3840, "height": 2160, "disabled": false,
+                "scale": 1.5, "refreshRate": 119.88, "x": 1536, "y": -40, "transform": 1,
+                "availableModes": ["3840x2160@119.88Hz", "3840x2160@60.00Hz", "2560x1440@120.00Hz"],
+                "mirrorOf": "none", "vrr": true, "currentFormat": "XRGB2101010",
+                "colorManagementPreset": "hdr", "sdrBrightness": 1.2, "sdrSaturation": 0.9,
+                "hardwareDetails": {"hdr": true, "bt2020": true, "chroma": true, "vrrCapable": true},
+            },
+            {
+                "id": 2, "name": "HDMI-A-1", "width": 1920, "height": 1080, "disabled": false,
+                "scale": 1.0, "refreshRate": 60.0, "availableModes": ["1920x1080@60.00Hz"], "mirrorOf": 0,
+                "hardwareDetails": {"hdr": false, "vrrCapable": false},
+            },
+            {
+                "id": 3, "name": "WL-1", "width": 1280, "height": 720, "disabled": true, "scale": 1.0,
+                "refreshRate": 60.0, "mirrorOf": -1,
+            },
+        ],
+        "layout": {
+            "profiles": {
+                "items": [
+                    {"name": "Desk", "layout": all, "required": ["DP-1"], "priority": 10, "plugged": true, "lid_closed": false},
+                    {"name": "Travel", "layout": one, "required": [], "priority": -1, "plugged": null, "lid_closed": null},
+                ],
+                "automatic": true, "active": "Desk", "fallback": "Travel", "revision": 4,
+                "attempted": "Desk", "error": "Example",
+            },
+            "manual_enablement": true, "saved": all,
+            "trial": {
+                "profile": "Desk", "automatic": true, "id": "trial-desk", "expires_at": 2_147_483_647,
+                "proposed": all, "previous": one,
+            },
+        },
+        "focus": {
+            "available": true, "values": {"cursor:no_warps": true, "input:follow_mouse": 2},
+            "saved": {"cursor:no_warps": true}, "error": "Example",
+        },
+        "configured_outputs": [laptop, desk],
+        "profile_context": {"plugged": true, "lid_closed": false},
+        "profile_reason": "Matched: Desk (priority 10, 1 required displays)",
+        "profile_bindings": {"DP-1": "DP-1", "eDP-1": "eDP-1"},
+    });
+    serde_json::from_value(state).unwrap()
+}
+
+/// No method about displays is called with parameters it accepts: it would change the
+/// screens. So the requests are only read.
+async fn displays(lines: &mut Lines) {
+    use crate::display_policy::{enabled, layout::Preview, profiles::Request};
+    use protocol::display_wire::{Failure, reply};
+
+    let state = StateStore::default();
+    let mut changes = state.subscribe();
+    state.update_display_policy(display_state()).await;
+    let change = changes.try_recv().unwrap();
+    let event = protocol::read_wire::Event::changed("subscription-example", change).into_value();
+    lines.message(None, "desk", &event.to_string());
+    let saved = reply(Ok(display_state()), Failure::Layout);
+    lines.message(Some("displayProfiles.set"), "desk", &saved.to_string());
+
+    let method = "displayProfiles.set";
+    for (label, params) in [
+        ("capture", json!({"operation": "capture", "name": "Desk"})),
+        (
+            "update",
+            json!({"operation": "update", "name": "Desk", "renamed": "Office", "required": ["DP-1"], "priority": 5, "plugged": true, "lid_closed": null}),
+        ),
+        ("remove", json!({"operation": "remove", "name": "Desk"})),
+        (
+            "automatic",
+            json!({"operation": "automatic", "enabled": true}),
+        ),
+        (
+            "fallback",
+            json!({"operation": "fallback", "name": "Travel"}),
+        ),
+        (
+            "no-fallback",
+            json!({"operation": "fallback", "name": null}),
+        ),
+        ("preview", json!({"operation": "preview", "name": "Desk"})),
+        ("null", Value::Null),
+        ("unknown", json!({"operation": "unknown"})),
+        (
+            "field",
+            json!({"operation": "remove", "name": "Desk", "unknown": true}),
+        ),
+        ("missing", json!({"operation": "automatic"})),
+    ] {
+        lines.add(&format!("request {method}"), label, &params.to_string());
+        if let Err(error) = serde_json::from_value::<Request>(params) {
+            let refusal = Failure::Layout.reply(&error.into());
+            lines.message(Some(method), label, &refusal.to_string());
+        }
+    }
+    let method = "displayLayout.preview";
+    // As a form has it: numbers as text, and what the daemon said about the display.
+    let draft = |field: &str, value: Value| {
+        let mut output = json!({
+            "name": "DP-1", "mode": "3840x2160@120.00Hz", "x": "1536", "y": " -40 ", "scale": "1.5",
+            "transform": 1, "enabled": true, "mirror_of": "", "match_connector": true,
+            "relative": {"reference": "eDP-1", "side": "above", "alignment": "start", "gap": 0},
+            "advanced": {"vrr": false, "bit_depth": 8, "color": "srgb"},
+            "modes": [], "internal": false, "width": 3840, "height": 2160,
+        });
+        output[field] = value;
+        json!({"baseline": "baseline-desk", "outputs": [output]})
+    };
+    for (label, params) in [
+        ("draft", draft("enabled", json!(true))),
+        ("null", Value::Null),
+        ("empty", json!({"baseline": "baseline-desk", "outputs": []})),
+        ("fraction", draft("x", json!(0.5))),
+        ("word", draft("scale", json!("large"))),
+        ("field", draft("unknown", json!(true))),
+        (
+            "side",
+            draft(
+                "relative",
+                json!({"reference": "eDP-1", "side": "under", "alignment": "start", "gap": 0}),
+            ),
+        ),
+        ("advanced", draft("advanced", json!({"unknown": true}))),
+    ] {
+        lines.add(&format!("request {method}"), label, &params.to_string());
+        if let Err(error) = serde_json::from_value::<Preview>(params) {
+            let refusal = Failure::Layout.reply(&error.into());
+            lines.message(Some(method), label, &refusal.to_string());
+        }
+    }
+
+    // Where displays are not managed, the parameters are not looked at; except by one.
+    assert!(!enabled());
+    let api = ApiService::new(
+        state.clone(),
+        None,
+        NotificationService::remote(),
+        MediaService::default(),
+        crate::brightness::BrightnessService::new(state),
+    );
+    for method in METHODS.iter().filter(|name| name.starts_with("display")) {
+        let refusal = api.dispatch(method, Value::Null).await;
+        lines.message(Some(method), "unmanaged", &refusal.to_string());
+    }
+    let refusal = api
+        .dispatch("displayPolicy.set", json!({"prefer_external": true}))
+        .await;
+    lines.message(
+        Some("displayPolicy.set"),
+        "unmanaged-valid",
+        &refusal.to_string(),
+    );
+}
+
 fn is_forwarded(method: &str) -> bool {
     method.starts_with("updates.") && method != "updates.refresh"
 }
@@ -994,6 +1180,7 @@ async fn messages() -> Vec<(String, String)> {
         }
         lines.fixture(None, name, &fixture);
     }
+    displays(&mut lines).await;
     lines.all
 }
 
