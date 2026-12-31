@@ -237,11 +237,12 @@ impl Storage {
     }
 }
 
-/// Whether it is only being opened: nothing to tell anybody about.
+/// Whether it is only being opened, or checked and then opened: nothing to tell anybody
+/// about.
 pub(crate) fn comes_soon(error: &Unavailable) -> bool {
     matches!(
         error.why,
-        Why::Waiting(Waiting::Opening | Waiting::Reopening) | Why::Fenced
+        Why::Waiting(Waiting::Opening | Waiting::Reopening | Waiting::Recovery) | Why::Fenced
     )
 }
 

@@ -14,6 +14,7 @@ use crate::{
 use serde_json::{Value, json};
 use shelllist_daemon_core::persistence::{Choice, Choose, Persistence, Problem, State};
 use std::{future::Future, path::Path, time::Duration};
+use store::{Waiting, Why};
 use tempfile::TempDir;
 
 const EDITOR: &str = "editor.desktop";
@@ -652,5 +653,30 @@ async fn an_answer_whose_work_outlasts_the_daemon_is_not_confirmed() {
     })
     .await;
     assert!(daemon.service.persistence().last_recovery.is_some());
+    daemon.stop().await;
+}
+
+/// The store closes a file that it wants to check, and opens it again by itself. Whoever
+/// asks in that moment waits for it.
+#[tokio::test]
+async fn a_question_during_a_check_of_the_file_waits_for_it() {
+    let daemon = Daemon::start().await;
+    daemon.record().await;
+    let storage = &daemon.service.storage;
+    let mut changes = storage.changes().unwrap();
+    // As another program does that finds something wrong with it.
+    let marker = daemon.directory.path().join("she3list.app.recover");
+    std::fs::write(marker, "a test").unwrap();
+    within(async {
+        loop {
+            changes.borrow_and_update();
+            if let Err(error) = storage.ready() {
+                break assert_eq!(error.why, Why::Waiting(Waiting::Recovery));
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert_eq!(daemon.points().await, Ok(1));
     daemon.stop().await;
 }
