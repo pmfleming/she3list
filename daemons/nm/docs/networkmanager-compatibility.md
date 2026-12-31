@@ -93,7 +93,6 @@ is not certified by the wpa_supplicant prompt fixture, and hotspot capability
 reporting is not a full hotspot activation matrix. No desktop Secret Service
 prompt completion, physical Wi-Fi 6/7 behavior, or live-host upgrade is asserted.
 
-Current rollout and gate results: [October 20 rollout](networkmanager-rollout-2026-10-20.md).
 The historical results below used the previous pins and daemon interface.
 
 ## Verified result — October 7, 2026
