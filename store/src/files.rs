@@ -8,10 +8,13 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// Where everything is. The only place that knows the physical layout.
+/// Where everything is. The only place that knows the physical layout: which
+/// namespaces are in which file, and what lies beside it.
 #[derive(Clone, Debug)]
 pub(crate) struct Layout {
     pub(crate) directory: PathBuf,
+    /// The namespace that has this file to itself. `None`: all of them share it.
+    pub(crate) only: Option<&'static str>,
 }
 
 /// Part of the name of every file that was rejected and kept.
@@ -25,51 +28,95 @@ const MOVING: &str = ".moving";
 pub(crate) const SIDE_FILES: [&str; 3] = ["-wal", "-shm", "-tshm"];
 
 impl Layout {
+    /// What the names of this file and of everything that belongs to it begin
+    /// with. A namespace has only letters and digits, so no name can be taken
+    /// for that of another file.
+    fn stem(&self) -> String {
+        match self.only {
+            None => "she3list".into(),
+            Some(namespace) => format!("she3list.{namespace}"),
+        }
+    }
+    fn named(&self, name: &str) -> PathBuf {
+        self.directory.join(format!("{}.{name}", self.stem()))
+    }
+    /// A name in `directory` that has always gone without a beginning in the
+    /// shared layout.
+    fn plain(&self, directory: &Path, name: &str) -> PathBuf {
+        match self.only {
+            None => directory.join(name),
+            Some(_) => directory.join(format!("{}.{name}", self.stem())),
+        }
+    }
     pub(crate) fn main(&self) -> PathBuf {
-        self.directory.join("she3list.db")
+        self.named("db")
     }
     pub(crate) fn log(&self) -> PathBuf {
         beside(&self.main(), "-wal")
     }
-    /// Exclusive, held only while opening or recovering.
+    /// Exclusive, held only while opening or recovering. Shared file only.
     pub(crate) fn gate(&self) -> PathBuf {
-        self.directory.join("she3list.gate.lock")
+        self.named("gate.lock")
     }
     /// Exclusive, for one write transaction or one opening of the database.
+    /// Shared file only.
     pub(crate) fn turn(&self) -> PathBuf {
-        self.directory.join("she3list.write.lock")
+        self.named("write.lock")
     }
-    /// Shared by readers, exclusive for whoever empties the log.
+    /// Shared by readers, exclusive for whoever empties the log. Shared file
+    /// only.
     pub(crate) fn readers(&self) -> PathBuf {
-        self.directory.join("she3list.read.lock")
+        self.named("read.lock")
     }
-    /// Shared by every process that has the database open.
+    /// Shared by every process that has the database open. Shared file only.
     pub(crate) fn session(&self) -> PathBuf {
-        self.directory.join("she3list.session.lock")
+        self.named("session.lock")
     }
     /// Which engine version has the database open, or had it last. Written by
     /// whoever opens it while nobody else has.
     pub(crate) fn engine(&self) -> PathBuf {
-        self.directory.join("she3list.engine")
+        self.named("engine")
     }
     /// Exists while the database needs to be checked.
     pub(crate) fn marker(&self) -> PathBuf {
-        self.directory.join("she3list.recover")
+        self.named("recover")
     }
     pub(crate) fn last_recovery(&self) -> PathBuf {
-        self.directory.join("last-recovery")
+        self.plain(&self.directory, "last-recovery")
     }
+    /// The report of a recovery that has begun, until it has ended.
+    pub(crate) fn recovering(&self) -> PathBuf {
+        self.named("recovering")
+    }
+    /// Exclusive, held by the process that writes the namespace. If the
+    /// namespace has a file to itself, this is what keeps everybody else out
+    /// of it.
     pub(crate) fn ownership(&self, namespace: &str) -> PathBuf {
         self.directory.join(format!("{namespace}.owner.lock"))
     }
     pub(crate) fn snapshots(&self) -> PathBuf {
         self.directory.join("snapshots")
     }
+    /// The name of a finished snapshot begins with this.
+    pub(crate) fn snapshot_prefix(&self) -> String {
+        format!("{}-", self.stem())
+    }
+    pub(crate) fn partial_snapshot(&self) -> PathBuf {
+        self.plain(&self.snapshots(), "partial.db")
+    }
     pub(crate) fn snapshot_lock(&self) -> PathBuf {
-        self.snapshots().join("lock")
+        self.plain(&self.snapshots(), "lock")
     }
     pub(crate) fn last_snapshot(&self) -> PathBuf {
-        self.snapshots().join("last-attempt")
+        self.plain(&self.snapshots(), "last-attempt")
+    }
+
+    /// Check the files of the open database, and let nobody else read them.
+    pub(crate) fn protect(&self) -> io::Result<()> {
+        match self.only {
+            None => protect(&self.main()),
+            Some(_) => protect_unopened(&self.main()),
+        }
     }
 }
 
@@ -138,15 +185,19 @@ pub(crate) fn private_file(path: &Path, create: Create) -> io::Result<File> {
         .mode(0o600)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
         .open(path)?;
-    let meta = file.metadata()?;
+    check_private(path, &file.metadata()?)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
+fn check_private(path: &Path, meta: &fs::Metadata) -> io::Result<()> {
     if !meta.is_file() || meta.uid() != rustix::process::geteuid().as_raw() || meta.nlink() != 1 {
         return Err(unsafe_file(
             path,
             "must be a plain file of this user without other names",
         ));
     }
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    Ok(file)
+    Ok(())
 }
 
 /// Whether anything, even a dangling link, has this name.
@@ -161,12 +212,32 @@ pub(crate) fn present(path: &Path) -> io::Result<bool> {
 /// Check and protect a database's files. Turso's own locks survive this: in
 /// multi-process mode they belong to an open file description on `-tshm`, not
 /// to the process, so closing another descriptor does not drop them.
-pub(crate) fn protect(main: &Path) -> io::Result<()> {
+fn protect(main: &Path) -> io::Result<()> {
     drop(private_file(main, Create::Never)?);
     for suffix in SIDE_FILES {
         let path = beside(main, suffix);
         if present(&path)? {
             drop(private_file(&path, Create::Never)?);
+        }
+    }
+    Ok(())
+}
+
+/// The same for a database that has a file to itself, while it is open. The
+/// lock that Turso holds on such a file belongs to the process and ends as soon
+/// as the process closes any descriptor of the file, so this opens nothing. The
+/// directory belongs to this user alone, so nobody can put a link there between
+/// the look and the change.
+fn protect_unopened(main: &Path) -> io::Result<()> {
+    for suffix in std::iter::once("").chain(SIDE_FILES) {
+        let path = beside(main, suffix);
+        let meta = match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !suffix.is_empty() => continue,
+            meta => meta?,
+        };
+        check_private(&path, &meta)?;
+        if meta.mode() & 0o777 != 0o600 {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         }
     }
     Ok(())
@@ -326,6 +397,22 @@ impl Lock {
         Ok(self.0.read_at(&mut byte, 0)? == 1 && byte[0] != 0)
     }
 
+    /// Write down who has it, for whoever finds it taken.
+    pub(crate) fn sign(&self) -> io::Result<()> {
+        self.0.set_len(0)?;
+        self.0
+            .write_all_at(std::process::id().to_string().as_bytes(), 0)
+    }
+
+    /// Whether this is still the file with that name. If it was deleted or
+    /// replaced, somebody else may have a lock on the new one.
+    pub(crate) fn is_at(&self, path: &Path) -> bool {
+        match (self.0.metadata(), fs::symlink_metadata(path)) {
+            (Ok(own), Ok(there)) => (own.dev(), own.ino()) == (there.dev(), there.ino()),
+            _ => false,
+        }
+    }
+
     /// Hold it together with others. Called on an exclusive lock this turns it
     /// into a shared one; the caller holds the gate, so nobody slips between.
     pub(crate) fn shared(path: &Path) -> io::Result<Option<Self>> {
@@ -356,6 +443,22 @@ pub(crate) fn noted(path: &Path) -> io::Result<bool> {
 
 /// Write a small record so that readers see the old one or the new one.
 pub(crate) fn write_record(path: &Path, lines: &[(&str, String)]) -> io::Result<()> {
+    let temporary = draft_record(path, lines)?;
+    fs::rename(&temporary, path)?;
+    path.parent().map_or(Ok(()), sync_directory)
+}
+
+/// Write a record that nobody has written yet. Whoever is first decides.
+pub(crate) fn write_first_record(path: &Path, lines: &[(&str, String)]) -> io::Result<()> {
+    let temporary = draft_record(path, lines)?;
+    match rename_new(&temporary, path) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => fs::remove_file(&temporary),
+        Err(error) => Err(error),
+        Ok(()) => path.parent().map_or(Ok(()), sync_directory),
+    }
+}
+
+fn draft_record(path: &Path, lines: &[(&str, String)]) -> io::Result<PathBuf> {
     let temporary = beside(path, &format!(".{}.tmp", std::process::id()));
     // Our own leftover of an interrupted write.
     match fs::remove_file(&temporary) {
@@ -367,8 +470,7 @@ pub(crate) fn write_record(path: &Path, lines: &[(&str, String)]) -> io::Result<
         writeln!(file, "{name}={}", value.replace('\n', " "))?;
     }
     file.sync_all()?;
-    fs::rename(&temporary, path)?;
-    path.parent().map_or(Ok(()), sync_directory)
+    Ok(temporary)
 }
 
 pub(crate) fn read_record(path: &Path) -> Vec<(String, String)> {

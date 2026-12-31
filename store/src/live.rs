@@ -240,6 +240,10 @@ impl Live {
         done.map(|()| results)
     }
 
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
+    }
+
     /// Stop every read. Returns once nobody but the caller holds the database.
     pub(crate) fn close(self: Arc<Self>) {
         self.closing.store(true, Ordering::Release);

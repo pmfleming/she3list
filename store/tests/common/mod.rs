@@ -1,6 +1,66 @@
 #![allow(dead_code)]
-use std::{path::Path, time::Duration};
-use store::{Overflow, Ready, Registration, Store, TableLimit, sql, testing::quick_config};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use store::{
+    Files, Overflow, Ready, Registration, Store, StoreConfig, TableLimit, sql,
+    testing::{TestStore, quick_config},
+};
+
+/// The files with tests about behaviour are compiled twice: by themselves for
+/// the shared file, and as modules of `per_namespace.rs` for the other layout.
+pub fn files() -> Files {
+    if module_path!().starts_with("per_namespace") {
+        Files::PerNamespace
+    } else {
+        Files::Shared
+    }
+}
+
+pub fn config(directory: &Path) -> StoreConfig {
+    let mut config = quick_config(directory);
+    config.files = files();
+    config
+}
+
+pub fn test_store(namespaces: Vec<Registration>) -> TestStore {
+    TestStore::laid_out(files(), namespaces)
+}
+
+/// The names of everything that belongs to a namespace's file begin with this.
+pub fn stem(name: &str) -> String {
+    match files() {
+        Files::Shared => "she3list".into(),
+        Files::PerNamespace => format!("she3list.{name}"),
+    }
+}
+
+pub fn main_file(root: &Path, name: &str) -> PathBuf {
+    root.join(format!("{}.db", stem(name)))
+}
+
+/// When a snapshot was taken, by its name.
+pub fn taken(snapshot: &Path, name: &str) -> i64 {
+    let file = snapshot.file_stem().unwrap().to_str().unwrap();
+    let stamp = file.strip_prefix(&format!("{}-", stem(name))).unwrap();
+    stamp.parse().unwrap()
+}
+
+/// The finished snapshots of a namespace's file.
+pub fn snapshots(root: &Path, name: &str) -> Vec<PathBuf> {
+    let first = format!("{}-", stem(name));
+    std::fs::read_dir(root.join("snapshots"))
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|end| end == "db"))
+        .filter(|path| {
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            file.starts_with(&first)
+        })
+        .collect()
+}
 
 pub const SOON: Duration = Duration::from_secs(20);
 
@@ -26,7 +86,7 @@ pub fn notes(name: &'static str, overflow: Overflow) -> Registration {
 }
 
 pub fn start(directory: &Path, namespaces: Vec<Registration>) -> Store {
-    Store::start(quick_config(directory), namespaces)
+    Store::start(config(directory), namespaces)
 }
 
 pub async fn ready(store: &Store, name: &str) -> Ready {

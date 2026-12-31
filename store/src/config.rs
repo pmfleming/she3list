@@ -1,7 +1,10 @@
 //! What a process tells the store at start.
 use crate::{faults::Faults, guard};
 use std::{path::PathBuf, time::Duration};
-use store_logic::queue::{Limits, Overflow};
+use store_logic::{
+    directory::Files,
+    queue::{Limits, Overflow},
+};
 
 /// Settings of the whole store. Every process should use the same directory
 /// and the same limits.
@@ -9,6 +12,9 @@ use store_logic::queue::{Limits, Overflow};
 pub struct StoreConfig {
     /// A private directory for the database and everything beside it.
     pub directory: PathBuf,
+    /// One file for all namespaces, or one for each. The first process to use
+    /// a directory settles it; one that is set differently is kept out.
+    pub files: Files,
     /// How long a transaction waits for another process to let go of the file.
     /// Must be longer than every namespace's transaction limit, or a slow but
     /// lawful transaction elsewhere makes this process report failures.
@@ -40,6 +46,7 @@ impl StoreConfig {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
+            files: Files::Shared,
             busy_wait: Duration::from_secs(5),
             open_wait: Duration::from_secs(30),
             retry: Duration::from_secs(2),
@@ -180,7 +187,8 @@ impl Registration {
     }
 }
 
-/// A namespace this process only reads. It may belong to another process.
+/// A namespace this process only reads. It may belong to another process, if
+/// all namespaces share one file.
 #[derive(Clone, Debug)]
 pub struct ReadOnly {
     pub name: &'static str,

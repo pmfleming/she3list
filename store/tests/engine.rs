@@ -2,18 +2,22 @@
 mod common;
 use common::*;
 use std::path::{Path, PathBuf};
-use store::{Overflow, Waiting, Why};
+use store::Overflow;
 
 fn alpha() -> Vec<store::Registration> {
     vec![notes("alpha", Overflow::Refuse)]
 }
 
 fn recorded(root: &Path) -> String {
-    std::fs::read_to_string(root.join("she3list.engine")).unwrap()
+    std::fs::read_to_string(root.join(format!("{}.engine", stem("alpha")))).unwrap()
 }
 
 fn pretend_version(root: &Path, version: &str) {
-    std::fs::write(root.join("she3list.engine"), format!("version={version}\n")).unwrap();
+    std::fs::write(
+        root.join(format!("{}.engine", stem("alpha"))),
+        format!("version={version}\n"),
+    )
+    .unwrap();
 }
 
 fn upgrade_copies(root: &Path) -> Vec<PathBuf> {
@@ -45,32 +49,6 @@ async fn the_engine_version_is_known() {
         upgrade_copies(root.path()).is_empty(),
         "a new database needs no copy"
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn processes_with_different_engines_do_not_share_the_file() {
-    let root = tempfile::tempdir().unwrap();
-    let old = start(root.path(), alpha());
-    add(&ready(&old, "alpha").await, "alpha", "one")
-        .await
-        .unwrap();
-    // As if the running process had been built with an earlier engine.
-    pretend_version(root.path(), "0.7.0");
-    let new = start(root.path(), vec![notes("beta", Overflow::Refuse)]);
-    until("it is refused", || new.health().detail.contains("Turso")).await;
-    let error = new.namespace("beta").ready().err().unwrap();
-    assert_eq!(error.why, Why::Waiting(Waiting::OtherEngine));
-    assert!(error.detail.contains("Turso 0.7.0") && error.detail.contains(new.health().engine));
-    // The one that was there first is not disturbed.
-    add(&ready(&old, "alpha").await, "alpha", "two")
-        .await
-        .unwrap();
-    // Once it has ended, the other copies the database and goes on.
-    assert!(old.shutdown(SOON).await);
-    add(&ready(&new, "beta").await, "beta", "three")
-        .await
-        .unwrap();
-    assert_eq!(upgrade_copies(root.path()).len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -108,7 +86,7 @@ async fn a_new_engine_starts_with_a_verified_copy() {
             std::fs::remove_file(path).unwrap();
         }
     }
-    std::fs::write(root.path().join("she3list.db"), "damaged".repeat(2000)).unwrap();
+    std::fs::write(main_file(root.path(), "alpha"), "damaged".repeat(2000)).unwrap();
     let store = start(root.path(), alpha());
     assert_eq!(
         bodies(&ready(&store, "alpha").await, "alpha").await,
@@ -121,7 +99,7 @@ async fn a_new_engine_starts_with_a_verified_copy() {
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_verified_copy_the_new_engine_stays_away() {
     let root = tempfile::tempdir().unwrap();
-    let main = root.path().join("she3list.db");
+    let main = main_file(root.path(), "alpha");
     let store = start(root.path(), alpha());
     add(&ready(&store, "alpha").await, "alpha", "one")
         .await

@@ -1,10 +1,12 @@
 //! Opening the database together with other processes, and recovering it alone.
+//! A process that has a namespace's file to itself is always alone, and skips
+//! everything that is about the others (`Together`).
 //!
 //! `store_logic::recovery` decides; this module looks and acts. Its test
 //! explores every interleaving of three processes that follow these steps.
 use crate::{
     config::StoreConfig,
-    container,
+    container, directory,
     engine::{self, Connection, Database, Mode},
     error::EngineError,
     faults::{Fault, Faults},
@@ -43,12 +45,21 @@ pub struct RecoveryRecord {
     pub bad_snapshots: Vec<PathBuf>,
 }
 
+/// In the report of a recovery that has begun: from now on, a database that is
+/// there is the new one.
+const PLACING: &str = "placing";
+
 impl RecoveryRecord {
-    fn write(&self, layout: &Layout) -> io::Result<()> {
+    /// Keep the report of a recovery that has not ended yet. If the process is
+    /// killed, the next one still knows what was lost and what was moved.
+    fn keep(&self, layout: &Layout, placing: bool) -> io::Result<()> {
         let mut lines = vec![
             ("at_ms", self.at_ms.to_string()),
             ("reason", self.reason.clone()),
         ];
+        if placing {
+            lines.push((PLACING, "1".into()));
+        }
         lines.extend(
             self.restored_from_ms
                 .map(|ms| ("restored_from_ms", ms.to_string())),
@@ -63,13 +74,34 @@ impl RecoveryRecord {
         for path in &self.bad_snapshots {
             lines.push(("bad_snapshot", path.display().to_string()));
         }
-        files::write_record(&layout.last_recovery(), &lines)
+        files::write_record(&layout.recovering(), &lines)
+    }
+
+    /// The database can be opened, so a recovery that was begun has ended.
+    /// Usually there was none.
+    fn finish(layout: &Layout) -> io::Result<()> {
+        let begun = layout.recovering();
+        if !files::present(&begun)? {
+            return Ok(());
+        }
+        let placed = |(name, _): &(String, String)| name == PLACING;
+        if files::read_record(&begun).iter().any(placed) {
+            fs::rename(&begun, layout.last_recovery())?;
+        } else {
+            // It ended before it had replaced anything, and the file is sound.
+            fs::remove_file(&begun)?;
+        }
+        files::sync_directory(&layout.directory)
     }
 
     /// The latest recovery, whichever process did it.
     pub(crate) fn read(layout: &Layout) -> Option<Self> {
+        Self::read_from(&layout.last_recovery())
+    }
+
+    fn read_from(path: &Path) -> Option<Self> {
         let mut record = Self::default();
-        for (name, value) in files::read_record(&layout.last_recovery()) {
+        for (name, value) in files::read_record(path) {
             match name.as_str() {
                 "at_ms" => record.at_ms = value.parse().ok()?,
                 "reason" => record.reason = value,
@@ -95,12 +127,12 @@ pub(crate) struct Opened {
     _database: Database,
     /// Which file this is, to notice when the name points to another one.
     pub(crate) file: (u64, u64),
-    // Dropped after the database.
-    _session: Lock,
+    // Dropped after the database. `None` if nobody else may open the file.
+    _session: Option<Lock>,
     _only: Only,
 }
 
-/// The directories this process has open, or has closed without the engine
+/// The databases this process has open, or has closed without the engine
 /// letting go. A second store on the same one, or the engine's old view of it,
 /// would make connections when the process has some already.
 static IN_USE: Mutex<BTreeMap<PathBuf, Holder>> = Mutex::new(BTreeMap::new());
@@ -111,29 +143,30 @@ enum Holder {
 }
 
 struct Only {
-    directory: Option<PathBuf>,
+    path: Option<PathBuf>,
     database: Option<engine::Trace>,
 }
 
 impl Only {
     fn one(config: &StoreConfig, layout: &Layout) -> Result<Self, NotOpened> {
         let mut only = Self {
-            directory: None,
+            path: None,
             database: None,
         };
         if config.several_in_one_process {
             return Ok(only);
         }
-        let directory = fs::canonicalize(&layout.directory)?;
+        let mut path = fs::canonicalize(&layout.directory)?;
+        path.extend(layout.main().file_name());
         let mut in_use = locked(&IN_USE);
-        let refusal = match in_use.get(&directory) {
+        let refusal = match in_use.get(&path) {
             Some(Holder::Store) => "this process has the database open already, in another store",
             Some(Holder::Engine(trace)) if trace.is_alive() => {
                 "the engine did not let go of the closed database; restart this process"
             }
             Some(Holder::Engine(_)) | None => {
-                in_use.insert(directory.clone(), Holder::Store);
-                only.directory = Some(directory);
+                in_use.insert(path.clone(), Holder::Store);
+                only.path = Some(path);
                 return Ok(only);
             }
         };
@@ -143,11 +176,11 @@ impl Only {
 
 impl Drop for Only {
     fn drop(&mut self) {
-        if let Some(directory) = self.directory.take() {
+        if let Some(path) = self.path.take() {
             let mut in_use = locked(&IN_USE);
             match self.database.take().filter(engine::Trace::is_alive) {
-                Some(trace) => in_use.insert(directory, Holder::Engine(trace)),
-                None => in_use.remove(&directory),
+                Some(trace) => in_use.insert(path, Holder::Engine(trace)),
+                None => in_use.remove(&path),
             };
         }
     }
@@ -278,29 +311,86 @@ fn private_length(path: &Path) -> io::Result<u64> {
     Ok(files::private_file(path, Create::Never)?.metadata()?.len())
 }
 
+/// What a process holds while it opens the file that all of them share.
+struct Together {
+    // Let go in this order.
+    turn: Lock,
+    exclusive: Option<Lock>,
+    _gate: Lock,
+}
+
+fn too_long() -> NotOpened {
+    let detail = "another process has been opening or recovering the database for too long";
+    NotOpened::new(Waiting::Unavailable, detail)
+}
+
+impl Together {
+    fn enter(
+        config: &StoreConfig,
+        layout: &Layout,
+        stopping: &impl Fn() -> bool,
+    ) -> Result<Self, NotOpened> {
+        let gate = Lock::exclusive_within(&layout.gate(), config.open_wait, stopping)?
+            .ok_or_else(too_long)?;
+        // All of this happens under the gate, so the two attempts cannot race.
+        let turn = Lock::exclusive_within(&layout.turn(), config.open_wait, stopping)?
+            .ok_or_else(too_long)?;
+        Ok(Self {
+            turn,
+            exclusive: Lock::exclusive(&layout.session())?,
+            _gate: gate,
+        })
+    }
+
+    /// Wait until the engine may build its index of the log (see `UNFINISHED`).
+    fn quiet(
+        &self,
+        config: &StoreConfig,
+        layout: &Layout,
+        stopping: &impl Fn() -> bool,
+    ) -> Result<Lock, NotOpened> {
+        if self.exclusive.is_none() && self.turn.noted()? {
+            return Err(NotOpened::new(Waiting::Opening, UNFINISHED));
+        }
+        // Writers wait for the turn meanwhile, so not for too long.
+        Lock::exclusive_within(&layout.readers(), config.busy_wait / 2, stopping)?
+            .ok_or_else(|| NotOpened::new(Waiting::Opening, READING))
+    }
+
+    /// Say that this process has the file open, for as long as it does.
+    fn stay(&mut self, layout: &Layout) -> Result<Lock, NotOpened> {
+        let held = match self.exclusive.take() {
+            Some(lock) => lock.into_shared()?,
+            None => Lock::shared(&layout.session())?,
+        };
+        held.ok_or_else(too_long)
+    }
+}
+
+/// The first step, before any lock: a directory that this process may use.
+pub(crate) fn enter(config: &StoreConfig, layout: &Layout) -> Result<(), NotOpened> {
+    config.faults.fail(Fault::Open)?;
+    files::private_directory(&layout.directory)?;
+    directory::agree(layout)
+}
+
+/// Open the database, and before that check it, restore it or make it if this
+/// process is alone with it. Of a file that belongs to one namespace the caller
+/// has the owner's lock.
 pub(crate) fn open(
     config: &StoreConfig,
     layout: &Layout,
     stopping: impl Fn() -> bool,
 ) -> Result<Opened, NotOpened> {
-    config.faults.fail(Fault::Open)?;
-    files::private_directory(&layout.directory)?;
     let mut only = Only::one(config, layout)?;
     let version = engine::version()?;
-    let busy = || {
-        let detail = "another process has been opening or recovering the database for too long";
-        NotOpened::new(Waiting::Unavailable, detail)
+    let mut together = match layout.only {
+        None => Some(Together::enter(config, layout, &stopping)?),
+        Some(_) => None,
     };
-    let _gate =
-        Lock::exclusive_within(&layout.gate(), config.open_wait, &stopping)?.ok_or_else(busy)?;
-    // All of this happens under the gate, so the two attempts cannot race.
-    let turn =
-        Lock::exclusive_within(&layout.turn(), config.open_wait, &stopping)?.ok_or_else(busy)?;
-    let mut exclusive = Lock::exclusive(&layout.session())?;
-    let session = if exclusive.is_some() {
-        Session::Exclusive
-    } else {
-        Session::Shared
+    let session = match &together {
+        Some(together) if together.exclusive.is_none() => Session::Shared,
+        _ => Session::Exclusive,
     };
     let main = layout.main();
     meet_engine(layout, session, version)?;
@@ -312,7 +402,7 @@ pub(crate) fn open(
         match open_action(session, marker, file, check) {
             Action::CheckFile => {
                 let started = Instant::now();
-                match insist(|| check_main(&main, &config.faults)) {
+                match insist(|| check_main(layout, &config.faults)) {
                     Ok(()) => check = Check::Sound,
                     Err(EngineError::Unreadable(message)) => {
                         (check, why) = (Check::Unreadable, message);
@@ -327,21 +417,23 @@ pub(crate) fn open(
             }
             Action::Open { clear_marker } => {
                 let alone = session == Session::Exclusive;
-                if !alone && turn.noted()? {
-                    return Err(NotOpened::new(Waiting::Opening, UNFINISHED));
+                if alone {
+                    RecoveryRecord::finish(layout)?;
                 }
-                // Writers wait for the turn meanwhile, so not for too long.
-                let _nobody_reads =
-                    Lock::exclusive_within(&layout.readers(), config.busy_wait / 2, &stopping)?
-                        .ok_or_else(|| NotOpened::new(Waiting::Opening, READING))?;
+                let _nobody_reads = match &together {
+                    Some(together) => Some(together.quiet(config, layout, &stopping)?),
+                    None => None,
+                };
                 let mut attempt = || {
                     engine::contained(|| config.faults.fail(Fault::OpenPanics))?;
-                    let database = open_main(&main)?;
+                    let database = open_main(layout)?;
                     only.database = Some(database.trace());
                     if alone {
                         settle_in(layout, &database, version)?;
                         // The log is empty, whatever the last writer left.
-                        turn.note(false)?;
+                        if let Some(together) = &together {
+                            together.turn.note(false)?;
+                        }
                     }
                     let connections = (0..CONNECTIONS)
                         .map(|_| database.connect())
@@ -353,15 +445,15 @@ pub(crate) fn open(
                         if clear_marker {
                             fs::remove_file(layout.marker())?;
                         }
-                        let held = match exclusive.take() {
-                            Some(lock) => lock.into_shared()?,
-                            None => Lock::shared(&layout.session())?,
+                        let session = match &mut together {
+                            Some(together) => Some(together.stay(layout)?),
+                            None => None,
                         };
                         return Ok(Opened {
                             connections,
                             _database: database,
                             file: identity(&main)?,
-                            _session: held.ok_or_else(busy)?,
+                            _session: session,
                             _only: only,
                         });
                     }
@@ -389,7 +481,7 @@ pub(crate) fn open(
                         _ => "the database is empty or only its side files are left".into(),
                     };
                 }
-                recover(layout, &why)?;
+                recover(layout, &why, &config.faults)?;
                 check = Check::NotDone;
             }
             Action::StandBack => {
@@ -460,40 +552,63 @@ fn stand_back(detail: &str) -> NotOpened {
     NotOpened::new(Waiting::Recovery, detail)
 }
 
-fn open_main(main: &Path) -> Result<Database, EngineError> {
-    files::protect(main)?;
-    let database = Database::open(main, Mode::Shared)?;
+fn open_main(layout: &Layout) -> Result<Database, EngineError> {
+    layout.protect()?;
+    let mode = match layout.only {
+        None => Mode::Shared,
+        Some(_) => Mode::Private,
+    };
+    let database = Database::open(&layout.main(), mode)?;
     container::identify(&database.connect()?)?;
-    files::protect(main)?;
+    layout.protect()?;
     Ok(database)
 }
 
 /// The whole check, by a process that is alone with the file.
-fn check_main(main: &Path, faults: &Faults) -> Result<(), EngineError> {
+fn check_main(layout: &Layout, faults: &Faults) -> Result<(), EngineError> {
     engine::contained(|| faults.fail(Fault::CheckPanics))?;
     faults.fail(Fault::CheckErrs)?;
     // Turso believes what its shared index says about the log even when nobody
     // is left who kept it up to date (tursodatabase/turso#12615). Without the
     // index it reads the log itself and verifies every frame.
-    match fs::remove_file(beside(main, "-tshm")) {
+    match fs::remove_file(beside(&layout.main(), "-tshm")) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
-    let database = open_main(main)?;
+    let database = open_main(layout)?;
     engine::integrity(&database.connect()?, None)
 }
 
 /// Move what is left aside and put the newest sound snapshot in its place, or
 /// an empty database if there is none. Runs only under the exclusive session
-/// lock, with every handle of this process closed.
-fn recover(layout: &Layout, reason: &str) -> Result<(), EngineError> {
+/// lock or that of the only namespace, with every handle of this process closed.
+///
+/// The process may be killed at any moment. The next one then begins again,
+/// and goes on with the report of this one.
+fn recover(layout: &Layout, reason: &str, faults: &Faults) -> Result<(), EngineError> {
     let main = layout.main();
     let last_write_ms = [main.clone(), beside(&main, "-wal")]
         .iter()
         .filter_map(|path| files::modified_ms(path))
         .max();
-    let moved_aside = files::move_aside(&main)?;
     let found = snapshots::list(layout)?;
+    let begun = RecoveryRecord::read_from(&layout.recovering());
+    let first_start = begun.is_none() && found.is_empty() && look(&main)? == MainFile::Absent;
+    let mut record = begun.unwrap_or_else(|| RecoveryRecord {
+        reason: reason.to_owned(),
+        ..RecoveryRecord::default()
+    });
+    record.at_ms = files::now_ms();
+    record.last_write_ms = record.last_write_ms.max(last_write_ms);
+    let keep = |record: &RecoveryRecord, placing| match first_start {
+        // Not a recovery, so there is nothing to report.
+        true => Ok(()),
+        false => record.keep(layout, placing),
+    };
+    keep(&record, false)?;
+    record.moved_aside.extend(files::move_aside(&main)?);
+    keep(&record, false)?;
+    faults.fail(Fault::RecoveryPanicsHalfway)?;
     let mut candidates: Vec<Snapshot> = found
         .iter()
         .map(|snapshot| Snapshot {
@@ -501,7 +616,6 @@ fn recover(layout: &Layout, reason: &str) -> Result<(), EngineError> {
             verdict: Verdict::Unchecked,
         })
         .collect();
-    let mut bad_snapshots = Vec::new();
     let restored = loop {
         match choose(&candidates) {
             Choice::Check(index) => {
@@ -509,7 +623,9 @@ fn recover(layout: &Layout, reason: &str) -> Result<(), EngineError> {
                     Ok(()) => Verdict::Good,
                     Err(EngineError::Unreadable(message)) => {
                         tracing::error!(path = %found[index].path.display(), %message, "bad snapshot");
-                        bad_snapshots.extend(files::move_aside(&found[index].path)?);
+                        let moved = files::move_aside(&found[index].path)?;
+                        record.bad_snapshots.extend(moved);
+                        keep(&record, false)?;
                         Verdict::Bad
                     }
                     Err(EngineError::Other(message)) if message == container::NEWER => Verdict::Bad,
@@ -522,26 +638,17 @@ fn recover(layout: &Layout, reason: &str) -> Result<(), EngineError> {
             Choice::NoneUsable => break None,
         }
     };
+    record.restored_from_ms = restored.map(|index| found[index].taken_ms);
+    record.at_ms = files::now_ms();
+    keep(&record, true)?;
     match restored {
         Some(index) => put_in_place(layout, &found[index].path)?,
         None => container::create(layout)?,
     }
-    let record = RecoveryRecord {
-        at_ms: files::now_ms(),
-        reason: reason.to_owned(),
-        moved_aside,
-        restored_from_ms: restored.map(|index| found[index].taken_ms),
-        last_write_ms,
-        bad_snapshots,
-    };
-    // A first start is not a recovery.
-    if last_write_ms.is_some()
-        || restored.is_some()
-        || !record.bad_snapshots.is_empty()
-        || !record.moved_aside.is_empty()
-    {
+    faults.fail(Fault::RecoveryPanicsAtTheEnd)?;
+    if !first_start {
         tracing::error!(?record, "the database was recovered");
-        record.write(layout)?;
+        RecoveryRecord::finish(layout)?;
     }
     Ok(())
 }

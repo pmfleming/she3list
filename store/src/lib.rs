@@ -2,12 +2,14 @@
 //!
 //! ## Where things are
 //!
-//! `store-logic` decides; `engine` talks to Turso; `session` opens and
-//! recovers the file together with other processes; `writer` is the one thread
-//! that writes; `handle` is what a service holds.
+//! `store-logic` decides; `engine` talks to Turso; `files` knows the names of
+//! both layouts; `session` opens and recovers a file, alone or together with
+//! other processes; `turns` keeps those apart; `writer` is the one thread that
+//! writes to a file; `handle` is what a service holds.
 
 mod config;
 mod container;
+mod directory;
 mod engine;
 mod error;
 mod faults;
@@ -29,12 +31,13 @@ mod writer;
 pub use config::{Migration, ReadOnly, Registration, StoreConfig, TableLimit};
 pub use error::{ReadError, Unavailable, Why, WriteError};
 pub use handle::{Namespace, Reader, Ready, Transaction};
-pub use health::{NamespaceHealth, StoreHealth};
+pub use health::{FileHealth, NamespaceHealth, StoreHealth};
 pub use session::RecoveryRecord;
 pub use shared::{Counts, Written};
 pub use snapshots::SnapshotRecord;
 pub use statement::{Row, Statement};
 pub use store_logic::{
+    directory::Files,
     lifecycle::{Refusal, State, Trouble, Waiting},
     queue::{Limits, Overflow},
 };
@@ -50,10 +53,13 @@ use std::{
 };
 use tokio::sync::{Semaphore, oneshot};
 
-/// This process's access to the project database. Clones share one writer; when
-/// the last one is dropped the writer finishes what is queued and stops.
+/// This process's access to the project database. Clones share one writer for
+/// each file; when the last one is dropped the writers finish what is queued and
+/// stop.
 pub struct Store {
-    shared: Arc<Shared>,
+    config: StoreConfig,
+    /// One for each file that this process uses.
+    parts: Arc<[Arc<Shared>]>,
     owners: Arc<AtomicUsize>,
 }
 
@@ -61,7 +67,8 @@ impl Clone for Store {
     fn clone(&self) -> Self {
         self.owners.fetch_add(1, Ordering::Relaxed);
         Self {
-            shared: Arc::clone(&self.shared),
+            config: self.config.clone(),
+            parts: Arc::clone(&self.parts),
             owners: Arc::clone(&self.owners),
         }
     }
@@ -79,86 +86,118 @@ impl Store {
     /// Start the writer and return at once. This cannot fail and does not wait
     /// for the database: whatever is wrong shows in the namespaces' states.
     pub fn start(config: StoreConfig, namespaces: Vec<Registration>) -> Self {
-        let shared = Arc::new(Shared::new(config, namespaces));
-        let writer = writer::Writer::new(Arc::clone(&shared));
-        let started = std::thread::Builder::new()
-            .name("store-writer".into())
-            .spawn(move || writer.run());
-        if let Err(error) = started {
-            tracing::error!(%error, "no thread for the store's writer");
-            shared.file_closed(Waiting::Unavailable, &format!("no writer thread: {error}"));
-            shared.attend(|inner| inner.stopped = true);
+        let parts = shared::divide(&config, namespaces);
+        for shared in &parts {
+            let writer = writer::Writer::new(Arc::clone(shared));
+            let started = std::thread::Builder::new()
+                .name("store-writer".into())
+                .spawn(move || writer.run());
+            if let Err(error) = started {
+                tracing::error!(%error, "no thread for the store's writer");
+                shared.file_closed(Waiting::Unavailable, &format!("no writer thread: {error}"));
+                shared.attend(|inner| inner.stopped = true);
+            }
         }
         Self {
-            shared,
+            config,
+            parts: parts.into(),
             owners: Arc::new(AtomicUsize::new(1)),
         }
     }
 
+    /// The file a registered namespace is in, and its place there.
+    fn place(&self, name: &str) -> Option<(Arc<Shared>, usize)> {
+        self.parts.iter().find_map(|shared| {
+            let inner = shared.inner();
+            let mut slots = inner.slots.iter();
+            let index = slots.position(|slot| slot.registration.name == name)?;
+            Some((Arc::clone(shared), index))
+        })
+    }
+
     /// The handle of a namespace this process registered.
     pub fn namespace(&self, name: &str) -> Namespace {
-        let index = self
-            .shared
-            .inner()
-            .slots
-            .iter()
-            .position(|slot| slot.registration.name == name);
         Namespace {
-            shared: Arc::clone(&self.shared),
-            index,
+            place: self.place(name),
         }
     }
 
-    /// Read a namespace that this or any other process writes.
+    /// Read a namespace that this or any other process writes. If every
+    /// namespace has a file of its own, only this process's own can be read; the
+    /// data of another has to be asked for at the process that writes it.
     pub fn reader(&self, wanted: ReadOnly) -> Reader {
+        let shared = match self.config.files {
+            Files::Shared => self.parts.first().map(Arc::clone),
+            Files::PerNamespace => self.place(wanted.name).map(|(shared, _)| shared),
+        };
         Reader {
-            shared: Arc::clone(&self.shared),
+            shared,
             wanted: Arc::new(wanted),
             reads: Arc::new(Semaphore::new(1)),
         }
     }
 
-    /// Take a snapshot now and verify it.
+    /// Take a snapshot now and verify it. If every namespace has a file of its
+    /// own, take one of each file that this process writes, and answer with one
+    /// that failed, if any did; [`StoreHealth::files`] has all of them.
     pub async fn snapshot(&self) -> SnapshotRecord {
-        let (request, answer) = oneshot::channel();
-        self.shared
-            .attend(|inner| inner.snapshot_requests.push(request));
-        let limit = self.shared.config.open_wait.saturating_mul(2);
-        match tokio::time::timeout(limit, answer).await {
-            Ok(Ok(record)) => record,
-            Ok(Err(_)) | Err(_) => SnapshotRecord {
-                attempted_ms: files::now_ms(),
-                result: Err("the database is not open".into()),
-            },
+        let failed = |why: &str| SnapshotRecord {
+            attempted_ms: files::now_ms(),
+            result: Err(why.into()),
+        };
+        let mut answers = Vec::with_capacity(self.parts.len());
+        for shared in self.parts.iter() {
+            let (request, answer) = oneshot::channel();
+            shared.attend(|inner| inner.snapshot_requests.push(request));
+            answers.push(answer);
         }
+        let deadline = tokio::time::Instant::now() + self.config.open_wait.saturating_mul(2);
+        let mut worst: Option<SnapshotRecord> = None;
+        for answer in answers {
+            let record = match tokio::time::timeout_at(deadline, answer).await {
+                Ok(Ok(record)) => record,
+                Ok(Err(_)) | Err(_) => failed("the database is not open"),
+            };
+            if worst.as_ref().is_none_or(|worst| worst.result.is_ok()) {
+                worst = Some(record);
+            }
+        }
+        worst.unwrap_or_else(|| failed("this process has no database"))
     }
 
     /// Ask every process to close the database, so that the first one to have
-    /// it alone checks it and, if it is damaged, restores a snapshot.
+    /// it alone checks it and, if it is damaged, restores a snapshot. If every
+    /// namespace has a file of its own, this is about those of this process.
     pub fn request_recovery(&self, reason: &str) -> std::io::Result<()> {
-        session::raise_marker(&self.shared.layout, reason)?;
-        self.shared.attend(|_| {});
+        for shared in self.parts.iter() {
+            session::raise_marker(&shared.layout, reason)?;
+            shared.attend(|_| {});
+        }
         Ok(())
     }
 
     pub fn health(&self) -> StoreHealth {
-        health::of(&self.shared)
+        health::of(&self.parts)
     }
 
     fn stop(&self, limit: Duration) {
-        self.shared
-            .attend(|inner| inner.stop_by = Some(Instant::now() + limit));
+        let by = Instant::now() + limit;
+        for shared in self.parts.iter() {
+            shared.attend(|inner| inner.stop_by = Some(by));
+        }
     }
 
     /// Finish what is queued, for at most `limit`, then close the database.
     /// Returns whether everything has ended.
     pub async fn shutdown(self, limit: Duration) -> bool {
         self.stop(limit);
-        let mut changes = self.shared.changes.subscribe();
         let ended = async {
-            while !self.shared.inner().stopped {
-                if changes.changed().await.is_err() {
-                    break;
+            for shared in self.parts.iter() {
+                let mut changes = shared.changes.subscribe();
+                while !shared.inner().stopped {
+                    if changes.changed().await.is_err() {
+                        break;
+                    }
                 }
             }
         };

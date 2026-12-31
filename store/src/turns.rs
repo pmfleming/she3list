@@ -11,6 +11,10 @@
 //!   overlook a reader in another process.
 //!
 //! Whoever needs both takes the write turn first.
+//!
+//! A namespace that has a file to itself needs neither. One process has that
+//! file open, one thread of it writes, and Turso runs in its normal mode, whose
+//! locks between the connections of one process are in memory and end with it.
 use crate::{
     engine::{self, Connection},
     error::EngineError,
@@ -23,7 +27,8 @@ use store_logic::log::{Emptying, emptying};
 /// dies, or gives up without `finish`, the note stays and warns the next one.
 #[derive(Debug)]
 pub(crate) struct WriteTurn {
-    lock: Lock,
+    /// `None` when no other process can write to the file.
+    lock: Option<Lock>,
 }
 
 impl WriteTurn {
@@ -35,12 +40,14 @@ impl WriteTurn {
         if !unfinished {
             lock.note(true)?;
         }
-        Ok((Self { lock }, unfinished))
+        Ok((Self { lock: Some(lock) }, unfinished))
     }
 
     /// The transaction has ended and its end is known.
     pub(crate) fn finish(self) {
-        if let Err(error) = self.lock.note(false) {
+        if let Some(lock) = self.lock
+            && let Err(error) = lock.note(false)
+        {
             tracing::warn!(%error, "the write turn could not be marked as finished");
         }
     }
@@ -53,6 +60,11 @@ pub(crate) fn begin(
     layout: &Layout,
     limit: Duration,
 ) -> Result<WriteTurn, EngineError> {
+    if layout.only.is_some() {
+        connection.set_busy_timeout(limit);
+        engine::run(connection, "BEGIN IMMEDIATE", &[], None)?;
+        return Ok(WriteTurn { lock: None });
+    }
     let started = Instant::now();
     let left = || limit.saturating_sub(started.elapsed());
     let (turn, unfinished) = WriteTurn::take(layout, limit)?;
@@ -87,7 +99,7 @@ pub(crate) fn relieve(
 ) -> Result<(), EngineError> {
     // The note is also there while somebody is writing. Then there is no turn
     // to be had, and nothing to do.
-    if !files::noted(&layout.turn())? {
+    if layout.only.is_some() || !files::noted(&layout.turn())? {
         return Ok(());
     }
     let (turn, unfinished) = match WriteTurn::take(layout, Duration::ZERO) {
@@ -101,9 +113,23 @@ pub(crate) fn relieve(
     Ok(())
 }
 
-/// Keep checkpoints away while reading.
-pub(crate) fn reading(layout: &Layout, limit: Duration) -> Result<Lock, EngineError> {
-    Lock::shared_within(&layout.readers(), limit)?.ok_or(EngineError::Busy)
+/// Keep checkpoints away while reading. In a file of its own the engine does.
+pub(crate) fn reading(layout: &Layout, limit: Duration) -> Result<Option<Lock>, EngineError> {
+    if layout.only.is_some() {
+        return Ok(None);
+    }
+    let lock = Lock::shared_within(&layout.readers(), limit)?;
+    lock.ok_or(EngineError::Busy).map(Some)
+}
+
+/// How long to wait for a pause in the reading before the log is emptied.
+/// `None`: it may grow on.
+fn patience(layout: &Layout, limit: Duration) -> Option<Duration> {
+    match emptying(files::length(&layout.log())) {
+        Emptying::Leave => None,
+        Emptying::IfQuiet => Some(Duration::from_millis(20)),
+        Emptying::Wait | Emptying::CloseEverywhere => Some(limit),
+    }
 }
 
 /// Move the log into the database if it has grown. If somebody is reading, it
@@ -113,9 +139,12 @@ pub(crate) fn tidy(
     layout: &Layout,
     limit: Duration,
 ) -> Result<(), EngineError> {
-    let wanted = || emptying(files::length(&layout.log()));
-    if wanted() == Emptying::Leave {
+    let Some(limit_alone) = patience(layout, limit) else {
         return Ok(());
+    };
+    if layout.only.is_some() {
+        connection.set_busy_timeout(limit_alone);
+        return engine::empty_log(connection);
     }
     let (turn, unfinished) = match WriteTurn::take(layout, limit) {
         Err(EngineError::Busy) => return Ok(()),
@@ -126,12 +155,7 @@ pub(crate) fn tidy(
         return Ok(());
     }
     // Asked again: somebody else may have done it in the meantime.
-    let patience = match wanted() {
-        Emptying::Leave => None,
-        Emptying::IfQuiet => Some(Duration::from_millis(20)),
-        Emptying::Wait | Emptying::CloseEverywhere => Some(limit),
-    };
-    if let Some(patience) = patience
+    if let Some(patience) = patience(layout, limit)
         && let Some(_alone) = Lock::exclusive_within(&layout.readers(), patience, || false)?
     {
         engine::empty_log(connection)?;

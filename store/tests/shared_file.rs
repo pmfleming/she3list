@@ -1,0 +1,248 @@
+//! What only the shared file does: several processes, or here several stores, on
+//! one database.
+mod common;
+use common::*;
+use std::{os::unix::fs::MetadataExt, path::PathBuf, time::Duration};
+use store::{
+    Overflow, ReadError, ReadOnly, State, Store, Trouble, Waiting, Why, sql,
+    testing::{Fault, Faults, TestStore, quick_config},
+};
+
+fn alpha() -> Vec<store::Registration> {
+    vec![notes("alpha", Overflow::Refuse)]
+}
+
+fn health(test: &TestStore, name: &str) -> store::NamespaceHealth {
+    let all = test.store.health().namespaces;
+    all.into_iter().find(|one| one.name == name).expect(name)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshots_are_periodic_limited_and_verified() {
+    let root = tempfile::tempdir().unwrap();
+    let faults = Faults::default();
+    let mut config = quick_config(root.path()).with_faults(&faults);
+    config.snapshot_interval = Some(Duration::from_millis(200));
+    config.snapshots_kept = 2;
+    // Two processes' worth of stores: together they keep the interval.
+    let stores = [
+        Store::start(config.clone(), alpha()),
+        Store::start(config, vec![notes("beta", Overflow::Refuse)]),
+    ];
+    add(&ready(&stores[0], "alpha").await, "alpha", "one")
+        .await
+        .unwrap();
+    let list = || -> Vec<PathBuf> {
+        std::fs::read_dir(root.path().join("snapshots"))
+            .into_iter()
+            .flatten()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|end| end == "db"))
+            .filter(|path| !path.ends_with("partial.db"))
+            .collect()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    until("several rounds", || {
+        let now = list();
+        assert!(now.len() <= 3, "{now:?}");
+        seen.extend(now);
+        seen.len() >= 5
+    })
+    .await;
+    let stamps: Vec<i64> = seen
+        .iter()
+        .map(|path| {
+            let name = path.file_stem().unwrap().to_str().unwrap();
+            name.strip_prefix("she3list-").unwrap().parse().unwrap()
+        })
+        .collect();
+    assert!(
+        stamps.windows(2).all(|pair| pair[1] - pair[0] >= 200),
+        "{stamps:?}"
+    );
+
+    // A snapshot that fails its check never gets a name, and is reported.
+    faults.always(Fault::DamageSnapshot);
+    let record = stores[0].snapshot().await;
+    assert!(record.result.is_err(), "{record:?}");
+    until("the failure is visible to every process", || {
+        stores[1]
+            .health()
+            .last_snapshot
+            .is_some_and(|last| last.result.is_err())
+    })
+    .await;
+    faults.clear();
+    let record = stores[1].snapshot().await;
+    let path = record.result.unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+}
+
+/// A process that cannot join the others asks for a check a few times. After
+/// that it gives up, and the others keep their database.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_that_cannot_join_does_not_disturb_for_ever() {
+    let root = tempfile::tempdir().unwrap();
+    let first = start(root.path(), alpha());
+    add(&ready(&first, "alpha").await, "alpha", "one")
+        .await
+        .unwrap();
+    let faults = Faults::default();
+    faults.once(Fault::OpenPanics);
+    let beta = || vec![notes("beta", Overflow::Refuse)];
+    let second = Store::start(quick_config(root.path()).with_faults(&faults), beta());
+    add(&ready(&second, "beta").await, "beta", "joined")
+        .await
+        .unwrap();
+    assert!(first.health().open, "nobody was disturbed");
+    assert!(second.shutdown(SOON).await);
+
+    faults.always(Fault::OpenPanics);
+    let second = Store::start(quick_config(root.path()).with_faults(&faults), beta());
+    // When the first process closes the file, the second may be the one that
+    // opens it alone; that attempt fails as well and disturbs nobody.
+    until("it gives up", || {
+        second.health().detail.contains("does not confirm")
+    })
+    .await;
+    // Nobody raises an alarm any more. The first process takes the last one
+    // back when it has the file again.
+    let marker = root.path().join("she3list.recover");
+    until("the first has the file again", || {
+        !marker.exists() && first.health().open
+    })
+    .await;
+    let handle = ready(&first, "alpha").await;
+    assert_eq!(bodies(&handle, "alpha").await, ["one"]);
+    assert!(first.health().last_recovery.is_none());
+    assert!(first.health().set_aside.is_empty());
+}
+
+#[tokio::test]
+async fn one_writing_owner_and_any_number_of_readers() {
+    let root = tempfile::tempdir().unwrap();
+    let owner = start(root.path(), vec![notes("alpha", Overflow::Refuse)]);
+    add(&ready(&owner, "alpha").await, "alpha", "one")
+        .await
+        .unwrap();
+    let other = start(
+        root.path(),
+        vec![
+            notes("alpha", Overflow::Refuse),
+            notes("beta", Overflow::Refuse),
+        ],
+    );
+    ready(&other, "beta").await;
+    assert_eq!(
+        other.namespace("alpha").state(),
+        Some(State::Waiting(store::Waiting::OwnedElsewhere))
+    );
+    let wanted = |identity, versions| ReadOnly {
+        name: "alpha",
+        identity,
+        versions,
+    };
+    let reader = other.reader(wanted("alpha", 1..=1));
+    let all = || sql!("SELECT body FROM alpha__notes");
+    assert_eq!(reader.query(all()).await.unwrap()[0].text(0), Some("one"));
+    assert!(matches!(
+        reader.query(sql!("DELETE FROM alpha__notes")).await,
+        Err(ReadError::NotAllowed(_))
+    ));
+    assert!(matches!(
+        reader.query(sql!("SELECT body FROM beta__notes")).await,
+        Err(ReadError::NotAllowed(_))
+    ));
+    assert_eq!(
+        other.reader(wanted("alpha", 2..=3)).query(all()).await,
+        Err(ReadError::SchemaVersion { found: 1 })
+    );
+    assert_eq!(
+        other.reader(wanted("someone", 1..=1)).query(all()).await,
+        Err(ReadError::NoSuchNamespace("alpha".into()))
+    );
+    // When the owner goes, the other takes over by itself.
+    assert!(owner.shutdown(SOON).await);
+    let alpha = ready(&other, "alpha").await;
+    add(&alpha, "alpha", "two").await.unwrap();
+    assert_eq!(bodies(&alpha, "alpha").await, ["one", "two"]);
+}
+
+/// One namespace keeps its queue full the whole time. Every write of the other
+/// overtakes the flood.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_flood_does_not_starve_the_others() {
+    let mut first = notes("alpha", Overflow::DropOldest);
+    first.transaction_limit = Duration::from_millis(300);
+    // Every queued write is synced by itself, which can take 20 ms on a busy disk.
+    first.queue.jobs = 256;
+    let test = test_store(vec![first, notes("beta", Overflow::Refuse)]);
+    let (alpha, beta) = (
+        ready(&test.store, "alpha").await,
+        ready(&test.store, "beta").await,
+    );
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flood = std::thread::spawn({
+        let stop = stop.clone();
+        move || {
+            let mut sent = 0_u64;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let body = format!("flood {sent}");
+                let insert = "INSERT INTO alpha__notes(body) VALUES (?1)";
+                alpha.submit(vec![sql!(insert, body)]).expect("submit");
+                sent += 1;
+            }
+            sent
+        }
+    });
+    until("the flood fills the queue", || {
+        health(&test, "alpha").counts.dropped > 0
+    })
+    .await;
+    for index in 0..20 {
+        let before = health(&test, "alpha").counts.committed;
+        add(&beta, "beta", &format!("note {index}")).await.unwrap();
+        let during = health(&test, "alpha").counts.committed - before;
+        // At most the one that was running, one turn, and one after it.
+        assert!(during <= 3, "{during} flood writes came first");
+        assert!(health(&test, "alpha").queued > 100, "the flood paused");
+    }
+    let state = health(&test, "alpha");
+    assert_eq!(state.state, State::Degraded(Trouble::DroppingWrites));
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let sent = flood.join().unwrap();
+    until("the queue drains", || health(&test, "alpha").queued == 0).await;
+    until("it recovers", || health(&test, "alpha").state == State::Ok).await;
+    let counts = health(&test, "alpha").counts;
+    assert_eq!(counts.committed + counts.dropped, sent, "{counts:?}");
+    assert_eq!(bodies(&beta, "beta").await.len(), 20);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn processes_with_different_engines_do_not_share_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    let old = start(root.path(), alpha());
+    add(&ready(&old, "alpha").await, "alpha", "one")
+        .await
+        .unwrap();
+    // As if the running process had been built with an earlier engine.
+    let record = root.path().join("she3list.engine");
+    std::fs::write(&record, "version=0.7.0\n").unwrap();
+    let new = start(root.path(), vec![notes("beta", Overflow::Refuse)]);
+    until("it is refused", || new.health().detail.contains("Turso")).await;
+    let error = new.namespace("beta").ready().err().unwrap();
+    assert_eq!(error.why, Why::Waiting(Waiting::OtherEngine));
+    assert!(error.detail.contains("Turso 0.7.0") && error.detail.contains(new.health().engine));
+    // The one that was there first is not disturbed.
+    add(&ready(&old, "alpha").await, "alpha", "two")
+        .await
+        .unwrap();
+    // Once it has ended, the other copies the database and goes on.
+    assert!(old.shutdown(SOON).await);
+    add(&ready(&new, "beta").await, "beta", "three")
+        .await
+        .unwrap();
+    let mut copies = snapshots(root.path(), "alpha");
+    copies.retain(|path| path.to_string_lossy().contains("before-turso"));
+    assert_eq!(copies.len(), 1);
+}

@@ -11,7 +11,7 @@
 //! # }
 //! ```
 pub use crate::faults::{Fault, Faults, damage_file};
-use crate::{Registration, Store, StoreConfig};
+use crate::{Files, Registration, Store, StoreConfig};
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
@@ -38,17 +38,22 @@ pub fn quick_config(directory: impl Into<PathBuf>) -> StoreConfig {
 impl TestStore {
     /// A working store in a temporary directory of its own.
     pub fn new(namespaces: Vec<Registration>) -> Self {
-        Self::with(namespaces, Faults::default())
+        Self::laid_out(Files::Shared, namespaces)
+    }
+
+    /// The same with a layout of choice.
+    pub fn laid_out(files: Files, namespaces: Vec<Registration>) -> Self {
+        Self::with(files, namespaces, Faults::default())
     }
 
     /// A store whose database cannot be opened until the faults are cleared.
     pub fn unavailable(namespaces: Vec<Registration>) -> Self {
         let faults = Faults::default();
         faults.always(Fault::Open);
-        Self::with(namespaces, faults)
+        Self::with(Files::Shared, namespaces, faults)
     }
 
-    fn with(namespaces: Vec<Registration>, faults: Faults) -> Self {
+    pub fn with(files: Files, namespaces: Vec<Registration>, faults: Faults) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let directory = std::env::temp_dir().join(format!(
             "store-test-{}-{}-{}",
@@ -56,7 +61,8 @@ impl TestStore {
             crate::files::now_ms(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let config = quick_config(&directory).with_faults(&faults);
+        let mut config = quick_config(&directory).with_faults(&faults);
+        config.files = files;
         Self {
             store: Store::start(config, namespaces),
             faults,
