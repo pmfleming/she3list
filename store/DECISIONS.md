@@ -569,6 +569,10 @@ that makes ATTACH across files atomic was found.
   32 MiB allowance are refused with `TimedOut`. A larger `write_cache_kib` helps: with 64
   MiB, 31 MiB in long rows took under 1 s.
 
+- **An interrupted `VACUUM INTO` can take that for a busy file** if it has only
+  just begun, and then tries again for as long as the connection waits for others, 5 s.
+  Closing the database therefore ends that patience as well.
+
 **Wrong or unworkable in the plan**: a shared file without locks of our own, as
 above. "One writer, reads go around it" holds, except that nobody reads while the
 log is emptied.
