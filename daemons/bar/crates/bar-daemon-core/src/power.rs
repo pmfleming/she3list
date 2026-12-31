@@ -1,0 +1,298 @@
+use std::{collections::HashMap, sync::OnceLock, time::Duration};
+
+use anyhow::{Context, Result, bail};
+use futures::StreamExt;
+use tokio::{
+    sync::Mutex,
+    time::{interval, sleep},
+};
+use zbus::OwnedVariant;
+
+use crate::{
+    model::{BatteryState, PowerProfile, PowerProfileAction, PowerProfileHold, PowerProfileState},
+    protocol,
+    state::StateStore,
+};
+
+const BUS: &str = "org.freedesktop.UPower.PowerProfiles";
+const PATH: &str = "/org/freedesktop/UPower/PowerProfiles";
+const INTERFACE: &str = "org.freedesktop.UPower.PowerProfiles";
+const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
+const HOLD_APPLICATION_ID: &str = "org.laufan.BarDaemon";
+// One supported manual-profile contract for projection and both validation boundaries.
+const MANUAL_PROFILES: [&str; 3] = ["power-saver", "balanced", "performance"];
+mod automation;
+#[cfg(test)]
+mod automation_tests;
+use automation::PowerEnvelope;
+
+static POWER_ENVELOPE: OnceLock<Mutex<PowerEnvelope>> = OnceLock::new();
+
+fn power_envelope() -> &'static Mutex<PowerEnvelope> {
+    POWER_ENVELOPE.get_or_init(|| Mutex::new(PowerEnvelope::default()))
+}
+
+pub(crate) async fn monitor(store: StateStore) {
+    loop {
+        // This connection owns PPD hold cookies; detach must release them.
+        let result = match crate::bus::system_owned().await {
+            Ok(connection) => monitor_connection(&connection, &store).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            store
+                .update_power_profile(PowerProfileState {
+                    error: Some(error.to_string()),
+                    ..PowerProfileState::default()
+                })
+                .await;
+        }
+        sleep(Duration::from_secs(3)).await;
+    }
+}
+
+async fn monitor_connection(connection: &zbus::Connection, store: &StateStore) -> Result<()> {
+    power_envelope()
+        .lock()
+        .await
+        .attach(connection.clone())
+        .await?;
+    let result = monitor_attached_connection(connection, store).await;
+    power_envelope().lock().await.detach();
+    result
+}
+
+async fn monitor_attached_connection(
+    connection: &zbus::Connection,
+    store: &StateStore,
+) -> Result<()> {
+    let dbus = zbus::fdo::DBusProxy::new(connection).await?;
+    let mut owner_changes = dbus.receive_name_owner_changed().await?;
+    let properties = zbus::Proxy::new(connection, BUS, PATH, PROPERTIES_INTERFACE).await?;
+    let mut changes = properties.receive_signal("PropertiesChanged").await?;
+    let mut events = store.subscribe_domains(&[crate::protocol::stream::BATTERY]);
+    let mut fallback = interval(Duration::from_secs(60));
+    fallback.tick().await;
+    reconcile_battery_profile(&store.read(|snapshot| snapshot.battery.clone()).await).await;
+    refresh(connection, store).await;
+    loop {
+        tokio::select! {
+            signal = owner_changes.next() => {
+                let Some(signal) = signal else { bail!("D-Bus owner-change stream ended"); };
+                if signal.args()?.name().as_str() == BUS {
+                    bail!("Power Profiles service owner changed");
+                }
+                continue;
+            }
+            signal = changes.next() => {
+                if signal.is_none() { bail!("power-profiles-daemon property stream ended"); }
+            }
+            event = events.recv() => match event {
+                Ok(event) if event.stream == protocol::stream::BATTERY => {},
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {},
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => bail!("state event stream ended"),
+            },
+            _ = fallback.tick() => {},
+        }
+        reconcile_battery_profile(&store.read(|snapshot| snapshot.battery.clone()).await).await;
+        refresh(connection, store).await;
+    }
+}
+
+async fn reconcile_battery_profile(battery: &BatteryState) {
+    let mut envelope = power_envelope().lock().await;
+    if let Err(error) = envelope.reconcile(battery).await {
+        tracing::warn!(%error, "battery profile automation failed");
+        envelope.status.status = "error".into();
+        envelope.status.error = Some(error.to_string());
+    }
+}
+
+async fn refresh(connection: &zbus::Connection, store: &StateStore) {
+    let state = read_state(connection)
+        .await
+        .unwrap_or_else(|error| PowerProfileState {
+            error: Some(error.to_string()),
+            ..PowerProfileState::default()
+        });
+    store.update_power_profile(state).await;
+}
+
+async fn read_state(connection: &zbus::Connection) -> Result<PowerProfileState> {
+    let mut state = read_raw_state(connection).await?;
+    state.battery_automation = power_envelope().lock().await.status.clone();
+    Ok(state)
+}
+
+async fn read_raw_state(connection: &zbus::Connection) -> Result<PowerProfileState> {
+    let proxy = zbus::Proxy::new(connection, BUS, PATH, INTERFACE)
+        .await
+        .context("connect to power-profiles-daemon")?;
+    let profile: String = proxy
+        .get_property("ActiveProfile")
+        .await
+        .context("read active power profile")?;
+    let raw_profiles: Vec<HashMap<String, OwnedVariant>> =
+        proxy.get_property("Profiles").await.unwrap_or_default();
+    let profiles = raw_profiles
+        .iter()
+        .filter_map(parse_profile)
+        .collect::<Vec<_>>();
+    let driver = profiles
+        .iter()
+        .find(|item| item.name == profile)
+        .map(|item| item.driver.clone())
+        .unwrap_or_default();
+    let raw_action_info: Vec<HashMap<String, OwnedVariant>> =
+        proxy.get_property("ActionsInfo").await.unwrap_or_default();
+    let mut actions = raw_action_info
+        .iter()
+        .filter_map(parse_action)
+        .collect::<Vec<_>>();
+    if actions.is_empty() {
+        actions = proxy
+            .get_property::<Vec<String>>("Actions")
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|name| PowerProfileAction {
+                name,
+                description: String::new(),
+                enabled: true,
+            })
+            .collect();
+    }
+    let active_holds = proxy
+        .get_property::<Vec<HashMap<String, OwnedVariant>>>("ActiveProfileHolds")
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter_map(parse_hold)
+        .collect();
+    let mut state = PowerProfileState {
+        available: true,
+        profile,
+        driver,
+        profiles,
+        next_manual_profile: None,
+        performance_degraded: proxy
+            .get_property("PerformanceDegraded")
+            .await
+            .unwrap_or_default(),
+        version: proxy.get_property("Version").await.unwrap_or_default(),
+        battery_aware: proxy.get_property("BatteryAware").await.ok(),
+        actions,
+        active_holds,
+        battery_automation: Default::default(),
+        error: None,
+    };
+    state.next_manual_profile = next_manual_profile(&state);
+    Ok(state)
+}
+
+/// Cycle only supported, advertised profiles from a known current member.
+/// Extensions remain observable but never become an implicit manual command.
+pub(crate) fn next_manual_profile(state: &PowerProfileState) -> Option<String> {
+    let eligible: Vec<_> = MANUAL_PROFILES
+        .into_iter()
+        .filter(|name| state.profiles.iter().any(|item| item.name == *name))
+        .collect();
+    if !state.available || eligible.len() < 2 {
+        return None;
+    }
+    let current = eligible.iter().position(|name| *name == state.profile)?;
+    Some(eligible[(current + 1) % eligible.len()].into())
+}
+
+fn parse_profile(values: &HashMap<String, OwnedVariant>) -> Option<PowerProfile> {
+    let name = property_string(values, "Profile")?;
+    Some(PowerProfile {
+        name,
+        driver: property_string(values, "Driver")
+            .or_else(|| property_string(values, "CpuDriver"))
+            .unwrap_or_default(),
+        platform_driver: property_string(values, "PlatformDriver").unwrap_or_default(),
+    })
+}
+
+fn parse_action(values: &HashMap<String, OwnedVariant>) -> Option<PowerProfileAction> {
+    Some(PowerProfileAction {
+        name: property_string(values, "Name").or_else(|| property_string(values, "Action"))?,
+        description: property_string(values, "Description").unwrap_or_default(),
+        enabled: property_bool(values, "Enabled").unwrap_or(true),
+    })
+}
+
+fn parse_hold(values: &HashMap<String, OwnedVariant>) -> Option<PowerProfileHold> {
+    Some(PowerProfileHold {
+        application_id: property_string(values, "ApplicationId")?,
+        profile: property_string(values, "Profile")?,
+        reason: property_string(values, "Reason").unwrap_or_default(),
+    })
+}
+
+fn property_string(values: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
+    values
+        .get(key)
+        .and_then(|value| <&str>::try_from(value).ok())
+        .map(str::to_string)
+}
+
+fn property_bool(values: &HashMap<String, OwnedVariant>, key: &str) -> Option<bool> {
+    values.get(key).and_then(|value| bool::try_from(value).ok())
+}
+
+pub(crate) async fn set_profile(
+    profile: &str,
+    battery: &BatteryState,
+) -> Result<PowerProfileState> {
+    if !MANUAL_PROFILES.contains(&profile) {
+        bail!("unsupported power profile: {profile}");
+    }
+    let connection = crate::bus::system().await?;
+    power_envelope()
+        .lock()
+        .await
+        .select_manual(profile, battery, &connection)
+        .await?;
+    read_state(&connection).await
+}
+
+pub(crate) async fn resume_automatic(battery: &BatteryState) -> Result<PowerProfileState> {
+    power_envelope().lock().await.resume(battery).await?;
+    let connection = crate::bus::system().await?;
+    read_state(&connection).await
+}
+
+pub(crate) async fn set_battery_aware(enabled: bool) -> Result<PowerProfileState> {
+    let connection = crate::bus::system().await?;
+    let proxy = zbus::Proxy::new(&connection, BUS, PATH, INTERFACE)
+        .await
+        .context("connect to Power Profiles service")?;
+    let current = read_state(&connection).await?;
+    if current.battery_aware.is_none() {
+        bail!("Power Profiles service does not expose battery-aware control");
+    }
+    proxy
+        .set_property("BatteryAware", &enabled)
+        .await
+        .context("set battery-aware power profile behavior")?;
+    read_state(&connection).await
+}
+
+pub(crate) async fn set_action_enabled(action: &str, enabled: bool) -> Result<PowerProfileState> {
+    let connection = crate::bus::system().await?;
+    let proxy = zbus::Proxy::new(&connection, BUS, PATH, INTERFACE)
+        .await
+        .context("connect to Power Profiles service")?;
+    let current = read_state(&connection).await?;
+    if !current.actions.iter().any(|item| item.name == action) {
+        bail!("power profile action is unavailable: {action}");
+    }
+    proxy
+        .call_method("SetActionEnabled", &(action, enabled))
+        .await
+        .context("configure power profile action")?;
+    read_state(&connection).await
+}

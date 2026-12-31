@@ -1,0 +1,617 @@
+//! System-service location authority. Independent of the graphical session daemon.
+mod bus;
+#[cfg(test)]
+mod bus_tests;
+mod control;
+mod geoclue;
+mod http;
+mod policy;
+mod reader;
+mod storage;
+#[cfg(test)]
+mod tests;
+
+use anyhow::{Context, Result};
+use policy::{Decision, Fix, Network, Schedule, Source, Zones};
+use std::{path::PathBuf, time::Duration};
+use storage::{Accepted, State, Storage};
+use tokio::{
+    sync::watch,
+    time::{Instant, MissedTickBehavior},
+};
+
+#[derive(Clone, Copy, Default)]
+struct Control {
+    epoch: u64,
+    reload: u64,
+    sleeping: bool,
+    /// Counts resumes from sleep; a completed check is stale after one.
+    wake: u64,
+    shutdown: bool,
+}
+impl Control {
+    fn active(self, epoch: u64) -> bool {
+        self.epoch == epoch && !self.sleeping && !self.shutdown
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Blocked {
+    Vpn,
+}
+impl Blocked {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Vpn => "VPN active · timezone unchanged",
+        }
+    }
+}
+struct Observation {
+    network: Option<Network>,
+    sleeping: bool,
+    blocked: Option<Blocked>,
+    connectivity: u32,
+    state: u32,
+}
+impl Observation {
+    fn on_network(&self, network: &Option<Network>) -> bool {
+        !self.sleeping && self.network.is_some() && self.network == *network
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NetworkStatus {
+    connectivity: u32,
+    state: u32,
+    sleeping: bool,
+    blocked: Option<Blocked>,
+}
+trait Backend {
+    async fn observe(&self) -> Result<Observation>;
+    async fn timezone(&self) -> Result<String>;
+    async fn set_timezone(&self, zone: &str) -> Result<()>;
+    async fn geoclue(&self, started: f64) -> Result<Fix>;
+    async fn ip(&self) -> http::LookupResult;
+}
+/// Without change signals, network state is polled.
+const NETWORK_POLL: Duration = Duration::from_secs(5);
+/// NetworkManager and logind signal every observed input; this only bounds
+/// staleness if a signal is missed.
+const NETWORK_FALLBACK: Duration = Duration::from_secs(120);
+
+/// When to observe again without being woken: at a scheduled check (never in
+/// a tight loop) or after the polling or fallback period.
+fn next_observation(now: Instant, signalled: bool, due: Option<Instant>) -> Instant {
+    let period = now
+        + if signalled {
+            NETWORK_FALLBACK
+        } else {
+            NETWORK_POLL
+        };
+    due.map_or(period, |due| {
+        due.max(now + Duration::from_secs(1)).min(period)
+    })
+}
+
+fn wall_time() -> f64 {
+    chrono::Utc::now().timestamp_millis() as f64 / 1000.0
+}
+
+struct Authority {
+    storage: Storage,
+    state: State,
+    zones: Zones,
+    schedule: Schedule,
+    baseline: String,
+    last_result: String,
+    reload: u64,
+    control_epoch: u64,
+    wake: u64,
+    /// The last observation was blocked (VPN): clearing it re-arms a check.
+    blocked: bool,
+    network_status: Option<NetworkStatus>,
+    commands: Option<tokio::sync::mpsc::Receiver<control::Command>>,
+    /// Bumped on NetworkManager property or ownership changes; `None` polls.
+    network_changes: Option<watch::Receiver<u64>>,
+}
+impl Authority {
+    async fn new(storage: Storage, zones: Zones, backend: &impl Backend) -> Result<Self> {
+        let mut state = storage.load()?;
+        let baseline = backend.timezone().await?;
+        let canonical = zones
+            .canonical(&baseline)
+            .context("invalid system timezone")?;
+        let expected = state
+            .expected_timezone
+            .as_deref()
+            .or_else(|| state.accepted.as_ref().map(|a| a.timezone.as_str()));
+        if let Some(expected) = expected {
+            if zones.canonical(expected).as_deref() != Some(&canonical) {
+                tracing::info!(current_timezone = %baseline, "timezone changed while authority was stopped; pausing");
+                state.pause()?;
+            }
+        } else {
+            // First installation has no evidence of a previous manual override.
+            state.expected_timezone = Some(canonical);
+        }
+        storage.save(&state).await?;
+        Ok(Self {
+            storage,
+            state,
+            zones,
+            schedule: Schedule::default(),
+            baseline,
+            last_result: String::new(),
+            reload: 0,
+            control_epoch: 0,
+            wake: 0,
+            blocked: false,
+            network_status: None,
+            commands: None,
+            network_changes: None,
+        })
+    }
+    async fn run(
+        &mut self,
+        backend: &impl Backend,
+        mut control: watch::Receiver<Control>,
+    ) -> Result<()> {
+        let mut network = self.network_changes.take();
+        let mut queued: Option<control::Command> = None;
+        loop {
+            let current = *control.borrow_and_update();
+            if current.shutdown {
+                return Ok(());
+            }
+            self.reconcile_control(backend, current).await?;
+            if let Some(command) = queued.take().or_else(|| {
+                self.commands
+                    .as_mut()
+                    .and_then(|queue| queue.try_recv().ok())
+            }) {
+                let result = self
+                    .apply_control(backend, &control, command.uid, command.request)
+                    .await
+                    .map_err(|error| error.to_string());
+                let _ = command.reply.send(result);
+            }
+            if self.state.paused || self.state.write_pending {
+                self.status("Automatic location paused · reload to resume")
+                    .await?;
+            } else if self.state.manual {
+                self.status("Current location set manually").await?;
+            } else {
+                self.observe(backend, &mut control, current.sleeping)
+                    .await?;
+            }
+            let observing = !(self.state.paused || self.state.write_pending || self.state.manual);
+            let wake = next_observation(
+                Instant::now(),
+                network.is_some(),
+                self.schedule.due.filter(|_| observing),
+            );
+            let mut commands_closed = false;
+            tokio::select! {
+                () = tokio::time::sleep_until(wake) => {},
+                changed = control.changed() => changed.context("location control ended")?,
+                changed = async { network.as_mut().unwrap().changed().await }, if network.is_some() => {
+                    if changed.is_err() {
+                        tracing::warn!("network change signals ended; polling network state");
+                        network = None;
+                    }
+                }
+                // A command queued while a check consumed its control wake-up
+                // must not wait for the next observation.
+                command = async { self.commands.as_mut().unwrap().recv().await }, if self.commands.is_some() => {
+                    commands_closed = command.is_none();
+                    queued = command;
+                }
+            }
+            if commands_closed {
+                self.commands = None;
+            }
+        }
+    }
+    async fn reconcile_control(&mut self, backend: &impl Backend, current: Control) -> Result<()> {
+        if current.epoch != self.control_epoch && current.reload == self.reload {
+            // Even coalesced sleep/resume invalidates evidence from the old epoch.
+            self.schedule.network_since = self.schedule.network.as_ref().map(|_| wall_time());
+        }
+        self.control_epoch = current.epoch;
+        if current.wake != self.wake {
+            self.wake = current.wake;
+            // A trip can end on the same network identity (a hotspot or a
+            // travel router); a completed check must not outlive the trip.
+            // Manual pins stay exempt.
+            if !self.state.manual {
+                self.schedule.rearm();
+            }
+        }
+        if current.reload != self.reload {
+            self.baseline = backend.timezone().await?;
+            self.state.expected_timezone = Some(
+                self.zones
+                    .canonical(&self.baseline)
+                    .context("invalid system timezone")?,
+            );
+            self.state.paused = false;
+            self.state.bump_revision()?;
+            self.state.write_pending = false;
+            self.state.manual = false;
+            self.storage.save(&self.state).await?;
+            self.schedule.rearm();
+            self.reload = current.reload;
+        }
+        Ok(())
+    }
+
+    async fn status(&mut self, message: &str) -> Result<()> {
+        self.storage
+            .status(message, self.state.accepted_revision)
+            .await
+    }
+
+    async fn observe(
+        &mut self,
+        backend: &impl Backend,
+        control: &mut watch::Receiver<Control>,
+        sleeping: bool,
+    ) -> Result<()> {
+        let observation = match backend.observe().await {
+            Ok(observation) => observation,
+            Err(_) => {
+                if self.network_status.take().is_some() {
+                    tracing::info!("network observation became unavailable");
+                }
+                self.schedule.observe(None, Instant::now());
+                return self
+                    .status("Network observation unavailable · timezone unchanged")
+                    .await;
+            }
+        };
+        let status = NetworkStatus {
+            connectivity: observation.connectivity,
+            state: observation.state,
+            sleeping: observation.sleeping || sleeping,
+            blocked: observation.blocked,
+        };
+        if self.network_status != Some(status) {
+            tracing::info!(connectivity = status.connectivity, state = status.state,
+                sleeping = status.sleeping, blocked = ?status.blocked, "network availability changed");
+            self.network_status = Some(status);
+        }
+        let network = if status.sleeping {
+            None
+        } else {
+            observation.network
+        };
+        let unblocked = self.blocked && status.blocked.is_none() && !status.sleeping;
+        self.blocked = status.blocked.is_some();
+        if unblocked {
+            // The underlying network may be the one already checked, but the
+            // estimate it gave was masked or followed by the tunnel.
+            self.schedule.rearm();
+        }
+        let changed = self.schedule.observe(network, Instant::now());
+        let message = if self.schedule.network.is_none() {
+            status
+                .blocked
+                .filter(|_| !status.sleeping)
+                .map(Blocked::message)
+                .unwrap_or("Waiting for internet or resume · timezone unchanged")
+        } else if self.schedule.ready(Instant::now()) {
+            return self.check(backend, control).await;
+        } else if !changed {
+            return Ok(());
+        } else if self.schedule.due.is_some() {
+            "Waiting to check current location…"
+        } else {
+            &self.last_result
+        };
+        self.storage
+            .status(message, self.state.accepted_revision)
+            .await
+    }
+
+    async fn apply_timezone(
+        &self,
+        backend: &impl Backend,
+        current: &str,
+        zone: &str,
+    ) -> Result<String> {
+        if self.zones.canonical(current).as_deref() != Some(zone) {
+            backend.set_timezone(zone).await?;
+        }
+        let actual = backend.timezone().await?;
+        anyhow::ensure!(
+            self.zones.canonical(&actual).as_deref() == Some(zone),
+            "Timezone application unverified"
+        );
+        Ok(actual)
+    }
+
+    fn retry_message(&mut self, reason: &str, minimum: Duration) -> String {
+        self.schedule.retry(Instant::now(), minimum);
+        tracing::info!(
+            reason,
+            outcome = "retry",
+            retry_in_seconds = self
+                .schedule
+                .due
+                .map(|due| due.saturating_duration_since(Instant::now()).as_secs()),
+            "location check finished"
+        );
+        format!("{reason} · timezone unchanged · retrying automatically")
+    }
+    async fn finish(&mut self, decision: Decision) -> Result<()> {
+        let now = wall_time();
+        let minimum = self.state.geoclue_cooldown(now);
+        let message = match decision {
+            Decision::Retry(reason) => self.retry_message(reason, minimum),
+            Decision::IpConfirmationLimited => self.retry_message(
+                "IP confirmation rate limited",
+                minimum.max(self.state.ip_cooldown(now)),
+            ),
+            Decision::Stop(reason) => {
+                self.schedule.complete();
+                tracing::info!(
+                    reason,
+                    outcome = "rejected",
+                    retry = if self.state.paused || self.state.write_pending {
+                        "explicit reload required"
+                    } else {
+                        "new connection or explicit reload"
+                    },
+                    "location check finished"
+                );
+                format!("{reason} · no automatic change")
+            }
+        };
+        self.status(&message).await?;
+        self.last_result = message;
+        Ok(())
+    }
+    #[tracing::instrument(skip_all, fields(attempt = wall_time()))]
+    async fn check(
+        &mut self,
+        backend: &impl Backend,
+        control: &mut watch::Receiver<Control>,
+    ) -> Result<()> {
+        // The default GeoClue endpoint is the retired direct beaconDB endpoint.
+        // Honour an outstanding legacy cooldown rather than bypassing it on upgrade.
+        if !self.state.geoclue_cooldown(wall_time()).is_zero() {
+            return self
+                .finish(Decision::Retry("GeoClue provider migration cooldown"))
+                .await;
+        }
+        self.status("Checking current location…").await?;
+        tracing::info!("asking GeoClue; IP confirmation only for non-IP or unknown provenance");
+        let started = self.schedule.network_since.unwrap_or_else(wall_time);
+        let epoch = control.borrow().epoch;
+        let acquired = self.acquire(backend, control, started).await?;
+        // Persist an observed 429 before acting on any simultaneous cancellation.
+        self.storage.save(&self.state).await?;
+        let (geo, ip) = match acquired {
+            Ok(evidence) => evidence,
+            Err(decision) => return self.finish(decision).await,
+        };
+        let zone = match self.zones.decide(&geo, ip.as_ref(), started, wall_time()) {
+            Ok(zone) => zone,
+            Err(decision) => return self.finish(decision).await,
+        };
+        let current = match backend.timezone().await {
+            Ok(current) => current,
+            Err(_) => {
+                return self
+                    .finish(Decision::Retry("System timezone unavailable"))
+                    .await;
+            }
+        };
+        if self.zones.canonical(&current).is_none()
+            || self.zones.canonical(&current) != self.zones.canonical(&self.baseline)
+        {
+            tracing::info!(baseline = %self.baseline, current_timezone = %current, proposed_timezone = %zone, "manual timezone change detected");
+            self.state.pause()?;
+            self.storage.save(&self.state).await?;
+            return self
+                .finish(Decision::Stop(
+                    "Timezone changed manually · automatic location paused",
+                ))
+                .await;
+        }
+        self.state.write_pending = true;
+        self.storage.save(&self.state).await?;
+        // Recheck after persistence, immediately before the privileged call.
+        let observed = backend.observe().await;
+        let changed = control.borrow();
+        let valid =
+            observed.is_ok_and(|s| s.on_network(&self.schedule.network)) && changed.active(epoch);
+        drop(changed);
+        if !valid {
+            self.state.write_pending = false;
+            self.storage.save(&self.state).await?;
+            return self
+                .finish(Decision::Retry("Location check interrupted"))
+                .await;
+        }
+        let needs_write = self.zones.canonical(&current).as_deref() != Some(&zone);
+        tracing::info!(current_timezone = %current, proposed_timezone = %zone, needs_write, "verifying accepted timezone");
+        match self.apply_timezone(backend, &current, &zone).await {
+            Ok(actual) => {
+                self.baseline = actual;
+                self.state.expected_timezone = Some(zone.clone());
+                self.state.accepted_revision = self
+                    .state
+                    .accepted_revision
+                    .checked_add(1)
+                    .context("accepted location revision exhausted")?;
+                self.state.manual_place = None;
+                self.state.accepted = Some(Accepted {
+                    timezone: zone,
+                    latitude: geo.latitude,
+                    longitude: geo.longitude,
+                    verified_at: wall_time(),
+                    source: geo.source,
+                    accuracy_meters: Some(geo.accuracy),
+                });
+                self.state.write_pending = false;
+                self.storage.save(&self.state).await?;
+                tracing::info!(outcome = "accepted", verified_timezone = %self.baseline,
+                    timezone_changed = needs_write, source = ?geo.source, "location check finished");
+                self.schedule.complete();
+                self.last_result.clear();
+                self.status("").await
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "timezone application or verification failed");
+                // Keep durable intent across process death; explicit recovery only.
+                self.state.pause()?;
+                self.storage.save(&self.state).await?;
+                self.finish(Decision::Stop(
+                    "Timezone change unverified · automatic location paused",
+                ))
+                .await
+            }
+        }
+    }
+    async fn acquire(
+        &mut self,
+        backend: &impl Backend,
+        control: &mut watch::Receiver<Control>,
+        started: f64,
+    ) -> Result<Result<(Fix, Option<Fix>), Decision>> {
+        let epoch = control.borrow().epoch;
+        let network = self.schedule.network.clone();
+        let stage_control = control.clone();
+        let deadline = tokio::time::sleep(Duration::from_secs(90));
+        tokio::pin!(deadline);
+        let deadline_at = deadline.deadline();
+        let lookup = async {
+            let geo = match backend.geoclue(started).await {
+                Ok(fix) => fix,
+                Err(error) => {
+                    tracing::warn!(error = %error, "GeoClue acquisition failed");
+                    return Ok(Err(Decision::Retry("GeoClue location unavailable")));
+                }
+            };
+            if let Err(decision) = self.zones.geoclue_zone(&geo, started, wall_time()) {
+                return Ok(Err(decision));
+            }
+            tracing::info!(source = ?geo.source, accuracy_meters = geo.accuracy,
+                observation_age_seconds = wall_time() - geo.timestamp, "GeoClue evidence received");
+            if geo.source == Source::Ip {
+                return Ok(Ok((geo, None)));
+            }
+            if self.state.ip_not_before > wall_time() {
+                return Ok(Err(Decision::IpConfirmationLimited));
+            }
+            let observed = backend.observe().await;
+            let current = stage_control.borrow();
+            let valid = observed.is_ok_and(|s| s.on_network(&network))
+                && current.active(epoch)
+                && Instant::now() < deadline_at;
+            drop(current);
+            if !valid {
+                return Ok(Err(Decision::Retry("Location check interrupted")));
+            }
+            // Sequential by construction; no IP request for GeoClue-IP results.
+            match backend.ip().await {
+                http::LookupResult::Fix(ip) => Ok(Ok((geo, Some(ip)))),
+                http::LookupResult::Limited(delay) => {
+                    self.state.ip_not_before = self
+                        .state
+                        .ip_not_before
+                        .max(wall_time() + delay.as_secs_f64());
+                    // No await after observing 429: the outer caller persists it
+                    // outside the cancellable future before processing the result.
+                    Ok(Err(Decision::IpConfirmationLimited))
+                }
+                http::LookupResult::Unavailable => {
+                    Ok(Err(Decision::Retry("IP confirmation unavailable")))
+                }
+            }
+        };
+        tokio::pin!(lookup);
+        let network_watch = async {
+            let period = Duration::from_secs(5);
+            let mut poll = tokio::time::interval_at(Instant::now() + period, period);
+            poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            loop {
+                poll.tick().await;
+                let valid = backend
+                    .observe()
+                    .await
+                    .is_ok_and(|s| s.on_network(&network));
+                if !valid {
+                    return Decision::Retry("Network or sleep state changed");
+                }
+            }
+        };
+        tokio::pin!(network_watch);
+        tokio::select! {
+            biased;
+            result = &mut lookup => result,
+            changed = control.changed() => {
+                changed.context("location control ended")?;
+                Ok(Err(Decision::Retry("Location check interrupted")))
+            }
+            _ = &mut deadline => Ok(Err(Decision::Retry("Location acquisition timed out"))),
+            decision = &mut network_watch => Ok(Err(decision)),
+        }
+    }
+}
+
+pub async fn run(
+    state_directory: PathBuf,
+    runtime_directory: PathBuf,
+    tzdata: PathBuf,
+) -> Result<()> {
+    let zones = Zones::load(&tzdata).context("load timezone boundaries and aliases")?;
+    let (sender, receiver) = watch::channel(Control::default());
+    let (commands, command_receiver) = tokio::sync::mpsc::channel(1);
+    // One owner of the state: the reader answers from what the authority saved.
+    let storage = Storage::new(state_directory, runtime_directory);
+    let connection = tokio::time::timeout(
+        Duration::from_secs(10),
+        zbus::connection::Builder::system()
+            .method_timeout(Duration::from_secs(5))
+            .serve_at(
+                reader::PATH,
+                reader::Reader {
+                    published: storage.subscribe(),
+                    commands,
+                    changes: sender.clone(),
+                },
+            )
+            .name("org.laufan.LocationTimezone")
+            .build(),
+    )
+    .await??;
+    tokio::spawn(reader::signal_changes(
+        connection.clone(),
+        storage.subscribe(),
+    ));
+    let backend = bus::Bus {
+        connection,
+        http: http::client()?,
+    };
+    let mut authority = Authority::new(storage, zones, &backend).await?;
+    authority.commands = Some(command_receiver);
+    let (network_sender, network_receiver) = watch::channel(0);
+    authority.network_changes = Some(network_receiver);
+    // A failed subscription drops the sender and the authority polls instead.
+    tokio::spawn(bus::network_events(
+        backend.connection.clone(),
+        network_sender,
+    ));
+    let events = bus::events(&backend.connection, sender);
+    tokio::pin!(events);
+    let running = authority.run(&backend, receiver);
+    tokio::pin!(running);
+    tokio::select! {
+        result = &mut running => result,
+        result = &mut events => {
+            result?;
+            // Allow in-flight writes to read back/persist their outcome on SIGTERM.
+            tokio::time::timeout(Duration::from_secs(15), &mut running).await.context("location shutdown deadline")?
+        }
+    }
+}

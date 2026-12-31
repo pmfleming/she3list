@@ -1,0 +1,66 @@
+{
+  "calendar_sources": [
+    {
+      "id": "personal",
+      "name": "Personal",
+      "kind": "ics-directory",
+      "path": "/home/user/.local/share/calendars/personal",
+      "color": "#7aa2f7"
+    },
+    {
+      "id": "holidays",
+      "name": "Holidays",
+      "kind": "ics-file",
+      "path": "/home/user/.local/share/calendars/holidays.ics",
+      "color": "#9ece6a"
+    }
+  ],
+  "weather_locations": [
+    {
+      "id": "home",
+      "location": "Amsterdam",
+      "home": true,
+      "latitude": 52.3676,
+      "longitude": 4.9041,
+      "timezone": "Europe/Amsterdam"
+    },
+    {
+      "id": "dublin",
+      "location": "Dublin",
+      "latitude": 53.3498,
+      "longitude": -6.2603,
+      "timezone": "Europe/Dublin"
+    },
+    {
+      "id": "oklahoma-city",
+      "location": "Oklahoma City",
+      "latitude": 35.4676,
+      "longitude": -97.5164,
+      "timezone": "America/Chicago"
+    },
+    {
+      "id": "hangzhou",
+      "location": "Hangzhou",
+      "latitude": 30.2741,
+      "longitude": 120.1551,
+      "timezone": "Asia/Shanghai"
+    },
+    {
+      "id": "taipei",
+      "location": "Taipei",
+      "latitude": 25.033,
+      "longitude": 121.5654,
+      "timezone": "Asia/Taipei"
+    }
+  ],
+  "world_clocks": [
+    {
+      "timezone": "America/New_York",
+      "label": "New York"
+    },
+    {
+      "timezone": "Asia/Tokyo",
+      "label": "Tokyo"
+    }
+  ]
+}
