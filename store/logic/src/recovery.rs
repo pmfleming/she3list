@@ -324,6 +324,49 @@ pub fn chosen_by(request: Request) -> Chosen {
     }
 }
 
+/// A replacement that was written down and has not ended, as the next process
+/// finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Begun {
+    No,
+    /// The owner of the data had laid it down, and nobody was asked.
+    Unasked,
+    /// A person had chosen it.
+    Chosen(Request),
+}
+
+/// What holds for a database that is damaged or gone. `request`: what a person
+/// has just asked for, about this very file. `asked`: he has been asked about it,
+/// now or before the last restart, and has not answered.
+#[contract(
+    id = "store.recovery.asked_is_waited_for",
+    promise = "Once a person has been asked about a database, nothing takes its place until he has answered, whatever the owner has laid down for damage.",
+    statement = r#"
+        ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
+            (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
+          recovery.choice_now none true .No f = .ok w → recovery.open_action s m f c w d = .ok a →
+            recovery.replaces_file a = .ok true → a = .Create ∧ f = .Absent
+    "#,
+    tier = T4,
+)]
+pub fn choice_now(request: Option<Request>, asked: bool, begun: Begun, file: MainFile) -> Chosen {
+    match (request, begun, file) {
+        (Some(Request::RestoreSnapshot), _, _) => Chosen::Restore,
+        (Some(Request::StartEmpty), _, _) => Chosen::Empty,
+        // What was begun is finished, also if somebody asks to try again.
+        (_, Begun::Chosen(earlier), _) => chosen_by(earlier),
+        (_, Begun::Unasked, _) => Chosen::Nothing,
+        (Some(Request::TryAgain), Begun::No, _) => Chosen::Keep,
+        (None, Begun::No, _) => {
+            if asked {
+                Chosen::Keep
+            } else {
+                Chosen::Nothing
+            }
+        }
+    }
+}
+
 /// Whether a process that has the file open must close it now, so that
 /// recovery can get the exclusive session lock.
 pub fn must_leave(marker: bool, file_replaced: bool) -> bool {
@@ -521,6 +564,15 @@ mod tests {
         assert_eq!(chosen_by(TryAgain), Chosen::Keep);
         assert_eq!(chosen_by(RestoreSnapshot), Chosen::Restore);
         assert_eq!(chosen_by(StartEmpty), Chosen::Empty);
+    }
+
+    #[test]
+    fn who_was_asked_is_waited_for() {
+        for file in FILES {
+            let unanswered = |asked| choice_now(None, asked, Begun::No, file);
+            assert_eq!(unanswered(true), Chosen::Keep);
+            assert_eq!(unanswered(false), Chosen::Nothing);
+        }
     }
 
     /// A process in the model. The program counter follows the store's code.

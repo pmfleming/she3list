@@ -31,7 +31,7 @@ use store_logic::{
     lifecycle::{self, Event, Refusal, State, Trouble, Waiting},
     log::{Emptying, emptying},
     queue::{AfterBusy, after_busy},
-    recovery::{Chosen, Copies, Request, Suspicion, chosen_by, must_leave, suspect},
+    recovery::{Copies, Request, Suspicion, must_leave, suspect},
     retention,
 };
 use tokio::sync::oneshot;
@@ -276,6 +276,9 @@ impl Writer {
         if same.is_none_or(|open| open.broken != broken) {
             tracing::error!(?broken, "the database waits for a choice");
         }
+        if let Err(error) = session::note_question(&shared.layout) {
+            tracing::error!(%error, "a restart may replace the database without an answer");
+        }
         self.question = Some(Question {
             file,
             broken: broken.clone(),
@@ -403,17 +406,15 @@ impl Writer {
             None => session::enter(config, &shared.layout)?,
             Some(name) => self.own_file(name)?,
         }
-        let (chosen, about) = match (&self.question, shared.take_up()) {
-            (Some(question), Some(request)) => (chosen_by(request), question.file),
-            // The file was opened for him, and closed again before his namespace
-            // could be used. Whatever is wrong with it now, he has seen nothing
-            // of it. To look again is still what he wants.
-            (None, Some(Request::TryAgain)) => (Chosen::Keep, None),
-            _ => (Chosen::Nothing, None),
-        };
+        // Without a question, the file was opened for him, and closed again
+        // before his namespace could be used. Whatever is wrong with it now, he
+        // has seen nothing of it. To look again is still what he wants.
+        let asked = self.question.is_some();
+        let request = shared.take_up();
         let wish = Wish {
-            chosen,
-            about,
+            request: request.filter(|request| asked || *request == Request::TryAgain),
+            about: self.question.as_ref().and_then(|question| question.file),
+            asked,
             distrusted,
         };
         let opened = session::open(config, &shared.layout, wish, || shared.stopping());

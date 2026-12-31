@@ -26,8 +26,8 @@ use std::{
 use store_logic::{
     lifecycle::Waiting,
     recovery::{
-        Action, Check, Chosen, Copies, Damage, EngineRule, MainFile, Request, Session, chosen_by,
-        engine_rule, on_damage, open_action,
+        Action, Begun, Check, Chosen, Copies, Damage, EngineRule, MainFile, Request, Session,
+        choice_now, engine_rule, on_damage, open_action,
     },
     snapshot::{Choice, Snapshot, Verdict, choose},
 };
@@ -260,10 +260,12 @@ pub(crate) struct Finding {
 /// What the person has chosen, if anybody has.
 #[derive(Clone, Copy)]
 pub(crate) struct Wish {
-    pub(crate) chosen: Chosen,
+    pub(crate) request: Option<Request>,
     /// The file that the person was asked about, as it was. For another one, or
-    /// for other contents, it is void.
+    /// for other contents, a request to replace it is void.
     pub(crate) about: Option<Mark>,
+    /// The question is open.
+    pub(crate) asked: bool,
     /// Its owner keeps finding damage in this file that no check confirms.
     pub(crate) distrusted: bool,
 }
@@ -320,6 +322,17 @@ fn insist<T>(mut look: impl FnMut() -> Result<T, EngineError>) -> Result<T, Engi
     Err(EngineError::Panicked(panic))
 }
 
+/// Write down that a person is asked, so that nothing is replaced without his
+/// answer after a restart either.
+pub(crate) fn note_question(layout: &Layout) -> io::Result<()> {
+    let (Damage::StartEmpty, false) = (on_damage(layout.copies), files::present(&layout.asked())?)
+    else {
+        return Ok(());
+    };
+    let at_ms = files::now_ms().to_string();
+    files::write_record(&layout.asked(), &[("at_ms", at_ms)])
+}
+
 /// Ask every process to close the database so that it can be checked.
 pub(crate) fn raise_marker(layout: &Layout, reason: &str) -> io::Result<()> {
     if files::present(&layout.marker())? {
@@ -360,6 +373,7 @@ const READING: &str = "waiting until nobody reads the database";
 fn leaves_traces(layout: &Layout) -> io::Result<bool> {
     Ok(files::present(&layout.engine())?
         || files::present(&layout.recovering())?
+        || files::present(&layout.asked())?
         || !snapshots::list(layout)?.is_empty())
 }
 
@@ -488,14 +502,16 @@ pub(crate) fn open(
     } else {
         None
     };
-    // A replacement that was begun is finished, also if somebody asks to try
-    // again, unless he has chosen another one since.
-    let mut chosen = match (wish.chosen, &begun) {
-        (Chosen::Restore | Chosen::Empty, _) if wish.about == Mark::of(&main) => wish.chosen,
-        (_, Some(begun)) => begun.chosen.map_or(Chosen::Nothing, chosen_by),
-        (Chosen::Keep, None) => Chosen::Keep,
-        (_, None) => Chosen::Nothing,
+    let same = wish.about == Mark::of(&main);
+    let request = wish
+        .request
+        .filter(|request| same || *request == Request::TryAgain);
+    let earlier = match &begun {
+        None => Begun::No,
+        Some(begun) => begun.chosen.map_or(Begun::Unasked, Begun::Chosen),
     };
+    let asked = wish.asked || files::present(&layout.asked())?;
+    let mut chosen = choice_now(request, asked, earlier, look(layout)?);
     let mut distrusted = wish.distrusted;
     let (mut check, mut problem) = (Check::NotDone, Problem::Unclear);
     let mut why = String::new();
@@ -603,6 +619,9 @@ pub(crate) fn open(
                         if layout.with_contents {
                             files::private_directory(&layout.contents())?;
                         }
+                        if let Err(error) = files::remove(&layout.asked()) {
+                            tracing::error!(%error, "an old question is still written down");
+                        }
                         // Only now: until here a person could still need them.
                         if let Err(error) = snapshots::forget(layout) {
                             tracing::error!(%error, "copies that may not be kept are left");
@@ -652,10 +671,14 @@ pub(crate) fn open(
                     }
                 };
                 // The disk is full, for example. It goes on as soon as that is
-                // over, and meanwhile the person can choose something else.
+                // over. If a person has chosen this, he can choose something else
+                // meanwhile; if not, he is not asked now.
                 let done = done.map_err(|error| {
                     let why = format!("{why}; the recovery could not be finished: {error}");
-                    ask(problem, true, why)
+                    match chosen {
+                        Chosen::Nothing => NotOpened::new(Waiting::Unavailable, why),
+                        _ => ask(problem, true, why),
+                    }
                 })?;
                 // It was for the file that is gone now, and is not repeated. If
                 // the new one is damaged as well, the file is not the problem.

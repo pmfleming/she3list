@@ -109,6 +109,11 @@ impl Layout {
     pub(crate) fn recovering(&self) -> PathBuf {
         self.named("recovering")
     }
+    /// Exists from the moment when a person is asked about the database until it
+    /// can be opened again. Only where damage is not always asked about.
+    pub(crate) fn asked(&self) -> PathBuf {
+        self.named("asked")
+    }
     /// Exclusive, held by the process that writes the namespace. If the
     /// namespace has a file to itself, this is what keeps everybody else out
     /// of it.

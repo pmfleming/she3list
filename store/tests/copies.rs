@@ -579,3 +579,88 @@ async fn a_new_database_that_is_damaged_too_is_not_replaced() {
         choose(&store, "alpha", Request::TryAgain).await;
     }
 }
+
+/// Damage that is met while nobody has been asked starts empty here. But once a
+/// person has been asked, nothing is replaced until he has chosen: not when the
+/// file changes, not when the store looks again by itself, and not at the next
+/// start.
+#[tokio::test(flavor = "multi_thread")]
+async fn once_asked_nothing_is_replaced_before_the_answer() {
+    for copies in WITHOUT {
+        for next in ["the file changes", "the time to try again", "a new start"] {
+            let case = format!("{copies:?}, {next}");
+            let root = tempfile::tempdir().unwrap();
+            with_secret(root.path(), copies).await;
+            let main = main_file(root.path());
+            let faults = Faults::default();
+            (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+            let mut config = config(root.path()).with_faults(&faults);
+            let long = Duration::from_secs(60);
+            match next {
+                "the file changes" => config.retry = long,
+                "the time to try again" => {
+                    (config.retry, config.poll) = (Duration::from_secs(1), long);
+                }
+                _ => (config.retry, config.poll) = (long, long),
+            }
+            let mut store = Store::start(config, alpha(copies));
+            assert_eq!(broken(&store, "alpha").await.problem, Problem::Unclear);
+            damage_file(&main).unwrap();
+            let before = std::fs::read(&main).unwrap();
+            if next == "a new start" {
+                assert!(store.shutdown(SOON).await);
+                store = start(root.path(), alpha(copies));
+            }
+            let namespace = store.namespace("alpha");
+            until("it is looked at again", || {
+                let damaged = |found: store::Broken| found.problem == Problem::Damaged;
+                namespace.broken().is_some_and(damaged) || namespace.ready().is_ok()
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(store.health().last_recovery.is_none(), "{case}");
+            assert!(std::fs::read(&main).unwrap() == before, "{case}");
+
+            // With the answer, the question is over, also for the next time.
+            let handle = choose(&store, "alpha", Request::StartEmpty).await;
+            assert!(bodies(&handle, "alpha").await.is_empty(), "{case}");
+            assert!(store.shutdown(SOON).await);
+            std::fs::remove_file(&main).unwrap();
+            let store = start(root.path(), alpha(copies));
+            ready(&store, "alpha").await;
+            let record = store.health().last_recovery.unwrap();
+            assert_eq!(record.chosen, None, "{case}");
+        }
+    }
+}
+
+/// Nobody is asked because an empty start fails for a while. It goes on by
+/// itself, and the service hears why it has to wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_start_that_fails_goes_on_without_a_question() {
+    for copies in WITHOUT {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        damage_file(&main_file(root.path())).unwrap();
+        // The new database cannot be made.
+        let obstacle = root.path().join("she3list.alpha.db.new");
+        std::fs::create_dir(&obstacle).unwrap();
+        let store = start(root.path(), alpha(copies));
+        let namespace = store.namespace("alpha");
+        until("it says why", || {
+            let why = namespace.ready().err().unwrap();
+            assert_eq!(namespace.broken(), None, "{copies:?}: {why}");
+            why.detail.contains("could not be finished")
+        })
+        .await;
+        std::fs::remove_dir(&obstacle).unwrap();
+        let handle = ready(&store, "alpha").await;
+        assert!(bodies(&handle, "alpha").await.is_empty());
+        let record = store.health().last_recovery.unwrap();
+        assert_eq!(
+            (record.chosen, record.deleted),
+            (None, copies == Copies::Never)
+        );
+        assert!(!record.reason.contains("missing"), "{record:?}");
+    }
+}
