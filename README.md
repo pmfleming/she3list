@@ -8,7 +8,7 @@ the tools that check them. One Cargo workspace, one lock file, one Nix flake. MI
 | `framework/` | What the daemons share: protocol, D-Bus transport, Hyprland client, search. | |
 | `api/` | What is said on a daemon's socket, as types for the daemon and its callers. So far `app` and `clip`. | [api/README.md](api/README.md) |
 | `daemons/` | One folder for each daemon: `app`, `bar`, `bt`, `clip`, `nm`, `storage`, `update`. | [daemons/README.md](daemons/README.md) |
-| `store/` | The project database as a crate: one Turso file, shared by several processes. | [store/README.md](store/README.md) |
+| `store/` | The project database as a crate: one Turso file, shared by several processes, or a file for each namespace. | [store/README.md](store/README.md) |
 | `ui/` | The shell, its components, the keyboard engine and the gallery. | [ui/README.md](ui/README.md) |
 | `design/` | Colours, sizes, icons and the font that `ui/kit` is made from. | [design/README.md](design/README.md) |
 | `lenses/tv/` | `tv`, the verification lens: contracts in the code, proofs, and a gate. | [lenses/tv/README.md](lenses/tv/README.md) |
