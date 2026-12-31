@@ -50,8 +50,7 @@ impl ApplicationService {
         }
     }
 
-    /// Compose the catalog from the current observations. No worker run and no database:
-    /// it is told that something may have changed, and stores it when it has time.
+    /// Compose the catalog from the current observations. No worker run and no database.
     pub(super) async fn software_view(
         &self,
     ) -> anyhow::Result<(Arc<Snapshot>, Arc<Catalog>, Arc<SettingsStore>)> {
@@ -65,23 +64,22 @@ impl ApplicationService {
             let snapshot = software::compose(&catalog, &settings, &Default::default());
             return Ok((Arc::new(snapshot), catalog, settings));
         }
-        let (mut snapshot, trouble, catalog, settings) = tokio::task::spawn_blocking(move || {
+        let (mut snapshot, catalog, settings) = tokio::task::spawn_blocking(move || {
             let cache = held
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("software cache missing"))?;
             let snapshot = cache.current(&catalog, &settings);
-            Ok::<_, anyhow::Error>((snapshot, cache.trouble.clone(), catalog, settings))
+            Ok::<_, anyhow::Error>((snapshot, catalog, settings))
         })
         .await??;
         let previous = self
             .software_revision
             .swap(snapshot.revision, Ordering::AcqRel);
         if previous != snapshot.revision {
-            self.catalog_changed.notify_one();
             self.publish_state().await;
         }
-        if let Some(reason) = self.catalog_trouble().or(trouble) {
-            // Report the degradation through the catalog's existing error.
+        if let Some(reason) = self.catalog_trouble() {
+            // The categories in it may not be those that the person chose.
             let snapshot = Arc::make_mut(&mut snapshot);
             snapshot.error = Some(match snapshot.error.take() {
                 Some(error) => format!("{reason}; {error}"),

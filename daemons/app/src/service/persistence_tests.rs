@@ -234,94 +234,13 @@ async fn preferences_that_arrive_after_the_first_query_reach_whoever_listens() {
     daemon.stop().await;
 }
 
-/// The catalog that was put together without the database is stored when it is there.
+/// A scan finds the programs again at every start, so nothing about them is written.
 #[tokio::test]
-async fn a_store_that_comes_back_while_the_daemon_runs_gets_the_catalog() {
-    let faults = Faults::default();
-    faults.always(Fault::Open);
-    let daemon = Daemon::start_on(Arc::new(tempfile::tempdir().unwrap()), faults).await;
-    daemon.until_opening_failed().await;
-    daemon.runs_without_its_database().await;
-    daemon.faults.clear();
-    daemon.until(State::Ready).await;
-    let catalog = daemon.service.software_catalog(false).await.unwrap();
-    let stored = within(async {
-        loop {
-            let loaded = crate::software::store::load(&daemon.service.storage).await;
-            if let Some(stored) = loaded.unwrap().stored {
-                return stored;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    assert_eq!(
-        (stored.revision, stored.observed_at),
-        (catalog.revision, catalog.observed_at)
-    );
-    let directory = daemon.stop().await;
-    // An unchanged catalog keeps the time at which it was first seen.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    let again = Daemon::start_on(directory, Faults::default()).await;
-    again.until(State::Ready).await;
-    within(async {
-        while again.service.storage.generation() != *again.service.settings_updates.lock().await {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await;
-    let later = again.service.software_catalog(false).await.unwrap();
-    if later.revision == catalog.revision {
-        assert_eq!(later.observed_at, catalog.observed_at);
-    }
-    again.stop().await;
-}
-
-/// Whoever stores the catalog goes away at some moment, and at once the catalog is again
-/// what it was before. The write that is still on its way must not be the last word.
-#[tokio::test]
-async fn a_catalog_that_was_cut_off_does_not_mix_with_the_next() {
+async fn the_catalog_costs_no_write() {
     let daemon = Daemon::start().await;
-    let service = &daemon.service;
-    let observed = |name: &str| {
-        let editor =
-            json!({"scope": "system", "name": "editor", "version": name, "desktop_ids": [EDITOR]});
-        let observations = json!({
-            "schema_version": 1,
-            "applications": {"available": true, "total": 1, "packages": [editor]},
-            "tools": [{"tool": name, "text": "x".repeat(300_000)}],
-        });
-        Arc::new(serde_json::from_value(observations).unwrap())
-    };
-    for polls in 0..12 {
-        for name in [format!("first {polls}"), "as before".into()] {
-            let catalog = Arc::clone(&*service.catalog.read().await);
-            let settings = Arc::clone(&*service.settings.read().await);
-            let mut held = service.software.lock().await;
-            let cache = held.as_mut().unwrap();
-            cache.observations = observed(&name);
-            cache.current(&catalog, &settings);
-            drop(held);
-            let mut storing = std::pin::pin!(service.store_catalog());
-            if name.starts_with("first") {
-                for _ in 0..polls {
-                    if futures::poll!(storing.as_mut()).is_ready() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            } else {
-                within(storing).await.unwrap();
-                // Behind everything that was on its way.
-                let last = store::sql!("DELETE FROM app__preferences");
-                service.storage.write(vec![last]).await.unwrap();
-                let loaded = crate::software::store::load(&service.storage)
-                    .await
-                    .unwrap();
-                assert_eq!(loaded.observations.unwrap().tools[0]["tool"], name);
-            }
-        }
-    }
+    assert_eq!(daemon.catalog_error().await, None);
+    daemon.service.settle_persistence().await;
+    assert_eq!(daemon.service.storage.counts().committed, 0);
     daemon.stop().await;
 }
 

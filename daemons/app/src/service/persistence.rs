@@ -1,14 +1,14 @@
-//! The service and its database: reading it when it is there, storing the catalog behind
-//! the back of whoever asks for it, and passing on what is wrong with it.
+//! The service and its database: reading it when it is there, storing what the person
+//! chose, and passing on what is wrong with it.
 use super::*;
 use crate::{
     persistence::{comes_soon, reason},
-    software::store as catalog_store,
+    settings::store as preferences,
 };
 use shelllist_daemon_core::persistence::Choose;
 use store::{NotDone, Unavailable, Why};
 
-/// When something could not be read or stored although the database is there.
+/// When something could not be read although the database is there.
 const RETRY: Duration = Duration::from_secs(30);
 
 fn catalog_unavailable(reason: impl std::fmt::Display) -> String {
@@ -72,14 +72,15 @@ impl ApplicationService {
         done.map(|()| self.persistence())
     }
 
-    /// Why the catalog is not stored, unless the database is only being opened.
+    /// Why the preferences in the catalog may not be the person's, unless the database is
+    /// only being opened.
     pub(super) fn catalog_trouble(&self) -> Option<String> {
         let error = self.storage.ready().err()?;
         (!comes_soon(&error)).then(|| catalog_unavailable(reason(&error)))
     }
 
-    /// Whatever there is to do for the database: tell the shell about it, read from it if
-    /// it may hold something else now, and store the catalog. `false`: try again later.
+    /// Whatever there is to do for the database: tell the shell about it, and read from it
+    /// if it may hold something else now. `false`: try again later.
     pub(super) async fn settle_persistence(&self) -> bool {
         self.storage.unfence();
         self.persistence_changes.send_if_modified(|last| {
@@ -95,76 +96,29 @@ impl ApplicationService {
         let read = self
             .load_stored(&mut *self.settings_updates.lock().await)
             .await;
-        let result = match read {
-            Ok(()) => self.store_catalog().await,
-            Err(error) => Err(catalog_unavailable(error)),
-        };
-        if let Err(error) = &result {
-            tracing::warn!(error, "the catalog could not be brought up to date");
+        if let Err(error) = &read {
+            tracing::warn!(error, "the preferences could not be read");
         }
-        let settled = result.is_ok();
-        if let Some(cache) = self.software.lock().await.as_mut() {
-            cache.trouble = result.err();
-        }
-        settled
+        read.is_ok()
     }
 
-    /// Read preferences and the last catalog, if the database may hold others than those
-    /// in memory. What it holds counts, also when that is less.
+    /// Read the preferences, if the database may hold others than those in memory. What it holds counts, also when that is less.
     async fn load_stored(&self, read_from: &mut u64) -> Result<(), String> {
         let generation = self.storage.generation();
         if *read_from == generation {
             return Ok(());
         }
-        let loaded = catalog_store::load(&self.storage)
-            .await
-            .map_err(read_error)?;
-        let mut held = self.software.lock().await;
-        if let Some(cache) = held.as_mut() {
-            cache.adopt(loaded.stored, loaded.observations);
-        }
+        let loaded = preferences::load(&self.storage).await.map_err(read_error)?;
         let mut settings = self.settings.write().await;
-        let changed = settings.revision != loaded.settings.revision;
-        *settings = Arc::new(loaded.settings);
-        drop((settings, held));
+        let changed = settings.revision != loaded.revision;
+        *settings = Arc::new(loaded);
+        drop(settings);
         *read_from = generation;
         if changed {
             // The shell shows defaults until it hears of this.
             self.publish_state().await;
         }
         Ok(())
-    }
-
-    /// One at a time, and each with the newest catalog: the transactions of two would mix,
-    /// and the last one would vouch for the records of both.
-    pub(super) async fn store_catalog(&self) -> Result<(), String> {
-        let mut cut_off = self.catalog_stores.lock().await;
-        let (Some(snapshot), observations) = self.catalog_to_store().await else {
-            return Ok(());
-        };
-        let after_the_last = *cut_off;
-        *cut_off = true;
-        let stored = async {
-            if after_the_last {
-                catalog_store::begin_again(&self.storage).await?;
-            }
-            catalog_store::save(&self.storage, &snapshot, &observations).await
-        };
-        let stored = stored.await;
-        *cut_off = false;
-        stored.map_err(|error| catalog_unavailable(format!("{error:#}")))
-    }
-
-    async fn catalog_to_store(
-        &self,
-    ) -> (
-        Option<Arc<crate::software::Snapshot>>,
-        Arc<crate::software::Observations>,
-    ) {
-        match self.software.lock().await.as_ref() {
-            Some(cache) => (cache.composed(), Arc::clone(&cache.observations)),
-            None => Default::default(),
-        }
     }
 
     /// Change one preference. It is acknowledged when it is on disk and refused when it
@@ -191,12 +145,11 @@ impl ApplicationService {
         let memory = Arc::clone(&self.settings);
         let catalog = Arc::clone(&*self.catalog.read().await);
         let revision = Arc::clone(&self.software_revision);
-        let catalog_changed = Arc::clone(&self.catalog_changed);
         // In a task of its own: a caller that goes away must not leave a preference on
         // disk that memory does not know.
         tokio::spawn(async move {
             let _update = update;
-            catalog_store::put_preference(&storage, &target_id, &stored)
+            preferences::put_preference(&storage, &target_id, &stored)
                 .await
                 .map_err(|error| match error {
                     store::WriteError::Unavailable(error) => not_saved(reason(&error)),
@@ -209,7 +162,6 @@ impl ApplicationService {
                 revision.store(snapshot.revision, Ordering::Release);
             }
             *memory.write().await = Arc::new(next);
-            catalog_changed.notify_one();
             Ok::<_, anyhow::Error>(())
         })
         .await??;
@@ -239,7 +191,6 @@ pub(super) async fn track(service: std::sync::Weak<ApplicationService>) {
         return;
     };
     let mut changes = first.storage.changes();
-    let catalog_changed = Arc::clone(&first.catalog_changed);
     drop(first);
     loop {
         if let Some(changes) = &mut changes {
@@ -261,7 +212,6 @@ pub(super) async fn track(service: std::sync::Weak<ApplicationService>) {
         };
         tokio::select! {
             () = changed => {}
-            () = catalog_changed.notified() => {}
             () = time::sleep(RETRY), if !settled => {}
         }
     }

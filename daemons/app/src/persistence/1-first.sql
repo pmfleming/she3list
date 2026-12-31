@@ -1,16 +1,6 @@
 CREATE TABLE app__preferences (
     id TEXT PRIMARY KEY, payload TEXT NOT NULL
 ) STRICT;
-CREATE TABLE app__applications (
-    id TEXT PRIMARY KEY, revision INTEGER NOT NULL, payload TEXT NOT NULL
-) STRICT;
--- Which catalog the applications belong to. No row: they are being written.
-CREATE TABLE app__catalog (
-    id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL, observed_at INTEGER NOT NULL
-) STRICT;
-CREATE TABLE app__worker_observation (
-    id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL, payload TEXT NOT NULL
-) STRICT;
 CREATE TABLE app__resource_points (
     target_id TEXT NOT NULL,
     timestamp_ms INTEGER NOT NULL CHECK(timestamp_ms >= 0),

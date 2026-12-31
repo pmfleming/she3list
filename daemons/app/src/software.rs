@@ -13,7 +13,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 
@@ -163,17 +162,13 @@ pub(crate) async fn read_worker(path: &Path) -> Result<Observations> {
     .context("worker catalog timed out")?
 }
 
-/// The catalog of this run. It is put together and answered from memory; the database
-/// only remembers it, see [`store`].
+/// The catalog of this run. It is put together at each start and answered from memory. No
+/// database remembers it, because a scan and `update-worker` find everything in it again.
 pub(crate) struct Cache {
     pub observations: Arc<Observations>,
     pub attempted: Option<Instant>,
     pub worker: std::path::PathBuf,
     current: Option<Arc<Snapshot>>,
-    /// The catalog in the database when it was last read.
-    stored: Option<store::Stored>,
-    /// Why the current catalog could not be stored.
-    pub trouble: Option<String>,
 }
 
 impl Cache {
@@ -183,51 +178,17 @@ impl Cache {
             attempted: None,
             worker,
             current: None,
-            stored: None,
-            trouble: None,
         }
     }
 
-    /// Take over what the database remembers. An answer of this run's worker is newer.
-    pub(crate) fn adopt(
-        &mut self,
-        stored: Option<store::Stored>,
-        observations: Option<Observations>,
-    ) {
-        if let Some(observations) = observations.filter(|_| self.attempted.is_none()) {
-            self.observations = Arc::new(observations);
-        }
-        self.stored = stored;
-        if let Some(current) = &mut self.current {
-            let time = observed_at(self.stored, current);
-            if time != current.observed_at {
-                Arc::make_mut(current).observed_at = time;
-            }
-        }
-    }
-
-    /// The last one that was put together, if any was.
-    pub(crate) fn composed(&self) -> Option<Arc<Snapshot>> {
-        self.current.clone()
-    }
-
-    /// The catalog now. An unchanged composition keeps its recorded observation time.
+    /// The catalog now. An unchanged composition keeps its observation time.
     pub(crate) fn current(&mut self, catalog: &Catalog, settings: &SettingsStore) -> Arc<Snapshot> {
-        let mut next = compose(catalog, settings, &self.observations);
+        let next = compose(catalog, settings, &self.observations);
         match &self.current {
             Some(current) if current.revision == next.revision => Arc::clone(current),
-            _ => {
-                next.observed_at = observed_at(self.stored, &next);
-                Arc::clone(self.current.insert(Arc::new(next)))
-            }
+            _ => Arc::clone(self.current.insert(Arc::new(next))),
         }
     }
-}
-
-fn observed_at(stored: Option<store::Stored>, snapshot: &Snapshot) -> u64 {
-    stored
-        .filter(|stored| stored.revision == snapshot.revision)
-        .map_or(snapshot.observed_at, |stored| stored.observed_at)
 }
 
 impl Package {

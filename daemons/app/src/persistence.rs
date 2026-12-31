@@ -23,18 +23,9 @@ use tokio::sync::watch;
 
 const NAMESPACE: &str = "app";
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-/// What one transaction carries at most, unless a single row is larger. The store takes
-/// 32 MiB, but a transaction has 4 s, and nothing else is written meanwhile.
-pub(crate) const BATCH_BYTES: usize = 2 << 20;
 
 /// The tables of the daemon. A released migration is never edited: add another.
 pub fn registration() -> Registration {
-    // Rows of these are counted before every commit, so they are small tables. Those with
-    // one row say so themselves.
-    let bounded = |table| TableLimit::RefuseBeyond {
-        table,
-        max_rows: 100_000,
-    };
     let aging = |table, order_by, days| TableLimit::KeepNewest {
         table,
         order_by,
@@ -43,10 +34,11 @@ pub fn registration() -> Registration {
     };
     Registration::new(NAMESPACE, "she3list.app", Overflow::Refuse)
         .migration(include_str!("persistence/1-first.sql"))
-        .limit(bounded("app__preferences"))
-        .limit(bounded("app__applications"))
-        .limit(bounded("app__catalog"))
-        .limit(bounded("app__worker_observation"))
+        // Its rows are counted before every commit, so this is a small table.
+        .limit(TableLimit::RefuseBeyond {
+            table: "app__preferences",
+            max_rows: 100_000,
+        })
         .limit(aging("app__resource_points", "timestamp_ms", 1))
         .limit(aging("app__cursor_epochs", "last_ms", 1))
         .limit(aging("app__energy_points", "timestamp_ms", 7))
@@ -291,11 +283,6 @@ fn ask(broken: &Broken) -> Question {
     }
 }
 
-/// The number a table keeps of a text, to see whether a new one is another.
-pub(crate) fn fingerprint(text: &str) -> i64 {
-    crate::metrics::revision(text).cast_signed()
-}
-
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
@@ -318,6 +305,10 @@ pub(crate) mod testing {
     }
 
     impl Storage {
+        pub(crate) fn counts(&self) -> store::Counts {
+            self.store.as_ref().unwrap().health().namespaces[0].counts
+        }
+
         pub(crate) async fn snapshot(&self) {
             let store = self.store.as_ref().unwrap();
             store.snapshot().await.result.unwrap();
@@ -391,7 +382,7 @@ pub(crate) mod testing {
 
         /// What the store has counted since it was started.
         pub(crate) fn counts(&self) -> store::Counts {
-            self.storage.store.as_ref().unwrap().health().namespaces[0].counts
+            self.storage.counts()
         }
 
         /// Damage the database, and choose as a person does who wants to begin again.

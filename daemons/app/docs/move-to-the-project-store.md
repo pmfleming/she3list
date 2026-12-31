@@ -12,9 +12,9 @@ history works from day to day is in [history storage](history-storage.md).
 |---|---|---|
 | Files | `software-catalog-turso-v1.db` and `resource-history-turso-v1.db` in `$XDG_STATE_HOME/app-daemon` | `$XDG_STATE_HOME/she3list/she3list.app.db`, the namespace `app` |
 | Damaged | moved aside, and started empty without a word | nothing is replaced; the person is asked on the socket |
-| Not there at the start | off until the daemon starts again | comes back by itself, and what is in memory is written then |
+| Not there at the start | off until the daemon starts again | comes back by itself, and is read then |
 | Copies | none | the store's: every six hours, the last five |
-| A change to the catalog | all rows written again | only the records that differ |
+| The list of installed programs, and what `update-worker` said last | stored, written at every start | not stored: a scan finds them again |
 | A long gap in the history | one transaction | transactions of 512 rows |
 
 Gone with their code: the ownership lock, moving files aside, the retries, checkpoints
@@ -29,8 +29,8 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 | File | What |
 |---|---|
 | `src/persistence.rs`, `src/persistence/1-first.sql` | the only place that names the store's types: the tables and their limits, `Storage` with reading, writing and reopening, the question and the answer |
-| `src/service/persistence.rs` | the caretaker, a task that waits for changes of the database: tells the shell, reads what is stored, stores the catalog; and preferences |
-| `src/software/store.rs` | the catalog and the preferences as rows |
+| `src/service/persistence.rs` | the caretaker, a task that waits for changes of the database: tells the shell and reads what is stored; and changes of preferences |
+| `src/settings/store.rs` | the preferences as rows |
 | `src/history.rs`, `src/history/` | the history; `payload.rs` is one point as text, `cursor.rs` the cursor |
 
 ### Tables
@@ -38,9 +38,6 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 | Table | Rows | Limit |
 |---|---|---|
 | `app__preferences` | one per application the person changed | 100,000, more are refused |
-| `app__applications` | one per program, 8192 at most | the same |
-| `app__catalog` | one: which catalog the programs belong to | `CHECK(id = 1)` |
-| `app__worker_observation` | one: what `update-worker` said last, 2 MiB at most | `CHECK(id = 1)` |
 | `app__resource_points` | one per running application and 15 s | 24 hours |
 | `app__cursor_epochs` | one per application with points | 24 hours after its last point |
 | `app__energy_points` | one per running application and minute | 7 days |
@@ -65,8 +62,6 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 * **A preference is acknowledged when it is on disk** and refused when it is not. If
   nobody knows whether it is, the code is `outcome-unknown`: the daemon reads the database
   again, and what it shows then is what is stored. Nobody should repeat the change unseen.
-* **A catalog in parts.** The first transaction deletes the row in `app__catalog`, the
-  last one writes it. Whoever is stopped between them starts again with the difference.
 * **A history page takes two reads**: first the window, then the page, and the epoch once
   more to see that nothing came between.
 * **Points are shorter.** Fields with their default value are left out. The same 22,800
@@ -80,14 +75,10 @@ the first was on a computer very busy with other builds, and has the longest tim
 
 | Write | How it is split | Transactions | Longest |
 |---|---|---|---|
-| Catalog, 8192 programs (6.0 MB) and an observation of 2 MiB, all new | 2 MiB | 5 | 115 to 274 ms |
-| Catalog, 8192 programs, all changed | 2 MiB | 3 | 93 to 361 ms |
 | History, ten applications after 24 hours held up (57,600 points, 24 MB) | 512 rows, about 0.2 MB | 114 | 196 to 333 ms |
 | History, an ordinary pass of ten applications | not split | 1 | 5 to 141 ms, usually 4 ms |
 
-**The largest transaction carries 2 MiB**, and the limit for one is 32 MiB and 4 s. A
-single row is never split; the largest is the observation, and `update-worker`'s answer
-is refused above 2 MiB. The day of history took 10 to 16 s in all. Questions about the
+**The largest transaction carries 0.2 MB**, and the limit for one is 32 MiB and 4 s. The day of history took 10 to 16 s in all. Questions about the
 past wait during that time; the launcher does not.
 
 Old rows are deleted by the store, in small steps of its own.
@@ -170,16 +161,16 @@ the history has a gap there.
 | There is no snapshot | `…::without_a_snapshot_none_is_offered_and_asking_for_one_changes_nothing` |
 | A late answer | `…::an_answer_that_comes_too_late_does_nothing` |
 | Two services on one file | `…::a_second_service_is_told_who_owns_the_file_and_takes_it_over` |
-| The database comes later | `…::a_store_that_comes_back_while_the_daemon_runs_gets_the_catalog`, `…::preferences_that_arrive_after_the_first_query_reach_whoever_listens` |
+| The database comes later | `…::preferences_that_arrive_after_the_first_query_reach_whoever_listens` |
 | It is still being opened | `…::a_change_in_the_first_moments_waits_for_the_database` |
-| A save that was cut off | `…::a_catalog_that_was_cut_off_does_not_mix_with_the_next` |
+| Nothing is written about the catalog | `…::the_catalog_costs_no_write` |
 | No directory | `…::without_a_state_directory_the_history_says_so` |
 | A preference with an unknown outcome | `…::an_uncertain_preference_is_answered_as_such_and_read_again` |
 | A gap of several hours | `history::persistence_tests::a_gap_of_hours_is_stored_in_small_transactions`, `…::a_gap_whose_middle_fails_is_completed_later` |
 | Unknown outcomes and callers that go away | `…::a_write_with_an_unknown_outcome_is_neither_lost_nor_counted_twice`, `…::a_dropped_write_is_finished_by_the_next_one` |
 | History without the database | `…::without_the_database_nothing_is_recorded_and_the_history_goes_on_afterwards` |
 | Age limits, plans of the queries | `…::retention_deletes_resource_and_energy_rows_that_are_too_old`, `…::range_queries_use_indexes` |
-| A catalog above 1 MB | `software::store::tests::a_catalog_above_one_megabyte_is_stored_in_parts_and_then_only_what_changed`, `…::a_catalog_that_was_stored_half_is_completed` |
+| Preferences: a restart, a failed write, a row that cannot be read | `settings::store::tests` |
 | Stopping saves last | `service::shutdown_tests` |
 | The same with the real process and the socket | `tests/session/persistence.rs`: `a_damaged_database_is_asked_about_and_answered_over_the_socket`, `a_daemon_killed_during_a_write_loses_nothing_it_confirmed`, `a_second_daemon_ends_and_the_first_one_goes_on`, `the_files_of_the_earlier_version_are_left_alone` |
 
@@ -191,12 +182,17 @@ the history has a gap there.
   history lives in the app daemon's file and holds up nobody else.
 - **A cache of 64 MiB for the writing connection,** for the large rewrites of the
   catalogue and of the history after a stall.
+- **The list of installed programs is not stored** (17:22): "Drop them." The daemon wrote it
+  at every start and never read it back. It keeps what a scan cannot find again, the
+  preferences and the usage history. Both name an application by its desktop id, which
+  the scan finds again, and refer to no other row: a preference for a program that is
+  away for a while waits for it, and its history ages like any other.
+  What `update-worker` said went too. The daemon asks it at each start, so versions are
+  missing from the catalog for the first seconds, and `observed_at` is the time at which
+  this run first put the catalog together.
 
 ## Open
 
-- `app__applications` and `app__catalog` hold the whole catalog, but the daemon only reads
-  back the revision, the time, and what `update-worker` said. The programs are composed
-  anew at every start. The rows could go, and the largest write with them.
 - The store copies the whole file every six hours and keeps five copies. A day of history
   is about 8 MB in the file for each application that runs all day. With many applications that is much copying for data that are
   gone after a day.

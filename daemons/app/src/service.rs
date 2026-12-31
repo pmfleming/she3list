@@ -93,11 +93,6 @@ pub struct ApplicationService {
     // Serializes update-worker runs without blocking readers of the cache.
     software_refresh: Mutex<()>,
     software_revision: Arc<AtomicU64>,
-    /// The catalog may differ from the stored one.
-    catalog_changed: Arc<Notify>,
-    /// Held while the catalog is stored. `true`: whoever did so last stopped waiting, and
-    /// the store may still be at it.
-    catalog_stores: Mutex<bool>,
     state_changes: broadcast::Sender<StateRevision>,
     operation_changes: broadcast::Sender<OperationResult>,
     operations: Mutex<OperationRegistry>,
@@ -172,8 +167,6 @@ impl ApplicationService {
             software: Arc::new(Mutex::new(software)),
             software_refresh: Mutex::new(()),
             software_revision: Arc::new(AtomicU64::new(0)),
-            catalog_changed: Arc::default(),
-            catalog_stores: Mutex::default(),
             state_changes,
             operation_changes,
             operations: Mutex::new(OperationRegistry::default()),

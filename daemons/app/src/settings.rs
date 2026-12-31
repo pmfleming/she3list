@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod store;
+
 const CATEGORY_WORKSPACES: &[(&str, &str)] = &[
     ("shell", "1"),
     ("browser", "2"),

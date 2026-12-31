@@ -102,12 +102,12 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
    choose, shut down. The rest of the daemon does not name a type of the crate. One
    directory for all daemons: `$XDG_STATE_HOME/she3list`.
 5. **Make writes repeatable**: whole values instead of increases, `ON CONFLICT DO UPDATE`
-   instead of `INSERT`. Then a write with an unknown outcome is simply sent again.
+   instead of `INSERT`. Then a write with an unknown outcome can be sent again. But a value
+   made from what was stored belongs to that database: look first whether it is still there.
 6. **Split what is large** into transactions of about 2 MiB, and mark the beginning and
    the end if they belong together. `large_writes()` allows 4 s instead of 1 s.
-7. **Add the caretaker**: one task that waits on `changes()`, tells the shell, reads
-   everything again when the database may be another one, and writes what is only in
-   memory.
+7. **Add the caretaker**: one task that waits on `changes()`, tells the shell and reads
+   everything again when the database may be another one.
 8. **Add the three messages to `api/<daemon>`** with the types of
    `shelllist_daemon_core::persistence`: `<area>.persistence`, `<area>.persistence.choose`
    and the stream `<area>.persistence.changed`. Only additions: the frozen texts of all
@@ -121,7 +121,8 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
   fenced until `reopen()`, and everything has to be read again. A caller that stops
   waiting does not hear of it: the write still ends, one way or the other.
 * **The database can be another one at any time.** After a recovery it is older or empty.
-  Keep a number that goes up and compare it, instead of remembering "loaded".
+  Keep a number that goes up and compare it, instead of remembering "loaded". Count every
+  change of state with it: the store takes up a file that was put back without being asked.
 * **The daemon answers before its database is open.** Whatever only the database can do
   waits a few seconds while it is being opened, and is refused only then. Otherwise a
   change in the first second after the login fails on a busy disk.
@@ -163,8 +164,9 @@ Inside the daemon, against `store::testing` and never against a second implement
 * a write that fails, one with an unknown outcome in both directions, and a caller that
   goes away in the middle;
 * two starts at once: the second is told who has the file;
-* the largest write, whole and stopped in the middle.
+* the largest write, whole and stopped in the middle: let the fault strike after a certain
+  number of writes, and assert that the first ones are there.
 
 With the real process: the question and the answer over the socket while an old caller
-goes on, `SIGKILL` during a large write with nothing lost that was confirmed, and the
+goes on, `SIGKILL` during a write with nothing lost that was confirmed, and the
 files of the earlier version left alone.
