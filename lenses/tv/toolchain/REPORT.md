@@ -87,7 +87,8 @@ a script does. `tv` makes its toolchain hash from all of it.
 | 0 | `complete` | Proved |
 | 1 | `proof-missing`, `guard` | No proof file, or it contains a forbidden word |
 | 1 | `proof-build` | The proof does not compile. A wrong function ends here. |
-| 1 | `theorem-missing`, `statement-mismatch` | A contract has no theorem, or a different one |
+| 1 | `theorem-missing` | A contract has no theorem. `proved` in `result.json` lists the other theorems, which were checked and passed. |
+| 1 | `statement-mismatch` | A theorem says something else than its contract |
 | 1 | `axioms`, `kernel` | A non-standard axiom, or a kernel said no |
 | 2 | `charon`, `aeneas`, `spec-build` | Translation failed, or a statement does not compile |
 | 3 | `request` | A file in the request is not the one that it names |

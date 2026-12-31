@@ -202,9 +202,11 @@ ones marked **decided by the owner** are settled.
 49. **The proof in force is the last one recorded** for the same three hashes. A failed
     attempt therefore counts against an item until a good proof is recorded again.
     The gate takes the proof from the ledger and has the kernel check it again.
-50. **One run for all contracts of a crate, so one bad theorem marks them all as
-    failed.** They share a proof file, and a file that does not compile proves
-    nothing. `tv prove <id>` checks one contract alone.
+50. **One run for all contracts of a crate.** They share a proof file, and a file that
+    does not compile, or that states one theorem differently, proves nothing: then all
+    of them fail. A contract that has *no* theorem yet fails alone. The rest are
+    checked without it, and the checker names those that it proved. Otherwise a crate
+    could record its first proof only together with its last.
 51. **A hand-written model is a definition, never an axiom.** It is a file
     `verification/models/<Lean name>.lean` in the workspace. The checker puts it in the
     place of the axiom that Aeneas wrote, as `def name : <Aeneas's type> := @model`, so
@@ -243,6 +245,12 @@ ones marked **decided by the owner** are settled.
     text, of a proof the statement and the proof file. A new explanation or category
     makes a reviewed card unreviewed, and a card without an explanation cannot be
     reviewed.
+61. **A crate says itself which build of it is proved.** With
+    `[package.metadata.tv] prove-without-default-features = true` Lean gets the crate
+    without its default features, for a core that can be translated beside a layer that
+    cannot. The setting is part of the code hash, so changing it makes every proof
+    stale. The features still have to be additive: the proof is about the items that
+    both builds share. A setting that `tv` does not know is an error.
 
 ## Known limits
 

@@ -369,3 +369,43 @@ fn a_wrong_function_fails_its_bounded_check() {
         &["it failed: harness verification::decode_is_total_and_canonical fails"],
     );
 }
+
+/// A crate whose proofs are about another build than the default one, and of
+/// whose contracts only some have a theorem.
+#[test]
+#[ignore = "slow: runs the Nix-built proof tools"]
+fn some_theorems_pass_while_others_are_missing() {
+    let fixture = Fixture::sample("focus-sample");
+    // Not translatable, so the run also shows that the feature is left out.
+    fixture.edit_file(
+        "Cargo.toml",
+        "[lints.rust]",
+        "[features]\ndefault = [\"extra\"]\nextra = []\n\n\
+         [package.metadata.tv]\nprove-without-default-features = true\n\n[lints.rust]",
+    );
+    let lib = fixture.read("lenses/tv/examples/focus-sample/src/lib.rs");
+    let float = "\n/// Not for Lean.\n#[cfg(feature = \"extra\")]\n\
+                 pub fn half(x: f64) -> f64 {\n    x / 2.0\n}\n";
+    fixture.write(
+        "lenses/tv/examples/focus-sample/src/lib.rs",
+        &format!("{lib}{float}"),
+    );
+    fixture.write(
+        "she3list-proofs/FocusSample/Proof.lean",
+        "import FocusSample.Model\nopen Aeneas Aeneas.Std Result\nnamespace focus_sample\n\n\
+         theorem contract_focus_next_total : ∀ (cur len : Std.Usize),\n    \
+         ∃ r, focus_next cur len = .ok r ∧ (0 < len.val → r.val < len.val) := by\n  \
+         intro cur len\n  \
+         have h : focus_next cur len ⦃ r => 0 < len.val → r.val < len.val ⦄ := by\n    \
+         unfold focus_next\n    step*\n  \
+         cases hr : focus_next cur len <;> simp_all\n\nend focus_sample\n",
+    );
+    let text = fixture
+        .tv(&["prove"])
+        .fails_with("the proof file has no theorem for it");
+    assert!(text.contains("pass  focus.next.total"), "{text}");
+    assert!(text.contains("FAIL  focus.next.forward"), "{text}");
+    let text = fixture.tv(&["status"]).succeeds();
+    assert!(text.contains("kernel-checked: current"), "{text}");
+    println!("SOME PASS:\n{text}");
+}

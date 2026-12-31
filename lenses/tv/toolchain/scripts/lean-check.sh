@@ -38,14 +38,15 @@ take_places
 ns="$(ask .namespace)" module="$(ask .module)"
 [[ "$module" =~ ^[A-Z][A-Za-z0-9]*$ ]] || usage "bad module name '$module'"
 
+proved='[]' # the theorems that passed every gate, set at the very end
 finish() { # verdict stage exit-code message
   local axioms='[]' unmodelled='[]' rests='[]' extra
   [ ! -s "$out/unmodelled.txt" ] || unmodelled="$(jq -Rn '[inputs]' "$out/unmodelled.txt")"
   [ ! -s "$out/axioms.txt" ] || axioms="$(jq -Rn '[inputs]' "$out/axioms.txt")"
   [ ! -s "$out/rests_on.jsonl" ] || rests="$(jq -n '[inputs]' "$out/rests_on.jsonl")"
   extra="$(jq -n --arg model "$(sha "$out/Model.lean")" --arg spec "$(sha "$out/Spec.lean")" --arg proof "$(sha "$out/Proof.lean")" \
-    --argjson axioms "$axioms" --argjson unmodelled "$unmodelled" --argjson rests "$rests" --slurpfile asked "$out/request.json" \
-    '{axioms_report: $axioms, unmodelled: $unmodelled, rests_on: $rests, units: $asked[0].units,
+    --argjson axioms "$axioms" --argjson unmodelled "$unmodelled" --argjson rests "$rests" --slurpfile asked "$out/request.json" --argjson proved "$proved" \
+    '{proved: $proved, axioms_report: $axioms, unmodelled: $unmodelled, rests_on: $rests, units: $asked[0].units,
       sha256: {model: $model, spec: $spec, proof: $proof}}')"
   result "$@" "$extra"
   rm -rf "$out/workspace/.lake" "$out/spec-workspace" "$out/rests_on.jsonl" "$out/rests_on.raw"
@@ -70,7 +71,9 @@ ask ".contracts[] | \"$ns.\" + .theorem" >"$out/theorems.txt"
 
 # --- 2. Rust -> LLBC -> Model.lean ---------------------------------------------
 take_cargo_home
-charon_run() { (cd "$crate" && CARGO_TARGET_DIR="$out/target" charon cargo --preset=aeneas --dest-file "$out/$ns.llbc" -- --lib --locked); }
+cargo_args=(--lib --locked)
+[ "$(ask .without_default_features)" != true ] || cargo_args+=(--no-default-features)
+charon_run() { (cd "$crate" && CARGO_TARGET_DIR="$out/target" charon cargo --preset=aeneas --dest-file "$out/$ns.llbc" -- "${cargo_args[@]}"); }
 stage charon charon_run || finish unsupported charon 2 "Charon rejected the crate; see log/charon.log"
 [ -s "$out/$ns.llbc" ] || finish unsupported charon 2 "Charon wrote no output"
 rm -rf "$out/target" "$out/cargo-home"
@@ -142,6 +145,18 @@ guard() {
 }
 stage guard guard || finish rejected guard 1 "Proof.lean contains something forbidden; see log/guard.log"
 
+# A contract without a theorem is not proved, and that is no reason to refuse the
+# others. This search only decides what the comparator is asked about: a theorem
+# that it misses counts as missing, and one that it finds has still to pass. It
+# may be written with its full name, from inside another namespace.
+: >"$out/present.txt"
+missing=()
+while read -r full; do
+  if grep -qE "^theorem (_root_\.$ns\.)?${full#"$ns."}( |:|\$)" "$out/Proof.lean"; then echo "$full" >>"$out/present.txt"; else missing+=("${full#"$ns."}"); fi
+done <"$out/theorems.txt"
+[ -s "$out/present.txt" ] || finish rejected theorem-missing 1 "the proof has no theorem for any contract"
+mv "$out/present.txt" "$out/theorems.txt"
+
 # --- 6. The comparator: builds and exports specification and proof in a sandbox,
 #        checks that every theorem states exactly what the specification states
 #        about the same definitions, allows the three standard axioms only, and
@@ -202,4 +217,6 @@ if grep -vE "^'[^']+' (does not depend on any axioms|depends on axioms: \[((prop
 fi
 rm "$out/log/axioms-rejected.log"
 rm -rf "$ws/.lake"
+proved="$(jq -Rn '[inputs]' "$out/theorems.txt")"
+[ ${#missing[@]} = 0 ] || finish rejected theorem-missing 1 "the contracts without a theorem in the proof are not proved: ${missing[*]}"
 finish proved complete 0 "every contract is proved"

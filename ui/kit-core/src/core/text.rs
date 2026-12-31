@@ -7,6 +7,8 @@
 //! Matching is exact. Whoever fills in a row or a search text folds the case
 //! first, because what "lower case" means is a fact from outside.
 
+use tv_contract::contract;
+
 /// One character, by its number in Unicode.
 pub type Letter = u32;
 
@@ -49,16 +51,29 @@ pub fn stands_at(hay: &[Letter], needle: &[Letter], at: usize) -> bool {
 /// The first place where `needle` stands in `hay`.
 pub fn index_of(hay: &[Letter], needle: &[Letter]) -> Option<usize> {
     let mut at = 0;
-    while at <= hay.len() {
-        if stands_at(hay, needle, at) {
-            return Some(at);
+    while !stands_at(hay, needle, at) {
+        // Not `at <= hay.len()` as the loop's condition: a counter that stops at
+        // its end would never pass the longest text there can be.
+        if at >= hay.len() {
+            return None;
         }
         at = at.saturating_add(1);
     }
-    None
+    Some(at)
 }
 
 /// Are the two texts the same?
+#[contract(
+    id = "kit.text.same",
+    promise = "Two texts are the same if all their letters are, a copy has the letters of the original, and a part has those between its two ends.",
+    statement = r#"
+        (∀ (a b : Slice Std.U32), core.text.same a b = ok (decide (a = b))) ∧
+          (∀ (a : Slice Std.U32), ∃ v, core.text.copy a = ok v ∧ v.val = a.val) ∧
+          (∀ (a : Slice Std.U32) (i j : Std.Usize),
+            ∃ v, core.text.part a i j = ok v ∧ v.val = a.val.extract i.val j.val)
+    "#,
+    tier = T4,
+)]
 pub fn same(a: &[Letter], b: &[Letter]) -> bool {
     a.len() == b.len() && stands_at(a, b, 0)
 }

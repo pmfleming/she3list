@@ -4,6 +4,7 @@ use super::ids::{FieldId, Label, OptionId, StateId, TabId};
 use super::plain::{alike, at as entry, times};
 use super::ruler::{Stop, clamp};
 use super::text::{Selection, Text, copy, same};
+use tv_contract::contract;
 
 /// One option of a choice.
 #[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
@@ -198,6 +199,18 @@ impl Clone for Value {
 }
 
 impl PartialEq for Value {
+    #[contract(
+        id = "kit.value.eq",
+        promise = "Two values, or two owners, are equal if everything in them is, and the copy of a value is that value.",
+        statement = r#"
+            (∀ a b : core.field.Value, ∃ r,
+                core.field.Value.Insts.CoreCmpPartialEqValue.eq a b = ok r ∧ (r = true ↔ a = b)) ∧
+              (∀ a b : core.memory.Owner, ∃ r,
+                core.memory.Owner.Insts.CoreCmpPartialEqOwner.eq a b = ok r ∧ (r = true ↔ a = b)) ∧
+              (∀ a : core.field.Value, core.field.Value.Insts.CoreCloneClone.clone a = ok a)
+        "#,
+        tier = T4,
+    )]
     fn eq(&self, other: &Value) -> bool {
         match (self, other) {
             (Value::Switch(a), Value::Switch(b)) => *a == *b,
@@ -289,6 +302,16 @@ fn first_digits(n: i64, highest: i64) -> i64 {
 
 /// A digit typed after a number, or in its place. Four characters at most, a
 /// minus sign counts as one.
+#[contract(
+    id = "kit.field.typed",
+    promise = "A typed number has four characters at most, the minus sign counted.",
+    statement = r#"
+        ∀ (old : Option Std.I64) (fresh : Bool) (digit : Std.U32),
+          digit.val ≤ 9 → ∃ n, core.field.typed_number old fresh digit = ok n ∧
+            -999 ≤ n.val ∧ n.val ≤ 9999
+    "#,
+    tier = T4,
+)]
 pub fn typed_number(old: Option<i64>, fresh: bool, digit: u32) -> i64 {
     let digit = digit as i64;
     match old {
@@ -322,6 +345,24 @@ fn typed_part(old: Option<u32>, fresh: bool, digit: u32) -> u32 {
 
 /// Moves one mark of a linked pair to `to`. The other is pushed if it stands
 /// nearer than `gap`.
+#[contract(
+    id = "kit.field.pair",
+    promise = "The two marks keep their distance and their limits. The mark in the hand goes where it is asked to, as far as that allows, and the other moves only if it is pushed.",
+    statement = r#"
+        ∀ (a b «to» min max gap : Std.I64) (m : core.field.Mark),
+          0 ≤ gap.val → min.val ≤ a.val → a.val + gap.val ≤ b.val → b.val ≤ max.val →
+          -2^62 < min.val → max.val < 2^62 →
+          ∃ a' b', core.field.moved_pair (a, b) m «to» (min, max) gap = ok (a', b') ∧
+            min.val ≤ a'.val ∧ a'.val + gap.val ≤ b'.val ∧ b'.val ≤ max.val ∧
+            (m = core.field.Mark.Lower →
+              a'.val = Max.max min.val (Min.min («to»).val (max.val - gap.val)) ∧
+              (b' = b ∨ (b.val < b'.val ∧ b'.val = a'.val + gap.val))) ∧
+            (m = core.field.Mark.Upper →
+              b'.val = Max.max (min.val + gap.val) (Min.min («to»).val max.val) ∧
+              (a' = a ∨ (a'.val < a.val ∧ a'.val = b'.val - gap.val)))
+    "#,
+    tier = T4,
+)]
 pub fn moved_pair(
     (lower, upper): (i64, i64),
     mark: Mark,
@@ -453,6 +494,39 @@ impl Control {
 
     /// Gives it a value. A slider keeps it inside its limits; a choice knows
     /// only its own options. A value of another kind changes nothing.
+    #[contract(
+        id = "kit.field.slider",
+        promise = "A slider never leaves its limits.",
+        statement = r#"
+            ∀ (value min max step big : Std.I64)
+              (stops : alloc.vec.Vec core.ruler.Stop) (v : core.field.Value) (k : core.field.FieldKey)
+              (shift fresh : Bool), min.val ≤ value.val → value.val ≤ max.val →
+              (∃ value', core.field.Control.put (.Slider value min max step big stops) v
+                  = ok (.Slider value' min max step big stops) ∧
+                min.val ≤ value'.val ∧ value'.val ≤ max.val) ∧
+              (∃ took value' fresh', core.field.Control.key (.Slider value min max step big stops) k shift fresh
+                  = ok (took, .Slider value' min max step big stops, fresh') ∧
+                min.val ≤ value'.val ∧ value'.val ≤ max.val)
+        "#,
+        tier = T4,
+    )]
+    #[contract(
+        id = "kit.field.choice",
+        promise = "A choice holds nothing, or one of its options.",
+        statement = r#"
+            ∀ (options : alloc.vec.Vec core.field.Choice)
+              (chosen : Option core.ids.OptionId) (layout : core.field.Layout) (v : core.field.Value)
+              (k : core.field.FieldKey) (shift fresh : Bool),
+              (chosen = none ∨ ∃ x ∈ options.val, chosen = some x.id) →
+              (∃ chosen', core.field.Control.put (.Pick options chosen layout) v
+                  = ok (.Pick options chosen' layout) ∧
+                (chosen' = none ∨ ∃ x ∈ options.val, chosen' = some x.id)) ∧
+              (∃ took chosen' fresh', core.field.Control.key (.Pick options chosen layout) k shift fresh
+                  = ok (took, .Pick options chosen' layout, fresh') ∧
+                (chosen' = none ∨ ∃ x ∈ options.val, chosen' = some x.id))
+        "#,
+        tier = T4,
+    )]
     pub fn put(&mut self, new: Value) {
         match (self, new) {
             (Control::Switch { on }, Value::Switch(v)) => *on = v,
@@ -586,6 +660,19 @@ impl Control {
 
     /// A key while the field is edited. `fresh` is true until something is
     /// typed: then the first digit takes the place of the old value.
+    #[contract(
+        id = "kit.field.address",
+        promise = "The held part is always one of the five, and a key changes no other part.",
+        statement = r#"
+            ∀ (parts : Array (Option Std.U32) 5#usize)
+              (held : Std.Usize) (moved_on : Bool) (k : core.field.FieldKey) (shift fresh : Bool),
+              held.val ≤ 4 → ∃ took parts' held' moved_on' fresh',
+                core.field.Control.key (.Address parts held moved_on) k shift fresh
+                  = ok (took, .Address parts' held' moved_on', fresh') ∧
+                held'.val ≤ 4 ∧ ∀ j : Nat, j ≠ held.val → parts'.val[j]? = parts.val[j]?
+        "#,
+        tier = T4,
+    )]
     pub fn key(&mut self, key: FieldKey, shift: bool, fresh: &mut bool) -> Took {
         match self {
             Control::Switch { .. } | Control::Words { .. } | Control::Own { .. } => Took::Nothing,

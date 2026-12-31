@@ -50,6 +50,8 @@ pub struct Manifest {
     pub package: String,
     /// The folder of the crate in `source`.
     pub crate_dir: String,
+    /// Lean gets the crate without its default features.
+    pub without_default_features: bool,
     pub namespace: String,
     pub module: String,
     pub source_sha256: String,
@@ -97,6 +99,7 @@ pub fn write(
         checks,
         package: package.name.clone(),
         crate_dir,
+        without_default_features: package.without_default_features,
         source_sha256: tree_hash(&directory.join("source"))?,
         spec_sha256: String::new(),
         contracts: Vec::new(),

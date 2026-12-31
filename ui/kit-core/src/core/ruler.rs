@@ -2,6 +2,7 @@
 //! point. Whole numbers only.
 
 use super::plain::{times, times_wide};
+use tv_contract::contract;
 
 /// One fixed place on an uneven ruler.
 #[derive(Clone, Copy)]
@@ -20,6 +21,17 @@ const HUNDRED: i128 = 100_000_000;
 
 /// `v`, but not below `low` and not above `high`. If the limits cross, `low`
 /// wins, as in the original.
+#[contract(
+    id = "kit.ruler.clamp",
+    promise = "The result is inside the limits, and a value that is inside stays as it is.",
+    statement = r#"
+        ∀ (v low high : Std.I64), low.val ≤ high.val →
+          ∃ r, core.ruler.clamp v low high = ok r ∧ r.val = max low.val (min v.val high.val) ∧
+            low.val ≤ r.val ∧ r.val ≤ high.val ∧
+            (low.val ≤ v.val → v.val ≤ high.val → r = v)
+    "#,
+    tier = T4,
+)]
 pub fn clamp(v: i64, low: i64, high: i64) -> i64 {
     let v = if v > high { high } else { v };
     if v < low { low } else { v }
@@ -53,6 +65,18 @@ fn between(from: Stop, to: Stop, v: i64) -> i128 {
 /// Where a value stands on an uneven ruler, in millionths of a percent.
 /// Beyond the last stop the last piece goes on straight. A ruler with fewer
 /// than two stops puts everything at its start.
+#[contract(
+    id = "kit.ruler.forward",
+    promise = "A larger value never stands before a smaller one.",
+    statement = r#"
+        ∀ (stops : Slice core.ruler.Stop) (v w : Std.I64),
+          (∀ (j : Nat) (a b : core.ruler.Stop), stops.val[j]? = some a → stops.val[j+1]? = some b →
+            a.value.val < b.value.val ∧ a.percent.val ≤ b.percent.val) →
+          v.val ≤ w.val → ∃ p q, core.ruler.place stops v = ok p ∧ core.ruler.place stops w = ok q ∧
+            p.val ≤ q.val
+    "#,
+    tier = T4,
+)]
 pub fn place(stops: &[Stop], v: i64) -> i128 {
     let mut j: usize = 1;
     while j < stops.len() {
@@ -121,6 +145,21 @@ fn small(n: i128, most: i64) -> i64 {
 /// The value nearest to a point on an uneven ruler, among `min`, `min + step`
 /// and so on up to `max`. Distances are taken in millionths of a percent; of two
 /// equally near values the smaller is taken.
+#[contract(
+    id = "kit.ruler.nearest",
+    promise = "Of the values the field can take, the one nearest to the hand is chosen, and the smallest of equally near ones.",
+    statement = r#"
+        ∀ (stops : Slice core.ruler.Stop) (q : core.ruler.Point)
+          (min max step : Std.I64), min.val ≤ max.val → 1 ≤ step.val →
+          ∃ r p a, core.ruler.nearest stops q min max step = ok r ∧
+            core.ruler.Point.percent q = ok p ∧ core.ruler.place stops r = ok a ∧
+            (∃ k : Nat, r.val = min.val + k * step.val) ∧ r.val ≤ max.val ∧
+            ∀ (v : Std.I64) (k : Nat), v.val = min.val + k * step.val → v.val ≤ max.val →
+              ∃ b, core.ruler.place stops v = ok b ∧ |a.val - p.val| ≤ |b.val - p.val| ∧
+                (v.val < r.val → |a.val - p.val| < |b.val - p.val|)
+    "#,
+    tier = T4,
+)]
 pub fn nearest(stops: &[Stop], point: Point, min: i64, max: i64, step: i64) -> i64 {
     let step = if step < 1 { 1 } else { step };
     let target = point.percent();
@@ -143,6 +182,18 @@ pub fn nearest(stops: &[Stop], point: Point, min: i64, max: i64, step: i64) -> i
 
 /// The value under a point on an even ruler, in whole steps from `min`.
 /// It may be a part of a step beyond `max`; the field keeps it inside.
+#[contract(
+    id = "kit.ruler.even",
+    promise = "On an even ruler the result is a whole number of steps from the start and at most half a step beyond the end.",
+    statement = r#"
+        ∀ (q : core.ruler.Point) (min max step : Std.I64),
+          min.val ≤ max.val → 1 ≤ step.val →
+          -2^61 < min.val → max.val < 2^61 → step.val < 2^61 →
+          ∃ r, core.ruler.even q min max step = ok r ∧ min.val ≤ r.val ∧
+            2 * (r.val - max.val) ≤ step.val ∧ step.val ∣ (r.val - min.val)
+    "#,
+    tier = T4,
+)]
 pub fn even(point: Point, min: i64, max: i64, step: i64) -> i64 {
     let step = if step < 1 { 1 } else { step };
     let span = max.saturating_sub(min);

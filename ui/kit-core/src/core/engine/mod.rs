@@ -27,6 +27,7 @@ use super::say::{Left, Say, Tone, Word};
 use super::text::{Selection, Text};
 use super::view::{Bar, Goto, Homes, Look, Panel, Service, Shape, View};
 use stack::Todo;
+use tv_contract::{contract, module_contract};
 
 /// How long a message stands, in milliseconds.
 pub const WORD_MS: u64 = 2600;
@@ -180,6 +181,195 @@ enum Then {
     Reselect(Focus),
 }
 
+module_contract! {
+    id = "kit.focus.one",
+    promise = "The marker is in one place. When it is in the search or in the list, no field is marked and none is edited.",
+    statement = r#"
+        ∀ (e : core.engine.Engine), Rest e → e.focus ≠ .Field → e.field = none ∧ e.edit = none
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.focus.exists",
+    promise = "A marked field exists, and so does the selected row.",
+    statement = r#"
+        ∀ (e : core.engine.Engine), Rest e →
+          (∀ k, e.field = some k → k.val < e.view.fields.val.length) ∧
+          (∀ r, e.selected = some r → ∃ x ∈ e.view.rows.val, x.id = r)
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.focus.edit",
+    promise = "Only a marked field is edited, and never a switch.",
+    statement = r#"
+        ∀ (e : core.engine.Engine), Rest e → e.edit ≠ none →
+          e.focus = .Field ∧ ∃ k f, e.field = some k ∧ e.view.fields.val[k.val]? = some f ∧ ∀ on, f.control ≠ .Switch on
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.focus.search",
+    promise = "The marker is never in the search while a question is open. And if the panel draws a search box in every drawing that is not a question, the marker is in the search only if there is one.",
+    statement = r#"
+        (∀ (e : core.engine.Engine), Rest e → e.focus = .Search → ¬ Asking e) ∧
+          (∀ (p : core.view.Panel) (e : core.engine.Engine), ReachBy DrawnWithSearch p e →
+            core.engine.Engine.awaits e = ok .Nothing → e.focus = .Search → e.view.search ≠ none)
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.focus.in_sight",
+    promise = "What the user does never takes the marker out of sight.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect), Rest e →
+          User i → InSight e → ¬ Asking e → Turn AnyDrawing NoAct now e i es e' → e'.view.start_on = none →
+            ¬ (e'.state ≠ e.state ∧ e'.focus = .Search) → InSight e'
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.draft.not_lost",
+    promise = "A changed draft is never lost in silence. After any input but one that throws it away on purpose, it is still open, waits behind something, is shown as refused, was saved, or the bar says or will say that nothing was changed, or the panel was told that it is lost.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
+          (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value), Rest e → ¬ OnPurpose e i →
+            Draft e id label v → Turn AnyDrawing NoAct now e i es e' → Accounted id label v es e'
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.draft.esc",
+    promise = "Outside the log, Esc brings back the value the edit began with, closes the edit, stays where it is, and saves nothing.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (es : List core.input.Effect)
+          (d : core.engine.Edit) (k : Std.Usize), Rest e → ¬ Asking e → e.edit = some d → e.field = some k →
+            press.key = .Escape → press.alt = false → press.ctrl = false → e.panel.log ≠ some e.state →
+              Turn AnyDrawing NoAct now e (.Key press) es e' →
+                e'.edit = none ∧ e'.state = e.state ∧ e'.focus = e.focus ∧ e'.field = e.field ∧ (∀ id v, .Save id v ∉ es) ∧
+                  ∀ f, e.view.fields.val[k.val]? = some f → Holds f.control (Began d) →
+                    ∃ g, e'.view.fields.val[k.val]? = some g ∧ core.field.Control.value g.control = ok (Began d)
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.draft.valid",
+    promise = "What the user does never saves a value the field itself knows to be wrong. This takes the names of the fields in one drawing to be different.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect), Rest e →
+          FieldsDiffer e → User i → Turn AnyDrawing NoAct now e i es e' →
+            ∀ id v, .Save id v ∈ es → ∃ f ∈ e.view.fields.val, f.id = id ∧
+              ∀ g ∈ e.view.fields.val, g.id = id →
+                ∃ c, core.field.Control.put g.control v = ok c ∧ core.field.Field.wrong (WithControl g c) = ok false
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.save.ends",
+    promise = "Nothing that is due is left behind: when time has gone on, every save still on its way ends later.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (es : List core.input.Effect), Rest e → e.now.val ≤ now.val →
+          now.val < U64.max → Turn AnyDrawing AnyAct now e .Tick es e' → ∀ b ∈ e'.memory.busy.val, now.val < b.until.val
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.save.one_by_one",
+    promise = "If the service of the panel takes one save after another, no two overlap.",
+    statement = r#"
+        ∀ (e : core.engine.Engine), Rest e → e.panel.single = true →
+          ∀ (i j : Nat) (a b : core.memory.OnItsWay), i ≠ j →
+            e.memory.busy.val[i]? = some a → e.memory.busy.val[j]? = some b →
+              a.until.val ≤ b.queued_until.val ∨ b.until.val ≤ a.queued_until.val
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.save.waits",
+    promise = "A field is drawn as waiting only while it is also drawn as being saved, unless the panel drew it otherwise.",
+    statement = r#"
+        ∀ (p : core.view.Panel) (e : core.engine.Engine), ReachBy DrawnQuiet p e →
+          ∀ f ∈ e.view.fields.val, f.waits = true → f.saving = true
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.time.cut",
+    promise = "It makes no difference whether time passes in one piece or in two.",
+    statement = r#"
+        ∀ (draw : core.ids.StateId → core.view.View) (e e1 e2 e3 : core.engine.Engine) (a b : Std.U64)
+          (es1 es2 es3 : List core.input.Effect), Rest e → e.now.val ≤ a.val → a.val ≤ b.val →
+            Turn (fun s view => view = draw s) NoAct a e .Tick es1 e1 →
+            Turn (fun s view => view = draw s) NoAct b e1 .Tick es2 e2 →
+            Turn (fun s view => view = draw s) NoAct b e .Tick es3 e3 → es3 = es1 ++ es2 ∧ e3 = e2
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.command.asleep",
+    promise = "A command that sleeps is never run by the user. This takes the names of the commands in one drawing to be different.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect), Rest e →
+          CommandsDiffer e → User i → Turn AnyDrawing NoAct now e i es e' →
+            ∀ id on, .Command id on ∈ es → ∃ c ∈ e.view.commands.val, c.id = id ∧
+              (∀ d ∈ e.view.commands.val, d.id = id → d.asleep = false)
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.command.question",
+    promise = "While a question is open, no key runs a command that is not in the question. This takes the names of the commands in one drawing to be different.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (es : List core.input.Effect), Rest e →
+          CommandsDiffer e → Asking e → Turn AnyDrawing NoAct now e (.Key press) es e' →
+            ∀ id on, .Command id on ∈ es → ∃ c ∈ e.view.commands.val, c.id = id ∧
+              (∀ d ∈ e.view.commands.val, d.id = id → d.place = .Question)
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
+module_contract! {
+    id = "kit.command.two_presses",
+    promise = "While the page cannot be seen, one press of a letter never runs a command that is only on the page, unless Enter does the same or the panel marked it as direct. This takes the names of the commands in one drawing to be different.",
+    statement = r#"
+        ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (es : List core.input.Effect), Rest e →
+          CommandsDiffer e → ¬ Asking e → core.engine.focus.Engine.page_seen e = ok false →
+            press.alt = true ∨ press.ctrl = true → (∃ letter, press.key = .Char letter) →
+              Turn AnyDrawing NoAct now e (.Key press) es e' →
+                ∀ id on, .Command id on ∈ es → ∀ c ∈ e.view.commands.val, c.id = id → OnPage c.place →
+                  c.primary = true ∨ c.direct = true
+    "#,
+    definitions = "specs/engine.lean",
+    tier = T4,
+}
+
 /// The keyboard and field engine of one panel.
 #[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
 pub struct Engine {
@@ -320,6 +510,54 @@ impl Engine {
 
     /// One input at one moment. `now` is any clock in milliseconds that does
     /// not run backwards; if it does, the later time counts.
+    #[contract(
+        id = "kit.step.total",
+        promise = "Whatever arrives, at whatever time, the engine neither panics nor runs for ever. The one thing that can stop it is a list too long for the memory of any machine.",
+        statement = r#"
+            ∀ (e : core.engine.Engine) (now : Std.U64) (i : core.input.Input), Reach e →
+              (∃ o e', core.engine.Engine.handle e now i = ok (o, e')) ∨
+                core.engine.Engine.handle e now i = fail .maximumSizeExceeded
+        "#,
+        definitions = "specs/engine.lean",
+        tier = T4,
+    )]
+    #[contract(
+        id = "kit.step.not_now",
+        promise = "An input the engine cannot take now is refused, and nothing changes but the clock.",
+        statement = r#"
+            ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
+              core.engine.Engine.handle e now i = ok (o, e') → o.handled = .NotNow →
+                o.effects.val = [] ∧ e' = AtTime e now
+        "#,
+        definitions = "specs/engine.lean",
+        tier = T4,
+    )]
+    #[contract(
+        id = "kit.step.when",
+        promise = "It refuses exactly these: anything but a drawing while it waits for one, and anything but an answer or an act of the panel while it waits for an answer.",
+        statement = r#"
+            ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
+              core.engine.Engine.handle e now i = ok (o, e') →
+                (o.handled = .NotNow ↔
+                  ((∃ s, core.engine.Engine.awaits e = ok (.Drawing s)) ∧ ¬ ∃ view, i = .Drawn view) ∨
+                  (core.engine.Engine.awaits e = ok .Answer ∧ i ≠ .Answered ∧ ¬ ∃ a, i = .Act a))
+        "#,
+        definitions = "specs/engine.lean",
+        tier = T4,
+    )]
+    #[contract(
+        id = "kit.step.one_question",
+        promise = "At most one effect of a step needs something from the caller. It is the last one, and the engine then waits for exactly that.",
+        statement = r#"
+            ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
+              core.engine.Engine.handle e now i = ok (o, e') →
+                (∀ (k : Nat) (x : core.input.Effect), k + 1 < o.effects.val.length → o.effects.val[k]? = some x → ¬ AsksCaller x) ∧
+                (∀ s, o.effects.val.getLast? = some (.Show s) → o.awaits = .Drawing s) ∧
+                (∀ x, o.effects.val.getLast? = some x → core.input.Effect.needs_answer x = ok true → o.awaits = .Answer)
+        "#,
+        definitions = "specs/engine.lean",
+        tier = T4,
+    )]
     pub fn handle(&mut self, now: u64, input: Input) -> Outcome {
         let before = self.now;
         if now > self.now {
@@ -369,6 +607,16 @@ impl Engine {
     }
 
     /// What the engine waits for.
+    #[contract(
+        id = "kit.step.awaits",
+        promise = "What a step reports and what the engine says when asked are the same.",
+        statement = r#"
+            ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
+              core.engine.Engine.handle e now i = ok (o, e') → core.engine.Engine.awaits e' = ok o.awaits
+        "#,
+        definitions = "specs/engine.lean",
+        tier = T4,
+    )]
     pub fn awaits(&self) -> Awaits {
         match self.todo.next() {
             Some(Then::Drawing(state)) => Awaits::Drawing(*state),

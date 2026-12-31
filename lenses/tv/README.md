@@ -86,6 +86,16 @@ the root of the workspace, wherever the crate is used. Put
 `tv_contract::require_overflow_checks!();` into the root of a proved crate: it does
 not compile without them.
 
+A contract without a theorem fails alone; the others are still checked.
+
+A crate with a part that cannot be translated can keep that part behind a default
+feature, and be proved without it:
+
+```toml
+[package.metadata.tv]
+prove-without-default-features = true
+```
+
 A library function that Aeneas does not know comes out as an axiom, and no proof
 may rest on it. A hand-written model can take its place:
 `verification/models/alloc.vec.Vec.pop.lean` in the workspace defines

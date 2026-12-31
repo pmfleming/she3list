@@ -7,6 +7,7 @@
 use super::text::{
     ELLIPSIS, MIDDLE_DOT, SPACE, Text, copy, is_space, joined, part, same, stands_at,
 };
+use tv_contract::contract;
 
 /// The size of the letters.
 #[derive(Clone, Copy)]
@@ -227,6 +228,18 @@ fn last_text(ways: &[Way]) -> Text {
 
 /// All ways to write the sentence, best first. `name` is the longest name of
 /// a thing that stands in it; empty for none. The list is never empty.
+#[contract(
+    id = "kit.fit.ways",
+    promise = "There is always a way to write a sentence, and the first is the whole sentence in full size.",
+    statement = r#"
+        ∀ (parts : Slice core.fit.Part) (longest : alloc.vec.Vec Std.U32),
+          core.fit.ways parts longest = fail maximumSizeExceeded ∨
+          ∃ ways whole, core.fit.ways parts longest = ok ways ∧
+            core.fit.sentence parts (Slice.len parts) = ok whole ∧
+            ways.val[0]? = some (core.fit.Way.mk whole (core.fit.Size.mk 130#u32 100#u32) false)
+    "#,
+    tier = T4,
+)]
 pub fn ways(parts: &[Part], name: &Text) -> Vec<Way> {
     let mut out: Vec<Way> = Vec::new();
     let all = sentence(parts, parts.len());

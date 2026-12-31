@@ -7,7 +7,8 @@
 //!   panel answer the engine's questions.
 //!
 //! What the engine does is written down rule by rule in `ENGINE.md`; what is
-//! promised about it in `SPECS.md`.
+//! promised about it stands on the code itself, as `#[contract]`, with an index
+//! in `SPECS.md`.
 
 #![forbid(unsafe_code)]
 

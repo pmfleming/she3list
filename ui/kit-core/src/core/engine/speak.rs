@@ -6,6 +6,7 @@ use crate::core::find::{has_words, under};
 use crate::core::ids::TabId;
 use crate::core::say::{EnterDoes, Hint, Line, Offer, Source, Spoken, spoken};
 use crate::core::view::Place;
+use tv_contract::contract;
 
 /// How F5 looks.
 #[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone, Copy))]
@@ -32,6 +33,30 @@ type Spoke = (Source, Say, Tone);
 
 impl Engine {
     /// The status bar at this moment.
+    #[contract(
+        id = "kit.bar.refusal_first",
+        promise = "Why something was refused is said before everything else. Only a question, which first names a wrong value, and a countdown keep the bar.",
+        statement = r#"
+            ∀ (e : core.engine.Engine) (l : core.say.Line) (w : core.say.Word), e.word = some w → w.tone = .Why →
+              ¬ Asking e → core.engine.speak.Engine.is_counting_aloud e = ok false →
+                core.engine.speak.Engine.line e = ok l → l.source = .Refusal ∧ l.say = w.say
+        "#,
+        definitions = "specs/engine.lean",
+        tier = T4,
+    )]
+    #[contract(
+        id = "kit.bar.order",
+        promise = "Outside questions, countdowns and bars that hold, the bar says the first of these that there is: why something was refused, a wrong value, a failed save, a save on its way, news, what the pointer is on, the marked field, the sentence at rest.",
+        statement = r#"
+            ∀ (e : core.engine.Engine) (l : core.say.Line), ¬ Asking e →
+              core.engine.speak.Engine.is_counting_aloud e = ok false → e.view.bar.holds = false →
+                core.engine.speak.Engine.line e = ok l →
+                  FirstToSpeak (Sentences e) (l.source, l.say, l.tone) ∨
+                  ((∀ x ∈ Sentences e, x = ok none) ∧ core.engine.speak.Engine.at_rest e = ok (l.source, l.say, l.tone))
+        "#,
+        definitions = "specs/engine.lean",
+        tier = T4,
+    )]
     pub fn line(&self) -> Line {
         let (source, say, tone) = self.said_now();
         Line {

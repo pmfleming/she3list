@@ -2,7 +2,7 @@
 
 What `kit.js` does, rule by rule, and where each rule comes from. The crate ports these rules. Names in backticks are functions in `kit/kit.js` unless a document is named; "DESIGN" is `DESIGN.md` and "STATE" is `STATE.md` in the same design folder.
 
-Each rule has an identifier. `SPECS.md` uses the same subject names for its contracts.
+Each rule has an identifier. The contracts on the code use the same subject names; `SPECS.md` is their index.
 
 ## 1. Words used here
 

@@ -36,10 +36,10 @@ struct RawPackage {
 }
 
 /// `[package.metadata.tv]` in a package's manifest.
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[derive(Default)]
 struct Settings {
     test_profile: Option<String>,
+    without_default_features: bool,
 }
 
 #[derive(Deserialize)]
@@ -153,6 +153,9 @@ pub struct Package {
     pub targets: Vec<Target>,
     /// The Cargo profile its tests are built with, if not the usual one.
     pub test_profile: Option<String>,
+    /// Lean proofs are about the crate without its default features, because
+    /// `[package.metadata.tv]` says so.
+    pub without_default_features: bool,
     /// Identity, edition and enabled features.
     summary: String,
 }
@@ -180,6 +183,36 @@ fn target_kind(kinds: &[String]) -> TargetKind {
         Some("bench") => TargetKind::Bench,
         Some("custom-build") => TargetKind::BuildScript,
         _ => TargetKind::Lib,
+    }
+}
+
+impl Settings {
+    /// A setting that `tv` does not know is a mistake that would otherwise go
+    /// unnoticed.
+    fn read(metadata: &serde_json::Value) -> Result<Self> {
+        let mut settings = Self::default();
+        let Some(table) = metadata.get("tv") else {
+            return Ok(settings);
+        };
+        let table = table
+            .as_object()
+            .context("package.metadata.tv is not a table")?;
+        for (key, value) in table {
+            match key.as_str() {
+                "test-profile" => {
+                    let name = value.as_str();
+                    let name = name.with_context(|| format!("{key} must be a text"))?;
+                    settings.test_profile = Some(name.to_owned());
+                }
+                "prove-without-default-features" => {
+                    settings.without_default_features = value
+                        .as_bool()
+                        .with_context(|| format!("{key} must be true or false"))?;
+                }
+                _ => bail!("package.metadata.tv has no setting {key}"),
+            }
+        }
+        Ok(settings)
     }
 }
 
@@ -254,17 +287,20 @@ impl Workspace {
                 .parent()
                 .context("a manifest has no directory")?
                 .to_owned();
-            let settings = match raw.metadata.get("tv") {
-                Some(settings) => Settings::deserialize(settings).with_context(|| {
-                    format!("{}: [package.metadata.tv] is unreadable", raw.name)
-                })?,
-                None => Settings::default(),
+            let settings = Settings::read(&raw.metadata)
+                .with_context(|| format!("in {}", raw.manifest_path.display()))?;
+            // Which build a proof is about is part of what the code hash covers.
+            let proved = if settings.without_default_features {
+                " proved-without-default-features"
+            } else {
+                ""
             };
             packages.push(Package {
                 test_profile: settings.test_profile,
                 member: metadata.workspace_members.contains(&raw.id),
+                without_default_features: settings.without_default_features,
                 summary: format!(
-                    "{} local edition={} features={features}",
+                    "{} local edition={} features={features}{proved}",
                     raw.name, raw.edition
                 ),
                 id: raw.id,

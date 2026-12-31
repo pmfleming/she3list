@@ -6,6 +6,7 @@ use crate::core::ids::TabId;
 use crate::core::plain::{around, at, digit, is, place_in};
 use crate::core::text::{FULL_STOP, SLASH, same};
 use crate::core::view::{Command, Place, Shape, StateFacts};
+use tv_contract::contract;
 
 impl Engine {
     /// The facts of the present state.
@@ -121,6 +122,20 @@ impl Engine {
 
     /// The next field for Tab, or the one before for Shift+Tab. Fields that
     /// are being saved are stepped over. `None` if there is none.
+    #[contract(
+        id = "kit.focus.stop",
+        promise = "Tab leads to a field that can be seen and used and is not being saved, or it stays where it is. It leads nowhere only if there is no such field.",
+        statement = r#"
+            ∀ (e : core.engine.Engine) (forward : Bool), Reach e →
+              ∃ r, core.engine.focus.Engine.step e forward = ok r ∧
+                (∀ k, r = some k → core.engine.focus.Engine.is_stop e k = ok true ∧
+                  ∃ f, e.view.fields.val[k.val]? = some f ∧ (f.saving = false ∨ e.field = some k)) ∧
+                (r = none → ∀ k f, core.engine.focus.Engine.is_stop e k = ok true → e.view.fields.val[k.val]? = some f →
+                  f.saving = true)
+        "#,
+        definitions = "specs/engine.lean",
+        tier = T4,
+    )]
     pub fn step(&self, forward: bool) -> Option<usize> {
         let stops = self.stops();
         // Where the marker is among them; none is like "before the first".

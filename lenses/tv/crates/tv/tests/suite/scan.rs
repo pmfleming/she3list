@@ -272,3 +272,31 @@ fn a_statement_hash_can_be_checked_by_hand() {
         now.spec.statement.0
     );
 }
+
+#[test]
+fn which_build_is_proved_is_part_of_the_code_hash() {
+    let fixture = Fixture::new();
+    let manifest = fixture.read("ws/Cargo.toml");
+    let before = scan(&fixture);
+    assert!(before.problems.is_empty(), "{:?}", before.problems);
+    let set = |line: &str| {
+        let text = format!("{manifest}[package.metadata.tv]\n{line}\n");
+        fixture.write("ws/Cargo.toml", &text);
+    };
+    set("prove-without-default-features = true");
+    let after = scan(&fixture);
+    assert_ne!(before.specs[0].spec.code, after.specs[0].spec.code);
+    assert_eq!(
+        before.specs[0].spec.statement,
+        after.specs[0].spec.statement
+    );
+    set("prove-without-default-features = false");
+    let same = scan(&fixture);
+    assert_eq!(before.specs[0].spec.code, same.specs[0].spec.code);
+
+    set("prove-without-defaults = true");
+    let run = fixture.tv(&["scan"]);
+    assert_eq!(run.code, Some(2), "{}", run.text);
+    let reason = "package.metadata.tv has no setting prove-without-defaults";
+    assert!(run.text.contains(reason), "{}", run.text);
+}

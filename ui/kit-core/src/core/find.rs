@@ -4,6 +4,7 @@ use super::ids::{KindId, RowId, StateId};
 use super::plain::{at, digit, is, is_small_letter};
 use super::text::{Letter, SPACE, Text, index_of, is_space, same, stands_at};
 use super::view::Goto;
+use tv_contract::contract;
 
 /// One row of the list. All texts are in lower case already.
 #[cfg_attr(feature = "desk", derive(Debug, PartialEq, Eq, Clone))]
@@ -93,6 +94,18 @@ pub fn is_of(row: &Row, kind: KindId) -> bool {
 }
 
 /// Is the row shown?
+#[contract(
+    id = "kit.find.shown",
+    promise = "A row is shown if it is the one to keep, or if it is of the kind asked for, is not hidden by a setting, and every word is somewhere in its text or at the beginning of one of its extra words.",
+    statement = r#"
+        ∀ (r : core.find.Row) (a : core.find.Ask),
+          ∃ b, core.find.is_shown r a = ok b ∧
+            (b = true ↔ a.keep = some r.id ∨
+              ((∀ k, a.only = some k → k ∈ r.kinds.val) ∧ r.allowed = true ∧
+                ∀ w ∈ a.words.val, w.val <:+: r.text.val ∨ ∃ x ∈ r.words.val, w.val <+: x.val))
+    "#,
+    tier = T4,
+)]
 pub fn is_shown(row: &Row, ask: Ask) -> bool {
     if is(ask.keep, row.id) {
         return true;
@@ -117,6 +130,20 @@ pub fn show_all(rows: &mut [Row]) {
 }
 
 /// Hides and shows the rows. Returns how many are shown.
+#[contract(
+    id = "kit.find.sift",
+    promise = "Looking for something only hides and shows rows, and the number is right.",
+    statement = r#"
+        ∀ (rows : Slice core.find.Row) (a : core.find.Ask),
+          ∃ n rows', core.find.sift rows a = ok (n, rows') ∧
+            rows'.val.length = rows.val.length ∧
+            (∀ (k : Nat) (r : core.find.Row), rows.val[k]? = some r → ∃ b, core.find.is_shown r a = ok b ∧
+              rows'.val[k]? = some (core.find.Row.mk r.id r.«name» r.text r.words r.kinds r.quiet r.helper
+                r.allowed r.leads_to r.enter r.heading r.place (!b))) ∧
+            n.val = rows'.val.countP (fun r => !r.hidden)
+    "#,
+    tier = T4,
+)]
 pub fn sift(rows: &mut [Row], ask: Ask) -> usize {
     let mut shown: usize = 0;
     let mut i = 0;
@@ -234,6 +261,22 @@ fn move_up(rows: &mut [Row], ranks: &mut [Rank], from: usize) {
 
 /// Puts the rows in order, best match first. Equal ones keep the panel's
 /// order. Without a search all of them stand in the panel's order.
+#[contract(
+    id = "kit.find.rank",
+    promise = "The order is by rank, equal ones in the panel's order, and no row is lost or doubled.",
+    statement = r#"
+        ∀ (rows : Slice core.find.Row)
+          (words : Slice (alloc.vec.Vec Std.U32)),
+          core.find.rank rows words = fail maximumSizeExceeded ∨
+          ∃ rows' whole, core.find.rank rows words = ok rows' ∧
+            core.find.whole_search words = ok whole ∧ rows'.val.Perm rows.val ∧
+            rows'.val.Pairwise (fun a b => ∃ x y : Std.U32,
+              core.find.rank_in a (alloc.vec.Vec.deref whole) words = ok x ∧
+              core.find.rank_in b (alloc.vec.Vec.deref whole) words = ok y ∧
+              (x.val < y.val ∨ (x.val = y.val ∧ a.place.val ≤ b.place.val)))
+    "#,
+    tier = T4,
+)]
 pub fn rank(rows: &mut [Row], words: &[Text]) {
     let mut ranks = ranks_of(rows, words);
     let mut i = 0;

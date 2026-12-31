@@ -1,6 +1,7 @@
 //! Sizes and places on the screen, in whole pixels.
 
 use super::view::Shape;
+use tv_contract::contract;
 
 /// The width of the list, and of a panel that is as wide as one.
 pub const LIST_WIDTH: u32 = 453;
@@ -22,6 +23,17 @@ pub const LINE: u32 = 36;
 pub const PAGE_STEP: u32 = 300;
 
 /// The width of a panel. Only this ever changes.
+#[contract(
+    id = "kit.layout.width",
+    promise = "A panel has one of two widths, and only folding changes it.",
+    statement = r#"
+        ∀ (s : core.view.Shape) (shut : Bool),
+          ∃ r, core.layout.width s shut = ok r ∧ (r.val = 453 ∨ r.val = 1040) ∧
+            (s = core.view.Shape.Alone ∨ s = core.view.Shape.Wide →
+              ∀ other, core.layout.width s other = ok r)
+    "#,
+    tier = T4,
+)]
 pub fn width(shape: Shape, shut: bool) -> u32 {
     match shape {
         Shape::Alone => LIST_WIDTH,
@@ -38,6 +50,16 @@ pub fn width(shape: Shape, shut: bool) -> u32 {
 
 /// How much a panel is scaled, as a fraction: (over, under). It is never
 /// made larger, and nothing is scaled where there is no room at all.
+#[contract(
+    id = "kit.layout.scale",
+    promise = "A panel is never drawn larger than it is, and it fits into the room if there is any.",
+    statement = r#"
+        ∀ (w room : Std.U32),
+          ∃ a b, core.layout.scale w room = ok (a, b) ∧ 0 < b.val ∧ a.val ≤ b.val ∧
+            (0 < room.val → w.val * a.val ≤ room.val * b.val)
+    "#,
+    tier = T4,
+)]
 pub fn scale(width: u32, room: u32) -> (u32, u32) {
     if width > room && room > 0 {
         (room, width)
@@ -68,6 +90,19 @@ fn share(a: u32, b: u32, c: u32, most: u32) -> u32 {
 
 /// The scroll mark of a window `window` high, over content `content` high,
 /// scrolled down by `scroll`. `None` if the content fits.
+#[contract(
+    id = "kit.layout.scroll_mark",
+    promise = "A scroll mark appears if the content is more than 2 px longer than its window. It is at least 24 px long and keeps 4 px from both ends.",
+    statement = r#"
+        ∀ (window content scroll : Std.U32),
+          content.val < 2147483648 → window.val < 2147483648 →
+          ∃ r, core.layout.scroll_mark window content scroll = ok r ∧
+            (r = none ↔ window.val = 0 ∨ content.val ≤ window.val + 2) ∧
+            ∀ m, r = some m → 24 ≤ m.length.val ∧ 4 ≤ m.top.val ∧
+              (32 ≤ window.val → m.top.val + m.length.val + 4 ≤ window.val)
+    "#,
+    tier = T4,
+)]
 pub fn scroll_mark(window: u32, content: u32, scroll: u32) -> Option<ScrollMark> {
     if window == 0 || content <= window.saturating_add(2) {
         return None;
@@ -94,6 +129,17 @@ pub fn centred(line_top: u32, line_height: u32, window: u32, content: u32) -> u3
 
 /// Where a long list is scrolled to when its choice moves: just far enough to
 /// show it.
+#[contract(
+    id = "kit.layout.in_view",
+    promise = "After the choice of a long list has moved, its whole line can be seen.",
+    statement = r#"
+        ∀ (line window scroll : Std.U32),
+          line.val < 2147483648 → scroll.val < 2147483648 → 40 ≤ window.val → window.val < 2147483648 →
+          ∃ r, core.layout.kept_in_view line window scroll = ok r ∧
+            r.val ≤ line.val ∧ line.val + 36 ≤ r.val + window.val
+    "#,
+    tier = T4,
+)]
 pub fn kept_in_view(line_top: u32, window: u32, scroll: u32) -> u32 {
     if line_top < scroll.saturating_add(MARGIN) {
         return line_top.saturating_sub(MARGIN);

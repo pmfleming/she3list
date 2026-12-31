@@ -5,6 +5,7 @@
 //! `saturating_mul`, and the case of a letter.
 
 use super::text::Letter;
+use tv_contract::contract;
 
 /// Does it hold exactly this?
 pub fn is<T: PartialEq + Copy>(held: Option<T>, wanted: T) -> bool {
@@ -15,6 +16,17 @@ pub fn is<T: PartialEq + Copy>(held: Option<T>, wanted: T) -> bool {
 }
 
 /// Are both the same, or both empty?
+#[contract(
+    id = "kit.plain.alike",
+    promise = "Two optional things are alike if both are there and equal, or if neither is there.",
+    statement = r#"
+        ∀ (T : Type) (d : DecidableEq T) (e : core.cmp.PartialEq T T) (c : core.marker.Copy T),
+          (∀ x y, e.eq x y = ok (decide (x = y))) →
+          (∀ a b, core.plain.alike e c a b = ok (decide (a = b))) ∧
+          (∀ a t, core.plain.is e c a t = ok (decide (a = some t)))
+    "#,
+    tier = T4,
+)]
 pub fn alike<T: PartialEq + Copy>(a: Option<T>, b: Option<T>) -> bool {
     match (a, b) {
         (Some(x), Some(y)) => x == y,
@@ -88,6 +100,16 @@ pub fn small(c: Letter) -> Letter {
 }
 
 /// Where a number stands in a list.
+#[contract(
+    id = "kit.plain.place_in",
+    promise = "The first place of a number in a list is found, and nothing if it is not in it.",
+    statement = r#"
+        ∀ (l : Slice Std.Usize) (w : Std.Usize),
+          ∃ r, core.plain.place_in l w = ok r ∧ (r = none ↔ w ∉ l.val) ∧
+            ∀ k, r = some k → l.val[k.val]? = some w ∧ ∀ j, j < k.val → l.val[j]? ≠ some w
+    "#,
+    tier = T4,
+)]
 pub fn place_in(list: &[usize], wanted: usize) -> Option<usize> {
     let mut i = 0;
     while i < list.len() {
@@ -100,6 +122,16 @@ pub fn place_in(list: &[usize], wanted: usize) -> Option<usize> {
 }
 
 /// The place after this one in a ring of `count`, or the one before.
+#[contract(
+    id = "kit.plain.around",
+    promise = "In a ring, one step forward from the last place leads to the first, and one step back from the first to the last.",
+    statement = r#"
+        ∀ (i n : Std.Usize), i.val < n.val →
+          (∃ r, core.plain.around (some i) n true = ok r ∧ r.val = (i.val + 1) % n.val) ∧
+          (∃ r, core.plain.around (some i) n false = ok r ∧ r.val = (i.val + n.val - 1) % n.val)
+    "#,
+    tier = T4,
+)]
 pub fn around(now: Option<usize>, count: usize, forward: bool) -> usize {
     let last = count.saturating_sub(1);
     match now {
