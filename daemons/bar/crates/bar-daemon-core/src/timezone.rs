@@ -485,7 +485,7 @@ async fn publish_controlled(store: &StateStore, snapshot: LocationSnapshot) {
 }
 
 /// The authority's `SetLocationPolicy` argument for one activity method.
-fn control_request(method: &str, params: serde_json::Value) -> Result<String> {
+pub(crate) fn control_request(method: &str, params: serde_json::Value) -> Result<String> {
     #[derive(serde::Deserialize, serde::Serialize)]
     #[serde(deny_unknown_fields)]
     struct Request {
