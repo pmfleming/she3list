@@ -1278,7 +1278,7 @@
         "eap": [
           "peap"
         ],
-        "identity": "laufan",
+        "identity": "user",
         "pac_file": null,
         "password_flags": {
           "agent_owned": true,
@@ -1327,7 +1327,7 @@
         "addresses": [],
         "dad_timeout": -1,
         "dhcp_client_id": "mac",
-        "dhcp_hostname": "laufan",
+        "dhcp_hostname": "lantern",
         "dns": [
           "1.1.1.1"
         ],
@@ -1366,7 +1366,7 @@
       "mtu": 1500,
       "path": "/org/freedesktop/NetworkManager/Settings/1",
       "permissions": [
-        "user:laufan:"
+        "user:user:"
       ],
       "secondaries": [
         "0a1c9c6e-3d21-4a55-8c2b-1e5b9d6f7a22"
