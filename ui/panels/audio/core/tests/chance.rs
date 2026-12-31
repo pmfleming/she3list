@@ -534,6 +534,12 @@ fn is_sensible(m: &Model, before: &Model, word: &Word) -> Result<(), TestCaseErr
         | Word::GateIs(name, _) => prop_assert!(here(name), "{word:?} of nobody"),
         // audio.level.range
         Word::LevelUnsure(_, level) => prop_assert!(*level <= 100),
+        // audio.mic.known: the panel itself has to know it.
+        Word::LevelIs { name, gate, .. } if *gate == Some(Gate::Shut) => {
+            let mut all = m.things.iter();
+            let one = all.find(|it| it.told.kind == Kind::Microphone && it.told.name == *name);
+            prop_assert!(one.is_none_or(|it| m.gate(it.id) == Gate::Shut), "{word:?}");
+        }
         _ => {}
     }
     Ok(())
@@ -971,8 +977,13 @@ proptest! {
                 })?;
                 // audio.level.leap
                 if let Some(wait) = m.waits.iter().find(|it| it.ask == ask.number) {
-                    let last = then.wait(wait.id).map(|it| it.sent);
-                    let last = last.or(then.told_level(wait.id)).unwrap();
+                    let told = then.told_level(wait.id);
+                    // What is told quieter after the answer has been set by others.
+                    let last = then.wait(wait.id).map(|it| match told {
+                        Some(told) if it.said && it.told => told.min(it.sent),
+                        _ => it.sent,
+                    });
+                    let last = last.or(told).unwrap();
                     let (to, id) = (wait.sent, wait.id);
                     let is_meant = meant.iter().any(|it| it.0 == id && to <= it.1);
                     meant.retain(|it| it.0 != id);
@@ -1179,9 +1190,11 @@ proptest! {
         let mut ms = 0;
         for step in &steps {
             ms += 20;
+            let before = m.clone();
             let turn = desk.step(&mut m, &mut ms, *step);
             for word in &turn.says {
                 prop_assert!(!desk.is_wrong(word), "after {step:?}: {word:?}");
+                is_sensible(&m, &before, word)?;
             }
             for ask in turn.asks {
                 if ask.want == Want::Shut {
