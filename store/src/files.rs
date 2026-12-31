@@ -383,7 +383,7 @@ pub(crate) fn move_aside(
 /// file goes first, for the same reason.
 pub(crate) fn delete(main: &Path, contents_too: bool) -> io::Result<()> {
     for suffix in whole_set().filter(|suffix| contents_too || *suffix != CONTENTS) {
-        remove(&beside(main, suffix))?;
+        remove_member(&beside(main, suffix))?;
         if let Some(directory) = main.parent() {
             sync_directory(directory)?;
         }
@@ -391,15 +391,23 @@ pub(crate) fn delete(main: &Path, contents_too: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Delete a file, or a directory with all that is in it. It may be missing, and
-/// links are not followed.
+/// Delete a file that may be missing.
 pub(crate) fn remove(path: &Path) -> io::Result<()> {
-    let removed = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(error) => Err(error),
-    };
-    match removed {
+    may_be_missing(fs::remove_file(path))
+}
+
+/// Delete one member of a set. The large contents are a directory with files;
+/// links in it are not followed.
+pub(crate) fn remove_member(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => may_be_missing(fs::remove_dir_all(path)),
+        Ok(_) => remove(path),
+        Err(error) => may_be_missing(Err(error)),
+    }
+}
+
+fn may_be_missing(result: io::Result<()>) -> io::Result<()> {
+    match result {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }

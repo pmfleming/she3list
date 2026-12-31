@@ -227,8 +227,7 @@ impl Writer {
     /// may help, some time has passed.
     fn await_choice(&mut self, finding: &Finding, detail: String) {
         let shared = Arc::clone(&self.shared);
-        let asked = shared.inner().asked.as_ref().map(|asked| asked.request);
-        if asked.is_some() {
+        if shared.inner().asked.is_some() {
             // It may have failed because of a snapshot.
             self.offer = None;
         }
@@ -258,14 +257,13 @@ impl Writer {
             file,
             broken: broken.clone(),
         });
-        shared.inner().broken = Some(broken.clone());
-        shared.file_closed(Waiting::Choice, &broken.to_string());
-        let restore = asked == Some(Request::RestoreSnapshot);
-        shared.settle(Err(if restore && snapshot_ms.is_none() {
-            NotDone::NoSnapshot
-        } else {
-            NotDone::StillBroken(broken)
-        }));
+        shared.put_question(broken.clone(), |request| {
+            if request == Request::RestoreSnapshot && snapshot_ms.is_none() {
+                NotDone::NoSnapshot
+            } else {
+                NotDone::StillBroken(broken)
+            }
+        });
         let until = finding.passing.then(|| {
             let pause = shared.config.retry * 2_u32.pow(self.tries.min(DOUBLINGS));
             Instant::now() + pause
@@ -382,8 +380,7 @@ impl Writer {
             None => session::enter(config, &shared.layout)?,
             Some(name) => self.own_file(name)?,
         }
-        let asked = shared.inner().asked.as_ref().map(|asked| asked.request);
-        let wish = match (&self.question, asked) {
+        let wish = match (&self.question, shared.take_up()) {
             (Some(question), Some(request)) => Wish {
                 chosen: chosen_by(request),
                 about: question.file,

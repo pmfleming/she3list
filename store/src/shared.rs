@@ -110,6 +110,9 @@ impl Slot {
 /// A request about a database that cannot be opened, until it is settled.
 pub(crate) struct Asked {
     pub(crate) request: Request,
+    /// The writer has begun to carry it out. One that comes while the writer
+    /// looks at the database without it has its turn after that.
+    pub(crate) taken: bool,
     index: usize,
     reply: oneshot::Sender<Result<(), NotDone>>,
 }
@@ -347,6 +350,7 @@ impl Shared {
                 Answer::Accept => {
                     inner.asked = Some(Asked {
                         request,
+                        taken: false,
                         index,
                         reply,
                     });
@@ -362,6 +366,35 @@ impl Shared {
         }
         self.wake.notify_all();
         Ok(answer)
+    }
+
+    /// What the writer is to do now, if somebody has asked for something.
+    pub(crate) fn take_up(&self) -> Option<Request> {
+        let mut inner = self.inner();
+        let asked = inner.asked.as_mut()?;
+        asked.taken = true;
+        Some(asked.request)
+    }
+
+    /// The database cannot be opened, and this is the question now. Whoever has
+    /// asked for what was just tried hears `failed`. A request that nobody has
+    /// begun with stays, unless it was the answer to another question.
+    pub(crate) fn put_question(&self, broken: Broken, failed: impl FnOnce(Request) -> NotDone) {
+        let detail = broken.to_string();
+        let mut inner = self.inner();
+        let open = inner.broken.as_ref().map(|open| open.found_ms);
+        let same = open == Some(broken.found_ms);
+        let ended = inner.asked.take_if(|asked| asked.taken || !same);
+        inner.broken = Some(broken);
+        drop(inner);
+        self.file_closed(Waiting::Choice, &detail);
+        if let Some(asked) = ended {
+            let _ = asked.reply.send(Err(if asked.taken {
+                failed(asked.request)
+            } else {
+                NotDone::Outdated
+            }));
+        }
     }
 
     /// The database is open again, or cannot be opened after all.

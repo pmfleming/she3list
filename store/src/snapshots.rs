@@ -259,7 +259,7 @@ pub(crate) fn forget(layout: &Layout) -> io::Result<()> {
     files::remove(&layout.last_snapshot())?;
     if layout.copies == Copies::Never {
         for path in files::all_set_aside(layout) {
-            files::remove(&path)?;
+            files::remove_member(&path)?;
         }
     }
     Ok(())
