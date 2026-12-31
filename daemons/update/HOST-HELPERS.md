@@ -1,6 +1,6 @@
 # Native host-helper migration (0.3)
 
-Implementation/commit scope: `/home/laufan/Projects/update-daemon` and `/etc/nixos`.
+Implementation/commit scope: `update-daemon` and `/etc/nixos`.
 No activation, live vendor profile switch, approval reset or update-service run was
 performed. Host configuration started at `4ee9801`; worker at `3482431`.
 

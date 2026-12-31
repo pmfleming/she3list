@@ -106,7 +106,7 @@ cancellation, rendering, history, and deployment recovery.
 The opt-in real-Nix graph test, Nix packaging/VM tests and coverage were not run.
 No live update, activation, notification delivery or cache pruning was invoked.
 
-Local lens checkout: `/home/laufan/Projects/rust-quality-lens`, revision
+Local lens checkout: `rust-quality-lens`, revision
 `7461a919f6b93cefc3066feb9a3fb9336ca30396`; executable SHA-256
 `606229744191af27c6c3652691f61984b9ba30c3a942c5968d9b6b4f15bcc9f2`.
 Focused producers: `hotspots`, `clones`, `escape-hatches`, `locality`, `leverage`,

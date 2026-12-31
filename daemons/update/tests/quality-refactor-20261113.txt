@@ -1,6 +1,6 @@
 Rust Quality Lens review - 2026-11-13
 Repository: update-daemon; baseline HEAD c498e1f (uncommitted nix/scripts edits untouched).
-Lens: /home/laufan/Projects/rust-quality-lens 824f7b7, rqlens SHA-256 f1088cfd...754a.
+Lens: rust-quality-lens 824f7b7, rqlens SHA-256 f1088cfd...754a.
 Same executable, unchanged rqlens.toml, Rust 1.95.0. `rqlens measure all` before and after.
 Scope: worker, session, status and store crates, including tests.
 

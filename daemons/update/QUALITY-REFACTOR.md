@@ -80,6 +80,6 @@ Nix sandbox packaging and host integration were not rerun.
 
 Ephemeral evidence: `/tmp/update-worker-refactor/` (raw reports, comparison script,
 `comparison.json`, tool PATH and verification logs). Local lens checkout:
-`/home/laufan/Projects/rust-quality-lens`, revision
+`rust-quality-lens`, revision
 `7461a919f6b93cefc3066feb9a3fb9336ca30396`; executable SHA-256
 `e208b3dfaf07157c016691faee6de51b0b4e2e5b9880c2205c5514b2d190a3af`.

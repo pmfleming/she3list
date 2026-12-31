@@ -1,7 +1,7 @@
 bt-daemon RQLens implementation review, 2026-11-05
 
 Scope and provenance
-Repository: /home/laufan/Projects/bt-daemon
+Repository: bt-daemon
 Starting tree: clean, HEAD 72104ab4e924df0f7ffd5184458954d776c0e1be.
 Implementation changes are confined to this repository. No public API, protocol,
 CLI, dependency, lockfile, threshold, framework source or panel changes.
@@ -117,9 +117,9 @@ unchanged-line coverage or proof of complete hardware/subprocess coverage.
 Production masks are an audit only: no coverage configuration was changed.
 
 Commands and verification
-Working directory for all commands: /home/laufan/Projects/bt-daemon.
+Working directory for all commands: bt-daemon.
 Environment was captured from:
-  nix develop . --override-input daemonFramework git+file:/home/laufan/Projects/daemon-framework --no-write-lock-file --command bash
+  nix develop . --override-input daemonFramework git+file:$PWD/../daemon-framework --no-write-lock-file --command bash
   source target/rqlens-refactor/environment.sh
   export CARGO_BUILD_JOBS=2
 The path: override first encountered a changing sibling target directory;
@@ -128,7 +128,7 @@ Before/after TOML copies change only project_root/output_dir to absolute paths;
 both primary captures have config digest 45345b9a6234c910 and helper digest
 7caa701fa05b90a9. Source-only capture started first; all baseline static evidence
 and executed coverage completed before implementation edits.
-  for p in hotspots locality leverage clones reliability test-quality escape-hatches; do /home/laufan/Projects/rust-quality-lens/target/debug/rqlens measure "$p" --config target/rqlens-refactor/before.toml; done
+  for p in hotspots locality leverage clones reliability test-quality escape-hatches; do ../rust-quality-lens/target/debug/rqlens measure "$p" --config target/rqlens-refactor/before.toml; done
   for p in hotspots locality leverage clones reliability test-quality escape-hatches; do target/rqlens-refactor/rqlens measure "$p" --config target/rqlens-refactor/after.toml; done
   for phase in before after; do for p in locality leverage; do target/rqlens-refactor/rqlens measure "$p" --config "target/rqlens-refactor/$phase-syntax.toml"; done; done
   cargo llvm-cov --all-targets --all-features --locked --lcov --output-path target/rqlens-refactor/before/coverage.lcov

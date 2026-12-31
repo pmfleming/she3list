@@ -75,7 +75,7 @@ recorded below; no Lens or final-performance pass is claimed.
 ## Fresh implementation validation
 
 Run root:
-`/home/laufan/Projects/shelllist-orchestration/20261026T202406Z/tasks/03-shared-qualification`.
+`shelllist-orchestration/…` (this task's folder there).
 All commands ran from its `worktrees/daemon-framework` through that run's
 `check.sh`, private HOME/XDG, unavailable host buses/compositor and two build
 workers. Logs are task artifacts, not packaged inputs. Rust/Cargo 1.95.0,
@@ -91,7 +91,7 @@ workers. Logs are task artifacts, not packaged inputs. Rust/Cargo 1.95.0,
 Exact successful full gates (set `CHECK` as below):
 
 ```sh
-CHECK=/home/laufan/Projects/shelllist-orchestration/20261026T202406Z/check.sh
+CHECK=shelllist-orchestration/…/check.sh
 "$CHECK" timeout 900 nix develop . --no-write-lock-file -c bash -c '
   set -e
   rustc -Vv; cargo -V
@@ -125,7 +125,7 @@ final benchmarks, services, installs, real clipboard/apps/hardware or deployment
 
 Run from this family's `daemon-framework`, never the original checkout. In this
 orchestration all heavy commands must use the shared helper (set `CHECK` to its
-absolute `.../20261026T202406Z/check.sh` path). It supplies private HOME/config/cache/
+absolute path of the run's `check.sh`). It supplies private HOME/config/cache/
 runtime and nonexistent buses/compositor. Tests create only their own private
 socket directories; fixture constructors do not start production services.
 
@@ -295,7 +295,7 @@ From each frozen producer family checkout, first build/capture (outside the
 measurement window is fine; new files must be staged before capture):
 
 ```sh
-CHECK=/home/laufan/Projects/shelllist-orchestration/20261026T202406Z/check.sh
+CHECK=shelllist-orchestration/…/check.sh
 "$CHECK" timeout 1800 nix develop . --no-write-lock-file -c bash -c '
   set -e
   ../daemon-framework/tools/local-build preflight .

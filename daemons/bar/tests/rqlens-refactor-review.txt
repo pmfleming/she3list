@@ -1,5 +1,5 @@
 RQLens refactor review — 2026-11-05
-Repository: /home/laufan/Projects/bar-daemon
+Repository: bar-daemon
 Clean starting HEAD: 8a252d43cdd059a6474658b8d3a8766d75e71e1b
 
 Scope and provenance

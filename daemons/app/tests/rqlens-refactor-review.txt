@@ -1,5 +1,5 @@
 App-daemon RQLens refactor review, 2026-11-05
-Repository: /home/laufan/Projects/app-daemon; starting HEAD 62b78e9.
+Repository: app-daemon; starting HEAD 62b78e9.
 
 Scope and reproducibility
 - Clean starting checkout. Only this daemon changed; no framework, QML, API,
@@ -93,8 +93,8 @@ structural evidence, not measured allocator/throughput results.
 
 Commands (all run from this repository)
   export CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=$PWD/target
-  nix develop /home/laufan/Projects/rust-quality-lens --command <command>
-  RQL=/home/laufan/Projects/rust-quality-lens/target/debug/rqlens
+  nix develop ../rust-quality-lens --command <command>
+  RQL=../rust-quality-lens/target/debug/rqlens
   for p in hotspots locality leverage clones reliability test-quality escape-hatches;
     do $RQL measure "$p" --config target/rqlens-refactor-review/<side>.toml; done
   cargo test --locked --all-features -- --list

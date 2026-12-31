@@ -22,7 +22,7 @@ main CLI, lock or project config changes. Runtime/audit/coverage/compiler-expans
 campaigns were not run; semantic identity is explicitly disabled/partial.
 
 Artifacts/configs/triage/exact drivers and logs are under
-`/home/laufan/Projects/shelllist-orchestration/20261026T202406Z/tasks/05-bar-semantic-facts/quality/`:
+`shelllist-orchestration/…/quality/`:
 `before/rust`, `after/rust`, and clean-quality-head `final/rust`.
 
 ## Findings and disposition

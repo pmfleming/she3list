@@ -73,7 +73,7 @@ Rust/Cargo 1.95.0; Qt 6.11.1; Quickshell 0.3.0.
 
 Exact commands/configs, raw paired artifacts, triage, identities and final clean-
 head extraction are under task
-`/home/laufan/Projects/shelllist-orchestration/20261026T202406Z/tasks/06-application-frontend/quality/`:
+`shelllist-orchestration/…/quality/`:
 `measure-static.sh`, `check-affected.sh`, `rust-static.toml`, `before/`, `after/`,
 `final/`, `TRIAGE.md`, `comparison.json`, and `affected-and-after.log`.
 All heavy commands use this run's check.sh shared lock/private environment.

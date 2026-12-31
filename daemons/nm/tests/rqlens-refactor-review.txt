@@ -1,5 +1,5 @@
 nm-daemon RQLens refactor evidence -- 2026-11-05
-Repository: /home/laufan/Projects/nm-daemon
+Repository: nm-daemon
 Baseline HEAD: eeb7fe26157847bcbe0ee2820cbbae60efdec27b; initial worktree clean.
 Read README, rqlens.toml, Cargo.toml, justfile, .cargo/config.toml, flake.nix,
 architecture and test-reduction docs. No applicable ancestor/repository AGENTS.md.
@@ -83,7 +83,7 @@ code, uses --lib/default ignored handling and rises +0.0322 percentage points;
 there is no production-only, branch, hardware, VM, Quickshell or performance claim.
 
 Exact commands (cwd repository; prefix each Rust/Python command with
-nix develop /home/laufan/Projects/rust-quality-lens --command;
+nix develop ../rust-quality-lens --command;
 export CARGO_BUILD_JOBS=2 inside that environment):
 Copy rqlens.toml to target/rqlens-refactor/PHASE/rqlens.toml, changing only
 project_root="../../.." and output_dir="target/rqlens-refactor/PHASE/analysis".

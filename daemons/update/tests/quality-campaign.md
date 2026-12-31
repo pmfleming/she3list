@@ -6,9 +6,9 @@ approval/retry/rollback guards and live settings are preserved.
 
 ## Evaluator and scope
 
-- RQLens source: `/home/laufan/Projects/rust-quality-lens`,
+- RQLens source: `rust-quality-lens`,
   `dfe016202134f1ea5fc5fd0e0c5da73c4b2b32b0`.
-- Build: `CARGO_BUILD_JOBS=2 cargo build --manifest-path ../rust-quality-lens/Cargo.toml --locked --bin rqlens --target-dir /home/laufan/Projects/update-daemon/target/quality-campaign/lens-build`.
+- Build: `CARGO_BUILD_JOBS=2 cargo build --manifest-path ../rust-quality-lens/Cargo.toml --locked --bin rqlens --target-dir $PWD/target/quality-campaign/lens-build`.
 - Binary SHA-256: `01d6fc618b42fdb6ae1da404bd539d060f60d0694b7c8fa76181449278a738f6`.
 - Unchanged `rqlens.toml` SHA-256: `579492e4207454cdd682d754eb874bcfedc2640faa3cd4d30d941252252dd3af`.
 - Unchanged Cargo.lock SHA-256: `7f925b85293dd269251a307e019f1e84fa2345cdba986856d0c50b462e7ab1b7`.

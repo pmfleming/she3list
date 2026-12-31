@@ -1,7 +1,7 @@
 daemon-framework RQLens implementation review (2026-11-05)
 
 Scope and provenance
-Repository: /home/laufan/Projects/daemon-framework
+Repository: daemon-framework
 Clean starting HEAD: 8d4a773f7bbdd94375b8bfefb0ab9404e415544e; no preexisting edits.
 Reviewed inventory: all four shared/tooling crates, 64 authored Rust files,
 README, rqlens.toml, local-build/server/Hyprland test and contract documentation.
@@ -10,7 +10,7 @@ Only Hyprland internals/tests and its existing contract changed; public Rust
 signatures, protocols, CLI, manifests and locks are preserved. No daemon edits.
 
 RQLens source HEAD: d137d8d8f219b4ee788935aff27115374626d2f8 (0.1.0).
-Binary: /home/laufan/Projects/rust-quality-lens/target/debug/rqlens
+Binary: rust-quality-lens/target/debug/rqlens
 SHA256: 8f9a8852860c8e63c1f23e479e90f1ced9e711224e3c57299fca6a523f0afb9f
 Toolchain: Rust/Cargo 1.95.0, LLVM 21.1.8, cargo-llvm-cov 0.8.5,
 rust-analyzer 2026-06-01; x86_64-unknown-linux-gnu, default features.
@@ -104,10 +104,10 @@ Exact commands and verification
 All commands ran from the repository above. Build parallelism was capped at 2.
 Analyzer was built by the parent; this worker never rebuilt/edited its sources.
 Environment prefix used throughout:
-  CARGO_BUILD_JOBS=2 nix develop /home/laufan/Projects/rust-quality-lens --command
+  CARGO_BUILD_JOBS=2 nix develop ../rust-quality-lens --command
 For each phase (before/after), run this shell under that prefix:
   for producer in hotspots locality leverage clones reliability escape-hatches test-quality; do
-    /home/laufan/Projects/rust-quality-lens/target/debug/rqlens measure "$producer" --config target/rqlens-refactor/PHASE.toml
+    ../rust-quality-lens/target/debug/rqlens measure "$producer" --config target/rqlens-refactor/PHASE.toml
   done
   python3 target/rqlens-refactor/inventory.py target/rqlens-refactor/PHASE/inventory.json
 Coverage for each phase (environment prefix plus CARGO_TARGET_DIR=target/rqlens-cov):

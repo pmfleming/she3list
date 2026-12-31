@@ -66,7 +66,7 @@ report, not self-referential commit IDs embedded here.
 
 Task-local raw BEFORE/AFTER/final envelopes, reviewer projections, exact configs,
 commands, hashes, triage and logs are under
-`/home/laufan/Projects/shelllist-orchestration/20261026T202406Z/tasks/02-networking-state/quality/`.
+`shelllist-orchestration/…/quality/`.
 The authored-syntax inventory is partial: nine unexpanded macro/module-wiring
 observations remain; compiler ownership/generated totals are not certified.
 No semantic/compiler expansion was requested. Large type-health envelopes are

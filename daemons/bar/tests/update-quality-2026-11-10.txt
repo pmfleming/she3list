@@ -3,7 +3,7 @@ Repository: bar-daemon; clean baseline d4fe3da.
 
 Scope and method
 Read CONTRIBUTING.md, the repository RQLens configuration/quality policy and the
-local /home/laufan/Projects/rust-quality-lens model/testing documentation. Review
+local rust-quality-lens model/testing documentation. Review
 is confined to the update adapter and private notification delivery ownership.
 No service actions, deployment, dependency changes or protocol/schema changes.
 

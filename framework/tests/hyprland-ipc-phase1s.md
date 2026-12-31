@@ -62,7 +62,7 @@ Full handoff evidence, upstream review, version table, checks, all unrelated
 uncommitted local input files and required deployment steps are recorded in
 the paired Shelllist commit `c70304c8`, at
 `tests/hyprland-upgrade-phase1s.md`. The worktrees share parent directory
-`/home/laufan/Projects/hyprland-ipc-gaps/`.
+`hyprland-ipc-gaps/`.
 
 Framework fmt, warning-denied workspace/all-target clippy, and locked workspace
 tests were repeated successfully (80 passed, 2 opt-in tests ignored). App,

@@ -40,7 +40,7 @@ No sibling sources, settings or pins are modified.
 
 From the snapshot, run the retained CLI with `measure all --config rqlens.toml`;
 unset `CARGO_TARGET_DIR` and set
-`GIT_CEILING_DIRECTORIES=/home/laufan/Projects/bt-daemon/target/quality-campaign/frozen`
+`GIT_CEILING_DIRECTORIES=bt-daemon/target/quality-campaign/frozen` (as an absolute path)
 to avoid inheriting the live checkout's changing Git identity. This removes Git
 history from both comparison snapshots; history-derived risk is not comparable
 to the live project. Macro/semantic incompleteness is reported, not waived.

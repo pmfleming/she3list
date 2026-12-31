@@ -1,7 +1,7 @@
 Clip-daemon RQLens refactor review, 2026-11-05
 
 Scope and provenance
-Repository: /home/laufan/Projects/clip-daemon. Clean starting HEAD:
+Repository: clip-daemon. Clean starting HEAD:
 398e0c0e6349850678c42ec6c650ca19712193d1. No preexisting changes.
 Reviewed README, rqlens.toml, justfile, flake.nix, BUILD-CACHE.md, storage
 README, qualification evidence, and contracts. Inventoried all 49 configured
@@ -133,7 +133,7 @@ Formatting and strict Clippy pass without warnings.
   cargo llvm-cov --no-report --all-targets --all-features --locked -- --include-ignored --skip native_quickshell_clip_socket_acceptance --test-threads=1
 Pass: 110 tests, zero failed/ignored, one native test filtered; both private
 large-frame tests execute. Log: after/full-tests-final.log.
-With SHELLLIST_SOURCE=/home/laufan/Projects/shelllist and SHELLLIST_QUICKSHELL=
+With SHELLLIST_SOURCE=$PWD/../shelllist and SHELLLIST_QUICKSHELL=
 /nix/store/nm6wrf4gprrxlri8nr16kcmixpkk8hrf-quickshell-0.3.0/bin/quickshell:
   cargo llvm-cov --no-report --all-features --locked --lib -- native_quickshell_clip_socket_acceptance --ignored
 Pass: one actual private Quickshell test (normal and large-frame scenarios).

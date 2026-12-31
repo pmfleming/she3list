@@ -11,11 +11,11 @@ RQLens source: sibling `rust-quality-lens` at
 Built current source, without modifying that checkout, with:
 
 ```sh
-cd /home/laufan/Projects/daemon-framework
+cd daemon-framework
 source .direnv/flake-profile-*.rc
 export CARGO_BUILD_JOBS=2
 cargo build --locked \
-  --manifest-path /home/laufan/Projects/rust-quality-lens/Cargo.toml \
+  --manifest-path ../rust-quality-lens/Cargo.toml \
   --bin rqlens --target-dir "$PWD/target/quality-campaign/lens-build"
 export XDG_CACHE_HOME="$PWD/target/quality-campaign/cache"
 for metric in hotspots clones escape-hatches locality leverage reliability; do
@@ -230,7 +230,7 @@ Final logs: `target/quality-campaign/final-{fmt,clippy,tests}.log`.
 Coverage uses the existing lens Nix environment, also Rust 1.95.0:
 
 ```sh
-source /home/laufan/Projects/rust-quality-lens/.direnv/flake-profile-*.rc
+source ../rust-quality-lens/.direnv/flake-profile-*.rc
 export CARGO_BUILD_JOBS=2
 cargo llvm-cov --workspace --locked --json \
   --output-path target/quality-campaign/final-coverage.json

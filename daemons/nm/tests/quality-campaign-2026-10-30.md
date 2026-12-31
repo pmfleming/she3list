@@ -12,7 +12,7 @@ protocol/fixture changes are part of this work.
   `74718dbed74e9de239f1920a5a5859cdc981717b4e3b87b27de26351ae1a4be6`.
   Built with `CARGO_BUILD_JOBS=2 cargo build --locked --manifest-path
   ../rust-quality-lens/Cargo.toml --bin rqlens --target-dir
-  /home/laufan/Projects/nm-daemon/target/quality-campaign/lens-build`.
+  $PWD/target/quality-campaign/lens-build`.
 - Repository config SHA-256:
   `0fdbdaf10ef6d3f619df4d860aecfeee48d53a92e1a779b533f9bd373aa4a55f`.
   Ignored `target/quality-campaign/lens.toml` changes only the root to its absolute

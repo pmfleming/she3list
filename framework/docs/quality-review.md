@@ -91,7 +91,7 @@ six artifacts before editing to retain comparable evidence.
 ## Previous review
 
 Baseline: `db9d8fe`, compared with this working tree. Measurements use the local
-`/home/laufan/Projects/rust-quality-lens/target/debug/rqlens` (0.1.0), architecture
+`rust-quality-lens/target/debug/rqlens` (0.1.0), architecture
 model v4, complexity model v2, observed-reuse leverage v2, and Rust 1.95.0.
 The local checkout is named `rust-quality-lens`, not `rustqualitylens`.
 
@@ -177,7 +177,7 @@ complete quality gate. Artifacts are in `target/refactor-before/` and
 Reproduce focused measurements:
 
 ```sh
-RQL=/home/laufan/Projects/rust-quality-lens/target/debug/rqlens
+RQL=../rust-quality-lens/target/debug/rqlens
 for metric in hotspots clones escape-hatches locality leverage reliability; do
     "$RQL" measure "$metric"
 done
