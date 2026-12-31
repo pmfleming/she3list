@@ -1056,6 +1056,26 @@ fn an_open_microphone_in_an_empty_socket_is_not_called_shut() {
     assert_eq!(m.is_open(), Some(false));
 }
 
+/// `audio.choice.here`, `audio.list.empty`: an empty socket that is not in use any more is
+/// no place to go to.
+#[test]
+fn the_choice_closes_when_an_empty_socket_is_left() {
+    let jack = |used: &str| {
+        let mut state = room();
+        state.things.push(empty(output("Jack")));
+        state.output = Some(text(used));
+        state
+    };
+    let mut m = panel_of(jack("key Jack"));
+    let id = id_of(&m, "Jack");
+    choose(&mut m, "Web");
+    m.take_aim();
+    m.move_aim(Walk::Down);
+    assert_eq!(m.aim, Some(Goes::To(id)));
+    tell(&mut m, 1, jack("key Box"));
+    assert_eq!(m.aim, None);
+}
+
 /// `audio.list.empty`: it is no way back to music quality.
 #[test]
 fn an_empty_socket_does_not_bring_music_back() {
