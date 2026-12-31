@@ -42,7 +42,7 @@ pub use store_logic::{
     directory::Files,
     lifecycle::{Refusal, State, Trouble, Waiting},
     queue::{Limits, Overflow},
-    recovery::Request,
+    recovery::{Copies, Request},
 };
 pub use turso::Value;
 
@@ -142,14 +142,16 @@ impl Store {
 
     /// Take a snapshot now and verify it. If every namespace has a file of its
     /// own, take one of each file that this process writes, and answer with one
-    /// that failed, if any did; [`StoreHealth::files`] has all of them.
+    /// that failed, if any did; [`StoreHealth::files`] has all of them. Those
+    /// that take none are left out ([`Registration::copies`]).
     pub async fn snapshot(&self) -> SnapshotRecord {
         let failed = |why: &str| SnapshotRecord {
             attempted_ms: files::now_ms(),
             result: Err(why.into()),
         };
         let mut answers = Vec::with_capacity(self.parts.len());
-        for shared in self.parts.iter() {
+        let taking = |shared: &&Arc<Shared>| shared.layout.copies == Copies::Snapshots;
+        for shared in self.parts.iter().filter(taking) {
             let (request, answer) = oneshot::channel();
             shared.attend(|inner| inner.snapshot_requests.push(request));
             answers.push(answer);
@@ -165,7 +167,13 @@ impl Store {
                 worst = Some(record);
             }
         }
-        worst.unwrap_or_else(|| failed("this process has no database"))
+        worst.unwrap_or_else(|| {
+            failed(if self.parts.is_empty() {
+                "this process has no database"
+            } else {
+                "no namespace of this process takes snapshots"
+            })
+        })
     }
 
     /// Ask every process to close the database, so that the first one to have

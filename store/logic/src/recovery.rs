@@ -58,6 +58,38 @@ pub enum Damage {
     StartEmpty,
 }
 
+/// What there may be of a namespace's data beside its database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Copies {
+    /// Snapshots, and every damaged file that was replaced. If the database
+    /// cannot be opened, a person chooses what to do.
+    Snapshots,
+    /// No snapshots. A damaged or missing database is replaced by an empty one
+    /// at once, and the damaged one is kept under another name.
+    OnlyDamaged,
+    /// Nothing. As before, but the damaged database is deleted: it may hold
+    /// what somebody has wiped.
+    Never,
+}
+
+/// Whether damage waits for a person. Without a snapshot there is little to
+/// choose from, and the owner of such data has laid down that it starts empty.
+#[contract(
+    id = "store.recovery.asks_if_there_are_copies",
+    promise = "A database starts empty without a question exactly if its namespace takes no snapshots.",
+    statement = r#"
+        ∀ (c : recovery.Copies),
+          recovery.on_damage c = .ok .StartEmpty ↔ c ≠ .Snapshots
+    "#,
+    tier = T4,
+)]
+pub fn on_damage(copies: Copies) -> Damage {
+    match copies {
+        Copies::Snapshots => Damage::Ask,
+        Copies::OnlyDamaged | Copies::Never => Damage::StartEmpty,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Run the full integrity check, then ask again.
@@ -438,6 +470,13 @@ mod tests {
             };
             assert_eq!(action, expected, "{file:?} {check:?} {chosen:?} {damage:?}");
         }
+    }
+
+    #[test]
+    fn who_keeps_no_snapshots_is_not_asked() {
+        assert_eq!(on_damage(Copies::Snapshots), Damage::Ask);
+        assert_eq!(on_damage(Copies::OnlyDamaged), Damage::StartEmpty);
+        assert_eq!(on_damage(Copies::Never), Damage::StartEmpty);
     }
 
     #[test]

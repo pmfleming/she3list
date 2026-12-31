@@ -4,6 +4,7 @@ use std::{path::PathBuf, time::Duration};
 use store_logic::{
     directory::Files,
     queue::{Limits, Overflow},
+    recovery::Copies,
 };
 
 /// Settings of the whole store. Every process should use the same directory
@@ -32,7 +33,8 @@ pub struct StoreConfig {
     pub read_limit: Duration,
     /// Limit of one namespace's migrations.
     pub migration_limit: Duration,
-    /// `None`: only on request.
+    /// `None`: only on request. A namespace can take none at all, see
+    /// [`Registration::copies`].
     pub snapshot_interval: Option<Duration>,
     pub snapshots_kept: usize,
     /// How often old rows are deleted when nothing is written.
@@ -136,6 +138,14 @@ pub struct Registration {
     pub write_cache_kib: u32,
     /// Limit of the values one transaction stores, in bytes.
     pub max_transaction_bytes: u64,
+    /// What the store keeps beside the database: snapshots, by default, and then
+    /// a damaged database waits for a person's choice. Without them it starts
+    /// empty at once. Anything but the default needs a file for each namespace,
+    /// because a snapshot of a shared one holds the data of all of them.
+    ///
+    /// Copies of earlier times that this setting does not allow are deleted when
+    /// the database is opened.
+    pub copies: Copies,
 }
 
 impl Registration {
@@ -153,7 +163,14 @@ impl Registration {
             transaction_limit: Duration::from_secs(1),
             write_cache_kib: 1024,
             max_transaction_bytes: 32 << 20,
+            copies: Copies::Snapshots,
         }
+    }
+
+    /// Set what the store keeps beside the database.
+    pub fn copies(mut self, copies: Copies) -> Self {
+        self.copies = copies;
+        self
     }
 
     /// For a namespace that writes megabytes at once: a cache of 64 MiB for the
@@ -177,9 +194,16 @@ impl Registration {
         self
     }
 
-    pub(crate) fn fault(&self) -> Option<String> {
+    pub(crate) fn fault(&self, files: Files) -> Option<String> {
         if !guard::valid_namespace(self.name) {
             return Some(format!("`{}` cannot be a namespace", self.name));
+        }
+        if files == Files::Shared && self.copies != Copies::Snapshots {
+            return Some(
+                "a namespace without snapshots needs a file of its own: a snapshot of a shared \
+                 one holds the data of all namespaces"
+                    .into(),
+            );
         }
         if self.identity.is_empty() {
             return Some("the identity is empty".into());

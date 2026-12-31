@@ -26,8 +26,8 @@ use std::{
 use store_logic::{
     lifecycle::Waiting,
     recovery::{
-        Action, Check, Chosen, Damage, EngineRule, MainFile, Request, Session, chosen_by,
-        engine_rule, open_action,
+        Action, Check, Chosen, Copies, EngineRule, MainFile, Request, Session, chosen_by,
+        engine_rule, on_damage, open_action,
     },
     snapshot::{Choice, Snapshot, Verdict, choose},
 };
@@ -39,6 +39,8 @@ pub struct RecoveryRecord {
     pub reason: String,
     /// The rejected files, unchanged, under their new names.
     pub moved_aside: Vec<PathBuf>,
+    /// They were deleted instead, because the namespace may keep nothing.
+    pub deleted: bool,
     /// What a person asked for: to restore a snapshot or to start empty. `None`:
     /// nobody was asked.
     pub chosen: Option<Request>,
@@ -79,8 +81,10 @@ impl RecoveryRecord {
             ("at_ms", self.at_ms.to_string()),
             ("reason", self.reason.clone()),
         ];
-        if placing {
-            lines.push((PLACING, "1".into()));
+        for (set, name) in [(placing, PLACING), (self.deleted, "deleted")] {
+            if set {
+                lines.push((name, "1".into()));
+            }
         }
         let chosen = CHOSEN
             .iter()
@@ -138,6 +142,7 @@ impl RecoveryRecord {
                 }
                 "restored_from_ms" => record.restored_from_ms = value.parse().ok(),
                 "last_write_ms" => record.last_write_ms = value.parse().ok(),
+                "deleted" => record.deleted = true,
                 "moved_aside" => record.moved_aside.push(value.into()),
                 "bad_snapshot" => record.bad_snapshots.push(value.into()),
                 _ => {}
@@ -493,6 +498,7 @@ pub(crate) fn open(
         (check, problem, why) = (Check::Unclear, Problem::OtherEngine, unread);
     }
     let mut refusals = 0;
+    let damage = on_damage(layout.copies);
     let ask = |problem, passing, why: String| NotOpened {
         finding: Some(Finding {
             problem,
@@ -529,7 +535,7 @@ pub(crate) fn open(
             }
             MainFile::Absent | MainFile::Present => {}
         }
-        let action = open_action(session, marker, file, check, chosen, Damage::Ask);
+        let action = open_action(session, marker, file, check, chosen, damage);
         match action {
             Action::CheckFile => {
                 let started = Instant::now();
@@ -587,6 +593,10 @@ pub(crate) fn open(
                         if clear_marker {
                             fs::remove_file(layout.marker())?;
                         }
+                        // Only now: until here a person could still need them.
+                        if let Err(error) = snapshots::forget(layout) {
+                            tracing::error!(%error, "copies that may not be kept are left");
+                        }
                         let session = match &mut together {
                             Some(together) => Some(together.stay(layout)?),
                             None => None,
@@ -626,7 +636,10 @@ pub(crate) fn open(
             Action::Restore | Action::StartEmpty => {
                 let done = match action {
                     Action::Restore => restore(layout, &why, &config.faults),
-                    _ => start_empty(layout, &why, &config.faults),
+                    _ => {
+                        let asked = chosen == Chosen::Empty;
+                        start_empty(layout, &why, asked, &config.faults)
+                    }
                 };
                 // The disk is full, for example. It goes on as soon as that is
                 // over, and meanwhile the person can choose something else.
@@ -832,10 +845,16 @@ fn restore(layout: &Layout, reason: &str, faults: &Faults) -> Result<bool, Engin
     conclude(layout, &record, faults)
 }
 
-/// The same with an empty database. The snapshots stay.
-fn start_empty(layout: &Layout, reason: &str, faults: &Faults) -> Result<bool, EngineError> {
+/// The same with an empty database. The snapshots stay. `asked`: a person has
+/// chosen it.
+fn start_empty(
+    layout: &Layout,
+    reason: &str,
+    asked: bool,
+    faults: &Faults,
+) -> Result<bool, EngineError> {
     let mut record = RecoveryRecord::begin(layout, reason);
-    record.chosen = Some(Request::StartEmpty);
+    record.chosen = asked.then_some(Request::StartEmpty);
     clear_the_place(layout, &mut record, faults)?;
     record.restored_from_ms = None;
     record.at_ms = files::now_ms();
@@ -844,13 +863,19 @@ fn start_empty(layout: &Layout, reason: &str, faults: &Faults) -> Result<bool, E
     conclude(layout, &record, faults)
 }
 
-/// Write down what will be done, and move away what is there.
+/// Write down what will be done, and move away what is there, or delete it if
+/// nothing may be kept.
 fn clear_the_place(
     layout: &Layout,
     record: &mut RecoveryRecord,
     faults: &Faults,
 ) -> Result<(), EngineError> {
+    record.deleted |= layout.copies == Copies::Never;
     record.keep(layout, false)?;
+    if layout.copies == Copies::Never {
+        files::delete(&layout.main())?;
+        return faults.fail(Fault::RecoveryPanicsHalfway);
+    }
     files::move_aside(&layout.main(), |moved| {
         add_new(&mut record.moved_aside, moved);
         record.keep(layout, false)

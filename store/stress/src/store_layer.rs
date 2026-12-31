@@ -9,8 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 use store::{
-    Files, Limits, Namespace, Overflow, Problem, ReadError, ReadOnly, Reader, Ready, Registration,
-    Request, Row, Statement, Store, StoreConfig, TableLimit, Waiting, Why, WriteError, sql,
+    Copies, Files, Limits, Namespace, Overflow, Problem, ReadError, ReadOnly, Reader, Ready,
+    Registration, Request, Row, Statement, Store, StoreConfig, TableLimit, Waiting, Why,
+    WriteError, sql,
 };
 
 /// How long a write may wait for the file before it is reported.
@@ -81,13 +82,13 @@ pub async fn attend(namespace: Namespace, seed: u64) {
 
 /// Answer every question with the same request, say when the database is open,
 /// and keep the store until killed.
-pub fn choose(directory: &Path, files: Files, request: Request) {
+pub fn choose(directory: &Path, files: Files, request: Request, copies: Copies) {
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async {
         let mut config = config(directory, files);
         config.snapshot_interval = None;
         config.poll = Duration::from_millis(20);
-        let store = Store::start(config, vec![registration(0)]);
+        let store = Store::start(config, vec![registration(0).copies(copies)]);
         let namespace = store.namespace("w0");
         while namespace.ready().is_err() {
             if let Some(found) = namespace.broken() {

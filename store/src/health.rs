@@ -7,7 +7,7 @@ use crate::{
     snapshots::{self, SnapshotRecord},
 };
 use std::{path::PathBuf, sync::Arc};
-use store_logic::lifecycle::State;
+use store_logic::{lifecycle::State, recovery::Copies};
 
 #[derive(Clone, Debug)]
 pub struct NamespaceHealth {
@@ -28,6 +28,9 @@ pub struct FileHealth {
     /// This process has it open.
     pub open: bool,
     pub detail: String,
+    /// What is kept beside it. Without snapshots there is nothing to go back to,
+    /// and `last_snapshot` stays empty.
+    pub copies: Copies,
     /// It cannot be opened, and somebody has to choose what to do.
     pub broken: Option<Broken>,
     /// The latest attempt of any process.
@@ -54,7 +57,8 @@ pub struct StoreHealth {
     pub last_snapshot: Option<SnapshotRecord>,
     /// The latest recovery by any process, and what it lost.
     pub last_recovery: Option<RecoveryRecord>,
-    /// Rejected files kept for inspection. They are never deleted by the store.
+    /// Rejected files kept for inspection. The store does not delete them, except
+    /// for a namespace that may keep nothing ([`Copies::Never`]).
     pub set_aside: Vec<PathBuf>,
     /// One for each file: one, or as many as there are namespaces.
     pub files: Vec<FileHealth>,
@@ -69,6 +73,7 @@ fn of_file(shared: &Shared) -> FileHealth {
         path: shared.layout.main(),
         open,
         detail,
+        copies: shared.layout.copies,
         broken,
         last_snapshot: snapshots::last(&shared.layout),
         last_recovery: RecoveryRecord::read(&shared.layout),
@@ -90,24 +95,6 @@ fn of_namespaces(shared: &Shared) -> Vec<NamespaceHealth> {
         .collect()
 }
 
-/// The rejected files that belonged to this database.
-fn set_aside(shared: &Shared) -> Vec<PathBuf> {
-    let layout = &shared.layout;
-    let own = |path: &PathBuf| {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let main = layout.main();
-        let main = main.file_name().unwrap_or_default().to_string_lossy();
-        name.contains(files::SET_ASIDE)
-            && (name.starts_with(&*main) || name.starts_with(&layout.snapshot_prefix()))
-    };
-    [layout.directory.clone(), layout.snapshots()]
-        .into_iter()
-        .flat_map(|directory| std::fs::read_dir(directory).into_iter().flatten())
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(own)
-        .collect()
-}
-
 pub(crate) fn of(parts: &[Arc<Shared>]) -> StoreHealth {
     let files: Vec<FileHealth> = parts.iter().map(|part| of_file(part)).collect();
     let closed = files.iter().find(|file| !file.open);
@@ -116,7 +103,10 @@ pub(crate) fn of(parts: &[Arc<Shared>]) -> StoreHealth {
         (_, Some(closed)) => closed.detail.clone(),
         (Some(first), None) => first.detail.clone(),
     };
-    let mut set_aside: Vec<PathBuf> = parts.iter().flat_map(|part| set_aside(part)).collect();
+    let mut set_aside: Vec<PathBuf> = parts
+        .iter()
+        .flat_map(|part| files::all_set_aside(&part.layout))
+        .collect();
     set_aside.sort();
     set_aside.dedup();
     StoreHealth {

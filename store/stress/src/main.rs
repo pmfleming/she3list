@@ -16,7 +16,7 @@ use std::{
     process::{Child, Command, ExitCode, Stdio},
     time::{Duration, Instant},
 };
-use store::{Files, Request, Store};
+use store::{Copies, Files, Request, Store};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layer {
@@ -282,11 +282,13 @@ fn commit(options: &Options) -> ExitCode {
 
 /// Answer for a database that cannot be opened. For the tests.
 fn choose(options: &Options) -> ExitCode {
-    let request = match options.case.as_str() {
-        "empty" => Request::StartEmpty,
-        _ => Request::RestoreSnapshot,
+    let (request, copies) = match options.case.as_str() {
+        "empty" => (Request::StartEmpty, Copies::Snapshots),
+        // Here nobody is asked.
+        "never" => (Request::TryAgain, Copies::Never),
+        _ => (Request::RestoreSnapshot, Copies::Snapshots),
     };
-    store_layer::choose(&options.data(), options.files, request);
+    store_layer::choose(&options.data(), options.files, request, copies);
     ExitCode::SUCCESS
 }
 

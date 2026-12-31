@@ -37,6 +37,9 @@ pub struct Broken {
     pub snapshot_ms: Option<i64>,
     /// Newer or not, snapshots that did not pass.
     pub bad_snapshots: usize,
+    /// The namespace may keep nothing, so whatever replaces the database deletes
+    /// it. Otherwise it is kept under another name.
+    pub deletes: bool,
 }
 
 impl Broken {
@@ -55,8 +58,13 @@ impl fmt::Display for Broken {
         };
         write!(
             out,
-            "{}; nothing is changed until somebody chooses {snapshot}",
-            self.detail
+            "{}; nothing is changed until somebody chooses {snapshot}{}",
+            self.detail,
+            if self.deletes {
+                "; replacing it deletes it"
+            } else {
+                ""
+            }
         )
     }
 }

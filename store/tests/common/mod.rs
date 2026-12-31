@@ -11,8 +11,10 @@ use store::{
 
 /// The files with tests about behaviour are compiled twice: by themselves for
 /// the shared file, and as modules of `per_namespace.rs` for the other layout.
+/// `copies.rs` is about what only that one can do.
 pub fn files() -> Files {
-    if module_path!().starts_with("per_namespace") {
+    let module = module_path!();
+    if module.starts_with("per_namespace") || module.starts_with("copies") {
         Files::PerNamespace
     } else {
         Files::Shared

@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use store_logic::recovery::Copies;
 
 /// Where everything is. The only place that knows the physical layout: which
 /// namespaces are in which file, and what lies beside it.
@@ -15,6 +16,8 @@ pub(crate) struct Layout {
     pub(crate) directory: PathBuf,
     /// The namespace that has this file to itself. `None`: all of them share it.
     pub(crate) only: Option<&'static str>,
+    /// What may be kept beside it.
+    pub(crate) copies: Copies,
 }
 
 /// Part of the name of every file that was rejected and kept.
@@ -357,13 +360,48 @@ pub(crate) fn move_aside(
     fs::remove_file(beside(main, MOVING))
 }
 
-/// A move that was not finished will not be: there is a database again. What
-/// comes later must not get the name of that set.
-pub(crate) fn forget_move(main: &Path) -> io::Result<()> {
-    match fs::remove_file(beside(main, MOVING)) {
+/// Delete a database that may not be kept, and whatever belongs to it. The main
+/// file goes first, for the same reason.
+pub(crate) fn delete(main: &Path) -> io::Result<()> {
+    for suffix in std::iter::once("").chain(SIDE_FILES) {
+        remove(&beside(main, suffix))?;
+        if let Some(directory) = main.parent() {
+            sync_directory(directory)?;
+        }
+    }
+    Ok(())
+}
+
+/// Delete a file that may be missing.
+pub(crate) fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
+}
+
+/// Everything that was moved aside, now or earlier: databases, their side files
+/// and snapshots.
+pub(crate) fn all_set_aside(layout: &Layout) -> Vec<PathBuf> {
+    let main = layout.main();
+    let main = main.file_name().unwrap_or_default().to_string_lossy();
+    let own = |path: &PathBuf| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.contains(SET_ASIDE)
+            && (name.starts_with(&*main) || name.starts_with(&layout.snapshot_prefix()))
+    };
+    [layout.directory.clone(), layout.snapshots()]
+        .into_iter()
+        .flat_map(|directory| fs::read_dir(directory).into_iter().flatten())
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(own)
+        .collect()
+}
+
+/// A move that was not finished will not be: there is a database again. What
+/// comes later must not get the name of that set.
+pub(crate) fn forget_move(main: &Path) -> io::Result<()> {
+    remove(&beside(main, MOVING))
 }
 
 /// An advisory lock on a file, let go when dropped.

@@ -14,7 +14,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
-use store_logic::snapshot as logic;
+use store_logic::{recovery::Copies, snapshot as logic};
 
 /// In the name of a copy made before another engine version took over.
 const BEFORE_UPGRADE: &str = "-before-turso-";
@@ -240,9 +240,26 @@ pub(crate) fn discard(copy: &Path) -> io::Result<()> {
     for path in
         std::iter::once(copy.to_owned()).chain(SIDE_FILES.map(|suffix| beside(copy, suffix)))
     {
-        match fs::remove_file(&path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-            _ => {}
+        files::remove(&path)?;
+    }
+    Ok(())
+}
+
+/// The namespace takes no snapshots. Delete those from before that was laid
+/// down, the one that a new engine began with, and, if nothing at all may be
+/// kept, the databases that were set aside.
+pub(crate) fn forget(layout: &Layout) -> io::Result<()> {
+    if layout.copies == Copies::Snapshots {
+        return Ok(());
+    }
+    for snapshot in list(layout)? {
+        discard(&snapshot.path)?;
+    }
+    discard(&layout.partial_snapshot())?;
+    files::remove(&layout.last_snapshot())?;
+    if layout.copies == Copies::Never {
+        for path in files::all_set_aside(layout) {
+            files::remove(&path)?;
         }
     }
     Ok(())

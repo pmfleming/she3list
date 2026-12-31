@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use store::{
-    Files, Overflow, Problem, ReadOnly, Ready, Registration, Request, Store, StoreConfig,
+    Copies, Files, Overflow, Problem, ReadOnly, Ready, Registration, Request, Store, StoreConfig,
     TableLimit, Waiting, Why, WriteError, sql,
 };
 
@@ -402,13 +402,14 @@ fn listen(child: &mut Child) -> std::sync::mpsc::Receiver<String> {
 }
 
 /// The store of a worker of the stress program.
-fn start_w0(root: &Path, files: Files) -> Store {
+fn start_w0(root: &Path, files: Files, copies: Copies) -> Store {
     let mut config = StoreConfig::new(root.join("data"));
     config.files = files;
     config.poll = Duration::from_millis(20);
     config.retry = Duration::from_millis(20);
     config.snapshot_interval = None;
     let same = Registration::new("w0", "w0", Overflow::Refuse)
+        .copies(copies)
         .migration(
             "CREATE TABLE w0__head(tx INTEGER PRIMARY KEY, rows INTEGER NOT NULL) STRICT;
          CREATE TABLE w0__body(id INTEGER PRIMARY KEY, tx INTEGER NOT NULL, part INTEGER NOT NULL, payload TEXT NOT NULL) STRICT;
@@ -434,7 +435,7 @@ async fn numbers_in(store: &Store) -> Vec<i64> {
 
 /// What is in the file of `w0`, once nobody has it any more.
 async fn numbers(root: &Path) -> Vec<i64> {
-    let store = start_w0(root, Files::PerNamespace);
+    let store = start_w0(root, Files::PerNamespace, Copies::Snapshots);
     let found = numbers_in(&store).await;
     assert!(store.health().last_recovery.is_none());
     assert!(store.shutdown(SOON).await);
@@ -445,20 +446,24 @@ async fn numbers(root: &Path) -> Vec<i64> {
 /// database is being replaced, again and again. The next process finishes what
 /// was chosen without asking, or asks if nothing was begun. Whatever happens,
 /// the damaged file and the snapshot are there in the end, complete.
-async fn killed_while_replacing(files: Files, request: Request) {
-    let (stem, case) = match (files, request) {
-        (Files::Shared, _) => ("she3list", "shared"),
-        (Files::PerNamespace, _) => ("she3list.w0", "per-namespace"),
+///
+/// Or, in the case `never`: a namespace that may keep nothing starts empty
+/// without a question, and nothing of the old data is left.
+async fn killed_while_replacing(files: Files, choice: &str) {
+    let (stem, layout) = match files {
+        Files::Shared => ("she3list", "shared"),
+        Files::PerNamespace => ("she3list.w0", "per-namespace"),
     };
-    let choice = match request {
-        Request::StartEmpty => "empty",
-        _ => "restore",
+    let (request, copies) = match choice {
+        "empty" => (Some(Request::StartEmpty), Copies::Snapshots),
+        "never" => (None, Copies::Never),
+        _ => (Some(Request::RestoreSnapshot), Copies::Snapshots),
     };
     let (mut begun, mut finished) = (0, 0);
     for round in 0..12_u64 {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
-        let store = start_w0(root.path(), files);
+        let store = start_w0(root.path(), files, Copies::Snapshots);
         let ready = store.namespace("w0").ready_within(SOON).await.unwrap();
         let insert = "INSERT INTO w0__body(tx,part,payload) VALUES (?1,?2,?3)";
         let head = "INSERT INTO w0__head(tx,rows) VALUES (?1,1)";
@@ -485,7 +490,7 @@ async fn killed_while_replacing(files: Files, request: Request) {
         for kill in 0..3 {
             let mut pair = [1, 2].map(|_| {
                 Command::new(PROGRAM)
-                    .args(["choose", "--files", case, "--case", choice, "--dir"])
+                    .args(["choose", "--files", layout, "--case", choice, "--dir"])
                     .arg(root.path())
                     .stdout(Stdio::null())
                     .spawn()
@@ -506,43 +511,54 @@ async fn killed_while_replacing(files: Files, request: Request) {
             begun += usize::from(working.exists());
             finished += usize::from(report.exists());
         }
-        let store = start_w0(root.path(), files);
+        let store = start_w0(root.path(), files, copies);
         let expected = match request {
-            Request::StartEmpty => Vec::new(),
-            _ => Vec::from_iter(1..=20),
+            Some(Request::RestoreSnapshot) => Vec::from_iter(1..=20),
+            _ => Vec::new(),
         };
         // It was begun, so nobody is asked again.
         assert_eq!(numbers_in(&store).await, expected, "round {round}");
         assert_eq!(store.namespace("w0").broken(), None);
         let health = store.health();
         let record = health.last_recovery.expect("a report");
-        assert_eq!(record.chosen, Some(request));
+        assert_eq!(record.chosen, request);
         assert_eq!(record.restored_from_ms.is_some(), !expected.is_empty());
+        assert!(!working.exists());
+        if copies == Copies::Never {
+            assert!(record.deleted && record.moved_aside.is_empty());
+            assert!(health.set_aside.is_empty() && !snapshot.exists());
+            assert!(store.shutdown(SOON).await);
+            continue;
+        }
         let same = |path: &&std::path::PathBuf| std::fs::read(path).unwrap() == damaged;
         assert_eq!(health.set_aside.iter().filter(same).count(), 1, "{round}");
         assert!(record.moved_aside.iter().any(|path| same(&path)));
         assert!(std::fs::read(&snapshot).unwrap() == copy, "the snapshot");
-        assert!(!working.exists());
         assert!(store.shutdown(SOON).await);
     }
-    println!("{files:?} {request:?}: {begun} kills in the middle, {finished} after the end");
+    println!("{files:?} {choice}: {begun} kills in the middle, {finished} after the end");
     assert!(begun > 0, "no kill met the replacement");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_of_the_shared_file_may_be_killed() {
-    killed_while_replacing(Files::Shared, Request::RestoreSnapshot).await;
+    killed_while_replacing(Files::Shared, "restore").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restore_of_an_own_file_may_be_killed() {
-    killed_while_replacing(Files::PerNamespace, Request::RestoreSnapshot).await;
+    killed_while_replacing(Files::PerNamespace, "restore").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_without_copies_may_be_killed() {
+    killed_while_replacing(Files::PerNamespace, "never").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_start_may_be_killed() {
-    killed_while_replacing(Files::Shared, Request::StartEmpty).await;
-    killed_while_replacing(Files::PerNamespace, Request::StartEmpty).await;
+    killed_while_replacing(Files::Shared, "empty").await;
+    killed_while_replacing(Files::PerNamespace, "empty").await;
 }
 
 /// A service manager starts the next process at once. It gets the file as soon

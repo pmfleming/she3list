@@ -19,7 +19,7 @@ use store_logic::{
     directory::Files,
     lifecycle::{self, Event, Namespace, Refusal, State, Trouble, Waiting},
     queue::{Admission, admit, next_turn},
-    recovery::{Answer, Request, consider},
+    recovery::{Answer, Copies, Request, consider},
 };
 use tokio::sync::{Semaphore, oneshot, watch};
 
@@ -159,7 +159,7 @@ pub(crate) fn divide(config: &StoreConfig, registrations: Vec<Registration>) -> 
         let fault = if names.contains(&registration.name) {
             Some("the namespace is registered twice".into())
         } else {
-            registration.fault()
+            registration.fault(config.files)
         };
         names.push(registration.name);
         checked.push((registration, fault));
@@ -206,6 +206,10 @@ impl Shared {
             layout: Layout {
                 directory: config.directory.clone(),
                 only,
+                copies: slots
+                    .first()
+                    .filter(|_| only.is_some())
+                    .map_or(Copies::Snapshots, |slot| slot.registration.copies),
             },
             config,
             inner: Mutex::new(Inner {
