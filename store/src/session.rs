@@ -115,6 +115,7 @@ impl RecoveryRecord {
             return Ok(());
         }
         files::forget_move(&layout.main())?;
+        files::forget_moves(&layout.snapshots(), &layout.snapshot_prefix())?;
         let placed = |(name, _): &(String, String)| name == PLACING;
         if files::read_record(&begun)?.iter().any(placed) {
             fs::rename(&begun, layout.last_recovery())?;
