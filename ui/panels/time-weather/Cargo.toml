@@ -1,0 +1,23 @@
+[package]
+name = "time-weather"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The Time and weather panel: what time it is elsewhere, and what falls from the sky"
+
+[dependencies]
+frame = { path = "../../frame" }
+gpui.workspace = true
+kit = { path = "../../kit" }
+kit-core = { path = "../../kit-core" }
+time-weather-core = { path = "core" }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+proptest = "1"
+
+[lints]
+workspace = true

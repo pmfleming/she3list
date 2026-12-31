@@ -12,6 +12,7 @@ members = [
     "ui/shell",
     "ui/panels/media",
     "ui/panels/media/core",
+    "ui/panels/time-weather",
     "ui/panels/time-weather/core",
     "checks/neighbour",
 ]

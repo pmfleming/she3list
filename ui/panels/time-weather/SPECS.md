@@ -113,7 +113,7 @@ its region and country). The large button:
 
 | It is | Button |
 |---|---|
-| a saved city, or where the owner is | Alt T, *Move the time* |
+| a saved city | Alt T, *Move the time* |
 | not saved | Alt A, *Save …* |
 | nothing found | Escape, *Clear the search* |
 | the daemon does not answer | Alt R, *Ask the service again* |
@@ -148,7 +148,7 @@ thirty words and numbers. That was the owner's wish for this panel.
 
 ### Moving the time
 
-Alt T opens the picture from anywhere. A press on it opens it too. Enter keeps the
+Alt T opens the picture from anywhere, and so does taking hold of it. Enter keeps the
 moved time, and then all of the page shows that moment, on both tabs and for every
 city. Escape and Alt N give now back. It can be moved from the next minute on to 24
 hours ahead, but never past a change of the city's clock.
