@@ -6,8 +6,10 @@ use std::time::Duration;
 
 use bt_api::{
     BUS_NAME, ClientMessage,
-    methods::{GetRequests, Scan, SendFile, UpdateAdapter},
-    params::{AdapterChanges, AdapterUpdate, ScanParams},
+    methods::{GetRequests, OperateDevice, Scan, SendFile, UpdateAdapter},
+    params::{
+        AdapterChanges, AdapterUpdate, DeviceOperation, DeviceOperationParams, Param, ScanParams,
+    },
 };
 use serde_json::json;
 use tokio::time::{sleep, timeout};
@@ -45,7 +47,7 @@ fn the_library_runs_and_stops_without_the_binary() {
                     world.holders(),
                     [world.agent(), world.agent(), world.agent()]
                 );
-                assert!(daemon.stop().await < SOON);
+                daemon.stop().await;
                 world.nothing_is_left(&baseline).await;
                 assert!(world.holders().is_empty());
             }
@@ -55,6 +57,26 @@ fn the_library_runs_and_stops_without_the_binary() {
             world.nothing_is_left(&baseline).await;
         },
     );
+}
+
+/// PipeWire is there and silent. The first daemon stops while it asks what devices there
+/// are. The second one has given that up, and only waits for news.
+#[test]
+fn a_silent_pipewire_keeps_no_thread() {
+    alone("a_silent_pipewire_keeps_no_thread", async |world| {
+        let baseline = world.baseline().await;
+        let mut guests = world.silent_pipewire();
+        let daemon = Daemon::start(&world).await;
+        guests.wait_for(|it| *it == 2).await.unwrap();
+        daemon.stop().await;
+        world.nothing_is_left(&baseline).await;
+
+        let daemon = Daemon::start(&world).await;
+        guests.wait_for(|it| *it == 2).await.unwrap();
+        guests.wait_for(|it| *it == 1).await.unwrap();
+        daemon.stop().await;
+        world.nothing_is_left(&baseline).await;
+    });
 }
 
 /// Somebody else has the name on the bus. The daemon ends with an error, and leaves as
@@ -108,7 +130,7 @@ fn a_file_on_its_way_is_cancelled_at_a_stop() {
         let file = daemon.a_file(&world);
         ask::<SendFile>(&mut daemon.caller, &file).await.unwrap();
         obexd::advance(&world.obexd, 1, "active", 500).await;
-        assert!(daemon.stop().await < SOON);
+        daemon.stop().await;
         let asked = world.asked();
         assert_eq!(
             asked,
@@ -132,7 +154,7 @@ fn a_search_that_does_not_begin_does_not_hold_up_a_stop() {
             };
             let reply = world.ask_on_the_bus::<Scan>(&search);
             world.is_held("StartDiscovery").await;
-            assert!(daemon.stop().await < SOON);
+            daemon.stop().await;
             assert!(reply.await.unwrap().is_err(), "it was answered");
             world.nothing_is_left(&baseline).await;
         },
@@ -179,7 +201,7 @@ fn what_bluez_does_not_answer_does_not_hold_up_the_next_daemon() {
             let reply = ask::<UpdateAdapter>(&mut next.caller, &second);
             let reply = timeout(SOON, reply).await.expect("the adapter is taken");
             assert_eq!(reply.unwrap().snapshot.unwrap().adapters[0].alias, "Cellar");
-            assert!(next.stop().await < SOON);
+            next.stop().await;
         },
     );
 }
@@ -197,12 +219,73 @@ fn a_prompt_is_cancelled_at_a_stop() {
             asked.unwrap().pairing.active.len() == 1
         })
         .await;
-        assert!(daemon.stop().await < SOON);
+        daemon.stop().await;
         world.nothing_is_left(&baseline).await;
         let answer = timeout(SOON, prompt).await.expect("no end of the prompt");
         let answer = answer.unwrap().unwrap_err().to_string();
         assert!(answer.contains("org.bluez.Error.Canceled"), "{answer}");
     });
+}
+
+/// Whatever the daemon does for others is in progress at once when it stops: subscriptions
+/// on both ways in, a search, a connection, a prompt, an offered file, a file on its way,
+/// and one whose cancellation obexd has not confirmed.
+#[test]
+fn a_stop_in_the_middle_of_everything_leaves_nothing() {
+    alone(
+        "a_stop_in_the_middle_of_everything_leaves_nothing",
+        async |world| {
+            let baseline = world.baseline().await;
+            for _ in 0..2 {
+                let mut daemon = Daemon::start(&world).await;
+                let file = daemon.a_file(&world);
+                let search = ScanParams::Start {
+                    adapter_key: Some(daemon.study()),
+                    timeout_ms: 60_000,
+                };
+                let connection = DeviceOperationParams {
+                    key: daemon.lantern(),
+                    operation: DeviceOperation::Connect {
+                        power_on: Param::default(),
+                        trust: Param::default(),
+                        wait_for_services: Param::default(),
+                    },
+                };
+                let _subscriber = daemon.subscriber(&world).await;
+                let caller = &mut daemon.caller;
+                ask::<Scan>(caller, &search).await.unwrap();
+                ask::<OperateDevice>(caller, &connection).await.unwrap();
+                let sent = ask::<SendFile>(caller, &file).await.unwrap();
+                ask::<SendFile>(caller, &file).await.unwrap();
+                let prompt = world.asks_to_confirm();
+                let offer = world.offers_a_file();
+                until("everything", async || {
+                    let now = ask::<GetRequests>(caller, &json!({})).await.unwrap();
+                    let connecting = now
+                        .operations
+                        .active
+                        .iter()
+                        .any(|it| it.stage == "connecting");
+                    let (scans, prompts) = (now.scans.active.len(), now.pairing.active.len());
+                    connecting && (scans, prompts, world.downloads()) == (1, 1, 1)
+                })
+                .await;
+                world.radio.held.hold("Cancel");
+                let request = json!({"op": "cancel", "id": "c", "request_id": sent.request_id});
+                tell(caller, &request).await;
+                world.is_held("Cancel").await;
+
+                daemon.stop().await;
+                world.nothing_is_left(&baseline).await;
+                assert_eq!(world.downloads(), 0);
+                for answer in [prompt, offer] {
+                    let answer = timeout(SOON, answer).await.expect("no end");
+                    assert!(answer.unwrap().is_err(), "it was accepted");
+                }
+                world.radio.held.release();
+            }
+        },
+    );
 }
 
 /// A device offers a file, and nobody has answered when the daemon stops. The place that

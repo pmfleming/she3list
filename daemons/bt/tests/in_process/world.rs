@@ -17,8 +17,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::json;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::UnixStream,
-    sync::oneshot,
+    net::{UnixListener, UnixStream},
+    sync::{oneshot, watch},
     task::JoinHandle,
     time::{sleep, timeout},
 };
@@ -27,10 +27,12 @@ use zbus::{OwnedObjectPath, fdo};
 use super::{bluez, obexd, profiles::Profiles, test_bus};
 
 const INSIDE: &str = "BT_DAEMON_TEST_IN_PROCESS";
+/// Nobody answers there, unless a test does.
+const PIPEWIRE: &str = "pipewire";
 /// Ends a hung test; nothing waits for this long.
 pub const DEADLINE: Duration = Duration::from_secs(60);
-/// More than the daemon needs to stop, less than it gives BlueZ.
-pub const SOON: Duration = Duration::from_secs(2);
+/// Longer than any answer needs, shorter than the minute that a person has for one.
+pub const SOON: Duration = Duration::from_secs(10);
 
 /// Runs `test` in a child. What is made up runs there too, on threads of its own.
 pub fn alone<F: Future<Output = ()>>(name: &str, test: impl FnOnce(World) -> F) {
@@ -61,7 +63,7 @@ pub fn alone<F: Future<Output = ()>>(name: &str, test: impl FnOnce(World) -> F) 
         .env(INSIDE, &bus.address)
         .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
         .env("DBUS_SYSTEM_BUS_ADDRESS", &bus.address)
-        .env("PIPEWIRE_REMOTE", "bt-daemon-test-no-server")
+        .env("PIPEWIRE_REMOTE", home.join(PIPEWIRE))
         .env("HOME", &home)
         .env("XDG_RUNTIME_DIR", &home)
         .env("BT_DAEMON_FAST_PAIR_METADATA", home.join("no-models.json"))
@@ -100,7 +102,10 @@ impl World {
             agent: Arc::default(),
             held: Default::default(),
         };
-        let desk = obexd::Desk::default();
+        let desk = obexd::Desk {
+            asked: Arc::default(),
+            held: radio.held.clone(),
+        };
         let bluez = bluez::serve(connect(), &radio).await;
         let profiles = Profiles {
             held: radio.held.clone(),
@@ -186,7 +191,9 @@ impl World {
     pub async fn nothing_is_left(&self, baseline: &Baseline) {
         self.has_no_trace(baseline).await;
         let log = self.log.text();
-        assert!(!log.contains("outlived"), "{log}");
+        for broken_off in ["outlived", "did not answer"] {
+            assert!(!log.contains(broken_off), "{log}");
+        }
     }
 
     pub async fn has_no_trace(&self, baseline: &Baseline) {
@@ -213,16 +220,24 @@ impl World {
     where
         C::Params: Serialize,
     {
-        let bus = self.stranger.clone();
         let params = serde_json::to_string(params).unwrap();
+        self.ask_the_bus("Call", &(C::NAME, params))
+    }
+
+    fn ask_the_bus<B>(&self, member: &'static str, body: &B) -> JoinHandle<zbus::Result<String>>
+    where
+        B: Serialize + zbus::Type + Clone + Send + Sync + 'static,
+    {
+        let bus = self.stranger.clone();
+        let body = body.clone();
         tokio::spawn(async move {
             let reply = bus
                 .call_method(
                     Some(bt_api::BUS_NAME),
                     bt_api::OBJECT_PATH,
                     Some(bt_api::INTERFACE),
-                    "Call",
-                    &(C::NAME, params),
+                    member,
+                    &body,
                 )
                 .await?;
             reply.body().deserialize()
@@ -268,6 +283,24 @@ impl World {
                 .await?;
             Ok(())
         })
+    }
+
+    /// A PipeWire that lets everybody in, and never says a word. Returns the number of those
+    /// that are there.
+    pub fn silent_pipewire(&self) -> watch::Receiver<usize> {
+        let door = UnixListener::bind(self.home.join(PIPEWIRE)).unwrap();
+        let (guests, count) = watch::channel(0);
+        tokio::spawn(async move {
+            while let Ok((mut guest, _)) = door.accept().await {
+                let guests = guests.clone();
+                guests.send_modify(|count| *count += 1);
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut guest, &mut tokio::io::sink()).await;
+                    guests.send_modify(|count| *count -= 1);
+                });
+            }
+        });
+        count
     }
 
     /// The files that came or are to come.
@@ -380,6 +413,21 @@ impl Daemon {
         }
     }
 
+    /// Somebody who gets the events of every stream, on the socket and on the bus.
+    pub async fn subscriber(&self, world: &World) -> BufReader<UnixStream> {
+        let socket = world.home.join("bt-daemon.sock");
+        let mut subscriber = BufReader::new(UnixStream::connect(socket).await.unwrap());
+        let request = json!({"op": "subscribe", "id": "all", "streams": bt_api::STREAMS});
+        tell(&mut subscriber, &request).await;
+        let mut reply = String::new();
+        subscriber.read_line(&mut reply).await.unwrap();
+        assert!(reply.contains(r#""ok":true"#), "{reply}");
+        let reply = world.ask_the_bus("Subscribe", &(bt_api::STREAMS,));
+        let reply = reply.await.unwrap().unwrap();
+        assert!(reply.contains(r#""ok":true"#), "{reply}");
+        subscriber
+    }
+
     /// The key of the device that is paired, and near.
     pub fn lantern(&self) -> String {
         let devices = &mut self.snapshot.devices.iter();
@@ -400,12 +448,10 @@ impl Daemon {
         }
     }
 
-    /// Returns when `run` has.
-    pub async fn stop(self) -> Duration {
-        let since = Instant::now();
+    /// Returns when `run` has. How long that takes is up to the disk too, for the last file.
+    pub async fn stop(self) {
         self.stop.send(()).unwrap();
         end_of(self.run).await.unwrap();
-        since.elapsed()
     }
 }
 

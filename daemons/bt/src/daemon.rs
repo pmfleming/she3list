@@ -291,10 +291,13 @@ async fn serve(
     // get no answer, as when the process ends. Only then the rest: a call must not find one
     // half of the daemon without the other.
     // Not dropped but closed: what is exported on it holds it too, and with it the name.
-    if let Err(error) = connection.close().await {
+    if let Err(error) = connection.clone().close().await {
         tracing::warn!(%error, "could not close the session bus connection");
     }
     stopping.stop().await;
+    // It holds the connection that it is exported on, through the watch over subscribers.
+    let exported = connection.object_server();
+    let _ = exported.remove::<BluetoothDaemon, _>(OBJECT_PATH).await;
     subscriptions.shutdown().await;
     tasks.shutdown().await;
     obex.shutdown().await;

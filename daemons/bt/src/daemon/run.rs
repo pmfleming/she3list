@@ -13,6 +13,9 @@ use crate::{Config, bluez::RecoveringBackend, pairing::PairingBroker};
 
 /// How long what was told to end may take before it is broken off.
 const STOP_LIMIT: Duration = Duration::from_secs(1);
+/// The same for work that nobody can break off: files, and what PipeWire was asked. The
+/// longest wait for an answer of PipeWire is of eight seconds.
+const BLOCKING_LIMIT: Duration = Duration::from_secs(15);
 /// `bluer` never ends two idle tasks of a session with BlueZ, nor closes its connection. If
 /// the session was given up while it began, there may be fewer.
 const LEFT_BY_BLUER: usize = 2;
@@ -21,9 +24,10 @@ const LEFT_BY_BLUER: usize = 2;
 ///
 /// `stop` is first looked at when the daemon has started. The daemon runs on threads of its
 /// own, and they end with it: when this returns, no task, thread, socket or bus connection
-/// of the daemon is left. What BlueZ, obexd or PipeWire has not answered a few seconds
-/// after the stop is broken off then, as when a process ends. Whoever drops this instead of
-/// waiting for it ends the daemon as well, but without the usual clean-up.
+/// of the daemon is left. What BlueZ or obexd has not answered a few seconds after the stop
+/// is broken off then, as when a process ends; a question to PipeWire is waited for. Whoever
+/// drops this instead of waiting for it ends the daemon as well, but without the usual
+/// clean-up.
 pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     let threads = Threads::start()?;
     let (started, has_started) = oneshot::channel();
@@ -96,8 +100,8 @@ impl Threads {
         let Some(runtime) = self.0.take() else { return };
         let ended = tokio::task::spawn_blocking(move || {
             let since = std::time::Instant::now();
-            runtime.shutdown_timeout(STOP_LIMIT);
-            since.elapsed() < STOP_LIMIT
+            runtime.shutdown_timeout(BLOCKING_LIMIT);
+            since.elapsed() < BLOCKING_LIMIT
         });
         if !ended.await.unwrap_or(false) {
             tracing::warn!("blocking work has outlived the stop of bt-daemon");
