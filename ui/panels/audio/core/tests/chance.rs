@@ -992,8 +992,14 @@ proptest! {
                 prop_assert!(old.ask == new.ask || answered || old.until <= now.ms);
             }
         }
-        // audio.ask.end: once nobody answers.
-        m.pass(at(ms + ANSWER_MS + READ_MS + SHOW_MS));
+        // audio.ask.end: once nobody answers. What waited for an answer is asked then, and
+        // ends too.
+        for _ in 0..12 {
+            let Some(due) = m.due() else {
+                break;
+            };
+            m.pass(Now { ms: due, ..m.now });
+        }
         prop_assert!(m.errand.is_none() && m.turning.is_none() && m.reading.is_none());
         prop_assert!(m.waits.is_empty() && m.heard.is_none());
         prop_assert_eq!(m.due(), None);
