@@ -182,6 +182,7 @@ pub(crate) async fn run_component(
     native: bar_native_api::NativeProviders,
 ) -> Result<()> {
     use crate::component::Component;
+    let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
     let (build, api, spawn): (Build, ApiFactory, Spawn) = match component {
         Component::Bar => (basic_services, ApiService::new, MonitorTasks::bar),
         Component::Power => (
@@ -213,10 +214,15 @@ pub(crate) async fn run_component(
             spawn,
         },
         native,
+        shutdown,
     )
     .await
 }
-async fn run(assembly: Assembly, native: bar_native_api::NativeProviders) -> Result<()> {
+async fn run(
+    assembly: Assembly,
+    native: bar_native_api::NativeProviders,
+    shutdown: shelllist_daemon_tokio::Shutdown,
+) -> Result<()> {
     let component = assembly.component;
     let mut state = StateStore::for_component(component);
     state.native = native;
@@ -300,7 +306,7 @@ async fn run(assembly: Assembly, native: bar_native_api::NativeProviders) -> Res
         let _ = stopped.await;
     }));
     let (mut result, joined) = tokio::select! {
-        result = shelllist_daemon_tokio::wait_for_shutdown() => (result, false),
+        () = shutdown.wait() => (Ok(()), false),
         error = tasks.failure() => (Err(error), false),
         error = state.compositor_failure(), if component.owns_stream(crate::protocol::stream::WORKSPACES) => (Err(error), false),
         result = &mut listener => (result.context("join bar socket listener").and_then(|r| r), true),

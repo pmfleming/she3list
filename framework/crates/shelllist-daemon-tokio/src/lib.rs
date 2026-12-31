@@ -40,7 +40,7 @@ pub use jsonl::{JsonlClientConfig, run_jsonl_client, run_jsonl_client_with_input
 pub use output_actor::{
     BasicCorrelation, CorrelationPolicy, EventCorrelation, TrackedId, TrackedKind,
 };
-pub use shutdown::wait_for_shutdown;
+pub use shutdown::Shutdown;
 pub use subscription::{OwnedTaskRegistry, TaskAdmissionError, TaskLimits};
 
 mod polkit;

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use shelllist_daemon_tokio::Shutdown;
 use std::{
     path::Path,
     sync::{
@@ -31,7 +32,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|_| "/etc/storage-daemon.json".into());
     let config = state::load_config(Path::new(&path))?;
     match command.as_str() {
-        "daemon" => service::serve(config).await,
+        "daemon" => service::serve(config, Shutdown::register()?).await,
         "scan" => inventory(&config, false),
         "inventory" => inventory(&config, true),
         "shutdown" => {
@@ -49,13 +50,13 @@ async fn main() -> Result<()> {
 // SIGTERM stops it at the next file, recording what it left half-removed so
 // that the next cleanup finishes it.
 async fn tending(config: storage_daemon::model::Config) -> Result<()> {
+    let shutdown = Shutdown::register()?;
     let cancel = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&cancel);
     let mut work = tokio::task::spawn_blocking(move || tend::tend(&config, now(), &stop));
     let finished = tokio::select! {
         finished = &mut work => finished,
-        signal = shelllist_daemon_tokio::wait_for_shutdown() => {
-            signal?;
+        () = shutdown.wait() => {
             cancel.store(true, Ordering::Relaxed);
             work.await
         }

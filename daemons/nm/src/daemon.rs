@@ -14,7 +14,7 @@ use shelllist_daemon_tokio::{EventEmitter, directed_emitter};
 
 mod socket;
 
-pub(crate) async fn run_daemon() -> Result<()> {
+pub(crate) async fn run_daemon(shutdown: shelllist_daemon_tokio::Shutdown) -> Result<()> {
     let tokio = tokio::runtime::Handle::current();
     let runtime =
         tokio::task::spawn_blocking(move || DaemonRuntime::start(crate::nm::Nm::new()?, tokio))
@@ -48,7 +48,7 @@ pub(crate) async fn run_daemon() -> Result<()> {
         let _ = stopped.await;
     }));
     let (mut result, joined) = tokio::select! {
-        result = shelllist_daemon_tokio::wait_for_shutdown() => (result, false),
+        () = shutdown.wait() => (Ok(()), false),
         result = &mut socket_task => (result.context("join NM socket listener").and_then(|result| result), true),
     };
     let _ = socket_stop.send(());

@@ -284,7 +284,10 @@ async fn emit_event(
     }
 }
 
-pub async fn run(backend: crate::history::HistoryBackend) -> Result<()> {
+pub async fn run(
+    backend: crate::history::HistoryBackend,
+    shutdown: shelllist_daemon_tokio::Shutdown,
+) -> Result<()> {
     let backend = Arc::new(backend);
     // Opening/validating storage must finish before capture can be admitted.
     let store_backend = backend.clone();
@@ -297,7 +300,7 @@ pub async fn run(backend: crate::history::HistoryBackend) -> Result<()> {
     // An uncertain capture commit latches capture for this process. Shut down
     // through the normal path and fail, so `Restart=on-failure` brings capture
     // back after startup storage recovery instead of leaving it off until re-login.
-    let result = serve(api, async move {
+    let result = serve(api, shutdown, async move {
         anyhow::anyhow!(
             "{}; restarting to recover clipboard history",
             recovery.await
@@ -316,9 +319,11 @@ pub async fn run(backend: crate::history::HistoryBackend) -> Result<()> {
 pub async fn run_with_capture(
     backend: Arc<dyn ClipboardBackend>,
     capture: Arc<dyn crate::capture::CaptureControl>,
+    shutdown: shelllist_daemon_tokio::Shutdown,
 ) -> Result<()> {
     let result = serve(
         Arc::new(ApiService::with_capture(backend, capture.clone())),
+        shutdown,
         std::future::pending(),
     )
     .await;
@@ -351,6 +356,7 @@ async fn export(
 /// which ends the service with that error after the normal teardown.
 async fn serve(
     api: Arc<ApiService>,
+    shutdown: shelllist_daemon_tokio::Shutdown,
     failure: impl std::future::Future<Output = anyhow::Error>,
 ) -> Result<()> {
     let tasks = shelllist_daemon_tokio::TaskGroup::default();
@@ -371,7 +377,7 @@ async fn serve(
         "clip-daemon started"
     );
     let (result, ended) = tokio::select! {
-        result = shelllist_daemon_tokio::wait_for_shutdown() => (result, false),
+        () = shutdown.wait() => (Ok(()), false),
         error = failure => {
             tracing::error!(%error, "clip-daemon is stopping after a capture storage failure");
             (Err(error), false)

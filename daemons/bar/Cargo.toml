@@ -32,6 +32,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 futures = "0.3"
+rustix = { version = "1", features = ["process"] }
 tempfile = "3"
 shelllist-hyprland = { path = "../../framework/crates/shelllist-hyprland" }
 tokio = { version = "1", features = ["fs", "io-util", "net", "process", "time", "test-util"] }

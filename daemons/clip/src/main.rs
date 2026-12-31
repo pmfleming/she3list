@@ -80,7 +80,11 @@ async fn main() -> Result<()> {
 
 async fn run(command: Command) -> Result<()> {
     match command {
-        Command::Daemon => daemon::run(open_backend().await?).await,
+        Command::Daemon => {
+            // Before the history store opens, which can take a while to recover.
+            let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
+            daemon::run(open_backend().await?, shutdown).await
+        }
         Command::Client => client::run().await,
         Command::Publish { mime } => publish_stdin(&mime).await,
         Command::Screenshot { screen, annotate } => client::screenshot(screen, annotate).await,

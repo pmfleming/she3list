@@ -411,7 +411,7 @@ impl Bus {
         payload: &str,
     ) -> zbus::Result<()>;
 }
-pub async fn serve(config: Config) -> Result<()> {
+pub async fn serve(config: Config, shutdown: shelllist_daemon_tokio::Shutdown) -> Result<()> {
     let service = Service::new(config)?;
     let _connection = zbus::connection::Builder::session()
         .name(ENDPOINT.bus_name)
@@ -433,7 +433,7 @@ pub async fn serve(config: Config) -> Result<()> {
         )
         .build()
         .await?;
-    shelllist_daemon_tokio::wait_for_shutdown().await?;
+    shutdown.wait().await;
     service.cancel();
     while service.busy() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
