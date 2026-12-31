@@ -9,7 +9,8 @@ pkgs:
 let
   file = ../../rust-toolchain.toml;
   expected = (builtins.fromTOML (builtins.readFile file)).toolchain.channel;
-  rust = (rust-overlay.lib.mkRustBin { } pkgs).fromRustupToolchainFile file;
+  bin = rust-overlay.lib.mkRustBin { } pkgs;
+  rust = bin.fromRustupToolchainFile file;
 in
 assert pkgs.lib.assertMsg (
   pkgs.stdenv.hostPlatform.system == "x86_64-linux"
@@ -21,6 +22,9 @@ assert pkgs.lib.assertMsg (
     cargo = rust;
   };
   packages = [ rust ];
+  # Coverage tools of the same release: LLVM reads only its own profile format.
+  # Apart from `rust`, so that builds do not depend on them.
+  coverageTools = "${bin.stable.${expected}.llvm-tools}/lib/rustlib/x86_64-unknown-linux-gnu/bin";
   check = pkgs.runCommand "shelllist-toolchain-${expected}" { nativeBuildInputs = [ rust ]; } ''
     mkdir -p $out
     rustc -Vv | tee $out/rustc.txt
