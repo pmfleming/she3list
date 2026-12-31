@@ -1057,6 +1057,26 @@ fn an_open_choice_stays_when_only_its_words_change() {
     assert_eq!(desk.look(|it| it.panel().model.period), Period::Charge);
 }
 
+/// Without a battery there is no level to hibernate at.
+#[test]
+fn without_a_battery_no_level_is_missed() {
+    for reserve in [true, false] {
+        let mut desk = Desk::open();
+        desk.change(|it| {
+            it.told.battery = None;
+            if !reserve {
+                it.told.sleep.reserve = None;
+            }
+        });
+        desk.click("row-6");
+        assert_eq!(
+            desk.says(),
+            "Not at a low battery · after 1 h idle",
+            "{reserve}"
+        );
+    }
+}
+
 /// What a choice offers changes while it is open: it is drawn anew, and offers no more.
 #[test]
 fn an_open_choice_offers_nothing_that_is_gone() {

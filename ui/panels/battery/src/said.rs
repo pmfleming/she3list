@@ -865,7 +865,7 @@ impl Voice<'_> {
             .filter(|it| it.on && model.battery.is_some());
         let first = match reserve {
             Some(reserve) => self.fill("At {}%", &[&reserve.at.to_string()]),
-            None if model.reserve_guard() == Guard::NotKnown => {
+            None if model.battery.is_some() && model.reserve_guard() == Guard::NotKnown => {
                 self.say("At a low battery: not known")
             }
             None => self.say("Not at a low battery"),
