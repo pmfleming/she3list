@@ -172,6 +172,15 @@ fn an_older_caller_reads_a_newer_daemon() -> Result<(), WireError> {
     Ok(())
 }
 
+/// The other way round: `newest` came later than `daemon.logs` itself.
+#[test]
+fn a_page_of_the_log_is_read_without_its_newest_record() -> Result<(), WireError> {
+    let older = r#"{"ok":true,"protocol":"nm-api","version":2,"data":{"logs":{"more":false,"records":[]}}}"#;
+    let page = read_result::<methods::DaemonLogs>(API, older)?;
+    assert_eq!((page.records.len(), page.newest), (0, 0));
+    Ok(())
+}
+
 #[test]
 fn the_last_event_of_a_connect_is_read_from_its_status() -> Result<(), WireError> {
     let text = |name| frozen().find(|(it, _)| *it == name).expect(name).1;

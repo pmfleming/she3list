@@ -364,6 +364,7 @@ pub struct LogPage {
     /// The id of the newest record that the daemon looked at for this page, whether it
     /// matched or not; 0 without any. To follow the log, call again with it as `after`.
     /// Less than the `after` of the call: the log has been started anew, and so have its ids.
+    #[serde(default)]
     pub newest: i64,
 }
 
