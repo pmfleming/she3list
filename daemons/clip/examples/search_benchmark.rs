@@ -247,7 +247,7 @@ fn run(made: &Path) -> Result<()> {
         limit: 5,
         collapse_self_echoes: true,
     })?;
-    let (mut answers, mut waits, mut slowest) = (Vec::new(), Vec::new(), Vec::new());
+    let mut answers = Vec::new();
     for entry in page.entries {
         let start = Instant::now();
         store.remove_many(&[EntryTarget {
@@ -255,25 +255,8 @@ fn run(made: &Path) -> Result<()> {
             expected_revision: entry.revision,
         }])?;
         answers.push(start.elapsed());
-        // Someone else asks for something all the time. The one that comes in the middle of
-        // the erasing waits for its end.
-        let mut longest = Duration::ZERO;
-        loop {
-            let asked = Instant::now();
-            let waiting = store.erasures()?.waiting;
-            longest = longest.max(asked.elapsed());
-            if !waiting {
-                break;
-            }
-            std::thread::sleep(Duration::from_micros(200));
-        }
-        waits.push(start.elapsed());
-        slowest.push(longest);
     }
-    ensure!(store.erasures()?.refused == 0, "something was not erased");
-    spread("deletion of one entry, its answer", answers);
-    spread("deletion of one entry, until its bytes are gone", waits);
-    spread("longest wait of another question meanwhile", slowest);
+    spread("deletion of one entry", answers);
     let start = Instant::now();
     store.wipe()?;
     println!("wipe: {:.0} ms", milliseconds(start.elapsed()));

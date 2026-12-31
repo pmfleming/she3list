@@ -12,8 +12,8 @@ async fn connect(path: &Path) -> turso::Result<(turso::Database, turso::Connecti
     Ok((database, connection))
 }
 
-/// `src/history_store/erase.rs` overwrites them instead. If the engine does it one day, that
-/// file goes, and with it the setting `leave_deleted_bytes` and the column `residue`.
+/// So a deletion says that the text may stay until something overwrites it, and a wipe makes a
+/// new file. If the engine overwrites them one day, the README and the message can say so.
 #[test]
 fn the_engine_leaves_deleted_bytes_in_the_file() {
     let directory = tempfile::tempdir().unwrap();
@@ -35,27 +35,6 @@ fn the_engine_leaves_deleted_bytes_in_the_file() {
     });
     let bytes = fs::read(&path).unwrap();
     assert!(bytes.windows(14).any(|it| it == b"made-up-marker"));
-}
-
-/// `src/history_store/erase.rs` reads files of this form and leaves all others as they are.
-/// If the engine writes another one, deleted rows stay in the file until that file knows it;
-/// its own tests say more.
-#[test]
-fn the_engine_writes_the_file_in_the_form_that_the_erasing_knows() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("made-up.db");
-    let store = clip_daemon::history_store::HistoryStore::open(&path).unwrap();
-    store.shutdown().unwrap();
-    let bytes = fs::read(&path).unwrap();
-    assert!(bytes.starts_with(b"SQLite format 3\0"));
-    // Pages of 4096 bytes, versions 2 and 2, no reserved bytes, the shares of a long value.
-    assert_eq!(bytes[16..24], [0x10, 0, 2, 2, 0, 64, 32, 32]);
-    // Version 4 of the schema, no page moves by itself, UTF-8.
-    assert_eq!(bytes[44..48], [0, 0, 0, 4]);
-    assert_eq!(bytes[52..60], [0, 0, 0, 0, 0, 0, 0, 1]);
-    assert_eq!(bytes[64..68], [0; 4]);
-    // The first page is a leaf or a node of the table of the schema.
-    assert!(matches!(bytes[100], 0x05 | 0x0d));
 }
 
 /// `src/history_store/upgrade.rs` reads such a file in another way.
