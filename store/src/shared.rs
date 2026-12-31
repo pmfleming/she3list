@@ -100,6 +100,9 @@ pub(crate) struct Slot {
     /// How often it has become usable, each time with a database that may be
     /// another one.
     pub(crate) openings: u64,
+    /// Handles from earlier openings are refused. A quick reopening does not
+    /// change that: queued work survives it as well.
+    pub(crate) handles_from: u64,
     /// One read at a time, so a namespace cannot take every blocking thread.
     pub(crate) reads: Arc<Semaphore>,
 }
@@ -107,6 +110,39 @@ pub(crate) struct Slot {
 impl Slot {
     pub(crate) fn unavailable(&self) -> Unavailable {
         Unavailable::of(self.core, &self.detail)
+    }
+
+    /// After this event, the next opening may show another database, or the write
+    /// of an unknown outcome in it. A quick reopening alone is no such thing.
+    fn note_loss(&mut self, event: Event) {
+        let lost = match self.core.state {
+            State::Fenced | State::Disabled(_) => true,
+            State::Waiting(_) => {
+                matches!(event, Event::FileClosed(reason) if reason != Waiting::Reopening)
+            }
+            State::Ok | State::Degraded(_) => false,
+        };
+        if lost {
+            self.handles_from = self.openings + 1;
+        }
+    }
+
+    /// Whether a handle from this opening may still be used. If the database has
+    /// been gone since then, it may be another one now, and whoever has the handle
+    /// knows nothing of it.
+    pub(crate) fn usable(&self, opening: u64) -> Result<(), Unavailable> {
+        if !lifecycle::usable(self.core) {
+            return Err(self.unavailable());
+        }
+        if opening < self.handles_from {
+            return Err(Unavailable {
+                why: crate::Why::Waiting(Waiting::Reopening),
+                detail: "the database was opened again after this handle was given out, and may \
+                         be another one; call `ready()` again and read everything anew"
+                    .into(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -211,6 +247,7 @@ impl Shared {
                 bytes: 0,
                 counts: Counts::default(),
                 openings: 0,
+                handles_from: 0,
                 reads: Arc::new(Semaphore::new(1)),
             });
         }
@@ -294,6 +331,7 @@ impl Shared {
                 _ => {}
             }
             slot.openings += u64::from(!lifecycle::usable(before) && lifecycle::usable(slot.core));
+            slot.note_loss(event);
             let changed = slot.core != before;
             if changed {
                 slot.detail = detail.to_owned();
@@ -325,6 +363,7 @@ impl Shared {
                 if slot.core != before || matches!(slot.core.state, State::Waiting(_)) {
                     detail.clone_into(&mut slot.detail);
                 }
+                slot.note_loss(Event::FileClosed(reason));
                 if reason != Waiting::Reopening || slot.core.state == State::Fenced {
                     slot.bytes = 0;
                     slot.counts.dropped += slot.queue.len() as u64;
@@ -460,7 +499,12 @@ impl Shared {
     }
 
     /// Queue a job, or say at once why not.
-    pub(crate) fn submit(&self, index: usize, mut job: Job) -> Result<(), WriteError> {
+    pub(crate) fn submit(
+        &self,
+        index: usize,
+        opening: u64,
+        mut job: Job,
+    ) -> Result<(), WriteError> {
         let mut dropped = Vec::new();
         let result = {
             let mut inner = self.inner();
@@ -468,9 +512,7 @@ impl Shared {
                 return Err(Unavailable::stopped().into());
             }
             let slot = &mut inner.slots[index];
-            if !lifecycle::usable(slot.core) {
-                return Err(slot.unavailable().into());
-            }
+            slot.usable(opening)?;
             let registration = Arc::clone(&slot.registration);
             // An empty job still occupies memory.
             job.bytes = job.bytes.max(64);

@@ -111,12 +111,13 @@ Store::start(StoreConfig::new(directory), vec![clip])
 
 **3. Use it, and expect it to be gone.** Call `namespace.ready()` before each piece of
 work. An error of the kind `Waiting(..)` means: go on from memory, do not store, and do not
-queue writes for later without a limit. After it comes back, **read everything again**: the
-database may be an older one or empty. It can go and come back between two looks, so do not
-rely on having seen it gone: `ready.opening()` is a number that goes up by one at every
-opening. Keep it with what you have read, and read again when `ready()` shows another one.
-It is also in `health().namespaces[..].openings`. `namespace.changes()` wakes a task at every
-change.
+queue writes for later without a limit. A `Ready` that was kept from before the database was
+gone stays refused, so what the daemon remembers cannot get into another database by
+accident. After it comes back, **read everything again**: the database may be an older one or
+empty. It can go and come back between two looks, so do not rely on having seen it gone:
+`ready.opening()` is a number that goes up by one at every opening. Keep it with what you have
+read, and read again when `ready()` shows another one. It is also in
+`health().namespaces[..].openings`. `namespace.changes()` wakes a task at every change.
 
 **4. Pass the choice to the person.** If the database is missing or damaged the store
 changes nothing. `namespace.broken()` then says what is wrong and what can be done, and
@@ -158,7 +159,9 @@ match namespace.recover(found_ms, request).await {
   itself in two cases: the file has changed, or it is `Unclear` and may work the next
   time, with pauses that grow to 32 times `retry`, about a minute.
 - **Once a person has been asked, nothing is replaced until he answers**, also in a namespace
-  whose damage otherwise starts empty, and also after a restart.
+  whose damage otherwise starts empty, and also after a restart, even if the next version of
+  the daemon registers other `copies`. If the store cannot write down that it asks, it does not
+  ask yet, and `ready()` says why.
 - **`TryAgain` never replaces a database that is there.** It is the button for "I have put the
   file back". Only a replacement that has already removed the database is finished.
 - **A sound database is never replaced**, whatever was asked: it is checked once more
@@ -170,7 +173,8 @@ match namespace.recover(found_ms, request).await {
   old dialog does nothing. Of two at the same time, one is carried out.
 - `recover` can take as long as copying the database, and in the shared file up to
   `open_wait` longer, until the others have closed it. If the process is killed, the next
-  one finishes what was chosen and does not ask again.
+  one finishes what was chosen, as the person was told, and does not ask again. It does ask
+  again if another file is there by then.
 - Show the loss afterwards: `health().files[..].last_recovery` has the time of the snapshot,
   of the last write, and the new name of the old file.
 
@@ -205,6 +209,45 @@ or for good if the database is deleted. The store never looks inside, so the dae
 - an `Uncertain` write (`Fault::CommitUnheard`, `Fault::CommitLost`) is neither repeated
   nor assumed;
 - the largest batch it can produce stays inside its limits.
+
+## What changed for a daemon in the last week of 2026
+
+For a daemon that was written against an earlier state of this crate. The compiler finds the
+first group; the second it does not.
+
+What no longer compiles:
+
+- **`Request` has `DeleteAndStartEmpty`, `Copies` has `AskEachTime`.** A `match` on either
+  needs an arm more. In the daemon's own API too: the shell has to be able to send the new
+  request, if the daemon registers `Copies::AskEachTime`.
+- **`NotDone` has `NotOffered`**: the request is not one of `choices()`, and nothing was
+  touched. Treat it like `Outdated`: show what `broken()` says now. It comes from a shell that
+  shows fixed buttons.
+- **`Broken` has `copies`, and `NamespaceHealth` has `openings`.** Only code that builds one of
+  them itself has to change, for example a test: take the value from the store instead
+  (`TestStore::break_database`).
+- **Two names are gone** that the store had before there was a choice: `request_recovery` is
+  `Store::request_check` now, and `cache_kib` is `StoreConfig::read_cache_kib` and
+  `Registration::write_cache_kib`.
+
+What compiles and is different:
+
+- **`Broken::offers` can be false for more than a restore.** `DeleteAndStartEmpty` is offered
+  with `Copies::AskEachTime` only. Show the buttons that `choices()` returns and no others.
+- **A kept `Ready` ends with its opening.** Once the database was gone and is back, everything
+  that is done with the old handle is refused with `Why::Waiting(Waiting::Reopening)`, also
+  after a fence or a restore. Call `ready()` for each piece of work, compare `opening()` with
+  the number that was kept with the rows in memory, and read them again if it is another one.
+  After a short closing that has nothing to do with this namespace, the handle goes on working.
+- **An empty start that fails, and that nobody was asked about, is not in `broken()`.** With
+  `Copies::OnlyDamaged` and `Copies::Never` the store starts empty by itself. If it cannot, for
+  example on a full disk, `ready()` fails with `Waiting(Unavailable)` and the reason, and
+  `broken()` stays `None`, because there is nothing to choose. It goes on by itself. So a panel
+  that says why nothing is stored needs the error of `ready()`, and not only `broken()`.
+  `ready()` is also the only place that says it when a question cannot be asked yet.
+- **`last_recovery.deleted` is true only if the old database was deleted.** A panel may say so
+  to the person. If something was still there when he chose to keep it after all,
+  `moved_aside` lists that.
 
 ## Two layouts
 

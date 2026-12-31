@@ -850,7 +850,7 @@ async fn asked_each_time_while_it_runs() {
     let broken = test.break_database("alpha").await;
     assert_eq!(broken.problem, Problem::Damaged);
     assert!(add(&handle, "alpha", "two").await.is_err());
-    choose(&test.store, "alpha", Request::DeleteAndStartEmpty).await;
+    let handle = choose(&test.store, "alpha", Request::DeleteAndStartEmpty).await;
     assert!(bodies(&handle, "alpha").await.is_empty());
     assert!(test.store.health().set_aside.is_empty());
 }

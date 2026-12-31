@@ -31,7 +31,13 @@ fn writer_died() -> WriteError {
 }
 
 /// A namespace that was usable a moment ago. Every operation can still fail,
-/// because the database can go away at any time.
+/// because the database can go away at any time. When it has come back, this
+/// handle stays refused, with [`Waiting::Reopening`](lifecycle::Waiting::Reopening),
+/// because what its service remembers may not be in the database any more: get
+/// another one from [`Namespace::ready`], and read everything again if
+/// [`Ready::opening`] is another number. Only when the same file was closed for a
+/// moment, after a write of somebody else in the shared file for example, the
+/// handle goes on working, and what was queued is written.
 #[derive(Clone)]
 pub struct Ready {
     shared: Arc<Shared>,
@@ -198,7 +204,8 @@ impl Ready {
             statements,
             reply: Some(reply),
         };
-        self.shared.submit(self.index, Job { work, bytes })?;
+        self.shared
+            .submit(self.index, self.opening, Job { work, bytes })?;
         answer.await.unwrap_or_else(|_| Err(writer_died()))
     }
 
@@ -210,7 +217,8 @@ impl Ready {
             statements,
             reply: None,
         };
-        self.shared.submit(self.index, Job { work, bytes })
+        self.shared
+            .submit(self.index, self.opening, Job { work, bytes })
     }
 
     /// Begin a transaction that reads before it writes. Its time limit runs
@@ -220,7 +228,8 @@ impl Ready {
     pub async fn transaction(&self) -> Result<Transaction, WriteError> {
         let (granted, grant) = oneshot::channel();
         let work = Work::Transaction { granted };
-        self.shared.submit(self.index, Job { work, bytes: 0 })?;
+        self.shared
+            .submit(self.index, self.opening, Job { work, bytes: 0 })?;
         let begun = grant.await.map_err(|_| Unavailable::stopped())??;
         Ok(Transaction { begun })
     }
@@ -236,9 +245,7 @@ impl Ready {
         let (name, permits) = {
             let inner = self.shared.inner();
             let slot = &inner.slots[self.index];
-            if !lifecycle::usable(slot.core) {
-                return Err(slot.unavailable().into());
-            }
+            slot.usable(self.opening)?;
             (slot.registration.name, Arc::clone(&slot.reads))
         };
         read(&self.shared, permits, name, None, statements).await

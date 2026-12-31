@@ -641,9 +641,8 @@ async fn every_opening_has_a_number() {
     let store = &test.store;
     let first = ready(store, "alpha").await;
     assert_eq!(first.opening(), 1);
-    let handle = first.clone();
-    add(&handle, "alpha", "one").await.unwrap();
-    add(&handle, "alpha", "one").await.unwrap_err();
+    add(&first, "alpha", "one").await.unwrap();
+    add(&first, "alpha", "one").await.unwrap_err();
     assert_eq!(ready(store, "alpha").await.opening(), 1);
     let later = |number: u64| {
         until("it is opened again", move || {
@@ -656,14 +655,53 @@ async fn every_opening_has_a_number() {
     later(2).await;
     // After an uncertain write.
     test.faults.once(Fault::CommitUnheard);
+    let handle = ready(store, "alpha").await;
     let uncertain = add(&handle, "alpha", "three").await;
     assert!(matches!(uncertain, Err(store::WriteError::Uncertain(_))));
     store.namespace("alpha").reopen();
     later(3).await;
+    // The fence is gone, and the handle from before it is not good again.
+    let refused = add(&handle, "alpha", "four").await;
+    assert!(matches!(refused, Err(store::WriteError::Unavailable(_))));
     // Another database, that somebody has put there.
     test.break_database("alpha").await;
     choose(store, "alpha", Request::StartEmpty).await;
     later(4).await;
     assert_eq!(store.health().namespaces[0].openings, 4);
     assert_eq!(first.opening(), 1);
+}
+
+/// A service has read its rows, the database goes and comes back as another
+/// one, and nobody has noticed. What it writes, asks or begins with the handle
+/// from before is refused, so that nothing it remembers gets into a database
+/// that it has not read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handle_is_for_one_opening() {
+    let test = test_store(alpha());
+    let store = &test.store;
+    let kept = ready(store, "alpha").await;
+    add(&kept, "alpha", "one").await.unwrap();
+    test.break_database("alpha").await;
+    choose(store, "alpha", Request::StartEmpty).await;
+
+    let insert = || vec![sql!("INSERT INTO alpha__notes(body) VALUES ('two')")];
+    let refused = [
+        kept.write(insert()).await.map(drop).err(),
+        kept.submit(insert()).err(),
+        kept.transaction().await.map(drop).err(),
+    ];
+    for error in refused {
+        let Some(store::WriteError::Unavailable(error)) = error else {
+            panic!("{error:?}");
+        };
+        let reopened = store::Why::Waiting(store::Waiting::Reopening);
+        assert_eq!(error.why, reopened, "{error}");
+        assert!(error.detail.contains("ready()"), "{error}");
+    }
+    let read = kept.query(sql!("SELECT body FROM alpha__notes")).await;
+    assert!(matches!(read, Err(store::ReadError::Unavailable(_))));
+    let next = ready(store, "alpha").await;
+    assert_eq!(next.opening(), kept.opening() + 1);
+    assert!(bodies(&next, "alpha").await.is_empty());
+    add(&next, "alpha", "two").await.unwrap();
 }
