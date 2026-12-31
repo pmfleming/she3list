@@ -11,7 +11,7 @@ the compiler named in `rust-toolchain.toml` from rust-overlay, not from nixpkgs.
 | `../framework` | `daemon-framework` | `shelllist-protocol-js`, `local-build` (tools) |
 | `app` | `app-daemon` | `app-daemon` |
 | `bar` | `bar-daemon` | five session daemons, `bar-battery-helper`, `bar-location-daemon` |
-| `bt` | `bt-daemon` | `bt-daemon`, including its RSSI helper |
+| `bt` | `bt-daemon` | `bt-daemon`; `bt-rssi-helper`, a process of its own with `CAP_NET_ADMIN` |
 | `clip` | `clip-daemon` | `clip-daemon` |
 | `nm` | `nm-daemon` | `nm-daemon`, `nm-cast-policy` |
 | `storage` | `storage-daemon` | `storage-daemon` |

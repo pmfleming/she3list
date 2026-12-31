@@ -37,6 +37,17 @@ fixture uses the live state/event constructors (only epochs normalized).
 
 Rust Bluetooth policy and API daemon for Shelllist.
 
+Everything said on the socket and on D-Bus is a type in [`api/bt`](../../api/bt/src/lib.rs),
+which also says what a caller sees of a pairing, which events only D-Bus has, and how a message
+may change. `bt_daemon::run(config, stop)` is the whole daemon; `src/main.rs` is the program
+around it, and `src/config.rs` says which folders it uses. Bugs that callers can see and that
+are left for now have a test each in `src/daemon/tests/socket/known_bugs.rs`.
+
+| Process | Runs as | What is in it |
+|---|---|---|
+| `bt-daemon daemon` | the user, in the session | everything: BlueZ over D-Bus, the pairing agent, PipeWire (a thread), files over obexd, the headphone protocols, the socket and D-Bus |
+| `bt-rssi-helper` | the system user `bt-rssi-helper`, with `CAP_NET_ADMIN` and nothing else | the signal strength of connected devices, on the system bus. The daemon asks it and does without if it is not there |
+
 The project uses BlueZ (`bluetoothd`) as its system backend. It uses the official [`bluer`](https://github.com/bluez/bluer) Rust bindings and keeps `zbus` available for the session D-Bus API and BlueZ interfaces not covered by BlueR.
 
 ## Nix development environment
