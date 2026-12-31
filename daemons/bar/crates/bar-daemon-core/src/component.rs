@@ -1,107 +1,9 @@
 //! Process ownership. Wire payloads stay versioned by the shared bar-api registry.
-use crate::protocol::stream;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Component {
-    Bar,
-    Notifications,
-    Power,
-    Compositor,
-    Activity,
-}
-impl Component {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Bar => "bar-daemon",
-            Self::Notifications => "notification-daemon",
-            Self::Power => "power-daemon",
-            Self::Compositor => "compositor-daemon",
-            Self::Activity => "activity-daemon",
-        }
-    }
-    pub const fn bus_name(self) -> &'static str {
-        match self {
-            Self::Bar => "org.laufan.BarStatusDaemon",
-            Self::Notifications => "org.laufan.BarNotificationDaemon",
-            Self::Power => "org.laufan.BarPowerDaemon",
-            Self::Compositor => "org.laufan.BarCompositorDaemon",
-            Self::Activity => "org.laufan.BarActivityDaemon",
-        }
-    }
-    // The 4 MiB catalog budget counts decoded strings. JSON escaping can grow
-    // those strings sixfold; leave bounded room for fields and the outer record.
-    pub(crate) const fn request_bytes(self) -> usize {
-        if matches!(self, Self::Bar) {
-            32 * 1024 * 1024
-        } else {
-            1024 * 1024
-        }
-    }
-    pub(crate) fn stream_owner(name: &str) -> Option<Self> {
-        Some(match name {
-            stream::NOTIFICATIONS | stream::NOTIFICATION_ACTIVE => Self::Notifications,
-            stream::BATTERY
-            | stream::POWER_PROFILE
-            | stream::POWER_SLEEP
-            | stream::SLEEP_POLICY => Self::Power,
-            stream::WORKSPACES | stream::WORKAREA | stream::COMPOSITOR | stream::DISPLAY_POLICY => {
-                Self::Compositor
-            }
-            stream::ACTIVITY | stream::TIMEZONE => Self::Activity,
-            stream::THEME
-            | stream::MEDIA
-            | stream::AUDIO
-            | stream::BRIGHTNESS
-            | stream::OSD_HARDWARE
-            | stream::UPDATES => Self::Bar,
-            _ => return None,
-        })
-    }
-    pub(crate) fn owns_stream(self, name: &str) -> bool {
-        Self::stream_owner(name) == Some(self)
-    }
-    /// The owner of every method except `bar.snapshot`, which each owner serves.
-    pub(crate) fn method_owner(name: &str) -> Self {
-        let any = |prefixes: &[&str]| prefixes.iter().any(|prefix| name.starts_with(prefix));
-        if any(&["notifications."]) {
-            Self::Notifications
-        } else if any(&["battery.", "powerProfile.", "powerSleep."]) {
-            Self::Power
-        } else if any(&[
-            "workspace.",
-            "displayPolicy.",
-            "displayFocus.",
-            "displayLayout.",
-            "displayProfiles.",
-        ]) {
-            Self::Compositor
-        } else if any(&["agenda.", "activity.", "locations.", "location.", "todos."]) {
-            Self::Activity
-        } else {
-            Self::Bar
-        }
-    }
-    pub(crate) fn owns_method(self, name: &str) -> bool {
-        name == "bar.snapshot" || Self::method_owner(name) == self
-    }
-    pub(crate) fn streams(self) -> Vec<&'static str> {
-        crate::protocol::STREAMS
-            .iter()
-            .copied()
-            .filter(|s| self.owns_stream(s))
-            .collect()
-    }
-}
+pub use bar_api::Component;
 
 /// Generate the frontend's process ownership table from the live Rust registry.
 pub fn routing_javascript() -> String {
-    let components = [
-        Component::Bar,
-        Component::Notifications,
-        Component::Power,
-        Component::Compositor,
-        Component::Activity,
-    ];
+    let components = Component::ALL;
     let mut streams = serde_json::Map::new();
     for component in components {
         streams.insert(
@@ -109,18 +11,11 @@ pub fn routing_javascript() -> String {
             serde_json::json!(component.streams()),
         );
     }
-    let projection_owners: serde_json::Map<String, serde_json::Value> = crate::protocol::STREAMS
-        .iter()
+    let projection_owners: serde_json::Map<String, serde_json::Value> = bar_api::stream::all()
         .map(|stream| {
-            let spec =
-                crate::protocol::read_wire::stream_spec(stream).expect("registered projection");
             (
-                spec.snapshot_key.into(),
-                serde_json::json!(
-                    Component::stream_owner(stream)
-                        .expect("registered owner")
-                        .name()
-                ),
+                stream.snapshot_key.into(),
+                serde_json::json!(stream.component.name()),
             )
         })
         .collect();

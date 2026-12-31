@@ -8,6 +8,7 @@ use crate::{
     protocol,
     state::StateStore,
 };
+use bar_api::{SnapshotParams, status, stream};
 use serde_json::Value;
 
 macro_rules! request {
@@ -17,6 +18,17 @@ macro_rules! request {
             Err(response) => return response,
         }
     };
+}
+
+/// Serves a method that a module of `bar-api` declares.
+macro_rules! answer {
+    ($module:path, $handler:expr, $method:expr, $params:expr) => {{
+        use $module as module;
+        match module::Request::decode($method, $params) {
+            Ok(request) => protocol::answer(request.dispatch($handler, None).await),
+            Err(error) => protocol::refuse($method, error),
+        }
+    }};
 }
 
 mod activity;
@@ -36,8 +48,7 @@ use self::{
 
 #[cfg(test)]
 pub(crate) const BUS_NAME: &str = "org.laufan.BarStatusDaemon";
-pub(crate) const OBJECT_PATH: &str = "/org/laufan/BarDaemon";
-pub(crate) const INTERFACE: &str = "org.laufan.BarDaemon2";
+pub(crate) use bar_api::{INTERFACE, OBJECT_PATH};
 
 pub(crate) struct ApiService {
     state: StateStore,
@@ -97,46 +108,47 @@ impl ApiService {
         let snapshot_requests_total =
             REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let started = std::time::Instant::now();
-        let result = match params.get("streams") {
-            Some(streams) => self.project_snapshot(streams).await,
-            None => {
-                self.project_snapshot(&serde_json::json!(self.state.owned_streams()))
-                    .await
-            }
-        };
-        tracing::debug!(snapshot_requests_total, streams = ?params.get("streams"), latency_us = started.elapsed().as_micros() as u64,
-            payload_bytes = result.to_string().len(), "bar snapshot request");
+        let streams = serde_json::from_value(params).map(|params: SnapshotParams| params.streams);
+        let result = match &streams {
+            Ok(streams) => self.project_snapshot(streams.as_deref()).await,
+            Err(_) => None,
+        }
+        .unwrap_or_else(|| {
+            bar_api::replies::error(
+                bar_api::replies::ErrorCode::ValidationError,
+                bar_api::snapshot::INVALID_STREAMS,
+            )
+        });
+        tracing::debug!(
+            snapshot_requests_total,
+            ?streams,
+            latency_us = started.elapsed().as_micros() as u64,
+            payload_bytes = result.to_string().len(),
+            "bar snapshot request"
+        );
         result
     }
 
-    async fn project_snapshot(&self, streams: &Value) -> Value {
-        let streams = <Vec<&str> as serde::Deserialize>::deserialize(streams);
-        let Some(streams) = streams.ok().and_then(|streams| {
-            streams
-                .into_iter()
-                .map(|name| {
-                    if self.state.owns_stream(name) {
-                        protocol::read_wire::stream_spec(name)
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Option<Vec<_>>>()
-        }) else {
-            return error(
-                "validation-error",
-                "streams must be a list of registered bar streams",
-            );
+    /// `None` for a stream that this daemon does not have.
+    async fn project_snapshot(&self, streams: Option<&[String]>) -> Option<Value> {
+        let streams: Vec<_> = match streams {
+            Some(names) => {
+                let owned = |name: &&String| self.state.owns_stream(name);
+                let find = |name| Some(name).filter(owned).and_then(|name| stream::find(name));
+                names.iter().map(find).collect::<Option<_>>()?
+            }
+            None => {
+                let owned = |stream: &&stream::Stream| self.state.owns_stream(stream.name);
+                stream::all().filter(owned).collect()
+            }
         };
-        self.state
-            .read(|snapshot| {
-                let projection: serde_json::Map<String, Value> = streams
-                    .iter()
-                    .map(|stream| (stream.snapshot_key.into(), stream.project(snapshot)))
-                    .collect();
-                success(serde_json::json!({"snapshot": projection}))
-            })
-            .await
+        let project = |snapshot: &_| {
+            let states = streams.iter();
+            bar_api::snapshot::reply(
+                states.map(|stream| (*stream, protocol::read_wire::project(stream, snapshot))),
+            )
+        };
+        Some(self.state.read(project).await)
     }
 
     async fn theme(&self, method: &str, params: Value) -> Value {
@@ -201,8 +213,10 @@ impl ApiService {
 
     async fn route_bar(&self, method: &str, params: Value) -> Value {
         match method {
+            method if status::Method::parse(method).is_some() => {
+                answer!(status, &self.effects, method, params)
+            }
             "theme.configure" | "theme.resolve" => self.theme(method, params).await,
-            "media.operation" => self.effects.media_operation(params).await,
             method if protocol::audio_wire::Method::parse(method).is_some() => {
                 audio::dispatch(self, method, params).await
             }

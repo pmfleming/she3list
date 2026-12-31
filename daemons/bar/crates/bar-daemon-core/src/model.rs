@@ -3,12 +3,16 @@ use serde::{Deserialize, Serialize};
 use crate::activity::notifications::model::{NotificationActiveState, NotificationState};
 
 pub(crate) use crate::activity::model::ActivityState;
+pub(crate) use bar_api::status::media::{
+    MediaContentType, MediaContentTypeSource, MediaControlMode, MediaPlayer, MediaSource,
+    MediaSourceService, MediaState,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BarSnapshot {
     // Carried with cloned snapshots, but added to each wire projection only.
     #[serde(skip)]
-    pub publications: std::collections::BTreeMap<String, crate::state::publication::Publication>,
+    pub publications: std::collections::BTreeMap<String, bar_api::Publication>,
     #[serde(default)]
     pub theme: crate::theme::ThemeRoles,
     pub activity: ActivityState,
@@ -422,101 +426,6 @@ pub(crate) struct BrightnessState {
 }
 
 pub(crate) use bar_native_api::AudioState;
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct MediaState {
-    pub available: bool,
-    pub active_player: Option<String>,
-    #[serde(default)]
-    pub pinned_player: Option<String>,
-    pub players: Vec<MediaPlayer>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum MediaControlMode {
-    #[default]
-    Automatic,
-    Tracks,
-    Seek,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum MediaContentType {
-    #[default]
-    Unknown,
-    Music,
-    Podcast,
-    Audiobook,
-    Video,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum MediaContentTypeSource {
-    #[default]
-    Unknown,
-    Mpris,
-    Url,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum MediaSourceService {
-    Youtube,
-    Vimeo,
-    Soundcloud,
-    Spotify,
-    Pocketcasts,
-    Audible,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct MediaSource {
-    pub url: String,
-    pub service: Option<MediaSourceService>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct MediaPlayer {
-    pub id: String,
-    // Internal owner binding; never replace the public MPRIS service ID.
-    #[serde(skip)]
-    pub owner: String,
-    /// Only fields filled by the optional fallback, never MPRIS-owned values.
-    #[serde(default)]
-    pub metadata_sources: std::collections::BTreeMap<String, String>,
-    pub identity: String,
-    pub desktop_entry: String,
-    #[serde(default)]
-    pub content_type: MediaContentType,
-    #[serde(default)]
-    pub content_type_source: MediaContentTypeSource,
-    #[serde(default)]
-    pub source: Option<MediaSource>,
-    #[serde(default)]
-    pub control_mode: MediaControlMode,
-    pub playback_status: String,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    pub art_url: String,
-    pub length_us: u64,
-    pub position_us: u64,
-    pub position_observed_at_unix_ms: u64,
-    pub playback_rate: f64,
-    #[serde(default)]
-    pub can_raise: bool,
-    pub can_control: bool,
-    pub can_play: bool,
-    pub can_pause: bool,
-    #[serde(default)]
-    pub can_seek: bool,
-    pub can_next: bool,
-    pub can_previous: bool,
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct WorkspaceState {

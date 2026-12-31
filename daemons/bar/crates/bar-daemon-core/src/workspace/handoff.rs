@@ -65,7 +65,7 @@ impl Handoff {
             token: format!(
                 "{}handoff-{}",
                 super::PIN_PREFIX,
-                crate::state::publication::Publication::new().epoch
+                crate::state::publication::epoch()
             ),
             process_start: process_start(request.window.pid)?,
             excluded,

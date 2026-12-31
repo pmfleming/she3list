@@ -8,9 +8,19 @@ use crate::{
         self, DeltaRequest, EnabledRequest, PercentRequest, ProfileActionRequest, ProfileRequest,
     },
     protocol::display_wire::{self, Failure as DisplayFailure},
-    protocol::session_controls::{self, ErrorCode, MediaRequest, WorkspaceRequest},
+    protocol::{
+        Refusal,
+        session_controls::{self, WorkspaceRequest},
+    },
     state::StateStore,
     updates,
+};
+use bar_api::{
+    replies::ErrorCode,
+    status::{
+        self,
+        media::{MediaRequest, Operation, operation},
+    },
 };
 use serde_json::Value;
 
@@ -129,50 +139,6 @@ impl DesktopEffects {
             .await
             .map_err(|message| super::error("audio-operation-failed", message))
     }
-    pub(super) async fn media_operation(&self, params: Value) -> Value {
-        let request = request!(params, MediaRequest, "media.operation");
-        let policy_result = match request.operation.as_str() {
-            "cycle" => Some(self.media.cycle(&self.state).await),
-            "automatic" => Some(self.media.select(&self.state, None).await),
-            "select" => {
-                let Some(id) = request.player_id.as_deref() else {
-                    return ErrorCode::Validation.reply("media.select requires player_id");
-                };
-                Some(self.media.select(&self.state, Some(id)).await)
-            }
-            "set-mode" => {
-                let (Some(id), Some(mode)) = (request.player_id.as_deref(), request.mode) else {
-                    return ErrorCode::Validation
-                        .reply("media.set-mode requires player_id and mode");
-                };
-                Some(self.media.set_mode(&self.state, id, mode).await)
-            }
-            _ => None,
-        };
-        if let Some(result) = policy_result {
-            return session_controls::preference(&request.operation, result);
-        }
-        let player_id = match request.player_id {
-            Some(player_id) => Some(player_id),
-            None => self.state.read(|s| s.media.active_player.clone()).await,
-        };
-        if request.operation == "seek" {
-            let Some(offset_seconds) = request.offset_seconds else {
-                return ErrorCode::Validation.reply("media.seek requires offset_seconds");
-            };
-            return session_controls::seek(
-                &request.operation,
-                offset_seconds,
-                self.media.seek(player_id.as_deref(), offset_seconds).await,
-            );
-        }
-        session_controls::playback(
-            &request.operation,
-            self.media
-                .operation(player_id.as_deref(), &request.operation)
-                .await,
-        )
-    }
     pub(super) async fn focus_workspace(&self, params: Value) -> Value {
         let request = request!(params, WorkspaceRequest, "workspace.focus");
         session_controls::workspace(
@@ -181,5 +147,51 @@ impl DesktopEffects {
                 .focus_workspace(request.workspace_id, request.on_current_monitor)
                 .await,
         )
+    }
+}
+
+impl status::Handler for DesktopEffects {
+    type Error = Refusal;
+
+    async fn media_operation(
+        &self,
+        request: MediaRequest,
+        _: Option<String>,
+    ) -> Result<Operation, Refusal> {
+        let invalid = |message| Refusal::new(ErrorCode::ValidationError, message);
+        let name = request.operation.as_str();
+        let preference = match name {
+            operation::CYCLE => Some(self.media.cycle(&self.state).await),
+            operation::AUTOMATIC => Some(self.media.select(&self.state, None).await),
+            operation::SELECT => {
+                let Some(id) = request.player_id.as_deref() else {
+                    return Err(invalid("media.select requires player_id"));
+                };
+                Some(self.media.select(&self.state, Some(id)).await)
+            }
+            operation::SET_MODE => {
+                let (Some(id), Some(mode)) = (request.player_id.as_deref(), request.mode) else {
+                    return Err(invalid("media.set-mode requires player_id and mode"));
+                };
+                Some(self.media.set_mode(&self.state, id, mode).await)
+            }
+            _ => None,
+        };
+        if let Some(result) = preference {
+            return session_controls::preference(name, result);
+        }
+        let player_id = match request.player_id {
+            Some(player_id) => Some(player_id),
+            None => self.state.read(|s| s.media.active_player.clone()).await,
+        };
+        let player_id = player_id.as_deref();
+        if name == operation::SEEK {
+            let Some(offset) = request.offset_seconds else {
+                return Err(invalid("media.seek requires offset_seconds"));
+            };
+            let result = self.media.seek(player_id, offset).await;
+            return session_controls::playback(name, Some(offset), result);
+        }
+        session_controls::playback(name, None, self.media.operation(player_id, name).await)
     }
 }

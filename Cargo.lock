@@ -824,6 +824,7 @@ name = "bar-daemon-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bar-api",
  "bar-battery-helper",
  "bar-battery-helper-api",
  "bar-location-api",

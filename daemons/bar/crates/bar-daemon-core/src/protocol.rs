@@ -68,16 +68,45 @@ pub async fn query_contract_fixture() -> Value {
     crate::state::publication::normalize(query_fixtures::fixture().await)
 }
 
-/// Stable protocol family name.
-pub const NAME: &str = "bar-api";
-/// Current protocol contract version.
-pub const VERSION: u8 = shelllist_daemon_core::CONTRACT_VERSION as u8;
-
-const API: shelllist_daemon_core::ApiIdentity =
-    shelllist_daemon_core::ApiIdentity::new(NAME, VERSION as u32);
+use bar_api::{API, CallError, method_entry, replies::ErrorCode};
+pub use bar_api::{NAME, STREAMS, VERSION, stream};
 
 pub(crate) fn success(data: Value) -> Value {
     shelllist_daemon_core::success(API, data)
+}
+
+/// Why a method was refused.
+pub(crate) struct Refusal {
+    code: ErrorCode,
+    message: String,
+}
+
+impl Refusal {
+    pub(crate) fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+/// The answer to a method that `bar-api` declares.
+pub(crate) fn answer(result: Result<impl serde::Serialize, Refusal>) -> Value {
+    match result {
+        Ok(reply) => bar_api::replies::success(reply),
+        Err(refusal) => bar_api::replies::error(refusal.code, refusal.message),
+    }
+}
+
+/// The answer to a call that is no request of `bar-api`.
+pub(crate) fn refuse(method: &str, error: CallError) -> Value {
+    match error {
+        CallError::UnknownMethod => unsupported_method(method),
+        CallError::Params(error) => bar_api::replies::error(
+            ErrorCode::ValidationError,
+            format!("{method} parameters are invalid: {error}"),
+        ),
+    }
 }
 
 /// Serialize typed wire DTOs at the protocol boundary, not in transport handlers.
@@ -130,45 +159,6 @@ pub(crate) fn unsupported_method(method: &str) -> Value {
         "unsupported-method",
         format!("Unsupported bar-api method: {method}"),
     )
-}
-
-/// Event stream names accepted by subscriptions.
-pub mod stream {
-    /// Complete Material Tonal Spot role-to-hex map changed.
-    pub const THEME: &str = "theme.changed";
-    /// Activity summary changed.
-    pub const ACTIVITY: &str = "activity.changed";
-    /// Workspace state changed.
-    pub const WORKSPACES: &str = "workspaces.changed";
-    pub const WORKAREA: &str = "workarea.changed";
-    /// Observed compositor preferences or their availability changed.
-    pub const COMPOSITOR: &str = "compositor.changed";
-    /// Media player state changed.
-    pub const MEDIA: &str = "media.changed";
-    /// Audio state changed.
-    pub const AUDIO: &str = "audio.changed";
-    /// Backlight state changed.
-    pub const BRIGHTNESS: &str = "brightness.changed";
-    /// Battery state changed.
-    pub const BATTERY: &str = "battery.changed";
-    /// Power profile state changed.
-    pub const POWER_PROFILE: &str = "power-profile.changed";
-    /// Sleep capability or inhibitor state changed.
-    pub const POWER_SLEEP: &str = "power-sleep.changed";
-    /// Automatic sleep profiles or their runtime status changed.
-    pub const SLEEP_POLICY: &str = "sleep-policy.changed";
-    /// Laptop display preference or docking recovery status changed.
-    pub const DISPLAY_POLICY: &str = "display-policy.changed";
-    /// Keyboard LED, keyboard backlight, or privacy hardware state changed.
-    pub const OSD_HARDWARE: &str = "osd-hardware.changed";
-    /// Notification summary changed.
-    pub const NOTIFICATIONS: &str = "notifications.changed";
-    /// Active notification collection changed.
-    pub const NOTIFICATION_ACTIVE: &str = "notifications.active.changed";
-    /// Update readiness changed.
-    pub const UPDATES: &str = "updates.changed";
-    /// System timezone changed.
-    pub const TIMEZONE: &str = "timezone.changed";
 }
 
 /// Complete ordered method registry for protocol version 1.
@@ -273,8 +263,6 @@ pub const METHODS: &[&str] = &[
     "updates.readLog",
     "updates.runAction",
 ];
-/// Complete ordered event-stream registry for protocol version 1.
-pub const STREAMS: &[&str] = &read_wire::STREAM_NAMES;
 
 /// Only declared policies participate in deadline enforcement during migration.
 pub(crate) fn method_policy(name: &str) -> Option<shelllist_daemon_core::MethodPolicy> {
@@ -316,7 +304,7 @@ pub fn registry() -> Value {
             { "name": "search.release", "params": {"owner":"result-store-1"}, "result":"owner" },
             control_wire::contract::<crate::theme::ThemeRequest, crate::theme::ThemeRoles>("theme.configure", "theme", json!({"seed":"#6750a4", "dark":false})),
             control_wire::contract::<crate::theme::ThemeRequest, crate::theme::ThemeRoles>("theme.resolve", "theme", json!({"seed":"#6750a4", "dark":false})),
-            { "name": "bar.snapshot", "params": {}, "optional_params": { "streams": "registered stream names; omitted means full snapshot" }, "result": "snapshot" },
+            method_entry("bar.snapshot"),
             { "name": "activity.queryRange", "params": { "from_unix_ms": 1767225600000_i64, "to_unix_ms": 1769904000000_i64 }, "result": "activity_range" },
             { "name": "activity.refresh", "params": {}, "result": "activity" },
             { "name": "agenda.list", "params": {"query":"", "day":null, "cursor":null, "limit":100}, "result":"items,next_cursor,catalog_revision,today,timezone" },
@@ -346,7 +334,7 @@ pub fn registry() -> Value {
             crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Placement>("workspace.placement.apply"),
             crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Lease>("workspace.lease.release"),
             crate::workspace::contract::<shelllist_daemon_core::workspace_wire::Lookup>("workspace.operation.get"),
-            { "name": "media.operation", "params": { "operation": "play-pause", "player_id": null, "offset_seconds": null, "mode": null }, "result": "operation" },
+            method_entry("media.operation"),
             audio_wire::Method::Adjust.registry_entry(),
             audio_wire::Method::SetMuted.registry_entry(),
             audio_wire::Method::SetInputMuted.registry_entry(),
@@ -435,32 +423,11 @@ fn stream_metadata(name: &str) -> Value {
         >()),
         _ => None,
     };
-    let mut projection = schema.map_or_else(
-        || json!({"type":"object", "properties":{"available":{"type":"boolean"}}, "required":["available"]}),
-        |schema| schema["result_schema"].clone(),
-    );
-    projection["properties"]["_publication"] = shelllist_daemon_core::method_schemas::<
-        Value,
-        crate::state::publication::Publication,
-    >()["result_schema"]
-        .clone();
-    projection["required"]
-        .as_array_mut()
-        .expect("projection required fields")
-        .push(json!("_publication"));
-    let gap = shelllist_daemon_core::method_schemas::<Value, shelllist_daemon_core::wire::Gap>();
-    let events = json!([
-        {"name":"subscribed", "data_schema":projection},
-        {"name":"changed", "data_schema":projection},
-        {"name":"gap", "data_schema":gap["result_schema"]}
-    ]);
-    json!({
-        "name": name,
-        "events": events,
-        "delivery": crate::state::StateStore::stream_semantics(name),
-        "initial": "snapshot-under-commit-lock",
-        "recovery": {"method": "bar.snapshot", "params": {"streams": [name]}}
-    })
+    let stream = stream::find(name).expect("registered stream");
+    bar_api::events::registry(
+        stream,
+        schema.map(|mut schema| schema["result_schema"].take()),
+    )
 }
 
 #[cfg(test)]
