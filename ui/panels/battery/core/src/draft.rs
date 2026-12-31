@@ -3,7 +3,7 @@
 //! is saved.
 
 use crate::clock::between;
-use crate::idle::{Hand, MOST, Pair, Step, moved, pair, span, stepped, total, typed};
+use crate::idle::{Hand, MOST, Pair, Step, is_soon, moved, pair, span, stepped, total, typed};
 use crate::levels::{
     Line, Rule, level_rule, level_within, limits_rule, resume_within, stop_within,
 };
@@ -517,7 +517,8 @@ impl Model {
             },
             Some(Draft::Idle(draft)) => {
                 let pair = draft.pair;
-                if pair.suspend > MOST || pair.more > MOST {
+                let late = !is_soon(pair) && draft.pair != draft.before && !self.cannot_hibernate();
+                if pair.suspend > MOST || pair.more > MOST || late {
                     Some(Rule::SevenDays)
                 } else if pair.suspend < 0 || pair.more < 0 {
                     Some(Rule::Order)

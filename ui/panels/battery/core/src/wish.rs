@@ -1,10 +1,11 @@
 //! What the owner wants: why it cannot be done now, or what is asked for it.
 
 use crate::charge::Zone;
+use crate::idle::{MOST, is_soon, pair};
 use crate::levels::{levels_fit, limits_rule, reserve_fits};
 use crate::model::{Count, Kind, Model, Trouble, kind};
 use crate::news::Turn;
-use crate::seam::{Can, Mode, Now, Rest, Tune, Tunes, Want};
+use crate::seam::{Can, Idle, Mode, Now, Rest, Span, Tune, Tunes, Want};
 use crate::show::{Failure, Why, Wish, Word};
 
 /// How a switch of the hardware stands.
@@ -281,7 +282,7 @@ impl Model {
                     Some(Why::NoIdle)
                 } else if self.is_busy(Kind::Idle) {
                     Some(Why::Saving)
-                } else if !fits(&idle.battery) || !fits(&idle.plugged) {
+                } else if !self.fits(idle) {
                     Some(Why::NoNumber)
                 } else {
                     None
@@ -321,6 +322,23 @@ impl Model {
             }
             Want::Past | Want::Used(_) => None,
         }
+    }
+
+    /// Does the computer hibernate within seven days with these times, or not at all? What
+    /// the daemon has already may stay as it is.
+    fn fits(&self, idle: &Idle) -> bool {
+        if !can_be(&idle.battery) || !can_be(&idle.plugged) {
+            return false;
+        }
+        if self.cannot_hibernate() {
+            return true;
+        }
+        let (mut battery, mut plugged) = (false, false);
+        if let Some(told) = &self.idle {
+            battery = told.battery == idle.battery;
+            plugged = told.plugged == idle.plugged;
+        }
+        (battery || is_soon(pair(&idle.battery))) && (plugged || is_soon(pair(&idle.plugged)))
     }
 
     /// Why the mode cannot be switched.
@@ -508,7 +526,7 @@ impl Model {
     }
 }
 
-/// Is no time longer than seven days?
-fn fits(span: &crate::seam::Span) -> bool {
-    span.suspend as i64 <= crate::idle::MOST && span.more as i64 <= crate::idle::MOST
+/// Can the daemon take these times?
+fn can_be(span: &Span) -> bool {
+    span.suspend as i64 <= MOST && span.more as i64 <= MOST
 }

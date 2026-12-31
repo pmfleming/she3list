@@ -14,7 +14,7 @@ mod common;
 use battery_core::charge::{Mile, Zone};
 use battery_core::clock::{HOUR, MINUTE};
 use battery_core::draft::{Draft, Key};
-use battery_core::idle::{Hand, MOST, Pair, STEPS, moved, span, total};
+use battery_core::idle::{Hand, MOST, Pair, STEPS, moved, pair, span, total};
 use battery_core::levels::{Line, levels_fit, reserve_fits};
 use battery_core::model::{ANSWER_MS, GONE_MS, Kind, Model, Page, Row, SHOW_MS, WORK_MS, kind};
 use battery_core::news::Turn;
@@ -231,6 +231,10 @@ fn some_told() -> impl Strategy<Value = Told> {
 fn some_span() -> impl Strategy<Value = Span> {
     let minutes = || prop_oneof![one(&STEPS), Just(0u32), 1..11_000u32];
     (minutes(), minutes()).prop_map(|(suspend, more)| Span { suspend, more })
+}
+
+fn some_time() -> impl Strategy<Value = i64> {
+    prop_oneof![0..800i64, 0..=MOST, Just(MOST)]
 }
 
 fn some_past() -> impl Strategy<Value = Vec<Point>> {
@@ -680,8 +684,12 @@ fn may_be_asked(m: &Model, want: &Want) -> Result<(), TestCaseError> {
         Want::Reserve(reserve) => prop_assert!(reserve_fits(reserve)),
         // battery.idle.valid
         Want::Idle(idle) => {
-            for span in [idle.battery, idle.plugged] {
+            let told = m.idle.unwrap();
+            for (span, told) in [(idle.battery, told.battery), (idle.plugged, told.plugged)] {
                 prop_assert!(i64::from(span.suspend) <= MOST && i64::from(span.more) <= MOST);
+                // What the daemon has may stay as it is.
+                let long = total(pair(&span)) > MOST && !m.cannot_hibernate();
+                prop_assert!(!long || span == told, "{span:?}");
             }
         }
         _ => {}
@@ -786,9 +794,9 @@ proptest! {
     /// `battery.idle.back`, `battery.idle.valid`
     #[test]
     fn a_handle_goes_out_and_back(
-        suspend in 0..800i64,
-        more in 0..800i64,
-        way in proptest::collection::vec(0..900i64, 0..8),
+        suspend in some_time(),
+        more in some_time(),
+        way in proptest::collection::vec(prop_oneof![0..900i64, 0..12_000i64], 0..8),
         first in any::<bool>(),
     ) {
         let from = Pair { suspend, more };
@@ -797,10 +805,12 @@ proptest! {
             let pair = moved(from, hand, to);
             let times = span(pair).unwrap();
             prop_assert!(total(pair) == 0 || total(pair) > i64::from(times.suspend));
+            prop_assert!(total(pair) <= MOST || pair == from, "{pair:?}");
             if hand == Hand::Hibernate {
                 prop_assert_eq!(pair.suspend, suspend);
             } else if suspend > 0 && more > 0 && pair.suspend > 0 {
-                prop_assert_eq!(total(pair), suspend + more, "the other one stands");
+                let whole = suspend + more;
+                prop_assert!(total(pair) == whole.min(MOST) || pair == from, "the other one stands");
             }
         }
         let home = match hand {

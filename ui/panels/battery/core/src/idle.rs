@@ -4,6 +4,7 @@
 //! from the last key on, while [`Span::more`] counts from the first: the daemon wants it
 //! so, for the lid needs that time even if the computer never suspends by itself.
 
+use crate::clock::within;
 use crate::seam::Span;
 
 /// The times a handle goes to, in minutes. After the last one comes never.
@@ -53,7 +54,13 @@ pub fn pair(span: &Span) -> Pair {
     }
 }
 
-/// The times of a pair, if it is allowed.
+/// Does it hibernate within seven days from the last key? The daemon takes each of the two
+/// times by itself, so what it tells may well be longer.
+pub fn is_soon(pair: Pair) -> bool {
+    total(pair) <= MOST
+}
+
+/// The times of a pair, if the daemon takes them.
 pub fn span(pair: Pair) -> Option<Span> {
     if pair.suspend < 0 || pair.more < 0 || pair.suspend > MOST || pair.more > MOST {
         return None;
@@ -122,9 +129,19 @@ pub fn previous(time: i64) -> Option<i64> {
 
 /// The pair after a handle was moved to a time; 0 is never. `from` is the pair as it was
 /// when the handle was taken: a handle that is moved out and back in one go leaves the
-/// other one where it was.
+/// other one where it was. No handle goes beyond [`MOST`], and the second one is not pushed
+/// there either.
 pub fn moved(from: Pair, hand: Hand, to: i64) -> Pair {
-    let whole = total(from);
+    let stands = match hand {
+        Hand::Suspend => from.suspend,
+        Hand::Hibernate if from.suspend > 0 => total(from),
+        Hand::Hibernate => from.more,
+    };
+    if to == stands && from.more >= 0 {
+        return from;
+    }
+    let to = within(to, 0, MOST);
+    let whole = within(total(from), 0, MOST);
     match hand {
         Hand::Suspend => {
             if to <= 0 {
@@ -132,7 +149,7 @@ pub fn moved(from: Pair, hand: Hand, to: i64) -> Pair {
                 return Pair { suspend: 0, more };
             }
             if whole <= 0 {
-                let more = if from.more < 0 { 0 } else { from.more };
+                let more = within(from.more, 0, MOST.saturating_sub(to));
                 return Pair { suspend: to, more };
             }
             let mut near = to;
@@ -164,7 +181,7 @@ pub fn moved(from: Pair, hand: Hand, to: i64) -> Pair {
             if from.suspend <= 0 {
                 return Pair {
                     suspend: 0,
-                    more: if to < 0 { 0 } else { to },
+                    more: to,
                 };
             }
             if to <= 0 {
@@ -177,8 +194,12 @@ pub fn moved(from: Pair, hand: Hand, to: i64) -> Pair {
             if to <= from.suspend {
                 near = match next(from.suspend) {
                     Some(step) => step,
-                    None => from.suspend.saturating_add(60),
+                    None => within(from.suspend.saturating_add(60), 0, MOST),
                 };
+            }
+            if near <= from.suspend {
+                // There is no time left for it.
+                near = from.suspend;
             }
             Pair {
                 suspend: from.suspend,

@@ -1025,3 +1025,48 @@ fn what_was_begun_is_not_done_before_the_answer() {
     let turn = m.hear(after(ANSWER_MS * 11), News::Told(told));
     assert_eq!(turn.says, Some(Word::Done(lock)));
 }
+
+/// `battery.idle.valid`: from the last key on, not from suspending.
+#[test]
+fn it_does_not_hibernate_after_more_than_seven_days() {
+    let mut told = told();
+    let days = |suspend, more| Span { suspend, more };
+    told.idle.as_mut().unwrap().battery = days(720, 60);
+    let mut m = panel_of(told.clone());
+    m.hold_idle(false, Hand::Hibernate);
+    typed(&mut m, "10800");
+    assert_eq!(m.rule(), Some(Rule::SevenDays));
+    m.key(Key::Back, false);
+    typed(&mut m, "1");
+    // 1081 minutes.
+    m.put_back();
+    typed(&mut m, "10080");
+    assert_eq!((m.rule(), m.draft_want().is_some()), (None, true));
+    let long = Wish::Idle(Idle {
+        battery: days(720, 10_000),
+        ..idle()
+    });
+    assert_eq!(m.why(long), Some(Why::NoNumber));
+    // There is no time left after the first one.
+    told.idle.as_mut().unwrap().battery = days(10_080, 0);
+    let mut m = panel_of(told.clone());
+    m.hold_idle(false, Hand::Hibernate);
+    m.drag_idle(720);
+    assert!(!m.is_changed());
+    // The daemon takes each time by itself. What it has is shown and does not stand in
+    // the way of something else.
+    told.idle.as_mut().unwrap().battery = days(10_080, 10_080);
+    let mut m = panel_of(told.clone());
+    let lid = Idle {
+        lid: Lid::Lock,
+        ..told.idle.unwrap()
+    };
+    assert_eq!(m.why(Wish::Idle(lid)), None);
+    m.hold_idle(false, Hand::Suspend);
+    assert_eq!(m.rule(), None);
+    m.drag_idle(720);
+    let Some(Want::Idle(idle)) = m.draft_want() else {
+        panic!("times")
+    };
+    assert_eq!(idle.battery, days(720, 9_360));
+}
