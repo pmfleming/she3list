@@ -242,7 +242,15 @@ const WEEK: &str = week!("minutes");
 const WEEK_OF_SECONDS: &str = week!("seconds=20");
 
 /// What the design does not have.
-const OTHERS: [Scene; 12] = [
+const OTHERS: [Scene; 14] = [
+    (
+        "waybends",
+        BATTERY,
+        Sheet::First,
+        "charge=57 plugged flow=27300 bends mode=balanced \
+         past=-9:83,-6.4:44;-2.2:43,-0.6:29,0:57",
+    ),
+    ("waysaves", BATTERY, Sheet::First, "bends"),
     ("pastunknown", BATTERY, Sheet::First, "no-history"),
     ("strongestunknown", BATTERY, Sheet::First, "no-strongest"),
     // Seven days in use as the daemon keeps them: a point each minute of the last day, and

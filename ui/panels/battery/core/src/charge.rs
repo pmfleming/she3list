@@ -1,11 +1,11 @@
 //! The charge: what the battery is doing, when that ends, and what it passes on the way.
 //!
-//! The daemon foretells one end. Everything ahead is a part of the way there, straight
-//! on; no forecast is made here.
+//! The daemon foretells the end and the way there. Everything ahead lies on that way, which
+//! is straight between the points that are told; no forecast is made here.
 
 use crate::clock::{MINUTE, share, within};
 use crate::model::Model;
-use crate::seam::{Battery, Does, Mode, Outlook, Reserve};
+use crate::seam::{Battery, Bend, Does, Mode, Outlook, Reserve};
 
 /// A reading is old after so long.
 pub const OLD: i64 = 180_000;
@@ -105,6 +105,22 @@ fn end_of(battery: &Battery) -> Option<(u32, i64)> {
         }
         _ => None,
     }
+}
+
+/// When a point of the way is reached.
+fn moment(battery: &Battery, step: &Bend) -> i64 {
+    let way = (step.seconds as i64).saturating_mul(1000);
+    battery.read.saturating_add(way)
+}
+
+/// Is `here` between these two, or one of them?
+fn between_both(here: i64, one: i64, other: i64) -> bool {
+    let (low, high) = if one < other {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    here >= low && here <= high
 }
 
 impl Model {
@@ -242,19 +258,49 @@ impl Model {
         let (Some(battery), Some((target, at))) = (&self.battery, self.end()) else {
             return None;
         };
-        let (from, to, here) = (battery.percent as i64, target as i64, percent as i64);
-        let (low, high) = if from < to { (from, to) } else { (to, from) };
-        if from == to || here < low || here > high || here == from {
+        let here = percent as i64;
+        let (mut from, mut begins) = (battery.percent as i64, battery.read);
+        if !between_both(here, from, target as i64) || here == from {
             return None;
         }
-        let way = at.saturating_sub(battery.read);
-        let part = share(way, here.saturating_sub(from), to.saturating_sub(from));
-        let when = battery.read.saturating_add(part);
+        // The piece of the way on which it is.
+        let (mut to, mut ends) = (target as i64, at);
+        let mut i = 0;
+        while let Some(step) = battery.way.get(i) {
+            let (percent, moment) = (step.percent as i64, moment(battery, step));
+            if between_both(here, from, percent) {
+                (to, ends) = (percent, moment);
+                break;
+            }
+            (from, begins) = (percent, moment);
+            i = i.saturating_add(1);
+        }
+        let long = ends.saturating_sub(begins);
+        let part = share(long, here.saturating_sub(from), to.saturating_sub(from));
+        let when = begins.saturating_add(part);
         if when > self.now.utc {
             Some(when)
         } else {
             None
         }
+    }
+
+    /// The points between now and the end by which the way bends: each a moment and its
+    /// charge. None if the way is straight, or if there is none.
+    pub fn bends(&self) -> Vec<(i64, u32)> {
+        let mut all: Vec<(i64, u32)> = Vec::new();
+        let (Some(battery), Some(_)) = (&self.battery, self.end()) else {
+            return all;
+        };
+        let mut i = 0;
+        while let Some(step) = battery.way.get(i) {
+            let at = moment(battery, step);
+            if at > self.now.utc {
+                all.push((at, step.percent));
+            }
+            i = i.saturating_add(1);
+        }
+        all
     }
 
     /// Which level the charge is at. When plugged in, none.

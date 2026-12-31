@@ -31,6 +31,16 @@ pub enum Mode {
     Performance,
 }
 
+/// A point of the way that the daemon foretells.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub struct Bend {
+    /// So many seconds after the reading.
+    pub seconds: u32,
+    /// The charge then, in per cent.
+    pub percent: u32,
+}
+
 /// What the daemon foretells.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "desk", derive(Debug))]
@@ -153,6 +163,9 @@ pub struct Battery {
     pub strongest: Option<i64>,
     /// What comes.
     pub outlook: Outlook,
+    /// The way there: its points between the reading and the end, in their order. Empty if
+    /// none are told, and then the way is straight.
+    pub way: Vec<Bend>,
     /// When all this was read, in milliseconds since 1970.
     pub read: i64,
     /// The time of the last point of its history. The history is asked for again when

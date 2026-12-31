@@ -80,6 +80,7 @@ pub fn battery() -> Battery {
             target: 0,
             seconds: 170 * 60,
         },
+        way: Vec::new(),
         read: START,
         newest: START,
         packs: vec![pack(0)],

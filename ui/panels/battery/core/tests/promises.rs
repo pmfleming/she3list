@@ -153,6 +153,82 @@ fn the_levels_are_passed_on_the_way() {
     assert_eq!(m.reserve_guard(), Guard::Blocked);
 }
 
+fn steps(all: &[(u32, u32)]) -> Vec<Bend> {
+    let step = |&(minutes, percent): &(u32, u32)| Bend {
+        seconds: minutes * 60,
+        percent,
+    };
+    all.iter().map(step).collect()
+}
+
+/// `battery.end.way`
+#[test]
+fn the_levels_lie_on_the_way_that_the_daemon_tells() {
+    let way = |way: &[(u32, u32)]| panel_of(told_with(|b| b.way = steps(way)));
+    let when = |m: &Model, percent| m.reaches(percent).map(|at| (at - START) / MINUTE);
+    // It empties fast down to 20%, and then the mode saves.
+    let mut m = way(&[(30, 44), (60, 20), (115, 10)]);
+    let at = [44, 32, 20, 15, 10, 5, 0].map(|percent| when(&m, percent).unwrap());
+    assert_eq!(at, [30, 45, 60, 87, 115, 142, 170]);
+    let ahead: Vec<i64> = m.ahead().iter().map(|a| (a.at - START) / MINUTE).collect();
+    assert_eq!(ahead, [60, 115, 148, 170]);
+    let bends = |m: &Model| -> Vec<u32> { m.bends().iter().map(|it| it.1).collect() };
+    assert_eq!(bends(&m), [44, 20, 10]);
+    assert_eq!((when(&m, 68), when(&m, 69)), (None, None));
+    // What is behind now is not ahead.
+    let read = m.battery.as_mut().unwrap();
+    read.way.insert(
+        0,
+        Bend {
+            seconds: 60,
+            percent: 67,
+        },
+    );
+    m.pass(after(100_000));
+    assert_eq!(bends(&m), [44, 20, 10]);
+    m.pass(after(OLD as u64));
+    assert!(m.bends().is_empty() && m.reaches(20).is_none());
+
+    // It says the same several times, as whole per cents do: the first time counts.
+    let m = way(&[(0, 68), (5, 68), (30, 44), (40, 44), (60, 20), (170, 0)]);
+    assert_eq!((bends(&m), when(&m, 44)), (vec![44, 20], Some(30)));
+    // Up to the limit, slower at the end.
+    let m = panel_of(told_with(|b| {
+        let ends = Outlook::Ends {
+            target: 100,
+            seconds: 90 * 60,
+        };
+        (b.plugged, b.flow, b.outlook) = (true, Some(30_000), ends);
+        b.way = steps(&[(30, 88), (50, 96)]);
+    }));
+    assert_eq!((when(&m, 88), when(&m, 98)), (Some(30), Some(70)));
+}
+
+/// `battery.end.way`
+#[test]
+fn a_way_that_cannot_be_is_straight() {
+    let straight = panel();
+    for way in [
+        &[(30, 44), (60, 50)][..],
+        &[(30, 70)],
+        &[(60, 44), (30, 20)],
+        &[(30, 44), (30, 20)],
+        &[(30, 44), (171, 10)],
+        &[(170, 10)],
+        &[(0, 60)],
+        &[(30, 0), (40, 0), (50, 1)],
+    ] {
+        let m = panel_of(told_with(|b| b.way = steps(way)));
+        assert!(m.bends().is_empty(), "{way:?}");
+        assert_eq!(m.ahead(), straight.ahead(), "{way:?}");
+    }
+    // Nothing is foretold, and so there is no way either.
+    let m = panel_of(told_with(|b| {
+        (b.outlook, b.way) = (Outlook::Estimating, steps(&[(30, 44)]));
+    }));
+    assert!(m.bends().is_empty() && m.ahead().is_empty());
+}
+
 /// `battery.end.old`
 #[test]
 fn from_an_old_reading_nothing_follows() {

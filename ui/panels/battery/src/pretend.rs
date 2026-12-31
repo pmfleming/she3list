@@ -7,9 +7,9 @@
 use battery_core::charge::STILL;
 use battery_core::clock::{DAY, HOUR, MINUTE};
 use battery_core::seam::{
-    App, Ask, Battery, Block, Can, Does, Hold, Idle, Level, Levels, Lid, Limits, Mode, Modes, News,
-    Outlook, Pack, PackId, Period, Phase, Point, Reply, Reserve, Rest, Sleep, Span, Sure, Told,
-    Tune, Tunes, Used, Want,
+    App, Ask, Battery, Bend, Block, Can, Does, Hold, Idle, Level, Levels, Lid, Limits, Mode, Modes,
+    News, Outlook, Pack, PackId, Period, Phase, Point, Reply, Reserve, Rest, Sleep, Span, Sure,
+    Told, Tune, Tunes, Used, Want,
 };
 use kit_core::desk::words::letters;
 
@@ -69,6 +69,8 @@ pub struct Pretend {
     pub(crate) mute: bool,
     /// The clock on the wall when the panel's own clock was 0.
     pub(crate) began: i64,
+    /// It foretells more than the end: how fast the charge will change on the way.
+    bends: bool,
     /// When it hibernates, while it counts.
     counts: Option<u64>,
     /// The panel's clock when the battery was read last.
@@ -187,6 +189,37 @@ fn finer(points: &[Point], every: i64, long: i64) -> Vec<Point> {
     all
 }
 
+/// The way to this charge if a per cent takes so many seconds, but more on the last fifth
+/// before it is full, where a battery takes less, and below the low level, where the mode
+/// saves. A point for each per cent.
+fn bent(from: u32, target: u32, each: f64) -> (Outlook, Vec<Bend>) {
+    let mut seconds = 0.;
+    let mut way = Vec::new();
+    let mut percent = from;
+    while percent != target {
+        let slower = if target > from {
+            1. + f64::from(percent.saturating_sub(80)) / 5.
+        } else if percent > 20 {
+            1.
+        } else {
+            1.8
+        };
+        seconds += each * slower;
+        percent = if target > from {
+            percent + 1
+        } else {
+            percent - 1
+        };
+        way.push(Bend {
+            seconds: seconds as u32,
+            percent,
+        });
+    }
+    way.pop();
+    let seconds = seconds as u32;
+    (Outlook::Ends { target, seconds }, way)
+}
+
 impl Pretend {
     /// An ordinary afternoon on battery.
     pub fn afternoon() -> Self {
@@ -197,6 +230,7 @@ impl Pretend {
             flow: Some(TAKES),
             strongest: Some(STRONGEST),
             outlook: Outlook::Nothing,
+            way: Vec::new(),
             read: BEGINS,
             newest: BEGINS,
             packs: vec![pack(0, "BAT0", (52_300, 57_000))],
@@ -275,6 +309,7 @@ impl Pretend {
             works: Vec::new(),
             mute: false,
             began: BEGINS,
+            bends: false,
             counts: None,
             looked: 0,
         };
@@ -346,6 +381,11 @@ impl Pretend {
             },
             _ => Outlook::Nothing,
         };
+        battery.way = Vec::new();
+        if let (true, Outlook::Ends { target, .. }) = (self.bends, battery.outlook) {
+            let each = 36 * full / flow.abs().max(1);
+            (battery.outlook, battery.way) = bent(battery.percent, target, each as f64);
+        }
     }
 
     /// The flow that follows from what is set.
@@ -698,6 +738,7 @@ impl Pretend {
             }
             match name {
                 "began" => self.began = numbers(value, ' ')[0],
+                "bends" => self.bends = true,
                 "read" => minutes = numbers(value, ' ')[0],
                 _ => panic!("a scene has no {word}"),
             }

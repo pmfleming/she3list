@@ -29,11 +29,13 @@ pub struct Mile {
     pub vain: bool,
 }
 
-/// The way from now on, a straight one. One that does not end after now is not drawn.
+/// The way from now on. One that does not end after now is not drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ahead {
     /// Where it ends.
     pub end: (f64, f64),
+    /// Where it bends before that, in their order. It is straight in between.
+    pub bends: Vec<(f64, f64)>,
     /// The words under its end.
     pub name: SharedString,
     /// What lies on it, in any order.
@@ -101,20 +103,21 @@ impl Place {
     }
 }
 
-/// Where the signs of the miles stand: clear of the way, which rises by `slope` for each
-/// pixel to the right, over `foot`, and clear of each other. In the order of the miles.
-pub fn places(dots: &[Spot], slope: f32, foot: f32) -> Vec<Place> {
+/// Where the signs of the miles stand: clear of the way, which falls at each dot by so much
+/// for each pixel to the right, over `foot`, and clear of each other. In the order of the
+/// miles.
+pub fn places(dots: &[(Spot, f32)], foot: f32) -> Vec<Place> {
     let mut order: Vec<usize> = (0..dots.len()).collect();
-    order.sort_by(|a, b| dots[*b].1.total_cmp(&dots[*a].1));
+    order.sort_by(|a, b| dots[*b].0.1.total_cmp(&dots[*a].0.1));
     let mut limit = foot - 18.;
     let mut places: Vec<_> = (dots.iter())
-        .map(|dot| Place {
+        .map(|(dot, _)| Place {
             dot: *dot,
             sign: *dot,
         })
         .collect();
     for at in order {
-        let (x, y) = dots[at];
+        let ((x, y), slope) = dots[at];
         // On a way that falls steeply the sign beside the dot is over the line already.
         let high = (y + 9. * slope - 13.).min(y).min(limit);
         limit = high - APART;
@@ -132,14 +135,38 @@ impl Plan {
         }
     }
 
+    /// The way that comes, from now on, when the value is so high, to its end.
+    pub fn way_on(&self, now: f64, ahead: &Ahead) -> Vec<Spot> {
+        let dot = |(x, y): (f64, f64)| (self.x(x), self.up.at(y));
+        let mut line = vec![(self.ground.right, self.up.at(now))];
+        for bend in ahead
+            .bends
+            .iter()
+            .map(|it| dot(*it))
+            .chain([dot(ahead.end)])
+        {
+            // It never goes back.
+            if line.last().is_none_or(|last| bend.0 >= last.0) {
+                line.push(bend);
+            }
+        }
+        line
+    }
+
     /// Where the miles of what comes are. Now the value is so high.
     pub fn miles(&self, now: f64, ahead: &Ahead) -> Vec<Place> {
-        let dot = |(x, y): (f64, f64)| (self.x(x), self.up.at(y));
-        let dots: Vec<_> = ahead.miles.iter().map(|mile| dot(mile.at)).collect();
-        let (x, y) = (self.ground.right, self.up.at(now));
-        let (to, end) = dot(ahead.end);
-        let slope = if to > x { (end - y) / (to - x) } else { 9. };
-        places(&dots, slope, self.ground.bottom)
+        let line = self.way_on(now, ahead);
+        let dots = ahead.miles.iter().map(|mile| {
+            let (x, y) = (self.x(mile.at.0), self.up.at(mile.at.1));
+            // How the way goes on from there.
+            let piece = line.windows(2).find(|two| two[1].0 > x);
+            let slope = match piece.or(line.windows(2).next_back()) {
+                Some([a, b]) if b.0 > a.0 => (b.1 - a.1) / (b.0 - a.0),
+                _ => 9.,
+            };
+            ((x, y), slope)
+        });
+        places(&dots.collect::<Vec<_>>(), self.ground.bottom)
     }
 }
 
@@ -173,7 +200,7 @@ mod tests {
             width in 400.0..1200f32, ahead in 80.0..200f32,
             was in 1.0..200f64, now in -5.0..5f64,
             long in prop_oneof![Just(0.), -2.0..0f64, 0.0..0.01f64, 0.0..400f64],
-            part in 0.0..1f64,
+            (part, more) in (0.0..1f64, 0.0..1.5f64),
         ) {
             let margins = Margins { left: 44., top: 24., right: 44., foot: 38., ahead };
             let chart = ChartData {
@@ -183,7 +210,12 @@ mod tests {
                 present: Some(Present {
                     name: "Now".into(),
                     last: (now, 40.),
-                    ahead: Some(Ahead { end: (now + long, 0.), name: "End".into(), miles: Vec::new() }),
+                    ahead: Some(Ahead {
+                        end: (now + long, 0.),
+                        bends: vec![(now + long * part, 30.), (now + long * more, 10.)],
+                        name: "End".into(),
+                        miles: Vec::new(),
+                    }),
                 }),
                 ..ChartData::default()
             };
@@ -196,6 +228,13 @@ mod tests {
                 prop_assert!(end >= plan.ground.right + LEAST - 0.01, "{end}");
                 prop_assert!(end <= plan.ground.right + ahead - 14. + 0.01);
                 prop_assert!((plan.ground.right..=end).contains(&x(now + long * part)));
+                // chart.ahead.bends
+                let present = chart.present.as_ref().unwrap();
+                let line = plan.way_on(40., present.ahead.as_ref().unwrap());
+                prop_assert_eq!(line[0], (plan.ground.right, plan.up.at(40.)));
+                prop_assert_eq!(line[1], (x(now + long * part), plan.up.at(30.)));
+                prop_assert_eq!(line.last(), Some(&(end, plan.up.at(0.))));
+                prop_assert!(line.windows(2).all(|two| two[0].0 <= two[1].0));
             }
         }
 
@@ -203,9 +242,10 @@ mod tests {
         #[test]
         fn no_two_signs_of_what_comes_touch(
             dots in proptest::collection::vec((400.0..480f32, 14.0..514f32), 0..5),
-            slope in -9.0..20f32,
+            slopes in proptest::collection::vec(-9.0..20f32, 5),
         ) {
-            let places = places(&dots, slope, 514.);
+            let both: Vec<_> = dots.iter().copied().zip(slopes).collect();
+            let places = places(&both, 514.);
             for (at, place) in places.iter().enumerate() {
                 prop_assert_eq!(place.dot, dots[at]);
                 prop_assert!(place.sign.1 <= place.dot.1);

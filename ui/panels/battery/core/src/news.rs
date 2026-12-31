@@ -9,7 +9,7 @@ use crate::model::{
     Errand, GONE_MS, Kind, Model, PACKS, Page, Row, SHOW_MS, Service, Trouble, kind,
 };
 use crate::seam::{
-    Ask, Battery, Idle, News, Now, Outlook, Pack, Point, Reply, Reserve, Rest, Told, Want,
+    Ask, Battery, Bend, Idle, News, Now, Outlook, Pack, Point, Reply, Reserve, Rest, Told, Want,
 };
 use crate::show::Word;
 use crate::text::shorten;
@@ -86,6 +86,48 @@ fn believe_pack(pack: &mut Pack) {
     }
 }
 
+/// The way to the end, if it can be one: it goes on in time, and never back in charge. A
+/// point that says no more than the one before it is left out, so there is one for each per
+/// cent at most. One that cannot be on the way makes the whole of it a guess, and none is
+/// taken then.
+fn believe_way(battery: &Battery) -> Vec<Bend> {
+    let mut way: Vec<Bend> = Vec::new();
+    let Outlook::Ends { target, seconds } = battery.outlook else {
+        return way;
+    };
+    let up = target > battery.percent;
+    let mut last = Bend {
+        seconds: 0,
+        percent: battery.percent,
+    };
+    let mut i = 0;
+    while i < battery.way.len() {
+        if let Some(step) = battery.way.get(i) {
+            let ahead = if up {
+                step.percent >= last.percent && step.percent <= target
+            } else {
+                step.percent <= last.percent && step.percent >= target
+            };
+            if !ahead || step.seconds < last.seconds || step.seconds > seconds {
+                return Vec::new();
+            }
+            let new = step.percent != last.percent;
+            if new && step.seconds == last.seconds {
+                return Vec::new();
+            }
+            last = *step;
+            if new && last.percent != target {
+                if last.seconds == seconds {
+                    return Vec::new();
+                }
+                way.push(last);
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    way
+}
+
 /// Leaves out of a battery what cannot be.
 fn believe(battery: &mut Battery, now: i64) {
     battery.percent = between(battery.percent, 0, 100);
@@ -96,6 +138,7 @@ fn believe(battery: &mut Battery, now: i64) {
             battery.outlook = Outlook::Nothing;
         }
     }
+    battery.way = believe_way(battery);
     if battery.read > now {
         battery.read = now;
     }

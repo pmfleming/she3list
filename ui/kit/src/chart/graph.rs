@@ -440,8 +440,8 @@ impl ChartData {
                 marks.push(Mark::Strokes(slashes, Pen::new(1.5, colours.ink_strong)));
             }
             let end = (plan.x(ahead.end.0), plan.up.at(ahead.end.1));
-            let from = (now, last.1);
-            marks.push(Mark::Line(vec![from, end], Pen::dots(3., 7., ink)));
+            let line = plan.way_on(present.last.1, ahead);
+            marks.push(Mark::Line(line, Pen::dots(3., 7., ink)));
             marks.extend(ring(end, 5., colours.card, ink));
             // Clear of the word under now, and not out of the picture.
             let half = wide(&ahead.name, STRONG) / 2.;

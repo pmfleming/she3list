@@ -85,6 +85,7 @@ fn history(id: u32, cx: &App) -> ChartData {
             last: (0., 38.),
             ahead: Some(Ahead {
                 end: (1.2, 0.),
+                bends: Vec::new(),
                 name: "15:42".into(),
                 miles: vec![
                     mile((0.57, 20.), Sign::Low, Hue::Sand.rgba(), false),
@@ -114,6 +115,7 @@ pub fn histories(_: &mut Window, cx: &mut App) -> AnyElement {
     let present = far.present.clone().map(|present| Present {
         ahead: Some(Ahead {
             end: (9., 100.),
+            bends: vec![(4., 80.), (6., 92.), (7.4, 97.)],
             name: "23:30".into(),
             miles: Vec::new(),
         }),

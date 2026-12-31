@@ -92,6 +92,8 @@ These are not states of the design, but have a picture as well (`scenes::MORE`):
 | `pastweek` | Seven days of use as the daemon will keep them: a point each minute of the last day and one each quarter of an hour before, a little over 2,000 in all. |
 | `pastminutes` | The last six hours of the same, with their 360 points. |
 | `pastthinned` | A point each 20 seconds of a whole week, 30,000 in all, thinned. It must look like `pastweek`. |
+| `waybends` | The daemon tells how the charge will go on: slower near 100%. |
+| `waysaves` | The same on battery: below the low level the mode saves, and the way is less steep. |
 | `strongestunknown` | The daemon has not told the strongest flow: the axis ends at ±60 W. |
 | `overdue` | It should have been empty by now, and no reading has said so yet: no way ahead is drawn. |
 | `levelunknown` | At which charge it hibernates is not known: "–", and it cannot be set. |
@@ -167,17 +169,18 @@ that set it sleep.
 | Health | F9 | on the row Battery |
 
 **History.** One picture of one time axis: the charge is a line, from 0 to 100% of the
-height; the flow is a row of bars from the middle, upwards for in and downwards for out,
-up to the strongest flow that this computer has ever had, rounded up to full tens of
-watts. The charger and the battery decide it, so a bar means the same in every range and on
-every day, and the axis says how much it is. The axis has only the time in which the computer was
-on. What changed while it was off is an upright line. Over it stand the time, the charge
-and the flow at one point, and a choice of 6 hours, 24 hours or 7 days.
+height; the flow is a row of bars from the middle, upwards for in and downwards for out, up
+to the strongest flow that this computer has ever had, rounded up to full tens of watts. The
+charger and the battery decide it, so a bar means the same in every range and on every day,
+and the axis says how much it is. The axis has only the time in which the computer was on.
+What changed while it was off is an upright line. Over it stand the time, the charge and the
+flow at one point, and a choice of 6 hours, 24 hours or 7 days.
 
-After "Now" a dotted line goes to the end: empty, or where charging stops. On it are the
-levels it will pass. The way ahead has the scale of the past if its end then fits and is
-clear of "Now"; if not, it has all the room, and the axis is broken there. A level that
-will not happen, for something blocks it or it was cancelled, is hollow and grey.
+After "Now" a dotted line goes to the end: empty, or where charging stops. It bends as the
+daemon foretells it, and is straight if it tells only the end. On it are the levels it will
+pass. The way ahead has the scale of the past if its end then fits and is clear of "Now"; if
+not, it has all the room, and the axis is broken there. A level that will not happen, for
+something blocks it or it was cancelled, is hollow and grey.
 
 Enter takes hold of it: ← → walk from point to point (Shift: four), → after now goes on
 to what comes, Home is the first point, End is now. The line above then tells of that
@@ -279,6 +282,7 @@ these out.
 | Flow | `Battery::flow` | `power_watts`, `power_available`, `charging`, `state` | Milliwatts, plus for in. The daemon sends the amount without a direction; it goes out if `state` is `discharging`. `None` if `power_available` is `false`, or if it is plugged in, not charging and not discharging and the amount is not 0. |
 | The strongest flow ever | `Battery::strongest` | **missing** | Milliwatts without a direction, the most there ever was in or out: `power_max_watts`. The daemon has to keep it for good, for its history has only seven days. Until it is told the axis ends at ±60 W, and further out if a point of the history is stronger. |
 | The end of the way | `Battery::outlook` | `forecast.status`, `.target`, `.seconds` | `valid` is `Ends`, `estimating` is `Estimating`, all others are `Nothing`. |
+| The way to the end | `Battery::way` | **missing** | `forecast.points: [{seconds, percent}]`, beside `seconds` and `target` and only if `status` is `valid`: how the charge will go on, each point as many seconds after `read_unix_ms` as `forecast.seconds` counts them. In order: `seconds` grow, `percent` goes only towards `target`, all between the reading and the end, which are not in the list themselves. Whole per cents are enough, a point where each is reached first, so 99 at most; points that say the same charge again are left out. If one point breaks this none is taken, and the way is straight as if none were told. |
 | **When it was read** | `Battery::read` | **missing** | The daemon sends a message only when something changed. A battery that stands still cannot be told from one that is not read any more. It needs `read_unix_ms`, and to send it at least once a minute. Until then the state `stale` cannot be shown. |
 | The packs | `Battery::packs` | `devices[]` | `vendor`, `model`, `serial`, `cycles`, `energy_now_wh`, `energy_full_wh`, `energy_full_design_wh` can each be missing. `energy_full_wh` of the whole is not told, and the panel does not add it up: each pack has its own. |
 | Limits, asked and in force | `Pack::limits` | `devices[].protection`: `supported`, `desired_enabled`, `desired_start_percent`, `desired_end_percent`; `start_percent`, `end_percent`, `thresholds_verified` | `holds` is what the battery reports, if that is not what was asked. |
@@ -343,9 +347,10 @@ clock is from UTC where the owner is.
 
 - **The end** is `read + seconds`, a moment. It does not move while the clock goes on, and
   the time left is the end minus now, never less than nothing. A new reading moves it.
-- **A level** is reached at a share of the way to the end that is the share of the charge:
-  straight on, as the daemon's own forecast is. The panel makes no forecast of its own. It
-  never divides energy by flow.
+- **A level** is reached where it lies on the way that the daemon foretells: between two of
+  its points at a share of the time that is the share of the charge. If no points are told
+  the way goes straight from the reading to the end. The panel makes no forecast of its own.
+  It never divides energy by flow.
 - A reading older than three minutes is **old**: nothing is foretold from it.
 - **The axis of the history** is the time in use that the daemon counts with each point.
   Now stands as far behind the last point as the clock has gone on, but no more than
@@ -418,6 +423,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.end.stands` | Between two readings the moment of the end does not move. | P |
 | `battery.end.levels` | The levels ahead are passed in the order of their charge, after now and not after the end. | P |
 | `battery.end.old` | From an old reading nothing is foretold. | P |
+| `battery.end.way` | The levels lie on the way that the daemon tells. One that cannot be is not taken, not even in part. | P |
 | `battery.end.plugged` | A level is only shown ahead while the computer runs on battery. | P |
 | `battery.past.window` | The history has no point from outside its window, and none is lost inside. Of too many what stands out in each stretch of time stays (section 3). | P |
 | `battery.past.off` | Time in which the computer was off has no width. | P |
@@ -455,6 +461,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `slider.grips.apart` | No place on a slider with several handles belongs to two of them, and every handle can be taken. | D P |
 | `slider.value.limits` | No hand moves a value beyond its limits. | D P |
 | `chart.ahead.ends` | What comes ends inside the picture and clear of now, however long it takes. | D P |
+| `chart.ahead.bends` | The way that comes goes through each point where it bends, and never back in time. | P |
 | `chart.ahead.apart` | No two signs of what comes touch. | D P |
 | `chart.bars.clear` | No bar touches an upright line that crosses its height. | D P |
 

@@ -151,6 +151,29 @@ fn some_battery() -> impl Strategy<Value = Battery> {
         1 => Just(Outlook::Estimating).boxed(),
         1 => Just(Outlook::Nothing).boxed(),
     ];
+    // Most are ways that can be: down or up in even parts, some of them bent.
+    let step = |(seconds, percent)| Bend { seconds, percent };
+    let way = prop_oneof![
+        3 => Just(Vec::new()).boxed(),
+        3 => (1..400u32, 1..9u32, 1..60usize)
+            .prop_map(move |(each, by, count)| {
+                let all = (1..=count as u32).map(|n| (n * each, 100u32.saturating_sub(n * by)));
+                all.map(step).collect()
+            })
+            .boxed(),
+        2 => proptest::collection::vec((0..60_000u32, 0..104u32), 0..30)
+            .prop_map(move |mut all| {
+                all.sort();
+                let mut charges: Vec<u32> = all.iter().map(|it| it.1).collect();
+                charges.sort();
+                let both = all.iter().zip(charges.iter().rev());
+                both.map(|(it, percent)| step((it.0, *percent))).collect()
+            })
+            .boxed(),
+        1 => proptest::collection::vec((any::<u32>(), 0..104u32), 0..30)
+            .prop_map(move |all| all.into_iter().map(step).collect())
+            .boxed(),
+    ];
     let flow = || {
         prop_oneof![
             12 => -90_000..90_000i64,
@@ -164,19 +187,28 @@ fn some_battery() -> impl Strategy<Value = Battery> {
         0..104u32,
         any::<bool>(),
         (some(flow()), some(flow())),
-        outlook,
+        (outlook, way),
         (-400_000..5_000i64, 0..3i64),
         packs,
         (some_level(), some_level(), any::<bool>()),
     )
         .prop_map(
-            |(percent, plugged, (flow, strongest), outlook, (read, newest), packs, levels)| {
+            |(
+                percent,
+                plugged,
+                (flow, strongest),
+                (outlook, way),
+                (read, newest),
+                packs,
+                levels,
+            )| {
                 Battery {
                     percent,
                     plugged,
                     flow,
                     strongest,
                     outlook,
+                    way,
                     read: START + read,
                     newest: START + newest,
                     packs,
@@ -667,6 +699,24 @@ fn times_are_true(m: &Model) -> Result<(), TestCaseError> {
                     _ => m.reserve().unwrap().on,
                 };
                 prop_assert!(on, "a level that is off is passed");
+            }
+        }
+        // battery.end.way
+        let bends = m.bends();
+        let end = m.end();
+        prop_assert!(bends.len() < 100 && (bends.is_empty() || end.is_some()));
+        if let Some((target, at)) = end {
+            let first = (m.now.utc, battery.percent);
+            let all = [&[first], &bends[..], &[(at, target)]].concat();
+            let ends = all.len() - 1;
+            for (i, pair) in all.windows(2).enumerate() {
+                prop_assert!(pair[0].0 < pair[1].0 || i + 1 == ends, "back in time");
+                let falls = pair[0].1 > pair[1].1;
+                let same = pair[0].1 == pair[1].1;
+                prop_assert!(same && bends.is_empty() || falls == (battery.percent > target));
+            }
+            for (at, percent) in bends {
+                prop_assert_eq!(m.reaches(percent), Some(at));
             }
         }
         // battery.known.absurd

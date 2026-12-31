@@ -81,8 +81,11 @@ fn ahead(voice: Voice, colours: &Palette) -> Option<Ahead> {
             vain: it.vain,
         }
     });
+    let bends = model.bends().into_iter();
+    let bends = bends.map(|(at, percent)| (until(model, at), f64::from(percent)));
     Some(Ahead {
         end: place(end),
+        bends: bends.collect(),
         name: voice.when(end.at).into(),
         miles: miles.collect(),
     })
