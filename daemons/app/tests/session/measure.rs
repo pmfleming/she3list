@@ -5,7 +5,7 @@
 //! APP_DAEMON_TEST_BINARY=/path/to/app-daemon cargo test --profile store -p app-daemon \
 //!     --test session measure -- --ignored --nocapture
 //! ```
-use super::support::{Session, call};
+use super::support::{Session, call, tool};
 use anyhow::{Context, Result};
 use app_api::model::ResourceHistoryPoint;
 use serde_json::{Value, json};
@@ -222,4 +222,53 @@ fn processor(process: &Path) -> Result<u64> {
     let fields = stat.rsplit(')').next().context("stat")?;
     let fields: Vec<_> = fields.split_whitespace().collect();
     Ok(fields[11].parse::<u64>()? + fields[12].parse::<u64>()?)
+}
+
+/// What it costs to read the figures of 40 applications with seven processes each, while
+/// somebody asks. The passes in the background are the same, only rarer.
+#[tokio::test]
+#[ignore = "measures a release build for a minute"]
+async fn measure_reading() -> Result<()> {
+    let session = Session::start(true).await?;
+    let entries = session.root.path().join("data/applications");
+    let (mut processes, mut windows) = (Vec::new(), Vec::new());
+    for index in 0..40 {
+        let entry = format!("[Desktop Entry]\nType=Application\nName=App {index}\nExec=true\n");
+        fs::write(entries.join(format!("busy-{index}.desktop")), entry)?;
+        let many = "for i in 1 2 3 4 5 6; do sleep 100 & done; wait";
+        let mut command = tokio::process::Command::new(tool("sh")?);
+        command.args(["-c", many]).kill_on_drop(true).process_group(0);
+        let process = command.spawn()?;
+        let pid = process.id().context("pid")?;
+        processes.push(process);
+        windows.push(json!({"address": format!("0x{:x}", 0x1000 + index), "pid": pid,
+            "class": format!("busy-{index}"), "workspace": {"id": 1, "name": "1"}}));
+    }
+    session.compositor.set(&json!(windows).to_string());
+    let proxy = session.proxy().await?;
+    call(&proxy, "applications.refresh", json!({})).await?;
+    let daemon = process(&session)?;
+    let written = |daemon: &Path| -> Result<u64> {
+        let io = fs::read_to_string(daemon.join("io"))?;
+        let line = io.lines().find_map(|line| line.strip_prefix("wchar: "));
+        Ok(line.context("wchar")?.parse()?)
+    };
+    let question = || call(&proxy, "applications.query", json!({"query": "", "limit": 1}));
+    question().await?;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let (ticks, bytes) = (processor(&daemon)?, written(&daemon)?);
+    for _ in 0..4 {
+        question().await?;
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    let ticks = processor(&daemon)? - ticks;
+    println!("asked for 40 s, a pass every 2 s: {ticks} ticks of 10 ms, {} bytes written", written(&daemon)? - bytes);
+    let running = call(&proxy, "applications.query", json!({"query": "busy", "limit": 100})).await?;
+    let running = running["data"]["page"]["applications"].as_array().or(running["data"]["applications"].as_array());
+    println!("{:?} applications", running.map(|all| all.iter().filter(|it| it["running"] == true).count()));
+    for process in &processes {
+        let group = rustix::process::Pid::from_raw(process.id().context("pid")? as i32);
+        rustix::process::kill_process_group(group.context("pid")?, rustix::process::Signal::KILL)?;
+    }
+    Ok(())
 }

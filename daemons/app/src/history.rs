@@ -432,6 +432,8 @@ pub fn now_milliseconds() -> u64 {
 }
 
 #[cfg(test)]
+mod measure_tests;
+#[cfg(test)]
 mod persistence_tests;
 #[cfg(test)]
 mod recovery_tests;
