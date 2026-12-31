@@ -483,7 +483,7 @@ impl Database {
         }
     }
     pub(super) async fn insert_record(&self, record: &Record) -> Result<()> {
-        validate(&record)?;
+        validate(record)?;
         let mut caps = self.capabilities(&record.source_id).await?;
         if record.kind == ItemKind::Event {
             caps.complete = false;
