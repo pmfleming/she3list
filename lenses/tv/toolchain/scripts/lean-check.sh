@@ -177,14 +177,16 @@ fi
 if [ $rc != 0 ]; then
   why="$(jq -r '.report | def bad: .judgement == "failure";
     if .resolve_dependencies | bad then "workspace" elif (.build_challenge | bad) or (.export_challenge | bad) then "spec-build"
-    elif (.build_solution | bad) or (.export_solution | bad) then "proof-build"
+    elif .build_solution | bad then "proof-build"
+    elif .export_solution | bad then "theorem-missing"
     elif any(.compare_statements[]; bad) then "statement-mismatch"
     elif .check_axioms | bad then "axioms" else "kernel" end' "$out/comparator.json")"
   case "$why" in
     workspace) finish error workspace 3 "the Lean workspace could not be loaded; see comparator.json" ;;
     spec-build) finish unsupported spec-build 2 "the generated model or specification does not compile; see log/comparator-output.log" ;;
     proof-build) finish rejected proof-build 1 "the proof does not compile; see log/comparator-output.log" ;;
-    statement-mismatch) finish rejected statement-mismatch 1 "a theorem is missing or differs from its contract; see comparator.json" ;;
+    theorem-missing) finish rejected theorem-missing 1 "a contract has no theorem of that name; see comparator.json" ;;
+    statement-mismatch) finish rejected statement-mismatch 1 "a theorem differs from its contract, or is about different definitions; see comparator.json" ;;
     axioms) finish rejected axioms 1 "a proof uses a non-standard axiom; see comparator.json" ;;
     *) finish rejected kernel 1 "a kernel rejected the proof; see comparator.json" ;;
   esac

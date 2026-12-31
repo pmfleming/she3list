@@ -57,7 +57,7 @@ let
     )
   );
   script =
-    name: runtimeInputs:
+    name: env: runtimeInputs:
     writeShellApplication {
       inherit name;
       runtimeInputs = base ++ runtimeInputs;
@@ -67,30 +67,38 @@ let
       text = ''
         export LC_ALL=C.UTF-8
         export TOOLCHAIN_JSON=${toolchainJson}
-        export CONTRACTS_AWK=${../scripts/contracts.awk}
-        export AENEAS_LEAN=${aeneas-lean}
         # Six threads per run unless the caller says otherwise.
         export LEAN_NUM_THREADS="''${LEAN_NUM_THREADS:-6}"
         export CARGO_BUILD_JOBS="''${CARGO_BUILD_JOBS:-6}"
         # Inherited settings that could change what the tools do.
         unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LEAN_CC LAKE LAKE_HOME LAKE_CONFIG ELAN_TOOLCHAIN \
           RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CHARON_ARGS RUSTUP_TOOLCHAIN COMPARATOR_BWRAP LAKE_INADVISABLY_NO_SANDBOX
+        ${lib.toShellVars env}
         # Neither Cargo nor Lake should read or write the user's caches.
         export LAKE_CACHE_DIR=""
       ''
       + builtins.readFile (../scripts + "/${name}.sh");
     };
-in
-{
-  inherit toolchainJson;
-  lean-check = script "lean-check" [
+  lean-check = script "lean-check" {
+    CONTRACTS_AWK = "${../scripts/contracts.awk}";
+    AENEAS_LEAN = "${aeneas-lean}";
+  } [
     aeneas
     charon
     lean
     bubblewrap
   ];
-  kani-check = script "kani-check" [
+  kani-check = script "kani-check" { } [
     kani
     gcc
+  ];
+in
+{
+  inherit toolchainJson;
+  inherit kani-check lean-check;
+  # The two checks bring their own tools.
+  selftest = script "selftest" { } [
+    lean-check
+    kani-check
   ];
 }

@@ -85,7 +85,7 @@
         inherit lean kani;
         inherit (aeneasPkgs) aeneas charon;
         aeneas-lean = aeneasLean;
-        inherit (scripts) lean-check kani-check;
+        inherit (scripts) lean-check kani-check selftest;
       };
     };
 }
