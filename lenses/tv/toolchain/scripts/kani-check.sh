@@ -69,12 +69,15 @@ if [ -n "$patch" ]; then
   crate_sha="$(tree_sha "$out/crate")"
 fi
 
+# A private Cargo home, so that parallel runs and the user's settings cannot
+# interfere. Set CHECK_CARGO_HOME to share one when crates have dependencies.
+export CARGO_HOME="${CHECK_CARGO_HOME:-$out/cargo-home}"
 t0=$(date +%s%3N)
 rc=0
 (cd "$out/crate" && CARGO_TARGET_DIR="$out/target" timeout "$timeout" cargo-kani kani -Z export-json --export-json "$out/kani.json") \
   >"$out/log/kani.log" 2>&1 || rc=$?
 ms=$(($(date +%s%3N) - t0))
-rm -rf "$out/target"
+rm -rf "$out/target" "$out/cargo-home"
 [ $rc != 124 ] || finish rejected timeout 1 "Kani did not finish within $timeout seconds"
 jq -e '.schema_version and .run_state' "$out/kani.json" >/dev/null 2>&1 || finish unsupported compile 2 "Kani produced no report; see log/kani.log"
 

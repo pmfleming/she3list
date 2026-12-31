@@ -79,7 +79,7 @@ finish() { # verdict stage exit-code message
       sha256: {crate: $crate_sha, model: $model, spec: $spec, proof: $proof},
       contracts: $contracts, axioms_report: $axioms, stages: $stages[0], toolchain: $tools[0]}' \
     >"$out/result.json"
-  rm -f "$out/stages.json"
+  rm -rf "$out/stages.json" "$out/target" "$out/cargo-home"
   if [ "$3" = 0 ]; then
     echo "PROVED $name: $(wc -l <"$out/contracts.tsv") contracts, checked by the kernel ($out/result.json)"
   else
@@ -109,6 +109,9 @@ if [ -n "$patch" ]; then
 fi
 
 # --- 2. Contracts -> Spec.lean ------------------------------------------------
+# A private Cargo home, so that parallel runs and the user's settings cannot
+# interfere. Set CHECK_CARGO_HOME to share one when crates have dependencies.
+export CARGO_HOME="${CHECK_CARGO_HOME:-$out/cargo-home}"
 contracts() { (cd "$out/crate" && gawk -f "$CONTRACTS_AWK" -v ns="$ns" -v model="$module.Model" -v index_file="$out/contracts.tsv" src/lib.rs >"$out/Spec.lean"); }
 stage contracts contracts || finish unsupported contracts 2 "the contracts could not be read; see log/contracts.log"
 
@@ -116,7 +119,7 @@ stage contracts contracts || finish unsupported contracts 2 "the contracts could
 charon_run() { (cd "$out/crate" && CARGO_TARGET_DIR="$out/target" charon cargo --preset=aeneas --dest-file "$out/$ns.llbc"); }
 stage charon charon_run || finish unsupported charon 2 "Charon rejected the crate; see log/charon.log"
 [ -s "$out/$ns.llbc" ] || finish unsupported charon 2 "Charon wrote no output"
-rm -rf "$out/target"
+rm -rf "$out/target" "$out/cargo-home"
 
 mkdir "$out/aeneas"
 stage aeneas aeneas -backend lean -warnings-as-errors -namespace "$ns" -dest "$out/aeneas" "$out/$ns.llbc" ||

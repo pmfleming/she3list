@@ -63,7 +63,7 @@ let
       runtimeInputs = base ++ runtimeInputs;
       inheritPath = false;
       # `finish` always exits, which shellcheck cannot see.
-      excludeShellChecks = [ "SC2317" "SC2329" "SC2015" ];
+      excludeShellChecks = [ "SC2317" "SC2329" "SC2015" "SC2016" ];
       text = ''
         export LC_ALL=C.UTF-8
         export TOOLCHAIN_JSON=${toolchainJson}
@@ -92,9 +92,14 @@ let
     kani
     gcc
   ];
+  probe = script "probe" { AENEAS_LEAN = "${aeneas-lean}"; } [
+    aeneas
+    charon
+    lean
+  ];
 in
 {
-  inherit toolchainJson;
+  inherit toolchainJson probe;
   inherit kani-check lean-check;
   # The two checks bring their own tools.
   selftest = script "selftest" { } [

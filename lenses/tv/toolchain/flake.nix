@@ -85,7 +85,18 @@
         inherit lean kani;
         inherit (aeneasPkgs) aeneas charon;
         aeneas-lean = aeneasLean;
-        inherit (scripts) lean-check kani-check selftest;
+        inherit (scripts) lean-check kani-check selftest probe;
+      };
+
+      # For writing proofs by hand; the checks do not use it.
+      devShells.${system}.default = pkgs.mkShell {
+        packages = [
+          lean
+          aeneasPkgs.aeneas
+          aeneasPkgs.charon
+          kani
+        ];
+        AENEAS_LEAN = "${aeneasLean}";
       };
     };
 }
