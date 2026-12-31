@@ -210,7 +210,7 @@ async fn serve(
     let scans = ScanCoordinator::new(Arc::clone(&backend));
     let stopping = Stopping::default();
     let obex = ObexCoordinator::new(Arc::clone(&backend), config, stopping.clone());
-    let audio_monitor = audio::Monitor::start(audio_events.clone())?;
+
     let mut audio_changes = audio_events.subscribe();
     let (audio_snapshots, _) = watch::channel(Published::new(subscription::audio_loading()));
     let subscriptions = Arc::new(OwnedTaskRegistry::default());
@@ -238,6 +238,8 @@ async fn serve(
         .build()
         .await
         .context("start bt-daemon D-Bus service")?;
+    // Only now, so that a start that fails does not leave its thread behind.
+    let audio_monitor = audio::Monitor::start(audio_events)?;
     // The daemon owns this connection even when the optional OBEX agent is disabled.
     // Moving its last handle into activate() releases our bus name on that path.
     obex.activate(connection.clone()).await;

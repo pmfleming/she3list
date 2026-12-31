@@ -5,12 +5,13 @@
 use std::time::Duration;
 
 use bt_api::{
-    ClientMessage,
+    BUS_NAME, ClientMessage,
     methods::{GetRequests, Scan, SendFile, UpdateAdapter},
     params::{AdapterChanges, AdapterUpdate, ScanParams},
 };
 use serde_json::json;
 use tokio::time::{sleep, timeout};
+use zbus::fdo::RequestNameFlags;
 
 #[allow(dead_code)]
 #[path = "../wire_text/bluez.rs"]
@@ -54,6 +55,28 @@ fn the_library_runs_and_stops_without_the_binary() {
             world.nothing_is_left(&baseline).await;
         },
     );
+}
+
+/// Somebody else has the name on the bus. The daemon ends with an error, and leaves as
+/// little behind as after a stop.
+#[test]
+fn a_start_that_fails_leaves_nothing() {
+    alone("a_start_that_fails_leaves_nothing", async |world| {
+        let baseline = world.baseline().await;
+        // For good: by default a name goes to the next who asks for it.
+        let keep = RequestNameFlags::DO_NOT_QUEUE;
+        let taken = world.stranger.request_name_with_flags(BUS_NAME, keep);
+        taken.await.unwrap();
+        for _ in 0..3 {
+            let failed = run(world.config.clone(), std::future::pending());
+            let error = format!("{:#}", end_of(failed).await.unwrap_err());
+            assert!(error.contains("start bt-daemon D-Bus service"), "{error}");
+            world.nothing_is_left(&baseline).await;
+        }
+        world.stranger.release_name(BUS_NAME).await.unwrap();
+        Daemon::start(&world).await.stop().await;
+        world.nothing_is_left(&baseline).await;
+    });
 }
 
 /// A call is still being answered when the daemon stops: obexd has not yet made the
