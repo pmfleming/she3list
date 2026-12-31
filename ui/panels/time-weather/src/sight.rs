@@ -1,15 +1,15 @@
 //! The large picture of the page: the wave of the day, the landscape of the weather, or
 //! one sign where there is no weather yet.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use kit::Art;
-use kit::chart::{Drawing, wide};
+use kit::chart::{Drawing, Fitted, scaled, wide};
 use kit::seam::{Id, Reporter};
 use kit::theme::palette;
 
@@ -41,9 +41,17 @@ struct Placed {
 pub struct Memory {
     placed: Rc<RefCell<Placed>>,
     hits: Rc<RefCell<Vec<Hit>>>,
+    /// By how much the picture is smaller than it was made. Nothing: not at all.
+    shrunk: Rc<Cell<Option<f32>>>,
 }
 
 impl Memory {
+    /// The place in the picture as it was made that is drawn at this one.
+    pub fn made(&self, (x, y): (i32, i32)) -> (f32, f32) {
+        let by = self.shrunk.get().unwrap_or(1.);
+        (x as f32 / by, y as f32 / by)
+    }
+
     /// The city that is drawn at a place.
     pub fn city(&self, (x, y): (f32, f32)) -> Option<u32> {
         let hits = self.hits.borrow();
@@ -91,27 +99,25 @@ impl RenderOnce for Sight {
             View::Sign(art) => vec![art_at(*art, (WIDTH / 2., HEIGHT / 2.), 184.)],
         };
         *self.memory.hits.borrow_mut() = hits;
-        let picture: AnyElement = Drawing::new(marks).into_any_element();
         let hand = self.field.map(|(id, reporter)| reporter.track(id, true));
+        let shrunk = self.memory.shrunk;
+        let picture = Fitted::new((WIDTH, HEIGHT), move |by, _, _| {
+            shrunk.set(Some(by));
+            div()
+                .relative()
+                .size_full()
+                .rounded(px(28. * by))
+                .overflow_hidden()
+                .bg(SKY)
+                .child(Drawing::new(scaled(marks, by)))
+                .children(hand)
+                .into_any_element()
+        });
         div()
+            .id("sight")
+            .role(Role::Image)
+            .aria_label(self.says)
             .size_full()
-            .rounded(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .overflow_hidden()
-            .bg(SKY)
-            .child(
-                div()
-                    .id("sight")
-                    .role(Role::Image)
-                    .aria_label(self.says)
-                    .relative()
-                    .flex_none()
-                    .w(px(WIDTH))
-                    .h(px(HEIGHT))
-                    .child(picture)
-                    .children(hand),
-            )
+            .child(picture)
     }
 }

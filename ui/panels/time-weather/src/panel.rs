@@ -44,10 +44,10 @@ use crate::source::Source;
 /// So many messages are kept.
 const KEPT: usize = 100;
 /// The hand has moved when it is this far from where it took hold.
-const MOVED: i32 = 4;
+const MOVED: f32 = 4.;
 /// It lets the picture go when it is this far above or below it, to the left, to the
 /// right.
-const AWAY: (i32, i32, i32) = (60, 120, 60);
+const AWAY: (f32, f32, f32) = (60., 120., 60.);
 
 /// Something the panel has said.
 pub struct Note {
@@ -81,7 +81,7 @@ struct Held {
     /// It took hold where there is nothing to hold.
     dead: bool,
     /// Where it took hold.
-    x: i32,
+    x: f32,
     /// On the days, not on the hours.
     days: bool,
     /// On this city.
@@ -1104,8 +1104,7 @@ impl TimeWeather {
 
     /// The hand is on a picture.
     fn dragged(&mut self, id: FieldId, grip: Grip, first: bool) -> Vec<Act> {
-        let (x, y) = (grip.point.x, grip.y);
-        let at = (x as f32, y as f32);
+        let at = self.memory.made((grip.point.x, grip.y));
         let Some(city) = self.model.this() else {
             return Vec::new();
         };
@@ -1123,7 +1122,7 @@ impl TimeWeather {
             let dead = above || (id == HOURS && hit.is_none());
             self.held = Some(Held {
                 dead,
-                x,
+                x: at.0,
                 days: land::is_among_days(at.1),
                 city: on,
                 hit,
@@ -1137,17 +1136,18 @@ impl TimeWeather {
         let Some(held) = &mut self.held else {
             return Vec::new();
         };
-        if held.dead || (!held.moved && (x - held.x).abs() < MOVED) {
+        if held.dead || (!held.moved && (at.0 - held.x).abs() < MOVED) {
             return Vec::new();
         }
         held.moved = true;
         let held = *held;
         let (over, left, right) = AWAY;
-        let away = y < -over || y > HEIGHT as i32 + over || x < -left || x > WIDTH as i32 + right;
+        let (x, y) = at;
+        let away = y < -over || y > HEIGHT + over || x < -left || x > WIDTH + right;
         if away {
             self.model.drag_to(None);
         } else if id == CLOCK {
-            let by = self.minutes((x - held.x) as f32);
+            let by = self.minutes(x - held.x);
             self.model.roll(by);
         } else {
             let place = land::along_only(at.0, held.days);
@@ -1167,7 +1167,7 @@ impl TimeWeather {
     /// The pointer is over a picture, or over none. Says whether that is seen.
     pub(crate) fn points(&mut self, over: Option<(FieldId, Over)>) -> bool {
         let was = (self.model.look, self.pointed);
-        let at = over.map(|(id, grip)| (id, (grip.x as f32, grip.y as f32)));
+        let at = over.map(|(id, grip)| (id, self.memory.made((grip.x, grip.y))));
         self.pointed = match at {
             Some((CLOCK, at)) if self.open.is_none() => self.memory.city(at).map(CityId),
             _ => None,

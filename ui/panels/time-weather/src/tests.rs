@@ -697,6 +697,22 @@ fn a_city_with_another_place_in_the_list_keeps_the_picture_open() {
 }
 
 #[test]
+fn on_a_low_screen_the_picture_is_small_and_the_hand_finds_its_way() {
+    let mut far = Desk::open();
+    far.keys("right").pull((300., 470.), (200., 470.), false);
+    let mut desk = Desk::open();
+    desk.cx().simulate_resize(size(px(1040.), px(656.)));
+    desk.keys("right");
+    let picture = desk.bounds("track-0").unwrap();
+    let by = picture.size.height / px(ground::HEIGHT);
+    assert!(by > 0.6 && by < 0.9, "{by}");
+    assert!(picture.bottom() < px(656. - 52.), "it ends above the tabs");
+    desk.pull((300. * by, 470. * by), (200. * by, 470. * by), false);
+    let (large, small) = (far.moved().unwrap(), desk.moved().unwrap());
+    assert!((large - small).abs() <= 5, "{large} and {small}");
+}
+
+#[test]
 fn the_service_goes_away_and_comes_back() {
     let mut desk = Desk::open();
     let told = desk.daemon.borrow().told();
