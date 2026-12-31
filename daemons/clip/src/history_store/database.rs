@@ -184,8 +184,21 @@ impl Database {
         db.write("UPDATE effective_policy SET admission=0 WHERE id=1", ())?;
         db.match_files()?;
         db.current = db.newest()?;
-        db.policy()?;
+        // A history that has lost its limits is whole all the same. It gets the default ones,
+        // which remove nothing before something new comes or the settings have others.
+        match db.policy() {
+            Err(error) if error.kind == BackendErrorKind::InvalidData => {
+                tracing::warn!(%error, "The clipboard history gets the default limits");
+                db.transaction(|db| {
+                    db.exec("DELETE FROM effective_policy", ())?;
+                    db.exec("INSERT INTO effective_policy VALUES(1,0,1,1,1,1)", ())?;
+                    db.set_policy(&StorePolicy::default())
+                })?;
+            }
+            policy => drop(policy?),
+        }
         db.revision()?;
+
         protect_sidecars(path)?;
         Ok(db)
     }
@@ -320,7 +333,7 @@ impl Database {
         Ok(())
     }
     /// One statement in its own transaction.
-    fn write(&mut self, sql: &str, params: impl IntoParams) -> BackendResult<()> {
+    pub(super) fn write(&mut self, sql: &str, params: impl IntoParams) -> BackendResult<()> {
         self.transaction(|db| db.exec(sql, params).map(drop))
     }
     fn bump(&self) -> BackendResult<u64> {
@@ -333,6 +346,9 @@ impl Database {
     }
     pub(super) fn revision(&self) -> BackendResult<u64> {
         in_range(self.scalar("SELECT revision FROM store_meta WHERE id=1", ())?)
+    }
+    pub(super) fn held(&self) -> (u64, u64) {
+        (self.held.regular, self.held.favorites)
     }
     pub(super) fn policy(&self) -> BackendResult<StorePolicy> {
         let rows=self.rows("SELECT admission,max_entries,max_favorites,max_entry_bytes,max_total_bytes FROM effective_policy WHERE id=1",())?;
@@ -365,7 +381,16 @@ impl Database {
             if policy.max_entry_bytes < before.max_entry_bytes {
                 db.delete("byte_size>?1", [sql_int(policy.max_entry_bytes)])?;
             }
-            db.retain(&policy, None)?;
+            // To open or to close it changes no limit, so it removes nothing.
+            let admission = policy.admission;
+            if policy
+                != (StorePolicy {
+                    admission,
+                    ..before
+                })
+            {
+                db.retain(&policy, None)?;
+            }
             db.bump().map(drop)
         })?;
         Ok(())

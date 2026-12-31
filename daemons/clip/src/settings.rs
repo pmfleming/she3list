@@ -66,6 +66,8 @@ struct SettingsState {
     /// Why the saved file was not used. The manager then runs on a privacy-safe
     /// fallback (paused capture, store-adopted retention) until a save repairs it.
     load_error: Option<String>,
+    /// There is no saved file, which is as it should be only for a new installation.
+    missing: bool,
     capture_verified: bool,
     capture_error: Option<String>,
     /// Why recording does not run although it is switched on, from the last attempt.
@@ -78,10 +80,14 @@ impl SettingsManager {
             Ok(value) => (value, None),
             Err(error) => (ClipboardSettings::default(), Some(error)),
         };
+        let missing = path.as_deref().is_some_and(|path| {
+            fs::symlink_metadata(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        });
         Self {
             state: StdMutex::new(SettingsState {
                 value,
                 load_error,
+                missing,
                 capture_verified: false,
                 capture_error: Some("Capture state has not been verified".into()),
                 stopped: None,
@@ -121,6 +127,7 @@ impl SettingsManager {
             state: StdMutex::new(SettingsState {
                 value: ClipboardSettings::default(),
                 load_error: None,
+                missing: false,
                 capture_verified: false,
                 capture_error: None,
                 stopped: None,
@@ -221,23 +228,43 @@ impl SettingsManager {
             // limits could prune history the user kept under larger ones. Adopt
             // the limits the store last enforced instead; capture stays paused.
             let limits = self.policy.policy().await?;
-            let mut state = self.lock_state("Clipboard settings are unavailable")?;
-            let adopted = ClipboardSettings {
-                max_entries: limits.max_entries,
-                max_favorites: limits.max_favorites,
-                max_entry_bytes: limits.max_entry_bytes,
-                ..state.value
-            };
-            if validate_loaded_settings(adopted).is_ok() {
-                state.value = adopted;
-            }
+            self.adopt(&limits, None)?;
             return Err(format!(
                 "{error}; capture stays paused until settings are saved again"
             ));
         }
+        if self
+            .lock_state("Clipboard settings are unavailable")?
+            .missing
+        {
+            // The same for a file that is lost, as when a history is restored without it.
+            let limits = self.policy.policy().await?;
+            if let Some(notice) = without_file(&limits, self.policy.held().await?) {
+                tracing::warn!(%notice, "Clipboard settings are missing");
+                return self.adopt(&limits, Some(notice));
+            }
+        }
         // Store admission starts closed. Do not pause the untouched controller:
         // a valid active preference must retain its first-start bootstrap.
         self.policy.apply(store_policy(&self.preferences()?)).await
+    }
+
+    /// Go on with the limits of the history, so that none of it is removed.
+    fn adopt(&self, limits: &StorePolicy, notice: Option<String>) -> Result<(), String> {
+        let mut state = self.lock_state("Clipboard settings are unavailable")?;
+        let adopted = ClipboardSettings {
+            max_entries: limits.max_entries,
+            max_favorites: limits.max_favorites,
+            max_entry_bytes: limits.max_entry_bytes,
+            ..state.value
+        };
+        if validate_loaded_settings(adopted).is_ok() {
+            state.value = adopted;
+        }
+        if notice.is_some() {
+            state.load_error = notice;
+        }
+        Ok(())
     }
 
     pub(crate) async fn retention_state(&self) -> Result<RetentionState, String> {
@@ -316,6 +343,7 @@ impl SettingsManager {
         }
         state.value = value;
         state.load_error = None;
+        state.missing = false;
         Ok(value)
     }
 
@@ -464,6 +492,33 @@ fn store_policy(value: &ClipboardSettings) -> StorePolicy {
     }
 }
 
+/// What to say of a history whose settings file is missing. Nothing for a new installation.
+fn without_file(limits: &StorePolicy, (regular, favorites): (u64, u64)) -> Option<String> {
+    let default = limits_match(limits, &ClipboardSettings::default());
+    if default && regular + favorites == 0 {
+        return None;
+    }
+    let hold = format!(
+        "{} entries, {} favorites and {} bytes for each",
+        limits.max_entries, limits.max_favorites, limits.max_entry_bytes
+    );
+    let over = regular.saturating_sub(limits.max_entries.into())
+        + favorites.saturating_sub(limits.max_favorites.into());
+    // More than its own limits allow is there only if it had lost them and got the default ones.
+    Some(if over > 0 {
+        format!(
+            "The settings file is missing, and the history does not say its limits either. The \
+             default ones hold: {hold}. What is recorded next removes the oldest {over} above \
+             them, so set the limits before"
+        )
+    } else {
+        format!(
+            "The settings file is missing. Until settings are saved, the limits stored with the \
+             history hold: {hold}"
+        )
+    })
+}
+
 fn load_settings(path: Option<&Path>) -> Result<ClipboardSettings, String> {
     let Some(path) = path else {
         return Ok(ClipboardSettings::default());
@@ -524,6 +579,7 @@ mod tests {
                     ..Default::default()
                 },
                 load_error: None,
+                missing: false,
                 capture_verified: false,
                 capture_error: None,
                 stopped: None,
@@ -722,6 +778,123 @@ mod tests {
         assert_eq!(services.policy.lock().unwrap().max_entries, 43);
     }
 
+    /// Recording that only opens and closes the store.
+    struct Opens(super::HistoryStore, std::sync::atomic::AtomicBool);
+    #[async_trait::async_trait]
+    impl crate::capture::CaptureControl for Opens {
+        async fn set_paused(&self, paused: bool, _: u64) -> Result<(), String> {
+            let mut policy = self.0.policy().unwrap();
+            policy.admission = !paused;
+            self.0.apply_policy(policy).unwrap();
+            self.1.store(paused, SeqCst);
+            Ok(())
+        }
+        async fn is_paused(&self) -> Result<bool, String> {
+            Ok(self.1.load(SeqCst))
+        }
+    }
+
+    /// The file of the settings may be lost, or the history restored without it. What it holds
+    /// was kept under the limits that it has itself.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_a_settings_file_the_limits_stored_with_the_history_hold() {
+        let directory = tempdir().unwrap();
+        let file = directory.path().join("settings.json");
+        let path = directory.path().join("history.db");
+        let start = async || {
+            let store = super::HistoryStore::open(&path).unwrap();
+            let capture = Arc::new(Opens(store.clone(), true.into()));
+            let manager = SettingsManager::with_store(Some(file.clone()), capture, store.clone());
+            manager.initialize_retention().await.unwrap();
+            manager.reconcile_capture().await.unwrap();
+            (store, manager)
+        };
+        let copy = |store: &super::HistoryStore, n: u32| {
+            store.insert("text/plain", format!("made-up {n}").as_bytes())
+        };
+        let held = |store: &super::HistoryStore| store.held().unwrap().0;
+
+        // A new installation has neither, and there is nothing to say.
+        let (store, manager) = start().await;
+        assert_eq!(manager.load_error(), None);
+        assert_eq!(manager.get().unwrap().max_entries, 1000);
+        store
+            .apply_policy(super::StorePolicy {
+                admission: true,
+                max_entries: 5000,
+                ..store.policy().unwrap()
+            })
+            .unwrap();
+        for n in 0..1010 {
+            copy(&store, n).unwrap();
+        }
+        store.shutdown().unwrap();
+
+        let (store, manager) = start().await;
+        assert_eq!(held(&store), 1010);
+        assert_eq!(manager.get().unwrap().max_entries, 5000);
+        let said = manager.load_error().unwrap();
+        assert!(said.contains("file is missing"), "{said}");
+        assert!(said.contains("stored with the history hold"), "{said}");
+        assert!(said.contains("5000 entries"), "{said}");
+        // Nor does the first copy remove any.
+        assert!(copy(&store, 1010).is_err());
+        manager.set_paused(false, false).await.unwrap();
+        copy(&store, 1010).unwrap();
+        assert_eq!(held(&store), 1011);
+        // That request has saved the limits, so there is a file again.
+        assert_eq!(manager.load_error(), None);
+        assert_eq!(load_settings(Some(&file)).unwrap().max_entries, 5000);
+
+        // From then on the file decides, whatever the history says.
+        let limits = super::SettingsUpdate {
+            max_entries: Some(1005),
+            ..Default::default()
+        };
+        manager.update(limits).await.unwrap();
+        assert_eq!(held(&store), 1005);
+        store
+            .apply_policy(super::StorePolicy {
+                max_entries: 5000,
+                ..store.policy().unwrap()
+            })
+            .unwrap();
+        store.shutdown().unwrap();
+        let (store, manager) = start().await;
+        assert_eq!(store.policy().unwrap().max_entries, 1005);
+        assert_eq!(manager.load_error(), None);
+
+        // Neither the file nor the history has them: the defaults, but not before something is
+        // recorded, and whoever asks is told what that will remove.
+        store.forget_limits().unwrap();
+        store.shutdown().unwrap();
+        fs::remove_file(&file).unwrap();
+        for _ in 0..2 {
+            let (store, manager) = start().await;
+            assert_eq!(held(&store), 1005);
+            assert_eq!(manager.get().unwrap().max_entries, 1000);
+            let said = manager.load_error().unwrap();
+            assert!(said.contains("file is missing"), "{said}");
+            assert!(said.contains("default"), "{said}");
+            assert!(said.contains("removes the oldest 5 "), "{said}");
+            store.shutdown().unwrap();
+        }
+        let (store, manager) = start().await;
+        manager.set_paused(false, false).await.unwrap();
+        assert_eq!(held(&store), 1005);
+        copy(&store, 2000).unwrap();
+        assert_eq!(held(&store), 1000);
+
+        // With a file, its limits are applied to such a history.
+        store.forget_limits().unwrap();
+        store.shutdown().unwrap();
+        let (store, manager) = start().await;
+        assert_eq!(manager.load_error(), None);
+        assert!(manager.retention_state().await.unwrap().synchronized);
+        assert_eq!(held(&store), 1000);
+        store.shutdown().unwrap();
+    }
+
     #[test]
     fn missing_capture_intent_and_missing_file_default_to_paused() {
         let directory = tempdir().unwrap();
@@ -785,6 +958,7 @@ mod tests {
         *manager.state.get_mut().unwrap() = SettingsState {
             value: ClipboardSettings::default(),
             load_error: Some(error),
+            missing: false,
             capture_verified: false,
             capture_error: None,
             stopped: None,

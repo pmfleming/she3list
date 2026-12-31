@@ -7,6 +7,10 @@ use crate::history_store::{HistoryStore, StorePolicy};
 pub(super) trait PolicyControl: Send + Sync {
     async fn policy(&self) -> Result<StorePolicy, String>;
     async fn apply(&self, policy: StorePolicy) -> Result<(), String>;
+    /// How many entries there are that are no favourites, and how many that are.
+    async fn held(&self) -> Result<(u64, u64), String> {
+        Ok((0, 0))
+    }
     /// Why nothing can be recorded, whatever the settings are.
     async fn usable(&self) -> Result<(), String> {
         self.policy().await.map(drop)
@@ -23,6 +27,13 @@ impl PolicyControl for HistoryStore {
     async fn policy(&self) -> Result<StorePolicy, String> {
         let store = self.clone();
         tokio::task::spawn_blocking(move || store.policy().map_err(|error| error.to_string()))
+            .await
+            .map_err(|_| "Store policy task failed".to_owned())?
+    }
+
+    async fn held(&self) -> Result<(u64, u64), String> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.held().map_err(|error| error.to_string()))
             .await
             .map_err(|_| "Store policy task failed".to_owned())?
     }

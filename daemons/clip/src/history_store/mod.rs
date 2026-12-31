@@ -503,6 +503,14 @@ impl HistoryStore {
     pub fn apply_policy(&self, policy: StorePolicy) -> BackendResult<()> {
         self.call_mut(move |db| db.apply_policy(policy))
     }
+    /// How many entries there are that are no favourites, and how many that are.
+    pub fn held(&self) -> BackendResult<(u64, u64)> {
+        self.call(|db| Ok(db.held()))
+    }
+    #[cfg(test)]
+    pub(crate) fn forget_limits(&self) -> BackendResult<()> {
+        self.call_mut(|db| db.write("DELETE FROM effective_policy", ()))
+    }
     pub fn policy(&self) -> BackendResult<StorePolicy> {
         self.call(|db| db.policy())
     }
