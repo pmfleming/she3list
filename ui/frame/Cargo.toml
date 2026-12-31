@@ -1,0 +1,24 @@
+[package]
+name = "frame"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Joins the keyboard engine to the GPUI kit: input in, drawings out"
+
+[dependencies]
+gpui.workspace = true
+kit = { path = "../kit" }
+kit-core = { path = "../kit-core" }
+# The engine compares texts letter by letter. Whoever feeds it takes the case and
+# the accents away first.
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+proptest = "1"
+
+[lints]
+workspace = true

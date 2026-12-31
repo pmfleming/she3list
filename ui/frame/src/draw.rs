@@ -1,0 +1,901 @@
+//! The engine's state as components.
+
+use std::collections::HashSet;
+
+use gpui::{
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Window, canvas, div, px,
+};
+use kit::address::{self, Address, AddressData};
+use kit::button::{Button, ButtonData, Place as Seat};
+use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::frame::Frame;
+use kit::head::{ListHead, PageBody, PageHead};
+use kit::lines::{LogLine, Note, ReadLine};
+use kit::list::{Item, List, show_row};
+use kit::page::{Gauges, Nothing, PageBones, Picked, Shelf, StandIn};
+use kit::question::{Piece, Question};
+use kit::scroll::ScrollArea;
+use kit::seam::{Part, Reporter, Spot, alt, hand, keys};
+use kit::slider::{End, PAIR_BAND, Pair, PairData, Slider, SliderData};
+use kit::status::{StatusData, Tone as KitTone, sentence_fits};
+use kit::stepper::{Stepper, StepperData};
+use kit::switch::{Position, Switch, SwitchData};
+use kit::tabs::{Mark, TabData, Tabs};
+use kit::tokens::{FAMILY, TextSpec, size};
+
+use kit_core::core::engine::Focus;
+use kit_core::core::field::{self, Control, Field, Layout, Mark as Which, Value, Zone};
+use kit_core::core::fit;
+use kit_core::core::ids::CommandId;
+use kit_core::core::say::{Source, Spoken, Tone, spoken};
+use kit_core::core::view::{Chord, Command, Place, Role};
+use kit_core::core::{ruler, text::Letter};
+use kit_core::desk::words;
+
+use crate::looks::{Block, FIELD_NAME, Line, ListLook, Looks, READ_NAME};
+use crate::view::PanelView;
+
+/// The words of a key on its chip: the letter alone for Alt, for its chip stands on
+/// a button that Alt lights.
+fn chip(chord: Chord) -> Option<SharedString> {
+    let letter = |c: Letter| {
+        let letter = char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER);
+        letter.to_uppercase().to_string()
+    };
+    Some(match chord {
+        Chord::Alt(c) => letter(c).into(),
+        Chord::Enter => "↵".into(),
+        Chord::AltEnter => "Alt ↵".into(),
+        Chord::None => return None,
+        chord => words::key(chord).into(),
+    })
+}
+
+fn tone(tone: Tone) -> KitTone {
+    match tone {
+        Tone::Plain => KitTone::Plain,
+        Tone::Ok => KitTone::Ok,
+        Tone::Warn => KitTone::Warn,
+        Tone::Err => KitTone::Error,
+        Tone::Busy => KitTone::Busy,
+        Tone::Why => KitTone::Why,
+    }
+}
+
+impl<P: Looks> PanelView<P> {
+    fn commands(&self) -> impl Iterator<Item = &Command> {
+        self.engine.view().commands.iter()
+    }
+
+    fn words(&self, label: kit_core::core::ids::Label) -> SharedString {
+        self.panel.text(label).into()
+    }
+
+    /// A command as a button.
+    fn button(&self, command: &Command) -> ButtonData {
+        let look = self.panel.command(command.id);
+        let on = command.holding.map(|holding| holding.on);
+        let name = match command.holding {
+            Some(holding) if holding.on => holding.name_on.unwrap_or(command.name),
+            _ => command.name,
+        };
+        ButtonData {
+            id: command.id.0,
+            sign: look.sign,
+            name: self.words(name),
+            key: chip(command.key),
+            asleep: command.asleep.then(|| match command.why {
+                Some(why) => self.words(why),
+                None => SharedString::default(),
+            }),
+            on,
+            danger: look.danger,
+            busy: look.busy,
+            tone: KitTone::Plain,
+        }
+    }
+
+    fn button_of(&self, id: CommandId) -> Option<ButtonData> {
+        let found = self.commands().find(|command| command.id == id);
+        found.map(|command| self.button(command))
+    }
+
+    // ---- The list ----
+
+    fn list_head(&self, reporter: &Reporter) -> ListHead {
+        let look = self.engine.look();
+        let mut head = ListHead {
+            search: self.search.clone(),
+            searching: self.engine.focus() == Focus::Search,
+            inside: Vec::new(),
+            switch: None,
+            buttons: Vec::new(),
+            busy: look.turning,
+            lit: self.engine.keys_are_lit(),
+            reporter: reporter.clone(),
+        };
+        for command in self
+            .commands()
+            .filter(|command| command.place == Place::Top)
+        {
+            let data = self.button(command);
+            match command.role {
+                Role::Look => head.inside.push(ButtonData {
+                    asleep: look.asleep.then(|| {
+                        let why = self.engine.view().bar.look.why;
+                        why.map_or_else(SharedString::default, |why| self.words(why))
+                    }),
+                    busy: look.turning,
+                    tone: if look.old {
+                        KitTone::Warn
+                    } else if look.turning {
+                        KitTone::Busy
+                    } else {
+                        KitTone::Plain
+                    },
+                    ..data
+                }),
+                Role::ClearSearch => {
+                    if !self.engine.search().0.is_empty() {
+                        head.inside.insert(0, data);
+                    }
+                }
+                Role::Settings => head.buttons.push(ButtonData {
+                    on: Some(self.engine.in_settings()),
+                    ..data
+                }),
+                _ => match command.holding {
+                    Some(holding) => {
+                        head.switch = Some(SwitchData {
+                            part: Part::Command(command.id.0),
+                            name: data.name,
+                            position: position(holding.on),
+                            asleep: command.asleep,
+                            letter: data.key,
+                        });
+                    }
+                    None => head.buttons.push(data),
+                },
+            }
+        }
+        head
+    }
+
+    /// The rows the engine shows, under their headings, or ranked without them.
+    fn items(&self, headings: &[crate::looks::HeadingLook]) -> Vec<Item> {
+        let view = self.engine.view();
+        let row = |row: &kit_core::core::find::Row| {
+            let mut data = self.panel.row(row);
+            let own = |command: &&Command| command.place == Place::Row(row.id);
+            data.actions = self
+                .commands()
+                .filter(own)
+                .map(|it| self.button(it))
+                .collect();
+            Item::Row(data)
+        };
+        let mut rows: Vec<_> = view.rows.iter().filter(|row| !row.hidden).collect();
+        rows.sort_by_key(|row| row.place);
+        let mut items = Vec::new();
+        for (at, look) in headings.iter().enumerate() {
+            let heading = self.engine.heading(at as u32, look.keep);
+            if heading.hidden {
+                continue;
+            }
+            let count = match heading.number {
+                Some(number) => Some(number.to_string().into()),
+                None => look.count.clone(),
+            };
+            items.push(Item::Heading(look.name.clone(), count));
+            let under = |row: &&&_| {
+                let row: &kit_core::core::find::Row = row;
+                row.heading == at as u32
+            };
+            items.extend(rows.iter().filter(under).map(|it| row(it)));
+        }
+        if items.is_empty() {
+            items.extend(rows.into_iter().map(row));
+        }
+        items
+    }
+
+    // ---- The page ----
+
+    fn page(&self, reporter: &Reporter, cx: &App) -> AnyElement {
+        let look = self.panel.page(&self.engine);
+        let lit = self.engine.keys_are_lit();
+        let mut claimed: HashSet<u32> = HashSet::new();
+        for block in &look.blocks {
+            match block {
+                Block::Shelf(ids) | Block::Picked(_, ids) => {
+                    claimed.extend(ids.iter().map(|id| id.0))
+                }
+                Block::Card(lines) => claimed.extend(lines.iter().filter_map(|line| match line {
+                    Line::Read { copy, .. } => copy.map(|id| id.0),
+                    _ => None,
+                })),
+                _ => {}
+            }
+        }
+        let on_page = |command: &&Command| {
+            command.place == Place::Page
+                && !claimed.contains(&command.id.0)
+                && !matches!(command.role, Role::Reveal(_))
+        };
+        let (main, seats): (Vec<&Command>, Vec<&Command>) =
+            self.commands().filter(on_page).partition(|it| it.primary);
+        let head = look.head.map(|head| PageHead {
+            tile: head.tile,
+            name: head.name,
+            state: head.state,
+            main: main.first().map(|main| self.button(main)),
+            enter: self.enter().is_some(),
+            seats: seats.into_iter().map(|seat| self.button(seat)).collect(),
+            lit,
+            reporter: reporter.clone(),
+        });
+        let mut body: Vec<AnyElement> = Vec::new();
+        if look.blocks.is_empty() {
+            let seen = |place: &usize| self.engine.field_seen(*place);
+            let fields = (0..self.engine.view().fields.len()).filter(seen);
+            let fields: Vec<_> = fields
+                .filter(|place| self.engine.view().fields[*place].zone != Zone::Question)
+                .map(|place| self.field(place, reporter, cx))
+                .collect();
+            if !fields.is_empty() {
+                body.push(Card::default().children(fields).into_any_element());
+            }
+        }
+        let pick = |ids: Vec<CommandId>| ids.into_iter().filter_map(|id| self.button_of(id));
+        for block in look.blocks {
+            body.push(match block {
+                Block::Card(lines) => {
+                    let lines = lines.into_iter();
+                    let lines: Vec<_> = lines
+                        .filter_map(|line| self.line(line, reporter, cx))
+                        .collect();
+                    if lines.is_empty() {
+                        continue;
+                    }
+                    Card::default().children(lines).into_any_element()
+                }
+                Block::Shelf(ids) => {
+                    let buttons: Vec<_> = pick(ids).collect();
+                    if buttons.is_empty() {
+                        continue;
+                    }
+                    shelf(buttons, lit, reporter)
+                }
+                Block::Gauges(gauges) => Gauges(gauges).into_any_element(),
+                Block::Picked(things, ids) => Picked {
+                    things,
+                    buttons: pick(ids).collect(),
+                    lit,
+                    reporter: reporter.clone(),
+                }
+                .into_any_element(),
+                Block::Nothing(pieces, text) => Nothing { pieces, text }.into_any_element(),
+                Block::Bones => PageBones.into_any_element(),
+            });
+        }
+        // What the open tab offers and no part of the page has claimed.
+        let open = self.engine.view().open_tab;
+        let on_tab = |command: &&Command| {
+            matches!(command.place, Place::Tab(tab) if Some(tab) == open)
+                && !claimed.contains(&command.id.0)
+                && !matches!(command.role, Role::Reveal(_))
+        };
+        let rest: Vec<_> = self
+            .commands()
+            .filter(on_tab)
+            .map(|it| self.button(it))
+            .collect();
+        if !rest.is_empty() {
+            body.push(shelf(rest, lit, reporter));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .children(head)
+            .child(ScrollArea::new(
+                "page",
+                &self.page,
+                PageBody::default().children(body),
+            ))
+            .into_any_element()
+    }
+
+    fn tabs(&self, reporter: &Reporter) -> Option<Tabs> {
+        let view = self.engine.view();
+        if view.tabs.is_empty() {
+            return None;
+        }
+        let tabs = view.tabs.iter().map(|tab| TabData {
+            id: tab.id.0,
+            sign: self.panel.tab(tab.id),
+            name: self.words(tab.name),
+            key: chip(tab.key),
+            mark: if self.engine.tab_is_marked(tab.id) {
+                Some(Mark::Error)
+            } else {
+                tab.marked.then_some(Mark::Unsaved)
+            },
+            asleep: tab.asleep.map(|why| self.words(why)),
+        });
+        let open = view.open_tab.map(|tab| tab.0);
+        Some(Tabs::new(tabs.collect(), open, reporter).key("Ctrl Tab", false))
+    }
+
+    fn line(&self, line: Line, reporter: &Reporter, cx: &App) -> Option<AnyElement> {
+        Some(match line {
+            Line::Field(id) => {
+                let place = self.engine.view().field_place(id, false)?;
+                if !self.engine.field_seen(place) {
+                    return None;
+                }
+                self.field(place, reporter, cx)
+            }
+            Line::Read {
+                sign,
+                name,
+                value,
+                among_fields,
+                copy,
+            } => {
+                let lit = self.engine.keys_are_lit();
+                let button = copy.and_then(|id| self.button_of(id));
+                let button = button.map(|data| Button::new(data, Seat::Flat, reporter).lit(lit));
+                ReadLine {
+                    sign,
+                    name,
+                    value,
+                    name_width: if among_fields { FIELD_NAME } else { READ_NAME },
+                    locked: among_fields,
+                    end: button.map(IntoElement::into_any_element),
+                }
+                .into_any_element()
+            }
+            Line::Log {
+                sign,
+                tone,
+                time,
+                text,
+            } => LogLine {
+                sign,
+                tone,
+                time,
+                text,
+            }
+            .into_any_element(),
+        })
+    }
+
+    // ---- A field ----
+
+    fn field(&self, place: usize, reporter: &Reporter, cx: &App) -> AnyElement {
+        let field = &self.engine.view().fields[place];
+        let look = self.panel.field(field.id);
+        let on = self.engine.focus() == Focus::Field && self.engine.field_place() == Some(place);
+        let editing = on && self.engine.edit().is_some();
+        let trouble = if field.off {
+            Trouble::Absent
+        } else if field.wrong() {
+            Trouble::Invalid
+        } else if field.failed.is_some() {
+            Trouble::Failed
+        } else if field.saving {
+            Trouble::Saving
+        } else if field.waits || field.wait.is_some() {
+            Trouble::Waiting
+        } else {
+            Trouble::None
+        };
+        let (shape, value) = self.value(field, editing, reporter, cx);
+        let data = FieldData {
+            id: field.id.0,
+            sign: look.sign,
+            name: self.words(field.name),
+            marker: match (on, editing) {
+                (true, true) => Marker::Open,
+                (true, false) => Marker::On,
+                _ => Marker::None,
+            },
+            trouble,
+            shape,
+        };
+        let mut row = FieldRow::new(data, value, reporter);
+        let shows = |command: &&Command| command.role == Role::Reveal(field.id);
+        if let Some(eye) = self.commands().find(shows) {
+            let data = ButtonData {
+                on: None,
+                ..self.button(eye)
+            };
+            let lit = self.engine.keys_are_lit();
+            row = row.end(Button::new(data, Seat::Flat, reporter).lit(lit));
+        }
+        if field.zone == Zone::Question {
+            return row.into_any_element();
+        }
+        let (places, id) = (self.places.clone(), field.id.0);
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .child(row)
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        places.borrow_mut().insert(id, bounds);
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .into_any_element()
+    }
+
+    /// What a field holds, and how that takes its place.
+    fn value(
+        &self,
+        field: &Field,
+        editing: bool,
+        reporter: &Reporter,
+        cx: &App,
+    ) -> (FieldShape, AnyElement) {
+        let id = field.id.0;
+        let name = self.words(field.name);
+        let look = self.panel.field(field.id);
+        let said = |n| words::value(&self.panel, &Spoken::Number(n, field.wording));
+        match &field.control {
+            Control::Switch { on } => {
+                let data = SwitchData {
+                    part: Part::Field(id, Spot::Whole),
+                    name,
+                    position: if field.mixed {
+                        Position::Mixed
+                    } else {
+                        position(*on)
+                    },
+                    asleep: field.off,
+                    letter: None,
+                };
+                (
+                    FieldShape::End,
+                    Switch::new(data, reporter).into_any_element(),
+                )
+            }
+            Control::Pick {
+                options,
+                chosen,
+                layout,
+            } => {
+                let options = options.iter().map(|option| OptionData {
+                    id: option.id.0,
+                    icon: self.panel.option(field.id, option.id),
+                    name: self.words(option.name),
+                    asleep: option.asleep,
+                });
+                let wanted = match &field.failed {
+                    Some(failed) => failed.wanted.as_ref(),
+                    None => None,
+                };
+                let data = ChoiceData {
+                    id,
+                    name,
+                    options: options.collect(),
+                    chosen: chosen.filter(|_| !field.mixed).map(|id| id.0),
+                    wanted: match wanted {
+                        Some(Value::Pick(wanted)) => wanted.map(|id| id.0),
+                        _ => None,
+                    },
+                    editing,
+                    arrangement: match layout {
+                        _ if look.pictures => Arrangement::Pictures,
+                        Layout::Grid(columns) => Arrangement::Lines(*columns as usize),
+                        Layout::Line | Layout::Reel => Arrangement::Line,
+                    },
+                };
+                match layout {
+                    Layout::Reel => (
+                        FieldShape::Tall(px(36.)),
+                        Reel::new(data, look.lines, &self.reel(field.id), reporter)
+                            .into_any_element(),
+                    ),
+                    Layout::Grid(_) if !look.pictures => (
+                        FieldShape::Tall(px(36.)),
+                        Choice::new(data, reporter).into_any_element(),
+                    ),
+                    _ => (
+                        FieldShape::Bare,
+                        Choice::new(data, reporter).into_any_element(),
+                    ),
+                }
+            }
+            Control::Slider {
+                value,
+                min,
+                max,
+                stops,
+                ..
+            } => {
+                let at = |v: i64| share(stops, v, *min, *max);
+                let data = SliderData {
+                    id,
+                    name,
+                    at: at(*value),
+                    several: if field.mixed {
+                        look.several.iter().map(|v| at(*v)).collect()
+                    } else {
+                        Vec::new()
+                    },
+                    value: said(*value).into(),
+                    editing,
+                };
+                (
+                    FieldShape::Bare,
+                    Slider::new(data, reporter).into_any_element(),
+                )
+            }
+            Control::Number { value, .. } => {
+                let whole = value.map_or_else(String::new, said);
+                let unit = self.words(field.wording.unit);
+                // A number has its unit apart, a word such as "Never" has none.
+                let (value, unit) = match whole.strip_suffix(unit.as_ref()) {
+                    Some(number) if value.is_some() => (number.to_owned().into(), unit),
+                    _ => (SharedString::from(whole), SharedString::default()),
+                };
+                let data = StepperData {
+                    id,
+                    name,
+                    value,
+                    unit,
+                    invalid: field.wrong(),
+                    editing,
+                    fresh: field.fresh,
+                };
+                (
+                    FieldShape::End,
+                    Stepper::new(data, reporter).into_any_element(),
+                )
+            }
+            Control::Pair {
+                lower,
+                upper,
+                min,
+                max,
+                gap,
+                held,
+                stops,
+            } => {
+                let at = |v: i64| share(stops, v, *min, *max);
+                let data = PairData {
+                    id,
+                    name,
+                    lower: at(*lower),
+                    upper: at(*upper),
+                    values: [said(*lower).into(), said(*upper).into()],
+                    least: at(lower + gap),
+                    forbidden: look.forbidden.map_or(0., at),
+                    held: editing.then_some(match held {
+                        Which::Lower => End::Lower,
+                        Which::Upper => End::Upper,
+                    }),
+                    ticks: (look.ticks.iter())
+                        .map(|v| (at(*v), said(*v).into()))
+                        .collect(),
+                };
+                (
+                    FieldShape::Tall(PAIR_BAND),
+                    Pair::new(data, reporter).into_any_element(),
+                )
+            }
+            Control::Address { parts, held, .. } => {
+                let shown = |part: &Option<u32>| match part {
+                    Some(part) => part.to_string().into(),
+                    None => SharedString::default(),
+                };
+                let data = AddressData {
+                    id,
+                    name,
+                    parts: parts.each_ref().map(shown),
+                    network: parts[4].unwrap_or(0).min(32),
+                    held: editing.then_some(*held),
+                    wrong: if field.wrong() {
+                        field::wrong_part(parts)
+                    } else {
+                        None
+                    },
+                };
+                (
+                    FieldShape::Tall(address::BAND),
+                    Address::new(data, reporter).into_any_element(),
+                )
+            }
+            Control::Words { note, .. } => {
+                let text = self.box_of(field);
+                if *note {
+                    let note = Note {
+                        content: div().children(text).into_any_element(),
+                        editing,
+                    };
+                    return (FieldShape::Tall(px(42.)), note.into_any_element());
+                }
+                let shape = if field.view_only {
+                    FieldShape::Bare
+                } else {
+                    FieldShape::Box
+                };
+                (shape, div().w_full().children(text).into_any_element())
+            }
+            Control::Own { .. } => {
+                let picture = self.panel.own(&self.engine, field, reporter, cx);
+                let value = words::value(&self.panel, &spoken(field));
+                let shape = div()
+                    .debug_selector(|| format!("shows-{id}-{value}"))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .child(picture);
+                (FieldShape::Tall(px(look.height)), shape.into_any_element())
+            }
+        }
+    }
+
+    // ---- The question ----
+
+    fn question(&self, reporter: &Reporter, cx: &App) -> Option<Question> {
+        if !self.engine.asks() {
+            return None;
+        }
+        let mut look = self.panel.question(&self.engine);
+        let left = self.engine.seconds_left();
+        for piece in &mut look.picture {
+            if let (Piece::Left(seconds, share), Some(left)) = (piece, left) {
+                (*seconds, *share) = (left, self.share_left().unwrap_or(0.));
+            }
+        }
+        let view = self.engine.view();
+        let fields = (0..view.fields.len()).filter(|at| view.fields[*at].zone == Zone::Question);
+        let (mut cancel, mut act) = (None, None);
+        for command in self.commands().filter(|it| it.place == Place::Question) {
+            if command.key == Chord::Esc {
+                cancel = Some(self.button(command));
+            } else if command.primary || act.is_none() {
+                act = Some(self.button(command));
+            }
+        }
+        Some(Question {
+            picture: look.picture,
+            text: look.text,
+            fields: fields.map(|at| self.field(at, reporter, cx)).collect(),
+            cancel,
+            act,
+            lit: self.engine.keys_are_lit(),
+            reporter: reporter.clone(),
+        })
+    }
+
+    /// How much of the countdown is left.
+    fn share_left(&self) -> Option<f32> {
+        let left = self.engine.seconds_left()?;
+        let begun = self.engine.view().countdown.map(|count| count.seconds);
+        let all = self.panel.seconds().or(begun)?;
+        Some(left as f32 / all.max(1) as f32)
+    }
+
+    // ---- The status line ----
+
+    /// What Enter does while the marker is on nothing that takes it, and whether it
+    /// can.
+    fn enter(&self) -> Option<(SharedString, bool)> {
+        if self.engine.asks() || self.engine.in_settings() || self.engine.focus() == Focus::Field {
+            return None;
+        }
+        let main = self.commands().find(|command| command.primary)?;
+        Some((self.words(main.name), !main.asleep))
+    }
+
+    fn status(&self, window: &Window) -> StatusData {
+        let line = self.engine.line();
+        let mut said = words::sentence(&self.panel, &line.say);
+        if let Some(left) = self.engine.seconds_left() {
+            said = said.replace("{left}", &left.to_string());
+        }
+        let mut hints: Vec<(SharedString, SharedString)> = Vec::new();
+        if let Some(offer) = line.offer {
+            let (again, leave) = words::offer(offer);
+            let key = words::key(Chord::Alt(self.engine.panel().retry));
+            hints.push((key.into(), again.into()));
+            hints.push(("Alt Z".into(), leave.into()));
+        }
+        // Commands that stand in the line itself.
+        for command in self.commands().filter(|it| it.place == Place::Bar) {
+            let key = words::key(command.key);
+            hints.push((key.into(), self.words(command.name)));
+        }
+        hints.extend(line.hints.into_iter().map(|hint| {
+            let (key, does) = words::hint(&self.panel, hint);
+            (key.into(), does.into())
+        }));
+        let counts = self
+            .engine
+            .view()
+            .countdown
+            .is_some_and(|count| count.in_bar)
+            || (self.engine.view().bar.told && !self.engine.asks());
+        let data = StatusData {
+            strong: self.panel.strong(&self.engine, &said),
+            text: said.into(),
+            whole: None,
+            fit: None,
+            tone: tone(line.tone),
+            enter: self.enter(),
+            hints,
+            left: if counts && line.source == Source::Rest {
+                self.share_left()
+            } else {
+                None
+            },
+        };
+        let width = if self.engine.page_seen() {
+            size::LIST_WIDTH
+        } else {
+            window.viewport_size().width
+        };
+        self.fitted(data, width, window)
+    }
+
+    /// The sentence as it fits into the line, whole if there is a way.
+    fn fitted(&self, mut data: StatusData, width: gpui::Pixels, window: &Window) -> StatusData {
+        let whole = data.text.clone();
+        let usual = (kit::tokens::text::STATUS, 100);
+        if sentence_fits(&whole, usual, &data, width, window) {
+            return data;
+        }
+        let parts: Vec<_> = (whole.split(" · "))
+            .map(|part| fit::Part {
+                text: words::letters(part),
+                least: self.panel.is_least(part),
+            })
+            .collect();
+        let named = |name: &String| name.chars().count() > 2 && whole.contains(name.as_str());
+        let mut names: Vec<_> = self.panel.names().into_iter().filter(named).collect();
+        names.sort_by_key(|name| name.chars().count());
+        let name = words::letters(names.last().map_or("", String::as_str));
+        // The hint that Tab goes on is the first to give way.
+        let mut tight = data.clone();
+        tight.hints.retain(|(key, _)| key != "Tab");
+        let ways = fit::ways(&parts, &name);
+        let last = ways.len().saturating_sub(1);
+        for (at, way) in ways.into_iter().enumerate() {
+            let line = if way.tight { &tight } else { &data };
+            let spec = TextSpec {
+                size: px(way.size.height as f32 / 10.),
+                ..usual.0
+            };
+            let text = words::string(&way.text);
+            if at == last || sentence_fits(&text, (spec, way.size.width), line, width, window) {
+                if way.tight {
+                    data = tight;
+                }
+                data.fit = Some((spec, way.size.width));
+                data.whole = (whole != text).then_some(whole);
+                data.text = text.into();
+                break;
+            }
+        }
+        data
+    }
+}
+
+fn position(on: bool) -> Position {
+    if on { Position::On } else { Position::Off }
+}
+
+fn shelf(buttons: Vec<ButtonData>, lit: bool, reporter: &Reporter) -> AnyElement {
+    Shelf {
+        buttons,
+        lit,
+        reporter: reporter.clone(),
+    }
+    .into_any_element()
+}
+
+/// Where a value stands on its line, 0 to 1: by the stops of an uneven one.
+fn share(stops: &[ruler::Stop], value: i64, min: i64, max: i64) -> f32 {
+    if stops.len() < 2 {
+        return (value - min) as f32 / (max - min).max(1) as f32;
+    }
+    // Millionths of a percent.
+    ruler::place(stops, value) as f32 / 1e8
+}
+
+impl<P: Looks> Render for PanelView<P> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_in(window, cx);
+        let this = cx.entity();
+        let listener = this.clone();
+        let reporter = Reporter::new(move |event, _, cx| {
+            listener.update(cx, |view, cx| view.on_event(event, cx));
+        });
+        let status = self.status(window);
+        let page = (self.engine.page_seen()).then(|| self.page(&reporter, cx));
+        let tabs = self.tabs(&reporter);
+        let look = self.panel.list(&self.engine);
+        let mut rows = None;
+        let list = match look {
+            ListLook::None => None,
+            ListLook::Rows(headings) => {
+                let items = self.items(&headings);
+                rows = Some(items.clone());
+                Some(self.rows(items, false, &reporter))
+            }
+            ListLook::Ghosts(items) => Some(self.rows(items, true, &reporter)),
+            ListLook::Stand(stand) => Some(StandIn(stand).into_any_element()),
+        };
+        let mut frame = match (list, page) {
+            (None, page) => {
+                let page = page.unwrap_or_else(|| div().into_any_element());
+                Frame::alone(page, status)
+            }
+            (Some(list), page) => {
+                let frame = Frame::new(self.list_head(&reporter), list, status);
+                match page {
+                    Some(page) => frame.page(page, tabs),
+                    None => frame,
+                }
+            }
+        };
+        if let Some(question) = self.question(&reporter, cx) {
+            frame = frame.over(question);
+        }
+
+        // Where things are is known only when this has been drawn.
+        let show = std::mem::take(&mut self.to_show);
+        if show.row || show.field {
+            let chosen = self.engine.selected().map(|row| row.0);
+            cx.defer_in(window, move |view, _, cx| {
+                let before = view.list.offset();
+                if let (true, Some(items), Some(id)) = (show.row, rows, chosen) {
+                    show_row(&view.list, &items, id);
+                }
+                let moved = show.field && view.show_marked();
+                if moved || view.list.offset() != before {
+                    cx.notify();
+                }
+            });
+        }
+
+        let (typed, held, alted) = (this.clone(), this.clone(), this);
+        let area = keys(&self.keys, move |event, window, cx| {
+            typed.update(cx, |view, cx| view.on_key(event, window, cx))
+        });
+        alt(area, move |down, _, cx| {
+            alted.update(cx, |view, cx| view.on_alt(down, cx));
+        })
+        .size_full()
+        .font_family(FAMILY)
+        .child(hand(move |hand, _, cx| {
+            held.update(cx, |view, cx| view.on_hand(hand, cx));
+        }))
+        .child(frame)
+    }
+}
+
+impl<P: Looks> PanelView<P> {
+    fn rows(&self, items: Vec<Item>, ghost: bool, reporter: &Reporter) -> AnyElement {
+        let settings = self.engine.in_settings();
+        let chosen = self.engine.selected().map(|row| row.0);
+        List::new(items, &self.list, reporter)
+            .chosen(chosen, self.engine.page_seen())
+            .marked(self.engine.focus() == Focus::List && !self.engine.asks())
+            .aside(settings)
+            .ghost(ghost)
+            .lit(self.engine.keys_are_lit())
+            .into_any_element()
+    }
+}

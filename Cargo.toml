@@ -2,7 +2,14 @@
 # already lie at their paths there.
 [workspace]
 resolver = "3"
-members = ["ui/platform", "ui/kit-core", "ui/kit", "ui/gallery", "checks/neighbour"]
+members = [
+    "ui/platform",
+    "ui/kit-core",
+    "ui/kit",
+    "ui/frame",
+    "ui/gallery",
+    "checks/neighbour",
+]
 
 [workspace.package]
 edition = "2024"
