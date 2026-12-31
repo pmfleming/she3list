@@ -4,9 +4,9 @@ use crate::charge::{Guard, Zone, done_at};
 use crate::model::{Kind, Model, Page, Row, Trouble};
 use crate::seam::{
     Battery, Can, Cause, Does, Idle, Levels, Lid, Limits, Mode, Outlook, Pack, PackId, Phase,
-    Reserve, Rest, Span, Tune, Used, Want,
+    Reserve, Rest, Span, Tune, Want,
 };
-use crate::used::percent_of;
+use crate::used::{Sums, percent_of};
 
 /// What the owner can want.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -673,7 +673,7 @@ impl Model {
     /// Is the energy not to be had here?
     pub fn has_no_sums(&self) -> bool {
         match &self.used {
-            Some((_, used)) => *used == Used::Failed,
+            Some((_, used)) => *used == Sums::Failed,
             None => false,
         }
     }

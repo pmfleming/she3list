@@ -4,12 +4,16 @@ use crate::charge::Zone;
 use crate::clock::between;
 use crate::idle::can_be;
 use crate::levels::reserve_fits;
-use crate::model::{Errand, GONE_MS, Kind, Model, Page, Row, SHOW_MS, Service, Trouble, kind};
+use crate::model::{
+    Errand, GONE_MS, Kind, Model, PACKS, Page, Row, SHOW_MS, Service, Trouble, kind,
+};
+use crate::past::thinned;
 use crate::seam::{
-    Ask, Battery, Idle, News, Now, Outlook, Pack, Point, Reply, Reserve, Rest, Told, Used, Want,
+    Ask, Battery, Idle, News, Now, Outlook, Pack, Point, Reply, Reserve, Rest, Told, Want,
 };
 use crate::show::Word;
 use crate::text::shorten;
+use crate::used::{Sums, sums_of};
 use crate::wish::tune_of;
 
 /// No battery of a laptop takes or gives more, in milliwatts.
@@ -122,19 +126,6 @@ fn believe_idle(told: Option<Idle>) -> Option<Idle> {
     }
 }
 
-/// The energy, with names that are not too long.
-fn believe_used(told: &mut Used) {
-    if let Used::Apps { apps, .. } = told {
-        let mut i = 0;
-        while i < apps.len() {
-            if let Some(app) = apps.get_mut(i) {
-                shorten(&mut app.name);
-            }
-            i = i.saturating_add(1);
-        }
-    }
-}
-
 /// The points of a history that can be, in their order.
 fn believe_past(told: &[Point], now: i64) -> Vec<Point> {
     let mut points: Vec<Point> = Vec::new();
@@ -220,7 +211,7 @@ impl Model {
             Want::Read => turn.says = Some(Word::NotRead),
             Want::Past => self.past_failed = Some(self.now.ms),
             Want::Used(period) => {
-                self.used = Some((period, Used::Failed));
+                self.used = Some((period, Sums::Failed));
                 self.used_at = Some(self.now.ms);
             }
             Want::Limits(id, resume, stop) => {
@@ -266,16 +257,14 @@ impl Model {
             News::Told(told) => self.hear_told(told, &mut turn),
             News::Past { ask, points } => {
                 if self.take_answer(ask, Kind::Past).is_some() {
-                    self.past = Some(believe_past(&points, self.now.utc));
+                    self.past = Some(thinned(believe_past(&points, self.now.utc)));
                     self.past_failed = None;
                 }
             }
             News::Used { ask, used } => {
                 if let Some(errand) = self.take_answer(ask, Kind::Used) {
                     if let Want::Used(period) = errand.ask.want {
-                        let mut used = used;
-                        believe_used(&mut used);
-                        self.used = Some((period, used));
+                        self.used = Some((period, sums_of(&used)));
                         self.used_at = Some(self.now.ms);
                         self.look_at_sums(&mut turn);
                     }
@@ -373,7 +362,10 @@ impl Model {
         self.gone = None;
         let was = self.level();
         let mut battery = told.battery;
+        self.unshown = 0;
         if let Some(battery) = &mut battery {
+            self.unshown = battery.packs.len().saturating_sub(PACKS);
+            battery.packs.truncate(PACKS);
             believe(battery, self.now.utc);
         }
         self.battery = battery;
@@ -495,7 +487,7 @@ impl Model {
             (Want::Read, _) => turn.says = Some(Word::NotRead),
             (Want::Past, _) => self.past_failed = Some(self.now.ms),
             (Want::Used(period), _) => {
-                self.used = Some((period, Used::Failed));
+                self.used = Some((period, Sums::Failed));
                 self.used_at = Some(self.now.ms);
                 // Perhaps another period is shown by now.
                 self.look_at_sums(turn);

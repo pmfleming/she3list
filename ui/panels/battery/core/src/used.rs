@@ -3,10 +3,12 @@
 use crate::clock::share;
 use crate::model::{Kind, Model, Page, Row, Service, USED_MS};
 use crate::seam::{App, Period, Sure, Used};
-use crate::text::{Text, copy};
+use crate::text::{Text, copy, shorten};
 
 /// So many applications have a row of their own.
 pub const ROWS: usize = 4;
+/// So many are named at most, those that used most. The others are only counted.
+pub const APPS: usize = 12;
 /// Energy that is still being added up is asked for again after so long.
 pub const ADD_MS: u64 = 5_000;
 
@@ -72,59 +74,73 @@ pub fn percent_of(part: i64, whole: i64) -> i64 {
     halves.saturating_add(up).checked_div(2).unwrap_or(0)
 }
 
-/// The place of the application that used most among those that are not taken yet.
-fn largest(apps: &[App], taken: &[usize]) -> Option<usize> {
-    let mut best: Option<usize> = None;
-    let mut most = 0;
+/// The places of the applications that used most, the first of them first, and what all of
+/// them have used together.
+fn leading(apps: &[App]) -> (Vec<usize>, i64) {
+    let mut places: Vec<usize> = Vec::new();
+    let mut all: i64 = 0;
     let mut i = 0;
     while i < apps.len() {
         if let Some(app) = apps.get(i) {
-            if app.energy > most && !holds(taken, i) {
-                best = Some(i);
-                most = app.energy;
+            if app.energy > 0 {
+                all = all.saturating_add(app.energy);
+                let mut place = 0;
+                while place < places.len() {
+                    match places.get(place) {
+                        Some(other) if energy_at(apps, *other) >= app.energy => {}
+                        _ => break,
+                    }
+                    place = place.saturating_add(1);
+                }
+                if place < APPS {
+                    places.insert(place, i);
+                    places.truncate(APPS);
+                }
             }
         }
         i = i.saturating_add(1);
     }
-    best
+    (places, all)
 }
 
-fn holds(list: &[usize], n: usize) -> bool {
-    let mut i = 0;
-    while i < list.len() {
-        if list.get(i) == Some(&n) {
-            return true;
-        }
-        i = i.saturating_add(1);
+fn energy_at(apps: &[App], place: usize) -> i64 {
+    match apps.get(place) {
+        Some(app) => app.energy,
+        None => 0,
     }
-    false
 }
 
 /// Makes the list out of what was told. The rows add up to the whole, and what is within
-/// the others adds up to them.
+/// the others adds up to them. Of more than [`APPS`] applications the smallest are not named,
+/// but counted.
 pub fn sum(told: i64, sure: Sure, apps: &[App]) -> Sum {
     let mut lines: Vec<Line> = Vec::new();
-    let mut taken: Vec<usize> = Vec::new();
+    let (places, all) = leading(apps);
     let mut named: i64 = 0;
     let mut rows: i64 = 0;
-    while let Some(place) = largest(apps, &taken) {
-        taken.push(place);
-        if let Some(app) = apps.get(place) {
-            named = named.saturating_add(app.energy);
-            let who = if lines.len() < ROWS {
-                rows = named;
-                Who::App(copy(&app.name))
-            } else {
-                Who::Within(copy(&app.name))
-            };
-            lines.push(Line {
-                who,
-                energy: app.energy,
-            });
+    let mut i = 0;
+    while i < places.len() {
+        if let Some(place) = places.get(i) {
+            if let Some(app) = apps.get(*place) {
+                named = named.saturating_add(app.energy);
+                let mut name = copy(&app.name);
+                shorten(&mut name);
+                let who = if lines.len() < ROWS {
+                    rows = named;
+                    Who::App(name)
+                } else {
+                    Who::Within(name)
+                };
+                lines.push(Line {
+                    who,
+                    energy: app.energy,
+                });
+            }
         }
+        i = i.saturating_add(1);
     }
-    // More than the whole cannot have been named: then the whole is what was named.
-    let total = if told > named { told } else { named };
+    // More than the whole cannot have been used: then the whole is what all of them did.
+    let total = if told > all { told } else { all };
     let rest = total.saturating_sub(named);
     let others = total.saturating_sub(rows);
     let mut count = lines.len();
@@ -156,6 +172,22 @@ pub fn sum(told: i64, sure: Sure, apps: &[App]) -> Sum {
     }
 }
 
+/// What the tab shows of what was told. It is worked out once, when it is heard.
+pub fn sums_of(told: &Used) -> Sums {
+    match told {
+        Used::Adding => Sums::Adding,
+        Used::Failed => Sums::Failed,
+        Used::Apps { total, sure, apps } => {
+            let sum = sum(*total, *sure, apps);
+            if sum.total <= 0 {
+                Sums::Nothing
+            } else {
+                Sums::Known(sum)
+            }
+        }
+    }
+}
+
 impl Model {
     /// Shows the energy of another period.
     pub fn since(&mut self, period: Period) {
@@ -181,7 +213,7 @@ impl Model {
         match &self.used {
             Some((period, used)) if *period == self.period => {
                 let wait = match used {
-                    Used::Adding => ADD_MS,
+                    Sums::Adding => ADD_MS,
                     _ => USED_MS,
                 };
                 match self.used_at {
@@ -194,21 +226,10 @@ impl Model {
     }
 
     /// What the tab shows.
-    pub fn sums(&self) -> Sums {
+    pub fn sums(&self) -> &Sums {
         match &self.used {
-            Some((period, used)) if *period == self.period => match used {
-                Used::Adding => Sums::Adding,
-                Used::Failed => Sums::Failed,
-                Used::Apps { total, sure, apps } => {
-                    let sum = sum(*total, *sure, apps);
-                    if sum.total <= 0 {
-                        Sums::Nothing
-                    } else {
-                        Sums::Known(sum)
-                    }
-                }
-            },
-            _ => Sums::Reading,
+            Some((period, sums)) if *period == self.period => sums,
+            _ => &Sums::Reading,
         }
     }
 }

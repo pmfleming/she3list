@@ -192,7 +192,7 @@ impl Battery {
                     only(PERIOD, energy::PERIOD_AT),
                     only(APPS, energy::apps_at(high)),
                 ],
-                sums => return self.no_sums(&sums),
+                sums => return self.no_sums(sums),
             },
             (Sheet::Health, _) => {
                 let battery = self.model.battery.as_ref();
@@ -667,7 +667,7 @@ impl Looks for Battery {
                     (_, Some(Pointed::App(place))) => Some(place),
                     _ => None,
                 };
-                let (marks, cuts) = energy::rows(voice, &sum, place, colours, &wide);
+                let (marks, cuts) = energy::rows(voice, sum, place, colours, &wide);
                 let [_, _, w, h] = energy::apps_at(voice.high);
                 let place = drawn(marks, (w, h)).child(reporter.track(id.0, true));
                 place.children(tips(cuts)).into_any_element()
@@ -720,7 +720,7 @@ impl Looks for Battery {
         let marks = match (self.model.page, row) {
             (Sheet::Levels, _) => levels::ground(voice, colours, &wide),
             (Sheet::Used, _) => match self.model.sums() {
-                Sums::Known(sum) => energy::ground(voice, &sum, colours, &wide),
+                Sums::Known(sum) => energy::ground(voice, sum, colours, &wide),
                 _ => Vec::new(),
             },
             (Sheet::Health, _) => keep(health::ground(voice, colours, &wide)),

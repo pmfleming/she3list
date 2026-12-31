@@ -786,6 +786,52 @@ fn the_history_is_read_with_keys_and_with_the_pointer() {
     assert_eq!(desk.asked(), []);
 }
 
+/// A week as the daemon records it is drawn whole, and is read point by point. More is
+/// thinned, and an energy or a battery without end does not make the panel longer.
+#[test]
+fn a_week_is_drawn_and_no_list_is_without_end() {
+    let mut desk = Desk::with("past=-168:10,-100:90,0:68");
+    desk.keys("right")
+        .mark(RANGE)
+        .keys("enter right right enter");
+    let drawn = |desk: &Desk| {
+        desk.look(|it| {
+            let marks = history::ground(it.panel().voice(), None, false, &DARK, &|_, _| 1.);
+            (it.panel().model.spots().len(), marks.len())
+        })
+    };
+    let (spots, marks) = drawn(&desk);
+    assert_eq!(spots, 168 * 4 + 1);
+    // A computer that writes a point every second for a week.
+    desk.change(|it| {
+        let last = *it.points.last().unwrap();
+        it.points = (0..604_800)
+            .map(|at| battery_core::seam::Point {
+                at: last.at - (604_800 - at) * 1_000,
+                used: at * 1_000,
+                follows: at > 0,
+                ..last
+            })
+            .collect();
+        it.battery().newest = last.at - 1_000;
+        for id in 1..90 {
+            let mut pack = it.battery().packs[0].clone();
+            pack.id = battery_core::seam::PackId(id);
+            it.battery().packs.push(pack);
+        }
+    })
+    .wait(400);
+    let (many, more) = drawn(&desk);
+    assert!(many <= battery_core::past::POINTS + 2, "{many}");
+    assert!(more <= marks * 3, "{more} marks, not {marks}");
+    desk.keys("f9");
+    assert!(
+        desk.says().ends_with("88 more batteries"),
+        "{}",
+        desk.says()
+    );
+}
+
 /// No time that a daemon tells is so odd that the panel falls over it.
 #[test]
 fn a_history_from_before_all_time_can_be_read() {
@@ -1143,11 +1189,11 @@ fn a_history_that_did_not_come_is_not_an_empty_one() {
     let says = |desk: &Desk| {
         let marks =
             desk.look(|it| history::ground(it.panel().voice(), None, false, &DARK, &|_, _| 1.));
-        let texts = marks.iter().filter_map(|mark| match mark {
+        let mut texts = marks.iter().filter_map(|mark| match mark {
             kit::chart::Mark::Words { text, .. } => Some(text.to_string()),
             _ => None,
         });
-        texts.last().unwrap_or_default()
+        texts.next_back().unwrap_or_default()
     };
     let mut desk = Desk::with("no-history");
     assert_eq!(says(&desk), "The history is not known");

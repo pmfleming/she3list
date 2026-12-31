@@ -4,8 +4,9 @@ use crate::draft::Draft;
 use crate::past::Range;
 use crate::seam::{
     Ask, Battery, Idle, Levels, Limits, Mode, Modes, Now, Pack, PackId, Period, Point, Reserve,
-    Rest, Sleep, Used, Want,
+    Rest, Sleep, Want,
 };
+use crate::used::Sums;
 
 /// So long an answer is waited for.
 pub const ANSWER_MS: u64 = 10_000;
@@ -20,6 +21,9 @@ pub const GONE_MS: u64 = 1_000;
 pub const USED_MS: u64 = 60_000;
 /// So long after a request for the history that came to nothing it is asked for again.
 pub const PAST_MS: u64 = 60_000;
+/// So many packs of a battery are shown. Laptops have no more, and there is no room for a
+/// third one; of any others the panel says how many there are.
+pub const PACKS: usize = 2;
 
 /// How the daemon stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -144,6 +148,8 @@ pub struct Model {
     pub gone: Option<u64>,
     /// The battery, if there is one.
     pub battery: Option<Battery>,
+    /// So many of its packs are only counted, see [`PACKS`].
+    pub unshown: usize,
     /// The power modes, if they are known.
     pub modes: Option<Modes>,
     /// Sleeping. `None` before anything was told.
@@ -176,7 +182,7 @@ pub struct Model {
     /// Since when energy is added up.
     pub period: Period,
     /// The energy, and of which period.
-    pub used: Option<(Period, Used)>,
+    pub used: Option<(Period, Sums)>,
     /// When it was told. `None` if it has to be read again before it counts as known.
     pub used_at: Option<u64>,
     /// What the owner has in the hand.
@@ -201,6 +207,7 @@ impl Model {
             service: Service::New,
             gone: None,
             battery: None,
+            unshown: 0,
             modes: None,
             sleep: None,
             idle: None,

@@ -364,8 +364,9 @@ It cannot draw, or does not:
 - colours that flow into each other. Paint comes in bands with sharp edges;
 - pictures under a cut (`Mark::Within`), and cuts other than between two heights: GPUI only
   cuts to rectangles;
-- a very long history: every point is a piece of the line. It was tried with up to 60
-  points; thin out a longer one, or measure it first.
+- a very long history: every point is a piece of the line. It was tried with 675 points, a
+  week of the battery (`state-battery-pastweek`); thin out a longer one, as
+  `battery_core::past::thinned` does, or measure it first.
 
 ## Sliders with several handles
 

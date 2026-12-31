@@ -646,10 +646,10 @@ impl Model {
         if !stays {
             self.draft = None;
         }
-        let last = self.places().saturating_sub(1);
-        if let Some(Draft::Moment(place)) = &mut self.draft {
-            if *place > last {
-                *place = last;
+        if let Some(Draft::Moment(place)) = self.draft {
+            let last = self.places().saturating_sub(1);
+            if place > last {
+                self.draft = Some(Draft::Moment(last));
             }
         }
     }

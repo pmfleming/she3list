@@ -84,6 +84,13 @@ that is only 720 high, `low-battery-<name>`.
 | `nomatch` | Nothing has these words | |
 | `down` | The daemon does not answer | Not drawn in the design. It comes a second after the daemon went away; until then the last data stay, and every command says that the service is away. |
 
+These are not states of the design, but have a picture as well (`scenes::MORE`):
+
+| Name | What it is |
+|---|---|
+| `pastunknown` | The history did not come: it is not known, which is not "nothing recorded". |
+| `pastweek` | Seven days of use with a point for every quarter of an hour, 675 in all. |
+
 ### The line over the list
 
 | Part | Key | What it does |
@@ -346,6 +353,19 @@ A **text** from outside, which names an application, a battery or a reason, is c
 characters where it is heard (`text::LONGEST`), and ends with "…" then; the tip that shows it
 whole shows that much.
 
+A **list** from outside is held to what can be shown, where it is heard:
+
+- of the **applications** the 12 that used most have a name (`used::APPS`). What the others
+  used is added up and is part of "Other", as "the rest";
+- of the **packs** the first 2 are shown (`model::PACKS`), in the tabs *Levels* and *Health*
+  and in the choice of limits. *Health* says how many more there are; their limits, their
+  health and a calibration of theirs are not shown. The charge, the flow and the end are
+  told for the whole battery and are right with any number of packs;
+- of the **history** the points of the last seven days in use are kept, with the one before
+  them. The daemon makes one every quarter of an hour, which are 672. If there are more than
+  1,500 (`past::POINTS`), only every second or third one and so on is kept, the last one
+  always. Time in which the computer was off between two that are kept is still shown.
+
 Neither is a setting that the daemons themselves would refuse: hibernating by itself outside
 1 to 20% or with a warning outside 30 to 300 seconds, and an idle time of more than seven
 days. The daemons take each of these two settings as a whole, so nothing in it can be changed
@@ -368,7 +388,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.end.levels` | The levels ahead are passed in the order of their charge, after now and not after the end. | P |
 | `battery.end.old` | From an old reading nothing is foretold. | P |
 | `battery.end.plugged` | A level is only shown ahead while the computer runs on battery. | P |
-| `battery.past.window` | The history has no point from outside its window, and none is lost inside. | P |
+| `battery.past.window` | The history has no point from outside its window, and none is lost inside, but for those that are too many (section 3). | P |
 | `battery.past.off` | Time in which the computer was off has no width. | P |
 | `battery.past.walk` | Every point, and every level ahead, can be walked to, and no step leaves them. | P |
 | `battery.past.mean` | A bar is never higher than the strongest flow in it, what went in never hides what went out, and every flow on the axis is in a bar. | P |

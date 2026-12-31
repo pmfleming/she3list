@@ -765,10 +765,18 @@ impl Voice<'_> {
             Some(self.fill("{} holds {}%", &[&string(&pack.key), &share]))
         });
         let known = known.fold(String::new(), |all, one| self.both(all, one));
-        if known.is_empty() {
-            return self.say("Its health is not known");
-        }
-        known
+        let known = if known.is_empty() {
+            self.say("Its health is not known")
+        } else {
+            known
+        };
+        // Those there is no room for.
+        let more = match self.model.unshown {
+            0 => String::new(),
+            1 => self.say("1 more battery"),
+            count => self.fill("{} more batteries", &[&count.to_string()]),
+        };
+        self.both(known, more)
     }
 
     fn used_at_rest(&self) -> String {

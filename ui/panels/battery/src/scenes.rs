@@ -2,6 +2,7 @@
 
 use battery_core::levels::Line;
 use battery_core::model::{Page as Sheet, Row as Which};
+use battery_core::past::Range;
 use battery_core::seam::{Mode, News, Period, Reply, Rest, Span};
 use battery_core::show::Wish;
 use frame::PanelView;
@@ -228,10 +229,21 @@ pub const SCENES: [&str; 53] = {
 };
 
 /// What the design does not have.
-const OTHERS: [Scene; 1] = [("pastunknown", BATTERY, Sheet::First, "no-history")];
+const OTHERS: [Scene; 2] = [
+    ("pastunknown", BATTERY, Sheet::First, "no-history"),
+    // A point for every quarter of an hour of seven days in use, as the daemon makes them.
+    (
+        "pastweek",
+        BATTERY,
+        Sheet::First,
+        "past=-198:90,-190:22,-187:88,-177:15,-174:80,-161:20,-158:100,-146:30;\
+         -131:28,-127:85,-115:18,-111:95,-99:35,-95:80,-85:12,-81:100,-67:25;\
+         -52:24,-48:90,-36:20,-33:75,-22:15,-18:96,-9:40,-6:88,0:68",
+    ),
+];
 
 /// The names of those.
-pub const MORE: [&str; 1] = [OTHERS[0].0];
+pub const MORE: [&str; 2] = [OTHERS[0].0, OTHERS[1].0];
 
 /// Opens one of [`SCENES`] or of [`MORE`].
 ///
@@ -358,6 +370,10 @@ fn goes_on(view: &mut View, scene: &str, words: &Words, cx: &mut Context<View>) 
         "confirmcal" => view.act(Act::Go(Goto::State(CALIBRATE)), cx),
         "confirmhib" => view.act(Act::Go(Goto::State(RESERVE)), cx),
         "ac" => view.act(Act::Edit(PLUGGED, false), cx),
+        "pastweek" => {
+            view.panel_mut().model.look_back(Range::Week);
+            redraw(view, cx);
+        }
         "nomatch" => view.look_for(&words.say("harbour"), cx),
         "prefs" => view.act(Act::Settings(None), cx),
         "messages" => {

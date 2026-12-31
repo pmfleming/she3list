@@ -12,6 +12,9 @@ use crate::seam::{Point, Want};
 
 /// Now stands no farther behind the last point than this.
 pub const GAP: i64 = 1_200_000;
+/// So many points of a history are kept at most. The daemon makes one every quarter of an
+/// hour, which are 672 of a week.
+pub const POINTS: usize = 1_500;
 /// The axis is at least so long.
 pub const LEAST: i64 = HOUR;
 /// The flow that the bars reach the edge with, in milliwatts.
@@ -103,21 +106,78 @@ fn bin_of(range: Range) -> i64 {
     }
 }
 
-/// The flow of a point, or 0 for one that is not known.
-fn flow_of(spot: &Spot) -> i64 {
-    match spot {
-        Spot::Point {
-            flow: Some(flow), ..
-        } => *flow,
-        _ => 0,
-    }
-}
-
 /// How long ago a spot is. What comes is not ago.
 pub fn ago_of(spot: &Spot) -> i64 {
     match spot {
         Spot::Point { ago, .. } | Spot::Off { ago, .. } => *ago,
         Spot::Ahead(_) => 0,
+    }
+}
+
+/// The points that are kept of these, which are in their order: those that the longest window
+/// can show, with the one before it, from which the line comes; and of more than [`POINTS`]
+/// only every second or third one and so on, with the last one always.
+pub fn thinned(all: Vec<Point>) -> Vec<Point> {
+    let Some(last) = all.last() else {
+        return all;
+    };
+    let begins = last.used.saturating_sub(span_of(Range::Week));
+    let mut first: usize = 0;
+    while let Some(next) = all.get(first.saturating_add(1)) {
+        if next.used >= begins {
+            break;
+        }
+        first = first.saturating_add(1);
+    }
+    let count = all.len().saturating_sub(first);
+    if first == 0 && count <= POINTS {
+        return all;
+    }
+    // One of so many is kept, counted from the last one.
+    let each = count.saturating_sub(1).checked_div(POINTS).unwrap_or(0);
+    let each = each.saturating_add(1);
+    let mut kept: Vec<Point> = Vec::new();
+    // It was off since the point that was kept last.
+    let mut off = false;
+    let mut i = first;
+    while let Some(point) = all.get(i) {
+        if !point.follows {
+            off = true;
+        }
+        let behind = all.len().saturating_sub(1).saturating_sub(i);
+        if behind.checked_rem(each) == Some(0) {
+            let mut point = *point;
+            point.follows = !off;
+            kept.push(point);
+            off = false;
+        }
+        i = i.saturating_add(1);
+    }
+    kept
+}
+
+/// The readings that count, see [`Model::reading`].
+struct Readings {
+    /// So many of the points that were told.
+    count: usize,
+    /// The present one, which comes after them.
+    last: Option<Point>,
+}
+
+/// Flows in one direction.
+struct Flows {
+    sum: i64,
+    count: i64,
+}
+
+impl Flows {
+    fn none() -> Flows {
+        Flows { sum: 0, count: 0 }
+    }
+
+    fn add(&mut self, flow: i64) {
+        self.sum = self.sum.saturating_add(flow);
+        self.count = self.count.saturating_add(1);
     }
 }
 
@@ -157,44 +217,75 @@ impl Model {
         last.used.saturating_add(more)
     }
 
-    /// All readings, the present one last. Those later than the present one are left out.
-    fn readings(&self) -> Vec<Point> {
-        let mut all: Vec<Point> = Vec::new();
+    /// How many of the points count, and the present reading that comes after them. Those
+    /// later than the present one are left out. Nothing is copied: a week has many points,
+    /// and this is asked for with every drawing.
+    fn readings(&self) -> Readings {
+        let none = Readings {
+            count: 0,
+            last: None,
+        };
         let (Some(battery), Some(past)) = (&self.battery, &self.past) else {
-            return all;
+            return none;
         };
         let present = self.present();
-        let mut i = 0;
-        while i < past.len() {
-            if let Some(point) = past.get(i) {
-                if point.at <= present {
-                    all.push(*point);
-                }
+        let mut count = past.len();
+        while count > 0 {
+            match past.get(count.saturating_sub(1)) {
+                Some(point) if point.at > present => count = count.saturating_sub(1),
+                _ => break,
             }
-            i = i.saturating_add(1);
         }
-        let Some(last) = all.last() else {
-            return all;
+        if count == 0 {
+            return none;
+        }
+        let Some(last) = past.get(count.saturating_sub(1)) else {
+            return none;
         };
-        let used = self.used_at_moment(last, present);
         let same = last.at == present;
-        let follows = last.follows;
-        if same {
-            all.pop();
+        Readings {
+            count: if same { count.saturating_sub(1) } else { count },
+            last: Some(Point {
+                at: present,
+                used: self.used_at_moment(last, present),
+                percent: battery.percent,
+                flow: battery.flow,
+                follows: if same { last.follows } else { true },
+            }),
         }
-        all.push(Point {
-            at: present,
-            used,
-            percent: battery.percent,
-            flow: battery.flow,
-            follows: if same { follows } else { true },
-        });
-        all
+    }
+
+    /// One of the readings: the oldest is the first, and the present one the last.
+    fn reading(&self, all: &Readings, place: usize) -> Option<Point> {
+        if place == all.count {
+            return all.last;
+        }
+        match &self.past {
+            Some(past) if place < all.count => match past.get(place) {
+                Some(point) => Some(*point),
+                None => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The first reading that is within the window. If there is none, how many there are.
+    fn first_of(&self, all: &Readings) -> usize {
+        let now = self.used_now(all);
+        let range = span_of(self.range);
+        let mut place = 0;
+        while let Some(point) = self.reading(all, place) {
+            if now.saturating_sub(point.used) <= range {
+                break;
+            }
+            place = place.saturating_add(1);
+        }
+        place
     }
 
     /// The time in use up to now. It is after the last reading if that is old.
-    fn used_now(&self, readings: &[Point]) -> i64 {
-        match readings.last() {
+    fn used_now(&self, all: &Readings) -> i64 {
+        match &all.last {
             Some(last) => self.used_at_moment(last, self.now.utc),
             None => 0,
         }
@@ -204,7 +295,7 @@ impl Model {
     pub fn width(&self) -> i64 {
         let readings = self.readings();
         let range = span_of(self.range);
-        match readings.first() {
+        match self.reading(&readings, 0) {
             Some(first) => {
                 let all = self.used_now(&readings).saturating_sub(first.used);
                 within(all, LEAST, range)
@@ -215,7 +306,7 @@ impl Model {
 
     /// What is known of the past.
     pub fn recorded(&self) -> Recorded {
-        if !self.readings().is_empty() {
+        if self.readings().last.is_some() {
             Recorded::Known
         } else if self.past.is_some() {
             Recorded::Nothing
@@ -248,41 +339,58 @@ impl Model {
         }
     }
 
+    /// The time in which it was off before this reading, if that is shown.
+    fn off_before(&self, all: &Readings, first: usize, place: usize) -> Option<Spot> {
+        if place <= first {
+            return None;
+        }
+        let before = self.reading(all, place.saturating_sub(1));
+        match (before, self.reading(all, place)) {
+            (Some(before), Some(point)) if !point.follows => Some(Spot::Off {
+                ago: self.used_now(all).saturating_sub(point.used),
+                from: before.at,
+                to: point.at,
+                was: before.percent,
+                is: point.percent,
+            }),
+            _ => None,
+        }
+    }
+
     /// The places of the past, the oldest first. The last one is now, or the old reading.
     pub fn spots(&self) -> Vec<Spot> {
-        let readings = self.readings();
-        let now = self.used_now(&readings);
-        let range = span_of(self.range);
+        let all = self.readings();
+        let now = self.used_now(&all);
+        let first = self.first_of(&all);
         let mut spots: Vec<Spot> = Vec::new();
-        let mut before: Option<Point> = None;
-        let mut i = 0;
-        while i < readings.len() {
-            if let Some(point) = readings.get(i) {
-                let ago = now.saturating_sub(point.used);
-                if ago <= range {
-                    if let Some(before) = before {
-                        if !point.follows {
-                            spots.push(Spot::Off {
-                                ago,
-                                from: before.at,
-                                to: point.at,
-                                was: before.percent,
-                                is: point.percent,
-                            });
-                        }
-                    }
-                    spots.push(Spot::Point {
-                        ago,
-                        at: point.at,
-                        percent: point.percent,
-                        flow: point.flow,
-                    });
-                    before = Some(*point);
-                }
+        let mut i = first;
+        while let Some(point) = self.reading(&all, i) {
+            if let Some(off) = self.off_before(&all, first, i) {
+                spots.push(off);
             }
+            spots.push(Spot::Point {
+                ago: now.saturating_sub(point.used),
+                at: point.at,
+                percent: point.percent,
+                flow: point.flow,
+            });
             i = i.saturating_add(1);
         }
         spots
+    }
+
+    /// How many places the past has.
+    fn past_places(&self) -> usize {
+        let all = self.readings();
+        let first = self.first_of(&all);
+        let mut count: usize = 0;
+        let mut i = first;
+        while self.reading(&all, i).is_some() {
+            let off = self.off_before(&all, first, i).is_some();
+            count = count.saturating_add(if off { 2 } else { 1 });
+            i = i.saturating_add(1);
+        }
+        count
     }
 
     /// The line of the charge: how long ago, and hundredths of a per cent. It begins at the
@@ -294,24 +402,22 @@ impl Model {
         let mut line: Vec<(i64, i64)> = Vec::new();
         let mut before: Option<(i64, i64)> = None;
         let mut i = 0;
-        while i < readings.len() {
-            if let Some(point) = readings.get(i) {
-                let ago = now.saturating_sub(point.used);
-                let high = (point.percent as i64).saturating_mul(100);
-                if ago > range {
-                    before = Some((ago, high));
-                } else {
-                    if let Some((then, was)) = before {
-                        if ago < range {
-                            let rise = high.saturating_sub(was);
-                            let part = then.saturating_sub(range);
-                            let way = then.saturating_sub(ago);
-                            line.push((range, was.saturating_add(share(rise, part, way))));
-                        }
+        while let Some(point) = self.reading(&readings, i) {
+            let ago = now.saturating_sub(point.used);
+            let high = (point.percent as i64).saturating_mul(100);
+            if ago > range {
+                before = Some((ago, high));
+            } else {
+                if let Some((then, was)) = before {
+                    if ago < range {
+                        let rise = high.saturating_sub(was);
+                        let part = then.saturating_sub(range);
+                        let way = then.saturating_sub(ago);
+                        line.push((range, was.saturating_add(share(rise, part, way))));
                     }
-                    before = None;
-                    line.push((ago, high));
                 }
+                before = None;
+                line.push((ago, high));
             }
             i = i.saturating_add(1);
         }
@@ -323,7 +429,8 @@ impl Model {
     /// or, if that is too little for a bar, longer than the others by it.
     pub fn bars(&self) -> Vec<Bar> {
         let mut bars: Vec<Bar> = Vec::new();
-        let spots = self.spots();
+        let all = self.readings();
+        let now = self.used_now(&all);
         let bin = bin_of(self.range);
         let width = self.width();
         let mut left = width.checked_div(bin).unwrap_or(0);
@@ -332,46 +439,42 @@ impl Model {
             left = left.saturating_sub(1);
         }
         let mut from = width;
+        // The readings are in their order, so each stretch goes on where the last one ended.
+        // What is just between two of them belongs to the older one.
+        let mut place = self.first_of(&all);
         while left >= 0 {
             let to = left.saturating_mul(bin);
-            self.bars_of(&spots, from, to, from == width, &mut bars);
+            let (mut into, mut out) = (Flows::none(), Flows::none());
+            while let Some(point) = self.reading(&all, place) {
+                if now.saturating_sub(point.used) < to {
+                    break;
+                }
+                let flow = point.flow.unwrap_or(0);
+                if flow > 0 {
+                    into.add(flow);
+                } else if flow < 0 {
+                    out.add(flow);
+                }
+                place = place.saturating_add(1);
+            }
+            self.bars_of(from, to, &into, &out, &mut bars);
             from = to;
             left = left.saturating_sub(1);
         }
         bars
     }
 
-    /// The bars of one stretch of time, up to two. What is just at its beginning belongs to
-    /// the one before, unless this is the `first`.
-    fn bars_of(&self, spots: &[Spot], from: i64, to: i64, first: bool, bars: &mut Vec<Bar>) {
-        let (mut in_all, mut in_count) = (0_i64, 0_i64);
-        let (mut out_all, mut out_count) = (0_i64, 0_i64);
-        let mut i = 0;
-        while i < spots.len() {
-            if let Some(spot) = spots.get(i) {
-                let ago = ago_of(spot);
-                let flow = flow_of(spot);
-                if (ago < from || first && ago == from) && ago >= to {
-                    if flow > 0 {
-                        in_all = in_all.saturating_add(flow);
-                        in_count = in_count.saturating_add(1);
-                    } else if flow < 0 {
-                        out_all = out_all.saturating_add(flow);
-                        out_count = out_count.saturating_add(1);
-                    }
-                }
-            }
-            i = i.saturating_add(1);
-        }
-        let both = in_count.saturating_add(out_count);
+    /// The bars of one stretch of time, up to two.
+    fn bars_of(&self, from: i64, to: i64, into: &Flows, out: &Flows, bars: &mut Vec<Bar>) {
+        let both = into.count.saturating_add(out.count);
         let (mut in_by, mut out_by) = (both, both);
         if self.range == Range::Hours {
             // A short stretch: what was measured in it, not how long it lasted.
-            in_by = in_count;
-            out_by = out_count;
+            in_by = into.count;
+            out_by = out.count;
         }
-        let up = in_all.checked_div(in_by).unwrap_or(0);
-        let down = out_all.checked_div(out_by).unwrap_or(0);
+        let up = into.sum.checked_div(in_by).unwrap_or(0);
+        let down = out.sum.checked_div(out_by).unwrap_or(0);
         if up > 0 {
             bars.push(Bar { from, to, flow: up });
         }
@@ -386,14 +489,12 @@ impl Model {
 
     /// The flow at the edge of the picture: 60 W, or 120 W if there was more.
     pub fn measure(&self) -> i64 {
-        let spots = self.spots();
-        let mut i = 0;
-        while i < spots.len() {
-            if let Some(spot) = spots.get(i) {
-                let flow = flow_of(spot);
-                if flow > STRONG || flow < 0_i64.saturating_sub(STRONG) {
-                    return STRONG.saturating_mul(2);
-                }
+        let all = self.readings();
+        let mut i = self.first_of(&all);
+        while let Some(point) = self.reading(&all, i) {
+            let flow = point.flow.unwrap_or(0);
+            if flow > STRONG || flow < 0_i64.saturating_sub(STRONG) {
+                return STRONG.saturating_mul(2);
             }
             i = i.saturating_add(1);
         }
@@ -506,12 +607,12 @@ impl Model {
 
     /// The place of now among those one can walk to.
     pub fn present_place(&self) -> usize {
-        self.spots().len().saturating_sub(1)
+        self.past_places().saturating_sub(1)
     }
 
     /// How many places there are, with those that come.
     pub fn places(&self) -> usize {
-        self.spots().len().saturating_add(self.ahead().len())
+        self.past_places().saturating_add(self.ahead().len())
     }
 
     /// A place by its number: first the past, then what comes.

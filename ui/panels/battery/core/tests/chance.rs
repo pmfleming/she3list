@@ -16,7 +16,9 @@ use battery_core::clock::{HOUR, MINUTE};
 use battery_core::draft::{Draft, Key};
 use battery_core::idle::{Hand, MOST, Pair, STEPS, moved, pair, span, total};
 use battery_core::levels::{Line, levels_fit, reserve_fits};
-use battery_core::model::{ANSWER_MS, GONE_MS, Kind, Model, Page, Row, SHOW_MS, WORK_MS, kind};
+use battery_core::model::{
+    ANSWER_MS, GONE_MS, Kind, Model, PACKS, Page, Row, SHOW_MS, WORK_MS, kind,
+};
 use battery_core::news::Turn;
 use battery_core::past::{GAP, Range, Spot, ago_of, span_of};
 use battery_core::seam::*;
@@ -137,6 +139,7 @@ fn some_battery() -> impl Strategy<Value = Battery> {
         6 => some_pack(0).prop_map(|p| vec![p]).boxed(),
         1 => Just(Vec::new()).boxed(),
         2 => (some_pack(0), some_pack(7)).prop_map(|(a, b)| vec![a, b]).boxed(),
+        1 => (some_pack(0), some_pack(7), some_pack(3)).prop_map(|(a, b, c)| vec![a, b, c]).boxed(),
     ];
     let outlook = prop_oneof![
         6 => (0..104u32, 0..60_000u32)
@@ -341,7 +344,7 @@ fn some_order() -> impl Strategy<Value = Vec<Point>> {
 }
 
 fn some_used() -> impl Strategy<Value = Used> {
-    let apps = proptest::collection::vec(-5..9_000i64, 0..9);
+    let apps = proptest::collection::vec(-5..9_000i64, 0..30);
     prop_oneof![
         6 => (0..40_000i64, apps).prop_map(|(total, apps)| Used::Apps {
             total,
@@ -765,11 +768,12 @@ fn past_is_true(m: &Model, told: &[Point]) -> Result<(), TestCaseError> {
     prop_assert!(past.iter().all(|it| it.at <= m.now.utc));
     let fits = |two: &[Point]| two[0].at < two[1].at && two[0].used <= two[1].used;
     if told.windows(2).all(fits) {
-        // None is lost.
-        prop_assert_eq!(
-            past.len(),
-            told.iter().filter(|it| it.at <= m.now.utc).count()
-        );
+        // None is lost, but for those that no window can show: the last one of them is kept.
+        let all: Vec<&Point> = told.iter().filter(|it| it.at <= m.now.utc).collect();
+        let last = all.last().map_or(0, |it| it.used);
+        let begins = last - span_of(Range::Week);
+        let shown = all.iter().filter(|it| it.used >= begins).count();
+        prop_assert_eq!(past.len(), (shown + 1).min(all.len()));
     }
     for point in past {
         // battery.known.none, battery.known.absurd
@@ -815,7 +819,8 @@ fn nothing_is_made_up(m: &Model, told: &Told) -> Result<(), TestCaseError> {
     if !matches!(was.outlook, Outlook::Ends { .. }) {
         prop_assert!(m.end().is_none() && m.left().is_none() && m.ahead().is_empty());
     }
-    prop_assert_eq!(is.packs.len(), was.packs.len());
+    prop_assert_eq!(is.packs.len(), was.packs.len().min(PACKS));
+    prop_assert_eq!(is.packs.len() + m.unshown, was.packs.len());
     for (is, was) in is.packs.iter().zip(&was.packs) {
         prop_assert_eq!(is.energy, was.energy.filter(|it| *it >= 0));
         prop_assert_eq!(is.full, was.full.filter(|it| *it > 0));

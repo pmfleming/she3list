@@ -15,12 +15,14 @@ use battery_core::clock::{HOUR, MINUTE};
 use battery_core::draft::{Draft, Key};
 use battery_core::idle::{Hand, Pair, Step, moved, stepped, total};
 use battery_core::levels::{Line, Rule, stop_within};
-use battery_core::model::{ANSWER_MS, GONE_MS, Kind, Model, PAST_MS, Page, Row, SHOW_MS, WORK_MS};
-use battery_core::past::{Range, Recorded, Spot, ago_of};
+use battery_core::model::{
+    ANSWER_MS, GONE_MS, Kind, Model, PACKS, PAST_MS, Page, Row, SHOW_MS, WORK_MS,
+};
+use battery_core::past::{POINTS, Range, Recorded, Spot, ago_of};
 use battery_core::seam::*;
 use battery_core::show::{BatteryEnd, Bottom, ByCharge, ModeEnd, RestEnd, Why, Wish, Word, health};
 use battery_core::text::{LONGEST, shorten};
-use battery_core::used::{Sums, Who, percent_of, sum};
+use battery_core::used::{APPS, Sums, Who, percent_of, sum};
 use common::*;
 
 fn typed(m: &mut Model, digits: &str) {
@@ -557,6 +559,97 @@ fn the_rows_add_up() {
     assert_eq!(sum.lines[7].who, Who::Rest);
 }
 
+/// `battery.used.sum`, and what is not named is counted.
+#[test]
+fn of_many_applications_the_largest_are_named() {
+    let mut m = panel();
+    let turn = m.turn_to(start(), Row::Battery, Page::Used);
+    // The largest are not the first ones that are told.
+    let apps: Vec<App> = (0..10_000)
+        .map(|at| app(&format!("App {at}"), at))
+        .collect();
+    let all: i64 = (0..10_000).sum();
+    let used = Used::Apps {
+        total: 5,
+        sure: Sure::High,
+        apps,
+    };
+    let ask = number(&turn);
+    m.hear(after(10), News::Used { ask, used });
+    let Sums::Known(sum) = m.sums() else {
+        panic!("a sum")
+    };
+    assert_eq!((sum.total, sum.lines.len()), (all, APPS + 2));
+    assert_eq!(sum.lines[0].who, Who::App(text("App 9999")));
+    assert_eq!(sum.lines[4].energy, all - 9_999 - 9_998 - 9_997 - 9_996);
+    let last = &sum.lines[APPS + 1];
+    let named: i64 = (10_000 - APPS as i64..10_000).sum();
+    assert_eq!((&last.who, last.energy), (&Who::Rest, all - named));
+}
+
+/// Of many packs those are kept there is room for, and the others are counted.
+#[test]
+fn of_many_packs_two_are_shown() {
+    let told = told_with(|it| it.packs = (0..500).map(pack).collect());
+    let mut m = panel_of(told);
+    let packs = &m.battery.as_ref().unwrap().packs;
+    assert_eq!((packs.len(), packs[1].id), (PACKS, PackId(1)));
+    assert_eq!(m.unshown, 500 - PACKS);
+    m.hear(after(10), News::Told(told_with(|_| {})));
+    assert_eq!(m.unshown, 0);
+}
+
+/// `battery.past.window`: a history of any length is held to so many points, and the axis
+/// is as long as without.
+#[test]
+fn a_long_history_is_thinned() {
+    // One point a minute, for 70 days; it was off for a while two hours ago.
+    let count = 100_000;
+    let points = |every: i64| -> Vec<Point> {
+        (0..=count / every)
+            .map(|at| Point {
+                at: START - (count - at * every) * MINUTE,
+                used: at * every * MINUTE,
+                percent: (at % 100) as u32,
+                flow: Some(-9_000),
+                follows: at * every != count - 121,
+            })
+            .collect()
+    };
+    let hears = |points| {
+        let mut m = Model::new(Range::Week, Period::Week);
+        let ask = number(&m.hear(start(), News::Told(told())));
+        m.hear(start(), News::Past { ask, points });
+        m
+    };
+    let mut m = hears(points(1));
+    let kept = m.past.clone().unwrap();
+    assert!(
+        (POINTS / 2..=POINTS + 1).contains(&kept.len()),
+        "{}",
+        kept.len()
+    );
+    assert_eq!(kept.last(), points(1).last());
+    assert_eq!(m.width(), 7 * 24 * HOUR);
+    // The gap is still there, once.
+    let off = |spots: Vec<Spot>| {
+        spots
+            .iter()
+            .filter(|it| matches!(it, Spot::Off { .. }))
+            .count()
+    };
+    assert_eq!(off(m.spots()), 1);
+    m.look_back(Range::Hours);
+    assert_eq!((m.width(), off(m.spots())), (6 * HOUR, 1));
+    // One point each quarter of an hour is not too much: only what no window shows goes.
+    let told = points(15);
+    let m = hears(told.clone());
+    assert_eq!(
+        m.past.as_deref(),
+        Some(&told[told.len() - 7 * 24 * 4 - 2..])
+    );
+}
+
 /// `battery.used.none`
 #[test]
 fn nothing_used_is_not_nothing_known() {
@@ -564,11 +657,11 @@ fn nothing_used_is_not_nothing_known() {
     let turn = m.turn_to(start(), Row::Battery, Page::Used);
     assert_eq!(
         (want(&turn), m.sums()),
-        (Want::Used(Period::Week), Sums::Reading)
+        (Want::Used(Period::Week), &Sums::Reading)
     );
     let used = |ask, used| News::Used { ask, used };
     m.hear(start(), used(number(&turn), Used::Adding));
-    assert_eq!(m.sums(), Sums::Adding);
+    assert_eq!(m.sums(), &Sums::Adding);
     let turn = m.pass(after(5_000));
     let none = Used::Apps {
         total: 0,
@@ -576,13 +669,13 @@ fn nothing_used_is_not_nothing_known() {
         apps: Vec::new(),
     };
     m.hear(after(5_000), used(number(&turn), none));
-    assert_eq!(m.sums(), Sums::Nothing);
+    assert_eq!(m.sums(), &Sums::Nothing);
     let turn = m.pass(after(65_000));
     m.hear(after(65_000), used(number(&turn), Used::Failed));
-    assert_eq!(m.sums(), Sums::Failed);
+    assert_eq!(m.sums(), &Sums::Failed);
     // Another period is another question.
     m.since(Period::Charge);
-    assert_eq!(m.sums(), Sums::Reading);
+    assert_eq!(m.sums(), &Sums::Reading);
     assert_eq!(want(&m.pass(after(65_001))), Want::Used(Period::Charge));
 }
 
