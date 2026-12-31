@@ -248,8 +248,8 @@ has the marker, the question, the chosen row. The marker then goes elsewhere, of
 list, where Enter presses the large button. A guard holds from then on: as long as it does,
 **no key asks the daemon for anything**, whatever key it is, Enter with Ctrl or Shift, Space,
 or a Tab or an arrow and then Enter. It does nothing but say why, "Automatic sleep is not
-available · nothing saved". Only a key that names its own target acts: an F key, and a letter
-with Alt or Ctrl. For an open field and a question the line says it as soon as they are gone.
+available · nothing saved". Only a key that names its own target acts: an F key, any key with
+Alt, and a letter with Ctrl. For an open field and a question the line says it as soon as they are gone.
 
 What has the marker is known by its name **and by what acting on it would ask of the daemon**
 (`Battery::would_ask`). A question that news rewrites, a button that is for another pack by now
@@ -270,8 +270,8 @@ The guard ends
 
 A key that was kept does not end it, and neither does one that has moved nothing. So the first
 Enter is kept however late it comes, and one that is held or pressed again and again is kept
-until there were two seconds without it. Letters may still be typed into the search, and Escape
-closes the panel. Something that was there for two seconds has been seen, and is what the next
+until there were two seconds without it. Letters may still be typed into the search, whatever it
+finds then, and Escape closes the panel; neither ends the guard. Something that was there for two seconds has been seen, and is what the next
 key is meant for: after "Try again" that is so when the daemon is back. The frame watches all
 this (`ui/frame/src/meant.rs`) for every panel that asks for it (`Looks::lost`).
 
@@ -556,3 +556,23 @@ One more answer was given for every panel. **What do Tab and Shift Tab do with w
 hand?** "Tab keeps it and moves on": they save it and go to the next field, and only Escape puts
 the old value back. **Engine** (`ui/kit-core`): not built. Today they drop it here, see the
 numbers of *Levels* in section 1.
+
+## 6. Waiting for the owner
+
+Both are about what news takes away (section 1). Nothing of them is changed until there is an
+answer; the panel does what is written here.
+
+1. **How long is a key still meant for what is gone?** Two seconds, and the first Enter however
+   late it comes. This has a cost on each side.
+   - *Too short.* The row *Suspend*, `ON_BATTERY` is open and a 4 is typed. The daemon says that
+     automatic sleep is not available (`dozes = false`), so the field is gone. 2.1 seconds later
+     ↓ goes to *Hibernate*, for it moves the marker and so ends the guard, and Enter
+     hibernates. Is two seconds enough when that is what comes of it?
+   - *Too long.* An Enter that somebody presses on purpose, long after the line has told of the
+     loss, does nothing the first time. The same key pressed again and again within two seconds
+     goes on doing nothing.
+2. **Is a press of the pointer meant for what was there, too?** Today it does what the thing
+   under it does. The row *Balanced* with its page open; the battery is taken out, the modes go
+   with it, and *Lock* is chosen. The large button has not moved, and a click that was on its
+   way to "Use Balanced" locks the computer. On other rows it could be *Suspend*. A guard like
+   that of the keys would keep the first press on a button whose meaning has just changed.
