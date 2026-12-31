@@ -2,7 +2,7 @@
 use super::{
     agenda_adapter,
     agenda_projection::Projection,
-    agenda_store::model::Schedule,
+    agenda_store::model::legacy_due,
     model::{ActivityDay, ActivityEvent, TodoItem},
 };
 use anyhow::{Context, Result, ensure};
@@ -61,7 +61,7 @@ pub(super) fn project<T: TimeZone>(
         .collect();
     let todo_schedules: Vec<_> = todos
         .iter()
-        .map(|t| Schedule::legacy_due(t.due_date.clone(), t.due_unix_ms))
+        .map(|t| legacy_due(t.due_date.clone(), t.due_unix_ms))
         .collect();
     std::iter::successors(Some(first), |d| d.succ_opt())
         .take_while(|d| *d <= last)

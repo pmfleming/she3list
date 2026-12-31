@@ -97,8 +97,8 @@ pub mod software;
 
 pub use methods::METHODS;
 pub use shelllist_daemon_core::{
-    ApiError, Call, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage, WireError,
-    read_body, read_result,
+    ApiError, Call, CallTo, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage,
+    Target, WireError, read_body, read_result,
 };
 
 use serde_json::{Value, json};
@@ -116,6 +116,15 @@ pub const OBJECT_PATH: &str = "/org/laufan/AppDaemon";
 pub const INTERFACE: &str = "org.laufan.AppDaemon2";
 pub const ENDPOINT: DaemonEndpoint =
     DaemonEndpoint::new("app-daemon", BUS_NAME, OBJECT_PATH, INTERFACE);
+
+/// The daemon as a type: a connection to it takes its own methods and no others.
+#[derive(Debug, Clone, Copy)]
+pub struct AppDaemon;
+
+impl Target for AppDaemon {
+    const API: ApiIdentity = API;
+    const SOCKET: &'static str = SOCKET;
+}
 
 pub mod stream {
     pub const APPLICATIONS: &str = "applications.changed";

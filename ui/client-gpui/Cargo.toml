@@ -16,6 +16,7 @@ serde.workspace = true
 
 [dev-dependencies]
 app-api = { path = "../../api/app" }
+clip-api = { path = "../../api/clip" }
 gpui = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" }

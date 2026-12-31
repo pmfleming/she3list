@@ -1,24 +1,19 @@
 //! Explicit per-output settings, with unknown telemetry kept distinct from off.
 use super::Output;
 use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
+pub(crate) use bar_api::displays::{layout::Advanced, output::Options};
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct Advanced {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub vrr: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bit_depth: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub color: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sdr_brightness: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sdr_saturation: Option<f64>,
+/// What the display can do, and what it does.
+pub(crate) trait AdvancedRules: Sized {
+    fn wire(&self) -> shelllist_hyprland::monitor::Advanced<'_>;
+    fn observed(o: &Output) -> Self;
+    fn validate_for(&self, output: &Output) -> Result<()>;
+    fn matches(&self, output: &Output) -> bool;
+    fn restrict_to(&mut self, requested: &Self);
 }
-impl Advanced {
-    pub(super) fn wire(&self) -> shelllist_hyprland::monitor::Advanced<'_> {
+
+impl AdvancedRules for Advanced {
+    fn wire(&self) -> shelllist_hyprland::monitor::Advanced<'_> {
         shelllist_hyprland::monitor::Advanced {
             vrr: self.vrr,
             bit_depth: self.bit_depth,
@@ -27,7 +22,7 @@ impl Advanced {
             sdr_saturation: self.sdr_saturation,
         }
     }
-    pub(crate) fn observed(o: &Output) -> Self {
+    fn observed(o: &Output) -> Self {
         let color = o
             .color_management_preset
             .as_deref()
@@ -59,7 +54,7 @@ impl Advanced {
                 .filter(|v| v.is_finite() && (0.0..=2.0).contains(v)),
         }
     }
-    pub(super) fn validate_for(&self, output: &Output) -> Result<()> {
+    fn validate_for(&self, output: &Output) -> Result<()> {
         self.wire().validate()?;
         let actual = Self::observed(output);
         ensure!(
@@ -108,7 +103,7 @@ impl Advanced {
         }
         Ok(())
     }
-    pub(super) fn matches(&self, output: &Output) -> bool {
+    fn matches(&self, output: &Output) -> bool {
         let actual = Self::observed(output);
         let close = |want: Option<f64>, got: Option<f64>| {
             want.is_none_or(|v| got.is_some_and(|a| (v - a).abs() < 0.001))
@@ -122,7 +117,7 @@ impl Advanced {
             && close(self.sdr_brightness, actual.sdr_brightness)
             && close(self.sdr_saturation, actual.sdr_saturation)
     }
-    pub(super) fn restrict_to(&mut self, requested: &Self) {
+    fn restrict_to(&mut self, requested: &Self) {
         if requested.vrr.is_none() {
             self.vrr = None;
         }
@@ -141,24 +136,6 @@ impl Advanced {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub(crate) struct Hardware {
-    pub hdr: Option<bool>,
-    pub bt2020: Option<bool>,
-    pub chroma: Option<bool>,
-    #[serde(rename = "vrrCapable")]
-    pub vrr_capable: Option<bool>,
-}
-
-#[derive(Serialize)]
-pub(crate) struct Options {
-    vrr: Vec<bool>,
-    bit_depth: Vec<u8>,
-    color: Vec<&'static str>,
-    sdr_brightness: bool,
-    sdr_saturation: bool,
-}
 pub(crate) fn options(output: &Output) -> Options {
     let actual = Advanced::observed(output);
     Options {
@@ -196,6 +173,7 @@ pub(crate) fn options(output: &Output) -> Options {
             .validate_for(output)
             .is_ok()
         })
+        .map(str::to_owned)
         .collect(),
         sdr_brightness: actual.sdr_brightness.is_some(),
         sdr_saturation: actual.sdr_saturation.is_some(),

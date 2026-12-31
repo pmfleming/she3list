@@ -2,50 +2,26 @@
 //! metadata, not 5,000 bodies, and never changes notification lifecycle state.
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use bar_api::notifications::center::{AppSummary, Preview, PreviewHints, view};
+pub(crate) use bar_api::notifications::center::{CenterPage, CenterQuery};
 
 use super::{
-    history::{CatalogRecord, HistoryError, PAGE_BYTES, Position, normalize_search},
+    history::{CatalogRecord, HistoryError, PAGE_BYTES, invalid, normalize_search},
     model::ActiveNotification,
+    rules::*,
 };
 
 pub(crate) const INDEX_SIZE: usize = 5;
 pub(crate) const APP_PAGE_SIZE: usize = 50;
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct CenterQuery {
-    pub view: String,
-    #[serde(default)]
-    pub query: String,
-    #[serde(default)]
-    pub offset: usize,
-    pub epoch: Option<String>,
-    pub revision: Option<String>,
-    pub app_anchor: Option<String>,
-    pub app_key: Option<String>,
-    #[serde(default = "first_page")]
-    pub page: usize,
-    pub page_anchor: Option<Position>,
-    pub selected: Option<Position>,
-    pub group_key: Option<String>,
-    pub date: Option<String>,
-    #[serde(default)]
-    pub period_groups: bool,
-    pub period_day: Option<String>,
-    pub timeline_anchor: Option<String>,
-    #[serde(default = "default_grouping")]
-    pub group_similar: bool,
+pub(crate) trait CenterRules {
+    fn normalize(&mut self) -> Result<(), HistoryError>;
+    fn validate_revision(&self, epoch: &str, revision: u64) -> Result<(), HistoryError>;
 }
-const fn default_grouping() -> bool {
-    true
-}
-const fn first_page() -> usize {
-    1
-}
-impl CenterQuery {
-    pub fn normalize(&mut self) -> Result<(), HistoryError> {
-        if !["apps", "app", "timeline"].contains(&self.view.as_str())
+
+impl CenterRules for CenterQuery {
+    fn normalize(&mut self) -> Result<(), HistoryError> {
+        if ![view::APPS, view::APP, view::TIMELINE].contains(&self.view.as_str())
             || self.offset > 5200
             || self.date.as_ref().is_some_and(|s| s.len() > 10)
             || self.period_day.as_ref().is_some_and(|s| s.len() > 10)
@@ -65,12 +41,12 @@ impl CenterQuery {
         {
             return Err(HistoryError::Invalid);
         }
-        if self.page_anchor.is_some_and(Position::invalid) {
+        if self.page_anchor.is_some_and(invalid) {
             return Err(HistoryError::Invalid);
         }
         normalize_search(&mut self.query)
     }
-    pub fn validate_revision(&self, epoch: &str, revision: u64) -> Result<(), HistoryError> {
+    fn validate_revision(&self, epoch: &str, revision: u64) -> Result<(), HistoryError> {
         if self.offset > 0
             && (self.epoch.as_deref() != Some(epoch)
                 || self.revision.as_deref() != Some(revision.to_string().as_str()))
@@ -81,56 +57,46 @@ impl CenterQuery {
     }
 }
 
-// Only artwork metadata is needed by compact views, not sound/action hints.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PreviewHints {
-    pub desktop_entry: String,
-    pub image_path: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct Preview {
-    pub id: u32,
-    pub created_unix_ms: u64,
-    pub app_key: String,
-    pub app_name: String,
-    pub app_icon: String,
-    pub identity_icon: String,
-    pub hints: PreviewHints,
-    pub summary: String,
-    pub body: String,
-    pub closed_unix_ms: Option<u64>,
-    pub snoozed_until_unix_ms: Option<u64>,
-    #[serde(skip)]
+/// A preview with what the daemon sorts and groups by.
+#[derive(Debug, Clone)]
+pub(crate) struct Candidate {
+    pub preview: Preview,
     pub history_id: Option<i64>,
-    #[serde(skip)]
     pub matches: bool,
-    #[serde(skip)]
     pub group_key: String,
-    #[serde(skip)]
     pub repeat_key: Option<RepeatKey>,
 }
-impl Preview {
+
+impl std::ops::Deref for Candidate {
+    type Target = Preview;
+    fn deref(&self) -> &Preview {
+        &self.preview
+    }
+}
+
+impl Candidate {
     pub fn from_active(n: &ActiveNotification, query: &str) -> Self {
         let fallback_icon = n
             .identity_icon
             .is_empty()
             .then(|| super::identity::icon(&n.hints.desktop_entry, &n.app_name));
         Self {
-            id: n.id,
-            created_unix_ms: n.created_unix_ms,
-            app_key: n.app_key(),
-            app_name: clip(&n.app_name, 128),
-            app_icon: clip(&n.app_icon, 512),
-            identity_icon: clip(fallback_icon.as_deref().unwrap_or(&n.identity_icon), 1024),
-            hints: PreviewHints {
-                desktop_entry: clip(&n.hints.desktop_entry, 1024),
-                image_path: clip(&n.hints.image_path, 512),
+            preview: Preview {
+                id: n.id,
+                created_unix_ms: n.created_unix_ms,
+                app_key: n.app_key(),
+                app_name: clip(&n.app_name, 128),
+                app_icon: clip(&n.app_icon, 512),
+                identity_icon: clip(fallback_icon.as_deref().unwrap_or(&n.identity_icon), 1024),
+                hints: PreviewHints {
+                    desktop_entry: clip(&n.hints.desktop_entry, 1024),
+                    image_path: clip(&n.hints.image_path, 512),
+                },
+                summary: clip(&n.summary, 160),
+                body: clip(&n.body, 240),
+                closed_unix_ms: None,
+                snoozed_until_unix_ms: n.snoozed_until_unix_ms,
             },
-            summary: clip(&n.summary, 160),
-            body: clip(&n.body, 240),
-            closed_unix_ms: None,
-            snoozed_until_unix_ms: n.snoozed_until_unix_ms,
             history_id: None,
             matches: super::history::search_text(n).contains(query),
             group_key: clip(&n.group_key, 4097),
@@ -171,55 +137,15 @@ pub(super) fn repeat_key(
 struct AppGroup {
     count: usize,
     total_count: usize,
-    latest: Option<Preview>,
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(serde::Deserialize))]
-pub(crate) struct AppSummary {
-    pub key: String,
-    pub count: usize,
-    pub total_count: usize,
-    pub latest: Preview,
-}
-#[derive(Debug, Serialize)]
-#[serde(tag = "view")]
-pub(crate) enum CenterPage {
-    #[serde(rename = "timeline")]
-    Timeline(super::timeline::Timeline),
-    #[serde(rename = "apps")]
-    Apps {
-        epoch: String,
-        revision: String,
-        query: String,
-        apps: Vec<AppSummary>,
-        total_apps: usize,
-        offset: usize,
-        next_offset: Option<usize>,
-        anchor_reached: bool,
-    },
-    #[serde(rename = "app")]
-    App {
-        epoch: String,
-        revision: String,
-        query: String,
-        app_key: String,
-        count: usize,
-        total_count: usize,
-        page: usize,
-        pages: usize,
-        overview: Vec<Preview>,
-        entries: Vec<Preview>,
-        selected: Option<Box<CatalogRecord>>,
-    },
+    latest: Option<Candidate>,
 }
 
 pub(crate) fn project(
-    rows: Vec<Preview>,
+    rows: Vec<Candidate>,
     query: &CenterQuery,
     epoch: &str,
     revision: u64,
-    lookup: impl FnOnce(&Preview) -> anyhow::Result<CatalogRecord>,
+    lookup: impl FnOnce(&Candidate) -> anyhow::Result<CatalogRecord>,
 ) -> Result<CenterPage, HistoryError> {
     project_at(
         rows,
@@ -232,16 +158,16 @@ pub(crate) fn project(
 }
 
 pub(crate) fn project_at(
-    mut rows: Vec<Preview>,
+    mut rows: Vec<Candidate>,
     query: &CenterQuery,
     epoch: &str,
     revision: u64,
     today: chrono::NaiveDate,
-    lookup: impl FnOnce(&Preview) -> anyhow::Result<CatalogRecord>,
+    lookup: impl FnOnce(&Candidate) -> anyhow::Result<CatalogRecord>,
 ) -> Result<CenterPage, HistoryError> {
     query.validate_revision(epoch, revision)?;
     rows.sort_by_key(|p| std::cmp::Reverse(p.position()));
-    if query.view == "apps" {
+    if query.view == view::APPS {
         return project_apps(rows, query, epoch, revision);
     }
     let key = query
@@ -261,7 +187,7 @@ pub(crate) fn project_at(
     rows.retain(|p| p.app_key == key);
     let total_count = rows.len();
     rows.retain(|p| p.matches);
-    if query.view == "timeline" {
+    if query.view == view::TIMELINE {
         return checked(CenterPage::Timeline(super::timeline::project_at(
             rows, query, epoch, revision, today,
         )?));
@@ -289,17 +215,18 @@ pub(crate) fn project_at(
         total_count,
         page,
         pages,
-        overview: rows.iter().take(3).cloned().collect(),
+        overview: rows.iter().take(3).map(|row| row.preview.clone()).collect(),
         entries: rows
             .into_iter()
             .skip((page - 1) * INDEX_SIZE)
             .take(INDEX_SIZE)
+            .map(|row| row.preview)
             .collect(),
         selected,
     })
 }
 fn project_apps(
-    rows: Vec<Preview>,
+    rows: Vec<Candidate>,
     query: &CenterQuery,
     epoch: &str,
     revision: u64,
@@ -320,11 +247,11 @@ fn project_apps(
                 key,
                 count: group.count,
                 total_count: group.total_count,
-                latest: group.latest?,
+                latest: group.latest?.preview,
             })
         })
         .collect();
-    apps.sort_by_key(|app| std::cmp::Reverse(app.latest.position()));
+    apps.sort_by_key(|app| std::cmp::Reverse((app.latest.created_unix_ms, app.latest.id)));
     let total_apps = apps.len();
     let end = (query.offset + APP_PAGE_SIZE).min(total_apps);
     let anchor_reached = query.app_anchor.as_ref().is_none_or(|key| {

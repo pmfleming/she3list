@@ -1,10 +1,10 @@
 //! The frontend checks byte-independent JSON parity with this producer fixture.
 //! Decode with production DTOs so a changed field type cannot leave a green jq check.
-use crate::activity::notifications::{
+use crate::{model::BarSnapshot, protocol};
+use bar_api::notifications::{
     center::{AppSummary, Preview},
     history::HistoryPage,
 };
-use crate::{model::BarSnapshot, protocol};
 use serde_json::{Value, json};
 fn method<'a>(fixture: &'a Value, name: &str) -> &'a Value {
     fixture["registry"]["methods"]

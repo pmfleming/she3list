@@ -21,6 +21,7 @@ use super::{
     },
     persistence::{NotificationPersistence, PendingWrites},
     policy::NotificationPolicy,
+    rules::*,
 };
 
 const CENTER_READ_TIMEOUT: Duration = Duration::from_secs(3);
@@ -876,7 +877,7 @@ impl NotificationEngine {
         super::center::project(
             active
                 .iter()
-                .map(|n| super::center::Preview::from_active(n, &query.query))
+                .map(|n| super::center::Candidate::from_active(n, &query.query))
                 .collect(),
             &query,
             &self.history_epoch,
@@ -1297,7 +1298,10 @@ mod tests {
     use crate::state::StateStore;
 
     use super::NotificationEngine;
-    use crate::activity::notifications::model::{IncomingNotification, close_reason};
+    use crate::activity::notifications::{
+        model::{IncomingNotification, close_reason},
+        rules::*,
+    };
 
     fn notification(summary: &str, timeout_ms: i32) -> IncomingNotification {
         let mut n = super::super::model::incoming("test", summary, "");

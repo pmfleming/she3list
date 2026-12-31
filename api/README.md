@@ -4,11 +4,12 @@ One crate for each daemon with everything that is said on its socket: requests, 
 and events as Rust types. The daemon writes with them and its callers read with them, so
 a change on one side does not compile until the other follows. `app` is the first and
 the pattern; `clip` is the example for a daemon with large content and with replies that
-are more than one field.
+are more than one field; `bar` shows it for a large protocol that is older than its types.
 
 | Folder | Crate | Daemon |
 |---|---|---|
 | `api/app` | `app-api` | `daemons/app` |
+| `api/bar` | `bar-api` | the five session daemons of `daemons/bar`, which share one protocol. 79 of 99 methods so far, see [its plan](bar/README.md) |
 | `api/clip` | `clip-api` | `daemons/clip` |
 
 The folder is called like the folder of the daemon, the crate `<folder>-api`. That is
@@ -37,12 +38,30 @@ policy and example, and makes from them:
 * `Request::decode` and `dispatch`, for the daemon;
 * a type for each method, for callers: `ClientMessage::call::<methods::Revision>(..)`
   and `read_result::<methods::Revision>(..)`;
-* the registry of JSON schemas, for callers that are not Rust.
+* the registry of JSON schemas, for callers that are not Rust;
+* for each method, which daemon answers it (`CallTo`), so that a connection to another one
+  cannot be asked it.
+
+**The daemon is a type.** `pub struct AppDaemon;` with `impl Target for AppDaemon` in `lib.rs`
+says the protocol and the socket, and `daemons: [crate::AppDaemon];` at the head of
+`declare_api!` whose methods follow. A caller connects with it:
+`client::Options::new(AppDaemon, session_socket(AppDaemon)?)`. When several daemons share a
+protocol, each has a type of its own; `api/bar` does it, and its `bar.snapshot`, which all
+five answer, names all five. `ClientMessage::call` and `read_result` know no connection and
+take any method; a daemon is not concerned at all.
 
 The result of a method is the field `response_key` of the reply. When a reply says more
 beside that field, such as `clipboard.history.query`, the declaration says
 `whole_body: true` after `response_key`, and the result is the type of the whole body.
-New methods should not need it.
+With it, `response_key` can be left out when the reply has no such field. New methods
+should not need it.
+
+`policy`, `stream` and `pagination` can be left out, for a method that has none; the entry in
+the registry then does not have them either. `registry: json!(..)` gives the entry as it
+was published by hand, and the types need no schemas.
+
+A crate can have several tables, one for each part of the daemon that answers. `api/bar`
+has one in each module, and a list of the modules in `lib.rs`.
 
 ## How the daemon is split
 
@@ -85,6 +104,22 @@ The bytes on the socket must not change. So:
    each method. A renamed type shows up there and nowhere else.
 6. Split library and binary, and add the test that starts it in-process.
 
+What `bar` taught, and other daemons will meet:
+
+* **Record from the outside where you can.** Ask the daemon over its socket in a temporary
+  directory, also with wrong parameters: the texts of refusals are the part that no
+  fixture had, and the names of Rust types are in them (`expected struct Request`).
+  Keep the name of the struct, and give it a better one with `pub use … as …`. Do not use
+  `#[serde(expecting = "struct Request")]`: it also changes the answer to a list (`with 2 elements`).
+* **The order of the checks is on the wire too.** A daemon that says "disabled" before it reads
+  the parameters must still do so. `decode` comes first in `dispatch`.
+* **A field with `#[serde(skip)]`** is often work of the daemon. Put it into a type of the
+  daemon around the one from the crate (`Candidate` around `Preview` in `bar`).
+* **Move by subject, not by kind of file,** and let the published registry take the entries
+  from the crate one by one. Then every slice builds, and the frozen text checks it.
+* **Is a type both a message and a file?** Then it is often closed (`deny_unknown_fields`),
+  and a new field would not be read by an older caller. Say so where it is declared.
+
 For Nix: add `api/<name>` to `members` and `files` in `daemons/<name>/default.nix`, and in
 `ui/default.nix` once the user interface uses the crate.
 
@@ -100,7 +135,8 @@ packages in one call, so the same crate could write another text in the user int
   test fails if it is off. The tests of the daemon run **without** it. Both compare the
   same frozen file.
 * Therefore never test both in one call: `cargo test -p app-api -p app-daemon` gives the
-  feature to the daemon too, and proves less.
+  feature to the daemon too, and proves less. The same goes for a pattern like `bar-*`,
+  which matches `bar-api`.
 * A type written directly with `serde_json::to_string` has its fields as declared, with
   or without the feature. That is not what goes on the wire.
 
@@ -125,9 +161,8 @@ Read from the code, not tried. In the order in which to do them:
 |---|---|---|---|
 | `storage` | 5 methods. Parameters are types, replies are put together with `json!`. The model is in a module of its own. No frozen contract | yes; `service::serve(config)` already takes a configuration, but no stop signal | **It has no socket yet**, only D-Bus. The socket comes first or with it. Little else: small, a good second one |
 | `bt` | 18 methods in a table with examples as text; the schemas are **guessed from the examples**, some limits added by hand. Snapshot typed, parameters read from `Value` | yes; `run(backend, pairing)` | The parameters have no types at all and the guessed schemas must stay the same. The snapshot contains the types of stored settings. A second program, the RSSI helper, has a protocol of its own |
-| `update` | Two protocols: 8 methods `updates.*` that call themselves `bar-api`, on D-Bus only; and three system sockets with typed records in `shelllist-update-status` | five crates with libraries; the worker is a program that ends, not a daemon | It is not one daemon. Which protocol is meant has to be decided first. `src/encoding.rs` makes fingerprints from sorted keys and **depends on `preserve_order` being off**: never build it with the user interface. System sockets run with more rights |
-| `nm` | 38 methods in a typed table; many typed results, parameters by hand; events and states with `json!`. The contract is compared as exact text, the best of all | the library is one function, `run()`; everything else is private | The model contains D-Bus paths of `zbus`, which must not come into an api crate. It is a command-line program and three other binaries as well. 1,700 lines of fixtures use private types. Secrets are in some messages: no `Debug` for those types. Tests run one at a time |
-| `bar` | 99 methods. Parameters and results mostly typed in `*_wire.rs`; `audio` already uses the macro; but the rest is dispatched by hand | yes, 14 crates | **Five daemons share one protocol** and one crate, `bar-daemon-core`: one `bar-api` with a module for each, or five crates, is a decision. Each stream belongs to one of the five. The largest by far; best done one module at a time, `audio` first |
+| `update` | Two protocols: 9 methods `updates.*` that call themselves `bar-api`, on D-Bus only; and three system sockets with typed records in `shelllist-update-status` | five crates with libraries; the worker is a program that ends, not a daemon | It is not one daemon. Which protocol is meant has to be decided first. `src/encoding.rs` makes fingerprints from sorted keys and **depends on `preserve_order` being off**: never build it with the user interface. System sockets run with more rights |
+| `nm` | 38 methods in a typed table; many typed results, parameters by hand; events and states with `json!`. The contract is compared as exact text, the best of all | the library is one function, `run()`; everything else is private | The model contains D-Bus paths of `zbus`, which must not come into an api crate. It is a command-line program and three other binaries as well. 1,700 lines of fixtures use private types. Secrets are in some messages: no `Debug` for those types. Tests run one at a time. Parameters are read from text, not from a `Value`, and a refusal has the line and column in it; `Request::decode` takes a `Value` and would lose them |
 
 Rough size, with `app` as 1: `storage` ½, `bt` 1½, `update` 1 to 2 depending on
-the decision, `nm` 3, `bar` 4 to 5.
+the decision, `nm` 3. What is left of `bar` is in [its README](bar/README.md).

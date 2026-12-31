@@ -6,6 +6,9 @@ All notable changes to bar-daemon are documented here. The project follows Keep 
 
 ### Changed
 
+- Take the types of most messages from the new crate `bar-api`, which callers in Rust
+  use too. Nothing on the wire changes.
+
 - Describe the current daylight or night span in weather `display` (phase, progress,
   local start/middle/end, remaining and length, 24-hour dial fractions) and the
   approximate sun altitude. Publish the subsolar point every minute for night shading.

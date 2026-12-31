@@ -15,12 +15,13 @@ use anyhow::{Context, Result, ensure};
 use turso::params;
 
 use super::{
-    center::{self, CenterPage, CenterQuery, Preview},
+    center::{self, Candidate, CenterPage, CenterQuery},
     database::NotificationStore,
     history::{CatalogRecord, MAX_PAGE, PAGE_BYTES, Position, SCOPE_LIMIT, search_text},
     model::{ActiveNotification, HistoryNotification},
     persistence::Mutation,
     policy::AppPolicy,
+    rules::*,
     settings::Settings,
 };
 
@@ -167,7 +168,7 @@ impl NotificationStore {
         }
         Ok(targets)
     }
-    async fn candidates(&self, query: &str) -> Result<Vec<Preview>> {
+    async fn candidates(&self, query: &str) -> Result<Vec<Candidate>> {
         self.read_candidates(query).await
     }
     async fn record(&self, history_id: i64) -> Result<CatalogRecord> {
@@ -187,7 +188,11 @@ impl NotificationStore {
                 .iter()
                 .any(|n| n.id == p.id && n.created_unix_ms == p.created_unix_ms)
         });
-        previews.extend(active.iter().map(|n| Preview::from_active(n, &query.query)));
+        previews.extend(
+            active
+                .iter()
+                .map(|n| Candidate::from_active(n, &query.query)),
+        );
         // At most one detail is fetched before the synchronous pure projection.
         // The serialized owner cannot interleave a mutation with either phase.
         let selected = if query.view == "app" {

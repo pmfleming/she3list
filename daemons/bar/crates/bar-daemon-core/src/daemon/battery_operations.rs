@@ -2,12 +2,18 @@
 //! IDs/status belong to the initiating transport owner, not a frontend route string.
 use super::owner::Owner;
 use crate::{
-    api::{self, ApiService},
+    api::ApiService,
     battery::authorization,
+    protocol::{self, Refusal, answer},
+};
+use bar_api::{
+    power::operations::{
+        Cancel, LookupOperation, Operation, OperationState, Request, Start, Status,
+    },
+    replies::ErrorCode,
 };
 use futures::FutureExt;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -40,18 +46,6 @@ struct Entry {
     response: Option<Value>,
     finished: Option<Instant>,
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Start {
-    method: String,
-    params: Value,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Lookup {
-    operation_id: String,
-}
-
 impl Operations {
     pub(super) fn call(
         &self,
@@ -60,22 +54,25 @@ impl Operations {
         owner: &Owner,
         api: Arc<ApiService>,
     ) -> Value {
-        if method == "battery.operation.start" {
-            let request: Start = match serde_json::from_value(params) {
-                Ok(value) => value,
-                Err(error) => return api::error("validation-error", error.to_string()),
-            };
-            if !METHODS.contains(&request.method.as_str()) {
-                return api::error(
-                    "validation-error",
-                    "method is not an interactive battery operation",
-                );
+        match Request::decode(method, params) {
+            Ok(Request::Start(request)) => {
+                if !METHODS.contains(&request.method.as_str()) {
+                    return answer(Err::<(), _>(Refusal::new(
+                        ErrorCode::ValidationError,
+                        "method is not an interactive battery operation",
+                    )));
+                }
+                let work = async move { api.dispatch_power(&request.method, request.params).await };
+                self.start(owner.clone(), work)
             }
-            return self.start(owner.clone(), async move {
-                api.dispatch_power(&request.method, request.params).await
-            });
+            Ok(Request::Status(request)) => {
+                answer(self.find(&request, owner.name(), false).map(Status::reply))
+            }
+            Ok(Request::Cancel(request)) => {
+                answer(self.find(&request, owner.name(), true).map(Cancel::reply))
+            }
+            Err(error) => protocol::refuse(method, error),
         }
-        self.lookup(method, params, owner.name())
     }
 
     fn start(
@@ -83,15 +80,23 @@ impl Operations {
         owner: Owner,
         work: impl std::future::Future<Output = Value> + Send + 'static,
     ) -> Value {
+        answer(self.admit(owner, work).map(Start::reply))
+    }
+
+    fn admit(
+        &self,
+        owner: Owner,
+        work: impl std::future::Future<Output = Value> + Send + 'static,
+    ) -> Result<Operation, Refusal> {
         let mut store = self.0.lock().unwrap();
         store
             .entries
             .retain(|_, e| e.finished.is_none_or(|time| time.elapsed() < RETENTION));
         if store.entries.len() >= CAPACITY || store.entries.values().any(|e| e.response.is_none()) {
-            return api::error(
-                "operation-active",
+            return Err(Refusal::new(
+                ErrorCode::OperationActive,
                 "battery operation capacity exceeded; request was not dispatched",
-            );
+            ));
         }
         store.next += 1;
         // Bus/service identity or fresh socket-owner entropy prevents reuse.
@@ -118,7 +123,7 @@ impl Operations {
                     .catch_unwind()
                     .await
                     .unwrap_or_else(|_| {
-                        api::error(
+                        protocol::error(
                             "outcome-unknown",
                             "battery operation task failed; reconcile state",
                         )
@@ -144,45 +149,67 @@ impl Operations {
                 entry.finished = Some(Instant::now());
             }
         });
-        started(&id)
+        Ok(started(&id))
     }
 
-    fn lookup(&self, method: &str, params: Value, owner: &str) -> Value {
-        let request: Lookup = match serde_json::from_value(params) {
-            Ok(value) => value,
-            Err(error) => return api::error("validation-error", error.to_string()),
-        };
+    fn find(
+        &self,
+        request: &LookupOperation,
+        owner: &str,
+        cancel: bool,
+    ) -> Result<Operation, Refusal> {
         let mut store = self.0.lock().unwrap();
         let Some(entry) = store.entries.get_mut(&request.operation_id).filter(|e| {
             e.owner == owner && e.finished.is_none_or(|time| time.elapsed() < RETENTION)
         }) else {
-            return api::error(
-                "operation-not-found",
+            return Err(Refusal::new(
+                ErrorCode::OperationNotFound,
                 "operation expired or belongs to another owner; reconcile state",
-            );
+            ));
         };
-        if method == "battery.operation.cancel" {
+        if cancel {
             // Acknowledges intent, never claims the effect was undone. Keep
             // running until the API has reconciled/retained its durable state.
             entry.cancel.send_replace(true);
         }
-        status(
+        Ok(status(
             &request.operation_id,
             entry.response.clone(),
             *entry.cancel.borrow(),
-        )
+        ))
     }
 }
 
-pub(crate) fn started(id: &str) -> Value {
+pub(crate) fn started(id: &str) -> Operation {
     status(id, None, false)
 }
-pub(crate) fn status(id: &str, response: Option<Value>, cancellation_requested: bool) -> Value {
-    api::success(json!({ "operation": {
-        "id": id, "state": if response.is_some() { "finished" } else { "running" },
-        "cancellation_requested": cancellation_requested, "response": response,
-        "retention_ms": RETENTION.as_millis() as u64,
-    }}))
+pub(crate) fn status(id: &str, response: Option<Value>, cancellation_requested: bool) -> Operation {
+    Operation {
+        id: id.into(),
+        state: if response.is_some() {
+            OperationState::Finished
+        } else {
+            OperationState::Running
+        },
+        cancellation_requested,
+        response,
+        retention_ms: RETENTION.as_millis() as u64,
+    }
+}
+
+#[cfg(test)]
+impl Operations {
+    fn lookup(&self, method: &str, params: Value, owner: &str) -> Value {
+        match Request::decode(method, params) {
+            Ok(Request::Status(request)) => {
+                answer(self.find(&request, owner, false).map(Status::reply))
+            }
+            Ok(Request::Cancel(request)) => {
+                answer(self.find(&request, owner, true).map(Cancel::reply))
+            }
+            other => panic!("no lookup: {other:?}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -191,6 +218,7 @@ mod socket_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[tokio::test]
     async fn bounded_ack_admission_and_owner_loss_cancel_without_replay() {
@@ -207,7 +235,7 @@ mod tests {
                 entered.send(()).unwrap();
                 let mut cancellation = authorization::cancellation().unwrap();
                 authorization::cancelled(&mut cancellation).await;
-                api::error(
+                protocol::error(
                     "outcome-unknown",
                     "already-started effect is not rolled back",
                 )
@@ -253,7 +281,7 @@ mod tests {
             operations.start(Owner::bus(&server, owner.clone(), monitor.clone()), async {
                 let mut cancellation = authorization::cancellation().unwrap();
                 authorization::cancelled(&mut cancellation).await;
-                api::error("outcome-unknown", "owner lost")
+                protocol::error("outcome-unknown", "owner lost")
             });
         let id = accepted["data"]["operation"]["id"]
             .as_str()
@@ -289,7 +317,7 @@ mod tests {
         }
         assert!(!*receiver.borrow());
         let running = operations.lookup("battery.operation.status", params.clone(), ":1.1");
-        assert_eq!(running, started("operation"));
+        assert_eq!(running, answer(Ok(Start::reply(started("operation")))));
         let cancellation = operations.lookup("battery.operation.cancel", params.clone(), ":1.1");
         assert_eq!(cancellation["data"]["operation"]["state"], "running");
         assert_eq!(
@@ -297,7 +325,7 @@ mod tests {
             true
         );
         assert!(*receiver.borrow());
-        let response = api::error(
+        let response = protocol::error(
             "outcome-unknown",
             "already-dispatched write may have completed",
         );

@@ -1,12 +1,13 @@
 //! Saved layouts and durable, time-limited previews. All entry points are
 //! serialized with automatic laptop policy by POLICY_WRITE in the parent.
-use super::{Backend, Output};
+use super::{Backend, Output, rules::*};
 use crate::{
     paths::{data_file, load_json_or_default, save_json_atomic},
     state::StateStore,
 };
 use anyhow::{Context, Result, bail, ensure};
-use serde::{Deserialize, Serialize};
+use bar_api::displays::layout::Identity;
+pub(crate) use bar_api::displays::layout::{Document, Layout, Preview, Setting, Trial};
 use shelllist_daemon_core::XdgRoot;
 use shelllist_hyprland::monitor::{self, Mode, Position, Rule};
 use std::{
@@ -18,38 +19,24 @@ use tokio::sync::Mutex;
 
 pub(crate) mod advanced;
 mod draft;
-mod identity;
+pub(super) mod identity;
 mod outputs;
 mod placement;
-pub(crate) use identity::Identity;
-pub(super) use outputs::serialize_outputs;
-pub(crate) use placement::Relative;
+pub(super) use outputs::describe;
 
 const PREVIEW_SECONDS: u64 = 20;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Setting {
-    pub name: String,
-    pub mode: String,
-    pub x: i32,
-    pub y: i32,
-    pub scale: f64,
-    pub transform: u8,
-    pub enabled: bool,
-    /// Empty means an independent (extended) desktop; otherwise a connector.
-    #[serde(default)]
-    pub mirror_of: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity: Option<Identity>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relative: Option<Relative>,
-    #[serde(default)]
-    pub match_connector: bool,
-    #[serde(default)]
-    pub advanced: advanced::Advanced,
+/// What a setting means to the compositor.
+pub(crate) trait SettingRules: Sized {
+    fn validate(&self) -> Result<()>;
+    fn command(&self) -> Result<shelllist_hyprland::Lua>;
+    fn observed_mode(output: &Output) -> String;
+    fn matches(&self, output: &Output, outputs: &[Output]) -> bool;
+    fn observed_in(&self, outputs: &[Output]) -> bool;
+    fn observed(output: &Output, outputs: &[Output]) -> Self;
 }
-impl Setting {
+
+impl SettingRules for Setting {
     fn validate(&self) -> Result<()> {
         self.advanced.wire().validate()?;
         ensure!(connector(&self.name), "Invalid display connector");
@@ -70,7 +57,7 @@ impl Setting {
         );
         Ok(())
     }
-    pub(super) fn command(&self) -> Result<shelllist_hyprland::Lua> {
+    fn command(&self) -> Result<shelllist_hyprland::Lua> {
         self.validate()?;
         let rule = if self.enabled {
             Rule::Enable {
@@ -184,12 +171,15 @@ fn same_mode(left: &str, right: &str) -> bool {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Layout {
-    pub outputs: Vec<Setting>,
+/// Whether a layout is possible, and whether it is there.
+pub(crate) trait LayoutRules: Sized {
+    fn observed_in(&self, outputs: &[Output]) -> bool;
+    fn validate(&self, outputs: &[Output], complete: bool) -> Result<()>;
+    fn observed(outputs: &[Output]) -> Self;
+    fn connected(&self, outputs: &[Output]) -> Result<Self>;
 }
-impl Layout {
+
+impl LayoutRules for Layout {
     fn observed_in(&self, outputs: &[Output]) -> bool {
         self.outputs.iter().all(|s| s.observed_in(outputs))
     }
@@ -245,7 +235,7 @@ impl Layout {
         }
         Ok(())
     }
-    pub(crate) fn observed(outputs: &[Output]) -> Self {
+    fn observed(outputs: &[Output]) -> Self {
         Self {
             outputs: outputs
                 .iter()
@@ -256,7 +246,7 @@ impl Layout {
     }
     // Recovery/hotplug only: promote a surviving mirror when its source is gone.
     // Keep the saved document intact so reconnecting restores the chosen group.
-    pub(crate) fn connected(&self, outputs: &[Output]) -> Result<Self> {
+    fn connected(&self, outputs: &[Output]) -> Result<Self> {
         let mut present = identity::resolve(self, outputs)?;
         for setting in &mut present.outputs {
             if !setting.mirror_of.is_empty() && !outputs.iter().any(|o| o.name == setting.mirror_of)
@@ -284,31 +274,12 @@ impl Layout {
         Ok(present)
     }
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Trial {
-    #[serde(default)]
-    pub profile: Option<String>,
-    #[serde(default)]
-    pub automatic: bool,
-    pub id: String,
-    pub expires_at: u64,
-    pub proposed: Layout,
-    pub previous: Layout,
+/// What of the saved layout to bring back.
+pub(crate) trait DocumentRules: Sized {
+    fn restoration(&self, outputs: &[Output]) -> Result<Layout>;
 }
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Document {
-    #[serde(default)]
-    pub profiles: super::profiles::Catalog,
-    // Explicit enablement/content edits override docking policy until it is changed.
-    // Old saved layouts retain their existing automatic-policy behaviour.
-    #[serde(default)]
-    pub manual_enablement: bool,
-    pub saved: Layout,
-    pub trial: Option<Trial>,
-}
-impl Document {
+
+impl DocumentRules for Document {
     fn restoration(&self, outputs: &[Output]) -> Result<Layout> {
         let mut present = self.saved.connected(outputs)?;
         if !self.manual_enablement {
@@ -504,14 +475,6 @@ async fn apply_setting<B: Backend>(
     }
     backend.configure(setting).await?;
     Ok(())
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Preview {
-    pub baseline: String,
-    #[serde(deserialize_with = "draft::decode")]
-    pub outputs: Vec<Setting>,
 }
 
 // Process-scoped keyed fingerprint: restarted daemons invalidate old drafts.
@@ -932,9 +895,7 @@ impl<B: Backend> Tick<'_, B> {
             || !settled
             || self
                 .store
-                .read(|s| {
-                    s.display_policy.docking_state == super::transition::DockingState::Applying
-                })
+                .read(|s| s.display_policy.docking_state == super::DockingState::Applying)
                 .await
         {
             return Ok(None);

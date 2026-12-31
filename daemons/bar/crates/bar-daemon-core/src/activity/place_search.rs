@@ -1,5 +1,5 @@
 //! Bounded read-only city search; no frontend HTTP or implicit city writes.
-use crate::location_place::Place;
+use crate::location_place::{Place, Validate};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::time::Duration;
