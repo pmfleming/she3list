@@ -7,30 +7,71 @@ use battery_core::model::{Kind, Model};
 use battery_core::seam::{Can, Lid, Rest, Want};
 use battery_core::show::Why;
 use gpui::Rgba;
+use kit::Sign;
 use kit::chart::{From, Letters, Mark, Wide};
 use kit::lane::{self, Aside, Handle, Lane, Ruler, like_another};
 use kit::theme::mix;
 use kit::tokens::{Hue, Palette};
-use kit::Sign;
 
-use crate::board::{GAP, Spot, WIDE, tile, words};
+use crate::board::{Cut, GAP, Spot, WIDE, in_two, struck, tile, words};
 use crate::said::{LIDS, Voice};
 
-/// The tile of the lines, of the lid, and of who keeps it awake.
-const LINES: Spot = [0., 0., WIDE, 416.];
-const LID_TILE: Spot = [0., 428., WIDE, 106.];
-const WHO: Spot = [0., 546., WIDE, 72.];
-/// Where the lines are.
-const ON_BATTERY: (f32, f32) = (18., 38.);
-const PLUGGED: (f32, f32) = (18., 264.);
-/// Without a battery there is only the second one, in the middle.
-const ALONE: (f32, f32) = (18., 151.);
-/// Where the switch between the lines is, and the choice for the lid.
-pub const SAME_AT: Spot = [18., 187., 514., 46.];
-pub const LID_AT: Spot = [18., 472., 514., 50.];
+/// How high the tile of the lid is, and that of who keeps it awake.
+const LID_HIGH: f32 = 106.;
+const WHO_HIGH: f32 = 72.;
+/// How high the tile of the lines is, with little room and with enough.
+const LINES_HIGH: (f32, f32) = (300., 416.);
+
+/// Where everything is on the page: the tops of the parts, and the height of the first
+/// tile. On a low page the lines stand closer together.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Places {
+    lines: f32,
+    on_battery: f32,
+    same: f32,
+    plugged: f32,
+    /// Without a battery there is only the second line, in the middle.
+    alone: f32,
+    lid: f32,
+    who: f32,
+}
+
+/// The places on a page that is `high`. `blocked`: the third tile is there.
+fn places(high: f32, blocked: bool) -> Places {
+    let rest = GAP + LID_HIGH + if blocked { GAP + WHO_HIGH } else { 0. };
+    let (low, usual) = LINES_HIGH;
+    let lines = (high - rest).clamp(low, usual);
+    let share = (lines - low) / (usual - low);
+    let at = |low: f32, usual: f32| low + (usual - low) * share;
+    Places {
+        lines,
+        on_battery: at(8., 38.),
+        same: at(128., 187.),
+        plugged: at(176., 264.),
+        alone: at(91., 151.),
+        lid: lines + GAP,
+        who: lines + GAP + LID_HIGH + GAP,
+    }
+}
+
+impl Places {
+    fn of(voice: Voice) -> Self {
+        places(voice.high, voice.blocker().is_some())
+    }
+}
+
+/// Where the switch between the lines is.
+pub fn same_at(voice: Voice) -> Spot {
+    [18., Places::of(voice).same, 514., 46.]
+}
+
+/// Where the choice for the lid is.
+pub fn lid_at(voice: Voice) -> Spot {
+    [18., Places::of(voice).lid + 44., 514., 50.]
+}
 
 /// The measure of the lines.
-const RULER: Ruler = Ruler {
+pub const RULER: Ruler = Ruler {
     stops: &[
         (0, 0.),
         (5, 7.),
@@ -46,13 +87,14 @@ const RULER: Ruler = Ruler {
 };
 
 /// Where the line of the times is on the page.
-pub fn lane_at(model: &Model, plugged: bool) -> Spot {
-    let (x, y) = match (model.battery.is_some(), plugged) {
-        (false, _) => ALONE,
-        (_, true) => PLUGGED,
-        _ => ON_BATTERY,
+pub fn lane_at(voice: Voice, plugged: bool) -> Spot {
+    let places = Places::of(voice);
+    let y = match (voice.model.battery.is_some(), plugged) {
+        (false, _) => places.alone,
+        (_, true) => places.plugged,
+        _ => places.on_battery,
     };
-    [x, y, lane::SIZE.0, lane::SIZE.1]
+    [18., y, lane::SIZE.0, lane::SIZE.1]
 }
 
 /// The two times of a line as they are saved.
@@ -190,15 +232,32 @@ pub fn lid_sign(lid: Lid) -> Sign {
     }
 }
 
-/// The tiles under the fields of the page. `lid` is the choice as the hand has it.
-pub fn ground(voice: Voice, lid: Option<Lid>, colours: &Palette, wide: Wide) -> Vec<Mark> {
-    let mut marks = vec![tile(LINES, colours), tile(LID_TILE, colours)];
-    let [_, top, ..] = LID_TILE;
-    let y = top + 28.;
+/// The tiles under the fields of the page, and the words that are not whole. `lid` is the
+/// choice as the hand has it.
+pub fn ground(
+    voice: Voice,
+    lid: Option<Lid>,
+    colours: &Palette,
+    wide: Wide,
+) -> (Vec<Mark>, Vec<Cut>) {
+    let places = Places::of(voice);
+    let mut marks = vec![
+        tile([0., 0., WIDE, places.lines], colours),
+        tile([0., places.lid, WIDE, LID_HIGH], colours),
+    ];
+    let mut cuts = Vec::new();
+    let y = places.lid + 28.;
     let small = Letters::new(14., 400.);
-    let known = lid.is_some();
-    let ink = if known { colours.ink_soft } else { colours.ink_faint };
+    let on = lid.is_some() && voice.model.dozes();
+    let ink = if on {
+        colours.ink_soft
+    } else {
+        colours.ink_faint
+    };
     marks.push(Mark::Sign(Sign::Laptop, (18., y - 11.), 22., ink));
+    if !on {
+        marks.extend(struck((18., y - 11.), 22., (ink, colours.tile)));
+    }
     let name = voice.say("Lid closed");
     marks.push(words((50., y + 5.), From::Start, name, small, ink));
     if let Some((_, name)) = LIDS.iter().find(|(it, _)| Some(*it) == lid) {
@@ -206,16 +265,25 @@ pub fn ground(voice: Voice, lid: Option<Lid>, colours: &Palette, wide: Wide) -> 
         marks.push(words((532., y + 5.), From::End, name, small, ink));
     }
     if let Some((app, why)) = voice.blocker() {
-        marks.extend(who(voice, app, why, colours, wide));
+        let (more, cut) = who(voice, &app, &why, places.who, (colours, wide));
+        marks.extend(more);
+        cuts = cut;
     }
-    marks
+    (marks, cuts)
 }
 
 /// Who keeps the computer awake, and why.
-fn who(voice: Voice, app: String, why: String, colours: &Palette, wide: Wide) -> Vec<Mark> {
-    let [_, top, _, high] = WHO;
-    let middle = top + high / 2.;
-    let mut marks = vec![tile(WHO, colours)];
+fn who(
+    voice: Voice,
+    app: &str,
+    why: &str,
+    top: f32,
+    (colours, wide): (&Palette, Wide),
+) -> (Vec<Mark>, Vec<Cut>) {
+    const LEFT: f32 = 76.;
+    const RIGHT: f32 = 532.;
+    let middle = top + WHO_HIGH / 2.;
+    let mut marks = vec![tile([0., top, WIDE, WHO_HIGH], colours)];
     let sand = Hue::Sand.rgba();
     let ground: Rgba = mix(sand, 0.22, colours.card);
     marks.push(Mark::Disc((40., middle), 22., ground));
@@ -224,27 +292,65 @@ fn who(voice: Voice, app: String, why: String, colours: &Palette, wide: Wide) ->
     } else {
         let first = app.chars().next().unwrap_or(' ').to_uppercase().to_string();
         let letters = Letters::new(18., 620.);
-        marks.push(words((40., middle + 6.5), From::Middle, first, letters, sand));
+        marks.push(words(
+            (40., middle + 6.5),
+            From::Middle,
+            first,
+            letters,
+            sand,
+        ));
     }
     let name = Letters::new(14., 500.);
     let small = Letters::new(13., 400.);
-    let room = 532. - 76. - wide(&app, name) - GAP;
-    let why = fitting(why, room, &|text| wide(text, small));
-    marks.push(words((76., middle + 5.), From::Start, app, name, colours.ink));
-    let at = (532., middle + 4.5);
-    marks.push(words(at, From::End, why, small, colours.ink_soft));
-    marks
-}
-
-/// As much of a text as there is room for.
-pub fn fitting(text: String, room: f32, wide: &dyn Fn(&str) -> f32) -> String {
-    if wide(&text) <= room {
-        return text;
+    // The name has what it needs, up to a half. The reason has the rest.
+    let half = (RIGHT - LEFT - GAP) / 2.;
+    let mine = wide(app, name).min((RIGHT - LEFT - GAP - wide(why, small)).max(half));
+    let (lines, app_cut) = in_two(app, mine, &|text| wide(text, name));
+    let of = |count: usize, at: usize| middle + 5. + (at as f32 - (count as f32 - 1.) / 2.) * 18.;
+    for (at, line) in lines.iter().enumerate() {
+        let place = (LEFT, of(lines.len(), at));
+        marks.push(words(place, From::Start, line.clone(), name, colours.ink));
     }
-    let letters: Vec<char> = text.chars().collect();
-    let cut = |n: usize| letters[..n].iter().collect::<String>().trim_end().to_owned() + "…";
-    let all = (0..letters.len()).rev().map(cut);
-    let mut fits = all.filter(|it| wide(it) <= room);
-    fits.next().unwrap_or_default()
+    let rest = RIGHT - LEFT - GAP - mine;
+    let (lines, why_cut) = in_two(why, rest, &|text| wide(text, small));
+    for (at, line) in lines.iter().enumerate() {
+        let place = (RIGHT, of(lines.len(), at) - 0.5);
+        marks.push(words(
+            place,
+            From::End,
+            line.clone(),
+            small,
+            colours.ink_soft,
+        ));
+    }
+    let mut cuts = Vec::new();
+    if app_cut {
+        cuts.push(([LEFT, top, mine, WHO_HIGH], app.to_owned()));
+    }
+    if why_cut {
+        cuts.push(([RIGHT - rest, top, rest, WHO_HIGH], why.to_owned()));
+    }
+    (marks, cuts)
 }
 
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::board::{HIGH, LOWEST};
+
+    proptest! {
+        /// No part of the page is over another, and all of it is there without scrolling.
+        #[test]
+        fn the_parts_of_the_page_have_room(high in LOWEST..=HIGH, blocked: bool) {
+            let it = places(high, blocked);
+            let lane = lane::SIZE.1;
+            prop_assert!(it.on_battery >= 0. && it.on_battery + lane <= it.same + 0.01);
+            prop_assert!(it.same + 46. <= it.plugged && it.plugged + lane <= it.lines);
+            prop_assert!(it.alone >= 0. && it.alone + lane <= it.lines);
+            let end = if blocked { it.who + WHO_HIGH } else { it.lid + LID_HIGH };
+            prop_assert!(end <= high + 0.01, "{} of {}", end, high);
+        }
+    }
+}

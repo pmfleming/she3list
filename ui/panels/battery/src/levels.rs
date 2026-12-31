@@ -11,7 +11,7 @@ use kit::tokens::{Hue, Palette};
 use kit::vessel::{self, CRITICAL, Level, Stamp, Vessel, Zone as Part};
 
 use crate::board::{HIGH, Spot, WIDE, holds, tile, words};
-use crate::ids::*;
+use crate::ids::{self, LIMITS, LOW, RESERVE_AT};
 use crate::said::Voice;
 use kit_core::core::ids::FieldId;
 
@@ -35,8 +35,25 @@ pub struct Rows {
     pub warn: f32,
 }
 
-/// With one pack, or with several.
-pub fn rows(several: bool) -> Rows {
+/// With one pack, or with several, on a page that is `high`.
+pub fn rows(several: bool, high: f32) -> Rows {
+    let all = usual_rows(several);
+    let at = |y: f32| y * high / HIGH;
+    Rows {
+        pack: at(all.pack),
+        stop: at(all.stop),
+        resume: at(all.resume),
+        full: at(all.full),
+        low: at(all.low),
+        low_does: at(all.low_does),
+        critical: at(all.critical),
+        critical_does: at(all.critical_does),
+        reserve: at(all.reserve),
+        warn: at(all.warn),
+    }
+}
+
+fn usual_rows(several: bool) -> Rows {
     let one = Rows {
         pack: 0.,
         stop: 42.,
@@ -78,13 +95,11 @@ pub fn lines_of(id: FieldId) -> &'static [Line] {
     match id {
         LIMITS => &[Line::Stop, Line::Resume],
         LOW => &[Line::Low],
-        CRITICAL_ => &[Line::Critical],
+        ids::CRITICAL => &[Line::Critical],
         RESERVE_AT => &[Line::Hibernate],
         _ => &[],
     }
 }
-/// The colour of that name is there too.
-const CRITICAL_: FieldId = crate::ids::CRITICAL;
 
 /// All lines on the battery with their charges, from the top.
 fn lines(model: &Model) -> Vec<(Line, u32)> {
@@ -109,12 +124,15 @@ pub fn number_box(line: Line, rows: &Rows) -> Spot {
 }
 
 /// Where the hand can take the lines of a field: on the battery, and at the numbers.
-pub fn places(model: &Model, id: FieldId) -> Vec<(Line, Area)> {
-    let rows = rows(model.has_several());
+pub fn places(model: &Model, id: FieldId, high: f32) -> Vec<(Line, Area)> {
+    let rows = rows(model.has_several(), high);
     let lines = lines(model);
     let charges: Vec<_> = lines.iter().map(|(_, at)| *at as f32).collect();
     let mut all = Vec::new();
-    for ((line, _), areas) in lines.iter().zip(vessel::grips(&charges)) {
+    for ((line, _), areas) in lines
+        .iter()
+        .zip(vessel::grips(&charges, vessel::unit_in(high)))
+    {
         if lines_of(id).contains(line) {
             all.extend(areas.into_iter().map(|area| (*line, area)));
             let [x, y, w, h] = number_box(*line, &rows);
@@ -140,15 +158,18 @@ pub enum Taken {
 }
 
 /// What is under the hand when it takes hold of a field.
-pub fn taken(model: &Model, id: FieldId, at: (f32, f32)) -> Option<Taken> {
-    let places = places(model, id);
+pub fn taken(model: &Model, id: FieldId, at: (f32, f32), high: f32) -> Option<Taken> {
+    let places = places(model, id, high);
     let area = |it: &Area| [it.left, it.top, it.right - it.left, it.bottom - it.top];
     let (line, _) = places.iter().find(|(_, it)| holds(area(it), at))?;
     if at.0 > NUMBERS {
         return Some(Taken::Number(*line));
     }
     let charge = model.line_at(*line)?;
-    Some(Taken::Line(*line, at.1 - vessel::height(charge as f32)))
+    Some(Taken::Line(
+        *line,
+        at.1 - vessel::height(charge as f32, vessel::unit_in(high)),
+    ))
 }
 
 /// The sign of a mode.
@@ -161,7 +182,7 @@ pub fn mode_sign(mode: Mode) -> Sign {
 }
 
 /// The battery as the record has it, with the number in the hand.
-fn vessel(model: &Model, rows: &Rows) -> Option<Vessel> {
+fn vessel(model: &Model, rows: &Rows, high: f32) -> Option<Vessel> {
     let battery = model.battery.as_ref()?;
     let levels = model.levels()?;
     let at = |line| model.line_at(line).unwrap_or(0) as f32;
@@ -205,7 +226,11 @@ fn vessel(model: &Model, rows: &Rows) -> Option<Vessel> {
     let holds = model.holds().filter(|_| count);
     let holds = holds.map(|(resume, stop)| (resume as f32, stop as f32));
     let (from, to) = holds.unwrap_or((at(Line::Resume), at(Line::Stop)));
-    let share = if battery.percent as f32 >= to { 0.35 } else { 0.28 };
+    let share = if battery.percent as f32 >= to {
+        0.35
+    } else {
+        0.28
+    };
     part(count, from, to, Hue::Teal.rgba(), share, 0.);
     let mode = |level: battery_core::seam::Level| match level.does {
         Does::Use(mode) if level.on => Some(mode_sign(mode)),
@@ -224,7 +249,12 @@ fn vessel(model: &Model, rows: &Rows) -> Option<Vessel> {
         }
     };
     if let Some(sign) = mode(levels.low) {
-        stamp(sign, critical.max(if hibernates { hibernate } else { 0. }), low, 0.);
+        stamp(
+            sign,
+            critical.max(if hibernates { hibernate } else { 0. }),
+            low,
+            0.,
+        );
     }
     // Where both begin at one place their signs stand side by side.
     let both = hibernates && hibernate >= critical;
@@ -239,6 +269,7 @@ fn vessel(model: &Model, rows: &Rows) -> Option<Vessel> {
         stamp(Sign::Flake, 0., hibernate, 0.);
     }
     Some(Vessel {
+        unit: vessel::unit_in(high),
         charge: battery.percent,
         limits,
         alarms: vec![
@@ -261,9 +292,9 @@ const NAME: Letters = Letters::new(14., 400.);
 /// The tile, the battery, and the names of its lines.
 pub fn ground(voice: Voice, colours: &Palette, wide: Wide) -> Vec<Mark> {
     let model = voice.model;
-    let rows = rows(model.has_several());
-    let mut marks = vec![tile([0., 0., WIDE, HIGH], colours)];
-    if let Some(vessel) = vessel(model, &rows) {
+    let rows = rows(model.has_several(), voice.high);
+    let mut marks = vec![tile([0., 0., WIDE, voice.high], colours)];
+    if let Some(vessel) = vessel(model, &rows, voice.high) {
         marks.extend(vessel.marks(colours, wide));
     }
     let count = model.limits_count();
@@ -300,8 +331,9 @@ pub struct Boxed {
 }
 
 /// The numbers of a field.
-pub fn numbers(model: &Model, id: FieldId, how: Boxed, colours: &Palette) -> Vec<Mark> {
-    let rows = rows(model.has_several());
+pub fn numbers(voice: Voice, id: FieldId, how: Boxed, colours: &Palette) -> Vec<Mark> {
+    let model = voice.model;
+    let rows = rows(model.has_several(), voice.high);
     let wrong = model.rule().is_some() && how.open;
     let drafts = |line: Line| match (&model.draft, line) {
         (Some(Draft::Limits(it)), Line::Stop) => Some(it.stop),
@@ -327,7 +359,11 @@ pub fn numbers(model: &Model, id: FieldId, how: Boxed, colours: &Palette) -> Vec
             marks.push(Mark::Box(area, h / 2., Paint::Flat(colours.control)));
         }
         if held {
-            let ring = if wrong { colours.error } else { colours.accent_over };
+            let ring = if wrong {
+                colours.error
+            } else {
+                colours.accent_over
+            };
             let around = [x - 2., y - 2., w + 4., h + 4.];
             marks.push(Mark::Frame(around, h / 2. + 2., Pen::new(2., ring)));
         }

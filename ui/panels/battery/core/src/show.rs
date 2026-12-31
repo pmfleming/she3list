@@ -237,8 +237,8 @@ pub struct Band {
     pub from: u32,
     /// To this one.
     pub to: u32,
-    /// The mode.
-    pub mode: Mode,
+    /// The mode, if it is known.
+    pub mode: Option<Mode>,
     /// Whose it is.
     pub by: Zone,
     /// The level leaves the mode as it is.
@@ -509,14 +509,19 @@ impl Model {
     /// be empty.
     pub fn bands(&self) -> Vec<Band> {
         let mut bands: Vec<Band> = Vec::new();
-        let (Some(levels), Some(modes)) = (self.levels(), &self.modes) else {
+        let Some(levels) = self.levels() else {
             return bands;
         };
+        let picked = match &self.modes {
+            Some(modes) => Some(modes.picked),
+            None => None,
+        };
         let by = self.by_charge();
+        let never = by == ByCharge::Waits || by == ByCharge::NotPossible;
         bands.push(Band {
             from: 100,
             to: levels.low.at,
-            mode: modes.picked,
+            mode: picked,
             by: Zone::Normal,
             keeps: false,
             waits: false,
@@ -526,17 +531,17 @@ impl Model {
             levels.low.at,
             levels.critical.at,
             done_at(&levels.low),
-            modes.picked,
+            picked,
             Zone::Low,
-            by == ByCharge::Waits || by == ByCharge::Failed && zone == Zone::Low,
+            never || by == ByCharge::Failed && zone == Zone::Low,
         ));
         bands.push(band(
             levels.critical.at,
             0,
             done_at(&levels.critical),
-            modes.picked,
+            picked,
             Zone::Critical,
-            by == ByCharge::Waits || by == ByCharge::Failed && zone == Zone::Critical,
+            never || by == ByCharge::Failed && zone == Zone::Critical,
         ));
         bands
     }
@@ -691,9 +696,9 @@ impl Model {
 }
 
 /// The band of a level.
-fn band(from: u32, to: u32, does: Does, picked: Mode, by: Zone, waits: bool) -> Band {
+fn band(from: u32, to: u32, does: Does, picked: Option<Mode>, by: Zone, waits: bool) -> Band {
     let (mode, keeps) = match does {
-        Does::Use(mode) => (mode, false),
+        Does::Use(mode) => (Some(mode), false),
         Does::Keep => (picked, true),
     };
     Band {

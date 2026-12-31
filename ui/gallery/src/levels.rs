@@ -13,7 +13,7 @@ use kit::question::{Picture, Piece};
 use kit::seam::Reporter;
 use kit::theme::{mix, palette};
 use kit::tokens::{Hue, radius};
-use kit::vessel::{CRITICAL, Level, Stamp, Vessel, Zone};
+use kit::vessel::{CRITICAL, Level, Stamp, UNIT, Vessel, Zone, unit_in};
 use kit::{Art, Cell, Fill, Sign};
 
 use crate::scenes::sheet;
@@ -161,6 +161,7 @@ pub fn levels(window: &mut Window, cx: &mut App) -> AnyElement {
     let sand = Hue::Sand.rgba();
     let steel = Hue::Steel.rgba();
     let one = Vessel {
+        unit: UNIT,
         charge: 64,
         limits: vec![
             level(80., 42., Hue::Teal.rgba()),
@@ -202,7 +203,9 @@ pub fn levels(window: &mut Window, cx: &mut App) -> AnyElement {
         ..level
     };
     let off = |level: Level| Level { on: false, ..level };
+    // The second one as on a low screen.
     let two = Vessel {
+        unit: unit_in(520.),
         charge: 88,
         limits: vec![
             asked(level(75., 42., Hue::Teal.rgba())),

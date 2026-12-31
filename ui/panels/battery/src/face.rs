@@ -14,17 +14,17 @@ use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, SharedString, 
 use gpui::{div, px};
 use kit::chart::{Chart, Drawing, Letters, Mark, measured};
 use kit::head::Tile as HeadTile;
-
 use kit::page::Stand as Places;
 use kit::question::Piece;
 use kit::row::{Ends, Fact, RowData, Work};
 use kit::seam::{Grip, Reporter};
 use kit::status::Tone;
 use kit::theme::palette;
+use kit::tip::Tip;
 use kit::tokens::{Hue, Palette};
 use kit::vessel::Grips;
 use kit::{Art, Cell, Fill, Icon, Sign};
-use kit_core::core::engine::{Engine, Focus};
+use kit_core::core::engine::Engine;
 use kit_core::core::field::{Control, Field};
 use kit_core::core::find::Row;
 use kit_core::core::ids::{CommandId, FieldId, OptionId, StateId, TabId};
@@ -32,10 +32,10 @@ use kit_core::core::input::Act;
 use kit_core::core::say;
 use kit_core::desk::words::string;
 
-use crate::board::{HIGH, Spot, WIDE, words};
+use crate::board::{Cut, Spot, WIDE, high_in, struck, words};
 use crate::ids::*;
 use crate::levels::{Boxed, fill, mode_sign, numbers, places, rows};
-use crate::panel::{Battery, Pointed, Seen, does_at};
+use crate::panel::{Battery, Pointed, does_at};
 use crate::said::{LIDS, hour};
 use crate::{band, energy, health, history, levels, sleep};
 
@@ -93,9 +93,8 @@ impl Battery {
         }
         let mut row = RowData::new(row_id(which).0, icon, hue, name);
         let mut ends = Ends::default();
-        let runs;
         let warns = |is| if is { Tone::Warn } else { Tone::Plain };
-        match which {
+        let runs = match which {
             Which::Battery => {
                 let (text, amber) = voice.battery_end();
                 (ends.words, ends.tone) = (text.into(), warns(amber));
@@ -108,7 +107,7 @@ impl Battery {
                 if model.is_protected() {
                     row.marks.push(Sign::Shield);
                 }
-                runs = model.is_busy(Kind::Battery);
+                model.is_busy(Kind::Battery)
             }
             Which::Mode(mode) => {
                 let end = model.mode_end(mode);
@@ -117,7 +116,7 @@ impl Battery {
                 ends.faint = matches!(end, ModeEnd::NotAvailable | ModeEnd::ComesAt(_));
                 row.live = model.mode_on() == Some(mode);
                 row.lamp = row.live.then_some(Tone::Ok);
-                runs = end == ModeEnd::Asked;
+                end == ModeEnd::Asked
             }
             Which::Rest(rest) => {
                 let end = model.rest_end(rest);
@@ -133,9 +132,9 @@ impl Battery {
                     Rest::Hibernate => "H",
                 }
                 .into();
-                runs = end == RestEnd::Asked;
+                end == RestEnd::Asked
             }
-        }
+        };
         row.fact = Fact::Ends(ends);
         row.work = runs.then_some(Work::Running);
         row
@@ -185,40 +184,44 @@ impl Battery {
             at,
             stands: Stands::Only,
         };
+        let high = self.high.get();
         let placed = match (self.model.page, which) {
             (Sheet::Levels, _) => self.level_places(),
             (Sheet::Used, _) => match self.model.sums() {
                 Sums::Known(_) => vec![
                     only(PERIOD, energy::PERIOD_AT),
-                    only(APPS, energy::APPS_AT),
+                    only(APPS, energy::apps_at(high)),
                 ],
                 sums => return self.no_sums(&sums),
             },
             (Sheet::Health, _) => Vec::new(),
             (_, Which::Battery) => {
-                vec![only(RANGE, history::RANGE_AT), only(MOMENT, history::CHART)]
+                vec![
+                    only(RANGE, history::RANGE_AT),
+                    only(MOMENT, history::chart_at(high)),
+                ]
             }
             (_, Which::Mode(_)) => {
                 let tunes = [ADAPTIVE, TRICKLE, SCREEN, GRAPHICS];
                 return vec![
-                    Block::Board(band::HIGH, Vec::new()),
+                    Block::Board(band::high(high), Vec::new()),
                     Block::Card(tunes.map(Line::Field).into()),
                 ];
             }
             (_, Which::Rest(_)) => {
-                let model = &self.model;
+                let voice = self.voice();
                 vec![
-                    only(ON_BATTERY, sleep::lane_at(model, false)),
+                    only(ON_BATTERY, sleep::lane_at(voice, false)),
                     Placed {
                         stands: Stands::Line,
-                        ..only(SAME, sleep::SAME_AT)
+                        ..only(SAME, sleep::same_at(voice))
                     },
-                    only(PLUGGED, sleep::lane_at(model, true)),
-                    only(LID, sleep::LID_AT),
+                    only(PLUGGED, sleep::lane_at(voice, true)),
+                    only(LID, sleep::lid_at(voice)),
                 ]
             }
         };
-        vec![Block::Board(HIGH, placed)]
+        vec![Block::Board(high, placed)]
     }
 
     fn no_sums(&self, sums: &Sums) -> Vec<Block> {
@@ -233,7 +236,7 @@ impl Battery {
 
     /// The fields beside the battery with its levels.
     fn level_places(&self) -> Vec<Placed> {
-        let rows = rows(self.model.has_several());
+        let rows = rows(self.model.has_several(), self.high.get());
         let only = |field, y: f32, [x, up, w, h]: Spot| Placed {
             field,
             at: [x, y - up, w, h],
@@ -278,7 +281,10 @@ impl Battery {
             return Vec::new();
         }
         let battery = model.battery.is_some();
-        let hibernates = model.sleep.as_ref().is_none_or(|it| it.hibernate != Can::No);
+        let hibernates = model
+            .sleep
+            .as_ref()
+            .is_none_or(|it| it.hibernate != Can::No);
         let limits = model.limits().is_some();
         let all = [
             (battery && model.modes.is_none(), "Power modes", Sign::Gauge),
@@ -320,10 +326,7 @@ impl Battery {
             let x = 18. + (at % 3) as f32 * 176.7;
             let y = 34. + (at / 3) as f32 * 44.;
             marks.push(Mark::Sign(sign, (x, y - 13.), 26., colours.ink_soft));
-            let pen = |wide, ink| kit::chart::Pen::new(wide, ink);
-            let line = vec![(x + 2., y - 11.), (x + 24., y + 11.)];
-            marks.push(Mark::Line(line.clone(), pen(6., colours.tile)));
-            marks.push(Mark::Line(line, pen(2., colours.ink)));
+            marks.extend(struck((x, y - 13.), 26., (colours.ink, colours.tile)));
             let letters = Letters::new(15., 500.);
             let name = self.words.say(name);
             let from = kit::chart::From::Start;
@@ -413,6 +416,12 @@ fn drawn(marks: Vec<Mark>, (w, h): (f32, f32)) -> gpui::Div {
     place.child(Drawing::new(marks))
 }
 
+/// The names that a picture has only in part, whole, for the pointer.
+fn tips(cuts: Vec<Cut>) -> impl Iterator<Item = AnyElement> {
+    let tip = |(at, (spot, text)): (usize, Cut)| Tip::over(("cut", at), spot, text.into());
+    cuts.into_iter().enumerate().map(tip)
+}
+
 impl Looks for Battery {
     fn search_hint(&self) -> SharedString {
         self.words.show("Search power")
@@ -440,8 +449,8 @@ impl Looks for Battery {
         };
         look.name = matches!(id, FIRST_RANGE | FIRST_PERIOD).then_some(150.);
         look.height = match id {
-            MOMENT => history::CHART[3],
-            APPS => energy::APPS_AT[3],
+            MOMENT => history::chart_at(self.high.get())[3],
+            APPS => energy::apps_at(self.high.get())[3],
             ON_BATTERY | PLUGGED => kit::lane::SIZE.1,
             _ => look.height,
         };
@@ -575,7 +584,11 @@ impl Looks for Battery {
             };
         }
         let Some(row) = self.here(state) else {
-            let state = if self.home() == MAIN { NOTHING } else { self.home() };
+            let state = if self.home() == MAIN {
+                NOTHING
+            } else {
+                self.home()
+            };
             return self.nothing(state, string(engine.search().0));
         };
         PageLook {
@@ -633,8 +646,8 @@ impl Looks for Battery {
         match id {
             MOMENT => {
                 let data = history::chart(voice, self.moment(), colours);
-                let place = div().flex_none().w(px(history::CHART[2]));
-                let place = place.h(px(history::CHART[3]));
+                let [_, _, w, h] = history::chart_at(voice.high);
+                let place = div().flex_none().w(px(w)).h(px(h));
                 place.child(Chart::new(data, reporter)).into_any_element()
             }
             APPS => {
@@ -646,10 +659,10 @@ impl Looks for Battery {
                     (_, Some(Pointed::App(place))) => Some(place),
                     _ => None,
                 };
-                let marks = energy::rows(voice, &sum, place, colours, &wide);
-                let [_, _, w, h] = energy::APPS_AT;
-                let place = drawn(marks, (w, h));
-                place.child(reporter.track(id.0, true)).into_any_element()
+                let (marks, cuts) = energy::rows(voice, &sum, place, colours, &wide);
+                let [_, _, w, h] = energy::apps_at(voice.high);
+                let place = drawn(marks, (w, h)).child(reporter.track(id.0, true));
+                place.children(tips(cuts)).into_any_element()
             }
             ON_BATTERY | PLUGGED => {
                 let plugged = id == PLUGGED;
@@ -661,18 +674,22 @@ impl Looks for Battery {
                 let how = Boxed {
                     off: field.off,
                     open: self.open == Some(id),
-                    saving: field.wait.is_some(),
+                    saving: self.is_saving(id),
                 };
                 let _ = engine;
-                let marks = numbers(&self.model, id, how, colours);
-                let areas = places(&self.model, id).into_iter().map(|it| it.1);
+                let marks = numbers(voice, id, how, colours);
+                let areas = places(&self.model, id, voice.high)
+                    .into_iter()
+                    .map(|it| it.1);
                 let grips = Grips {
                     id: id.0,
                     areas: areas.collect(),
-                    whole: (WIDE, HIGH),
+                    whole: (WIDE, voice.high),
                     reporter: reporter.clone(),
                 };
-                drawn(marks, (WIDE, HIGH)).child(grips).into_any_element()
+                drawn(marks, (WIDE, voice.high))
+                    .child(grips)
+                    .into_any_element()
             }
         }
     }
@@ -687,21 +704,30 @@ impl Looks for Battery {
         let Some(row) = self.here(engine.state()) else {
             return gpui::Empty.into_any_element();
         };
+        let mut cuts = Vec::new();
+        let mut keep = |(marks, cut)| {
+            cuts = cut;
+            marks
+        };
         let marks = match (self.model.page, row) {
             (Sheet::Levels, _) => levels::ground(voice, colours, &wide),
             (Sheet::Used, _) => match self.model.sums() {
                 Sums::Known(sum) => energy::ground(voice, &sum, colours, &wide),
                 _ => Vec::new(),
             },
-            (Sheet::Health, _) => health::ground(voice, colours, &wide),
+            (Sheet::Health, _) => keep(health::ground(voice, colours, &wide)),
             (_, Which::Battery) => {
                 let held = matches!(self.model.draft, Some(Draft::Moment(_)));
                 history::ground(voice, self.moment(), held, colours, &wide)
             }
             (_, Which::Mode(mode)) => band::ground(voice, mode, colours, &wide),
-            (_, Which::Rest(_)) => sleep::ground(voice, self.lid_shown(engine), colours, &wide),
+            (_, Which::Rest(_)) => {
+                let lid = self.lid_shown(engine);
+                keep(sleep::ground(voice, lid, colours, &wide))
+            }
         };
-        Drawing::new(marks).into_any_element()
+        let place = div().relative().size_full().child(Drawing::new(marks));
+        place.children(tips(cuts)).into_any_element()
     }
 
     fn over(&mut self, over: Option<(FieldId, Grip)>) -> bool {
@@ -709,7 +735,10 @@ impl Looks for Battery {
     }
 
     fn enter(&self, _: &Engine) -> Option<SharedString> {
+        // Beside the ways out of a failure there is no room for it.
+        let offers = self.state != PREFS && self.is_hinted(AGAIN_HINT);
         Some(match self.here(self.state) {
+            Some(_) if offers => SharedString::default(),
             Some(row) => self.voice().enter(row).into(),
             None if self.state == NOTHING => self.words.show("Clear"),
             None if self.home() == DOWN => self.words.show("Ask again"),
@@ -721,10 +750,6 @@ impl Looks for Battery {
         let count = self.model.count?;
         let left = self.model.counts()?;
         Some(left as f32 / count.all.max(1) as f32)
-    }
-
-    fn amber(&self) -> bool {
-        true
     }
 
     fn names(&self) -> Vec<String> {
@@ -740,15 +765,12 @@ impl Looks for Battery {
         names
     }
 
+    fn room(&self, high: f32) {
+        self.high.set(high_in(high));
+    }
+
     fn seen(&self, engine: &Engine) {
-        self.seen.set(Seen {
-            narrow: !engine.page_seen(),
-            editing: engine.edit().is_some(),
-            looks: !engine.search().0.is_empty(),
-            marked: (engine.focus() == Focus::Field && engine.edit().is_none())
-                .then(|| engine.field_id())
-                .flatten(),
-        });
+        self.look_at(engine);
     }
 
     fn clock(&mut self, now: u64) {

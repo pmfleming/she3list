@@ -22,6 +22,8 @@ mod said;
 mod scenes;
 mod sleep;
 mod source;
+#[cfg(test)]
+mod tests;
 
 use battery_core::seam::News;
 use frame::PanelView;

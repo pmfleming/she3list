@@ -18,8 +18,10 @@ use crate::tokens::Palette;
 
 /// The top of what is inside.
 const TOP: f32 = 40.;
-/// One per cent is so high.
-const UNIT: f32 = 5.4;
+/// One per cent is so high where there is room.
+pub const UNIT: f32 = 5.4;
+/// Over the inside and under it: the cap, the case and a little air.
+const AROUND: f32 = 78.;
 /// Its left side, and how wide it is inside.
 const LEFT: f32 = 20.;
 const WIDTH: f32 = 132.;
@@ -32,15 +34,20 @@ const ROWS: f32 = 208.;
 /// How far over and under a line the hand can still take it.
 const REACH: f32 = 11.;
 
-/// A charge as a height.
-pub fn height(percent: f32) -> f32 {
-    TOP + (100. - percent) * UNIT
+/// How high one per cent is in a battery that has `high` in all.
+pub fn unit_in(high: f32) -> f32 {
+    ((high - AROUND) / 100.).clamp(1., UNIT)
+}
+
+/// A charge as a height, if one per cent is `unit` high.
+pub fn height(percent: f32, unit: f32) -> f32 {
+    TOP + (100. - percent) * unit
 }
 
 /// The whole charge at a height, from 0 to 100. The hand may have taken the handle a
 /// little beside it, `off` below its line.
-pub fn charge_at(y: f32, off: f32) -> u32 {
-    let percent = 100. - (y - off - TOP) / UNIT;
+pub fn charge_at(y: f32, off: f32, unit: f32) -> u32 {
+    let percent = 100. - (y - off - TOP) / unit;
     percent.round().clamp(0., 100.) as u32
 }
 
@@ -51,10 +58,10 @@ pub fn is_beside(x: f32) -> bool {
 
 /// Where the knob of each level is, from the left: two that are nearly at one height
 /// stand side by side.
-pub fn knobs(levels: &[f32]) -> Vec<f32> {
+pub fn knobs(levels: &[f32], unit: f32) -> Vec<f32> {
     let mut placed: Vec<(usize, f32)> = Vec::new();
     for percent in levels {
-        let y = height(*percent);
+        let y = height(*percent, unit);
         let near = |column: usize, placed: &[(usize, f32)]| {
             let mut others = placed.iter();
             others.any(|(at, other)| *at == column && (other - y).abs() < COLUMN)
@@ -68,14 +75,14 @@ pub fn knobs(levels: &[f32]) -> Vec<f32> {
 
 /// Where the hand can take each level: on its line, and on its knob. No two of these
 /// places touch, and there is always the knob, also when two levels are at one height.
-pub fn grips(levels: &[f32]) -> Vec<Vec<Area>> {
+pub fn grips(levels: &[f32], unit: f32) -> Vec<Vec<Area>> {
     let across = (LEFT - 6., LEFT + WIDTH - 6.);
     let half = COLUMN / 2.;
     let of = |(at, x): (usize, f32)| {
-        let y = height(levels[at]);
+        let y = height(levels[at], unit);
         let (mut top, mut bottom) = (y - REACH, y + REACH);
         for (other, percent) in levels.iter().enumerate() {
-            let middle = (y + height(*percent)) / 2.;
+            let middle = (y + height(*percent, unit)) / 2.;
             if other != at && middle <= y {
                 top = top.max(middle);
             }
@@ -99,7 +106,11 @@ pub fn grips(levels: &[f32]) -> Vec<Vec<Area>> {
         }
         areas
     };
-    knobs(levels).into_iter().enumerate().map(of).collect()
+    knobs(levels, unit)
+        .into_iter()
+        .enumerate()
+        .map(of)
+        .collect()
 }
 
 /// A level on the battery.
@@ -148,8 +159,10 @@ pub struct Stamp {
 }
 
 /// A battery with its levels.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Vessel {
+    /// How high one per cent is, see [`unit_in`].
+    pub unit: f32,
     /// The charge.
     pub charge: u32,
     /// Between these two it is kept: the upper one first. They are drawn even if they do
@@ -165,6 +178,21 @@ pub struct Vessel {
     pub shut: Option<f32>,
     /// What it keeps to while other limits are asked for.
     pub holds: Vec<f32>,
+}
+
+impl Default for Vessel {
+    fn default() -> Self {
+        Self {
+            unit: UNIT,
+            charge: 0,
+            limits: Vec::new(),
+            alarms: Vec::new(),
+            zones: Vec::new(),
+            stamps: Vec::new(),
+            shut: None,
+            holds: Vec::new(),
+        }
+    }
 }
 
 const NUMBER: Letters = Letters::new(34., 650.);
@@ -216,7 +244,7 @@ pub fn hatched([x, y, w, h]: [f32; 4], round: f32, shut: f32, ink: Rgba) -> Mark
             .map(|x| (x, sum - x))
             .filter(|spot| is_in(*spot));
         let begins = spots.next()?;
-        Some((begins, spots.last()?))
+        Some((begins, spots.next_back()?))
     };
     Mark::Strokes(
         (first..=last).filter_map(line).collect(),
@@ -233,13 +261,15 @@ impl Vessel {
     /// The height of the letters of the number: beside the edge of the charge, clear of
     /// every line and of the signs.
     pub fn number(&self) -> f32 {
-        const LOWEST: f32 = 560.;
         const HIGHEST: f32 = 66.;
+        let unit = self.unit;
+        let height = |percent| height(percent, unit);
+        let lowest = height(0.) - 20.;
         let top = height(self.charge as f32);
         let wish = top + 38.;
         // It belongs into the middle, which has neither limits nor alarms.
         let from = self.limits.last().map_or(HIGHEST, |it| height(it.at) + 44.);
-        let to = self.alarms.first().map_or(LOWEST, |it| height(it.at) - 20.);
+        let to = self.alarms.first().map_or(lowest, |it| height(it.at) - 20.);
         let mut y = if from <= to {
             wish.clamp(from, to)
         } else {
@@ -259,9 +289,9 @@ impl Vessel {
                 .map(height)
                 .collect();
             let free = |y: &f32| {
-                (HIGHEST..=LOWEST).contains(y) && all.iter().all(|it| (it - y).abs() >= 30.)
+                (HIGHEST..=lowest).contains(y) && all.iter().all(|it| (it - y).abs() >= 30.)
             };
-            y = wish.clamp(HIGHEST, LOWEST);
+            y = wish.clamp(HIGHEST, lowest);
             let ways = (0..500).flat_map(|by| [y + by as f32, y - by as f32]);
             y = ways.into_iter().find(free).unwrap_or(y);
         }
@@ -274,7 +304,9 @@ impl Vessel {
 
     /// Everything that is drawn, in pixels.
     pub fn marks(&self, colours: &Palette, wide: Wide) -> Vec<Mark> {
-        let (right, high) = (LEFT + WIDTH, 100. * UNIT);
+        let unit = self.unit;
+        let height = |percent| height(percent, unit);
+        let (right, high) = (LEFT + WIDTH, 100. * unit);
         let inside = [LEFT, TOP, WIDTH, high];
         let mut marks = vec![
             Mark::Box(
@@ -313,7 +345,7 @@ impl Vessel {
             marks.push(hatched(inside, ROUND, height(shut), colours.outline));
         }
         for stamp in &self.stamps {
-            let side = ((stamp.to - stamp.from) * UNIT - 8.).min(30.);
+            let side = ((stamp.to - stamp.from) * unit - 8.).min(30.);
             if side >= 13. {
                 let middle = (height(stamp.from) + height(stamp.to)) / 2.;
                 let x = LEFT + WIDTH / 2. + stamp.aside;
@@ -324,7 +356,8 @@ impl Vessel {
         self.now(right, colours, wide, &mut marks);
         self.lines(colours, &mut marks);
         for held in self.holds.iter().map(|it| height(*it)) {
-            marks.push(arrow((LEFT - 5., held), (9., 6.), colours.warn));
+            // It points the other way than the charge, which may stand beside it.
+            marks.push(arrow((LEFT - 14., held), (-9., 6.), colours.warn));
             let line = vec![(LEFT, held), (right, held)];
             marks.push(Mark::Line(line, Pen::new(3., colours.warn)));
         }
@@ -334,7 +367,7 @@ impl Vessel {
     /// The edge of the charge, and the number.
     fn now(&self, right: f32, colours: &Palette, wide: Wide, marks: &mut Vec<Mark>) {
         let ink = colours.accent_over;
-        let (top, y) = (height(self.charge as f32), self.number());
+        let (top, y) = (height(self.charge as f32, self.unit), self.number());
         marks.push(arrow((LEFT - 4., top), (10., 7.), ink));
         if (y - top).abs() > 62. {
             let corner = (LEFT + 13., y - 4.);
@@ -358,8 +391,8 @@ impl Vessel {
     /// The levels with their knobs and the threads to their rows.
     fn lines(&self, colours: &Palette, marks: &mut Vec<Mark>) {
         let at: Vec<_> = self.levels().map(|it| it.at).collect();
-        for (level, x) in self.levels().zip(knobs(&at)) {
-            let y = height(level.at);
+        for (level, x) in self.levels().zip(knobs(&at, self.unit)) {
+            let y = height(level.at, self.unit);
             let counts = level.on && !level.asked;
             let line = vec![(LEFT - 4., y), (x, y)];
             let (width, ink) = match level.on {
@@ -424,7 +457,7 @@ pub fn number(
     ]
 }
 
-/// A small arrow that points right, with its tip there.
+/// A small arrow with its tip there. It points right, or left if `long` is negative.
 fn arrow((x, y): Spot, (long, half): (f32, f32), ink: Rgba) -> Mark {
     let steps = vec![
         Step::To((x, y)),
@@ -509,12 +542,13 @@ mod tests {
     /// `slider.value.back`
     #[test]
     fn a_charge_has_a_height_that_leads_back_to_it() {
-        for percent in 0..=100 {
-            let y = height(percent as f32);
-            assert_eq!(charge_at(y, 0.), percent);
+        for (percent, high) in (0..=100).flat_map(|it| [(it, 618.), (it, 520.)]) {
+            let unit = unit_in(high);
+            let y = height(percent as f32, unit);
+            assert_eq!(charge_at(y, 0., unit), percent);
             // The hand is a little beside the line it has taken, and on whole pixels.
             for off in [-11., -3.4, 0.5, 11.] {
-                assert_eq!(charge_at((y + off).round(), off), percent);
+                assert_eq!(charge_at((y + off).round(), off, unit), percent);
             }
         }
     }
@@ -523,24 +557,26 @@ mod tests {
         /// `slider.value.limits`
         #[test]
         fn no_place_of_the_hand_gives_a_charge_that_cannot_be(
-            y in -1e6..1e6f32, off in -11.0..11f32, on in 0.0..600f32,
+            y in -1e6..1e6f32, off in -11.0..11f32, on in 0.0..600f32, high in 0.0..900f32,
         ) {
-            let percent = charge_at(y, off);
+            let unit = unit_in(high);
+            let percent = charge_at(y, off, unit);
             prop_assert!(percent <= 100);
             // Further down is never more.
-            prop_assert!(charge_at(y + on, off) <= percent);
+            prop_assert!(charge_at(y + on, off, unit) <= percent);
         }
 
         /// `slider.grips.apart`
         #[test]
         fn every_handle_can_be_taken_and_no_two_at_one_place(
-            levels in proptest::collection::vec(0u32..=100, 1..6),
+            levels in proptest::collection::vec(0u32..=100, 1..6), high in 520.0..618f32,
         ) {
+            let unit = unit_in(high);
             let levels: Vec<_> = levels.into_iter().map(|it| it as f32).collect();
-            let grips = grips(&levels);
+            let grips = grips(&levels, unit);
             for (at, areas) in grips.iter().enumerate() {
                 // Its knob is there, whole.
-                let knob = (knobs(&levels)[at], height(levels[at]));
+                let knob = (knobs(&levels, unit)[at], height(levels[at], unit));
                 prop_assert!(areas[0].holds(knob));
                 prop_assert!(areas[0].right - areas[0].left >= 16.);
                 for other in grips[at + 1..].iter().flatten() {
@@ -554,7 +590,9 @@ mod tests {
             charge in 0u32..=100,
             mut limits in proptest::array::uniform2(0u32..=100),
             mut alarms in proptest::array::uniform3(0u32..=100),
+            high in 520.0..618f32,
         ) {
+            let unit = unit_in(high);
             limits.sort_unstable();
             alarms.sort_unstable();
             let level = |at: &u32| Level {
@@ -562,14 +600,15 @@ mod tests {
                 on: true, asked: false, held: false,
             };
             let vessel = Vessel {
+                unit,
                 charge,
                 limits: limits.iter().rev().map(level).collect(),
                 alarms: alarms.iter().rev().map(level).collect(),
                 ..Vessel::default()
             };
             let y = vessel.number();
-            prop_assert!((40.0..=580.).contains(&y), "{}", y);
-            let top = height(charge as f32);
+            prop_assert!((40.0..=high - 38.).contains(&y), "{}", y);
+            let top = height(charge as f32, unit);
             prop_assert!(top < 82. || top <= y - 24. || top >= y + 12.);
             prop_assert!(!vessel.marks(&DARK, &half).is_empty());
         }
@@ -578,10 +617,10 @@ mod tests {
     #[test]
     fn two_levels_at_one_height_have_their_knobs_side_by_side() {
         assert_eq!(
-            knobs(&[80., 75., 20., 20., 19.]),
+            knobs(&[80., 75., 20., 20., 19.], UNIT),
             [156., 156., 156., 173., 190.]
         );
-        let grips = grips(&[20., 20.]);
+        let grips = grips(&[20., 20.], UNIT);
         // Neither has a place on the line, for nobody could say whose it is.
         assert!(grips.iter().all(|it| it.len() == 1));
     }

@@ -6,28 +6,35 @@ use kit::Sign;
 use kit::chart::{From, Letters, Mark, Paint, Wide};
 use kit::tokens::{Hue, Palette, radius};
 
-use crate::board::{HIGH, Spot, WIDE, on_tile, tile, words};
+use crate::board::{Cut, Spot, WIDE, in_two, on_tile, tile, words};
 use crate::said::Voice;
-use crate::sleep::fitting;
 
 const TOP: Spot = [0., 0., WIDE, 64.];
-const LIST: Spot = [0., 76., WIDE, HIGH - 76.];
+/// The top of the tile of the list.
+const LIST: f32 = 76.;
 /// Where the choice of the period lies, and the list.
 pub const PERIOD_AT: Spot = [302., 12., 230., 40.];
-pub const APPS_AT: Spot = [18., 86., 514., 522.];
+/// How wide the list is.
+const LONG: f32 = 514.;
 /// A row is not higher than this.
 const ROW: f32 = 104.;
 
-/// Where a row is on the picture of the list.
-fn row_at(at: usize, rows: usize) -> (f32, f32) {
-    let high = (APPS_AT[3] / rows.max(1) as f32).min(ROW);
-    let top = (APPS_AT[3] - high * rows as f32) / 2.;
+/// Where the list lies on a page that is `high`.
+pub fn apps_at(high: f32) -> Spot {
+    [18., LIST + 10., LONG, high - LIST - 20.]
+}
+
+/// Where a row is on the picture of the list, on a page that is `page` high.
+fn row_at(at: usize, rows: usize, page: f32) -> (f32, f32) {
+    let all = apps_at(page)[3];
+    let high = (all / rows.max(1) as f32).min(ROW);
+    let top = (all - high * rows as f32) / 2.;
     (top + high * at as f32, high)
 }
 
 /// The row at a height of the list, if there is one.
-pub fn at(y: f32, rows: usize) -> Option<usize> {
-    let (top, high) = row_at(0, rows);
+pub fn at(y: f32, rows: usize, page: f32) -> Option<usize> {
+    let (top, high) = row_at(0, rows, page);
     let at = ((y - top) / high).floor();
     (at >= 0. && at < rows as f32).then_some(at as usize)
 }
@@ -38,7 +45,10 @@ pub fn ground(voice: Voice, sum: &Sum, colours: &Palette, wide: Wide) -> Vec<Mar
     let letters = Letters::new(26., 620.);
     let all = voice.fill("≈ {} Wh", &[&voice.finely(sum.total)]);
     let mut x = 18. + wide(&all, letters) + 14.;
-    let mut marks = vec![tile(TOP, colours), tile(LIST, colours)];
+    let mut marks = vec![
+        tile(TOP, colours),
+        tile([0., LIST, WIDE, voice.high - LIST], colours),
+    ];
     marks.push(words((18., 41.), From::Start, all, letters, clay));
     let sure = match sum.sure {
         Sure::Low => 1,
@@ -53,20 +63,21 @@ pub fn ground(voice: Voice, sum: &Sum, colours: &Palette, wide: Wide) -> Vec<Mar
     marks
 }
 
-/// The rows. The place that is read is marked; one within "Other" marks that row.
+/// The rows, and the names that are not whole. The place that is read is marked; one
+/// within "Other" marks that row.
 pub fn rows(
     voice: Voice,
     sum: &Sum,
     place: Option<usize>,
     colours: &Palette,
     wide: Wide,
-) -> Vec<Mark> {
+) -> (Vec<Mark>, Vec<Cut>) {
     let clay = Hue::Clay.rgba();
-    let mut marks = Vec::new();
+    let (mut marks, mut cuts) = (Vec::new(), Vec::new());
     let marked = place.map(|it| it.min(sum.rows.saturating_sub(1)));
-    let width = APPS_AT[2];
+    let width = LONG;
     for (at, line) in sum.lines.iter().take(sum.rows).enumerate() {
-        let (top, high) = row_at(at, sum.rows);
+        let (top, high) = row_at(at, sum.rows, voice.high);
         let middle = top + high / 2.;
         if marked == Some(at) {
             let area = [-10., top + 2., width + 20., high - 4.];
@@ -90,14 +101,19 @@ pub fn rows(
         }
         let small = Letters::new(14., 400.);
         let (left, right) = (52., width - 76. - 14.);
-        let name = fitting(name, right - left, &|text| wide(text, small));
-        let at = (left, middle - 5.);
-        marks.push(words(at, From::Start, name, small, colours.ink));
+        let (lines, cut) = in_two(&name, right - left, &|text| wide(text, small));
+        for (up, line) in lines.into_iter().rev().enumerate() {
+            let at = (left, middle - 5. - up as f32 * 18.);
+            marks.push(words(at, From::Start, line, small, colours.ink));
+        }
+        if cut {
+            cuts.push(([left, middle - 38., right - left, 40.], name));
+        }
         let track = |to: f32, ink| {
             let area = [left, middle + 5., to, 12.];
             Mark::Box(area, 6., Paint::Flat(ink))
         };
-        let ground = if marked.is_some_and(|it| it == at_row(top, sum.rows)) {
+        let ground = if marked == Some(at) {
             colours.control_over
         } else {
             colours.control
@@ -111,32 +127,34 @@ pub fn rows(
         }
         let much = voice.finely(line.energy);
         let bold = Letters::new(14., 620.);
-        marks.push(words((width, middle + 5.), From::End, much, bold, colours.ink));
+        marks.push(words(
+            (width, middle + 5.),
+            From::End,
+            much,
+            bold,
+            colours.ink,
+        ));
     }
-    marks
-}
-
-/// The row that begins there.
-fn at_row(top: f32, rows: usize) -> usize {
-    let (first, high) = row_at(0, rows);
-    ((top - first) / high).round() as usize
+    (marks, cuts)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::{HIGH, LOWEST};
 
     #[test]
     fn a_row_is_where_it_is_drawn() {
-        for rows in 1..=5 {
+        for (rows, page) in (1..=5).flat_map(|it| [(it, HIGH), (it, LOWEST)]) {
             for row in 0..rows {
-                let (top, high) = row_at(row, rows);
-                assert_eq!(at(top + 1., rows), Some(row));
-                assert_eq!(at(top + high - 1., rows), Some(row));
-                assert_eq!(at_row(top, rows), row);
+                let (top, high) = row_at(row, rows, page);
+                // Two lines of a name, and what stands under them.
+                assert!(high >= 84.);
+                assert_eq!(at(top + 1., rows, page), Some(row));
+                assert_eq!(at(top + high - 1., rows, page), Some(row));
             }
-            assert_eq!(at(APPS_AT[3] + 1., rows), None);
+            assert_eq!(at(apps_at(page)[3] + 1., rows, page), None);
         }
-        assert_eq!(at(-1., 5), None);
+        assert_eq!(at(-1., 5, HIGH), None);
     }
 }

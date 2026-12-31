@@ -11,16 +11,25 @@ use kit::tokens::{Hue, Palette};
 use kit::vessel::{CRITICAL, HOLLOW};
 use kit::{Art, Sign};
 
-use crate::board::{Spot, WIDE, tile, words};
+use crate::board::{Spot, WIDE, between, tile, words};
 use crate::said::Voice;
 
-/// How high the tile is.
-pub const HIGH: f32 = 410.;
-/// The battery inside its case: left, top, width, height.
-const BODY: Spot = [26., 134., 486., 160.];
+/// The battery inside its case: its left side and its width.
+const BODY: (f32, f32) = (26., 486.);
 const ROUND: f32 = 22.;
 /// Two levels stand at least so far from each other.
 const APART: f32 = 28.;
+
+/// How high the tile is on a page that is so high. The switches under it stay as they are.
+pub fn high(page: f32) -> f32 {
+    page - 208.
+}
+
+/// The battery inside its case: left, top, width, height.
+fn body(page: f32) -> Spot {
+    let (x, w) = BODY;
+    [x, between(page, 110., 134.), w, between(page, 140., 160.)]
+}
 
 /// What stands for a mode.
 pub fn picture(mode: Mode) -> (Art, Hue) {
@@ -34,7 +43,7 @@ pub fn picture(mode: Mode) -> (Art, Hue) {
 /// Where a charge is. The last third has more than half of the room: that is where the
 /// levels are.
 pub fn at(percent: u32) -> f32 {
-    let [x, _, w, _] = BODY;
+    let (x, w) = BODY;
     let percent = percent.min(100) as f32;
     if percent >= 30. {
         x + (100. - percent) / 70. * w * 0.42
@@ -46,7 +55,7 @@ pub fn at(percent: u32) -> f32 {
 /// Where the signs over the levels stand: low, critical, and hibernating. They never
 /// touch, wherever the levels are.
 pub fn signs(low: u32, critical: u32, reserve: u32) -> [f32; 3] {
-    let [x, _, w, _] = BODY;
+    let (x, w) = BODY;
     let critical = at(critical).clamp(x + APART, x + w);
     let low = at(low).min(critical - APART);
     let free = |place: &f32| {
@@ -61,7 +70,7 @@ pub fn signs(low: u32, critical: u32, reserve: u32) -> [f32; 3] {
 /// The whole tile, for this mode.
 pub fn ground(voice: Voice, mode: Mode, colours: &Palette, wide: Wide) -> Vec<Mark> {
     let model = voice.model;
-    let mut marks = vec![tile([0., 0., WIDE, HIGH], colours)];
+    let mut marks = vec![tile([0., 0., WIDE, high(voice.high)], colours)];
     let (Some(battery), Some(levels), Some(reserve)) =
         (&model.battery, model.levels(), model.reserve())
     else {
@@ -70,16 +79,22 @@ pub fn ground(voice: Voice, mode: Mode, colours: &Palette, wide: Wide) -> Vec<Ma
     if model.is_mode_odd() {
         marks.extend(facts(voice, colours));
     }
-    let [x, y, w, h] = BODY;
+    let whole = body(voice.high);
+    let [x, y, w, h] = whole;
     let case = [x - 5., y - 5., w + 10., h + 10.];
     let cap = [10., y + 38., 14., h - 76.];
     marks.push(Mark::Box(case, 26., Paint::Flat(colours.control_over)));
     marks.push(Mark::Box(cap, 5., Paint::Flat(colours.outline)));
-    marks.push(Mark::Box(BODY, ROUND, Paint::Flat(HOLLOW)));
-    let known = model.modes.is_some();
+    marks.push(Mark::Box(whole, ROUND, Paint::Flat(HOLLOW)));
     let bands = model.bands();
     for band in &bands {
-        marks.extend(part(voice, band, known && band.mode == mode, colours, wide));
+        marks.extend(part(
+            voice,
+            band,
+            band.mode == Some(mode) && model.modes.is_some(),
+            colours,
+            wide,
+        ));
     }
     let (low, critical) = (levels.low, levels.critical);
     let [over_low, over_critical, over_reserve] = signs(low.at, critical.at, reserve.at);
@@ -100,7 +115,13 @@ pub fn ground(voice: Voice, mode: Mode, colours: &Palette, wide: Wide) -> Vec<Ma
     let sand = ink(low.on, Hue::Sand.rgba());
     line(low.at, over_low, Sign::Low, sand, pen(low.on));
     let red = ink(critical.on, CRITICAL.0);
-    line(critical.at, over_critical, Sign::Critical, red, pen(critical.on));
+    line(
+        critical.at,
+        over_critical,
+        Sign::Critical,
+        red,
+        pen(critical.on),
+    );
     if reserve.on && model.guard(&reserve) != Guard::Cannot {
         let steel = Hue::Steel.rgba();
         let pen = Pen::dashes(2.5, (4., 5.), steel);
@@ -122,21 +143,23 @@ pub fn ground(voice: Voice, mode: Mode, colours: &Palette, wide: Wide) -> Vec<Ma
 
 /// The part of one mode, with its picture and its name.
 fn part(voice: Voice, band: &Band, chosen: bool, colours: &Palette, wide: Wide) -> Vec<Mark> {
-    let [x, y, w, h] = BODY;
+    let whole = body(voice.high);
+    let [x, y, w, h] = whole;
     let (from, to) = (at(band.from), at(band.to));
     let (middle, room) = ((from + to) / 2., to - from);
     let mut marks = Vec::new();
     if room <= 0. {
         return marks;
     }
-    let (art, hue) = picture(band.mode);
+    // Without the service nobody knows what was picked.
+    let shown = band.mode.map(picture);
     let share = match (band.waits, chosen) {
         (true, _) => 0.05,
         (_, true) => 0.62,
         _ => 0.16,
     };
-    let ground: Rgba = mix(hue.rgba(), share, HOLLOW);
-    let steps = slice(BODY, ROUND, (from, to));
+    let ground = shown.map_or(HOLLOW, |(_, hue)| mix(hue.rgba(), share, HOLLOW));
+    let steps = slice(whole, ROUND, (from, to));
     marks.push(Mark::Fill(steps, Paint::Flat(ground)));
     if band.waits && room > 10. {
         let area = [from + 5., y + 5., room - 10., h - 10.];
@@ -144,7 +167,7 @@ fn part(voice: Voice, band: &Band, chosen: bool, colours: &Palette, wide: Wide) 
         marks.push(Mark::Frame(area, 12., pen));
     }
     let size = (room - 10.).min(48.);
-    if size > 14. {
+    if let Some((art, _)) = shown.filter(|_| size > 14.) {
         let corner = (middle - size / 2., y + (h - size) / 2.);
         marks.push(Mark::Art(art, corner, size));
         // A picture has no strength of its own: what is over it takes some away.
@@ -159,16 +182,26 @@ fn part(voice: Voice, band: &Band, chosen: bool, colours: &Palette, wide: Wide) 
         }
     }
     if room > 54. {
-        let name = voice.mode(band.mode);
-        let name = match band.by {
-            Zone::Normal => voice.fill("You: {}", &[&name]),
-            _ => name,
+        let name = match (band.by, band.mode) {
+            (_, None) => voice.say("Not known"),
+            (Zone::Normal, Some(mode)) => voice.fill("You: {}", &[&voice.mode(mode)]),
+            (_, Some(mode)) => voice.mode(mode),
         };
         let letters = Letters::new(14., if chosen { 650. } else { 400. });
         let half = wide(&name, letters) / 2.;
         let place = middle.clamp(6. + half, WIDE - 6. - half);
-        let ink = if chosen { colours.ink } else { colours.ink_soft };
-        marks.push(words((place, y + h + 30.), From::Middle, name, letters, ink));
+        let ink = if chosen {
+            colours.ink
+        } else {
+            colours.ink_soft
+        };
+        marks.push(words(
+            (place, y + h + 30.),
+            From::Middle,
+            name,
+            letters,
+            ink,
+        ));
         if band.keeps {
             let on = voice.model.levels().is_some_and(|it| match band.by {
                 Zone::Critical => it.critical.on,
@@ -208,7 +241,6 @@ fn facts(voice: Voice, colours: &Palette) -> Vec<Mark> {
     };
     facts.into_iter().enumerate().flat_map(place).collect()
 }
-
 
 #[cfg(test)]
 mod tests {

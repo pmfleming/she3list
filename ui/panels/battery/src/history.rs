@@ -14,16 +14,16 @@ use kit::chart::{
 use kit::tokens::{Hue, Palette};
 use kit::vessel::CRITICAL;
 
-use crate::board::{HIGH, Spot, WIDE, tile, words};
+use crate::board::{Spot, WIDE, tile, words};
 use crate::ids::MOMENT;
 use crate::said::{Voice, hours};
 
-/// Where the picture lies on the page.
-pub const CHART: Spot = [18., 56., 514., 552.];
+/// The left side of the picture, its top, and its width.
+const CHART: (f32, f32, f32) = (18., 56., 514.);
 /// Where the choice of the range lies.
 pub const RANGE_AT: Spot = [318., 12., 214., 42.];
-/// How large the picture is.
-const SIZE: (f32, f32) = (CHART[2], CHART[3]);
+/// The room under the ground of the picture, for words.
+const FOOT: f32 = 38.;
 /// From the last value on the picture tells what comes.
 const EDGE: f32 = 3.;
 /// The hand has to be so near to something that comes.
@@ -32,6 +32,17 @@ const NEAR: f32 = 20.;
 const BESIDE: f32 = 4.;
 /// It is above or below the ends of the stroke within this.
 const INSIDE: f32 = 6.;
+
+/// Where the picture lies on a page that is `high`.
+pub fn chart_at(high: f32) -> Spot {
+    let (x, y, w) = CHART;
+    [x, y, w, high - y - 10.]
+}
+
+fn size(voice: Voice) -> (f32, f32) {
+    let [_, _, w, h] = chart_at(voice.high);
+    (w, h)
+}
 
 /// The sign of something that comes, and its colour.
 fn sign_of(mile: &Coming, colours: &Palette) -> (Sign, Rgba) {
@@ -116,7 +127,11 @@ pub fn chart(voice: Voice, place: Option<usize>, colours: &Palette) -> ChartData
     let mut data = ChartData {
         id: MOMENT.0,
         name: voice.say("History").into(),
-        value: model.battery.as_ref().map_or_else(String::new, |it| voice.whole(it)).into(),
+        value: model
+            .battery
+            .as_ref()
+            .map_or_else(String::new, |it| voice.whole(it))
+            .into(),
         points,
         across: (hours(model.width()), 0.),
         up: Some((0., 100.)),
@@ -130,7 +145,7 @@ pub fn chart(voice: Voice, place: Option<usize>, colours: &Palette) -> ChartData
             left: 32.,
             top: 14.,
             right: 32.,
-            foot: 38.,
+            foot: FOOT,
             ahead: 94.,
         }),
         bars: Some(Bars {
@@ -151,7 +166,7 @@ pub fn chart(voice: Voice, place: Option<usize>, colours: &Palette) -> ChartData
         looked,
         ..ChartData::default()
     };
-    let (ticks, below) = marked(voice, &data.plan(SIZE));
+    let (ticks, below) = marked(voice, &data.plan(size(voice)));
     (data.ticks, data.below) = (ticks, below);
     data
 }
@@ -187,7 +202,7 @@ fn marked(voice: Voice, plan: &Plan) -> (Vec<f64>, Vec<(f64, SharedString)>) {
 pub fn place_at(voice: Voice, colours: &Palette, (x, y): (f32, f32)) -> Option<usize> {
     let model = voice.model;
     let data = chart(voice, None, colours);
-    let plan = data.plan(SIZE);
+    let plan = data.plan(size(voice));
     if x >= plan.ground.right - EDGE {
         let coming = data.present.and_then(|it| it.ahead)?;
         let now = model.battery.as_ref().map_or(0, |it| it.percent);
@@ -210,10 +225,7 @@ pub fn place_at(voice: Voice, colours: &Palette, (x, y): (f32, f32)) -> Option<u
     }
     let upright = model.spots().iter().position(|spot| match spot {
         Moment::Off { ago, was, is, .. } => {
-            let ends = (
-                plan.up.at(f64::from(*was)),
-                plan.up.at(f64::from(*is)),
-            );
+            let ends = (plan.up.at(f64::from(*was)), plan.up.at(f64::from(*is)));
             let (top, foot) = (ends.0.min(ends.1), ends.0.max(ends.1));
             (plan.along.at(hours(*ago)) - x).abs() <= BESIDE
                 && y > top + INSIDE
@@ -226,8 +238,8 @@ pub fn place_at(voice: Voice, colours: &Palette, (x, y): (f32, f32)) -> Option<u
 }
 
 /// Is the picture itself pointed at, and not the words under it?
-pub fn is_on(y: f32) -> bool {
-    y > 0. && y < CHART[3] - 38. + 16.
+pub fn is_on(voice: Voice, y: f32) -> bool {
+    y > 0. && y < size(voice).1 - FOOT + 16.
 }
 
 /// The tile, and the line over the picture. `held` says that the place is in the hand.
@@ -242,7 +254,7 @@ pub fn ground(
     const CHARGE: Letters = Letters::new(26., 620.);
     const FLOW: Letters = Letters::new(18., 620.);
     let model = voice.model;
-    let mut marks = vec![tile([0., 0., WIDE, HIGH], colours)];
+    let mut marks = vec![tile([0., 0., WIDE, voice.high], colours)];
     let Some(battery) = &model.battery else {
         return marks;
     };
@@ -290,12 +302,7 @@ pub fn ground(
                 (ink, colours.ink)
             };
             event = Some((sign, ink));
-            (
-                voice.clock(mile.at),
-                mile.percent,
-                voice.mile(mile),
-                name,
-            )
+            (voice.clock(mile.at), mile.percent, voice.mile(mile), name)
         }
     };
     if held {
@@ -305,7 +312,13 @@ pub fn ground(
             Paint::Flat(colours.accent_over),
         ));
         let bold = Letters::new(14., 650.);
-        marks.push(words((45., 38.), From::Middle, time, bold, colours.on_accent));
+        marks.push(words(
+            (45., 38.),
+            From::Middle,
+            time,
+            bold,
+            colours.on_accent,
+        ));
     } else {
         marks.push(words((18., 38.), From::Start, time, TIME, colours.ink_soft));
     }
@@ -328,7 +341,7 @@ pub fn ground(
     marks.push(words((x, 39.), From::Start, text, letters, ink));
     if model.is_bare() {
         let says = voice.say("Nothing recorded yet");
-        let at = (CHART[0] + 210., CHART[1] + 139.);
+        let at = (CHART.0 + 210., CHART.1 + size(voice).1 / 4.);
         let letters = Letters::new(12., 500.);
         marks.push(words(at, From::Middle, says, letters, colours.ink_soft));
     }

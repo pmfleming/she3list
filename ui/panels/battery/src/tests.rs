@@ -1,0 +1,1091 @@
+//! The panel in a GPUI window, worked with real keys, a real pointer and GPUI's
+//! clock, in front of the made-up daemon. After every step [`Desk::check`] looks
+//! whether the record, the engine and the screen say the same, and [`play`] works the
+//! panel at random.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use battery_core::model::{GONE_MS, Kind, Page as Sheet, Row};
+use battery_core::seam::{Ask, Block, Hold, Mode, News, PackId, Reply, Rest, Span, Used, Want};
+use frame::PanelView;
+use gpui::{
+    AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
+    VisualTestContext, point, px, size,
+};
+use kit_core::core::engine::Focus;
+use kit_core::core::field::Control;
+use kit_core::core::ids::{FieldId, Label, StateId};
+use kit_core::core::view::{Chord, View};
+use kit_core::desk::words::{Texts as _, letters, sentence};
+
+use crate::ids::*;
+use crate::panel::{Battery, tab_of};
+use crate::pretend::Pretend;
+use crate::source::Source;
+use crate::{Instead, energy, history, sleep};
+
+/// The made-up daemon, and a list of what it was asked.
+struct Watched {
+    daemon: Rc<RefCell<Pretend>>,
+    asked: Rc<RefCell<Vec<Want>>>,
+}
+
+impl Source for Watched {
+    fn ask(&mut self, now: u64, ask: Ask) {
+        self.asked.borrow_mut().push(ask.want);
+        self.daemon.borrow_mut().ask(now, ask);
+    }
+    fn utc(&self, now: u64) -> i64 {
+        self.daemon.borrow().utc(now)
+    }
+    fn offset(&self, now: u64) -> i32 {
+        self.daemon.borrow().offset(now)
+    }
+    fn due(&self) -> Option<u64> {
+        self.daemon.borrow().due()
+    }
+    fn pass(&mut self, now: u64) -> Vec<News> {
+        self.daemon.borrow_mut().pass(now)
+    }
+}
+
+type Panel = PanelView<Battery>;
+
+struct Desk {
+    app: TestAppContext,
+    window: AnyWindowHandle,
+    view: Entity<Panel>,
+    daemon: Rc<RefCell<Pretend>>,
+    asked: Rc<RefCell<Vec<Want>>>,
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.app.run_until_parked();
+            self.app.quit();
+        }
+    }
+}
+
+/// Reads only: it changes nothing on the battery.
+fn only_reads(want: &Want) -> bool {
+    matches!(want, Want::Read | Want::Past | Want::Used(_))
+}
+
+/// What a drawing says of its fields, tabs and commands, in words.
+fn told(panel: &Battery, view: &View, open: Option<FieldId>) -> Vec<String> {
+    let text = |label: Label| panel.text(label);
+    let maybe = |label: Option<Label>| label.map(text);
+    let fields = view.fields.iter().map(|it| {
+        let value = match &it.control {
+            // Only the hand knows it.
+            _ if open == Some(it.id) => String::new(),
+            Control::Switch { on } => format!("{on}"),
+            Control::Pick {
+                chosen, options, ..
+            } => {
+                let asleep: Vec<_> = options.iter().map(|it| it.asleep).collect();
+                format!("{chosen:?} of {asleep:?}")
+            }
+            Control::Number { value, .. } => format!("{value:?}"),
+            Control::Own { value, .. } => format!("{value:?}"),
+            _ => String::new(),
+        };
+        let (name, off) = (text(it.name), it.off);
+        format!("{:?} {name} = {value}, off {off}", it.id)
+    });
+    let tabs = view.tabs.iter().map(|it| {
+        let why = maybe(it.asleep);
+        format!("{:?} {} {why:?} {}", it.id, text(it.name), it.marked)
+    });
+    let commands = view.commands.iter().map(|it| {
+        let why = maybe(it.why).filter(|_| it.asleep);
+        format!("{:?} {} {:?} {why:?}", it.id, text(it.name), it.key)
+    });
+    fields.chain(tabs).chain(commands).collect()
+}
+
+impl Desk {
+    /// The panel on an ordinary afternoon.
+    fn open() -> Self {
+        Self::with("")
+    }
+
+    /// The same, with something else about the computer, see `Pretend::with`.
+    fn with(change: &str) -> Self {
+        let mut daemon = Pretend::afternoon();
+        daemon.with(change);
+        let told = daemon.told();
+        let daemon = Rc::new(RefCell::new(daemon));
+        let asked = Rc::<RefCell<Vec<Want>>>::default();
+        let source = Box::new(Watched {
+            daemon: daemon.clone(),
+            asked: asked.clone(),
+        });
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| {
+            let mut view = crate::battery(source, Instead::new(), cx);
+            crate::tell(&mut view, told, cx);
+            view
+        });
+        cx.simulate_resize(size(px(1040.), px(815.)));
+        let window = cx.update(|window, _| {
+            window.activate_window();
+            window.window_handle()
+        });
+        let mut desk = Self {
+            app,
+            window,
+            view,
+            daemon,
+            asked,
+        };
+        // The history and the energy have come.
+        desk.wait(400);
+        desk.asked();
+        desk
+    }
+
+    fn cx(&mut self) -> VisualTestContext {
+        VisualTestContext::from_window(self.window, &self.app)
+    }
+
+    /// Reads something of the view.
+    fn look<T>(&self, look: impl FnOnce(&Panel) -> T) -> T {
+        self.app.read(|cx| look(self.view.read(cx)))
+    }
+
+    /// Keys, with spaces between them.
+    fn keys(&mut self, keys: &str) -> &mut Self {
+        for key in keys.split(' ') {
+            let mut stroke = Keystroke::parse(key.to_owned().leak()).unwrap();
+            if stroke.modifiers == Modifiers::default() && stroke.key.len() == 1 {
+                stroke.key_char = Some(stroke.key.clone());
+            }
+            self.cx().update(|window, cx| {
+                window.dispatch_keystroke(stroke, cx);
+            });
+            self.app.run_until_parked();
+            self.check(key);
+        }
+        self
+    }
+
+    /// Lets so many milliseconds pass, in steps in which a daemon would notice.
+    fn wait(&mut self, by: u64) -> &mut Self {
+        let mut left = by;
+        while left > 0 {
+            let step = left.min(250);
+            let clock = self.app.executor();
+            clock.advance_clock(Duration::from_millis(step));
+            self.app.run_until_parked();
+            left -= step;
+        }
+        // What is due stays ahead. Otherwise the panel would wake without an end.
+        self.app.read(|cx| {
+            let view = self.view.read(cx);
+            let due = view.panel().due();
+            assert!(due.is_none_or(|due| due > view.now(cx)), "still due");
+        });
+        self.check("waiting");
+        self
+    }
+
+    /// The daemon says this.
+    fn tell(&mut self, news: News) -> &mut Self {
+        let view = self.view.clone();
+        (self.app).update(|cx| view.update(cx, |view, cx| crate::tell(view, news, cx)));
+        self.app.run_until_parked();
+        self.check("news");
+        self
+    }
+
+    /// The daemon changes its mind and says so.
+    fn change(&mut self, change: impl FnOnce(&mut Pretend)) -> &mut Self {
+        change(&mut self.daemon.borrow_mut());
+        let told = self.daemon.borrow().told();
+        self.tell(told)
+    }
+
+    /// The daemon's answer to what was asked last.
+    fn answer(&mut self, reply: Reply) -> &mut Self {
+        let ask = self.look(|it| it.panel().model.last);
+        self.tell(News::Answer { ask, reply })
+    }
+
+    fn bounds(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
+        // There are few, and a test is short.
+        let selector = Box::leak(selector.to_owned().into_boxed_str());
+        self.cx().debug_bounds(selector)
+    }
+
+    fn drawn(&mut self, selector: &str) -> Bounds<Pixels> {
+        let place = self.bounds(selector);
+        place.unwrap_or_else(|| panic!("{selector} is not drawn"))
+    }
+
+    fn click(&mut self, selector: &str) -> &mut Self {
+        let place = self.drawn(selector);
+        let at = if selector.starts_with("row-") {
+            place.origin + point(px(120.), place.size.height / 2.)
+        } else {
+            place.center()
+        };
+        self.cx().simulate_click(at, Modifiers::default());
+        self.app.run_until_parked();
+        self.check(selector);
+        self
+    }
+
+    /// The pointer goes to a place of a picture, in its own pixels.
+    fn point(&mut self, id: FieldId, to: (f32, f32)) -> &mut Self {
+        let picture = self.drawn(&format!("track-{}", id.0));
+        let at = picture.origin + point(px(to.0), px(to.1));
+        (self.cx()).simulate_mouse_move(at, None, Modifiers::default());
+        self.app.run_until_parked();
+        self.check("pointing");
+        self
+    }
+
+    /// Takes something in its middle, moves it by so much, and lets go.
+    fn pull(&mut self, selector: &str, by: (f32, f32)) -> &mut Self {
+        self.pull_from(selector, None, by)
+    }
+
+    /// The same, but taken at a place counted from its corner.
+    fn pull_from(&mut self, selector: &str, from: Option<(f32, f32)>, by: (f32, f32)) -> &mut Self {
+        let place = self.drawn(selector);
+        let from = match from {
+            Some((x, y)) => place.origin + point(px(x), px(y)),
+            None => place.center(),
+        };
+        let at = |share: f32| from + point(px(by.0 * share), px(by.1 * share));
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        self.cx().simulate_mouse_move(from, None, none);
+        self.cx().simulate_mouse_down(from, left, none);
+        for share in [0.5, 1.] {
+            self.cx().simulate_mouse_move(at(share), left, none);
+        }
+        self.app.run_until_parked();
+        self.check("pulling");
+        self.cx().simulate_mouse_up(at(1.), left, none);
+        self.app.run_until_parked();
+        self.check("letting go");
+        self
+    }
+
+    fn resize(&mut self, wide: f32, high: f32) -> &mut Self {
+        self.cx().simulate_resize(size(px(wide), px(high)));
+        self.app.run_until_parked();
+        self.check("another size");
+        self
+    }
+
+    // ---- What there is to see ----
+
+    /// The line at the bottom.
+    fn says(&self) -> String {
+        self.look(|it| sentence(it.panel(), &it.engine().line().say))
+    }
+
+    fn focus(&self) -> Focus {
+        self.look(|it| it.engine().focus())
+    }
+
+    fn is_folded(&self) -> bool {
+        self.look(|it| !it.engine().page_seen())
+    }
+
+    fn state(&self) -> StateId {
+        self.look(|it| it.engine().state())
+    }
+
+    /// Whose page is open, and which.
+    fn place(&self) -> (Row, Sheet) {
+        self.look(|it| (it.panel().model.row, it.panel().model.page))
+    }
+
+    /// The field that is being edited.
+    fn edits(&self) -> Option<FieldId> {
+        self.look(|it| {
+            it.engine()
+                .field_id()
+                .filter(|_| it.engine().edit().is_some())
+        })
+    }
+
+    fn is_busy(&self, kind: Kind) -> bool {
+        self.look(|it| it.panel().model.is_busy(kind))
+    }
+
+    /// The rows that are shown.
+    fn rows(&self) -> Vec<Row> {
+        self.look(|it| {
+            let rows = it.engine().view().rows.iter();
+            let shown = rows.filter(|row| !row.hidden);
+            shown.map(|row| row_of(row.id)).collect()
+        })
+    }
+
+    /// What was asked since the last look, apart from what only reads.
+    fn asked(&self) -> Vec<Want> {
+        let mut all: Vec<_> = self.asked.borrow_mut().drain(..).collect();
+        all.retain(|it| !only_reads(it));
+        all
+    }
+
+    /// The record, the engine and the screen say the same: `battery.page.same`.
+    fn check(&mut self, step: &str) {
+        let view = self.view.clone();
+        let wrong = self.app.update(|cx| {
+            view.update(cx, |it, _| {
+                let state = it.engine().state();
+                let open = it.engine().field_id();
+                let open = open.filter(|_| it.engine().edit().is_some());
+                let has = told(it.panel(), it.engine().view(), open);
+                let bar = it.engine().view().bar;
+                let fresh = it.panel_mut().fresh(state);
+                let mut wrong = Vec::new();
+                let wants = told(it.panel(), &fresh, open);
+                if state != NOTHING {
+                    let missing = wants.iter().filter(|it| !has.contains(it));
+                    wrong.extend(missing.map(|it| format!("not drawn: {it}")));
+                    let old = has.iter().filter(|it| !wants.contains(it));
+                    wrong.extend(old.map(|it| format!("drawn, but old: {it}")));
+                }
+                if bar.tone != fresh.bar.tone || bar.told != fresh.bar.told {
+                    wrong.push(format!("the bar is {bar:?}, not {:?}", fresh.bar));
+                }
+                let (engine, panel) = (it.engine(), it.panel());
+                let model = &panel.model;
+                let over = [PREFS, NOTHING, CALIBRATE, RESERVE].contains(&state);
+                if !over && state != panel.home() {
+                    wrong.push(format!("state {state:?} is not {:?}", panel.home()));
+                }
+                if [NOTHING, CALIBRATE, RESERVE].contains(&state) && panel.home() != MAIN {
+                    wrong.push(format!("{state:?} without any battery"));
+                }
+                if state == MAIN {
+                    if engine.selected() != Some(row_id(model.row)) {
+                        let row = model.row;
+                        wrong.push(format!("{:?} is chosen, not {row:?}", engine.selected()));
+                    }
+                    if engine.view().open_tab != Some(tab_of(model.page)) {
+                        let tab = engine.view().open_tab;
+                        wrong.push(format!("tab {tab:?}, not {:?}", model.page));
+                    }
+                }
+                if state != NOTHING && panel.home() == MAIN {
+                    let rows = engine.view().rows.iter().map(|it| it.id);
+                    let mut rows: Vec<_> = rows.map(|it| it.0).collect();
+                    rows.sort_unstable();
+                    let known: Vec<_> = model.rows().into_iter().map(|it| row_id(it).0).collect();
+                    if rows != known {
+                        wrong.push(format!("the rows are {rows:?}, not {known:?}"));
+                    }
+                }
+                let edits = engine.edit().is_some()
+                    && engine.focus() == Focus::Field
+                    && engine.field_id().is_some_and(crate::panel::is_own);
+                // Behind the settings and a question it waits.
+                if edits != model.draft.is_some() && !over {
+                    let draft = &model.draft;
+                    wrong.push(format!("the engine edits: {edits}, the record: {draft:?}"));
+                }
+                wrong
+            })
+        });
+        assert!(wrong.is_empty(), "after {step}: {}", wrong.join("\n  "));
+        let says = self.says();
+        let shown = self.look(|it| {
+            let rows = it.engine().view().rows.iter();
+            let rows = rows.map(|row| (row.id.0, !row.hidden));
+            rows.collect::<Vec<_>>()
+        });
+        for (id, shown) in shown {
+            let drawn = self.bounds(&format!("row-{id}")).is_some();
+            assert_eq!(drawn, shown, "after {step}: row {id}");
+        }
+        let drawn = self.bounds(&format!("says-{says}")).is_some();
+        assert!(drawn, "after {step}: \"{says}\" is not what is drawn");
+    }
+}
+
+const FIRST_PACK: PackId = PackId(0);
+
+/// The place where the hand takes a line of the battery: its knob, the line, its number.
+fn grip(id: FieldId, at: usize) -> String {
+    format!("grip-{}-{at}", id.0)
+}
+
+fn field(id: FieldId) -> String {
+    format!("field-{}", id.0)
+}
+
+#[test]
+fn it_opens_as_a_list_with_the_battery_on_top() {
+    let desk = Desk::open();
+    assert_eq!(desk.rows().len(), 7);
+    assert!(desk.is_folded());
+    assert_eq!(desk.focus(), Focus::List);
+    assert_eq!(desk.place(), (Row::Battery, Sheet::First));
+    assert_eq!(desk.says(), "12.4 W out · empty at 19:02");
+}
+
+#[test]
+fn enter_protects_and_the_battery_has_to_say_so() {
+    let mut desk = Desk::with("charge=74 plugged flow=0");
+    desk.keys("enter");
+    assert_eq!(desk.asked(), [Want::Protect(FIRST_PACK, true)]);
+    assert_eq!(desk.says(), "Setting 70 to 80%");
+    // It is asked for once, however often the key is pressed.
+    desk.keys("alt-b");
+    assert_eq!(desk.asked(), []);
+    assert_eq!(desk.says(), "The battery is still busy");
+    desk.wait(1_300);
+    assert_eq!(desk.says(), "Protected: 70 to 80%");
+    desk.keys("alt-b").wait(1_300);
+    assert_eq!(desk.asked(), [Want::Protect(FIRST_PACK, false)]);
+}
+
+/// `battery.sure.asked`
+#[test]
+fn it_calibrates_only_after_a_question() {
+    let mut desk = Desk::with("charge=74 plugged flow=0");
+    desk.keys("right alt-c");
+    assert_eq!((desk.state(), desk.asked().len()), (CALIBRATE, 0));
+    desk.keys("escape");
+    assert_eq!((desk.state(), desk.asked().len()), (MAIN, 0));
+    desk.keys("alt-c enter");
+    assert_eq!(desk.state(), MAIN);
+    assert_eq!(desk.asked(), [Want::Calibrate(FIRST_PACK, true)]);
+    // To stop it nobody is asked.
+    desk.wait(1_300).keys("alt-c");
+    assert_eq!(desk.asked(), [Want::Calibrate(FIRST_PACK, false)]);
+}
+
+/// `battery.sure.asked`
+#[test]
+fn it_hibernates_by_itself_only_after_a_question() {
+    let mut desk = Desk::with("reserve=4:60:off");
+    desk.keys("f7").click(&field(RESERVE_ON));
+    assert_eq!((desk.state(), desk.asked().len()), (RESERVE, 0));
+    desk.keys("escape");
+    assert_eq!((desk.state(), desk.asked().len()), (MAIN, 0));
+    desk.click(&field(RESERVE_ON)).keys("enter");
+    let asked = desk.asked();
+    assert!(matches!(asked[..], [Want::Reserve(it)] if it.on && it.at == 4));
+    desk.wait(700);
+    // To switch it off nobody is asked.
+    desk.click(&field(RESERVE_ON));
+    let asked = desk.asked();
+    assert!(matches!(asked[..], [Want::Reserve(it)] if !it.on));
+}
+
+/// `battery.count.cancel`
+#[test]
+fn a_countdown_is_cancelled_from_everywhere_with_the_same_key() {
+    for wide in [1040., 460.] {
+        for row in 0..7 {
+            for way in ["", "right", "f7", "right tab"] {
+                let mut desk = Desk::open();
+                desk.resize(wide, 815.);
+                for _ in 0..row {
+                    desk.keys("down");
+                }
+                if !way.is_empty() {
+                    desk.keys(way);
+                }
+                desk.asked();
+                desk.change(|it| {
+                    it.battery().percent = 3;
+                    it.count(400, 60);
+                });
+                assert!(desk.says().starts_with("Hibernating in"), "{}", desk.says());
+                desk.keys("alt-c");
+                assert_eq!(desk.asked(), [Want::Spare], "{wide}, row {row}, {way}");
+                desk.wait(400);
+                assert!(!desk.says().starts_with("Hibernating"), "{}", desk.says());
+            }
+        }
+    }
+}
+
+/// The ways out stand in the line at the bottom only once something has failed. They
+/// were not there when the page was drawn.
+#[test]
+fn what_was_refused_can_be_tried_again_or_left() {
+    let mut desk = Desk::with("charge=74 plugged flow=0 limits=70-80");
+    desk.daemon.borrow_mut().mute = true;
+    desk.keys("right alt-b").answer(Reply::Refused);
+    let bar = |desk: &Desk| {
+        desk.look(|it| {
+            let commands = it.engine().view().commands.iter();
+            let hints = commands.filter(|it| it.id == AGAIN_HINT || it.id == LEAVE_HINT);
+            hints.map(|it| it.key).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(desk.says(), "The limits was refused");
+    assert_eq!(bar(&desk), [Chord::Alt('r' as u32), Chord::Alt('z' as u32)]);
+    desk.asked();
+    desk.keys("alt-r");
+    assert_eq!(desk.asked(), [Want::Protect(FIRST_PACK, false)]);
+    assert_eq!(bar(&desk), [Chord::None, Chord::None]);
+    desk.answer(Reply::Refused).keys("alt-z");
+    assert_eq!((desk.asked(), bar(&desk)), (vec![], vec![Chord::None; 2]));
+    assert!(!desk.says().contains("refused"));
+}
+
+/// The energy comes after the page was drawn without it.
+#[test]
+fn the_energy_can_come_while_its_page_is_open() {
+    let mut desk = Desk::with("adding");
+    desk.keys("f8");
+    assert!(desk.bounds(&field(PERIOD)).is_none());
+    assert_eq!(desk.says(), "Adding it up");
+    let used = Pretend::afternoon().used;
+    desk.daemon.borrow_mut().used = used;
+    // It asks again by itself after a minute.
+    desk.wait(61_000);
+    assert!(
+        desk.says().starts_with("7 days · Paper Boat"),
+        "{}",
+        desk.says()
+    );
+    assert!(desk.bounds(&field(PERIOD)).is_some());
+    desk.point(APPS, (200., energy::apps_at(618.)[3] / 2.));
+    assert!(desk.says().starts_with("Tidewater"), "{}", desk.says());
+}
+
+/// `battery.down.moment`
+#[test]
+fn a_daemon_that_is_only_started_again_is_not_seen() {
+    let mut desk = Desk::open();
+    desk.keys("f7");
+    let says = desk.says();
+    desk.tell(News::Down);
+    assert_eq!((desk.state(), desk.says()), (MAIN, says.clone()));
+    desk.wait(GONE_MS - 200);
+    assert_eq!((desk.state(), desk.says()), (MAIN, says.clone()));
+    desk.change(|_| {}).wait(GONE_MS + 200);
+    assert_eq!((desk.state(), desk.says()), (MAIN, says));
+    desk.tell(News::Down).wait(GONE_MS + 200);
+    assert_eq!(desk.state(), DOWN);
+    assert_eq!(desk.says(), "The power service does not answer");
+    desk.change(|_| {});
+    assert_eq!(desk.state(), MAIN);
+}
+
+#[test]
+fn a_limit_is_dragged_on_the_battery() {
+    for high in [815., 720.] {
+        let mut desk = Desk::with("charge=74 plugged flow=0 limits=70-80");
+        desk.resize(1040., high).keys("f7");
+        // 5.4 pixels are one per cent, less on a low screen.
+        let one = if high == 815. {
+            5.4
+        } else {
+            (high - 197. - 78.) / 100.
+        };
+        desk.pull(&grip(LIMITS, 0), (0., -one * 10.));
+        assert_eq!(desk.asked(), [Want::Limits(FIRST_PACK, 70, 90)], "{high}");
+        desk.wait(1_300);
+        assert_eq!(desk.says(), "Limits are 70 to 90%");
+        // The lower one is not pushed over the upper one.
+        desk.pull(&grip(LIMITS, 3), (0., -one * 50.));
+        assert_eq!(desk.asked(), [Want::Limits(FIRST_PACK, 89, 90)]);
+        desk.wait(1_300);
+        // Far to the side it is let go.
+        desk.pull(&grip(LIMITS, 0), (300., one * 20.));
+        assert_eq!((desk.asked(), desk.edits()), (vec![], None));
+    }
+}
+
+#[test]
+fn a_number_is_typed_after_a_press_on_it() {
+    let mut desk = Desk::with("charge=74 plugged flow=0 limits=70-80");
+    desk.keys("f7").click(&grip(LIMITS, 2));
+    assert_eq!(desk.edits(), Some(LIMITS));
+    desk.keys("9 5 enter");
+    assert_eq!(desk.asked(), [Want::Limits(FIRST_PACK, 70, 95)]);
+    desk.wait(1_300).keys("alt-v 6 0 escape");
+    assert_eq!((desk.asked(), desk.edits()), (vec![], None));
+    // Not over 100.
+    desk.keys("alt-v 1 2 0 enter");
+    assert_eq!((desk.asked(), desk.edits()), (vec![], Some(LIMITS)));
+    desk.keys("escape");
+}
+
+#[test]
+fn what_a_level_does_is_chosen_with_the_pointer() {
+    let mut desk = Desk::open();
+    desk.keys("f7");
+    desk.click(&format!("option-{}-1", LOW_DOES.0));
+    let asked = desk.asked();
+    assert!(
+        matches!(asked[..], [Want::Levels(it)] if it.low.does
+            == battery_core::seam::Does::Use(Mode::Saver)),
+        "{asked:?}"
+    );
+    desk.wait(700).click(&field(LOW_ON));
+    let asked = desk.asked();
+    assert!(matches!(asked[..], [Want::Levels(it)] if !it.low.on));
+}
+
+#[test]
+fn the_idle_times_are_moved_with_keys_and_with_the_hand() {
+    let mut desk = Desk::open();
+    desk.click("row-5").keys("right");
+    assert_eq!(desk.place().0, Row::Rest(Rest::Suspend));
+    desk.keys("alt-v");
+    assert_eq!(desk.says(), "Type the minutes");
+    desk.keys("4 5");
+    assert!(desk.says().contains("45"), "{}", desk.says());
+    desk.keys("enter");
+    let more = |suspend, more| Span { suspend, more };
+    let of = |asked: Vec<Want>| match asked[..] {
+        [Want::Idle(it)] => it.battery,
+        _ => panic!("{asked:?}"),
+    };
+    assert_eq!(of(desk.asked()), more(45, 15), "{}", desk.says());
+    // While that is saved the next one waits in the hand, until it is saved too.
+    desk.keys("alt-v 2 0 enter");
+    assert_eq!(desk.says(), "Still saving · Enter again soon");
+    assert_eq!((desk.asked(), desk.edits()), (vec![], Some(ON_BATTERY)));
+    desk.wait(700).keys("enter");
+    assert_eq!(of(desk.asked()).suspend, 20);
+    desk.wait(700).keys("alt-v 4 5 enter").wait(700);
+    assert_eq!(of(desk.asked()).suspend, 45);
+    // From 45 minutes to the left end, which is five.
+    let from = Some((sleep::RULER.at(45), 70.));
+    desk.pull_from(&format!("track-{}", ON_BATTERY.0), from, (-160., 0.));
+    assert_eq!(of(desk.asked()).suspend, 5);
+}
+
+#[test]
+fn the_history_is_read_with_keys_and_with_the_pointer() {
+    let mut desk = Desk::open();
+    desk.keys("right");
+    let rest = desk.says();
+    let [_, _, _, high] = history::chart_at(618.);
+    desk.point(MOMENT, (200., high / 2.));
+    let there = desk.says();
+    assert!(there != rest && there.contains('%'), "{there}");
+    desk.point(MOMENT, (200., high + 25.));
+    assert_eq!(desk.says(), rest);
+    // The marker goes to it, and the arrows walk.
+    desk.keys("tab");
+    let marked = desk.look(|it| it.engine().field_id());
+    if marked != Some(MOMENT) {
+        desk.keys("tab");
+    }
+    desk.keys("enter home");
+    assert_eq!(desk.edits(), Some(MOMENT));
+    let first = desk.says();
+    desk.keys("right");
+    assert_ne!(desk.says(), first);
+    desk.keys("escape");
+    assert_eq!(desk.edits(), None);
+    assert_eq!(desk.says(), "← the past · → what comes");
+    assert_eq!(desk.asked(), []);
+}
+
+#[test]
+fn a_word_finds_the_row_that_is_about_it() {
+    let mut desk = Desk::open();
+    desk.keys("l i d");
+    let sleeps = [Rest::Suspend, Rest::Hibernate].map(Row::Rest);
+    assert_eq!(desk.rows(), sleeps);
+    desk.keys("q");
+    assert_eq!((desk.state(), desk.rows()), (NOTHING, vec![]));
+    desk.keys("escape");
+    assert_eq!((desk.state(), desk.rows().len()), (MAIN, 7));
+}
+
+#[test]
+fn a_press_on_what_sleeps_says_why() {
+    let mut desk = Desk::open();
+    desk.keys("alt-o");
+    assert_eq!(desk.says(), "Plug in first");
+    desk.change(|it| {
+        it.told.sleep.block = Some(Block {
+            app: letters("Lantern"),
+            why: letters("Playing a film"),
+        });
+    });
+    desk.keys("alt-u");
+    assert_eq!(desk.says(), "Lantern blocks it · playing a film");
+    assert_eq!(desk.asked(), []);
+}
+
+#[test]
+fn with_two_packs_a_limit_goes_to_the_one_that_is_shown() {
+    let mut desk = Desk::with("plugged flow=0 limits=70-80 two=24100/26000/19800/26000");
+    desk.keys("f7").click(&format!("option-{}-1", PACK.0));
+    desk.pull(&grip(LIMITS, 0), (0., -54.));
+    assert_eq!(desk.asked(), [Want::Limits(PackId(1), 60, 85)]);
+}
+
+/// On a low screen the pictures are smaller, and every control is in sight.
+#[test]
+fn a_low_screen_shows_every_control() {
+    let ways = ["right", "f7", "f8", "f9"];
+    for (row, way) in (0..7).flat_map(|row| ways.map(|way| (row, way))) {
+        if row > 0 && way != "right" {
+            continue;
+        }
+        let mut desk = Desk::with("blocked");
+        desk.resize(1040., 720.);
+        desk.click(&format!("row-{row}")).keys(way);
+        desk.wait(400);
+        let fields = desk.look(|it| {
+            let engine = it.engine();
+            let all = 0..engine.view().fields.len();
+            let seen = all.filter(|at| engine.field_seen(*at));
+            let ids: Vec<_> = seen.map(|at| engine.view().fields[at].id).collect();
+            ids
+        });
+        let foot = f32::from(desk.drawn("status").top());
+        for id in fields {
+            let names = ["field-{}", "track-{}", "option-{}-0"];
+            let names = names.map(|it| it.replace("{}", &id.0.to_string()));
+            let places = names.iter().filter_map(|it| desk.bounds(it));
+            let places: Vec<_> = places.collect();
+            assert!(!places.is_empty() || crate::panel::is_own(id), "{id:?}");
+            for place in places {
+                let end = f32::from(place.bottom());
+                assert!(end <= foot, "{row} {way}: {id:?} ends at {end} of {foot}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_that_is_open_follows_what_the_daemon_tells() {
+    let mut desk = Desk::open();
+    desk.keys("f7");
+    // The battery is taken out, and put in again.
+    let battery = desk.daemon.borrow().told.battery.clone();
+    desk.change(|it| it.told.battery = None);
+    assert_eq!(desk.rows().len(), 3);
+    desk.change(|it| it.told.battery = battery);
+    assert_eq!(desk.rows().len(), 7);
+    desk.click("row-3").keys("right");
+    let modes = desk.daemon.borrow().told.modes.clone();
+    desk.change(|it| it.told.modes = None);
+    desk.change(|it| it.told.modes = modes);
+    desk.change(|it| {
+        let modes = it.told.modes.as_mut().unwrap();
+        modes.held = Some(Hold {
+            app: letters("Paper Boat"),
+            mode: Mode::Performance,
+        });
+    });
+    assert_eq!(desk.says(), "Paper Boat holds Performance");
+}
+
+/// A field that the daemon refuses goes back to what holds, also where the marker is.
+#[test]
+fn what_is_refused_goes_back() {
+    let mut desk = Desk::open();
+    desk.click("row-5").keys("right");
+    desk.daemon.borrow_mut().mute = true;
+    desk.click(&field(SAME));
+    assert_eq!(desk.asked().len(), 1);
+    assert!(desk.is_busy(Kind::Idle));
+    desk.answer(Reply::Refused);
+    assert_eq!(desk.says(), "Not saved · still 20 min and 1 h");
+    let on = desk.look(|it| {
+        let view = it.engine().view();
+        let at = view.any_field(SAME).unwrap();
+        view.fields[at].control == Control::Switch { on: true }
+    });
+    assert!(on);
+}
+
+// ---- At random ----
+
+struct Chance(u64);
+
+impl Chance {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, end: u64) -> u64 {
+        self.next() % end
+    }
+    fn of<'a, T>(&mut self, all: &'a [T]) -> &'a T {
+        &all[self.below(all.len() as u64) as usize]
+    }
+}
+
+const KEYS: &[&str] = &[
+    "up",
+    "down",
+    "left",
+    "right",
+    "home",
+    "end",
+    "enter",
+    "enter",
+    "enter",
+    "escape",
+    "tab",
+    "shift-tab",
+    "shift-up",
+    "shift-down",
+    "shift-right",
+    "space",
+    "f5",
+    "f7",
+    "f8",
+    "f9",
+    "f1",
+    "ctrl-tab",
+    "alt-enter",
+    "alt-a",
+    "alt-b",
+    "alt-c",
+    "alt-h",
+    "alt-k",
+    "alt-l",
+    "alt-m",
+    "alt-o",
+    "alt-p",
+    "alt-r",
+    "alt-u",
+    "alt-v",
+    "alt-w",
+    "alt-x",
+    "alt-z",
+    "1",
+    "4",
+    "0",
+    "5",
+    "backspace",
+    "l",
+    "i",
+    "q",
+];
+
+const PARTS: &[&str] = &[
+    "row-0",
+    "row-1",
+    "row-2",
+    "row-3",
+    "row-4",
+    "row-5",
+    "row-6",
+    "button-2",
+    "button-3",
+    "button-9",
+    "button-10",
+    "button-11",
+    "button-12",
+    "button-13",
+    "button-21",
+    "button-22",
+    "field-4",
+    "field-6",
+    "field-9",
+    "field-12",
+    "field-16",
+    "field-18",
+    "field-21",
+    "option-1-1",
+    "option-1-2",
+    "option-2-0",
+    "option-2-1",
+    "option-7-1",
+    "option-10-0",
+    "option-14-0",
+    "option-14-1",
+    "option-23-2",
+    "option-23-5",
+    "grip-3-2",
+    "grip-5-2",
+    "grip-8-2",
+    "grip-11-2",
+    "tab-0",
+    "tab-1",
+    "tab-2",
+    "tab-3",
+];
+
+const PULLS: &[&str] = &[
+    "track-0",
+    "track-15",
+    "track-20",
+    "track-22",
+    "grip-3-0",
+    "grip-3-1",
+    "grip-3-3",
+    "grip-5-0",
+    "grip-8-0",
+    "grip-8-1",
+    "grip-11-0",
+];
+
+/// Something the daemon tells at random.
+fn news(chance: &mut Chance, desk: &mut Desk) {
+    let afternoon = Pretend::afternoon();
+    let what = chance.below(17);
+    println!("  news {what}");
+    let number = chance.below(101) as u32;
+    match what {
+        0 => {
+            desk.tell(News::Down);
+            return;
+        }
+        1 => {
+            desk.answer(Reply::Refused);
+            return;
+        }
+        2 => {
+            desk.answer(Reply::Unknown);
+            return;
+        }
+        3 => {
+            desk.answer(Reply::Done);
+            return;
+        }
+        4 => {
+            let mut daemon = desk.daemon.borrow_mut();
+            daemon.mute = !daemon.mute;
+        }
+        _ => {}
+    }
+    desk.change(|it| match what {
+        5 => {
+            it.told.battery = match it.told.battery {
+                Some(_) => None,
+                None => afternoon.told.battery,
+            }
+        }
+        6 => {
+            it.told.modes = match it.told.modes {
+                Some(_) => None,
+                None => afternoon.told.modes,
+            }
+        }
+        7 => it.told.dozes = !it.told.dozes,
+        8 => {
+            it.told.idle = match it.told.idle {
+                Some(_) => None,
+                None => afternoon.told.idle,
+            }
+        }
+        9 => {
+            it.told.sleep.block = match it.told.sleep.block {
+                Some(_) => None,
+                None => Some(Block {
+                    app: letters("Lantern"),
+                    why: letters("Playing a film that has a very long name, and then one more"),
+                }),
+            }
+        }
+        10 => it.used = [Used::Adding, Used::Failed],
+        11 => it.used = afternoon.used,
+        12 => it.points.clear(),
+        13 => it.points = afternoon.points,
+        _ => {
+            if let Some(battery) = &mut it.told.battery {
+                match what {
+                    14 => battery.percent = number,
+                    15 => {
+                        battery.plugged = !battery.plugged;
+                        battery.flow = Some(if battery.plugged { 20_000 } else { -9_000 });
+                    }
+                    _ if battery.packs.len() > 1 => battery.packs.truncate(1),
+                    _ => {
+                        let mut other = battery.packs[0].clone();
+                        (other.id, other.key) = (PackId(1), letters("BAT1"));
+                        battery.packs.push(other);
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// A quarter of the rounds. `SHE3LIST_ROUNDS=5000,200` plays others: from which, and
+/// how many in each quarter.
+fn play(quarter: u64) {
+    let wanted = std::env::var("SHE3LIST_ROUNDS").ok();
+    let wanted = wanted.as_deref().and_then(|it| it.split_once(','));
+    let (from, many) = match wanted {
+        Some((from, many)) => (from.parse().unwrap(), many.parse().unwrap()),
+        None => (0, 30),
+    };
+    let from: u64 = from + quarter * many;
+    for round in from..from + many {
+        let mut chance = Chance(round.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut desk = Desk::open();
+        println!("round {round}");
+        for _ in 0..60 {
+            match chance.below(20) {
+                0..=10 => {
+                    let key = *chance.of(KEYS);
+                    println!("  {key}");
+                    desk.keys(key);
+                }
+                11 | 12 => {
+                    let by = *chance.of(&[60, 300, 700, 1300, 5000, 61_000]);
+                    println!("  wait {by}");
+                    desk.wait(by);
+                }
+                13 | 14 => news(&mut chance, &mut desk),
+                15 | 16 => {
+                    let part = *chance.of(PULLS);
+                    if desk.bounds(part).is_none() {
+                        continue;
+                    }
+                    let mut by = |most: u64| chance.below(2 * most) as f32 - most as f32;
+                    let by = (by(330), by(300));
+                    println!("  pull {part} by {by:?}");
+                    desk.pull(part, by);
+                }
+                17 => {
+                    let (wide, high) = *chance.of(&[(1040., 815.), (1040., 700.), (460., 815.)]);
+                    println!("  size {wide} {high}");
+                    desk.resize(wide, high);
+                }
+                _ => {
+                    let part = *chance.of(PARTS);
+                    if desk.bounds(part).is_some() {
+                        println!("  {part}");
+                        desk.click(part);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// In four parts, so that they run beside each other. A failure prints its steps.
+
+#[test]
+fn chance_1() {
+    play(0);
+}
+
+#[test]
+fn chance_2() {
+    play(1);
+}
+
+#[test]
+fn chance_3() {
+    play(2);
+}
+
+#[test]
+fn chance_4() {
+    play(3);
+}

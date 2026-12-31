@@ -8,9 +8,8 @@ use kit::tokens::{Hue, Palette};
 use kit::vessel::{HOLLOW, ON_CHARGE, hatched, number};
 use kit_core::desk::words::string;
 
-use crate::board::{GAP, HIGH, Spot, WIDE, tile, words};
+use crate::board::{Cut, GAP, HIGH, Spot, WIDE, in_two, tile, words};
 use crate::said::Voice;
-use crate::sleep::fitting;
 
 /// The measures of a picture.
 struct Size {
@@ -50,25 +49,32 @@ const SMALL: Size = Size {
     words: (247., 220.),
 };
 
-/// The tiles, one for each battery.
-pub fn ground(voice: Voice, colours: &Palette, wide: Wide) -> Vec<Mark> {
+/// The tiles, one for each battery, and the names that are not whole.
+pub fn ground(voice: Voice, colours: &Palette, wide: Wide) -> (Vec<Mark>, Vec<Cut>) {
+    let (mut marks, mut cuts) = (Vec::new(), Vec::new());
     let Some(battery) = &voice.model.battery else {
-        return Vec::new();
+        return (marks, cuts);
     };
     let count = battery.packs.len().max(1);
-    let high = (HIGH - GAP * (count - 1) as f32) / count as f32;
-    let size = if count == 1 { &LARGE } else { &SMALL };
-    let mut marks = Vec::new();
+    let high = (voice.high - GAP * (count - 1) as f32) / count as f32;
+    let size = if count == 1 { LARGE } else { SMALL };
+    let size = &Size {
+        high: size.high * voice.high / HIGH,
+        ..size
+    };
     for (at, pack) in battery.packs.iter().enumerate() {
         let area = [0., (high + GAP) * at as f32, WIDE, high];
         marks.push(tile(area, colours));
-        marks.extend(one(voice, pack, area, size, colours, wide));
+        marks.extend(one(pack, area, size, colours, wide));
+        let middle = area[1] + high / 2.;
+        let (more, cut) = facts(voice, pack, middle, size, colours, wide);
+        marks.extend(more);
+        cuts.extend(cut);
     }
-    marks
+    (marks, cuts)
 }
 
 fn one(
-    voice: Voice,
     pack: &Pack,
     [_, top, _, tall]: Spot,
     size: &Size,
@@ -121,7 +127,6 @@ fn one(
         }
         None => marks.push(words((middle, place), From::Middle, "–", letters.0, ink)),
     }
-    marks.extend(facts(voice, pack, top + tall / 2., size, colours, wide));
     marks
 }
 
@@ -133,7 +138,7 @@ fn facts(
     size: &Size,
     colours: &Palette,
     wide: Wide,
-) -> Vec<Mark> {
+) -> (Vec<Mark>, Vec<Cut>) {
     let several = voice.model.has_several();
     let key = string(&pack.key);
     let serial = string(&pack.serial);
@@ -165,17 +170,26 @@ fn facts(
         lines.insert(0, (key, Letters::new(16., 500.), 24., 0., soft));
     }
     lines.retain(|it| !it.0.is_empty());
-    let high: f32 = lines.iter().map(|it| it.2 + it.3).sum();
     let (at, room) = size.words;
+    let lines = lines.into_iter().map(|(text, letters, line, over, ink)| {
+        let (parts, cut) = in_two(&text, room, &|text| wide(text, letters));
+        (parts, cut.then_some(text), letters, line, over, ink)
+    });
+    let lines: Vec<_> = lines.collect();
+    let high = lines.iter().map(|it| it.0.len() as f32 * it.3 + it.4);
+    let high: f32 = high.sum();
     let mut y = middle - high / 2.;
-    let mut marks = Vec::new();
-    for (text, letters, line, over, ink) in lines {
+    let (mut marks, mut cuts) = (Vec::new(), Vec::new());
+    for (parts, cut, letters, line, over, ink) in lines {
         y += over;
-        let text = fitting(text, room, &|text| wide(text, letters));
-        // The line the letters stand on is a third of their size under the middle.
-        let foot = y + line / 2. + letters.size * 0.36;
-        marks.push(words((at, foot), From::Start, text, letters, ink));
-        y += line;
+        let long = parts.len() as f32 * line;
+        cuts.extend(cut.map(|whole| ([at, y, room, long], whole)));
+        for part in parts {
+            // The line the letters stand on is a third of their size under the middle.
+            let foot = y + line / 2. + letters.size * 0.36;
+            marks.push(words((at, foot), From::Start, part, letters, ink));
+            y += line;
+        }
     }
-    marks
+    (marks, cuts)
 }

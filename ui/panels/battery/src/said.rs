@@ -53,6 +53,8 @@ fn thousandths(amount: i64, digits: usize) -> String {
 pub struct Voice<'a> {
     pub words: &'a Words,
     pub model: &'a Model,
+    /// How high a page is.
+    pub high: f32,
 }
 
 impl Voice<'_> {
@@ -615,9 +617,7 @@ impl Voice<'_> {
                 let app = self.blocker().unwrap_or_default().0;
                 self.fill("{} s · {} blocks it", &[&left.to_string(), &app])
             }
-            Bottom::Counts(left) => {
-                self.fill("Hibernating in {} s", &[&left.to_string()])
-            }
+            Bottom::Counts(left) => self.fill("Hibernating in {} s", &[&left.to_string()]),
             Bottom::Password => self.say("Waits for your password"),
             Bottom::Resting(Rest::Lock) => self.say("Locking"),
             Bottom::Resting(Rest::Suspend) => self.say("Locks, then suspends"),
@@ -708,7 +708,10 @@ impl Voice<'_> {
             return self.fill("Battery took {}", &[&self.between(holds)]);
         }
         if model.this().is_some_and(|it| it.once) {
-            return self.fill("Then {} again", &[&self.between((limits.resume, limits.stop))]);
+            return self.fill(
+                "Then {} again",
+                &[&self.between((limits.resume, limits.stop))],
+            );
         }
         let stops = if limits.on {
             self.fill("Stops at {}%", &[&limits.stop.to_string()])
@@ -814,7 +817,7 @@ impl Voice<'_> {
         if rest == Rest::Lock {
             return self.say("Locks before every sleep");
         }
-        let Some(span) = model.times_now() else {
+        let Some(span) = model.times_now().filter(|_| model.dozes()) else {
             return self.say("Automatic sleep is not available");
         };
         if model.can(rest) == Can::Asks {
@@ -833,7 +836,9 @@ impl Voice<'_> {
         if model.reserve_guard() == Guard::Spared {
             return self.say("Not by itself until it has charged");
         }
-        let reserve = model.reserve().filter(|it| it.on && model.battery.is_some());
+        let reserve = model
+            .reserve()
+            .filter(|it| it.on && model.battery.is_some());
         let first = match reserve {
             Some(reserve) => self.fill("At {}%", &[&reserve.at.to_string()]),
             None => self.say("Not at a low battery"),
@@ -970,7 +975,11 @@ impl Voice<'_> {
                     None => self.why(Why::NoLimits),
                     Some(limits) => {
                         let range = Self::range((limits.resume, limits.stop));
-                        let on = if limits.on { "Limits {}" } else { "Limits {}, off" };
+                        let on = if limits.on {
+                            "Limits {}"
+                        } else {
+                            "Limits {}, off"
+                        };
                         self.fill(on, &[&range])
                     }
                 });
@@ -1195,10 +1204,7 @@ impl Voice<'_> {
                 let now = it.percent.to_string();
                 self.fill("Counts down at once: {}% now", &[&now])
             }
-            _ => self.fill(
-                "Warns {} s before · you can cancel",
-                &[&warn.to_string()],
-            ),
+            _ => self.fill("Warns {} s before · you can cancel", &[&warn.to_string()]),
         }
     }
 
@@ -1322,15 +1328,11 @@ impl Voice<'_> {
         };
         match draft.hand {
             Hand::Suspend if at == 0 => self.say("Never suspends by itself"),
-            Hand::Suspend => blocked(
-                Rest::Suspend,
-                self.fill("Suspends after {}", &[&time]),
-            ),
+            Hand::Suspend => blocked(Rest::Suspend, self.fill("Suspends after {}", &[&time])),
             Hand::Hibernate if at == 0 => self.say("Never hibernates by itself"),
-            Hand::Hibernate if draft.pair.suspend > 0 => blocked(
-                Rest::Hibernate,
-                self.fill("Hibernates after {}", &[&time]),
-            ),
+            Hand::Hibernate if draft.pair.suspend > 0 => {
+                blocked(Rest::Hibernate, self.fill("Hibernates after {}", &[&time]))
+            }
             Hand::Hibernate => match model.times() {
                 Some(times) if times.lid == Lid::Both => {
                     self.fill("Hibernates {} after the lid", &[&time])
@@ -1345,7 +1347,11 @@ impl Voice<'_> {
         if plugged && times.same && self.model.battery.is_some() {
             return self.say("Same as on battery");
         }
-        let span = if plugged { times.plugged } else { times.battery };
+        let span = if plugged {
+            times.plugged
+        } else {
+            times.battery
+        };
         let pair = battery_core::idle::pair(&span);
         if pair.suspend > 0 {
             let said = self.fill("Suspends after {}", &[&self.after(pair.suspend)]);
@@ -1374,9 +1380,7 @@ impl Voice<'_> {
                 let to = self.between(self.limits());
                 self.of_pack("Protected: {}", "{} protected: {}", &[&to])
             }
-            Want::Protect(..) => {
-                self.of_pack("Charges to 100% now", "{} charges to 100% now", &[])
-            }
+            Want::Protect(..) => self.of_pack("Charges to 100% now", "{} charges to 100% now", &[]),
             Want::Limits(_, resume, stop) => {
                 let to = self.between((resume, stop));
                 self.of_pack("Limits are {}", "{} limits are {}", &[&to])
@@ -1432,10 +1436,9 @@ impl Voice<'_> {
         match *word {
             Word::Why(why) => (self.why(why), Tone::Why),
             Word::Done(want) => self.done(want),
-            Word::Failed(want, true) => (
-                self.fill("{}: no answer", &[&self.thing(want)]),
-                Tone::Warn,
-            ),
+            Word::Failed(want, true) => {
+                (self.fill("{}: no answer", &[&self.thing(want)]), Tone::Warn)
+            }
             Word::Failed(want, false) => (self.not_done(want), Tone::Err),
             Word::Dropped(want, true) => (
                 self.fill("{} left as it is", &[&self.thing(want)]),
@@ -1500,7 +1503,9 @@ impl Voice<'_> {
 /// The same sentence in the middle of another one.
 pub fn small(text: &str) -> String {
     let mut letters = text.chars();
-    let first = letters.next().map(|it| it.to_lowercase().collect::<String>());
+    let first = letters
+        .next()
+        .map(|it| it.to_lowercase().collect::<String>());
     first.unwrap_or_default() + letters.as_str()
 }
 

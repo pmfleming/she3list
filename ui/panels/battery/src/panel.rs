@@ -39,6 +39,7 @@ use kit_core::core::view::{
 use kit_core::desk::Host;
 use kit_core::desk::words::{Texts, letters, string};
 
+use crate::board::HIGH;
 use crate::ids::*;
 use crate::levels::{Taken, lines_of, taken};
 use crate::said::{LIDS, MODES, Voice};
@@ -65,7 +66,7 @@ pub struct Seen {
     pub editing: bool,
     /// The first word that is looked for.
     pub looks: bool,
-    /// The field with the marker, if none is open.
+    /// The field with the marker, open or not.
     pub marked: Option<FieldId>,
 }
 
@@ -91,24 +92,64 @@ pub enum Pointed {
     App(usize),
 }
 
-/// What only a new drawing can change: `Act::Follow` leaves tabs as they are, and cannot
-/// add a field.
+/// The value of a picture that was let go, until it is drawn again.
+const LET_GO: [u32; 1] = [0];
+
+/// What only a new drawing can change: `Act::Follow` leaves tabs as they are, and the
+/// field with the marker too, and cannot add a field.
 #[derive(Clone, PartialEq, Default)]
 struct Drawn {
-    fields: Vec<FieldId>,
+    /// With whether it is off, and its words.
+    fields: Vec<(FieldId, bool, String)>,
     /// With what each is called, whether it sleeps, and its mark.
     tabs: Vec<(TabId, Label, bool, bool)>,
+    /// The words of an open question and of its buttons.
+    asks: String,
 }
 
 impl Drawn {
-    fn of(view: &View) -> Self {
+    fn of(view: &View, words: &Words) -> Self {
         let tabs = view.tabs.iter();
+        let said = |it: &Field| {
+            let mut all = vec![words.text(it.name)];
+            all.extend(it.help.map(|it| words.text(it)));
+            if let Control::Pick { options, .. } = &it.control {
+                let options = options.iter();
+                all.extend(options.map(|it| format!("{} {}", words.text(it.name), it.asleep)));
+            }
+            all.join("\n")
+        };
+        let fields = view.fields.iter();
         Self {
-            fields: view.fields.iter().map(|it| it.id).collect(),
+            fields: fields.map(|it| (it.id, it.off, said(it))).collect(),
             tabs: tabs
                 .map(|it| (it.id, it.name, it.asleep.is_some(), it.marked))
                 .collect(),
+            asks: Self::question(view, words),
         }
+    }
+
+    fn question(view: &View, words: &Words) -> String {
+        let Some(question) = &view.question else {
+            return String::new();
+        };
+        let buttons = view.commands.iter();
+        let buttons = buttons.filter(|it| it.place == Place::Question);
+        let labels = [question.says].into_iter().chain(buttons.map(|it| it.name));
+        labels
+            .map(|it| words.text(it))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Is there anything else in the other one, or was the marked field changed?
+    fn is_other(&self, other: &Self, marked: Option<FieldId>) -> bool {
+        let ids = |all: &Self| all.fields.iter().map(|it| it.0).collect::<Vec<_>>();
+        let of = |all: &Self| all.fields.iter().find(|it| Some(it.0) == marked).cloned();
+        self.tabs != other.tabs
+            || self.asks != other.asks
+            || ids(self) != ids(other)
+            || of(self) != of(other)
     }
 }
 
@@ -118,6 +159,8 @@ pub struct Battery {
     pub(crate) words: Words,
     pub(crate) notes: Vec<Note>,
     pub(crate) seen: Cell<Seen>,
+    /// How high a page is on this screen.
+    pub(crate) high: Cell<f32>,
     /// The state that was drawn last.
     pub(crate) state: StateId,
     /// The field that is being edited.
@@ -139,9 +182,11 @@ pub struct Battery {
     /// The word that is looked for.
     looks_for: String,
     ms: u64,
-    /// Two labels for sentences that are made when they are drawn.
+    /// Three labels for sentences that are made when they are drawn: at rest, about what
+    /// is in the hand, and about a picture that is only read.
     rest: Label,
     help: Label,
+    reads: Label,
 }
 
 impl Texts for Battery {
@@ -152,6 +197,16 @@ impl Texts for Battery {
             let away = self.is_let_go();
             let away = away.then(|| self.words.say("Let go here: nothing changes"));
             away.or_else(|| self.voice().draft()).unwrap_or_default()
+        } else if label == self.reads {
+            // The engine keeps this label on a picture that is opened.
+            let hand = match self.model.draft {
+                Some(Draft::Moment(_) | Draft::App(_)) => self.voice().draft(),
+                _ => self.pointed_at(),
+            };
+            hand.unwrap_or_else(|| match self.model.page {
+                Sheet::Used => self.words.say("↑ ↓ reads it row by row"),
+                _ => self.voice().history(),
+            })
         } else {
             self.words.text(label)
         }
@@ -183,7 +238,11 @@ const TUNES: [(FieldId, Tune, &str); 4] = [
     (ADAPTIVE, Tune::Adaptive, "Hardware follows the power mode"),
     (TRICKLE, Tune::Trickle, "Charges gently · not a limit"),
     (SCREEN, Tune::Screen, "May change the colours"),
-    (GRAPHICS, Tune::Graphics, "The graphics chip follows the load"),
+    (
+        GRAPHICS,
+        Tune::Graphics,
+        "The graphics chip follows the load",
+    ),
 ];
 
 pub const RANGES: [(Range, &str); 3] = [
@@ -191,10 +250,8 @@ pub const RANGES: [(Range, &str); 3] = [
     (Range::Day, "24h"),
     (Range::Week, "7d"),
 ];
-pub const PERIODS: [(Period, &str); 2] = [
-    (Period::Charge, "Since charge"),
-    (Period::Week, "7 days"),
-];
+pub const PERIODS: [(Period, &str); 2] =
+    [(Period::Charge, "Since charge"), (Period::Week, "7 days")];
 
 /// What a level can do, by the number of its option.
 pub fn does_at(option: u32) -> Then {
@@ -230,12 +287,14 @@ impl Battery {
         let mut words = Words::new(instead);
         let rest = words.keep("the sentence at rest".into());
         let help = words.keep("the help of what is in the hand".into());
+        let reads = words.keep("the help of a picture".into());
         let first = (Range::Hours, Period::Week);
         Self {
             model: Model::new(first.0, first.1),
             words,
             notes: Vec::new(),
             seen: Cell::default(),
+            high: Cell::new(HIGH),
             state: NEW,
             open: None,
             pointed: None,
@@ -251,7 +310,19 @@ impl Battery {
             ms: 0,
             rest,
             help,
+            reads,
         }
+    }
+
+    /// Notes what is seen of the panel.
+    pub(crate) fn look_at(&self, engine: &Engine) {
+        let marked = engine.field_id();
+        self.seen.set(Seen {
+            narrow: !engine.page_seen(),
+            editing: engine.edit().is_some(),
+            looks: !engine.search().0.is_empty(),
+            marked: marked.filter(|_| engine.focus() == Focus::Field),
+        });
     }
 
     /// The panel's fixed facts.
@@ -287,6 +358,7 @@ impl Battery {
         Voice {
             words: &self.words,
             model: &self.model,
+            high: self.high.get(),
         }
     }
 
@@ -405,11 +477,12 @@ impl Battery {
         Some(self.words.keep(text))
     }
 
-    /// The same, but not because something else is under way: that passes, and a
-    /// button that dims for a second only flickers. A press says why.
+    /// The same, but not because something else is being saved: that passes, and a
+    /// button that dims for half a second only flickers. A press says why. The battery
+    /// itself takes longer.
     fn why_for_long(&mut self, wish: Wish) -> Option<Label> {
         match self.model.why(wish) {
-            Some(Why::Busy | Why::Saving | Why::Reading | Why::Away) => None,
+            Some(Why::Saving | Why::Reading | Why::Away) => None,
             _ => self.why(wish),
         }
     }
@@ -421,6 +494,12 @@ impl Battery {
             Which::Mode(mode) => Wish::Mode(mode),
             Which::Rest(rest) => Wish::Rest(rest),
         }
+    }
+
+    /// What would be drawn now, without telling the engine.
+    #[cfg(test)]
+    pub(crate) fn fresh(&mut self, state: StateId) -> View {
+        self.see(state)
     }
 
     fn see(&mut self, state: StateId) -> View {
@@ -531,7 +610,11 @@ impl Battery {
     fn everywhere(&mut self, view: &mut View) {
         let awake = self.why_for_long(Wish::Awake);
         let on = self.model.sleep.as_ref().is_some_and(|it| it.awake);
-        let keep = if on { "Let it sleep again" } else { "Keep awake" };
+        let keep = if on {
+            "Let it sleep again"
+        } else {
+            "Keep awake"
+        };
         let stop = self.why(Wish::Stop);
         let again = self.why(Wish::Again);
         let leave = self.why(Wish::Drop);
@@ -548,7 +631,7 @@ impl Battery {
         ]);
         let mut hidden = vec![
             command(w, AWAKE_TOO, alt('k'), page, keep).asleep(awake),
-            named(PROTECT, alt('b'), page, w_keep(w, protects)).asleep(protect),
+            named(PROTECT, alt('b'), page, w.keep(protects)).asleep(protect),
             command(w, LOCK, alt('l'), page, "Lock now").asleep(rests[0]),
             command(w, SUSPEND, alt('u'), page, "Suspend now").asleep(rests[1]),
             command(w, HIBERNATE, alt('h'), page, "Hibernate now").asleep(rests[2]),
@@ -584,7 +667,11 @@ impl Battery {
             (AGAIN_HINT, 'r', "retry"),
             (LEAVE_HINT, 'z', "drop"),
         ] {
-            let key = if self.is_hinted(id) { alt(key) } else { Chord::None };
+            let key = if self.is_hinted(id) {
+                alt(key)
+            } else {
+                Chord::None
+            };
             let w = &mut self.words;
             view.commands.push(command(w, id, key, Place::Bar, name));
         }
@@ -610,7 +697,8 @@ impl Battery {
             view.commands.push(clear);
         } else if self.home() != MAIN {
             let label = self.words.label("Ask the service again");
-            view.commands.push(named(GO, Chord::None, page, label).main());
+            view.commands
+                .push(named(GO, Chord::None, page, label).main());
         } else {
             let row = self.model.row;
             let why = self.why_for_long(Self::act_of(row));
@@ -745,6 +833,9 @@ impl Battery {
     fn own(&mut self, id: FieldId, name: &str, on: TabId, said: String, turns: bool) -> Field {
         let help = if self.open == Some(id) {
             self.help
+        } else if id == MOMENT || id == APPS {
+            // What the pointer is over matters more than how the keys go.
+            self.reads
         } else {
             self.words.keep(said)
         };
@@ -772,7 +863,11 @@ impl Battery {
         if self.open == Some(id) {
             return voice.draft().unwrap_or_default();
         }
-        let charge = |line| model.level_at(line).map_or("–".into(), |it| format!("{it}%"));
+        let charge = |line| {
+            model
+                .level_at(line)
+                .map_or("–".into(), |it| format!("{it}%"))
+        };
         match id {
             LIMITS => model
                 .limits()
@@ -791,8 +886,7 @@ impl Battery {
     fn battery_fields(&mut self, all: &mut Vec<Field>) {
         let range = place_of(&RANGES, &self.model.range);
         let period = place_of(&PERIODS, &self.model.period);
-        let help = self.voice().history();
-        let mut moment = self.own(MOMENT, "History", FIRST, help, true);
+        let mut moment = self.own(MOMENT, "History", FIRST, String::new(), true);
         moment.does = Some(self.words.label("now"));
         let sure = match self.model.sums() {
             Sums::Known(sum) => Some(self.voice().sure(sum.sure)),
@@ -811,9 +905,8 @@ impl Battery {
         look.help = sure.map(|sure| w.keep(sure));
         look.view_only = true;
         let look = look.off(none);
-        let says = w.say("↑ ↓ reads it row by row");
         let mut apps = self
-            .own(APPS, "Energy by app", USED, says, false)
+            .own(APPS, "Energy by app", USED, String::new(), false)
             .off(none);
         apps.does = Some(self.words.label("done"));
         all.extend([look, apps]);
@@ -844,8 +937,6 @@ impl Battery {
         let battery = self.model.battery.is_some();
         let no = !self.model.dozes();
         let no = no.then(|| self.words.label("Automatic sleep is not available"));
-        let saves = self.model.is_busy(Kind::Idle);
-        let saves = saves.then(|| self.words.label("Still saving · Enter again soon"));
         let twin = sleep::is_twin(&self.model);
         let said = |panel: &Self, plugged| match &times {
             Some(times) => panel.voice().idle(times, plugged),
@@ -853,23 +944,23 @@ impl Battery {
         };
         if battery {
             let help = said(self, false);
-            let mut it = self
-                .own(ON_BATTERY, "Idle, on battery", FIRST, help, true)
-                .off(no);
-            it.wait = saves;
-            all.push(it);
+            let it = self.own(ON_BATTERY, "Idle, on battery", FIRST, help, true);
+            all.push(it.off(no));
             let same = times.is_none_or(|it| it.same);
             let w = &mut self.words;
-            let it = field(w, SAME, "Same when plugged in", Zone::Tab(FIRST), switch(same));
+            let it = field(
+                w,
+                SAME,
+                "Same when plugged in",
+                Zone::Tab(FIRST),
+                switch(same),
+            );
             all.push(it.help(w, "One line for both").off(no));
         }
         let help = said(self, true);
         let why = no.or_else(|| twin.then(|| self.words.label("Same as on battery")));
-        let mut it = self
-            .own(PLUGGED, "Idle, plugged in", FIRST, help, true)
-            .off(why);
-        it.wait = saves;
-        all.push(it);
+        let it = self.own(PLUGGED, "Idle, plugged in", FIRST, help, true);
+        all.push(it.off(why));
         let lid = times.map_or(0, |it| place_of(&LIDS, &it.lid));
         let sleep = self.model.sleep.as_ref();
         let can = |rest| sleep.is_none_or(|_| self.model.can(rest) != Can::No);
@@ -915,30 +1006,29 @@ impl Battery {
             it.view_only = true;
             all.push(it.help(w, "Limits belong to one battery"));
         }
-        let busy = |panel: &mut Self, kind| {
-            let busy = panel.model.is_busy(kind);
-            busy.then(|| panel.words.label("Still saving · Enter again soon"))
-        };
         let goal = self.model.goal().to_string();
         let limits = self.model.limits().is_some();
         let calibrates = self.model.is_calibrating();
         let help = self.voice().limits_now();
-        let mut it = self.own(LIMITS, "Limits", LEVELS, help, true);
+        let it = self.own(LIMITS, "Limits", LEVELS, help, true);
         let why = match (limits, calibrates) {
             (false, _) => Some("This battery has no limits"),
             (_, true) => Some("Calibrating: Alt C stops it"),
             _ => None,
         };
-        it = it.off(why.map(|why| self.words.label(why)));
-        it.wait = busy(self, Kind::Battery);
-        all.push(it);
+        all.push(it.off(why.map(|why| self.words.label(why))));
         let w = &mut self.words;
-        let mut tell = field(w, FULL, "", on, switch(levels.full))
-            .help(w, "When the battery has reached it");
+        let mut tell =
+            field(w, FULL, "", on, switch(levels.full)).help(w, "When the battery has reached it");
         tell.name = w.sentence("Tell me at {}%", &[&goal]);
         all.push(tell);
         let two = [
-            (Line::Low, levels.low, [LOW, LOW_ON, LOW_DOES], "Low battery"),
+            (
+                Line::Low,
+                levels.low,
+                [LOW, LOW_ON, LOW_DOES],
+                "Low battery",
+            ),
             (
                 Line::Critical,
                 levels.critical,
@@ -951,9 +1041,7 @@ impl Battery {
             let voice = self.voice();
             let help = voice.starts(line, level.on);
             let tells = voice.does(line, level.does);
-            let mut it = self.own(at, name, LEVELS, help, false);
-            it.wait = busy(self, Kind::Levels);
-            all.push(it);
+            all.push(self.own(at, name, LEVELS, help, false));
             let w = &mut self.words;
             let mut it = field(w, switched, name, on, switch(level.on));
             it.help = Some(w.keep(tells));
@@ -983,12 +1071,8 @@ impl Battery {
         let cannot = cannot.then(|| self.voice().cannot(Rest::Hibernate));
         let cannot = cannot.map(|it| self.words.keep(it));
         let help = self.voice().reserve(None);
-        let mut it = self
-            .own(RESERVE_AT, "Hibernate", LEVELS, help, false)
-            .off(cannot);
-        let busy = self.model.is_busy(Kind::Reserve);
-        it.wait = busy.then(|| self.words.label("Still saving · Enter again soon"));
-        all.push(it);
+        let it = self.own(RESERVE_AT, "Hibernate", LEVELS, help, false);
+        all.push(it.off(cannot));
         let w = &mut self.words;
         let mut it = field(w, RESERVE_ON, "", on, switch(reserve.on))
             .help(w, "Saves your work before it is empty")
@@ -1008,14 +1092,12 @@ impl Battery {
 
     fn settings(&mut self, view: &mut View) {
         let (range, period) = self.first;
-        let battery = self.model.battery.is_some() || self.home() != MAIN;
         let w = &mut self.words;
         view.tabs = vec![
             tab(w, GENERAL, Chord::None, "General", None),
             tab(w, MESSAGES, Chord::F(1), "Messages", None),
         ];
         view.open_tab = Some(GENERAL);
-        let bare = (!battery).then(|| w.label("No battery here"));
         let on = Zone::Tab(GENERAL);
         let range = place_of(&RANGES, &range);
         let control = pick(w, &RANGES.map(|it| it.1), range, Layout::Line);
@@ -1024,8 +1106,8 @@ impl Battery {
         let control = pick(w, &PERIODS.map(|it| it.1), period, Layout::Line);
         let two = field(w, FIRST_PERIOD, "Energy opens with", on, control);
         view.fields = vec![
-            one.help(w, "What the chart shows first").off(bare),
-            two.help(w, "What the list adds up first").off(bare),
+            one.help(w, "What the chart shows first"),
+            two.help(w, "What the list adds up first"),
         ];
     }
 
@@ -1165,13 +1247,31 @@ impl Battery {
             return acts;
         }
         let view = self.see(self.state);
-        if self.state == home && Drawn::of(&view) != self.drawn {
-            acts.push(Act::Go(Goto::State(home)));
+        let is_off = |id: FieldId| view.fields.iter().any(|it| it.id == id && it.off);
+        if self.open.is_some_and(is_off) {
+            // It cannot be set any more.
+            (self.open, self.held) = (None, None);
+            acts.push(Act::Go(Goto::State(self.state)));
+            return acts;
+        }
+        let drawn = Drawn::of(&view, &self.words);
+        let seen = self.seen.get();
+        let marked = seen.marked.filter(|_| !seen.editing);
+        let asks = self.state == CALIBRATE || self.state == RESERVE;
+        if (self.state == home || asks) && drawn.is_other(&self.drawn, marked) {
+            acts.push(Act::Go(Goto::State(self.state)));
             // The marker would go back to the list.
-            let marked = self.seen.get().marked;
             let stays = |id: &FieldId| view.fields.iter().any(|it| it.id == *id && !it.off);
             acts.extend(marked.filter(stays).map(|id| Act::Edit(id, false)));
             return acts;
+        }
+        // The field with the marker stays as it was drawn.
+        let was = std::mem::replace(&mut self.drawn, drawn);
+        for field in &mut self.drawn.fields {
+            let old = was.fields.iter().find(|it| it.0 == field.0);
+            if let Some(old) = old.filter(|_| seen.marked == Some(field.0)) {
+                field.clone_from(old);
+            }
         }
         acts.push(Act::Homes(self.homes()));
         let truth = self.truth(&view.fields);
@@ -1235,6 +1335,16 @@ impl Battery {
         }
     }
 
+    /// The hand is empty again. This often happens together with something else, a press on
+    /// another tab for example. The engine then does first what follows from that, and what is
+    /// given back here last of all: a drawing made now would be an old one by then. So it
+    /// gets only [`LET_GO`], tells that this has come, and the drawing is made then.
+    fn lets_go(&mut self, id: FieldId) -> Act {
+        (self.open, self.held) = (None, None);
+        self.model.let_go();
+        Act::Put(id, Value::Own(LET_GO.to_vec()))
+    }
+
     /// Does what the owner wants, or says why not.
     pub(crate) fn wish(&mut self, wish: Wish) -> Vec<Act> {
         let was = self.model.last;
@@ -1243,7 +1353,7 @@ impl Battery {
         let mut acts = self.after(vec![turn]);
         if self.model.last != was && !refused {
             // Whatever was said last is over: the line says what is under way.
-            acts.push(Act::Say(Said::Own(self.rest), Tone::Busy, Some(1)));
+            acts.push(Act::Quiet);
         }
         acts
     }
@@ -1277,9 +1387,7 @@ impl Battery {
             return Ok(if limits { LIMITS } else { LOW });
         }
         match model.row {
-            Which::Rest(_) if !model.dozes() => {
-                Err(voice.say("Automatic sleep is not available"))
-            }
+            Which::Rest(_) if !model.dozes() => Err(voice.say("Automatic sleep is not available")),
             Which::Rest(_) if model.battery.is_none() => Ok(PLUGGED),
             Which::Rest(_) => Ok(ON_BATTERY),
             _ => Err(voice.say("No number to type on this page")),
@@ -1292,9 +1400,7 @@ impl Battery {
             Ok(first) => first,
             Err(why) => return vec![self.say(why, Tone::Why)],
         };
-        let numbers = [
-            LIMITS, LOW, CRITICAL, RESERVE_AT, WARN, ON_BATTERY, PLUGGED,
-        ];
+        let numbers = [LIMITS, LOW, CRITICAL, RESERVE_AT, WARN, ON_BATTERY, PLUGGED];
         let marked = engine.field_id().filter(|id| {
             let place = engine.view().any_field(*id);
             let off = place.is_none_or(|at| engine.view().fields[at].off);
@@ -1353,6 +1459,13 @@ impl Battery {
 
     /// A field is to have this value.
     fn saved(&mut self, id: FieldId, value: &Value) -> Vec<Act> {
+        if (is_own(id) || id == WARN) && self.is_saving(id) {
+            // It stays in the hand. A field that waits (`Field::wait`) would do the same,
+            // but the engine keeps that as it was when the field was opened.
+            let why = self.words.say("Still saving · Enter again soon");
+            let said = self.say(why, Tone::Why);
+            return vec![Act::Put(id, value.clone()), Act::Edit(id, true), said];
+        }
         self.open = None;
         self.held = None;
         if is_own(id) {
@@ -1384,6 +1497,17 @@ impl Battery {
         }
     }
 
+    /// Is an earlier value of this field, or of one that is saved with it, on its way?
+    pub(crate) fn is_saving(&self, id: FieldId) -> bool {
+        self.model.is_busy(match id {
+            ON_BATTERY | PLUGGED => Kind::Idle,
+            LOW | CRITICAL => Kind::Levels,
+            RESERVE_AT | WARN => Kind::Reserve,
+            LIMITS => Kind::Battery,
+            _ => return false,
+        })
+    }
+
     /// What a value asks for. What only changes the view is changed at once.
     fn wanted(&mut self, id: FieldId, value: &Value) -> Option<Asked> {
         let model = &mut self.model;
@@ -1405,9 +1529,7 @@ impl Battery {
             (LOW_ON, Value::Switch(on)) => level(&|it| it.low.on = *on),
             (CRITICAL_ON, Value::Switch(on)) => level(&|it| it.critical.on = *on),
             (LOW_DOES, Value::Pick(Some(to))) => level(&|it| it.low.does = does_at(to.0)),
-            (CRITICAL_DOES, Value::Pick(Some(to))) => {
-                level(&|it| it.critical.does = does_at(to.0))
-            }
+            (CRITICAL_DOES, Value::Pick(Some(to))) => level(&|it| it.critical.does = does_at(to.0)),
             (RESERVE_ON, Value::Switch(on)) => match (reserve?, *on) {
                 (now, on) if now.on == on => None,
                 (_, true) => Some(Asked::First),
@@ -1479,7 +1601,11 @@ impl Battery {
             Some(_) if first => {}
             Some(Held::Line(_)) if vessel::is_beside(at.0) => self.model.put_back(),
             Some(Held::Line(off)) => {
-                self.model.drag_line(vessel::charge_at(at.1, off));
+                self.model.drag_line(vessel::charge_at(
+                    at.1,
+                    off,
+                    vessel::unit_in(self.high.get()),
+                ));
             }
             Some(Held::Handle(_)) if Lane::is_beside(at.1) => self.model.put_back(),
             Some(Held::Handle(off)) => {
@@ -1509,7 +1635,7 @@ impl Battery {
                 self.model.hold_idle(plugged, hand);
                 Held::Handle(at.0 - x)
             }
-            _ => match taken(&self.model, id, at) {
+            _ => match taken(&self.model, id, at, self.high.get()) {
                 Some(Taken::Number(line)) => {
                     // A press on a number opens it for typing.
                     self.model.hold_line(line);
@@ -1539,12 +1665,12 @@ impl Battery {
     /// What is under a place of a picture.
     fn under(&self, id: FieldId, at: (f32, f32)) -> Option<Pointed> {
         match id {
-            MOMENT if history::is_on(at.1) => {
+            MOMENT if history::is_on(self.voice(), at.1) => {
                 let place = history::place_at(self.voice(), &DARK, at)?;
                 Some(Pointed::Moment(place))
             }
             APPS => match self.model.sums() {
-                Sums::Known(sum) => energy::at(at.1, sum.rows).map(Pointed::App),
+                Sums::Known(sum) => energy::at(at.1, sum.rows, self.high.get()).map(Pointed::App),
                 _ => None,
             },
             _ => None,
@@ -1600,11 +1726,6 @@ enum Asked {
     View,
 }
 
-/// A label for words that are said already.
-fn w_keep(words: &mut Words, text: String) -> Label {
-    words.keep(text)
-}
-
 /// The key of a picture, if it is one.
 fn move_key(key: Key) -> Option<Move> {
     Some(match key {
@@ -1632,11 +1753,12 @@ impl Host for Battery {
         self.chosen = (self.home() == MAIN).then_some(self.model.row);
         self.rows = Self::shown(&self.make_rows());
         let view = self.see(state);
-        self.drawn = Drawn::of(&view);
+        self.drawn = Drawn::of(&view, &self.words);
         view
     }
 
     fn hear(&mut self, engine: &Engine, effect: &Effect) -> Vec<Act> {
+        self.look_at(engine);
         match effect {
             Effect::Row(id) => {
                 let row = row_of(*id);
@@ -1662,10 +1784,14 @@ impl Host for Battery {
                     && ![PREFS, CALIBRATE, RESERVE].contains(now)
                     && engine.edit().is_none() =>
             {
-                (self.open, self.held) = (None, None);
-                self.model.let_go();
                 let mut acts = vec![Act::Forget];
-                acts.extend(self.redrawn());
+                let numbers = [MOMENT, APPS, LIMITS, LOW, CRITICAL, RESERVE_AT];
+                let all = numbers.into_iter().chain([ON_BATTERY, PLUGGED]);
+                acts.extend(
+                    all.filter(|id| self.holds(*id))
+                        .last()
+                        .map(|id| self.lets_go(id)),
+                );
                 return acts;
             }
             Effect::Command { id, .. } => return self.run(*id, engine),
@@ -1689,20 +1815,24 @@ impl Host for Battery {
             Effect::Discarded(id) | Effect::DraftLost(id) => {
                 (self.open, self.held) = (None, None);
                 if is_own(*id) {
-                    self.model.let_go();
-                    if engine.selected() != Some(row_id(self.model.row)) {
-                        // Another row was pressed: its own drawing comes next.
-                        return Vec::new();
-                    }
-                    return self.redrawn();
+                    return vec![self.lets_go(*id)];
                 }
             }
+            Effect::Changed(_, Value::Own(value)) if *value == LET_GO => return self.redrawn(),
+            // Enter on a number that cannot be: it stays in the hand, and the line says why.
+            Effect::Invalid(id) if is_own(*id) => return vec![Act::Edit(*id, true)],
             Effect::OwnKey { key, shift, .. } => {
                 if let Some(key) = move_key(*key)
                     && self.model.key(key, *shift)
                 {
+                    // What is in the hand is said instead of whatever stands in the line.
                     let mut acts = vec![Act::KeyUsed];
                     acts.extend(self.redrawn());
+                    let typed = matches!(key, Move::Digit(_) | Move::Back);
+                    if let Some(draft) = self.voice().draft().filter(|_| typed) {
+                        let said = Said::Own(self.words.keep(draft));
+                        acts.push(Act::Say(said, Tone::Plain, Some(1)));
+                    }
                     return acts;
                 }
             }
@@ -1721,4 +1851,3 @@ impl Host for Battery {
         Vec::new()
     }
 }
-

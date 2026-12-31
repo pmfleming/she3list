@@ -8,8 +8,8 @@ use battery_core::charge::STILL;
 use battery_core::clock::{HOUR, MINUTE};
 use battery_core::seam::{
     App, Ask, Battery, Block, Can, Does, Hold, Idle, Level, Levels, Lid, Limits, Mode, Modes, News,
-    Outlook, Pack, PackId, Period, Phase, Point, Reply, Reserve, Rest, Sleep, Span, Sure,
-    Told, Tune, Tunes, Used, Want,
+    Outlook, Pack, PackId, Period, Phase, Point, Reply, Reserve, Rest, Sleep, Span, Sure, Told,
+    Tune, Tunes, Used, Want,
 };
 use kit_core::desk::words::letters;
 
@@ -624,7 +624,10 @@ fn runs(text: &str, full: i64) -> Vec<Vec<(f64, f64, i64)>> {
     let runs: Vec<Vec<Vec<f64>>> = runs.collect();
     if runs.iter().flatten().all(|it| it.len() == 3) {
         let exact = |it: &Vec<f64>| (it[0], it[1], it[2] as i64);
-        return runs.iter().map(|run| run.iter().map(exact).collect()).collect();
+        return runs
+            .iter()
+            .map(|run| run.iter().map(exact).collect())
+            .collect();
     }
     let corners = |run: &Vec<Vec<f64>>| run.iter().map(|it| (it[0], it[1])).collect();
     walked(&runs.iter().map(corners).collect::<Vec<_>>(), full)

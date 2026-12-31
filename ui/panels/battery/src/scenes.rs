@@ -110,7 +110,12 @@ const ALL: [Scene; 53] = [
     ("confirmhib", BATTERY, Sheet::Levels, "reserve=4:60:off"),
     ("energy", BATTERY, Sheet::Used, ""),
     ("health", BATTERY, Sheet::Health, ""),
-    ("twohealth", BATTERY, Sheet::Health, "two=24100/26000/19800/26000"),
+    (
+        "twohealth",
+        BATTERY,
+        Sheet::Health,
+        "two=24100/26000/19800/26000",
+    ),
     (
         "modelow",
         BALANCED,
@@ -143,7 +148,12 @@ const ALL: [Scene; 53] = [
     ("nosleep", SUSPENDS, Sheet::First, "no-idle"),
     ("unsure", SUSPENDS, Sheet::First, ""),
     ("two", BATTERY, Sheet::Levels, "two=24100/26000/19800/26000"),
-    ("twohistory", BATTERY, Sheet::First, "two=24100/26000/19800/26000"),
+    (
+        "twohistory",
+        BATTERY,
+        Sheet::First,
+        "two=24100/26000/19800/26000",
+    ),
     (
         "once",
         BATTERY,
@@ -172,7 +182,12 @@ const ALL: [Scene; 53] = [
     ("nohistory", BATTERY, Sheet::First, "past="),
     ("noenergy", BATTERY, Sheet::Used, "no-energy"),
     ("adding", BATTERY, Sheet::Used, "adding"),
-    ("held", BALANCED, Sheet::First, "mode=balanced held=performance"),
+    (
+        "held",
+        BALANCED,
+        Sheet::First,
+        "mode=balanced held=performance",
+    ),
     ("nomode", PERFORMANCE, Sheet::First, "no-modes"),
     (
         "switchfailed",
@@ -188,7 +203,12 @@ const ALL: [Scene; 53] = [
     ),
     ("rights", HIBERNATES, Sheet::First, "asks"),
     ("timersfailed", SUSPENDS, Sheet::First, ""),
-    ("nobattery", SUSPENDS, Sheet::First, "no-battery idle=20+40/45+75"),
+    (
+        "nobattery",
+        SUSPENDS,
+        Sheet::First,
+        "no-battery idle=20+40/45+75",
+    ),
     ("prefs", BATTERY, Sheet::First, "no-idle"),
     ("messages", BATTERY, Sheet::First, ""),
     ("refreshing", BATTERY, Sheet::First, ""),
@@ -238,13 +258,13 @@ fn build(scene: &str, instead: Instead, cx: &mut Context<View>) -> View {
     let news = [news(0), news(0)].concat();
     let later = news.clone();
     let mut view = crate::battery(Box::new(source), instead, cx);
-    crate::tell(&mut view, told, cx);
-    give(&mut view, news, cx);
     if scene == "down" {
         crate::tell(&mut view, News::Down, cx);
         view.act(Act::Fold(false), cx);
         return view;
     }
+    crate::tell(&mut view, told, cx);
+    give(&mut view, news, cx);
     if scene == "shut" {
         return view;
     }
@@ -285,7 +305,11 @@ fn give(view: &mut View, news: Vec<News>, cx: &mut Context<View>) {
 /// What the owner has done to get there.
 fn goes_on(view: &mut View, scene: &str, words: &Words, cx: &mut Context<View>) {
     // The two numbers that are asked for.
-    let own = if scene == "timersfailed" { "10 and 35" } else { "70 and 80" };
+    let own = if scene == "timersfailed" {
+        "10 and 35"
+    } else {
+        "70 and 80"
+    };
     let own: Vec<u32> = (words.say(own).split(" and "))
         .filter_map(|it| it.parse().ok())
         .collect();
