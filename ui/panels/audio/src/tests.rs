@@ -146,12 +146,6 @@ impl Desk {
             self.app.run_until_parked();
             left -= step;
         }
-        // What is due stays ahead. Otherwise the panel would wake without an end.
-        self.app.read(|cx| {
-            let view = self.view.read(cx);
-            let due = view.panel().due();
-            assert!(due.is_none_or(|due| due > view.now(cx)), "still due");
-        });
         self.check("waiting");
         self
     }
@@ -350,6 +344,13 @@ impl Desk {
 
     /// The record, the engine and the screen say the same.
     fn check(&mut self, step: &str) {
+        // What is due stays ahead. Otherwise the panel would wake without an end, or say
+        // at once that an answer did not come.
+        self.app.read(|cx| {
+            let view = self.view.read(cx);
+            let due = view.panel().due();
+            assert!(due.is_none_or(|due| due > view.now(cx)), "{step}: still due");
+        });
         let wrong = self.look(|it| {
             let (engine, panel) = (it.engine(), it.panel());
             let model = &panel.model;
@@ -606,6 +607,18 @@ fn the_hand_pulls_the_level() {
     assert_eq!(desk.levels().last(), Some(&50));
     desk.lets_go(LEVEL, to);
     assert_eq!((desk.open_field(), desk.level(SPEAKER)), (None, Some(50)));
+}
+
+#[test]
+fn a_press_after_a_long_rest_waits_for_its_answer() {
+    let mut desk = Desk::open();
+    desk.keys("right").wait(6000);
+    desk.daemon.borrow_mut().reply = None;
+    let to = desk.wave(50);
+    desk.press(LEVEL, to).wait(4500);
+    assert_eq!((desk.levels(), desk.says()), (vec![50], "Asking for 50%".into()));
+    desk.wait(600);
+    assert!(desk.says().contains("onfirmed"), "{}", desk.says());
 }
 
 #[test]

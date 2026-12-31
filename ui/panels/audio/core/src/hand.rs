@@ -8,7 +8,7 @@
 use crate::level::{FAR, STEP, louder, quieter, settable, shorter, typed};
 use crate::model::{ANSWER_MS, Doing, Model, SHOW_MS, UnsureLevel};
 use crate::news::Turn;
-use crate::seam::{Kind, Reply, ThingId, Want};
+use crate::seam::{Kind, Now, Reply, ThingId, Want};
 use crate::show::{Why, Word};
 
 /// The pointer has to be so near to a wave when it takes hold.
@@ -428,7 +428,13 @@ impl Model {
     }
 
     /// A key while the level is in the hand.
-    pub fn level_key(&mut self, key: LevelKey, turn: &mut Turn) {
+    pub fn level_key(&mut self, now: Now, key: LevelKey) -> Turn {
+        let mut turn = self.pass(now);
+        self.press(key, &mut turn);
+        turn
+    }
+
+    fn press(&mut self, key: LevelKey, turn: &mut Turn) {
         let Some(hand) = self.hand else {
             return;
         };
@@ -467,21 +473,36 @@ impl Model {
         }
     }
 
-    /// The pointer takes hold of the fan. `false` if there is nothing to hold there.
-    pub fn grab(&mut self, touch: Option<Touch>, turn: &mut Turn) -> bool {
+    /// Does the pointer hold the level?
+    pub fn is_pulled(&self) -> bool {
+        match &self.hand {
+            Some(hand) => hand.beside.is_some(),
+            None => false,
+        }
+    }
+
+    /// The pointer takes hold of the fan, if there is something to hold there: see
+    /// [`Model::is_pulled`].
+    pub fn grab(&mut self, now: Now, touch: Option<Touch>) -> Turn {
+        let mut turn = self.pass(now);
         let (Some(hand), Some(touch)) = (self.hand, touch) else {
-            return false;
+            return turn;
         };
+        let hand = Hand {
+            beside: None,
+            ..hand
+        };
+        self.hand = Some(hand);
         if touch.off > NEAR {
-            return false;
+            return turn;
         }
         if !self.whole {
             turn.say(Word::Why(Why::OnlySteps));
-            return false;
+            return turn;
         }
         if self.is_hushed(hand.id) {
             turn.say(Word::Why(Why::MutedJustNow));
-            return false;
+            return turn;
         }
         let gap = (touch.level as i64).saturating_sub(hand.level as i64);
         let beside = if gap < BESIDE && gap > BESIDE.saturating_neg() {
@@ -494,18 +515,19 @@ impl Model {
             ..hand
         });
         if beside == 0 {
-            self.move_to(touch.level, turn);
+            self.move_to(touch.level, &mut turn);
         }
-        true
+        turn
     }
 
     /// The pointer moves, and holds the level.
-    pub fn drag(&mut self, touch: Option<Touch>, turn: &mut Turn) {
+    pub fn drag(&mut self, now: Now, touch: Option<Touch>) -> Turn {
+        let mut turn = self.pass(now);
         let Some(hand) = self.hand else {
-            return;
+            return turn;
         };
         let Some(beside) = hand.beside else {
-            return;
+            return turn;
         };
         let level = match touch {
             Some(touch) if touch.off <= AWAY => {
@@ -515,12 +537,19 @@ impl Model {
             _ => hand.was,
         };
         if settable(level) != hand.level {
-            self.move_to(level, turn);
+            self.move_to(level, &mut turn);
         }
+        turn
     }
 
     /// The hand is empty, and what it did is kept.
-    pub fn keep(&mut self, turn: &mut Turn) {
+    pub fn keep(&mut self, now: Now) -> Turn {
+        let mut turn = self.pass(now);
+        self.let_go(&mut turn);
+        turn
+    }
+
+    fn let_go(&mut self, turn: &mut Turn) {
         let Some(hand) = self.hand.take() else {
             return;
         };
@@ -561,7 +590,14 @@ impl Model {
     }
 
     /// The hand is empty, and what was there before comes back.
-    pub fn give_back(&mut self, turn: &mut Turn) {
+    pub fn give_back(&mut self, now: Now) -> Turn {
+        let mut turn = self.pass(now);
+        self.bring_back(&mut turn);
+        turn
+    }
+
+    /// The same, on the way to something else.
+    pub(crate) fn bring_back(&mut self, turn: &mut Turn) {
         let Some(hand) = self.hand.take() else {
             return;
         };
@@ -600,7 +636,7 @@ impl Model {
         }
         if let Some(hand) = &self.hand {
             if hand.id == id {
-                self.level_key(LevelKey::Step { up, far: false }, turn);
+                self.press(LevelKey::Step { up, far: false }, turn);
                 return;
             }
         }

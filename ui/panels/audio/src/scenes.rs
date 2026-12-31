@@ -1,7 +1,6 @@
 //! The states that the design draws, each with devices and programs made up for it.
 
 use audio_core::hand::LevelKey;
-use audio_core::news::Turn;
 use audio_core::seam::{News, ThingId};
 use audio_core::wish::{Walk, Wish};
 use frame::PanelView;
@@ -207,8 +206,9 @@ fn build(scene: &str, instead: Instead, cx: &mut Context<View>) -> View {
             // From 85% to 60%.
             for far in [true, false] {
                 let down = LevelKey::Step { up: false, far };
-                let mut turn = Turn::nothing();
-                view.panel_mut().model.level_key(down, &mut turn);
+                let panel = view.panel_mut();
+                let now = panel.now();
+                panel.model.level_key(now, down);
             }
             again(&mut view, cx);
         }

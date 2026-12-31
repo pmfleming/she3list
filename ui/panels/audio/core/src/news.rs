@@ -736,12 +736,12 @@ impl Model {
     }
 
     /// Another thing is chosen. Nothing stays in the hand.
-    pub fn choose(&mut self, id: ThingId) -> Turn {
-        let mut turn = Turn::nothing();
+    pub fn choose(&mut self, now: Now, id: ThingId) -> Turn {
+        let mut turn = self.pass(now);
         if is(self.chosen, id) || self.thing(id).is_none() {
             return turn;
         }
-        self.give_back(&mut turn);
+        self.bring_back(&mut turn);
         self.choose_quietly(Some(id));
         turn
     }
@@ -759,7 +759,7 @@ impl Model {
     /// The panel opens: with the output in use.
     pub fn open(&mut self, now: Now) -> Turn {
         let mut turn = self.pass(now);
-        self.give_back(&mut turn);
+        self.bring_back(&mut turn);
         let first = match (self.first(), self.things.get(0)) {
             (Some(id), _) => Some(id),
             (None, Some(thing)) => Some(thing.id),

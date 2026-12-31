@@ -161,7 +161,7 @@ pub fn id_of(m: &Model, name: &str) -> ThingId {
 
 pub fn choose(m: &mut Model, name: &str) {
     let id = id_of(m, name);
-    m.choose(id);
+    m.choose(m.now, id);
 }
 
 pub fn names(m: &Model) -> Vec<String> {
@@ -194,9 +194,7 @@ pub fn tell(m: &mut Model, ms: u64, state: State) -> Turn {
 
 /// A key while the level is in the hand.
 pub fn key(m: &mut Model, key: LevelKey) -> Turn {
-    let mut turn = Turn::nothing();
-    m.level_key(key, &mut turn);
-    turn
+    m.level_key(m.now, key)
 }
 
 pub fn up() -> LevelKey {
@@ -214,15 +212,11 @@ pub fn down() -> LevelKey {
 }
 
 pub fn keep(m: &mut Model) -> Turn {
-    let mut turn = Turn::nothing();
-    m.keep(&mut turn);
-    turn
+    m.keep(m.now)
 }
 
 pub fn give_back(m: &mut Model) -> Turn {
-    let mut turn = Turn::nothing();
-    m.give_back(&mut turn);
-    turn
+    m.give_back(m.now)
 }
 
 pub fn on(level: u32) -> Option<Touch> {

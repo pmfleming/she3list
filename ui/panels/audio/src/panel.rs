@@ -261,7 +261,7 @@ impl Audio {
     }
 
     /// Now, by both clocks.
-    fn now(&self) -> Now {
+    pub(crate) fn now(&self) -> Now {
         Now {
             ms: self.ms,
             utc: self.source.utc(self.ms),
@@ -823,11 +823,19 @@ impl Audio {
 
     // ---- What happens ----
 
-    /// Sends what is asked.
-    fn send(&mut self, turn: &mut Turn) {
-        for ask in std::mem::take(&mut turn.asks) {
+    /// Sends what is asked, and keeps what is said. Gives back the last of that.
+    fn sends(&mut self, turn: Turn) -> Option<(String, Tone)> {
+        let mut last = None;
+        let said = self.voice().turn(&turn);
+        for (word, (text, tone)) in turn.says.iter().zip(said) {
+            self.note(&text, tone);
+            // That one is a state of its own.
+            last = (!matches!(word, Word::Gone)).then_some((text, tone));
+        }
+        for ask in turn.asks {
             self.source.ask(self.ms, ask);
         }
+        last
     }
 
     /// What is under way, by the numbers of the requests.
@@ -866,13 +874,11 @@ impl Audio {
     /// the bottom.
     fn does(&mut self, turns: Vec<Turn>) -> Option<Act> {
         let mut last = None;
-        for mut turn in turns {
-            self.send(&mut turn);
-            let said = self.voice().turn(&turn);
-            for (word, (text, tone)) in turn.says.iter().zip(said) {
-                self.note(&text, tone);
-                // That one is a state of its own.
-                last = (!matches!(word, Word::Gone)).then_some((text, tone));
+        for turn in turns {
+            let is_quiet = turn.says.is_empty();
+            let said = self.sends(turn);
+            if !is_quiet {
+                last = said;
             }
         }
         let mut says = last.map(|(text, tone)| {
@@ -1154,11 +1160,7 @@ impl Audio {
         let now = self.now();
         let turn = match id {
             ROUTE => self.model.send_aim(now),
-            LEVEL => {
-                let mut turn = Turn::nothing();
-                self.model.keep(&mut turn);
-                turn
-            }
+            LEVEL => self.model.keep(now),
             _ => {
                 let look = self.model.look.take();
                 match (self.pull.take().filter(|it| it.moved), look) {
@@ -1173,7 +1175,7 @@ impl Audio {
                         return acts;
                     }
                     (None, Some(id)) => {
-                        let turn = self.model.choose(id);
+                        let turn = self.model.choose(now, id);
                         self.begin_window();
                         turn
                     }
@@ -1188,9 +1190,7 @@ impl Audio {
     fn empties(&mut self) -> Turn {
         (self.pull, self.press) = (None, None);
         (self.model.aim, self.model.look) = (None, None);
-        let mut turn = Turn::nothing();
-        self.model.give_back(&mut turn);
-        turn
+        self.model.give_back(self.now())
     }
 
     /// The hand is on a picture.
@@ -1219,10 +1219,13 @@ impl Audio {
             level,
             off: off.round() as u32,
         });
-        let mut turn = Turn::nothing();
-        if !first {
-            self.model.drag(touch, &mut turn);
-        } else if self.model.grab(touch, &mut turn) {
+        let now = self.now();
+        let turn = if first {
+            self.model.grab(now, touch)
+        } else {
+            self.model.drag(now, touch)
+        };
+        if first && self.model.is_pulled() {
             self.press = Some(Press::Live);
         }
         self.after(vec![turn])
@@ -1306,7 +1309,7 @@ impl Audio {
     fn key(&mut self, field: FieldId, key: Key, shift: bool) -> Vec<Act> {
         let mut turn = Turn::nothing();
         match (field, walk_key(key), level_key(key, shift)) {
-            (LEVEL, _, Some(key)) => self.model.level_key(key, &mut turn),
+            (LEVEL, _, Some(key)) => turn = self.model.level_key(self.now(), key),
             (PLAYS, Some(by), _) => self.model.move_look(by),
             (ROUTE, Some(by), _) => self.model.move_aim(by),
             _ => return Vec::new(),
@@ -1413,8 +1416,8 @@ impl Host for Audio {
         self.query = string(engine.search().0).trim().into();
         match effect {
             Effect::Row(RowId(id)) => {
-                let mut turn = self.model.choose(ThingId(*id));
-                self.send(&mut turn);
+                let turn = self.model.choose(self.now(), ThingId(*id));
+                self.sends(turn);
             }
             // The settings were left another way than back: what waited behind them is
             // over.
@@ -1435,10 +1438,10 @@ impl Host for Audio {
             Effect::Editing(id) => return self.opened(*id),
             Effect::Discarded(id @ (LEVEL | PLAYS | ROUTE)) => {
                 self.open = None;
-                let mut turn = self.empties();
+                let turn = self.empties();
                 if engine.selected() != self.model.chosen.map(|it| RowId(it.0)) {
                     // Another row was pressed: its own drawing comes next.
-                    self.send(&mut turn);
+                    self.sends(turn);
                     return Vec::new();
                 }
                 return self.later(*id, turn);
@@ -1448,8 +1451,8 @@ impl Host for Audio {
                 return self.redrawn();
             }
             Effect::DraftLost(LEVEL | PLAYS | ROUTE) => {
-                let mut turn = self.empties();
-                self.send(&mut turn);
+                let turn = self.empties();
+                self.sends(turn);
             }
             Effect::OwnKey { field, key, shift } => return self.key(*field, *key, *shift),
             Effect::Dragged { field, grip, first } => return self.dragged(*field, *grip, *first),

@@ -262,25 +262,21 @@ fn run(m: &mut Model, now: Now, event: &Event, told: &mut State, last: &Option<A
         }
         _ => {}
     }
-    let mut turn = m.pass(now);
     match event {
         Event::Choose(n) => {
             if let Some(id) = some(m, *n) {
-                let more = m.choose(id);
-                turn.asks.extend(more.asks);
+                return m.choose(now, id);
             }
         }
         // As the panel does it: only what can be moved is taken.
         Event::Take if m.why(Wish::Level).is_none() => {
             m.take();
         }
-        Event::Key(key) => m.level_key(*key, &mut turn),
-        Event::Grab(touch) => {
-            m.grab(*touch, &mut turn);
-        }
-        Event::Drag(touch) => m.drag(*touch, &mut turn),
-        Event::Keep => m.keep(&mut turn),
-        Event::GiveBack => m.give_back(&mut turn),
+        Event::Key(key) => return m.level_key(now, *key),
+        Event::Grab(touch) => return m.grab(now, *touch),
+        Event::Drag(touch) => return m.drag(now, *touch),
+        Event::Keep => return m.keep(now),
+        Event::GiveBack => return m.give_back(now),
         Event::Aim(by) => {
             m.take_aim();
             m.move_aim(*by);
@@ -288,7 +284,7 @@ fn run(m: &mut Model, now: Now, event: &Event, told: &mut State, last: &Option<A
         Event::Look(by) => m.move_look(*by),
         _ => {}
     }
-    turn
+    m.pass(now)
 }
 
 /// What must be true at any moment.

@@ -215,7 +215,7 @@ fn the_hand_lets_go_when_its_thing_goes() {
     let sent = key(&mut m, up());
     done(&mut m, 2, &sent);
     let id = id_of(&m, "Screen");
-    let turn = m.choose(id);
+    let turn = m.choose(at(3), id);
     assert_eq!((level_of(&turn), m.hand), (60, None));
 }
 
@@ -224,28 +224,28 @@ fn the_hand_lets_go_when_its_thing_goes() {
 fn taking_hold_beside_the_level_does_not_move_it() {
     let mut m = panel();
     m.take();
-    let mut turn = Turn::nothing();
-    assert!(m.grab(on(64), &mut turn));
-    assert_eq!((m.hand.unwrap().level, &turn), (60, &Turn::nothing()));
+    let turn = m.grab(at(1), on(64));
+    assert!(m.is_pulled());
+    assert_eq!((m.hand.unwrap().level, turn), (60, Turn::nothing()));
     // It moves with the hand from there on.
-    m.drag(on(74), &mut turn);
+    let turn = m.drag(at(2), on(74));
     assert_eq!(level_of(&turn), 70);
     // Pulled away, it is what it was; and back.
     let far = Some(Touch { level: 90, off: 60 });
-    m.drag(far, &mut turn);
+    m.drag(at(3), far);
     assert_eq!(m.hand.unwrap().level, 60);
-    m.drag(on(84), &mut turn);
+    m.drag(at(4), on(84));
     assert_eq!(m.hand.unwrap().level, 80);
 
     // Far from the level the hand takes it at once; beside every wave it holds nothing.
     let mut m = panel();
     m.take();
-    let mut turn = Turn::nothing();
     let beside = Some(Touch { level: 20, off: 12 });
-    assert!(!m.grab(beside, &mut turn));
-    m.drag(on(20), &mut turn);
-    assert_eq!(turn, Turn::nothing());
-    assert!(m.grab(on(20), &mut turn));
+    assert_eq!(m.grab(at(1), beside), Turn::nothing());
+    assert!(!m.is_pulled());
+    assert_eq!(m.drag(at(2), on(20)), Turn::nothing());
+    let turn = m.grab(at(3), on(20));
+    assert!(m.is_pulled());
     assert_eq!(level_of(&turn), 20);
 }
 
@@ -639,6 +639,51 @@ fn nothing_is_under_way_for_ever() {
             assert_eq!(m.due(), None);
         }
     }
+}
+
+/// `audio.ask.end`: an answer is waited for from the moment of the request, however long
+/// nothing happened before.
+#[test]
+fn the_hand_has_all_the_time_there_is() {
+    let asked = |m: &Model| m.waits[0].until;
+    let held = || {
+        let mut m = panel();
+        m.take();
+        m
+    };
+    let late = at(60_000);
+    let until = late.ms + ANSWER_MS;
+    let mut m = held();
+    m.level_key(late, down());
+    assert_eq!(asked(&m), until);
+    let mut m = held();
+    m.grab(late, on(20));
+    assert_eq!(asked(&m), until);
+    let mut m = held();
+    m.grab(at(1), on(60));
+    m.drag(late, on(20));
+    assert_eq!(asked(&m), until);
+    let mut m = held();
+    key(&mut m, LevelKey::Digit(7));
+    m.keep(late);
+    assert_eq!(asked(&m), until);
+    // What is given back too, by Escape or by another row.
+    for by_a_row in [false, true] {
+        let mut m = held();
+        let sent = key(&mut m, down());
+        done(&mut m, 1, &sent);
+        tell(&mut m, 2, with(room(), "Box", |it| it.level = Some(55)));
+        match by_a_row {
+            true => m.choose(late, id_of(&m, "Web")),
+            false => m.give_back(late),
+        };
+        assert_eq!(asked(&m), until);
+    }
+    // And nothing counts as just muted for ever.
+    let mut m = panel();
+    m.take();
+    tell(&mut m, 100, with(room(), "Box", |it| it.muted = Some(true)));
+    assert_eq!(level_of(&m.level_key(late, down())), 55);
 }
 
 /// `audio.ask.doubt`
