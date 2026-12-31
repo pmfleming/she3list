@@ -255,6 +255,9 @@ pub struct Model {
     pub show_short: bool,
     /// Words are looked for, which finds short sounds too.
     pub searching: bool,
+    /// Who was chosen when the search ended. It stays in the list while it is chosen,
+    /// even if it is a short sound and those are hidden.
+    pub found: Option<PlayerId>,
     /// The number of the last player.
     pub last_player: u32,
     /// The number of the last request.
@@ -387,6 +390,7 @@ impl Model {
             rules,
             show_short,
             searching: false,
+            found: None,
             last_player: 0,
             last_ask: 0,
             last_begun: 0,
@@ -455,9 +459,21 @@ impl Model {
         }
     }
 
-    /// Does the list show it? What is chosen and closed stays, whatever it is.
+    /// Does the list show it? What is chosen stays, whatever it is, if it was closed
+    /// or found by a search.
     pub fn is_shown(&self, p: &Player) -> bool {
-        self.show_short || self.searching || !self.is_short(p) || (p.closed && self.is_chosen(p.id))
+        if self.show_short || self.searching || !self.is_short(p) {
+            return true;
+        }
+        self.is_chosen(p.id) && (p.closed || self.is_found(p.id))
+    }
+
+    /// Is it what the last search has found?
+    fn is_found(&self, id: PlayerId) -> bool {
+        match self.found {
+            Some(found) => found == id,
+            None => false,
+        }
     }
 
     /// Is it the chosen one?

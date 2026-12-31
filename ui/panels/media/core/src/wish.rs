@@ -18,6 +18,7 @@ impl Model {
     pub fn open(&mut self, now: u64) -> Turn {
         let turn = self.pass(now);
         self.searching = false;
+        self.found = None;
         self.aim = None;
         self.drop_closed(false);
         self.sort();
@@ -38,6 +39,9 @@ impl Model {
 
     /// Words are looked for, or no longer.
     pub fn search(&mut self, searching: bool) {
+        if self.searching && !searching {
+            self.found = self.chosen;
+        }
         self.searching = searching;
         self.choose_one_that_is_shown();
     }
@@ -288,6 +292,7 @@ impl Model {
             }
             Wish::ShowShort(show) => {
                 self.show_short = show;
+                self.found = None;
                 self.choose_one_that_is_shown();
                 turn.say(Some(Word::ShowsShort(show)));
             }

@@ -165,11 +165,46 @@ fn media_list_chosen() {
     assert_eq!(m.chosen, None);
     assert_eq!(m.stage(), Stage::Hidden(1));
     assert_eq!(m.main(), Main::Settings);
-    // A search finds it.
+    // A search finds it, and then it can be seen.
     m.search(true);
     assert!(m.is_chosen(id(&m, "a")));
     m.search(false);
-    assert_eq!(m.chosen, None);
+    assert!(m.is_chosen(id(&m, "a")));
+    assert_eq!(m.stage(), Stage::Players);
+}
+
+#[test]
+fn media_short_found() {
+    let music = told("b", "Dune Radio", false, 0);
+    let mut m = open(vec![music, chime("a", false, 0)], Some("b"));
+    m.wish(0, Wish::ShowShort(false));
+    assert!(!m.is_shown(player(&m, "a")));
+    m.search(true);
+    m.choose(id(&m, "a"));
+    m.search(false);
+    assert!(m.is_chosen(id(&m, "a")));
+    assert!(m.is_shown(player(&m, "a")));
+    m.choose(id(&m, "b"));
+    assert!(!m.is_shown(player(&m, "a")));
+    // Hiding them once more hides also the one that was found.
+    m.search(true);
+    m.choose(id(&m, "a"));
+    m.search(false);
+    m.wish(0, Wish::ShowShort(false));
+    assert!(m.is_chosen(id(&m, "b")));
+}
+
+#[test]
+fn what_has_ended_has_ended_also_when_the_service_is_silent() {
+    let mut one = told("a", "Gravel Road", false, 1000);
+    one.place = Some(Spot {
+        at: 200_000,
+        seen: 1000,
+    });
+    let mut m = open(vec![one], None);
+    assert_eq!(m.stand(player(&m, "a")), Stand::Ended);
+    m.hear(2000, &News::Silent(1000));
+    assert_eq!(m.stand(player(&m, "a")), Stand::Ended);
 }
 
 #[test]
