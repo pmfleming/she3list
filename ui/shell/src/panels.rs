@@ -142,12 +142,12 @@ impl Panels {
             sign: Sign::Vol,
         };
         let (gear, player) = (cx.new(sample::gear), cx.new(media::pretend));
-        let (sky, mixer) = (cx.new(time_weather::pretend), cx.new(audio::pretend));
+        let (sky, waves) = (cx.new(time_weather::pretend), cx.new(audio::pretend));
         let all = [
             one(0, sample, gear, |_, _| {}, heard, cx),
             one(1, media, player, media::opened, heard, cx),
             one(2, time_weather, sky, time_weather::opened, heard, cx),
-            one(3, sound, mixer, audio::opened, heard, cx),
+            one(3, sound, waves, audio::opened, heard, cx),
         ];
         // As many as there are names.
         let all: [_; NAMES.len()] = all;
