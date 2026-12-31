@@ -161,12 +161,13 @@ def BarTells (e : core.engine.Engine) (id : core.ids.FieldId) (label : core.ids.
   (∃ w, e.word = some w ∧ (TellsOf label w.say ∨ ∃ l, w.left = some l ∧ l.field = id)) ∨
   (∃ say tone, e.later = some (say, tone) ∧ TellsOf label say)
 
-/-- The draft `v` of the field `id` called `label` is not lost in silence: it is still open, or kept, or
-shown as refused, or the step told the panel of it, or the bar tells of it. -/
+/-- The draft `v` of the field `id` called `label` is not lost in silence: it is still open or kept,
+and has that value, or it is shown as refused, or the step told the panel of it, or the bar tells of it. -/
 def Accounted (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value)
     (es : List core.input.Effect) (e : core.engine.Engine) : Prop :=
-  (e.edit ≠ none ∧ core.engine.focus.Engine.field_id e = ok (some id)) ∨
-  (∃ c, SetAside e c ∧ c.field = id) ∨
+  (e.edit ≠ none ∧ ∃ k f, e.field = some k ∧ e.view.fields.val[k.val]? = some f ∧ f.id = id ∧
+    core.field.Control.value f.control = ok v) ∨
+  (∃ c, SetAside e c ∧ c.field = id ∧ c.draft = v) ∨
   (∃ f ∈ e.view.fields.val, f.id = id ∧ f.good ≠ none ∧ core.field.Control.value f.control = ok v) ∨
   (∃ w, .Save id w ∈ es) ∨ .Invalid id ∈ es ∨ .DraftLost id ∈ es ∨ (∃ w, w ≠ v ∧ .Changed id w ∈ es) ∨
   BarTells e id label

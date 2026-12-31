@@ -74,7 +74,7 @@ A test can show that a promise is false; it cannot show that it is true. The tes
 
 ## Three promises the engine once broke
 
-Decided by the owner on 31 December 2026 and built the same day: the engine changed, and it now keeps all three. Their sentences stayed as they were. The original `kit.js` still breaks them; see "Where the engine departs from `kit.js`" in `ENGINE.md`.
+Decided by the owner on 31 December 2026 and built the same day: the engine changed, and it now keeps all three. Their sentences stayed as they were then; those of `kit.draft.not_lost` and `kit.focus.in_sight` have since been written out more fully, and `kit.draft.not_lost` now also says that an open or waiting draft keeps its value. The original `kit.js` still breaks them; see "Where the engine departs from `kit.js`" in `ENGINE.md`.
 
 | Contract | What the engine does now |
 |---|---|
@@ -86,6 +86,7 @@ Decided by the owner on 31 December 2026 and built the same day: the engine chan
 
 - **That the marker stays in sight whatever the panel does.** A panel can fold its page or open a field nobody sees (question 10 in `ENGINE.md`).
 - **That every lost draft is told to the user.** The original loses some without a word (questions 1, 2, 3, 14, 19, 20). The crate follows it on the screen, so the promise only says that the panel is told: `DraftLost` names the field whenever neither the screen nor the bar shows what became of a draft or of a refused value. If the owner decides that the user must see a word each time, `kit.draft.not_lost` becomes stronger by leaving out `DraftLost`.
+- **That a waiting draft still knows the saved value.** `kit.draft.not_lost` speaks of the value that was typed. The value that Escape brings back is the one from the moment the edit began, even if the field was saved with another one since.
 - **That a `Turn` always ends.** One step always does. But a panel may answer every drawing with another request, for ever.
 - **That two fields or two commands of one drawing have different names.** Decided by the owner on 31 December 2026: it stays a rule for panels. The contracts that need it say so, and in a build with debug assertions, as every test is, `desk::drive` stops at a drawing that breaks it.
 - **What a sentence looks like.** `desk::words` is outside the core.
@@ -93,7 +94,7 @@ Decided by the owner on 31 December 2026 and built the same day: the engine chan
 
 ## What the translator makes of the core
 
-The core was shaped to what Charon and Aeneas accept, as measured on this machine. On 31 December 2026 the whole core went through in one run of about six minutes: 20,858 lines of Lean, no errors.
+The core was shaped to what Charon and Aeneas accept, as measured on this machine. On 31 December 2026 the whole core went through in one run of about six minutes: 20,869 lines of Lean, no errors.
 
 ```
 charon cargo --preset=aeneas --start-from kit_core::core --dest-file k.llbc -- --no-default-features

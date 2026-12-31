@@ -255,7 +255,7 @@ module_contract! {
 
 module_contract! {
     id = "kit.draft.not_lost",
-    promise = "A changed draft is never lost in silence. After any input but one that throws it away on purpose, it is still open, waits behind something, is shown as refused, was saved, or the bar says or will say that nothing was changed, or the panel was told that it is lost.",
+    promise = "A changed draft is never lost in silence. After any input but one that throws it away on purpose, it is still open or waits behind something, in both cases with the value it had, or it is shown as refused, or the panel was told of a newer value of the field, or its field was saved, or the bar says or will say that nothing was changed, or the panel was told that it is lost.",
     statement = r#"
         ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
           (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value), Rest e → ¬ OnPurpose e i →
