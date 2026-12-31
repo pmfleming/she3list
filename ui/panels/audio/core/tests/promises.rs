@@ -605,6 +605,14 @@ fn a_microphone_that_is_told_again_stays_in_doubt() {
     tell(&mut m, 3, with(room(), "Desk", |it| it.muted = None));
     tell(&mut m, 4, room());
     assert_eq!((m.gate(id), m.is_open()), (Gate::Unsure, None));
+    // The same for one that was to be shut. That it is told as shut is no news either.
+    let open = || with(room(), "Desk", |it| it.muted = Some(false));
+    let mut m = panel_of(open());
+    let shut = m.wish(at(1), Wish::Gate);
+    m.hear(at(2), &answer(only(&shut).number, Reply::Unknown));
+    tell(&mut m, 3, with(room(), "Desk", |it| it.muted = None));
+    tell(&mut m, 4, room());
+    assert_eq!((m.gate(id), m.is_open()), (Gate::Unsure, None));
 }
 
 /// `audio.ask.doubt`: what the daemon tells first after it was gone may have been read
