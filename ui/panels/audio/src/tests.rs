@@ -1448,7 +1448,7 @@ fn play(quarter: u64) {
                 }
                 13 | 14 => news(&mut chance, &mut desk),
                 15 | 16 => {
-                    let field = *chance.of(&[LEVEL, PLAYS, ROUTE]);
+                    let field = *chance.of(&[LEVEL, PLAYS, PLAYS, ROUTE]);
                     if desk.bounds(&format!("track-{}", field.0)).is_none() {
                         continue;
                     }
@@ -1467,15 +1467,16 @@ fn play(quarter: u64) {
                     let left = picture::places(picture::About::Output)[1].1[0];
                     let tile = picture::heart(picture::About::Output) - left;
                     let tile = picture.origin + point(px(tile), px(from.1));
-                    if field == PLAYS && chance.below(2) == 0 {
+                    let over = field == PLAYS && chance.below(4) > 0;
+                    if over {
                         desk.drags((tile.x.into(), tile.y.into()));
                     }
                     // Meanwhile anything can happen.
                     for _ in 0..chance.below(4) {
                         desk.asked();
                         match chance.below(8) {
-                            0 | 1 => news(&mut chance, &mut desk),
-                            2 | 6 | 7 => strikes(&mut chance, &mut desk),
+                            0 => news(&mut chance, &mut desk),
+                            1 | 2 | 6 | 7 => strikes(&mut chance, &mut desk),
                             3 => {
                                 let by = *chance.of(&[60, 300, 1200, 5000]);
                                 println!("  wait {by}");
@@ -1491,9 +1492,11 @@ fn play(quarter: u64) {
                         }
                         let sent = |(_, want): &(String, Want)| matches!(want, Want::Send(_));
                         assert!(!desk.asked().iter().any(sent), "the hand still holds it");
-                        let to = (chance.below(1040) as f32, chance.below(815) as f32);
-                        println!("  on to {to:?}");
-                        desk.drags(to);
+                        if !over || chance.below(3) == 0 {
+                            let to = (chance.below(1040) as f32, chance.below(815) as f32);
+                            println!("  on to {to:?}");
+                            desk.drags(to);
+                        }
                     }
                     println!("  let go");
                     desk.drops((chance.below(1040) as f32, chance.below(815) as f32));
