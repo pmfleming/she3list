@@ -1,11 +1,11 @@
 [package]
 name = "shelllist-search"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
 rust-version.workspace = true
-license = "MIT"
+license.workspace = true
 description = "Shared fuzzy result ranking for Shelllist daemons"
-repository = "https://github.com/pmfleming/daemon-framework"
+repository.workspace = true
 
 [dependencies]
 fuzzy-matcher = "0.3"

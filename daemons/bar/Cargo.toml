@@ -2,11 +2,11 @@
 name = "bar-daemon"
 default-run = "bar-daemon"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.90"
-license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Independent desktop session daemons and command-line clients"
-repository = "https://github.com/pmfleming/bar-daemon"
+repository.workspace = true
 
 [[test]]
 name = "workspace_handoff"

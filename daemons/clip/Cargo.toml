@@ -1,11 +1,11 @@
 [package]
 name = "clip-daemon"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
-license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Clipboard policy and clip-api daemon for Shelllist"
-repository = "https://github.com/pmfleming/clip-daemon"
+repository.workspace = true
 
 [dependencies]
 anyhow = "1"

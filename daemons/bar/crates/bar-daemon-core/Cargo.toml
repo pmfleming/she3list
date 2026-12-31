@@ -1,11 +1,11 @@
 [package]
 name = "bar-daemon-core"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.90"
-license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Status, policy, and action daemon for a Quickshell desktop bar"
-repository = "https://github.com/pmfleming/bar-daemon"
+repository.workspace = true
 
 [[bin]]
 name = "agenda-turso-contract"

@@ -2,11 +2,11 @@
 name = "bt-daemon"
 default-run = "bt-daemon"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.95"
-license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Bluetooth policy and API daemon for Shelllist"
-repository = "https://github.com/pmfleming/bt-daemon"
+repository.workspace = true
 
 [dependencies]
 aes = "0.9"

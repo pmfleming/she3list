@@ -1,9 +1,9 @@
 [package]
 name = "shelllist-update-status"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.85"
-license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Versioned read-only update readiness contract for Shelllist"
 
 [dependencies]
