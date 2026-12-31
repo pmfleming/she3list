@@ -129,3 +129,23 @@ These are not for the owner to judge. They say that small parts behave as their 
 - **That a `Turn` always ends.** One step always does. But a panel may answer every drawing with another request, for ever.
 - **What a sentence looks like.** `desk::words` is outside the core.
 - **That a refusing panel is obeyed.** `Act::Put` and `Act::Set` may put a value into a field that the field itself calls wrong; then the bar says so.
+
+## What the translator makes of the core
+
+The core was shaped to what Charon and Aeneas accept, as measured on this machine. `@@RESULT@@`
+
+Rules the code keeps for this, so that nobody undoes them while tidying up:
+
+| Rule | Reason |
+|---|---|
+| The core derives only the `Clone`, `Copy` and `==` it uses itself. Everything else is derived for the feature `desk` only. | Deriving `==` for the large types made the translation take many times longer. |
+| No `Option == Option`, `Option::clone`, `Vec::pop`, `Vec::remove`, `first`, `saturating_mul`, `?`, `map`. `plain.rs` has them written out. | There is no Lean model for them. |
+| Texts are lists of code points, not `char` or `String`. | There is no model for comparing or copying a `char`, and letters outside ASCII are refused. |
+| No `let x = if … else …` or `match` while something is borrowed from `self`. The choice goes into a small method. | Aeneas stops with "Could not match the contexts". |
+| A loop that changes the engine calls one method and does nothing else to it, and its condition reads no part of the engine. | Otherwise the loop's result comes out as a long list of its parts, and the Lean does not compile. |
+| No long function with many exits one after another. | The work grows steeply with each. The key handler took over 11 GB before it was split. |
+| No method is called `done`. A `!flag` inside `Some` goes through `plain::opposite`. | The name clashes with one of Lean's; the negation comes out as a proposition. |
+
+Nothing in the core needs a model written by hand. One line without a model is left in the output, `!=` on two `bool`s. It comes along with `==` on `bool` and is called nowhere.
+
+For the proofs themselves: loops become `loop` in Lean, and each needs a reason why it ends. For the loops that count up to a length this is simple. `Engine::go_on` needs a measure on the list of things to do, and `Engine::until` one on the number of saves on their way, the message and the seconds left.
