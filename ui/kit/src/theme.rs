@@ -64,7 +64,7 @@ pub fn measure(text: &str, spec: TextSpec, width: u32, window: &Window) -> Pixel
     let run = TextRun {
         len: text.len(),
         font,
-        color: gpui::black(),
+        color: gpui::rgba(0).into(),
         background_color: None,
         underline: None,
         strikethrough: None,
