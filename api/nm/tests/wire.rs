@@ -295,17 +295,73 @@ fn the_words_are_the_frozen_ones() -> Result<(), WireError> {
         )*};
     }
     words!(events::Phase events::PromptRetired events::PersistenceOutcome params::ParameterKind params::LogLevel refusal::ErrorCode refusal::ErrorOperation refusal::ErrorSource registry::Stream registry::StreamDelivery replies::StartedStatus replies::CancelledKind replies::PortalChoice replies::WifiQrAuth replies::SecretAnswer replies::PersistenceStatus replies::DoneStatus model::NetworkManagerState model::DeviceState model::ActiveState model::VpnState model::ConnectivityState model::DeviceKind model::ConnectionKind model::WifiMode model::HealthSubject model::ConnectStatus model::AttemptStatus model::DisconnectStatus model::ActivateStatus model::DeactivateStatus model::VpnConnectStatus model::HotspotStartStatus model::HotspotStopStatus model::ShareStatus model::BandSelectionStatus);
-    // Without a list of all, every word is read and written again.
+    // Without a list of all, every word is read and written again, and the refusal of
+    // another word has to name the same ones.
     macro_rules! enums {
         ($($module:ident::$name:ident)*) => {$(
             let frozen = left.remove(stringify!($name)).expect(stringify!($name));
             let all: Vec<nm_api::$module::$name> = serde_json::from_str(frozen)?;
             assert_eq!(json!(all).to_string(), frozen, stringify!($name));
+            let refusal = serde_json::from_str::<nm_api::$module::$name>(r#""no word""#)
+                .expect_err("no word")
+                .to_string();
+            let named: Vec<_> = refusal.split('`').skip(3).step_by(2).collect();
+            assert_eq!(json!(named).to_string(), frozen, stringify!($name));
         )*};
     }
-    enums!(params::AddressFamily model::AuthKind model::ConnectEnginePath model::ConnectFailureReason model::ConnectPhase replies::ForgetStatus model::HealthSeverity model::HealthTransitionKind model::HotspotSecurity model::HotspotUnavailableReason model::NetworkSnapshotSource model::PromptKind model::ReasonCategory model::SecurityClass model::WepKeyType model::WifiBand);
+    enums!(params::AddressFamily params::PortalMode params::PortalOutcome model::AuthKind model::ConnectEnginePath model::ConnectFailureReason model::ConnectPhase replies::ForgetStatus model::HealthSeverity model::HealthTransitionKind model::HotspotSecurity model::HotspotUnavailableReason model::NetworkSnapshotSource model::PromptKind model::ReasonCategory model::SecurityClass model::WepKeyType model::WifiBand);
     assert!(left.is_empty(), "{left:?}");
     Ok(())
+}
+
+/// A type with nothing but words is in the frozen list, a new one too.
+#[test]
+fn no_type_of_words_is_left_out() {
+    let mut types = Vec::new();
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+    let mut folders = vec![std::path::PathBuf::from(source)];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let text = std::fs::read_to_string(path).unwrap();
+            types.extend(types_of_words(&text));
+        }
+    }
+    assert!(types.len() > 50, "only {} were found", types.len());
+    for name in types {
+        assert!(
+            FROZEN_WORDS.contains(&format!("words {name}\t")),
+            "{name} is not frozen"
+        );
+    }
+}
+
+/// The enums without data, and the types that the macro `words!` makes.
+fn types_of_words(source: &str) -> Vec<String> {
+    let name = |line: &str| line.split([' ', '{']).next().unwrap().to_owned();
+    let blocks = |start: &str| {
+        let ends = source.split(start).skip(1);
+        ends.map(|rest| rest.split("\n}").next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let is_word = |line: &&str| {
+        let word = line.trim().trim_end_matches(',');
+        word.starts_with("//") || word.starts_with('#') || word.chars().all(char::is_alphanumeric)
+    };
+    let enums = blocks("\npub enum ");
+    let enums = enums
+        .iter()
+        .filter(|it| it.lines().skip(1).all(|line| is_word(&line)));
+    let made = blocks("\nwords! {\n");
+    let made = made.iter().flat_map(|it| it.lines()).filter_map(|line| {
+        let line = line.strip_prefix("    ")?;
+        line.starts_with(char::is_uppercase).then_some(line)
+    });
+    enums.map(|it| name(it)).chain(made.map(name)).collect()
 }
 
 /// Passphrases, keys and pictures of them must not get into a log by way of `{:?}`.

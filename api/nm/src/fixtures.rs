@@ -19,6 +19,10 @@ pub fn frozen() -> impl Iterator<Item = (&'static str, &'static str)> {
 }
 
 /// The words for states and kinds, most of which no message above has, and the numbers of
-/// NetworkManager that they stand for. Printed by the daemon of before it had these types.
-/// `words <type>` has all words of a type, `codes` and `reasons` a list for each number.
+/// NetworkManager that they stand for. `words <type>` has all words of a type, `codes` and
+/// `reasons` a list for each number.
+///
+/// They are those of the daemon of before it had these types: printed by it, or taken from its
+/// source or from what it sent. Newer than that daemon is only what came with `daemon.logs`:
+/// the type `LogLevel`, and `logs` in `ParameterKind` and in `ErrorOperation`.
 pub const FROZEN_WORDS: &str = include_str!("../test_support/words-v2.txt");

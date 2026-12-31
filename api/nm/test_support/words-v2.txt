@@ -45,6 +45,8 @@ words HealthTransitionKind	["informational","progress","success","expected-lifec
 words HotspotSecurity	["wpa-psk","sae"]
 words HotspotUnavailableReason	["no-wifi-device","ap-mode-unsupported","wifi-disabled","device-busy"]
 words NetworkSnapshotSource	["cache","network-manager","scan"]
+words PortalMode	["automatic","manual"]
+words PortalOutcome	["opened","failed","uncertain"]
 words PromptKind	["none","password","enterprise","unsupported"]
 words ReasonCategory	["none","user-requested","authentication","configuration","hardware","carrier","address-assignment","service","dependency","lifecycle","unknown"]
 words SecurityClass	["open","enhanced-open","legacy","personal","enterprise","unknown"]
