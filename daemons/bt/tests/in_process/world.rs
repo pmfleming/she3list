@@ -253,7 +253,8 @@ impl World {
         let since = Instant::now();
         loop {
             let (connections, files) = (self.connections().await, files());
-            if connections == baseline.connections && files == baseline.files {
+            // Before, one more may have been open for a moment.
+            if connections == baseline.connections && files <= baseline.files {
                 return;
             }
             assert!(

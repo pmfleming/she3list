@@ -91,6 +91,9 @@ impl Drop for Providers {
 pub struct BluezBackend {
     session: Session,
     discovery_tasks: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// The last search of each adapter that was told to end. BlueZ may not have said yet
+    /// that it has.
+    ended_discoveries: std::sync::Mutex<HashMap<String, JoinHandle<()>>>,
     changes: broadcast::Sender<()>,
     identities: Arc<DeviceIdentityRegistry>,
     device_cache: Mutex<HashMap<String, snapshot::CachedDevice>>,
@@ -170,6 +173,7 @@ impl BluezBackend {
         Ok(Self {
             session,
             discovery_tasks: Mutex::new(HashMap::new()),
+            ended_discoveries: Default::default(),
             changes,
             identities,
             device_cache: Mutex::new(HashMap::new()),
@@ -549,9 +553,9 @@ impl BluezBackend {
 
     /// Returns when BlueZ has ended them.
     async fn end_discoveries(&self) {
-        let searches = std::mem::take(&mut *self.discovery_tasks.lock().await);
+        self.stop_discovery(None).await;
+        let searches = std::mem::take(&mut *self.ended_discoveries());
         for (name, search) in searches {
-            search.abort();
             let _ = search.await;
             if let Ok(adapter) = self.session.adapter(&name) {
                 // Sends nothing, but waits for the end of the last search. Without that
@@ -561,25 +565,23 @@ impl BluezBackend {
         }
     }
 
+    fn ended_discoveries(&self) -> std::sync::MutexGuard<'_, HashMap<String, JoinHandle<()>>> {
+        self.ended_discoveries
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+    }
+
     async fn stop_discovery(&self, adapter_name: Option<&str>) {
         let mut tasks = self.discovery_tasks.lock().await;
-        let stopped = if let Some(name) = adapter_name {
-            tasks
-                .remove(name)
-                .map(|task| {
-                    task.abort();
-                    true
-                })
-                .unwrap_or(false)
+        let stopped: HashMap<_, _> = if let Some(name) = adapter_name {
+            tasks.remove_entry(name).into_iter().collect()
         } else {
-            let stopped = !tasks.is_empty();
-            for (_, task) in tasks.drain() {
-                task.abort();
-            }
-            stopped
+            std::mem::take(&mut *tasks)
         };
         drop(tasks);
-        if stopped {
+        if !stopped.is_empty() {
+            stopped.values().for_each(JoinHandle::abort);
+            self.ended_discoveries().extend(stopped);
             let changes = self.changes.clone();
             self.tasks.spawn("bluetooth-cache-expiry", async move {
                 tokio::time::sleep(CACHE_TTL).await;

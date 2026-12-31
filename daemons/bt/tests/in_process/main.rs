@@ -277,6 +277,28 @@ fn a_search_has_ended_when_the_daemon_has() {
     });
 }
 
+/// The same if the caller has ended the search, and BlueZ has not yet said so.
+#[test]
+fn a_search_that_was_just_ended_has_ended_too() {
+    alone(
+        "a_search_that_was_just_ended_has_ended_too",
+        async |world| {
+            let mut daemon = Daemon::start(&world).await;
+            let search = ScanParams::Start {
+                adapter_key: Some(daemon.study()),
+                timeout_ms: 60_000,
+            };
+            ask::<Scan>(&mut daemon.caller, &search).await.unwrap();
+            world.radio.held.hold("StopDiscovery");
+            let end = ScanParams::Stop { request_id: None };
+            ask::<Scan>(&mut daemon.caller, &end).await.unwrap();
+            world.is_held("StopDiscovery").await;
+            world.radio.held.answer_later("StopDiscovery");
+            daemon.stop(&world).await;
+        },
+    );
+}
+
 /// The daemon stops, and BlueZ is slow with what a caller on the socket leaves behind. By
 /// then nobody on the bus is answered any more, and the caller does not hold up the stop.
 #[test]
@@ -355,8 +377,11 @@ fn what_bluez_does_not_answer_does_not_hold_up_the_next_daemon() {
             tell(&mut daemon.caller, &request).await;
             world.is_held("Alias").await;
             let before = daemon.ended().await;
-            // What bluer has asked for and still waits for.
-            let slow = ["tasks have outlived the stop of bt-daemon left=7 most=2"];
+            // The second one is what bluer has asked for and still waits for.
+            let slow = [
+                "BlueZ did not answer",
+                "tasks have outlived the stop of bt-daemon left=7 most=2",
+            ];
             world.only_that_was_broken_off(&before, &slow).await;
 
             world.radio.held.forget();
