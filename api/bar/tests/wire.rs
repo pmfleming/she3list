@@ -3,11 +3,11 @@
 //! These tests run with the feature `preserve_order` of `serde_json`, as a build beside
 //! GPUI has it; see `Cargo.toml`. In `bar-daemon-core`,
 //! `src/daemon/subscriptions/wire_text.rs` compares the same text without the feature.
-use std::sync::LazyLock;
+use std::{any::TypeId, sync::LazyLock};
 
 use bar_api::{
-    API, Call, ClientMessage, ClientRequest, Component, Publication, ServerMessage, Snapshot,
-    State, WireError, activity, displays,
+    API, Call, ClientMessage, ClientRequest, Component, NoParams, Publication, ServerMessage,
+    Snapshot, State, WireError, activity, displays,
     events::{self, Event},
     fixtures::FROZEN_TEXT,
     method_entry, methods, notifications,
@@ -130,6 +130,8 @@ where
 /// What the tests do with a method, whatever its types are.
 struct Method {
     name: &'static str,
+    /// Such a method ignores what it is sent.
+    takes_nothing: fn() -> bool,
     call: fn(&str) -> Result<Value, WireError>,
     /// Reads a reply as its type and writes it again.
     reply: fn(&str) -> Result<Value, WireError>,
@@ -139,6 +141,9 @@ macro_rules! typed {
     ($($module:ident :: $method:ident),+ $(,)?) => {
         const TYPED: &[Method] = &[$(Method {
             name: $module::$method::NAME,
+            takes_nothing: || {
+                TypeId::of::<<$module::$method as Call>::Params>() == TypeId::of::<NoParams>()
+            },
             call: call::<$module::$method>,
             reply: |text| {
                 read_result::<$module::$method>(API, text)
@@ -294,8 +299,6 @@ fn refused(method: &str, reason: &str) -> bool {
 /// Whether nothing of `part` was lost. What was left out may be written out.
 fn contains(whole: &Value, part: &Value) -> bool {
     match (whole, part) {
-        // What a method without parameters is sent, it ignores.
-        (whole, _) if *whole == json!({}) => true,
         (Value::Object(whole), Value::Object(part)) => part
             .iter()
             .all(|(key, part)| whole.get(key).is_some_and(|whole| contains(whole, part))),
@@ -323,7 +326,16 @@ fn every_request_is_read_and_written() {
             // From a form, see `a_form_may_send_what_it_has`.
             continue;
         }
+        if (method.takes_nothing)() {
+            assert_eq!(written, json!({}), "{}", it.name);
+            continue;
+        }
         let request: Value = serde_json::from_str(it.text).unwrap();
+        if request.is_null() {
+            // `bar.snapshot` also takes this for no parameters.
+            assert_eq!(written, json!({}), "{}", it.name);
+            continue;
+        }
         assert!(contains(&written, &request), "{}: {written}", it.name);
     }
 }
