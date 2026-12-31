@@ -105,11 +105,11 @@
 //!
 //! | To the daemon | |
 //! |---|---|
-//! | [`params::ConnectTargetParams`] | `password`, and those of [`model::EnterpriseAuth`] in the target |
+//! | [`params::ConnectTargetParams`] | `password`, and those of [`model::EnterpriseAuth`], in `enterprise` or in the target |
 //! | [`params::SecretProvideParams`] | `password`, `values` |
 //! | [`params::HotspotStartParams`] | `passphrase` |
 //! | the update of `wifi.profile.operation` | `password`, `secrets` |
-//! | `wifi.qr.parse`, `wifi.qr.connect` | `payload`, the text of a code with the passphrase in it |
+//! | `wifi.qr.parse`, `wifi.qr.render`, `wifi.qr.connect` | `payload`, the text of a code with the passphrase in it |
 //!
 //! | To the caller | |
 //! |---|---|
@@ -117,12 +117,23 @@
 //! | the same with `share`, `wifi.qr.render` | `password`, and the code as text and as picture |
 //! | `hotspot.start`, its event `succeeded`, `hotspot.status` | `passphrase`, and the code to join |
 //!
-//! These types have no `Display`, and either no `Debug` or one that prints only their name. The parameters are not in the text of a request that is printed either. They are
-//! **not cleared in memory** when dropped; the daemon does not do that anywhere.
+//! These types have no `Display`, and either no `Debug` or one that prints only their name.
+//! The parameters are not in the text of a request that is printed either. Nothing clears
+//! them from memory after use.
 //!
-//! One hole remains, from `serde_json`: a refusal of a secret with the wrong type repeats
-//! it (``invalid type: integer `12345678`, expected a string``). It goes only to the caller
-//! that sent it. Send secrets as strings, and do not log refusals.
+//! **No refusal repeats a secret.** An error of `serde_json` quotes the value that it could not
+//! use. These types are read so that theirs names the field, the kind of what was sent and
+//! what was expected:
+//!
+//! ```text
+//! `enterprise`: `pin`: invalid type: integer, expected a string at line 3 column 13
+//! ```
+//!
+//! That is so for every field that the type does not name as one without a secret, for a text
+//! or a number in the place of the whole object, and for each item of a list. What is known
+//! to be no secret is still quoted, such as the `channel` of a hotspot. A caller that cannot
+//! read a reply with a secret gets such an error too. A new type with a secret goes into
+//! `quiet!`, in `src/quiet.rs`.
 //!
 //! # Changing a message
 //!

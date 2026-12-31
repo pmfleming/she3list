@@ -196,6 +196,7 @@ pub struct WifiQr {
 /// A QR code as a picture. The payload, the picture and the password are **secrets**: they
 /// go from the daemon to the caller that sent the payload.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct QrImage {
     /// Always true; what cannot be shared is refused.
     pub shareable: bool,
@@ -205,7 +206,7 @@ pub struct QrImage {
     pub password: Option<String>,
 }
 
-quiet!(QrImage);
+quiet! { QrImage {} }
 
 /// A sign-in page that may be opened once, until it expires.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

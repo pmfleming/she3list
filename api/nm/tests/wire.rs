@@ -16,7 +16,6 @@ use nm_api::{
     replies::{Cancelled, QrImage, RequestStatus, Subscribed, success},
 };
 use serde_json::{Value, json};
-use shelllist_daemon_core::CallError;
 use std::collections::BTreeMap;
 
 /// Without this, the tests below would prove nothing about the order of the keys.
@@ -412,16 +411,4 @@ fn secrets_are_not_in_the_debug_text() -> Result<(), WireError> {
         assert!(!debug.contains(secret), "{debug}");
     }
     Ok(())
-}
-
-/// Known and not wanted: the text of a refusal, which `serde_json` makes, repeats a value of
-/// the wrong type. So a passphrase of digits that is sent as a number comes back to the caller
-/// that sent it. The wire is left as it is; do not log refusals.
-#[test]
-fn a_refusal_repeats_a_secret_that_is_not_a_string() {
-    let text = r#"{"payload":12345678}"#;
-    let Err(CallError::Params(refused)) = Request::decode_text("wifi.qr.parse", text) else {
-        panic!("accepted");
-    };
-    assert!(refused.to_string().contains("12345678"));
 }

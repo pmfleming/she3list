@@ -6,14 +6,14 @@
 //! was changed, `expecting` holds the old one.
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
     model::{
         EnterpriseAuth, HotspotSecurity, InterfaceName, NmObjectPath, WepKeyType, WifiBand,
         WifiConnectTarget, WifiProfileUpdate,
     },
-    quiet::quiet,
+    quiet::{Outside, quiet},
     words::words,
 };
 
@@ -70,7 +70,7 @@ pub struct StatisticsWatchParams {
 /// The passphrase is a **secret**: it goes from the caller to the daemon and from there
 /// to NetworkManager.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(remote = "Self", default, deny_unknown_fields)]
 pub struct HotspotStartParams {
     /// Without a name the daemon makes one up.
     pub ssid: Option<String>,
@@ -103,14 +103,14 @@ pub struct VpnConnectParams {
 /// The text of a scanned QR code. It is a **secret**, because the passphrase is in it; the
 /// daemon does not log it and names it in no refusal.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct QrPayloadParams {
     pub payload: String,
 }
 
 /// As [`QrPayloadParams`].
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct QrConnectParams {
     pub payload: String,
     /// `false` keeps the profile only until the connection ends.
@@ -161,7 +161,11 @@ pub struct ScanParams {
 /// one of the two. The password and those in `enterprise` are **secrets**: they go from
 /// the caller to the daemon and from there to NetworkManager.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, expecting = "struct DbusConnectTargetParams")]
+#[serde(
+    remote = "Self",
+    deny_unknown_fields,
+    expecting = "struct DbusConnectTargetParams"
+)]
 pub struct ConnectTargetParams {
     /// `false` keeps the profile only until the connection ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,7 +186,12 @@ pub struct ConnectTargetParams {
 
 /// What to do with the saved profile at `path`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "operation", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(
+    remote = "Self",
+    tag = "operation",
+    rename_all = "kebab-case",
+    deny_unknown_fields
+)]
 pub enum ProfileOperationParams {
     Details {
         path: NmObjectPath,
@@ -239,7 +248,7 @@ pub enum ProfileOperationParams {
 /// values are **secrets**: they go from the caller to the daemon and from there to
 /// NetworkManager. See [the crate](crate#prompts-for-secrets) on who may answer.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct SecretProvideParams {
     /// The `request_id` of the event.
     pub request_id: String,
@@ -261,13 +270,26 @@ fn save() -> bool {
     true
 }
 
-quiet!(
-    HotspotStartParams,
-    QrPayloadParams,
-    QrConnectParams,
-    ConnectTargetParams,
-    SecretProvideParams,
-);
+quiet! {
+    HotspotStartParams { "ssid", "security", "band", "channel", "hidden", "device" }
+    QrPayloadParams {}
+    QrConnectParams { "remember", "ifname" }
+    ConnectTargetParams { "remember", "key", "target", "wep_key_type", "enterprise_identity" }
+    SecretProvideParams { "request_id", "save", "cancel" }
+}
+
+/// A text or a number in the place of the whole object may be the object as text, with its
+/// secrets. The settings and the target in it are quiet themselves.
+impl<'de> Deserialize<'de> for ProfileOperationParams {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        Self::deserialize(Outside(from))
+    }
+}
+impl Serialize for ProfileOperationParams {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, to)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

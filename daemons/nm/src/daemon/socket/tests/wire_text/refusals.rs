@@ -378,6 +378,48 @@ const WRONG: &[(&str, &str, &str)] = &[
         r#"{"service_type":"_http._tcp","interface_index":-1}"#,
     ),
     ("operation.status", "wrong type", r#"{"request_id":7}"#),
+    // Of a secret only the field and the kind are said.
+    ("wifi.qr.parse", "a number", r#"{"payload":12345678}"#),
+    (
+        "wifi.qr.render",
+        "the code alone",
+        r#""WIFI:T:WPA;S:Example;P:synthetic;;""#,
+    ),
+    (
+        "wifi.connectTarget",
+        "login as a text",
+        r#"{"key":"ssid-hex:61","enterprise":"synthetic"}"#,
+    ),
+    (
+        "wifi.connectTarget",
+        "pin in the target",
+        "{\"target\":{\"ssid\":\"a\",\n  \"enterprise\":{\"pin\":1234}}}",
+    ),
+    (
+        "wifi.connectTarget",
+        "target as a text",
+        r#"{"target":"synthetic"}"#,
+    ),
+    (
+        "wifi.profile.operation",
+        "secrets as a text",
+        r#"{"operation":"update","path":"/a","settings":{"secrets":"synthetic"}}"#,
+    ),
+    (
+        "wifi.profile.operation",
+        "settings as a text",
+        r#"{"operation":"update","path":"/a","settings":"synthetic"}"#,
+    ),
+    (
+        "wifi.secret.provide",
+        "values as a text",
+        r#"{"request_id":"a","values":"synthetic"}"#,
+    ),
+    (
+        "wifi.secret.provide",
+        "one place off",
+        r#"["a", "synthetic", true]"#,
+    ),
 ];
 
 /// Accepted without parameters, and then something happens that takes time: see [`starts`].

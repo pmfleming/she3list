@@ -212,6 +212,7 @@ pub struct HotspotStatus {
 }
 
 #[derive(Clone, Serialize, PartialEq, Deserialize)]
+#[serde(remote = "Self")]
 pub struct HotspotShare {
     pub ssid: String,
     pub auth_type: Cow<'static, str>,
@@ -220,6 +221,7 @@ pub struct HotspotShare {
 }
 
 #[derive(Clone, Serialize, PartialEq, Deserialize)]
+#[serde(remote = "Self")]
 pub struct HotspotStartResult {
     pub status: HotspotStartStatus,
     pub message: String,
@@ -319,4 +321,7 @@ pub struct PrimaryConnectionIdentity {
     pub device_iface: Option<String>,
 }
 
-crate::quiet::quiet!(HotspotShare, HotspotStartResult);
+crate::quiet::quiet! {
+    HotspotShare {}
+    HotspotStartResult {}
+}

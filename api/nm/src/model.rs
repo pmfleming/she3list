@@ -297,6 +297,7 @@ pub enum WepKeyType {
 }
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
+#[serde(remote = "Self")]
 pub struct WifiSharePayload {
     pub status: ShareStatus,
     pub shareable: bool,
@@ -489,6 +490,7 @@ pub struct ProfileIpSettings {
 }
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
+#[serde(remote = "Self")]
 pub struct WifiProfileSecret {
     pub path: String,
     pub available: bool,
@@ -506,7 +508,7 @@ pub struct WifiProfileSecret {
 }
 
 #[derive(Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(remote = "Self", default, deny_unknown_fields)]
 pub struct WifiProfileUpdate {
     pub autoconnect: bool,
     pub metered: String,
@@ -744,7 +746,7 @@ impl NetworkCapabilities {
 }
 
 #[derive(Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(remote = "Self", default)]
 pub struct EnterpriseAuth {
     /// NetworkManager 802.1X EAP methods, e.g. ["peap"], ["ttls"], ["tls"], ["pwd"].
     pub eap: Vec<String>,
@@ -979,9 +981,9 @@ fn ssid_bytes_or_display<'a>(ssid_bytes: &'a [u8], display_ssid: &'a str) -> Cow
     }
 }
 
-crate::quiet::quiet!(
-    EnterpriseAuth,
-    WifiProfileSecret,
-    WifiProfileUpdate,
-    WifiSharePayload,
-);
+crate::quiet::quiet! {
+    EnterpriseAuth {}
+    WifiProfileSecret {}
+    WifiProfileUpdate { "autoconnect", "metered", "hidden", "mac_address_policy", "send_hostname", "ipv4", "ipv6", "expected_version", "advanced" }
+    WifiSharePayload {}
+}
