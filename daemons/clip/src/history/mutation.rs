@@ -248,6 +248,15 @@ impl HistoryBackend {
             // The history is as it was, so everything made from it stays too.
             Err(error) => return Err(error),
         };
+        // What was copied last is on the clipboard too. While recording is stopped, so that
+        // what somebody copies next is not taken for it. The primary selection is not touched,
+        // as the daemon neither records nor sets it.
+        if let Err(error) = self.selection.clear() {
+            left.push(format!(
+                "The clipboard could not be cleared, so what was copied last can still be \
+                 pasted, and is recorded again if the daemon starts with it there: {error}"
+            ));
+        }
         // These files have parts of the history too. What cannot be removed now is tried again
         // at the next start.
         let mut pictures = Vec::new();
@@ -278,7 +287,7 @@ impl HistoryBackend {
         }
         let message = match left {
             Some(_) => "The history is wiped, but not everything of it is gone",
-            None => "Clipboard history cleared",
+            None => "Clipboard history and clipboard cleared",
         };
         let mut result = crate::model::completed("wipe", message);
         result.warning = left;
@@ -599,16 +608,6 @@ mod tests {
         backend.store().unwrap().shutdown().unwrap();
     }
 
-    /// A clipboard that takes nothing, so that no test reaches the one of the desktop.
-    struct NoClipboard;
-    impl crate::selection::SelectionPublisher for NoClipboard {
-        fn publish(&self, _: &str, _: Vec<u8>) -> crate::backend::BackendResult<()> {
-            Err(super::operation_error("no clipboard here"))
-        }
-        fn publish_sensitive(&self, _: Vec<u8>, _: u16) -> crate::backend::BackendResult<()> {
-            Err(super::operation_error("no clipboard here"))
-        }
-    }
     fn picture(width: u32) -> Vec<u8> {
         let mut png = std::io::Cursor::new(Vec::new());
         // Noise, so that a wide one is a large content.
@@ -619,11 +618,11 @@ mod tests {
         image.write_to(&mut png, image::ImageFormat::Png).unwrap();
         png.into_inner()
     }
-    /// All folders in `directory`, recording, and with no way to a clipboard.
+    /// All folders in `directory`, and recording.
     fn made_up(directory: &std::path::Path) -> super::HistoryBackend {
         use crate::{Config, history_store::StorePolicy};
         let folder = |name| Some(directory.join(name));
-        let mut backend = super::HistoryBackend::open(&Config {
+        let backend = super::HistoryBackend::open(&Config {
             runtime_dir: folder("run"),
             history: folder("store/history.db"),
             cache_dir: folder("cache"),
@@ -631,8 +630,6 @@ mod tests {
             ..Config::default()
         })
         .unwrap();
-        backend.selection =
-            crate::selection::SelectionService::with_publisher(std::sync::Arc::new(NoClipboard));
         let admission = StorePolicy {
             admission: true,
             ..Default::default()

@@ -1,6 +1,15 @@
-use std::{fs::File, io::Read, path::Path, sync::Arc};
+use std::{
+    fs::File,
+    io::Read,
+    path::Path,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 
-use wl_clipboard_rs::copy::{ClipboardType, MimeSource, MimeType, Options, Seat, Source};
+use wl_clipboard_rs::{
+    copy::{self, ClipboardType, MimeSource, MimeType, Options, Seat, Source},
+    paste,
+};
 
 use crate::backend::{
     BackendError, BackendErrorKind, BackendResult, operation_error as selection_io_error,
@@ -25,12 +34,30 @@ pub trait SelectionPublisher: Send + Sync {
         let _ = uri_list;
         self.publish("x-special/gnome-copied-files", gnome_payload)
     }
+
+    /// Take the clipboard from whoever has it, so that nothing can be pasted.
+    fn clear(&self) -> BackendResult<()> {
+        Err(selection_io_error("Clearing the clipboard is unavailable"))
+    }
 }
 
 #[derive(Default)]
 pub struct WaylandSelectionPublisher;
 
 impl SelectionPublisher for WaylandSelectionPublisher {
+    fn clear(&self) -> BackendResult<()> {
+        // A compositor that does not answer must not keep the caller, which has more to do.
+        let (send, cleared) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("clear-selection".into())
+            .spawn(move || send.send(clear()))
+            .map_err(selection_io_error)?;
+        cleared
+            .recv_timeout(CLEARING)
+            .unwrap_or_else(|_| Err("the compositor does not answer".into()))
+            .map_err(selection_io_error)
+    }
+
     fn publish_sensitive(&self, bytes: Vec<u8>, seconds: u16) -> BackendResult<()> {
         secret::publish(bytes, seconds).map_err(selection_error)
     }
@@ -76,6 +103,24 @@ impl SelectionPublisher for WaylandSelectionPublisher {
     }
 }
 
+const CLEARING: Duration = Duration::from_secs(3);
+
+/// Data-control sets the selection of every seat to nothing, whichever program owns it. The
+/// compositor tells the owner, which then lets go of its bytes; also the daemon does.
+fn clear() -> Result<(), String> {
+    match copy::clear(ClipboardType::Regular, Seat::All) {
+        Ok(()) => {}
+        Err(copy::Error::NoSeats) => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    }
+    // The protocol has no answer to that, so look.
+    match paste::get_mime_types(paste::ClipboardType::Regular, paste::Seat::Unspecified) {
+        Err(paste::Error::ClipboardEmpty | paste::Error::NoSeats) => Ok(()),
+        Ok(_) => Err("there is something on it again".into()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 // Preserve the exact offer, but make UTF-8 plain text consumable by GTK and
 // other clients that request UTF8_STRING or text/plain;charset=utf-8.
 fn supports_text_aliases(mime: &str, bytes: &[u8]) -> bool {
@@ -96,8 +141,25 @@ pub struct SelectionService {
     publisher: Arc<dyn SelectionPublisher>,
 }
 
+/// Tests never reach the clipboard of whoever runs them.
+#[cfg(test)]
+struct Nowhere;
+#[cfg(test)]
+impl SelectionPublisher for Nowhere {
+    fn publish(&self, _: &str, _: Vec<u8>) -> BackendResult<()> {
+        Err(selection_error("a test has no clipboard".into()))
+    }
+    fn clear(&self) -> BackendResult<()> {
+        Ok(())
+    }
+}
+
 impl Default for SelectionService {
     fn default() -> Self {
+        #[cfg(test)]
+        if !crate::wayland_test_server::is_the_only_one() {
+            return Self::with_publisher(Arc::new(Nowhere));
+        }
         Self {
             publisher: Arc::new(WaylandSelectionPublisher),
         }
@@ -114,6 +176,10 @@ impl SelectionService {
         validate_mime(mime)?;
         validate_size(bytes.len() as u64, configured_limit)?;
         self.publisher.publish(mime, bytes)
+    }
+
+    pub fn clear(&self) -> BackendResult<()> {
+        self.publisher.clear()
     }
 
     pub fn publish_sensitive(&self, bytes: Vec<u8>, seconds: u16) -> BackendResult<()> {
@@ -252,6 +318,9 @@ fn selection_error(message: String) -> BackendError {
         format!("Could not own the Wayland clipboard selection: {message}"),
     )
 }
+
+#[cfg(test)]
+mod wipe_tests;
 
 #[cfg(test)]
 mod tests {
