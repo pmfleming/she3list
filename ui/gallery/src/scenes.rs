@@ -130,6 +130,8 @@ pub fn scenes() -> Vec<Scene> {
     let battery = battery::SCENES
         .into_iter()
         .map(|name| battery_state(name, Instead::new()));
+    let low = ["main", "care", "energy", "blocked", "twohealth", "critical"].map(battery_low);
+    let battery = battery.chain(low);
     let panels = states.chain(media).chain(time).chain(battery);
     parts.into_iter().chain(panels).collect()
 }
@@ -142,6 +144,14 @@ pub fn battery_state(name: &'static str, instead: Instead) -> Scene {
         build: Rc::new(move |_, cx| battery::open(name, instead.clone(), cx).into()),
         steps: Vec::new(),
     }
+}
+
+/// The same on a screen that is only 720 high: the picture gets smaller, not the controls.
+fn battery_low(name: &'static str) -> Scene {
+    let mut scene = battery_state(name, Instead::new());
+    scene.name = format!("low-battery-{name}").into();
+    scene.size.height = px(656.);
+    scene
 }
 
 /// A state of the Time and weather panel, as a scene.

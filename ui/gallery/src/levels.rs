@@ -205,7 +205,7 @@ pub fn levels(window: &mut Window, cx: &mut App) -> AnyElement {
     let off = |level: Level| Level { on: false, ..level };
     // The second one as on a low screen.
     let two = Vessel {
-        unit: unit_in(520.),
+        unit: unit_in(459.),
         charge: 88,
         limits: vec![
             asked(level(75., 42., Hue::Teal.rgba())),

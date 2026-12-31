@@ -149,7 +149,7 @@ mod tests {
             for row in 0..rows {
                 let (top, high) = row_at(row, rows, page);
                 // Two lines of a name, and what stands under them.
-                assert!(high >= 84.);
+                assert!(high >= 72.);
                 assert_eq!(at(top + 1., rows, page), Some(row));
                 assert_eq!(at(top + high - 1., rows, page), Some(row));
             }

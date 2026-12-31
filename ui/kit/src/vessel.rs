@@ -542,7 +542,7 @@ mod tests {
     /// `slider.value.back`
     #[test]
     fn a_charge_has_a_height_that_leads_back_to_it() {
-        for (percent, high) in (0..=100).flat_map(|it| [(it, 618.), (it, 520.)]) {
+        for (percent, high) in (0..=100).flat_map(|it| [(it, 618.), (it, 459.)]) {
             let unit = unit_in(high);
             let y = height(percent as f32, unit);
             assert_eq!(charge_at(y, 0., unit), percent);
@@ -569,7 +569,7 @@ mod tests {
         /// `slider.grips.apart`
         #[test]
         fn every_handle_can_be_taken_and_no_two_at_one_place(
-            levels in proptest::collection::vec(0u32..=100, 1..6), high in 520.0..618f32,
+            levels in proptest::collection::vec(0u32..=100, 1..6), high in 459.0..618f32,
         ) {
             let unit = unit_in(high);
             let levels: Vec<_> = levels.into_iter().map(|it| it as f32).collect();
@@ -590,7 +590,7 @@ mod tests {
             charge in 0u32..=100,
             mut limits in proptest::array::uniform2(0u32..=100),
             mut alarms in proptest::array::uniform3(0u32..=100),
-            high in 520.0..618f32,
+            high in 459.0..618f32,
         ) {
             let unit = unit_in(high);
             limits.sort_unstable();

@@ -732,13 +732,22 @@ fn with_two_packs_a_limit_goes_to_the_one_that_is_shown() {
 /// On a low screen the pictures are smaller, and every control is in sight.
 #[test]
 fn a_low_screen_shows_every_control() {
+    // The panel on a screen that is 720 high, one that is 768, and one that is 800.
+    for high in [656., 704., 736.] {
+        for change in ["blocked", "two=24100/26000/19800/26000"] {
+            every_control_is_seen(change, high);
+        }
+    }
+}
+
+fn every_control_is_seen(change: &str, high: f32) {
     let ways = ["right", "f7", "f8", "f9"];
     for (row, way) in (0..7).flat_map(|row| ways.map(|way| (row, way))) {
         if row > 0 && way != "right" {
             continue;
         }
-        let mut desk = Desk::with("blocked");
-        desk.resize(1040., 720.);
+        let mut desk = Desk::with(change);
+        desk.resize(1040., high);
         desk.click(&format!("row-{row}")).keys(way);
         desk.wait(400);
         let fields = desk.look(|it| {
@@ -1052,7 +1061,7 @@ fn play(quarter: u64) {
                     desk.pull(part, by);
                 }
                 17 => {
-                    let (wide, high) = *chance.of(&[(1040., 815.), (1040., 700.), (460., 815.)]);
+                    let (wide, high) = *chance.of(&[(1040., 815.), (1040., 656.), (460., 815.)]);
                     println!("  size {wide} {high}");
                     desk.resize(wide, high);
                 }

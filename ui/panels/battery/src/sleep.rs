@@ -20,7 +20,7 @@ use crate::said::{LIDS, Voice};
 const LID_HIGH: f32 = 106.;
 const WHO_HIGH: f32 = 72.;
 /// How high the tile of the lines is, with little room and with enough.
-const LINES_HIGH: (f32, f32) = (300., 416.);
+const LINES_HIGH: (f32, f32) = (257., 416.);
 
 /// Where everything is on the page: the tops of the parts, and the height of the first
 /// tile. On a low page the lines stand closer together.
@@ -45,10 +45,10 @@ fn places(high: f32, blocked: bool) -> Places {
     let at = |low: f32, usual: f32| low + (usual - low) * share;
     Places {
         lines,
-        on_battery: at(8., 38.),
-        same: at(128., 187.),
-        plugged: at(176., 264.),
-        alone: at(91., 151.),
+        on_battery: at(-4., 38.),
+        same: at(102., 187.),
+        plugged: at(141., 264.),
+        alone: at(69., 151.),
         lid: lines + GAP,
         who: lines + GAP + LID_HIGH + GAP,
     }
@@ -345,10 +345,13 @@ mod tests {
         #[test]
         fn the_parts_of_the_page_have_room(high in LOWEST..=HIGH, blocked: bool) {
             let it = places(high, blocked);
-            let lane = lane::SIZE.1;
-            prop_assert!(it.on_battery >= 0. && it.on_battery + lane <= it.same + 0.01);
-            prop_assert!(it.same + 46. <= it.plugged && it.plugged + lane <= it.lines);
-            prop_assert!(it.alone >= 0. && it.alone + lane <= it.lines);
+            // The picture of a line has some air over what is drawn, and under it. The
+            // switch between the two lines is 32 high, in the middle of 46.
+            let (over, under) = (10., 108.);
+            let switch = (it.same + 7., it.same + 39.);
+            prop_assert!(it.on_battery + over >= 0. && it.on_battery + under <= switch.0);
+            prop_assert!(switch.1 <= it.plugged && it.plugged + under <= it.lines);
+            prop_assert!(it.alone >= 0. && it.alone + under <= it.lines);
             let end = if blocked { it.who + WHO_HIGH } else { it.lid + LID_HIGH };
             prop_assert!(end <= high + 0.01, "{} of {}", end, high);
         }

@@ -10,8 +10,8 @@ pub const WIDE: f32 = 550.;
 /// How high it is when the panel has its usual size.
 pub const HIGH: f32 = 618.;
 /// On a low screen its pictures get smaller, down to this. A page scrolls only if there is
-/// less.
-pub const LOWEST: f32 = 520.;
+/// less. This is what a screen that is 720 high leaves it.
+pub const LOWEST: f32 = 459.;
 /// Between two tiles.
 pub const GAP: f32 = 12.;
 

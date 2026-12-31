@@ -10,7 +10,7 @@ use kit::chart::{Area, From, Letters, Mark, Paint, Pen, Wide};
 use kit::tokens::{Hue, Palette};
 use kit::vessel::{self, CRITICAL, Level, Stamp, Vessel, Zone as Part};
 
-use crate::board::{HIGH, Spot, WIDE, holds, tile, words};
+use crate::board::{Spot, WIDE, between, holds, tile, words};
 use crate::ids::{self, LIMITS, LOW, RESERVE_AT};
 use crate::said::Voice;
 use kit_core::core::ids::FieldId;
@@ -37,21 +37,36 @@ pub struct Rows {
 
 /// With one pack, or with several, on a page that is `high`.
 pub fn rows(several: bool, high: f32) -> Rows {
-    let all = usual_rows(several);
-    let at = |y: f32| y * high / HIGH;
+    let (low, all) = (LOW_ROWS, usual_rows(several));
+    let at = |of: fn(&Rows) -> f32| between(high, of(&low), of(&all));
     Rows {
-        pack: at(all.pack),
-        stop: at(all.stop),
-        resume: at(all.resume),
-        full: at(all.full),
-        low: at(all.low),
-        low_does: at(all.low_does),
-        critical: at(all.critical),
-        critical_does: at(all.critical_does),
-        reserve: at(all.reserve),
-        warn: at(all.warn),
+        pack: at(|it| it.pack),
+        stop: at(|it| it.stop),
+        resume: at(|it| it.resume),
+        full: at(|it| it.full),
+        low: at(|it| it.low),
+        low_does: at(|it| it.low_does),
+        critical: at(|it| it.critical),
+        critical_does: at(|it| it.critical_does),
+        reserve: at(|it| it.reserve),
+        warn: at(|it| it.warn),
     }
 }
+
+/// Where they are on the lowest page: only what lies between them is less there, for a hand
+/// needs as much room as ever.
+const LOW_ROWS: Rows = Rows {
+    pack: 22.,
+    stop: 62.,
+    resume: 102.,
+    full: 142.,
+    low: 190.,
+    low_does: 230.,
+    critical: 276.,
+    critical_does: 316.,
+    reserve: 364.,
+    warn: 412.,
+};
 
 fn usual_rows(several: bool) -> Rows {
     let one = Rows {
