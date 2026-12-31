@@ -1326,3 +1326,50 @@ async fn nobody_is_asked_before_that_is_written_down() {
         assert!(!note.exists());
     }
 }
+
+/// Somebody puts another file in the place of the database just when the store
+/// opens it: after the check, or when it is open already. Nobody may use the one
+/// that has gone, and the other one has not been checked, so it is looked at
+/// again. The copies from before are still there for the person.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_is_replaced_during_the_opening_is_not_used() {
+    let copies = Copies::AskEachTime;
+    for fault in [Fault::ReplaceBeforeOpening, Fault::ReplaceAfterOpening] {
+        for garbage in [true, false] {
+            let case = format!("{fault:?}, garbage {garbage}");
+            let root = tempfile::tempdir().unwrap();
+            with_secret(root.path(), Copies::Snapshots).await;
+            let store = start(root.path(), alpha(Copies::Snapshots));
+            ready(&store, "alpha").await;
+            store.snapshot().await.result.unwrap();
+            assert!(store.shutdown(SOON).await);
+            let main = main_file(root.path());
+            let other = root.path().join("she3list.alpha.db.other");
+            if garbage {
+                std::fs::write(&other, "not a database".repeat(1000)).unwrap();
+            } else {
+                // The engine opens this one without complaint.
+                std::fs::copy(&main, &other).unwrap();
+                damage_file(&other).unwrap();
+            }
+            let theirs = std::fs::read(&other).unwrap();
+
+            let faults = Faults::default();
+            faults.once(fault);
+            let store = Store::start(config(root.path()).with_faults(&faults), alpha(copies));
+            let namespace = store.namespace("alpha");
+            until("it is opened or a person is asked", || {
+                namespace.broken().is_some() || namespace.ready().is_ok()
+            })
+            .await;
+            let found = namespace
+                .broken()
+                .unwrap_or_else(|| panic!("{case}: ready"));
+            assert_eq!(found.problem, Problem::Damaged, "{case}");
+            assert!(found.offers(Request::RestoreSnapshot), "{case}");
+            assert!(std::fs::read(&main).unwrap() == theirs, "{case}");
+            let handle = choose(&store, "alpha", Request::RestoreSnapshot).await;
+            assert_eq!(bodies(&handle, "alpha").await.len(), 300, "{case}");
+        }
+    }
+}

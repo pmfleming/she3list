@@ -516,6 +516,7 @@ pub(crate) fn marked(layout: &Layout) -> bool {
 const UNFINISHED: &str = "a writer was killed; waiting until a process that has the database \
                           open has cleaned up after it";
 const READING: &str = "waiting until nobody reads the database";
+const REPLACED: &str = "another file took the place of the database while it was being opened";
 
 /// Whether there was a database once. Its engine is written down whenever it is
 /// opened, and nothing deletes that.
@@ -693,6 +694,8 @@ pub(crate) fn open(
         (check, problem, why) = (Check::Unclear, Problem::OtherEngine, unread);
     }
     let mut refusals = 0;
+    // Which file the check was about. No other one is opened.
+    let mut judged = None;
     let mut damage = on_damage(layout.copies);
     let ask = |problem, passing, why: String| NotOpened {
         finding: Some(Finding {
@@ -736,6 +739,7 @@ pub(crate) fn open(
         match action {
             Action::CheckFile => {
                 let started = Instant::now();
+                judged = Some(identity(&main)?);
                 match insist(|| check_main(layout, &config.faults)) {
                     Ok(()) if distrusted => {
                         (check, problem) = (Check::Unclear, Problem::Unclear);
@@ -769,10 +773,24 @@ pub(crate) fn open(
                     Some(together) => Some(together.quiet(config, layout, &stopping)?),
                     None => None,
                 };
+                // The others have checked the file, and notice if it goes.
+                let expected = match judged {
+                    Some(judged) if alone => judged,
+                    _ => identity(&main)?,
+                };
+                // The name may lead to another file by now. The one that was
+                // opened has gone then, and whatever is written into it too, and
+                // nobody has looked at the other.
+                let still_there = || match identity(&main) {
+                    Ok(file) if file == expected => Ok(()),
+                    _ => Err(EngineError::Other(REPLACED.into())),
+                };
                 let mut attempt = || {
                     engine::contained(|| config.faults.fail(Fault::OpenPanics))?;
+                    config.faults.replace(Fault::ReplaceBeforeOpening, &main)?;
                     let database = open_main(layout)?;
                     only.database = Some(database.trace());
+                    still_there()?;
                     if alone {
                         settle_in(layout, &database, version)?;
                         // The log is empty, whatever the last writer left.
@@ -783,6 +801,8 @@ pub(crate) fn open(
                     let connections = (0..CONNECTIONS)
                         .map(|_| database.connect())
                         .collect::<Result<Vec<_>, _>>()?;
+                    config.faults.replace(Fault::ReplaceAfterOpening, &main)?;
+                    still_there()?;
                     Ok((database, connections))
                 };
                 match insist(&mut attempt) {
@@ -807,10 +827,16 @@ pub(crate) fn open(
                         return Ok(Opened {
                             connections,
                             _database: database,
-                            file: identity(&main)?,
+                            // Not what the name leads to now: if that is another
+                            // one, the first tick notices.
+                            file: expected,
                             _session: session,
                             _only: only,
                         });
+                    }
+                    // Look at it from the beginning, and keep the question.
+                    Err(EngineError::Other(message)) if message == REPLACED => {
+                        return Err(NotOpened::new(Waiting::Opening, REPLACED));
                     }
                     Err(error) => match (session, error.alarm()) {
                         // The check has just found the file sound, so this

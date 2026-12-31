@@ -211,6 +211,14 @@ answer. The README has the types and an example. How it was decided:
   its name, `.unreadable-`, a number, and nothing or the ending of a side file. The path is
   compared as it is written, and no directory is read or emptied through a link. Anything else
   in a report is left alone, and the reason in the report names it.
+- **What was checked is what is opened.** The store notes which file it checks, and looks again
+  at the name after opening it, before anything is written, before copies from before are
+  deleted and before anybody can use it. If the name leads to another file by then, the store
+  closes the old one and begins again. Before, it noted the file only afterwards, and took one
+  that had come in between for the one it had open: the namespace was `Ready`, and what was
+  written went into a file without a name. While the database is in use the same comparison is
+  made every `poll`, 2 s by default. A write that is confirmed between a replacement and the
+  next comparison is lost with the file that was replaced.
 - **A handle does not outlive the database.** A `Ready` that a service has kept is refused once
   the database was gone, even if it is back. Otherwise a service that has not noticed writes
   what it remembers into a database that it has never read. The handle survives only what

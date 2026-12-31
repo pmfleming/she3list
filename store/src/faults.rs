@@ -13,6 +13,11 @@ pub enum Fault {
     CheckErrs,
     /// The engine panics while the file is opened for use.
     OpenPanics,
+    /// Another file, which the test has put beside the database with the ending
+    /// `.other`, takes its place after the check and before it is opened.
+    ReplaceBeforeOpening,
+    /// The same as soon as it is open.
+    ReplaceAfterOpening,
     /// Another process has the file while a namespace is being prepared.
     PrepareBusy,
     /// Damage is met while a namespace is being prepared.
@@ -122,6 +127,14 @@ impl Faults {
             Fault::PrepareBusy => EngineError::Busy,
             _ => EngineError::Other(message),
         })
+    }
+
+    /// Put the test's other file in the place of this one.
+    pub(crate) fn replace(&self, fault: Fault, path: &Path) -> io::Result<()> {
+        if self.strikes(fault) {
+            std::fs::rename(crate::files::beside(path, ".other"), path)?;
+        }
+        Ok(())
     }
 
     /// Overwrite the middle page of a file.
