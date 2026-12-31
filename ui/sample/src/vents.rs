@@ -2,6 +2,8 @@
 
 use frame::Looks;
 use frame::looks::{Block, CommandLook, FieldLook, HeadLook, Line, ListLook, PageLook};
+use frame::parts::*;
+use frame::words::{Instead, Words};
 use gpui::{
     AnyElement, App, Bounds, IntoElement as _, ParentElement as _, PathBuilder, Pixels,
     Styled as _, canvas, div, point, px,
@@ -22,10 +24,7 @@ use kit_core::core::view::{Bar, Goto, Homes, Look, Panel, Place, Shape, StateFac
 use kit_core::desk::Host;
 use kit_core::desk::words::{Texts, letters, string};
 
-use crate::Instead;
 use crate::ids::*;
-use crate::parts::*;
-use crate::words::Words;
 
 /// Where the curve has its points, in degrees.
 const DEGREES: [i64; 5] = [30, 45, 60, 75, 90];

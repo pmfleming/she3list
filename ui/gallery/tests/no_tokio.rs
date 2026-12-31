@@ -48,7 +48,7 @@ fn has_tokio(tree: &str) -> bool {
 #[test]
 fn no_crate_of_the_shell_has_tokio() {
     let packages = members("ui");
-    for known in ["shell", "gallery", "kit-core"] {
+    for known in ["shell", "gallery", "kit-core", "media", "media-core"] {
         assert!(packages.iter().any(|it| it == known), "{packages:?}");
     }
     for package in &packages {
@@ -60,12 +60,26 @@ fn no_crate_of_the_shell_has_tokio() {
     }
 }
 
-/// The engine depends on nothing at all, and GPUI least of all: that is why it can
-/// be proved.
+/// The engine has nothing in it but itself, and GPUI least of all: that is why it
+/// can be proved. The same goes for what a panel knows and decides. The macro of the
+/// contracts is allowed: it runs while compiling and leaves nothing in the crate.
 #[test]
-fn the_engine_stands_alone() {
-    let tree = tree(&["--edges=normal,build", "-p", "kit-core"]);
-    assert_eq!(tree.lines().count(), 1, "{tree}");
+fn the_cores_stand_alone() {
+    let mut cores = members("ui");
+    cores.retain(|it| it.ends_with("-core"));
+    for known in ["kit-core", "media-core"] {
+        assert!(cores.iter().any(|it| it == known), "{cores:?}");
+    }
+    for package in &cores {
+        let built_in = tree(&["--edges=normal,build,no-proc-macro", "-p", package]);
+        assert_eq!(built_in.lines().count(), 1, "{built_in}");
+        let direct = tree(&["--edges=normal,build", "--depth=1", "-p", package]);
+        let others = direct.lines().skip(1);
+        let others: Vec<_> = others
+            .filter(|it| !it.starts_with("tv-contract "))
+            .collect();
+        assert!(others.is_empty(), "{package} depends on {others:?}");
+    }
 }
 
 /// The check can see tokio where it is. And the daemons and the shell share one

@@ -39,9 +39,11 @@ Phosphor 2.1.1 and Iconoir 7.12.2.
 |---|---|
 | `arrow`, `cross`, `up`, `down`, `plus`, `minus` | The same lines as Lucide (ISC licence) and Tabler (MIT licence). They are two or three straight strokes each. |
 | `enter` | Drawn for this repository, under its licence. Roboto Flex has no such character. |
+| `playing` | `play`, filled. |
+| `back30`, `on30`, `bar`, `film`, `book`, `sound`, `blip`, `disc`, `aim`, `go`, `sound-to`, `dead`; the pictures `film`, `podcast`, `book` | Drawn for this repository for the Media panel, under its licence. They were not part of the comparison. |
 | All others | No copy of an icon in those six sets. The nearest ones show the same subject with other lines. |
 
-**Origin not established: every icon except those seven.** The likely origin is
+**Origin not established: every icon in the last line of the table.** The likely origin is
 that they were drawn for this design, because its rules ask for that, but no
 record says so. The owner should confirm it before the repository is published.
 Material Symbols was not compared: its icons are filled outlines, not strokes, so

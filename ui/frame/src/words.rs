@@ -1,17 +1,23 @@
-//! The panel's texts.
+//! The texts of a panel, which the engine knows by their labels.
+
+use std::collections::HashMap;
 
 use gpui::SharedString;
 use kit_core::core::ids::Label;
 
-use crate::Instead;
+/// Words that are said instead of the panel's own. A picture of the same panel in
+/// other words can be compared with it that way.
+pub type Instead = HashMap<String, String>;
 
 /// Every text the engine was given, by its label.
-pub(crate) struct Words {
+#[derive(Debug, Clone)]
+pub struct Words {
     texts: Vec<String>,
     instead: Instead,
 }
 
 impl Words {
+    /// None yet.
     pub fn new(instead: Instead) -> Self {
         Self {
             texts: vec![String::new()],

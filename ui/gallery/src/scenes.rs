@@ -26,6 +26,7 @@ use sample::Instead;
 
 use crate::demo::{self, Demo};
 use crate::parts::{choices, lines, numbers, questions, stand_ins, toasts};
+use crate::playing;
 
 type Build = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 
@@ -82,6 +83,10 @@ pub fn scenes() -> Vec<Scene> {
         scene("numbers", 620., 620., |_, cx| view(cx, numbers)),
         scene("choices", 620., 520., |_, cx| view(cx, choices)),
         scene("lines", 620., 520., |_, cx| view(cx, lines)),
+        scene("artwork", 1080., 880., |_, cx| view(cx, playing::artwork)),
+        scene("seeks", 590., 770., |_, cx| view(cx, playing::seeks)),
+        scene("clocks", 590., 790., |_, cx| view(cx, playing::clocks)),
+        scene("players", 453., 500., |_, cx| view(cx, playing::players)),
         scene("questions", 900., 470., |_, cx| view(cx, questions)),
         scene("toasts", 430., 420., |_, cx| view(cx, toasts)),
         scene("stand-ins", 1040., 815., |_, cx| view(cx, stand_ins)),
@@ -108,20 +113,39 @@ pub fn scenes() -> Vec<Scene> {
     let states = sample::SCENES
         .into_iter()
         .map(|name| state(name, Instead::new()));
-    parts.into_iter().chain(states).collect()
+    let media = media::SCENES
+        .into_iter()
+        .map(|name| media_state(name, Instead::new()));
+    parts.into_iter().chain(states).chain(media).collect()
 }
 
-/// A state of the sample panel, as a scene. `instead` has other words for it.
-pub fn state(name: &'static str, instead: Instead) -> Scene {
-    let narrow = matches!(name, "shut" | "solo" | "log");
+/// A state of the Media panel, as a scene.
+pub fn media_state(name: &'static str, instead: Instead) -> Scene {
+    let narrow = matches!(name, "collapsed" | "other" | "search");
+    Scene {
+        name: format!("state-media-{name}").into(),
+        size: panel_size(narrow),
+        build: Rc::new(move |_, cx| media::open(name, instead.clone(), cx).into()),
+        steps: Vec::new(),
+    }
+}
+
+/// The size of a panel, or of its list alone.
+fn panel_size(narrow: bool) -> Size<Pixels> {
     let width = if narrow {
         tokens::size::LIST_WIDTH
     } else {
         tokens::size::PANEL_WIDTH
     };
+    size(width, tokens::size::PANEL_HEIGHT)
+}
+
+/// A state of the sample panel, as a scene. `instead` has other words for it.
+pub fn state(name: &'static str, instead: Instead) -> Scene {
+    let narrow = matches!(name, "shut" | "solo" | "log");
     Scene {
         name: format!("state-{name}").into(),
-        size: size(width, tokens::size::PANEL_HEIGHT),
+        size: panel_size(narrow),
         build: Rc::new(move |_, cx| sample::open(name, instead.clone(), cx)),
         steps: if name == "alt" {
             // On the button that drops the thing.
@@ -167,7 +191,7 @@ pub(crate) fn sheet(cx: &App) -> gpui::Div {
         .text_color(palette(cx).ink)
 }
 
-fn line() -> gpui::Div {
+pub(crate) fn line() -> gpui::Div {
     div().flex().flex_none().items_center().gap(space::GAP)
 }
 
@@ -259,6 +283,7 @@ fn switches(_: &mut Window, cx: &mut App) -> AnyElement {
                 position,
                 asleep,
                 letter: letter.map(Into::into),
+                sign: None,
                 lit: false,
             };
             Switch::new(data, &none)
@@ -385,6 +410,7 @@ impl Render for Fields {
                 position: Position::On,
                 asleep,
                 letter: None,
+                sign: None,
                 lit: false,
             };
             Switch::new(data, &none)
@@ -507,6 +533,7 @@ fn question(_: &mut Window, cx: &mut App) -> AnyElement {
         }),
         enter: false,
         seats: demo::seats(),
+        brief: false,
         lit: false,
         reporter: none.clone(),
     };

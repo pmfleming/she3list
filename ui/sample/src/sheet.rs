@@ -1,5 +1,6 @@
 //! The frame explained on one page, in its own parts. Nothing on it can be pressed.
 
+use frame::words::Words;
 use gpui::{
     AnyElement, App, IntoElement, ParentElement as _, Rgba, SharedString, Styled as _, div, px,
     relative,
@@ -14,8 +15,6 @@ use kit::switch::{Position, Switch, SwitchData};
 use kit::theme::{TextStyled as _, mix, palette};
 use kit::tokens::{self, Hue, radius, size, space, text};
 use kit::{Art, Sign, art, sign};
-
-use crate::words::Words;
 
 /// Something with a word under it.
 fn cell(words: &Words, thing: impl IntoElement, name: &str, cx: &App) -> gpui::Div {
@@ -62,6 +61,7 @@ fn switch(id: u32, on: bool, letter: Option<&'static str>) -> Switch {
         position: if on { Position::On } else { Position::Off },
         asleep: false,
         letter: letter.map(SharedString::from),
+        sign: None,
         lit: false,
     };
     Switch::new(data, &Reporter::none())

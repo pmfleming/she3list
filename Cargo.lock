@@ -2899,6 +2899,7 @@ dependencies = [
  "image",
  "kit",
  "log",
+ "media",
  "platform",
  "rustix 1.1.6",
  "sample",
@@ -4410,6 +4411,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui",
+ "image",
  "proptest",
  "serde",
  "toml 0.9.12+spec-1.1.0",
@@ -4819,6 +4821,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51c55d61e72fc3ab704396c5fa16f4c184db37978ae4e94ca8959693a235fc0e"
 dependencies = [
  "log",
+]
+
+[[package]]
+name = "media"
+version = "0.1.0"
+dependencies = [
+ "frame",
+ "gpui",
+ "kit",
+ "kit-core",
+ "media-core",
+]
+
+[[package]]
+name = "media-core"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]
@@ -7291,6 +7311,7 @@ dependencies = [
  "kit",
  "kit-core",
  "log",
+ "media",
  "platform",
  "sample",
 ]

@@ -11,6 +11,7 @@ description = "GPUI components drawn from she3list's design; no interaction rule
 [dependencies]
 anyhow.workspace = true
 gpui.workspace = true
+image = { version = "0.25", default-features = false }
 unicode-segmentation = "1"
 
 [build-dependencies]

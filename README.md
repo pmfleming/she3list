@@ -44,7 +44,8 @@ nix develop -c cargo test --locked -p 'bar-*'
 nix develop -c cargo test --profile store --locked -p store -p store-logic -p store-stress
 
 # User interface
-./dev cargo test --locked -p frame -p gallery -p kit -p kit-core -p platform -p sample -p shell
+./dev cargo test --locked -p frame -p gallery -p kit -p kit-core \
+    -p media -p media-core -p platform -p sample -p shell
 ./dev cargo build --locked -p gallery --bins --examples
 ./dev cargo build --locked -p shell
 nix develop .#nested -c ui/nested/run    # in a hidden Hyprland, apart from the desktop
@@ -88,8 +89,9 @@ first run compiles everything, which takes a while and tens of gigabytes.
 Cargo reads these from the root `Cargo.toml` only.
 
 - **Profiles.** The daemons are built with Cargo's defaults, so every setting names
-  one package that no daemon uses. `kit-core` and `store-logic` stop at a number that
-  overflows, in every profile, because their proofs assume it.
+  one package that no daemon uses. `kit-core`, `store-logic` and `media-core` stop at
+  a number that overflows, in every profile: the proofs of the first two assume it,
+  and the third is written to be proved.
 - **Turso** is pinned there once, for everybody, with two patched crates from
   `daemons/clip/vendor`.
 - **Outside the workspace** are those two crates and `lenses/tv/examples`, samples that

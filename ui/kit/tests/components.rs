@@ -127,6 +127,7 @@ fn a_switch_and_its_line_report_once(cx: &mut TestAppContext) {
             position: Position::Mixed,
             asleep: false,
             letter: None,
+            sign: None,
             lit: false,
         };
         let field = FieldData {

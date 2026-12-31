@@ -94,6 +94,9 @@ badge = [12, 22, 600]
 tip = [12, 16, 500]
 chip = [11, 18, 650]
 knob = [12, 24, 650]      # the letter in a switch
+names = [15, 24, 450]     # who a piece is by
+figures = [46, 46, 650]   # the place in a piece
+figures_none = [40, 46, 400] # the same, while nobody knows it
 
 [radius]
 corner = 24               # css --r: the one corner; up to 48 high it is a pill
@@ -166,3 +169,5 @@ sign = 20
 sign_small = 16
 sign_button = 24
 sign_primary = 30
+artwork_width = 519       # the picture of a piece
+artwork = 406

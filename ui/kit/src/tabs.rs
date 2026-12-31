@@ -84,6 +84,7 @@ impl RenderOnce for Tabs {
         let leads = tabs.iter().filter(|tab| tab.asleep.is_none()).count() > 1;
         let tabs = tabs.into_iter().enumerate().map(|(at, tab)| {
             let open = Some(tab.id) == chosen;
+            let asleep = tab.asleep.is_some();
             let ink = match () {
                 () if tab.asleep.is_some() => colours.control_over,
                 () if open => colours.on_chosen,
@@ -145,7 +146,11 @@ impl RenderOnce for Tabs {
                 .gap(px(7.))
                 .tooltip(tip.build())
                 .child(pill)
-                .children(tab.key.map(|key| Chip::new(key, colours.ink_soft)));
+                .children(tab.key.map(|key| {
+                    div()
+                        .opacity(if asleep { 0.35 } else { 1. })
+                        .child(Chip::new(key, colours.ink_soft))
+                }));
             reporter.attach(place, Part::Tab(tab.id))
         });
         div()

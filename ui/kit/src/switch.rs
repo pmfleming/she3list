@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Toggled, Window, div, px,
 };
 
+use crate::icons::{Sign, sign};
 use crate::seam::{Part, Reporter};
 use crate::theme::{TextStyled as _, palette};
 use crate::tokens::{motion, size, space, text};
@@ -18,6 +19,8 @@ pub enum Position {
     On,
     /// On for some of what it governs.
     Mixed,
+    /// Nobody can say.
+    Unknown,
 }
 
 /// The data of a switch.
@@ -33,6 +36,8 @@ pub struct SwitchData {
     pub asleep: bool,
     /// The key that flips it, drawn in the knob.
     pub letter: Option<SharedString>,
+    /// What it is about, drawn beside the knob.
+    pub sign: Option<Sign>,
     /// Alt is held, so the letter lights up.
     pub lit: bool,
 }
@@ -73,7 +78,7 @@ impl RenderOnce for Switch {
                 colours.on_accent,
                 colours.accent_over,
             ),
-            Position::Off => (
+            Position::Off | Position::Unknown => (
                 colours.control,
                 colours.ink_faint,
                 colours.ink_faint,
@@ -91,6 +96,22 @@ impl RenderOnce for Switch {
         } else {
             (knob, ink)
         };
+        let sided = data.position != Position::Unknown;
+        let beside = data.sign.filter(|_| sided).map(|name| {
+            let ink = match data.position {
+                _ if data.asleep => colours.ink_faint,
+                Position::On => colours.on_accent,
+                _ => colours.ink,
+            };
+            let place = div()
+                .absolute()
+                .top(px(5.5))
+                .child(sign(name, px(17.), ink));
+            match data.position {
+                Position::On => place.left(px(4.)),
+                _ => place.right(px(4.)),
+            }
+        });
         // A letter needs the large knob.
         let large = on || data.letter.is_some();
         let (width, height) = match data.position {
@@ -103,7 +124,7 @@ impl RenderOnce for Switch {
         let left = match data.position {
             Position::Off => edge(width),
             Position::On => inner - width - edge(width),
-            Position::Mixed => (inner - width) / 2.,
+            Position::Mixed | Position::Unknown => (inner - width) / 2.,
         };
         // Settles in about the time the design gives a press.
         let speed = 6. / motion::PRESS.as_secs_f32();
@@ -117,7 +138,7 @@ impl RenderOnce for Switch {
             .aria_toggled(match data.position {
                 Position::Off => Toggled::False,
                 Position::On => Toggled::True,
-                Position::Mixed => Toggled::Mixed,
+                Position::Mixed | Position::Unknown => Toggled::Mixed,
             })
             .relative()
             .flex_none()
@@ -127,6 +148,7 @@ impl RenderOnce for Switch {
             .border_2()
             .border_color(ring)
             .bg(ground)
+            .children(beside)
             .child(
                 div()
                     .debug_selector(|| match data.part {

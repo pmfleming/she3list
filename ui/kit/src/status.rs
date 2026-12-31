@@ -53,6 +53,8 @@ pub struct StatusData {
     pub hints: Vec<(SharedString, SharedString)>,
     /// How much of a countdown is left, 0 to 1.
     pub left: Option<f32>,
+    /// The words of a warning are amber too, not only their ground.
+    pub amber: bool,
 }
 
 /// How wide a key is with what it does.
@@ -127,8 +129,8 @@ impl RenderOnce for Status {
             ),
             Tone::Warn => (
                 mix(colours.warn, tokens::mix::BAR_WARN, opaque),
-                // Amber words belong to a countdown.
-                if data.left.is_some() {
+                // Amber words belong to a countdown, unless a panel asks for them.
+                if data.left.is_some() || data.amber {
                     colours.warn
                 } else {
                     colours.ink_soft

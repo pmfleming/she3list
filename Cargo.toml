@@ -20,6 +20,8 @@ members = [
   "ui/gallery",
   "ui/kit",
   "ui/kit-core",
+  "ui/panels/*",
+  "ui/panels/*/core",
   "ui/platform",
   "ui/sample",
   "ui/shell",
@@ -87,8 +89,6 @@ tv-policy = { path = "lenses/tv/crates/tv-policy" }
 # defaults, in every profile. So a setting for dev or release names one package that no
 # daemon uses; never use `package."*"` or a setting for the whole profile there.
 #
-# The proofs of these two are about numbers that refuse to overflow, and so must be
-# every build of them. `bench` inherits from release and `test` from dev.
 # Unoptimised, Turso needs longer for a write than the store allows it. The daemons use
 # Turso too, so this is a profile that only the tests of the store ask for:
 # `cargo test --profile store`. It is dev in everything else.
@@ -98,12 +98,17 @@ inherits = "dev"
 [profile.store.package."*"]
 opt-level = 2
 
+# The proofs of these are about numbers that refuse to overflow, and so must be every
+# build of them. `bench` inherits from release and `test` from dev. `media-core` is
+# written to be proved too, and is built that way from the start.
 [profile.release.package]
 kit-core = { overflow-checks = true }
+media-core = { overflow-checks = true }
 store-logic = { overflow-checks = true }
 
 [profile.dev.package]
 kit-core = { overflow-checks = true, opt-level = 1 }
+media-core = { overflow-checks = true, opt-level = 1 }
 store-logic = { overflow-checks = true }
 # What draws the user interface. Unoptimised, its tests take minutes.
 cosmic-text = { opt-level = 2, debug = false }

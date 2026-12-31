@@ -7,12 +7,15 @@
 
 use gpui::{AnyElement, App, IntoElement as _, SharedString};
 use kit::head::Tile;
+use kit::lines::{Figures, KeyPart, Known};
 use kit::list::Item;
 use kit::page::{Gauge, Stand};
+use kit::picture::Cover;
 use kit::question::Piece;
 use kit::row::RowData;
 use kit::seam::Reporter;
 use kit::status::Tone;
+use kit::tiles::Strip;
 use kit::tokens::{Hue, size};
 use kit::{Icon, Sign};
 use kit_core::core::engine::Engine;
@@ -45,6 +48,13 @@ pub struct FieldLook {
     /// How high its own picture is, if it draws one, see [`Looks::own`]. It has the
     /// whole line.
     pub height: f32,
+    /// Its own picture reaches further out than the lines around it, with room for
+    /// the ring.
+    pub wide: bool,
+    /// Its options are tiles with a small bar in each, see [`Looks::strip`].
+    pub tiles: bool,
+    /// The key that sets it from anywhere, shown beside a switch.
+    pub key: SharedString,
 }
 
 impl Default for FieldLook {
@@ -59,6 +69,9 @@ impl Default for FieldLook {
             ticks: Vec::new(),
             several: Vec::new(),
             height: 46.,
+            wide: false,
+            tiles: false,
+            key: SharedString::default(),
         }
     }
 }
@@ -84,8 +97,18 @@ pub struct CommandLook {
     /// It is drawn pressed, or not. The engine does not know of it: what it calls
     /// holding is a command that it presses and lets go by itself.
     pub on: Option<bool>,
-    /// It is the switch in the line over the list, and `on` says how it stands.
+    /// It is the switch in the line over the list, and `on` says how it stands:
+    /// nobody can say, if it is `None`.
     pub switch: bool,
+    /// That switch shows its sign.
+    pub signed: bool,
+    /// It is not drawn now, in the head of the page or in the status line. Its key
+    /// still works, and says why it does not if the command sleeps.
+    pub hidden: bool,
+    /// It stands out among its neighbours: Enter runs it now.
+    pub accent: bool,
+    /// What stands on it in the place of its key.
+    pub chip: Option<&'static str>,
 }
 
 impl From<Sign> for CommandLook {
@@ -96,6 +119,10 @@ impl From<Sign> for CommandLook {
             busy: false,
             on: None,
             switch: false,
+            signed: false,
+            hidden: false,
+            accent: false,
+            chip: None,
         }
     }
 }
@@ -164,6 +191,39 @@ pub enum Line {
         /// What happened.
         text: SharedString,
     },
+    /// The picture of a piece.
+    Artwork {
+        /// The picture, or the sign that stands for it.
+        cover: Cover,
+        /// The colour of the sign.
+        hue: Hue,
+        /// Whose it is, is gone.
+        faded: bool,
+        /// What it shows.
+        name: SharedString,
+    },
+    /// What is known of a thing, side by side.
+    Known(Vec<Known>),
+    /// A time in large figures.
+    Clock {
+        /// The time.
+        time: SharedString,
+        /// How it stands.
+        figures: Figures,
+        /// A few words beside it.
+        note: SharedString,
+        /// The commands at its end.
+        commands: Vec<CommandId>,
+    },
+    /// What some keys do.
+    Keys {
+        /// Its sign.
+        sign: Sign,
+        /// Its name.
+        name: SharedString,
+        /// The keys.
+        parts: Vec<KeyPart>,
+    },
 }
 
 /// A part of a page.
@@ -215,6 +275,12 @@ pub trait Looks: Host + Texts + 'static {
 
     /// The picture of an option.
     fn option(&self, _: FieldId, _: OptionId) -> Option<Icon> {
+        None
+    }
+
+    /// The bar as it would look with an option, for a field with
+    /// [`FieldLook::tiles`].
+    fn strip(&self, _: FieldId, _: OptionId) -> Option<Strip> {
         None
     }
 
@@ -290,6 +356,17 @@ pub trait Looks: Host + Texts + 'static {
         0
     }
 
+    /// The words of a warning are amber, not only the ground under them.
+    fn amber(&self) -> bool {
+        false
+    }
+
+    /// A name over a page that needs more than two lines is cut. Else its letters get
+    /// smaller.
+    fn brief(&self) -> bool {
+        false
+    }
+
     /// Names of things that may stand in the status line. When it is too long, a
     /// name is cut before what happened to it.
     fn names(&self) -> Vec<String> {
@@ -305,6 +382,11 @@ pub trait Looks: Host + Texts + 'static {
     fn copied(&self, _: CommandId) -> Option<String> {
         None
     }
+
+    /// The engine as it is drawn next. For a panel whose sentences depend on what is
+    /// seen, such as whether the page is folded away: they are asked for without the
+    /// engine at hand.
+    fn seen(&self, _: &Engine) {}
 
     /// What time it is, before anything happens. In the engine's time.
     fn clock(&mut self, _now: u64) {}

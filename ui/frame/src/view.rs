@@ -259,6 +259,22 @@ impl<P: Looks> PanelView<P> {
         self.input(Input::Act(act), cx);
     }
 
+    /// Looks for these words, as if they had been typed into the search.
+    pub fn look_for(&mut self, words: &str, cx: &mut Context<Self>) {
+        let text = letters(words);
+        let input = Input::Search {
+            folded: text::folded_letters(words),
+            chosen: Selection::at(text.len()),
+            text,
+        };
+        self.input(input, cx);
+    }
+
+    /// Chooses a row, as if it had been pressed.
+    pub fn choose(&mut self, row: RowId, cx: &mut Context<Self>) {
+        self.input(Input::Press(Target::Row(row)), cx);
+    }
+
     /// Hands an input to the engine and brings the screen up to its answer.
     fn input(&mut self, input: Input, cx: &mut Context<Self>) -> Handled {
         self.pointed_is_old = !matches!(input, Input::Point(_));
@@ -518,6 +534,7 @@ impl<P: Looks> PanelView<P> {
                 _ => {}
             }
         }
+        self.panel.seen(&self.engine);
         self.fill_boxes(cx);
         self.scroll_for(fresh);
         let width = layout::width(self.engine.view().shape, self.engine.is_shut());

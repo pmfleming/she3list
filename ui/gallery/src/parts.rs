@@ -321,6 +321,7 @@ pub fn questions(_: &mut Window, cx: &mut App) -> AnyElement {
         position: Position::On,
         asleep: false,
         letter: None,
+        sign: None,
         lit: false,
     };
     let tile = Piece::Tile(Art::Speaker.into(), Hue::Steel);

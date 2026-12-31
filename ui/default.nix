@@ -7,15 +7,25 @@
 }:
 let
   inherit (pkgs) lib;
-  # Every crate below this folder. ui/gallery/tests/no_tokio.rs keeps tokio out of them.
-  crates = [
-    "frame"
-    "gallery"
-    "kit"
-    "kit-core"
-    "platform"
-    "sample"
-    "shell"
+  # Every crate below this folder, and where it is. ui/gallery/tests/no_tokio.rs keeps
+  # tokio out of them.
+  folders = {
+    frame = "frame";
+    gallery = "gallery";
+    kit = "kit";
+    kit-core = "kit-core";
+    media = "panels/media";
+    media-core = "panels/media/core";
+    platform = "platform";
+    sample = "sample";
+    shell = "shell";
+  };
+  crates = lib.attrNames folders;
+  # The macro of the contracts in kit-core, and what it is made of.
+  contracts = [
+    "lenses/tv/crates/tv-contract"
+    "lenses/tv/crates/tv-contract-syntax"
+    "lenses/tv/crates/tv-policy"
   ];
 
   # Linked at build time.
@@ -41,8 +51,12 @@ let
 
   common = {
     version = "0.1.0";
-    members = map (name: "ui/${name}") crates;
-    files = lib.fileset.unions ([ ../design ] ++ map (name: ./. + "/${name}") crates);
+    members = map (folder: "ui/${folder}") (lib.attrValues folders) ++ contracts;
+    files = lib.fileset.unions (
+      [ ../design ]
+      ++ map (folder: ./. + "/${folder}") (lib.attrValues folders)
+      ++ map (folder: ../. + "/${folder}") contracts
+    );
     nativeBuildInputs = [ pkgs.pkg-config ];
     inherit buildInputs;
   };

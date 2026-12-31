@@ -1,0 +1,303 @@
+//! Scenes of the parts that show what plays.
+
+use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, Window, div, px};
+use kit::button::{Button, ButtonData, Place};
+use kit::chip::Chip;
+use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
+use kit::lines::{ClockLine, Figures, KeyPart, KeysLine, Known, KnownLine};
+use kit::picture::{Artwork, Cover, Picture};
+use kit::row::{Fact, Row, RowData, Work};
+use kit::seam::{Part, Reporter, Spot};
+use kit::seek::{self, Seek, SeekData, SeekMark};
+use kit::status::Tone;
+use kit::switch::{Position, Switch, SwitchData};
+use kit::theme::palette;
+use kit::tiles::{Strip, TileData, Tiles};
+use kit::tokens::{Hue, size};
+use kit::{Art, Sign};
+
+use crate::scenes::{field, line, sheet};
+
+/// Rings on a slope of colour: something with a middle, edges and corners.
+fn rings(width: u32, height: u32) -> Cover {
+    let at = |x: u32, y: u32| {
+        let (across, down) = (x as f32 / width as f32, y as f32 / height as f32);
+        let far = f32::hypot(
+            x as f32 - width as f32 * 0.5,
+            y as f32 - height as f32 * 0.5,
+        );
+        let dark = if (far / 30.) as u32 % 2 == 0 { 1. } else { 0.7 };
+        let part = |light: f32| (light * dark * 255.) as u8;
+        [
+            part(0.45 + 0.4 * across),
+            part(0.7 - 0.3 * down),
+            part(0.55 + 0.2 * down),
+            255,
+        ]
+    };
+    let pixels = (0..width * height).flat_map(|n| at(n % width, n / width));
+    let picture = Picture::new(width, height, pixels.collect());
+    picture.map_or(Cover::Sign(Sign::Warn), Cover::Picture)
+}
+
+pub fn artwork(_: &mut Window, cx: &mut App) -> AnyElement {
+    let picture = |cover, faded| {
+        let name = "Example".into();
+        // As wide as in a card.
+        div().w(px(515.)).child(Artwork {
+            cover,
+            hue: Hue::Clay,
+            faded,
+            name,
+        })
+    };
+    let column = |all: [gpui::Div; 2]| div().flex().flex_col().gap(px(8.)).children(all);
+    let first = column([
+        picture(rings(300, 300), false),
+        picture(rings(320, 180), false),
+    ]);
+    let second = column([
+        picture(Cover::Sign(Sign::Mic), false),
+        picture(rings(200, 300), true),
+    ]);
+    sheet(cx)
+        .child(line().gap(px(16.)).child(first).child(second))
+        .into_any_element()
+}
+
+fn seek(id: u32, now: Option<f32>, mark: SeekMark, lit: bool) -> SeekData {
+    SeekData {
+        id,
+        name: "Place".into(),
+        value: "1:35".into(),
+        length: Some("4:24".into()),
+        now,
+        mark,
+        lit,
+        ticks: vec![0.227, 0.455, 0.682, 0.909],
+    }
+}
+
+pub fn seeks(_: &mut Window, cx: &mut App) -> AnyElement {
+    let none = Reporter::none();
+    let line = |marker, data: SeekData| {
+        let shape = FieldShape::Wide(seek::HEIGHT);
+        let row = FieldData {
+            marker,
+            ..field(data.id, "", shape)
+        };
+        FieldRow::new(row, Seek::new(data, &none), &none)
+    };
+    let open = |id, now, mark, lit| SeekData {
+        length: None,
+        ..seek(id, now, mark, lit)
+    };
+    let here = SeekMark::Here;
+    let lines = [
+        line(Marker::None, seek(1, Some(0.22), here, false)),
+        line(Marker::On, seek(2, Some(0.36), here, true)),
+        line(Marker::Open, seek(3, Some(0.36), SeekMark::Aim(0.57), true)),
+        line(Marker::Open, seek(4, Some(0.6), SeekMark::Aim(0.2), false)),
+        line(
+            Marker::None,
+            seek(5, Some(0.36), SeekMark::Asked(0.57), true),
+        ),
+        line(Marker::None, seek(6, None, SeekMark::Asked(0.57), false)),
+        line(Marker::None, seek(7, Some(1.), SeekMark::None, false)),
+        line(Marker::None, open(8, None, SeekMark::None, false)),
+        line(Marker::None, open(9, Some(0.), SeekMark::None, true)),
+    ];
+    let card = Card::default().children(lines);
+    sheet(cx).child(card).into_any_element()
+}
+
+pub fn clocks(_: &mut Window, cx: &mut App) -> AnyElement {
+    let none = Reporter::none();
+    let ink = palette(cx).ink;
+    let known = |sign, text: &'static str, keeps| Known {
+        sign,
+        text: text.into(),
+        keeps,
+    };
+    let button = |id, sign, key, accent| {
+        let data = ButtonData::new(id, sign, "Example").key(key);
+        let button = Button::new(data, Place::Seat, &none).accent(accent);
+        button.into_any_element()
+    };
+    let clock = |time: &'static str, figures, note: &'static str, first| ClockLine {
+        time: time.into(),
+        figures,
+        note: note.into(),
+        buttons: vec![first, button(9, Sign::SoundTo, "E", false)],
+    };
+    let aim = |id| button(id, Sign::Aim, "T", false);
+    let clocks = Card::default()
+        .child(KnownLine(vec![
+            known(Sign::Person, "The Understudies", false),
+            known(Sign::Disc, "Low Tide Letters", false),
+            known(Sign::Gauge, "1.2×", true),
+        ]))
+        .child(KnownLine(vec![
+            known(
+                Sign::Person,
+                "A very long name of many people who all played",
+                false,
+            ),
+            known(
+                Sign::Disc,
+                "The equally long name of what they played on",
+                false,
+            ),
+            known(Sign::Gauge, "1.2×", true),
+        ]))
+        .child(clock("0:58", Figures::Still, "", aim(1)))
+        .child(clock("1:08:20", Figures::Lit, "", aim(2)))
+        .child(clock(
+            "2:30",
+            Figures::Aimed,
+            "+0:55",
+            button(3, Sign::Go, "↵", true),
+        ))
+        .child(clock("2:30", Figures::Asked, "Asked for", aim(4)))
+        .child(clock("—:—", Figures::Unknown, "", aim(5)));
+
+    let key = |key: &'static str| KeyPart::Key(key.into());
+    let keys = KeysLine {
+        sign: Sign::Key,
+        name: "Media keys".into(),
+        parts: vec![
+            key("Super"),
+            key("Home"),
+            KeyPart::Does(Sign::Back30, true),
+            key("End"),
+            KeyPart::Does(Sign::Pause, true),
+            key("Insert"),
+            KeyPart::Does(Sign::On30, false),
+        ],
+    };
+    let cover = rings(300, 300);
+    let tile = |id, name: &'static str, buttons, asleep| TileData {
+        id,
+        name: name.into(),
+        strip: Strip {
+            cover: cover.clone(),
+            buttons,
+        },
+        asleep,
+    };
+    let tracks = vec![(Sign::Prev, true), (Sign::Play, true), (Sign::Next, true)];
+    let seconds = vec![
+        (Sign::Back30, true),
+        (Sign::Play, true),
+        (Sign::On30, false),
+    ];
+    let tiles = Tiles {
+        id: 1,
+        name: "Buttons".into(),
+        tiles: vec![
+            tile(0, "Chosen", tracks.clone(), false),
+            tile(1, "Not chosen", seconds, false),
+            tile(2, "Asleep", tracks, true),
+        ],
+        chosen: Some(0),
+        editing: true,
+        reporter: none.clone(),
+    };
+    let switch = |id, position, sign, letter| {
+        let data = SwitchData {
+            part: Part::Field(id, Spot::Whole),
+            name: "Example".into(),
+            position,
+            asleep: false,
+            letter,
+            sign,
+            lit: false,
+        };
+        Switch::new(data, &none)
+    };
+    let letter = || Some("A".into());
+    let switches = [
+        switch(10, Position::On, Some(Sign::Bar), letter()),
+        switch(11, Position::Off, Some(Sign::Pin), letter()),
+        switch(12, Position::Off, None, None),
+    ];
+    let switches = line()
+        .gap(px(14.))
+        .children(switches)
+        .child(Chip::new("I", ink));
+    let data = FieldData {
+        trouble: Trouble::None,
+        ..field(1, "Buttons", FieldShape::Under)
+    };
+    let choice = Card::default()
+        .child(keys)
+        .child(FieldRow::new(data, tiles, &none));
+    sheet(cx)
+        .child(clocks)
+        .child(choice)
+        .child(switches)
+        .into_any_element()
+}
+
+pub fn players(_: &mut Window, cx: &mut App) -> AnyElement {
+    use kit::row::Chosen;
+    let none = Reporter::none();
+    let row = |id, art: Art, hue, name: &'static str| RowData::new(id, art, hue, name);
+    let told = |sign, at: &'static str, tone| Fact::Told(sign, at.into(), tone);
+    let gone = |id| RowData {
+        gone: true,
+        fact: Fact::Text("Closed".into(), Tone::Warn),
+        ..row(id, Art::Music, Hue::Sage, "Closed")
+    };
+    let playing = |id| RowData {
+        live: true,
+        lamp: Some(Tone::Ok),
+        marks: vec![Sign::Bar],
+        fact: told(Sign::Playing, "1:35", Tone::Busy),
+        work: Some(Work::Done(0.36)),
+        ..row(id, Art::Music, Hue::Sage, "Plays, and has the bar")
+    };
+    let rows = [
+        (playing(1), Chosen::Open),
+        (playing(2), Chosen::No),
+        (
+            RowData {
+                marks: vec![Sign::Pin],
+                fact: told(Sign::Pause, "31:08", Tone::Plain),
+                work: Some(Work::Stands(0.53)),
+                ..row(3, Art::Podcast, Hue::Clay, "Paused, and kept there by hand")
+            },
+            Chosen::No,
+        ),
+        (
+            RowData {
+                fact: told(Sign::Help, "1:35", Tone::Warn),
+                work: Some(Work::Running),
+                ..row(4, Art::Book, Hue::Lilac, "Nobody knows")
+            },
+            Chosen::No,
+        ),
+        (gone(5), Chosen::Open),
+        (gone(6), Chosen::No),
+        (
+            RowData {
+                fact: told(Sign::Check, "0:02", Tone::Plain),
+                work: Some(Work::Stands(1.)),
+                ..row(7, Art::Film, Hue::Rose, "At its end")
+            },
+            Chosen::No,
+        ),
+    ];
+    let rows = rows.map(|(data, chosen)| {
+        let ground = palette(cx).chosen;
+        let filled = chosen == Chosen::Open;
+        let row = div().w_full().rounded(kit::tokens::radius::CORNER);
+        let row = if filled { row.bg(ground) } else { row };
+        row.child(Row::new(data, chosen, &none))
+    });
+    sheet(cx)
+        .w(size::LIST_WIDTH)
+        .gap(size::ROW_GAP)
+        .children(rows)
+        .into_any_element()
+}

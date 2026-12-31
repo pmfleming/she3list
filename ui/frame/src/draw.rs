@@ -8,13 +8,15 @@ use gpui::{
 };
 use kit::address::{self, Address, AddressData};
 use kit::button::{Button, ButtonData, Place as Seat};
+use kit::chip::Chip;
 use kit::choice::{Arrangement, Choice, ChoiceData, OptionData, Reel};
 use kit::field_row::{Card, FieldData, FieldRow, FieldShape, Marker, Trouble};
 use kit::frame::Frame;
 use kit::head::{ListHead, PageBody, PageHead};
-use kit::lines::{LogLine, Note, ReadLine};
+use kit::lines::{ClockLine, KeysLine, KnownLine, LogLine, Note, ReadLine};
 use kit::list::{Item, List, show_row};
 use kit::page::{Gauges, Nothing, PageBones, Picked, Shelf, StandIn};
+use kit::picture::Artwork;
 use kit::question::{Piece, Question};
 use kit::scroll::ScrollArea;
 use kit::seam::{Part, Reporter, Spot, alt, hand, keys};
@@ -23,7 +25,9 @@ use kit::status::{StatusData, Tone as KitTone, sentence_fits};
 use kit::stepper::{Stepper, StepperData};
 use kit::switch::{Position, Switch, SwitchData};
 use kit::tabs::{Mark, TabData, Tabs};
-use kit::tokens::{FAMILY, TextSpec, size};
+use kit::theme::palette;
+use kit::tiles::{TileData, Tiles};
+use kit::tokens::{FAMILY, TextSpec, size, space};
 
 use kit_core::core::engine::Focus;
 use kit_core::core::field::{self, Control, Field, Layout, Mark as Which, Value, Zone};
@@ -85,7 +89,10 @@ impl<P: Looks> PanelView<P> {
             id: command.id.0,
             sign: look.sign,
             name: self.words(name),
-            key: chip(command.key),
+            key: match look.chip {
+                Some(chip) => Some(chip.into()),
+                None => chip(command.key),
+            },
             asleep: command.asleep.then(|| match command.why {
                 Some(why) => self.words(why),
                 None => SharedString::default(),
@@ -150,9 +157,10 @@ impl<P: Looks> PanelView<P> {
                     head.switch = Some(SwitchData {
                         part: Part::Command(command.id.0),
                         name: data.name,
-                        position: position(data.on.unwrap_or(false)),
+                        position: data.on.map_or(Position::Unknown, position),
                         asleep: command.asleep,
                         letter: data.key,
+                        sign: self.panel.command(command.id).signed.then_some(data.sign),
                         lit: self.engine.keys_are_lit(),
                     });
                 }
@@ -220,10 +228,18 @@ impl<P: Looks> PanelView<P> {
                 })),
                 _ => {}
             }
+            if let Block::Card(lines) = block {
+                for line in lines {
+                    if let Line::Clock { commands, .. } = line {
+                        claimed.extend(commands.iter().map(|id| id.0));
+                    }
+                }
+            }
         }
         let on_page = |command: &&Command| {
             command.place == Place::Page
                 && !claimed.contains(&command.id.0)
+                && !self.panel.command(command.id).hidden
                 && !matches!(command.role, Role::Reveal(_))
         };
         let (main, seats): (Vec<&Command>, Vec<&Command>) =
@@ -235,6 +251,7 @@ impl<P: Looks> PanelView<P> {
             main: main.first().map(|main| self.button(main)),
             enter: self.enter().is_some(),
             seats: seats.into_iter().map(|seat| self.button(seat)).collect(),
+            brief: self.panel.brief(),
             lit,
             reporter: reporter.clone(),
         });
@@ -373,6 +390,40 @@ impl<P: Looks> PanelView<P> {
                 text,
             }
             .into_any_element(),
+            Line::Artwork {
+                cover,
+                hue,
+                faded,
+                name,
+            } => Artwork {
+                cover,
+                hue,
+                faded,
+                name,
+            }
+            .into_any_element(),
+            Line::Known(parts) => KnownLine(parts).into_any_element(),
+            Line::Clock {
+                time,
+                figures,
+                note,
+                commands,
+            } => {
+                let lit = self.engine.keys_are_lit();
+                let buttons = commands.into_iter().filter_map(|id| {
+                    let button = Button::new(self.button_of(id)?, Seat::Seat, reporter);
+                    let button = button.lit(lit).accent(self.panel.command(id).accent);
+                    Some(button.into_any_element())
+                });
+                ClockLine {
+                    time,
+                    figures,
+                    note,
+                    buttons: buttons.collect(),
+                }
+                .into_any_element()
+            }
+            Line::Keys { sign, name, parts } => KeysLine { sign, name, parts }.into_any_element(),
         })
     }
 
@@ -465,18 +516,47 @@ impl<P: Looks> PanelView<P> {
                     },
                     asleep: field.off,
                     letter: None,
+                    sign: None,
                     lit: false,
                 };
-                (
-                    FieldShape::End,
-                    Switch::new(data, reporter).into_any_element(),
-                )
+                let switch = Switch::new(data, reporter);
+                if look.key.is_empty() {
+                    return (FieldShape::End, switch.into_any_element());
+                }
+                let ink = palette(cx).ink;
+                let key = Chip::new(look.key, ink).lit(self.engine.keys_are_lit());
+                let both = div()
+                    .flex()
+                    .items_center()
+                    .gap(space::ROW_GAP)
+                    .child(key)
+                    .child(switch);
+                (FieldShape::End, both.into_any_element())
             }
             Control::Pick {
                 options,
                 chosen,
                 layout,
             } => {
+                if look.tiles {
+                    let tiles = options.iter().filter_map(|option| {
+                        Some(TileData {
+                            id: option.id.0,
+                            name: self.words(option.name),
+                            strip: self.panel.strip(field.id, option.id)?,
+                            asleep: option.asleep || field.off,
+                        })
+                    });
+                    let tiles = Tiles {
+                        id,
+                        name,
+                        tiles: tiles.collect(),
+                        chosen: chosen.map(|id| id.0),
+                        editing,
+                        reporter: reporter.clone(),
+                    };
+                    return (FieldShape::Under, tiles.into_any_element());
+                }
                 let options = options.iter().map(|option| OptionData {
                     id: option.id.0,
                     icon: self.panel.option(field.id, option.id),
@@ -655,7 +735,13 @@ impl<P: Looks> PanelView<P> {
                     .relative()
                     .size_full()
                     .child(picture);
-                (FieldShape::Whole(px(look.height)), shape.into_any_element())
+                let height = px(look.height);
+                let whole = if look.wide {
+                    FieldShape::Wide(height)
+                } else {
+                    FieldShape::Whole(height)
+                };
+                (whole, shape.into_any_element())
             }
         }
     }
@@ -731,7 +817,8 @@ impl<P: Looks> PanelView<P> {
             hints.push(("Alt Z".into(), leave.into()));
         }
         // Commands that stand in the line itself.
-        for command in self.commands().filter(|it| it.place == Place::Bar) {
+        let shown = |it: &&Command| it.place == Place::Bar && !self.panel.command(it.id).hidden;
+        for command in self.commands().filter(shown) {
             let key = words::key(command.key);
             hints.push((key.into(), self.words(command.name)));
         }
@@ -764,6 +851,7 @@ impl<P: Looks> PanelView<P> {
             } else {
                 None
             },
+            amber: self.panel.amber(),
         };
         let width = if self.engine.page_seen() {
             size::LIST_WIDTH

@@ -23,6 +23,7 @@ gpui_platform.workspace = true
 kit = { path = "../kit" }
 kit-core = { path = "../kit-core" }
 log.workspace = true
+media = { path = "../panels/media" }
 platform = { path = "../platform" }
 sample = { path = "../sample" }
 
