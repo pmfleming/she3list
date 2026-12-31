@@ -32,12 +32,13 @@
 //! # }
 //! ```
 pub use crate::faults::{Fault, Faults, damage_file};
-use crate::{Broken, Copies, Files, Registration, Store, StoreConfig};
+use crate::{Broken, Files, Registration, Store, StoreConfig};
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
+use store_logic::recovery::{Damage, on_damage};
 
 pub struct TestStore {
     pub store: Store,
@@ -98,14 +99,15 @@ impl TestStore {
     ///
     /// # Panics
     /// If the database is not open, or if nobody would be asked about it
-    /// because the namespace takes no snapshots; there, delete the file at
-    /// [`crate::FileHealth::path`] and wait for
-    /// [`crate::FileHealth::last_recovery`].
+    /// because the namespace starts empty by itself ([`crate::Copies::OnlyDamaged`],
+    /// [`crate::Copies::Never`]); there, delete the file at [`crate::FileHealth::path`]
+    /// and wait for [`crate::FileHealth::last_recovery`].
     pub async fn break_database(&self, namespace: &str) -> Broken {
         let handle = self.store.namespace(namespace);
         assert!(handle.ready().is_ok(), "the database is not open");
         let (shared, _) = self.store.place(namespace).expect("registered");
-        assert_eq!(shared.layout.copies, Copies::Snapshots, "nobody is asked");
+        let asks = on_damage(shared.layout.copies) == Damage::Ask;
+        assert!(asks, "nobody is asked");
         let main = shared.layout.main();
         let garbage = crate::files::beside(&main, ".garbage");
         std::fs::write(&garbage, "not a database".repeat(1000)).expect("write");

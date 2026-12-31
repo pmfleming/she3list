@@ -26,8 +26,8 @@ use std::{
 use store_logic::{
     lifecycle::Waiting,
     recovery::{
-        Action, Begun, Check, Chosen, Copies, Damage, EngineRule, MainFile, Request, Session,
-        choice_now, engine_rule, on_damage, open_action,
+        Action, Begun, Check, Chosen, Damage, EngineRule, MainFile, Request, Session, choice_now,
+        deletes, engine_rule, on_damage, open_action,
     },
     snapshot::{Choice, Snapshot, Verdict, choose},
 };
@@ -39,10 +39,11 @@ pub struct RecoveryRecord {
     pub reason: String,
     /// The rejected files, unchanged, under their new names.
     pub moved_aside: Vec<PathBuf>,
-    /// They were deleted instead, because the namespace may keep nothing.
+    /// They were deleted instead, because the namespace may keep nothing or
+    /// because a person has chosen that.
     pub deleted: bool,
-    /// What a person asked for: to restore a snapshot or to start empty. `None`:
-    /// nobody was asked.
+    /// What a person asked for: to restore a snapshot or one of the two ways to
+    /// start empty. `None`: nobody was asked.
     pub chosen: Option<Request>,
     /// When the restored snapshot was taken. `None`: the database started empty.
     pub restored_from_ms: Option<i64>,
@@ -56,9 +57,10 @@ pub struct RecoveryRecord {
 /// In the report of a recovery that has begun: from now on, a database that is
 /// there is the new one.
 const PLACING: &str = "placing";
-const CHOSEN: [(Request, &str); 2] = [
+const CHOSEN: [(Request, &str); 3] = [
     (Request::RestoreSnapshot, "restore"),
     (Request::StartEmpty, "empty"),
+    (Request::DeleteAndStartEmpty, "delete"),
 ];
 
 impl RecoveryRecord {
@@ -525,6 +527,10 @@ pub(crate) fn open(
         None => Begun::No,
         Some(begun) => begun.chosen.map_or(Begun::Unasked, Begun::Chosen),
     };
+    // The choice that a replacement carries out, and that the report names.
+    let choice = request
+        .filter(|request| *request != Request::TryAgain)
+        .or_else(|| begun.as_ref().and_then(|begun| begun.chosen));
     let asked = wish.asked || files::present(&layout.asked())?;
     let mut chosen = choice_now(request, asked, earlier, look(layout)?);
     if let (Chosen::Keep, Some(begun)) = (chosen, &begun) {
@@ -684,8 +690,8 @@ pub(crate) fn open(
                 let done = match action {
                     Action::Restore => restore(layout, &why, &config.faults),
                     _ => {
-                        let asked = chosen == Chosen::Empty;
-                        start_empty(layout, &why, asked, &config.faults)
+                        let choice = choice.filter(|_| chosen == Chosen::Empty);
+                        start_empty(layout, &why, choice, &config.faults)
                     }
                 };
                 // The disk is full, for example. It goes on as soon as that is
@@ -894,16 +900,16 @@ fn restore(layout: &Layout, reason: &str, faults: &Faults) -> Result<bool, Engin
     conclude(layout, &record, faults)
 }
 
-/// The same with an empty database. The snapshots stay. `asked`: a person has
-/// chosen it.
+/// The same with an empty database. The snapshots stay. `chosen`: what a person
+/// has asked for, if he has.
 fn start_empty(
     layout: &Layout,
     reason: &str,
-    asked: bool,
+    chosen: Option<Request>,
     faults: &Faults,
 ) -> Result<bool, EngineError> {
     let mut record = RecoveryRecord::begin(layout, reason)?;
-    record.chosen = asked.then_some(Request::StartEmpty);
+    record.chosen = chosen;
     clear_the_place(layout, &mut record, faults)?;
     record.restored_from_ms = None;
     record.at_ms = files::now_ms();
@@ -913,7 +919,8 @@ fn start_empty(
 }
 
 /// Write down what will be done, and move away what is there, or delete it if
-/// nothing may be kept.
+/// that was chosen or nothing may be kept. Then what an earlier attempt of this
+/// recovery has moved aside goes as well.
 fn clear_the_place(
     layout: &Layout,
     record: &mut RecoveryRecord,
@@ -921,10 +928,16 @@ fn clear_the_place(
 ) -> Result<(), EngineError> {
     // The rows of a snapshot may name some of them.
     let contents_too = record.chosen != Some(Request::RestoreSnapshot);
-    record.deleted |= layout.copies == Copies::Never;
+    let delete = deletes(layout.copies, record.chosen);
+    record.deleted |= delete;
     record.keep(layout, false)?;
-    if layout.copies == Copies::Never {
+    if delete {
         files::delete(&layout.main(), contents_too, faults)?;
+        files::delete_half_moved(&layout.main())?;
+        for path in &record.moved_aside {
+            files::remove_member(path)?;
+        }
+        record.moved_aside.clear();
         return faults.fail(Fault::RecoveryPanicsHalfway);
     }
     files::move_aside(&layout.main(), contents_too, faults, |moved| {
@@ -988,6 +1001,7 @@ fn put_in_place(layout: &Layout, snapshot: &Path) -> Result<(), EngineError> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use store_logic::recovery::Copies;
 
     fn layout(root: &Path) -> Layout {
         Layout {

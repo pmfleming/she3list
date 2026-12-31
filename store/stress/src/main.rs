@@ -284,6 +284,7 @@ fn commit(options: &Options) -> ExitCode {
 fn choose(options: &Options) -> ExitCode {
     let (request, copies) = match options.case.as_str() {
         "empty" => (Request::StartEmpty, Copies::Snapshots),
+        "delete" => (Request::DeleteAndStartEmpty, Copies::AskEachTime),
         // Here nobody is asked.
         "never" => (Request::TryAgain, Copies::Never),
         _ => (Request::RestoreSnapshot, Copies::Snapshots),

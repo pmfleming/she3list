@@ -325,13 +325,17 @@ fn set_aside(main: &Path, stamp: i64) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
+/// The name of the set whose move was begun and not finished.
+fn begun_move(main: &Path) -> io::Result<Option<i64>> {
+    let mut lines = read_record(&beside(main, MOVING))?.into_iter();
+    Ok(lines.find_map(|(name, value)| (name == "stamp").then(|| value.parse().ok())?))
+}
+
 /// Choose the name of a set, and write it down until all of it has moved. If
 /// an earlier move was interrupted, its name is used again for the rest.
 fn begin_move(main: &Path) -> io::Result<i64> {
     let record = beside(main, MOVING);
-    let begun = read_record(&record)?
-        .into_iter()
-        .find_map(|(name, value)| (name == "stamp").then(|| value.parse::<i64>().ok())?);
+    let begun = begun_move(main)?;
     // The database itself may have been gone already, so any file will do that
     // has the name. No other set can have it: it was free when it was chosen.
     if let Some(stamp) = begun
@@ -437,6 +441,17 @@ pub(crate) fn delete(main: &Path, contents_too: bool, faults: &Faults) -> io::Re
         }
         if there {
             interruption(faults);
+        }
+    }
+    Ok(())
+}
+
+/// Delete what a move that was not finished has moved. Its name was free when it
+/// was chosen, so nothing else has it.
+pub(crate) fn delete_half_moved(main: &Path) -> io::Result<()> {
+    if let Some(stamp) = begun_move(main)? {
+        for path in set_aside(main, stamp)? {
+            remove_member(&path)?;
         }
     }
     Ok(())

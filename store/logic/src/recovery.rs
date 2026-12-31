@@ -73,23 +73,44 @@ pub enum Copies {
     /// Nothing. As before, but the damaged database is deleted: it may hold
     /// what somebody has wiped.
     Never,
+    /// No snapshots, and nothing is decided in advance. If the database cannot
+    /// be opened, a person chooses what to do, each time, and also whether the
+    /// damaged one is kept under another name or deleted.
+    AskEachTime,
 }
 
-/// Whether damage waits for a person. Without a snapshot there is little to
-/// choose from, and the owner of such data has laid down that it starts empty.
+/// Whether damage waits for a person.
 #[contract(
     id = "store.recovery.asks_if_there_are_copies",
-    promise = "A database starts empty without a question exactly if its namespace takes no snapshots.",
+    promise = "A database starts empty without a question exactly if its owner has laid that down for a namespace without snapshots, whether the damaged one is kept or deleted.",
     statement = r#"
         ∀ (c : recovery.Copies),
-          recovery.on_damage c = .ok .StartEmpty ↔ c ≠ .Snapshots
+          recovery.on_damage c = .ok .StartEmpty ↔ c = .OnlyDamaged ∨ c = .Never
     "#,
     tier = T4,
 )]
 pub fn on_damage(copies: Copies) -> Damage {
     match copies {
-        Copies::Snapshots => Damage::Ask,
+        Copies::Snapshots | Copies::AskEachTime => Damage::Ask,
         Copies::OnlyDamaged | Copies::Never => Damage::StartEmpty,
+    }
+}
+
+/// Whether the database that is replaced is deleted, and not kept under another
+/// name.
+#[contract(
+    id = "store.recovery.deleted_as_laid_down",
+    promise = "A database that is replaced is deleted exactly if its namespace may keep nothing, or if a person has chosen to delete it.",
+    statement = r#"
+        ∀ (c : recovery.Copies) (r : Option recovery.Request),
+          recovery.deletes c r = .ok true ↔ c = .Never ∨ r = some .DeleteAndStartEmpty
+    "#,
+    tier = T4,
+)]
+pub fn deletes(copies: Copies, chosen: Option<Request>) -> bool {
+    match (copies, chosen) {
+        (Copies::Never, _) | (_, Some(Request::DeleteAndStartEmpty)) => true,
+        (Copies::Snapshots | Copies::OnlyDamaged | Copies::AskEachTime, _) => false,
     }
 }
 
@@ -240,8 +261,12 @@ pub fn replaces_file(action: Action) -> bool {
 pub enum Request {
     /// Put the last good snapshot in the place of the database.
     RestoreSnapshot,
-    /// Begin with an empty database.
+    /// Begin with an empty database. The old one is kept under another name,
+    /// unless the namespace may keep nothing.
     StartEmpty,
+    /// Delete the old database and begin with an empty one. Only where that is
+    /// left to the person, with [`Copies::AskEachTime`].
+    DeleteAndStartEmpty,
     /// Look at the database again. Nothing is replaced, also if it is damaged and
     /// the namespace takes no snapshots. What was begun is still finished.
     TryAgain,
@@ -259,17 +284,31 @@ pub enum Answer {
     AlreadyAsked,
     /// There is no good snapshot to restore.
     NoSnapshot,
+    /// This namespace does not leave that to the person.
+    NotOffered,
+}
+
+/// Whether a request is one of the answers that a question offers.
+pub fn offers(copies: Copies, snapshot: bool, request: Request) -> bool {
+    match (request, copies) {
+        (Request::RestoreSnapshot, _) => snapshot,
+        (Request::DeleteAndStartEmpty, Copies::AskEachTime) => true,
+        (Request::DeleteAndStartEmpty, _) => false,
+        (Request::StartEmpty | Request::TryAgain, _) => true,
+    }
 }
 
 /// Whether to carry out a request. `open` names the question that is waiting for
 /// an answer, `about` the one that the person saw.
 #[contract(
     id = "store.recovery.only_the_open_question",
-    promise = "A request is carried out exactly if it answers the question that is open, no other one is being carried out, and there is a good snapshot if it asks for one.",
+    promise = "A request is carried out exactly if it answers the question that is open, no other one is being carried out, and it is one of the answers offered: a snapshot only if there is a good one, and to delete the database only where that is left to the person.",
     statement = r#"
-        ∀ (o : Option Std.I64) (a : Std.I64) (snapshot busy : Bool) (r : recovery.Request),
-          recovery.consider o a snapshot busy r = .ok .Accept ↔
-            o = some a ∧ busy = false ∧ (r = .RestoreSnapshot → snapshot = true)
+        ∀ (o : Option Std.I64) (a : Std.I64) (snapshot busy : Bool) (c : recovery.Copies)
+            (r : recovery.Request),
+          recovery.consider o a snapshot c busy r = .ok .Accept ↔
+            o = some a ∧ busy = false ∧ (r = .RestoreSnapshot → snapshot = true) ∧
+              (r = .DeleteAndStartEmpty → c = .AskEachTime)
     "#,
     tier = T4,
 )]
@@ -277,6 +316,7 @@ pub fn consider(
     open: Option<i64>,
     about: i64,
     snapshot: bool,
+    copies: Copies,
     busy: bool,
     request: Request,
 ) -> Answer {
@@ -289,15 +329,14 @@ pub fn consider(
             if waiting != about {
                 return Answer::Outdated;
             }
+            if offers(copies, snapshot, request) {
+                return Answer::Accept;
+            }
             match request {
-                Request::RestoreSnapshot => {
-                    if snapshot {
-                        Answer::Accept
-                    } else {
-                        Answer::NoSnapshot
-                    }
+                Request::RestoreSnapshot => Answer::NoSnapshot,
+                Request::StartEmpty | Request::DeleteAndStartEmpty | Request::TryAgain => {
+                    Answer::NotOffered
                 }
-                Request::StartEmpty | Request::TryAgain => Answer::Accept,
             }
         }
     }
@@ -319,7 +358,7 @@ pub fn consider(
 pub fn chosen_by(request: Request) -> Chosen {
     match request {
         Request::RestoreSnapshot => Chosen::Restore,
-        Request::StartEmpty => Chosen::Empty,
+        Request::StartEmpty | Request::DeleteAndStartEmpty => Chosen::Empty,
         Request::TryAgain => Chosen::Keep,
     }
 }
@@ -361,10 +400,24 @@ pub enum Begun {
     "#,
     tier = T4,
 )]
+#[contract(
+    id = "store.recovery.each_time_means_each_time",
+    promise = "A namespace that asks each time never has a database replaced unless a person has chosen that, whether he was asked before or not, and whatever was begun without him.",
+    statement = r#"
+        ∀ (r : Option recovery.Request) (asked m : Bool) (b : recovery.Begun)
+            (s : recovery.Session) (f : recovery.MainFile) (c : recovery.Check)
+            (w : recovery.Chosen) (d : recovery.Damage) (a : recovery.Action),
+          r = none ∨ r = some .TryAgain → b = .No ∨ b = .Unasked →
+            recovery.on_damage .AskEachTime = .ok d → recovery.choice_now r asked b f = .ok w →
+              recovery.open_action s m f c w d = .ok a → recovery.replaces_file a = .ok true →
+                a = .Create ∧ f = .Absent
+    "#,
+    tier = T4,
+)]
 pub fn choice_now(request: Option<Request>, asked: bool, begun: Begun, file: MainFile) -> Chosen {
     match (request, begun, file) {
         (Some(Request::RestoreSnapshot), _, _) => Chosen::Restore,
-        (Some(Request::StartEmpty), _, _) => Chosen::Empty,
+        (Some(Request::StartEmpty | Request::DeleteAndStartEmpty), _, _) => Chosen::Empty,
         // The database goes first, so nothing has happened to it yet, or it was
         // put back. The later choice counts.
         (Some(Request::TryAgain), _, MainFile::Present) => Chosen::Keep,
@@ -557,29 +610,78 @@ mod tests {
     }
 
     #[test]
-    fn who_keeps_no_snapshots_is_not_asked() {
+    fn only_who_laid_it_down_is_not_asked() {
         assert_eq!(on_damage(Copies::Snapshots), Damage::Ask);
+        assert_eq!(on_damage(Copies::AskEachTime), Damage::Ask);
         assert_eq!(on_damage(Copies::OnlyDamaged), Damage::StartEmpty);
         assert_eq!(on_damage(Copies::Never), Damage::StartEmpty);
     }
 
+    const KINDS: [Copies; 4] = [
+        Copies::Snapshots,
+        Copies::OnlyDamaged,
+        Copies::Never,
+        Copies::AskEachTime,
+    ];
+    const REQUESTS: [Request; 4] = [
+        Request::RestoreSnapshot,
+        Request::StartEmpty,
+        Request::DeleteAndStartEmpty,
+        Request::TryAgain,
+    ];
+
     #[test]
     fn a_request_answers_the_question_that_is_open() {
-        use Request::{RestoreSnapshot, StartEmpty, TryAgain};
-        for request in [RestoreSnapshot, StartEmpty, TryAgain] {
-            assert_eq!(consider(Some(7), 7, true, false, request), Answer::Accept);
-            assert_eq!(consider(Some(8), 7, true, false, request), Answer::Outdated);
-            assert_eq!(consider(None, 7, true, false, request), Answer::NotBroken);
-            assert_eq!(
-                consider(Some(7), 7, true, true, request),
-                Answer::AlreadyAsked
-            );
-            let without = consider(Some(7), 7, false, false, request);
-            assert_eq!(without == Answer::NoSnapshot, request == RestoreSnapshot);
+        use Request::{DeleteAndStartEmpty, RestoreSnapshot, StartEmpty, TryAgain};
+        for (copies, request) in KINDS
+            .into_iter()
+            .flat_map(|copies| REQUESTS.map(|request| (copies, request)))
+        {
+            for snapshot in [true, false] {
+                let expected = match request {
+                    RestoreSnapshot if !snapshot => Answer::NoSnapshot,
+                    DeleteAndStartEmpty if copies != Copies::AskEachTime => Answer::NotOffered,
+                    _ => Answer::Accept,
+                };
+                let answer = |open, busy| consider(open, 7, snapshot, copies, busy, request);
+                assert_eq!(answer(Some(7), false), expected);
+                assert_eq!(
+                    offers(copies, snapshot, request),
+                    expected == Answer::Accept
+                );
+                assert_eq!(answer(Some(8), false), Answer::Outdated);
+                assert_eq!(answer(None, false), Answer::NotBroken);
+                assert_eq!(answer(Some(7), true), Answer::AlreadyAsked);
+            }
+            let deleted = copies == Copies::Never || request == DeleteAndStartEmpty;
+            assert_eq!(deletes(copies, Some(request)), deleted);
+            assert_eq!(deletes(copies, None), copies == Copies::Never);
         }
         assert_eq!(chosen_by(TryAgain), Chosen::Keep);
         assert_eq!(chosen_by(RestoreSnapshot), Chosen::Restore);
         assert_eq!(chosen_by(StartEmpty), Chosen::Empty);
+        assert_eq!(chosen_by(DeleteAndStartEmpty), Chosen::Empty);
+    }
+
+    /// Without a choice, whatever is found, whether it was asked about before and
+    /// whatever was begun without the person: the database stays.
+    #[test]
+    fn asking_each_time_replaces_nothing_by_itself() {
+        let damage = on_damage(Copies::AskEachTime);
+        for (session, marker, file, check, _, _, _) in cases() {
+            for request in [None, Some(Request::TryAgain)] {
+                for begun in [Begun::No, Begun::Unasked] {
+                    for asked in [true, false] {
+                        let chosen = choice_now(request, asked, begun, file);
+                        let action = open_action(session, marker, file, check, chosen, damage);
+                        assert_eq!(
+                            replaces_file(action),
+                            session == Session::Exclusive && file == MainFile::Absent
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -595,7 +697,7 @@ mod tests {
     /// since, and to look again is something else while the database is there.
     #[test]
     fn the_latest_choice_counts() {
-        use Request::{RestoreSnapshot, StartEmpty, TryAgain};
+        use Request::{DeleteAndStartEmpty, RestoreSnapshot, StartEmpty, TryAgain};
         let earlier = [
             Begun::No,
             Begun::Unasked,
@@ -610,6 +712,7 @@ mod tests {
             let now = |request| choice_now(request, asked, begun, file);
             assert_eq!(now(Some(RestoreSnapshot)), Chosen::Restore);
             assert_eq!(now(Some(StartEmpty)), Chosen::Empty);
+            assert_eq!(now(Some(DeleteAndStartEmpty)), Chosen::Empty);
             if file == MainFile::Present || begun == Begun::No {
                 assert_eq!(now(Some(TryAgain)), Chosen::Keep);
             } else {

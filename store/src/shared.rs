@@ -353,7 +353,8 @@ impl Shared {
                 .broken
                 .as_ref()
                 .is_some_and(|broken| broken.snapshot_ms.is_some());
-            match consider(open, about, snapshot, inner.asked.is_some(), request) {
+            let (copies, busy) = (self.layout.copies, inner.asked.is_some());
+            match consider(open, about, snapshot, copies, busy, request) {
                 Answer::Accept => {
                     inner.asked = Some(Asked {
                         request,
@@ -370,6 +371,7 @@ impl Shared {
                 Answer::Outdated => return Err(NotDone::Outdated),
                 Answer::AlreadyAsked => return Err(NotDone::AlreadyAsked),
                 Answer::NoSnapshot => return Err(NotDone::NoSnapshot),
+                Answer::NotOffered => return Err(NotDone::NotOffered),
             }
         }
         self.wake.notify_all();

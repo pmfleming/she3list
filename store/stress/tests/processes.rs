@@ -448,7 +448,8 @@ async fn numbers(root: &Path) -> Vec<i64> {
 /// the damaged file and the snapshot are there in the end, complete.
 ///
 /// Or, in the case `never`: a namespace that may keep nothing starts empty
-/// without a question, and nothing of the old data is left.
+/// without a question, and nothing of the old data is left. Nor in the case
+/// `delete`, where the person has chosen that.
 async fn killed_while_replacing(files: Files, choice: &str) {
     let (stem, layout) = match files {
         Files::Shared => ("she3list", "shared"),
@@ -456,6 +457,7 @@ async fn killed_while_replacing(files: Files, choice: &str) {
     };
     let (request, copies) = match choice {
         "empty" => (Some(Request::StartEmpty), Copies::Snapshots),
+        "delete" => (Some(Request::DeleteAndStartEmpty), Copies::AskEachTime),
         "never" => (None, Copies::Never),
         _ => (Some(Request::RestoreSnapshot), Copies::Snapshots),
     };
@@ -524,7 +526,7 @@ async fn killed_while_replacing(files: Files, choice: &str) {
         assert_eq!(record.chosen, request);
         assert_eq!(record.restored_from_ms.is_some(), !expected.is_empty());
         assert!(!working.exists());
-        if copies == Copies::Never {
+        if copies != Copies::Snapshots {
             assert!(record.deleted && record.moved_aside.is_empty());
             assert!(health.set_aside.is_empty() && !snapshot.exists());
             assert!(store.shutdown(SOON).await);
@@ -553,6 +555,11 @@ async fn a_restore_of_an_own_file_may_be_killed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_without_copies_may_be_killed() {
     killed_while_replacing(Files::PerNamespace, "never").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_that_was_chosen_may_be_killed() {
+    killed_while_replacing(Files::PerNamespace, "delete").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -2,7 +2,7 @@
 //! so that a service can send them over its socket and take the answer from there.
 use crate::error::Unavailable;
 use std::fmt;
-use store_logic::recovery::Request;
+use store_logic::recovery::{self, Copies, Request};
 
 /// Why a database cannot be opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,34 +38,70 @@ pub struct Broken {
     /// Newer or not, snapshots that did not pass.
     pub bad_snapshots: usize,
     /// The namespace may keep nothing, so whatever replaces the database deletes
-    /// it. Otherwise it is kept under another name.
+    /// it. Otherwise it is kept under another name, unless a person chooses
+    /// [`Request::DeleteAndStartEmpty`].
     pub deletes: bool,
+    /// What is kept beside the database, and so what there is to choose.
+    pub copies: Copies,
 }
 
 impl Broken {
-    /// Whether this can be asked for. A snapshot has to be there; the other two
-    /// are always possible.
+    /// Everything that can be asked for, in the order in which to show it.
+    /// Anything else is refused, and changes nothing.
+    pub fn choices(&self) -> Vec<Request> {
+        let all = [
+            Request::RestoreSnapshot,
+            Request::StartEmpty,
+            Request::DeleteAndStartEmpty,
+            Request::TryAgain,
+        ];
+        all.into_iter()
+            .filter(|request| self.offers(*request))
+            .collect()
+    }
+
+    /// Whether this can be asked for.
     pub fn offers(&self, request: Request) -> bool {
-        request != Request::RestoreSnapshot || self.snapshot_ms.is_some()
+        recovery::offers(self.copies, self.snapshot_ms.is_some(), request)
+    }
+
+    /// What a request does, in words.
+    fn words(&self, request: Request) -> &'static str {
+        match request {
+            Request::RestoreSnapshot => "to restore the last good snapshot",
+            Request::StartEmpty if self.copies == Copies::AskEachTime => {
+                "to start empty and keep the old file under another name"
+            }
+            Request::StartEmpty => "to start empty",
+            Request::DeleteAndStartEmpty => "to start empty and delete the old file",
+            Request::TryAgain => "to try again",
+        }
     }
 }
 
 impl fmt::Display for Broken {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let snapshot = match self.snapshot_ms {
-            Some(_) => "to restore the last good snapshot, to start empty or to try again",
-            None => "to start empty or to try again; there is no good snapshot",
-        };
         write!(
             out,
-            "{}; nothing is changed until somebody chooses {snapshot}{}",
-            self.detail,
-            if self.deletes {
-                "; replacing it deletes it"
-            } else {
-                ""
-            }
-        )
+            "{}; nothing is changed until somebody chooses ",
+            self.detail
+        )?;
+        let choices = self.choices();
+        for (index, request) in choices.iter().enumerate() {
+            let between = match index {
+                0 => "",
+                _ if index + 1 == choices.len() => " or ",
+                _ => ", ",
+            };
+            write!(out, "{between}{}", self.words(*request))?;
+        }
+        if self.snapshot_ms.is_none() {
+            out.write_str("; there is no good snapshot")?;
+        }
+        if self.deletes {
+            out.write_str("; replacing it deletes it")?;
+        }
+        Ok(())
     }
 }
 
@@ -84,6 +120,10 @@ pub enum NotDone {
     AlreadyAsked,
     #[error("there is no good snapshot to restore; the database stays as it is")]
     NoSnapshot,
+    /// Not one of [`Broken::choices`]: whether a database is deleted is not left
+    /// to the person here.
+    #[error("that is not one of the choices for this database; it stays as it is")]
+    NotOffered,
     /// It was tried, and the database still cannot be opened.
     #[error("{0}")]
     StillBroken(Broken),

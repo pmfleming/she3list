@@ -31,7 +31,7 @@ use store_logic::{
     lifecycle::{self, Event, Refusal, State, Trouble, Waiting},
     log::{Emptying, emptying},
     queue::{AfterBusy, after_busy},
-    recovery::{Copies, Request, Suspicion, must_leave, suspect},
+    recovery::{Copies, Request, Suspicion, deletes, must_leave, suspect},
     retention,
 };
 use tokio::sync::oneshot;
@@ -271,7 +271,8 @@ impl Writer {
             last_write_ms: finding.last_write_ms,
             snapshot_ms,
             bad_snapshots,
-            deletes: shared.layout.copies == Copies::Never,
+            deletes: deletes(shared.layout.copies, None),
+            copies: shared.layout.copies,
         };
         if same.is_none_or(|open| open.broken != broken) {
             tracing::error!(?broken, "the database waits for a choice");
