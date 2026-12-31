@@ -103,7 +103,7 @@ pub struct CommandLook {
     /// holding is a command that it presses and lets go by itself.
     pub on: Option<bool>,
     /// It is the switch in the line over the list, and `on` says how it stands:
-    /// nobody can say, if it is `None`.
+    /// nobody can say, if it is `None`. Unless it sleeps, that is drawn as a warning.
     pub switch: bool,
     /// That switch shows its sign.
     pub signed: bool,
@@ -369,8 +369,9 @@ pub trait Looks: Host + Texts + 'static {
     }
 
     /// What lies under the fields of a page with [`Block::Stage`]. It gets the room of
-    /// the whole picture, which may be smaller than it was meant.
-    fn scene(&self, _: &Engine, _: &App) -> AnyElement {
+    /// the whole picture, which may be smaller than it was meant. A command of the page
+    /// that has its button there is [`CommandLook::hidden`], so that it has no second one.
+    fn scene(&self, _: &Engine, _: &Reporter, _: &App) -> AnyElement {
         gpui::Empty.into_any_element()
     }
 

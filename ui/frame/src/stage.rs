@@ -4,6 +4,7 @@
 use gpui::{AnyElement, App, IntoElement as _, ParentElement as _, Styled as _, Window, div, px};
 use kit::chart::Fitted;
 use kit::seam::Reporter;
+use kit::tokens::space;
 use kit_core::core::ids::FieldId;
 
 use crate::looks::Looks;
@@ -18,7 +19,7 @@ impl<P: Looks> PanelView<P> {
         reporter: &Reporter,
         cx: &App,
     ) -> AnyElement {
-        let ground = self.panel.scene(&self.engine, cx);
+        let ground = self.panel.scene(&self.engine, reporter, cx);
         let fields: Vec<_> = (places.into_iter())
             .filter_map(|(id, place)| {
                 let at = self.engine.view().field_place(id, false)?;
@@ -42,6 +43,9 @@ impl<P: Looks> PanelView<P> {
             .flex_1()
             .min_h_0()
             .w_full()
+            // As far from what is above and below as cards are.
+            .pt(space::HAIR)
+            .pb(space::GAP)
             .child(Fitted::new(natural, draw))
             .into_any_element()
     }
