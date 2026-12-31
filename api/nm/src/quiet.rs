@@ -10,9 +10,12 @@
 //! An open field holds no secret, or has a type of its own that is quiet.
 use std::{any::type_name, fmt};
 
-use serde::de::{
-    self, DeserializeSeed, Deserializer, IntoDeserializer as _, MapAccess, SeqAccess, Unexpected,
-    Visitor, value::StrDeserializer,
+use serde::{
+    Deserialize,
+    de::{
+        self, DeserializeSeed, Deserializer, IntoDeserializer as _, MapAccess, SeqAccess,
+        Unexpected, Visitor, value::StrDeserializer,
+    },
 };
 
 type Names = &'static [&'static str];
@@ -41,6 +44,23 @@ macro_rules! quiet {
     )+};
 }
 pub(crate) use quiet;
+
+/// Reads JSON as a type that is none of this crate and has a secret among its fields, such as
+/// the request that a command reads from its standard input. An error quotes nothing of what
+/// was sent, except in the fields of `open`: those hold no secret, or have a type of this crate.
+///
+/// # Errors
+///
+/// The text is not JSON, or not of this type.
+pub fn read_quietly<'de, T: Deserialize<'de>>(
+    text: &'de str,
+    open: &'static [&'static str],
+) -> serde_json::Result<T> {
+    let mut from = serde_json::Deserializer::from_str(text);
+    let read = T::deserialize(Quiet::fields(&mut from, open)).map_err(Unsaid::into_inner)?;
+    from.end()?;
+    Ok(read)
+}
 
 /// A text without anything that was sent.
 struct Clean(String);

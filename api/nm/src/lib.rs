@@ -133,7 +133,8 @@
 //! or a number in the place of the whole object, and for each item of a list. What is known
 //! to be no secret is still quoted, such as the `channel` of a hotspot. A caller that cannot
 //! read a reply with a secret gets such an error too. A new type with a secret goes into
-//! `quiet!`, in `src/quiet.rs`.
+//! `quiet!`, in `src/quiet.rs`. A program that reads a secret as a type of its own does it with
+//! [`read_quietly`].
 //!
 //! # Changing a message
 //!
@@ -183,6 +184,7 @@ pub mod replies;
 mod words;
 
 pub use methods::METHODS;
+pub use quiet::read_quietly;
 pub use shelllist_daemon_core::{
     ApiError, Call, CallTo, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage,
     Target, WireError, read_body, read_result,
