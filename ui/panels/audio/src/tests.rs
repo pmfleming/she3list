@@ -1,0 +1,1246 @@
+//! The panel in a GPUI window, worked with real keys, a real pointer and GPUI's
+//! clock, in front of the made-up daemon. After every step [`Desk::check`] looks
+//! whether the record, the engine and the screen say the same, and [`play`] works the
+//! panel at random.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use audio_core::model::{Doing, Goes, Thing};
+use audio_core::seam::{Ask, Goal, Kind, News, Reply, Setting, Want};
+use frame::PanelView;
+use gpui::{
+    AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
+    VisualTestContext, point, px, size,
+};
+use kit::flow;
+use kit_core::core::engine::Focus;
+use kit_core::core::field::Value;
+use kit_core::core::ids::{FieldId, StateId};
+use kit_core::desk::words::{letters, sentence, string};
+
+use crate::Instead;
+use crate::ids::*;
+use crate::panel::Audio;
+use crate::picture;
+use crate::pretend::Pretend;
+use crate::source::{Outside, Source};
+
+/// The made-up daemon, and a list of what it was asked.
+struct Watched {
+    daemon: Rc<RefCell<Pretend>>,
+    asked: Rc<RefCell<Vec<Ask>>>,
+}
+
+impl Source for Watched {
+    fn ask(&mut self, now: u64, ask: Ask) {
+        self.asked.borrow_mut().push(ask.clone());
+        self.daemon.borrow_mut().ask(now, ask);
+    }
+    fn utc(&self, now: u64) -> i64 {
+        self.daemon.borrow().utc(now)
+    }
+    fn minute(&self, now: u64) -> u32 {
+        self.daemon.borrow().minute(now)
+    }
+    fn open(&mut self, what: Outside) -> bool {
+        self.daemon.borrow_mut().open(what)
+    }
+    fn due(&self) -> Option<u64> {
+        self.daemon.borrow().due()
+    }
+    fn pass(&mut self, now: u64) -> Vec<News> {
+        self.daemon.borrow_mut().pass(now)
+    }
+}
+
+struct Desk {
+    app: TestAppContext,
+    window: AnyWindowHandle,
+    view: Entity<PanelView<Audio>>,
+    daemon: Rc<RefCell<Pretend>>,
+    asked: Rc<RefCell<Vec<Ask>>>,
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.app.run_until_parked();
+            self.app.quit();
+        }
+    }
+}
+
+impl Desk {
+    /// The panel with a headset, a monitor and two programs.
+    fn open() -> Self {
+        Self::before(Pretend::full())
+    }
+
+    /// The panel before this daemon.
+    fn before(daemon: Pretend) -> Self {
+        let told = daemon.told();
+        let daemon = Rc::new(RefCell::new(daemon));
+        let asked = Rc::<RefCell<Vec<Ask>>>::default();
+        let source = Box::new(Watched {
+            daemon: daemon.clone(),
+            asked: asked.clone(),
+        });
+        let mut app = TestAppContext::single();
+        let (view, cx) = app.add_window_view(|_, cx| {
+            let mut view = crate::audio(source, Instead::new(), cx);
+            crate::tell(&mut view, &told, cx);
+            crate::opened(&mut view, cx);
+            view
+        });
+        cx.simulate_resize(size(px(1040.), px(815.)));
+        let window = cx.update(|window, _| {
+            window.activate_window();
+            window.window_handle()
+        });
+        let mut desk = Self {
+            app,
+            window,
+            view,
+            daemon,
+            asked,
+        };
+        desk.wait(1);
+        desk
+    }
+
+    fn cx(&mut self) -> VisualTestContext {
+        VisualTestContext::from_window(self.window, &self.app)
+    }
+
+    /// Reads something of the view.
+    fn look<T>(&self, look: impl FnOnce(&PanelView<Audio>) -> T) -> T {
+        self.app.read(|cx| look(self.view.read(cx)))
+    }
+
+    /// Keys, with spaces between them.
+    fn keys(&mut self, keys: &str) -> &mut Self {
+        for key in keys.split(' ') {
+            let mut stroke = Keystroke::parse(key.to_owned().leak()).unwrap();
+            if stroke.modifiers == Modifiers::default() && stroke.key.len() == 1 {
+                stroke.key_char = Some(stroke.key.clone());
+            }
+            self.cx().update(|window, cx| {
+                window.dispatch_keystroke(stroke, cx);
+            });
+            self.app.run_until_parked();
+            self.check(key);
+        }
+        self
+    }
+
+    /// Lets so many milliseconds pass, in steps in which a daemon would notice.
+    fn wait(&mut self, by: u64) -> &mut Self {
+        let mut left = by;
+        while left > 0 {
+            let step = left.min(250);
+            self.app
+                .executor()
+                .advance_clock(Duration::from_millis(step));
+            self.app.run_until_parked();
+            left -= step;
+        }
+        // What is due stays ahead. Otherwise the panel would wake without an end.
+        self.app.read(|cx| {
+            let view = self.view.read(cx);
+            let due = view.panel().due();
+            assert!(due.is_none_or(|due| due > view.now(cx)), "still due");
+        });
+        self.check("waiting");
+        self
+    }
+
+    /// The daemon says this.
+    fn tell(&mut self, news: &News) -> &mut Self {
+        let view = self.view.clone();
+        (self.app).update(|cx| view.update(cx, |view, cx| crate::tell(view, news, cx)));
+        self.app.run_until_parked();
+        self.check("news");
+        self
+    }
+
+    /// The daemon changes its mind and says so.
+    fn change(&mut self, change: impl FnOnce(&mut Pretend)) -> &mut Self {
+        change(&mut self.daemon.borrow_mut());
+        let told = self.daemon.borrow().told();
+        self.tell(&told)
+    }
+
+    fn bounds(&mut self, selector: &str) -> Option<Bounds<Pixels>> {
+        // There are few, and a test is short.
+        let selector = Box::leak(selector.to_owned().into_boxed_str());
+        self.cx().debug_bounds(selector)
+    }
+
+    fn click(&mut self, selector: &str) -> &mut Self {
+        let place = self.bounds(selector);
+        let place = place.unwrap_or_else(|| panic!("{selector} is not drawn"));
+        let at = if selector.starts_with("row-") {
+            place.origin + point(px(120.), place.size.height / 2.)
+        } else {
+            place.center()
+        };
+        self.cx().simulate_click(at, Modifiers::default());
+        self.app.run_until_parked();
+        self.check(selector);
+        self
+    }
+
+    /// Chooses a row by the name that stands in it.
+    fn choose(&mut self, name: &str) -> &mut Self {
+        let id = self.id(name);
+        self.click(&format!("row-{id}"))
+    }
+
+    fn id(&self, name: &str) -> u32 {
+        self.look(|it| {
+            let mut things = it.panel().model.things.iter();
+            let found = things.find(|it| string(&it.told.name) == name);
+            found.unwrap_or_else(|| panic!("no {name}")).id.0
+        })
+    }
+
+    /// The pointer goes to a place of a picture, in its own pixels.
+    fn point(&mut self, field: FieldId, (x, y): (f32, f32)) -> &mut Self {
+        let picture = self.bounds(&format!("track-{}", field.0));
+        let at = picture.expect("the picture is drawn").origin + point(px(x), px(y));
+        self.cx()
+            .simulate_mouse_move(at, None, Modifiers::default());
+        self.app.run_until_parked();
+        self.check("pointing");
+        self
+    }
+
+    /// Takes a picture at one place, goes to another, and lets go if that is wanted.
+    fn pull(
+        &mut self,
+        field: FieldId,
+        from: (f32, f32),
+        to: (f32, f32),
+        lets_go: bool,
+    ) -> &mut Self {
+        let picture = self.bounds(&format!("track-{}", field.0));
+        let origin = picture.expect("the picture is drawn").origin;
+        let at = |(x, y): (f32, f32)| origin + point(px(x), px(y));
+        let half = ((from.0 + to.0) / 2., (from.1 + to.1) / 2.);
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        self.cx().simulate_mouse_move(at(from), None, none);
+        self.cx().simulate_mouse_down(at(from), left, none);
+        if from != to {
+            self.cx().simulate_mouse_move(at(half), left, none);
+            self.cx().simulate_mouse_move(at(to), left, none);
+        }
+        self.app.run_until_parked();
+        self.check("pulling");
+        if lets_go {
+            self.lets_go(field, to);
+        }
+        self
+    }
+
+    fn lets_go(&mut self, field: FieldId, (x, y): (f32, f32)) -> &mut Self {
+        let picture = self.bounds(&format!("track-{}", field.0));
+        let at = picture.expect("the picture is drawn").origin + point(px(x), px(y));
+        self.cx()
+            .simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        self.app.run_until_parked();
+        self.check("letting go");
+        self
+    }
+
+    /// A press on a picture.
+    fn press(&mut self, field: FieldId, at: (f32, f32)) -> &mut Self {
+        self.pull(field, at, at, true)
+    }
+
+    // ---- What there is to see ----
+
+    /// The line at the bottom.
+    fn says(&self) -> String {
+        self.look(|it| sentence(it.panel(), &it.engine().line().say))
+    }
+
+    fn focus(&self) -> Focus {
+        self.look(|it| it.engine().focus())
+    }
+
+    fn is_folded(&self) -> bool {
+        self.look(|it| !it.engine().page_seen())
+    }
+
+    fn state(&self) -> StateId {
+        self.look(|it| it.engine().state())
+    }
+
+    /// The names in the rows that are shown.
+    fn rows(&self) -> Vec<String> {
+        self.look(|it| {
+            let model = &it.panel().model;
+            let shown = it.engine().view().rows.iter().filter(|row| !row.hidden);
+            shown
+                .map(|row| {
+                    let mut things = model.things.iter();
+                    let thing = things.find(|it| it.id.0 == row.id.0);
+                    string(&thing.expect("every row is a thing").told.name)
+                })
+                .collect()
+        })
+    }
+
+    /// Whose page it is.
+    fn chosen(&self) -> String {
+        self.look(|it| {
+            let thing = it.panel().model.this();
+            thing.map_or_else(String::new, |it| string(&it.told.name))
+        })
+    }
+
+    /// The level that is shown of a thing.
+    fn level(&self, name: &str) -> Option<u32> {
+        let id = self.id(name);
+        self.look(|it| {
+            let model = &it.panel().model;
+            let thing = model.things.iter().find(|it| it.id.0 == id);
+            model.level(thing.unwrap().id)
+        })
+    }
+
+    /// Something of the chosen thing.
+    fn this<T>(&self, look: impl FnOnce(&Thing) -> T) -> T {
+        self.look(|it| look(it.panel().model.this().expect("something is chosen")))
+    }
+
+    /// The field that is open.
+    fn open_field(&self) -> Option<FieldId> {
+        self.look(|it| {
+            let engine = it.engine();
+            let field = engine.marked().map(|field| field.id);
+            field.filter(|_| engine.edit().is_some() && engine.focus() == Focus::Field)
+        })
+    }
+
+    /// What was asked since the last look, and about whom.
+    fn asked(&self) -> Vec<(String, Want)> {
+        let asked: Vec<_> = self.asked.borrow_mut().drain(..).collect();
+        let asked = asked.into_iter().map(|it| (string(&it.key), it.want));
+        asked.collect()
+    }
+
+    /// The levels that were asked for since the last look.
+    fn levels(&self) -> Vec<u32> {
+        let level = |(_, want)| match want {
+            Want::Level { to, .. } => to,
+            other => panic!("not a level: {other:?}"),
+        };
+        self.asked().into_iter().map(level).collect()
+    }
+
+    /// A place in the middle of a wave.
+    fn wave(&self, level: u32) -> (f32, f32) {
+        let (_, width) = self.look(|it| it.panel().about()).level();
+        let x = kit::fan::place(width, level, 0.).expect("the wave crosses the middle");
+        (x, kit::fan::MIDDLE)
+    }
+
+    /// The record, the engine and the screen say the same.
+    fn check(&mut self, step: &str) {
+        let wrong = self.look(|it| {
+            let (engine, panel) = (it.engine(), it.panel());
+            let model = &panel.model;
+            let mut wrong = Vec::new();
+            let state = engine.state();
+            let over = [PREFS, NOTHING].contains(&state);
+            if !over && state != panel.home() {
+                wrong.push(format!("state {state:?} is not {:?}", panel.home()));
+            }
+            if state == NOTHING && panel.home() != MAIN {
+                wrong.push(format!("{state:?} without any thing"));
+            }
+            if state == NOTHING && engine.view().rows.iter().any(|row| !row.hidden) {
+                wrong.push("nothing is found, and there are rows".into());
+            }
+            let chosen = model.chosen.map(|it| it.0);
+            if state == MAIN && engine.selected().map(|it| it.0) != chosen {
+                wrong.push(format!("{:?} is chosen, not {chosen:?}", engine.selected()));
+            }
+            if state != NOTHING && panel.home() == MAIN {
+                let known: Vec<_> = model.things.iter().map(|it| it.id.0).collect();
+                let mut rows: Vec<_> = engine.view().rows.iter().map(|it| it.id.0).collect();
+                rows.sort_by_key(|id| known.iter().position(|it| it == id));
+                if rows != known {
+                    wrong.push(format!("the rows are {rows:?}, not {known:?}"));
+                }
+            }
+            // What the hand holds is open, and what is open is held. Behind the settings it
+            // waits.
+            let edits = engine.edit().is_some() && engine.focus() == Focus::Field;
+            let open = engine.marked().map(|it| it.id).filter(|_| edits);
+            let held = [
+                (LEVEL, model.hand.is_some()),
+                (PLAYS, model.look.is_some()),
+                (ROUTE, model.aim.is_some()),
+            ];
+            for (field, held) in held {
+                if !over && held != (open == Some(field)) {
+                    wrong.push(format!("{field:?} is open: {open:?}, held: {held}"));
+                }
+            }
+            if over && held.iter().filter(|it| it.1).count() > 1 {
+                wrong.push("two things in one hand".into());
+            }
+            // The page has the fields that the thing has, and the switch stands as told.
+            if state == MAIN
+                && let Some(thing) = model.this()
+            {
+                let fields: Vec<_> = engine.view().fields.iter().map(|it| it.id).collect();
+                let kind = thing.told.kind;
+                if !fields.contains(&LEVEL) {
+                    wrong.push(format!("{kind:?} without a level: {fields:?}"));
+                }
+                if fields.contains(&HEARD) == (kind == Kind::Microphone) {
+                    wrong.push(format!("the switch of {kind:?}: {fields:?}"));
+                }
+                let mut all = engine.view().fields.iter();
+                let heard = all.find(|it| it.id == HEARD).map(|it| it.control.value());
+                // A change that is under way shows what it leads to.
+                let muted = match model.errand.as_ref().map(|it| it.doing) {
+                    Some(Doing::Muting(id, muted)) if id == thing.id => Some(muted),
+                    _ => thing.told.muted,
+                };
+                let told = muted.map(|it| Value::Switch(!it));
+                if let (Some(heard), Some(told)) = (heard, told)
+                    && heard != told
+                {
+                    wrong.push(format!("the switch is {heard:?}, not {told:?}"));
+                }
+            }
+            wrong
+        });
+        assert!(wrong.is_empty(), "after {step}: {}", wrong.join("; "));
+        let says = self.says();
+        let shown = self.look(|it| {
+            let rows = it.engine().view().rows.iter();
+            let rows = rows.map(|row| (row.id.0, !row.hidden));
+            rows.collect::<Vec<_>>()
+        });
+        // A long list draws only what is in sight.
+        let all = shown.iter().filter(|it| it.1).count() <= 7;
+        for (id, shown) in shown {
+            let drawn = self.bounds(&format!("row-{id}")).is_some();
+            assert!(drawn == shown || shown && !all, "after {step}: row {id}");
+        }
+        let drawn = self.bounds(&format!("says-{says}")).is_some();
+        assert!(drawn, "after {step}: \"{says}\" is not what is drawn");
+    }
+}
+
+/// The middle of a seat, on its own field.
+fn seat(count: usize, at: usize) -> (f32, f32) {
+    (90., flow::seat(count, at, picture::MIDDLE - picture::TOP))
+}
+
+/// Everybody plays, so that there are more than fit.
+fn crowd() -> Pretend {
+    let mut all = Pretend::full();
+    for key in ["lantern", "skiff", "cards", "halyard", "reader", "notices"] {
+        all.plays(key);
+    }
+    all
+}
+
+const SPEAKER: &str = "Laptop speaker";
+const MIC: &str = "Laptop microphone";
+const BUDS: &str = "Plover buds";
+const MONITOR: &str = "Desk monitor";
+
+// ---- The list ----
+
+#[test]
+fn it_opens_as_a_list_with_the_output_in_use() {
+    let desk = Desk::open();
+    let names = [
+        SPEAKER,
+        BUDS,
+        MONITOR,
+        MIC,
+        "Plover buds microphone",
+        "Burrow",
+        "Tidewater",
+    ];
+    assert_eq!(desk.rows(), names);
+    assert!(desk.is_folded());
+    assert_eq!(
+        (desk.focus(), desk.chosen().as_str()),
+        (Focus::List, SPEAKER)
+    );
+    assert_eq!(desk.says(), "Burrow and Tidewater play here");
+    assert_eq!(desk.asked(), [], "opening asks for nothing");
+}
+
+#[test]
+fn in_the_list_a_letter_first_shows_and_then_does() {
+    for (key, level) in [("alt-q", 80), ("alt-l", 90)] {
+        let mut desk = Desk::open();
+        desk.keys(key);
+        assert!(!desk.is_folded(), "{key} opens the page");
+        assert_eq!(desk.asked(), [], "{key} changes nothing yet");
+        desk.keys(key);
+        assert_eq!(desk.levels(), [level], "{key}");
+    }
+    let mut desk = Desk::open();
+    desk.keys("alt-u");
+    assert_eq!((desk.is_folded(), desk.asked()), (false, Vec::new()));
+    desk.keys("alt-u");
+    assert_eq!(desk.asked(), [("speaker".into(), Want::Mute(true))]);
+}
+
+#[test]
+fn the_switch_over_the_list_acts_at_once() {
+    let mut desk = Desk::open();
+    desk.keys("alt-w");
+    assert_eq!(desk.asked(), [("mic".into(), Want::Open)]);
+    assert!(desk.is_folded());
+    assert_eq!(desk.says(), "Opening Laptop microphone");
+    desk.wait(600);
+    assert_eq!(desk.says(), "Laptop microphone open · Burrow hears you");
+    desk.keys("alt-w");
+    assert_eq!(desk.asked(), [(String::new(), Want::Shut)]);
+    desk.wait(600);
+    assert_eq!(desk.says(), "Laptop microphone shut");
+}
+
+#[test]
+fn only_what_is_connected_has_a_row() {
+    let mut desk = Desk::open();
+    desk.change(|it| it.goes("monitor"));
+    assert!(!desk.rows().contains(&MONITOR.into()));
+    desk.change(|it| it.goes("buds"));
+    assert_eq!(desk.rows(), [SPEAKER, MIC, "Burrow", "Tidewater"]);
+    desk.change(|it| it.comes("wired"));
+    assert_eq!(desk.rows()[..2], [SPEAKER, "Wired headphones"]);
+}
+
+#[test]
+fn a_search_finds_by_what_a_thing_is_and_nothing_says_so() {
+    let mut desk = Desk::open();
+    desk.keys("p l o v");
+    assert_eq!(desk.rows(), [BUDS, "Plover buds microphone"]);
+    desk.keys("escape x q z");
+    assert_eq!(desk.state(), NOTHING);
+    assert_eq!(desk.says(), "Nothing found for xqz");
+    desk.keys("enter");
+    assert_eq!((desk.state(), desk.rows().len()), (MAIN, 7));
+    assert_eq!(desk.asked(), []);
+}
+
+// ---- The level ----
+
+#[test]
+fn enter_opens_the_page_then_takes_the_level_and_then_keeps_it() {
+    let mut desk = Desk::open();
+    desk.keys("enter");
+    assert_eq!((desk.is_folded(), desk.open_field()), (false, None));
+    desk.keys("enter");
+    assert_eq!(desk.open_field(), Some(LEVEL));
+    assert_eq!(desk.asked(), [], "it is only taken");
+    desk.keys("down");
+    assert_eq!(desk.levels(), [80]);
+    assert_eq!(desk.says(), "Heard at once · was 85%");
+    desk.wait(200).keys("enter");
+    assert_eq!((desk.open_field(), desk.asked()), (None, Vec::new()));
+    assert_eq!(desk.level(SPEAKER), Some(80));
+}
+
+#[test]
+fn escape_gives_the_level_back() {
+    let mut desk = Desk::open();
+    desk.keys("alt-t shift-down").wait(200).keys("up").wait(200);
+    assert_eq!(desk.levels(), [65, 70]);
+    desk.keys("escape").wait(200);
+    assert_eq!((desk.open_field(), desk.levels()), (None, vec![85]));
+    assert_eq!(desk.level(SPEAKER), Some(85));
+    // Tab does the same.
+    desk.keys("alt-t down").wait(200).keys("tab").wait(200);
+    assert_eq!(desk.levels(), [80, 85]);
+}
+
+#[test]
+fn a_typed_level_is_asked_for_only_with_enter() {
+    let mut desk = Desk::open();
+    desk.keys("alt-t 4 0");
+    assert_eq!(desk.says(), "Enter sets 40%");
+    assert_eq!(desk.asked(), []);
+    desk.keys("enter");
+    assert_eq!(desk.levels(), [40]);
+    desk.wait(200);
+    assert_eq!(desk.level(SPEAKER), Some(40));
+}
+
+#[test]
+fn only_one_level_is_on_its_way_and_the_last_one_arrives() {
+    let mut desk = Desk::open();
+    desk.keys("alt-t down down down down");
+    assert_eq!(desk.levels(), [80], "the others wait for the answer");
+    desk.wait(300);
+    assert_eq!(desk.levels(), [65]);
+    assert_eq!(desk.level(SPEAKER), Some(65));
+}
+
+#[test]
+fn the_hand_pulls_the_level() {
+    let mut desk = Desk::open();
+    desk.keys("right");
+    let (from, to) = (desk.wave(85), desk.wave(50));
+    desk.pull(LEVEL, from, from, false);
+    assert_eq!(desk.asked(), [], "taking hold moves nothing");
+    desk.lets_go(LEVEL, from);
+    assert_eq!((desk.asked(), desk.open_field()), (Vec::new(), None));
+    desk.pull(LEVEL, from, to, false).wait(200);
+    assert_eq!(desk.level(SPEAKER), Some(50));
+    assert_eq!(desk.levels().last(), Some(&50));
+    desk.lets_go(LEVEL, to);
+    assert_eq!((desk.open_field(), desk.level(SPEAKER)), (None, Some(50)));
+}
+
+#[test]
+fn a_press_on_a_wave_sets_that_level() {
+    let mut desk = Desk::open();
+    desk.keys("right");
+    let to = desk.wave(30);
+    desk.press(LEVEL, to).wait(200);
+    assert_eq!(desk.levels(), [30]);
+    assert_eq!(desk.level(SPEAKER), Some(30));
+}
+
+#[test]
+fn what_the_daemon_tells_does_not_move_the_level_in_the_hand() {
+    let mut desk = Desk::open();
+    desk.keys("right");
+    let (from, to) = (desk.wave(85), desk.wave(50));
+    desk.pull(LEVEL, from, to, false).wait(200);
+    desk.change(|it| it.of("speaker").level = Some(20));
+    assert_eq!(desk.level(SPEAKER), Some(50));
+    desk.lets_go(LEVEL, to);
+}
+
+#[test]
+fn moving_a_muted_level_ends_the_mute() {
+    let mut desk = Desk::open();
+    desk.change(|it| it.of("speaker").muted = Some(true));
+    assert!(desk.says().starts_with("Muted, keeps 85%"));
+    desk.wait(800).keys("alt-t down");
+    let level = Want::Level {
+        to: 80,
+        muted: Some(false),
+    };
+    assert_eq!(desk.asked(), [("speaker".into(), level)]);
+}
+
+#[test]
+fn the_switch_under_the_waves_mutes_and_keeps_the_level() {
+    let mut desk = Desk::open();
+    desk.keys("right").click("switch-Field(3, Whole)");
+    assert_eq!(desk.asked(), [("speaker".into(), Want::Mute(true))]);
+    desk.wait(500);
+    assert_eq!(desk.says(), "Laptop speaker muted");
+    assert_eq!(desk.level(SPEAKER), Some(85));
+    desk.click("switch-Field(3, Whole)").wait(500);
+    assert_eq!(desk.says(), "Laptop speaker sounds again · 85%");
+}
+
+#[test]
+fn the_switch_can_be_pressed_while_the_level_is_in_the_hand() {
+    let mut desk = Desk::open();
+    desk.keys("alt-t 1").click("switch-Field(3, Whole)");
+    assert_eq!(desk.asked(), [("speaker".into(), Want::Mute(true))]);
+    assert_eq!(desk.open_field(), None);
+    desk.wait(500);
+    assert_eq!(desk.level(SPEAKER), Some(85), "the digit was dropped");
+}
+
+#[test]
+fn a_level_that_nobody_told_is_not_0() {
+    let mut desk = Desk::open();
+    desk.change(|it| it.of("speaker").level = None);
+    assert_eq!(desk.level(SPEAKER), None);
+    desk.wait(800).keys("right alt-q");
+    assert_eq!(desk.says(), "No level known");
+    desk.change(|it| it.of("speaker").level = Some(-4));
+    assert_eq!(desk.level(SPEAKER), None);
+    assert_eq!(desk.asked(), []);
+}
+
+#[test]
+fn a_level_that_was_not_confirmed_says_so_and_can_be_checked() {
+    let mut desk = Desk::open();
+    desk.daemon.borrow_mut().reply = None;
+    desk.keys("right alt-q").wait(5200);
+    assert_eq!(desk.levels(), [80]);
+    assert!(desk.says().contains("onfirmed"), "{}", desk.says());
+    desk.wait(5000);
+    assert_eq!(desk.says(), "Not confirmed · Laptop speaker was 85%");
+    desk.daemon.borrow_mut().reply = Some(Reply::Done);
+    desk.keys("alt-k");
+    assert_eq!(desk.asked(), [(String::new(), Want::Read)]);
+    desk.wait(1500);
+    assert!(desk.look(|it| it.panel().model.unsure_level.is_none()));
+}
+
+// ---- Devices ----
+
+#[test]
+fn a_device_is_used_and_moves_to_the_top_when_the_daemon_says_so() {
+    let mut desk = Desk::open();
+    desk.choose(BUDS).keys("enter enter");
+    assert_eq!(desk.asked(), [("buds".into(), Want::Use)]);
+    assert_eq!(desk.says(), "Moving sound to Plover buds");
+    assert_eq!(desk.rows()[0], SPEAKER, "nothing changes before it is told");
+    desk.wait(1000);
+    assert_eq!(desk.says(), "Sound on Plover buds · 75%");
+    assert_eq!(desk.rows()[..2], [BUDS, SPEAKER]);
+    assert_eq!(desk.chosen(), BUDS);
+}
+
+#[test]
+fn when_the_output_goes_the_panel_says_where_the_sound_is() {
+    let mut desk = Desk::open();
+    desk.change(|it| {
+        it.output = Some("buds".into());
+        it.changed();
+    });
+    desk.wait(1000).change(|it| it.goes("buds"));
+    assert_eq!(desk.says(), "Plover buds went · sound on Laptop speaker");
+    assert_eq!(desk.chosen(), SPEAKER);
+    // A key that was meant for the headset does nothing to the speaker.
+    desk.keys("right alt-l");
+    assert_eq!(desk.asked(), []);
+    desk.wait(800).keys("alt-l");
+    assert_eq!(desk.levels(), [90]);
+}
+
+#[test]
+fn a_level_in_the_hand_is_let_go_when_its_thing_goes() {
+    let mut desk = Desk::open();
+    desk.choose("Burrow").keys("right alt-t down").wait(200);
+    assert_eq!(desk.open_field(), Some(LEVEL));
+    desk.asked();
+    desk.change(|it| it.ends("burrow"));
+    assert_eq!((desk.open_field(), desk.asked()), (None, Vec::new()));
+    assert!(!desk.rows().contains(&"Burrow".into()));
+}
+
+#[test]
+fn a_microphone_that_brings_call_quality_says_so_first() {
+    let mut desk = Desk::open();
+    desk.choose("Plover buds microphone").keys("right");
+    assert_eq!(
+        desk.says(),
+        "Plover buds drops to call quality at once · starts shut"
+    );
+    desk.keys("alt-o").wait(1000);
+    let asked = desk.asked();
+    let used = ("buds-mic".into(), Want::Use);
+    if asked.is_empty() {
+        desk.keys("alt-o").wait(1000);
+        assert_eq!(desk.asked(), [used]);
+    } else {
+        assert_eq!(asked, [used], "the page has said it already");
+    }
+    desk.choose(BUDS).keys("alt-n");
+    assert_eq!(desk.asked(), [("mic".into(), Want::Use)]);
+    desk.wait(1000);
+    assert!(
+        desk.says().starts_with("Music quality back"),
+        "{}",
+        desk.says()
+    );
+}
+
+#[test]
+fn what_is_outside_the_panel_says_whether_it_opens() {
+    let mut desk = Desk::open();
+    desk.keys("alt-a");
+    assert_eq!(desk.says(), "No mixer is known yet");
+    desk.choose(BUDS).keys("alt-b");
+    assert_eq!(desk.says(), "There is no Bluetooth panel yet");
+    desk.daemon.borrow_mut().opens = true;
+    desk.keys("alt-b");
+    assert_eq!(desk.says(), "Bluetooth opens at Plover buds");
+    desk.choose(SPEAKER).keys("alt-b");
+    assert_eq!(desk.says(), "Not a Bluetooth device");
+    assert_eq!(desk.asked(), []);
+}
+
+// ---- Programs ----
+
+#[test]
+fn a_program_is_sent_only_with_enter() {
+    let mut desk = Desk::open();
+    desk.choose("Burrow").keys("right enter");
+    assert_eq!(desk.open_field(), Some(ROUTE));
+    desk.keys("end");
+    assert_eq!(desk.says(), "Stays on Desk monitor then");
+    desk.keys("escape");
+    assert_eq!((desk.open_field(), desk.asked()), (None, Vec::new()));
+    desk.keys("alt-e end enter");
+    let to = Want::Send(Some(letters("monitor")));
+    assert_eq!(desk.asked(), [("burrow".into(), to)]);
+    assert_eq!(desk.says(), "Sending Burrow to Desk monitor");
+    desk.wait(800);
+    assert_eq!(desk.says(), "Burrow stays on Desk monitor");
+    let monitor = desk.id(MONITOR);
+    let goes = desk.look(|it| {
+        let model = &it.panel().model;
+        model.goes(model.this().unwrap())
+    });
+    assert!(matches!(goes, Goes::To(id) if id.0 == monitor));
+    desk.keys("alt-e home enter").wait(800);
+    assert_eq!(desk.asked(), [("burrow".into(), Want::Send(None))]);
+    assert_eq!(desk.says(), "Burrow follows Laptop speaker");
+}
+
+#[test]
+fn a_press_on_a_place_sends_the_program_there() {
+    let mut desk = Desk::open();
+    desk.choose("Tidewater").keys("right");
+    // It follows; the laptop, the headset and the monitor stand under that.
+    desk.press(ROUTE, seat(4, 2));
+    let to = Want::Send(Some(letters("buds")));
+    assert_eq!(desk.asked(), [("tidewater".into(), to)]);
+}
+
+#[test]
+fn a_program_is_pulled_onto_an_output() {
+    let mut desk = Desk::open();
+    desk.choose(MONITOR).keys("right");
+    let burrow = seat(2, 0);
+    let left = picture::places(picture::About::Output)[1].1[0];
+    let tile = (
+        picture::heart(picture::About::Output) - left,
+        burrow.1 + 30.,
+    );
+    desk.pull(PLAYS, burrow, tile, false);
+    assert!(desk.look(|it| it.panel().pull.is_some_and(|it| it.is_over())));
+    assert_eq!(desk.asked(), []);
+    desk.lets_go(PLAYS, tile);
+    let to = Want::Send(Some(letters("monitor")));
+    assert_eq!(desk.asked(), [("burrow".into(), to)]);
+    desk.wait(800);
+    // Let go anywhere else it stays where it is.
+    let tidewater = seat(2, 1);
+    desk.pull(PLAYS, tidewater, (tidewater.0 + 50., 500.), true);
+    assert_eq!(desk.says(), "Let go beside it · nothing changed");
+    assert_eq!((desk.asked(), desk.open_field()), (Vec::new(), None));
+}
+
+#[test]
+fn a_press_on_a_program_goes_to_its_page() {
+    let mut desk = Desk::open();
+    desk.keys("right").point(PLAYS, seat(2, 1));
+    assert!(desk.says().starts_with("Tidewater"), "{}", desk.says());
+    desk.press(PLAYS, seat(2, 1));
+    assert_eq!(desk.chosen(), "Tidewater");
+    assert_eq!(desk.this(|it| it.told.kind), Kind::Program);
+    assert_eq!(desk.asked(), []);
+}
+
+#[test]
+fn a_press_on_the_count_brings_the_others() {
+    let mut desk = Desk::before(crowd());
+    desk.keys("right");
+    let first = |desk: &Desk| desk.look(|it| it.panel().model.from);
+    assert_eq!(first(&desk), 0);
+    desk.press(PLAYS, (90., picture::COLUMN - 10.));
+    assert!(first(&desk) > 0);
+    assert_eq!(desk.open_field(), Some(PLAYS), "the marker is on a program");
+    desk.press(PLAYS, (90., 10.));
+    assert_eq!(first(&desk), 0);
+    desk.keys("end");
+    assert!(first(&desk) > 0, "the marked one is always seen");
+    desk.keys("enter");
+    assert_eq!(desk.chosen(), "Notification sounds");
+}
+
+#[test]
+fn a_program_waits_for_an_output_that_is_not_here() {
+    let mut desk = Desk::open();
+    desk.change(|it| {
+        it.of("burrow").goal = Some(Goal {
+            key: letters("band"),
+            name: letters("Sorrel"),
+        });
+        it.changed();
+    });
+    desk.choose("Burrow");
+    assert_eq!(
+        desk.says(),
+        "On Laptop speaker · waits for Sorrel · hears nothing"
+    );
+    desk.change(|it| it.comes("band"));
+    let at = desk.this(|it| it.told.at.as_deref().map(string));
+    assert_eq!(at.as_deref(), Some("band"));
+}
+
+// ---- The rest ----
+
+#[test]
+fn a_level_in_the_hand_waits_behind_the_settings() {
+    let mut desk = Desk::open();
+    desk.keys("alt-t down").wait(200).keys("alt-enter");
+    assert_eq!(desk.state(), PREFS);
+    desk.keys("escape");
+    assert_eq!((desk.state(), desk.open_field()), (MAIN, Some(LEVEL)));
+    desk.asked();
+    desk.keys("escape").wait(200);
+    assert_eq!(desk.levels(), [85]);
+}
+
+#[test]
+fn a_search_from_the_settings_ends_what_waited_behind_them() {
+    let mut desk = Desk::open();
+    desk.choose(MIC).keys("right alt-t alt-enter t i d e w");
+    assert_eq!((desk.state(), desk.open_field()), (MAIN, None));
+    assert_eq!(desk.chosen(), "Tidewater");
+    assert_eq!(desk.asked(), []);
+}
+
+#[test]
+fn a_setting_is_kept_by_the_daemon() {
+    let mut desk = Desk::open();
+    desk.keys("alt-enter").click("switch-Field(4, Whole)");
+    let off = Want::Set(Setting::Calls, false);
+    assert_eq!(desk.asked(), [(String::new(), off)]);
+    desk.wait(600);
+    assert_eq!(desk.says(), "Call quality for earbuds off");
+    desk.keys("escape").choose("Plover buds microphone");
+    assert_eq!(desk.says(), "Call quality is off in the settings");
+}
+
+#[test]
+fn the_service_goes_away_and_comes_back() {
+    let mut desk = Desk::open();
+    let told = desk.daemon.borrow().told();
+    desk.keys("right alt-t").tell(&News::Down);
+    assert_eq!((desk.state(), desk.rows().len()), (MAIN, 7), "for a second");
+    desk.keys("down alt-w");
+    assert_eq!(desk.asked(), [], "nobody would hear it");
+    desk.wait(1100);
+    assert_eq!((desk.state(), desk.rows().len()), (DOWN, 0));
+    assert_eq!(desk.says(), "Audio service unavailable");
+    desk.keys("alt-t alt-q alt-e 1 escape down");
+    assert_eq!(desk.asked(), []);
+    desk.tell(&told);
+    assert_eq!((desk.state(), desk.rows().len()), (MAIN, 7));
+}
+
+#[test]
+fn a_short_absence_is_not_seen() {
+    let mut desk = Desk::open();
+    let told = desk.daemon.borrow().told();
+    desk.keys("right").tell(&News::Down).wait(600).tell(&told);
+    desk.wait(2000);
+    assert_eq!((desk.state(), desk.chosen().as_str()), (MAIN, SPEAKER));
+}
+
+#[test]
+fn without_an_output_the_panel_warns() {
+    let mut daemon = Pretend::morning();
+    daemon.plays("burrow");
+    daemon.goes("speaker");
+    let mut desk = Desk::before(daemon);
+    assert_eq!(desk.says(), "No output · nothing can be heard");
+    desk.choose("Burrow").keys("right alt-e");
+    assert_eq!((desk.open_field(), desk.asked()), (None, Vec::new()));
+    assert_eq!(desk.says(), "No output is here");
+}
+
+#[test]
+fn todays_daemon_has_steps_and_mutes() {
+    let mut desk = Desk::before(Pretend::morning().of_today());
+    assert_eq!(desk.rows(), [SPEAKER, MIC]);
+    desk.keys("right alt-q");
+    assert_eq!(desk.asked(), [("speaker".into(), Want::Step(-5))]);
+    desk.wait(200);
+    assert_eq!(desk.level(SPEAKER), Some(80));
+    desk.keys("alt-u").wait(500);
+    assert_eq!(desk.asked(), [("speaker".into(), Want::Mute(true))]);
+    desk.choose(MIC).keys("alt-q");
+    assert_eq!(desk.says(), "The service gives no level for it");
+    assert_eq!(desk.asked(), []);
+}
+
+#[test]
+fn f5_reads_again_and_f1_shows_what_was_said() {
+    let mut desk = Desk::open();
+    desk.keys("f5");
+    assert_eq!(desk.asked(), [(String::new(), Want::Read)]);
+    assert_eq!(desk.says(), "Reading audio devices");
+    desk.keys("f5");
+    assert_eq!(desk.asked(), [], "it reads already");
+    desk.wait(1400).keys("alt-w").wait(600).keys("f1");
+    let tab = desk.look(|it| it.engine().view().open_tab);
+    assert_eq!((desk.state(), tab), (PREFS, Some(MESSAGES)));
+    let last = desk.look(|it| it.panel().notes.last().map(|it| it.text.clone()));
+    assert_eq!(
+        last.as_deref(),
+        Some("Laptop microphone open · Burrow hears you")
+    );
+}
+
+#[test]
+fn on_a_low_screen_the_picture_is_small_and_the_hand_finds_its_way() {
+    let mut desk = Desk::open();
+    desk.cx().simulate_resize(size(px(1040.), px(656.)));
+    desk.keys("right");
+    let picture = desk.bounds("track-0").unwrap();
+    let by = picture.size.height / px(kit::fan::HEIGHT);
+    assert!(by > 0.6 && by < 0.9, "{by}");
+    assert!(picture.bottom() < px(656. - 52.), "it ends above the tabs");
+    let (from, to) = (desk.wave(85), desk.wave(40));
+    let small = |(x, y): (f32, f32)| (x * by, y * by);
+    desk.pull(LEVEL, small(from), small(to), true).wait(200);
+    let level = desk.level(SPEAKER).unwrap();
+    assert!((38..=42).contains(&level), "{level}");
+    desk.press(PLAYS, small(seat(2, 1)));
+    assert_eq!(desk.chosen(), "Tidewater");
+}
+
+// ---- At random ----
+
+/// A small generator of numbers, good enough to pick a step.
+struct Chance(u64);
+
+impl Chance {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as usize % limit
+    }
+
+    fn of<'a, T>(&mut self, list: &'a [T]) -> &'a T {
+        &list[self.below(list.len())]
+    }
+}
+
+const KEYS: &[&str] = &[
+    "up",
+    "down",
+    "down",
+    "left",
+    "right",
+    "right",
+    "shift-up",
+    "shift-down",
+    "tab",
+    "tab",
+    "shift-tab",
+    "enter",
+    "enter",
+    "enter",
+    "escape",
+    "escape",
+    "space",
+    "backspace",
+    "home",
+    "end",
+    "1",
+    "5",
+    "0",
+    "p",
+    "b",
+    "alt-a",
+    "alt-b",
+    "alt-e",
+    "alt-e",
+    "alt-k",
+    "alt-l",
+    "alt-n",
+    "alt-o",
+    "alt-q",
+    "alt-r",
+    "alt-t",
+    "alt-t",
+    "alt-u",
+    "alt-w",
+    "alt-enter",
+    "ctrl-tab",
+    "f1",
+    "f5",
+];
+
+const PARTS: &[&str] = &[
+    "row-1",
+    "row-2",
+    "row-3",
+    "row-4",
+    "row-5",
+    "row-6",
+    "row-7",
+    "row-9",
+    "button-3",
+    "button-8",
+    "button-9",
+    "button-10",
+    "button-11",
+    "button-12",
+    "button-13",
+    "tab-0",
+    "tab-1",
+    "tab-2",
+    "switch-Command(1)",
+    "switch-Field(3, Whole)",
+    "switch-Field(4, Whole)",
+    "search",
+];
+
+/// What a daemon can say of itself.
+fn news(chance: &mut Chance, desk: &mut Desk) {
+    const DEVICES: [&str; 5] = ["speaker", "buds", "ears", "wired", "monitor"];
+    const PROGRAMS: [&str; 5] = ["burrow", "tidewater", "cards", "skiff", "notices"];
+    let (device, program) = (*chance.of(&DEVICES), *chance.of(&PROGRAMS));
+    let (what, other) = (chance.below(13), chance.below(130) as i64);
+    println!("  news {what} {device} {program} {other}");
+    let has = |desk: &Desk, key: &str| {
+        let daemon = desk.daemon.borrow();
+        daemon.things.iter().any(|it| string(&it.key) == key)
+    };
+    let (here, runs) = (has(desk, device), has(desk, program));
+    match what {
+        0 => {
+            desk.tell(&News::Down);
+        }
+        1 => {
+            desk.change(|_| {});
+        }
+        2 | 3 => {
+            desk.change(|it| match here {
+                true => it.goes(device),
+                false => it.comes(device),
+            });
+        }
+        4 | 5 => {
+            desk.change(|it| match runs {
+                true => it.ends(program),
+                false => it.plays(program),
+            });
+        }
+        6 if here => {
+            desk.change(|it| {
+                it.output = Some(device.into());
+                it.changed();
+            });
+        }
+        7 if here => {
+            desk.change(|it| it.of(device).level = (other % 7 != 0).then_some(other - 5));
+        }
+        8 if here => {
+            desk.change(|it| it.of(device).muted = Some(other % 2 == 0));
+        }
+        9 if runs => {
+            desk.change(|it| match other % 3 {
+                0 => it.listens(program),
+                1 => it.of(program).paused ^= true,
+                _ if here => it.keeps(program, device),
+                _ => it.of(program).muted = Some(true),
+            });
+        }
+        10 if has(desk, "mic") => {
+            desk.change(|it| it.of("mic").muted = Some(other % 2 == 0));
+        }
+        11 => {
+            let whole = other % 5 != 0;
+            desk.change(|it| it.whole = whole);
+        }
+        _ => {
+            desk.daemon.borrow_mut().reply = match other % 6 {
+                0 => None,
+                1 => Some(Reply::Refused),
+                2 => Some(Reply::Unknown),
+                _ => Some(Reply::Done),
+            };
+        }
+    }
+}
+
+/// A quarter of the rounds. `SHE3LIST_ROUNDS=5000,200` plays others: from which, and
+/// how many in each quarter.
+fn play(quarter: u64) {
+    let wanted = std::env::var("SHE3LIST_ROUNDS").ok();
+    let wanted = wanted.as_deref().and_then(|it| it.split_once(','));
+    let (from, many) = match wanted {
+        Some((from, many)) => (from.parse().unwrap(), many.parse().unwrap()),
+        None => (0, 30),
+    };
+    let from: u64 = from + quarter * many;
+    for round in from..from + many {
+        let mut chance = Chance(round.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut desk = match round % 3 {
+            0 => Desk::before(crowd()),
+            _ => Desk::open(),
+        };
+        println!("round {round}");
+        for _ in 0..60 {
+            match chance.below(20) {
+                0..=10 => {
+                    let key = *chance.of(KEYS);
+                    println!("  {key}");
+                    desk.keys(key);
+                }
+                11 | 12 => {
+                    let by = *chance.of(&[60, 300, 700, 1200, 5000, 11_000]);
+                    println!("  wait {by}");
+                    desk.wait(by);
+                }
+                13 | 14 => news(&mut chance, &mut desk),
+                15 | 16 => {
+                    let field = *chance.of(&[LEVEL, PLAYS, ROUTE]);
+                    if desk.bounds(&format!("track-{}", field.0)).is_none() {
+                        continue;
+                    }
+                    let mut spot = |x, y| (chance.below(x) as f32, chance.below(y) as f32);
+                    let (from, to) = (spot(170, 468), spot(420, 578));
+                    let still = chance.below(3) == 0;
+                    let to = if still { from } else { to };
+                    println!("  pull {field:?} {from:?} to {to:?}");
+                    desk.pull(field, from, to, true);
+                }
+                _ => {
+                    let part = *chance.of(PARTS);
+                    if desk.bounds(part).is_some() {
+                        println!("  {part}");
+                        desk.click(part);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// In four parts, so that they run beside each other. A failure prints its steps.
+
+#[test]
+fn chance_1() {
+    play(0);
+}
+
+#[test]
+fn chance_2() {
+    play(1);
+}
+
+#[test]
+fn chance_3() {
+    play(2);
+}
+
+#[test]
+fn chance_4() {
+    play(3);
+}

@@ -47,7 +47,7 @@ The gallery has a picture of each, `state-audio-<name>`.
 | `nomatch` | Nothing has these words | |
 | `gone` | The headset in use was switched off | Amber: where the sound is now, and that the microphone is shut. Its row is gone. |
 | `asked` | Another output was asked for | A wave runs under the search until the daemon shows it. |
-| `unsure` | The microphone was to be shut, and nobody knows whether it is | Amber everywhere; the switch is neither on nor off. |
+| `unsure` | The microphone was to be shut, and nobody knows whether it is | Amber everywhere, the switch too. |
 | `unsureout` | A level was asked for, and nobody knows whether it holds | "85 % ?" |
 | `none` | No output | |
 | `today`, `todaymic` | What today's daemon can say and do | Two rows, steps of 5. |
@@ -67,7 +67,7 @@ sockets*. A socket with nothing in it is a device that is not connected.
 |---|---|---|
 | Search | any letter | Looks through names, connections and kinds, titles and what is said of a row ("muted", "open", "paused", "bluetooth", "output"). |
 | Read again | F5 | Asks for everything anew. |
-| Switch | Alt W | On while a microphone is open. Off shuts **every** microphone; on opens only the one in use. If nobody knows whether one is open it is amber, neither on nor off, and can only shut. |
+| Switch | Alt W | On while a microphone is open. Off shuts **every** microphone; on opens only the one in use. If nobody knows whether one is open it is amber and can only shut. |
 | Settings | Alt Enter | |
 
 ### A row
@@ -147,7 +147,19 @@ listens, a small line shows how much is heard; the panel itself never listens.
 among them, pale. This is no row: it is what is known of the program.
 
 There are seven seats on a picture at most. What is more is counted at the end of the
-column, "3 more ↓"; the arrows, the wheel and a press on the count bring it in.
+column, "3 more ↓". The arrows bring it in, and so does a press on the count: the marker is
+then on the first of those that came in. The wheel does nothing there: the frame passes it
+to no panel.
+
+A program that only listens plays on no output. In place of the goals its page says *Plays
+nothing*.
+
+**The fields** have this order for Tab: the level, the programs or the goals, the switch.
+
+**On a low screen** the whole picture is drawn smaller, down to what its room allows, so
+that everything on it stays in sight. The hand works on it in the same way.
+
+**What is under the pointer** is said in the line at the bottom: "Tidewater plays here".
 
 ### The level
 
@@ -158,8 +170,8 @@ column, "3 more ↓"; the arrows, the wheel and a press on the count bring it in
 | Home, End | 0%, 100%. |
 | digits | Type a level. It is only asked for with Enter. A digit that would lead above 100 begins a new number. |
 | Backspace | Takes the last digit back. |
-| Enter, Tab | Keep it. |
-| Escape | Brings back what was there, the mute too. |
+| Enter | Keeps it. |
+| Escape, Tab | Bring back what was there, the mute too. The engine tells a panel only that the field was left, not by which of the two keys. |
 | Alt Q, Alt L | 5% down or up, without taking it into the hand. |
 | The pointer | Takes the level at the wave under it. It has to be near a wave. Near the bright one, the level does not jump. Pulled far away from the waves, the level is what it was; it goes on when the pointer comes back. |
 
@@ -338,7 +350,24 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `fan.hand.keeps` | Taking hold beside the bright wave does not move it. | P |
 | `flow.seats.apart` | No two seats touch, and all stay on the picture. | D P |
 
-## 5. Questions for the owner
+## 5. Where this differs from the design
+
+What the owner decided is in section 1: no devices that are not connected, two presses for
+quieter, louder and mute, words in their normal colour on an amber ground. Beside that:
+
+| The design | Here | Why |
+|---|---|---|
+| Programs have the marks of their makers. | A sign for what a program is: a browser, a player, cards. | No company marks in this repository, as in Media. |
+| A seat has a tip under the pointer. | The line at the bottom says it. | The list and the seats say it in one place, and nothing covers the picture. |
+| The full technical name is shown beside the name. | It is found by the search, and not shown. | The page has no room for it that would not be read as a second title. |
+| Tab keeps a level. | Tab gives it back, as Escape does. | See "The level". |
+| A command that has to wait for another one is pale meanwhile. | It stays as it is; a press says what is under way. | It lasts less than a second, and a button that goes pale for that long only flickers. |
+| While a level is in the hand its number is blue. | It keeps its colour until it is let go. | Blue means "asked for"; what is in the hand is what the hand says. |
+| Enter "saves" a level and a goal. | It "keeps" the one and "sends" the other. | A level is heard already; nothing is saved. |
+| The dashes of a line have square ends. | Round ones. | The drawings of the kit have only those. |
+| The mixer and the Bluetooth panel open. | "No mixer is known yet", "There is no Bluetooth panel yet". | They are not there. |
+
+## 6. Questions for the owner
 
 1. **Alt B and Alt A act at once in the narrow list.** They open something else and change
    nothing, and the design has them so. The decision was about quieter, louder and mute.
@@ -354,5 +383,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
    use? It shuts every one now.
 6. **Which program is the full mixer?** The old shell had it written down. The shell can
    start it when somebody says which.
-7. **Steps of 5%** are those of the old shell. The volume keys are not part of this panel;
+7. **Tab brings a level back,** as Escape does. In a form Tab keeps what was typed. Would you
+   expect that here? It needs a change in the engine.
+8. **Steps of 5%** are those of the old shell. The volume keys are not part of this panel;
    they should take the same steps.
