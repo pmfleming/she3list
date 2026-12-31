@@ -14,7 +14,7 @@ release-built correctness suites, are **not** matched performance measurements.
 | `../bt-daemon/src/daemon/tests/socket/probe.rs` | Private native Quickshell acceptance, Bluetooth-specific alternating sequential snapshot timings and smaps process-group snapshots. Tied to Bluetooth Rig/QML; permits debug builds, reports narrower identity data, not reusable mixed load or final release acceptance. Do not replace its native Qt coverage. |
 | `../shelllist/tests/benchmark-architecture.sh` | Private app/bar reliability summaries, debug limitations explicitly recorded; not a matched transport latency/memory harness. |
 | `../shelllist/tests/generate-performance-benchmarks.js` | Synthetic JavaScript/policy workload; not native socket/backpressure evidence. |
-| `docs/proxy-performance.md` | Existing ignored private method-proxy investigation, not socket-vs-bridge or whole-shell performance. |
+| `profile_fresh_and_reused_method_proxies` (ignored test) | Existing ignored private method-proxy investigation, not socket-vs-bridge or whole-shell performance. |
 | Producer native probes and clipboard payload tests | Preserve domain/native fixtures and exact clipboard limits; one daemon's payload fixture is not another's maximum. |
 
 ## What was added
