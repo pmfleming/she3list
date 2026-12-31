@@ -375,8 +375,8 @@ What is **not known** is an `Option` without a value, from the seam to the pictu
 flow, energy, health, cycles, a switch of the hardware, a point of the history. It is
 shown as "Watts not known", "–" or left out, and is never counted as 0. A charge above 100
 is not told by the daemon and is taken for 100. A flow of more than 1000 W, a forecast of
-more than 1000 hours, a full charge of nothing and a point that is later than now are not
-believed: they count as not told.
+more than 1000 hours, a full charge of nothing, an energy of more than 1000 kWh and a point
+that is later than now are not believed: they count as not told.
 
 A **text** from outside, which names an application, a battery or a reason, is cut at 200
 characters where it is heard (`text::LONGEST`), and ends with "…" then; the tip that shows it

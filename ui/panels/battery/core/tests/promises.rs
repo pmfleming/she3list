@@ -23,7 +23,7 @@ use battery_core::seam::*;
 use battery_core::show::{BatteryEnd, Bottom, ByCharge, ModeEnd, RestEnd, Why, Wish, Word, health};
 use battery_core::text::{LONGEST, shorten};
 use battery_core::thin::{MOST, POINTS};
-use battery_core::used::{APPS, Sums, Who, percent_of, sum};
+use battery_core::used::{APPS, Sums, Who, percent_of, sum, sums_of};
 use common::*;
 
 fn typed(m: &mut Model, digits: &str) {
@@ -722,6 +722,32 @@ fn the_rows_add_up() {
     assert_eq!(sum.lines[0].who, Who::App(text("App 40")));
     assert_eq!(sum.lines[5].who, Who::Within(text("App 5")));
     assert_eq!(sum.lines[7].who, Who::Rest);
+}
+
+/// `battery.used.sum`, `battery.known.absurd`
+#[test]
+fn an_energy_that_cannot_be_is_not_told() {
+    let of = |total, apps: &[i64]| {
+        let apps = apps.iter().map(|energy| app("Lantern", *energy)).collect();
+        let sure = Sure::High;
+        sums_of(&Used::Apps { total, sure, apps })
+    };
+    let known = |sums: Sums| match sums {
+        Sums::Known(sum) => {
+            let rows: i64 = sum.lines[..sum.rows].iter().map(|it| it.energy).sum();
+            (sum.total, rows)
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        known(of(9_000, &[i64::MAX, i64::MAX, 5_000])),
+        (9_000, 9_000)
+    );
+    // With no total that can be, it is what the applications used.
+    assert_eq!(known(of(i64::MAX, &[5_000, 300])), (5_300, 5_300));
+    assert_eq!(of(i64::MAX, &[i64::MAX]), Sums::Failed);
+    assert_eq!(of(-1, &[]), Sums::Failed);
+    assert_eq!(of(0, &[]), Sums::Nothing);
 }
 
 /// `battery.used.sum`, and what is not named is counted.

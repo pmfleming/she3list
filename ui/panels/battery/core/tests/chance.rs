@@ -382,9 +382,10 @@ fn some_order() -> impl Strategy<Value = Vec<Point>> {
 }
 
 fn some_used() -> impl Strategy<Value = Used> {
-    let apps = proptest::collection::vec(-5..9_000i64, 0..30);
+    let energy = prop_oneof![30 => -5..9_000i64, 1 => any::<i64>(), 1 => Just(i64::MAX)];
+    let apps = proptest::collection::vec(energy, 0..30);
     prop_oneof![
-        6 => (0..40_000i64, apps).prop_map(|(total, apps)| Used::Apps {
+        6 => (prop_oneof![20 => 0..40_000i64, 1 => any::<i64>()], apps).prop_map(|(total, apps)| Used::Apps {
             total,
             sure: Sure::Medium,
             apps: apps.iter().map(|energy| App { name: text("Tidewater"), energy: *energy }).collect(),
@@ -1229,15 +1230,18 @@ proptest! {
 
     /// `battery.used.sum`
     #[test]
-    fn the_energy_adds_up(total in 0..50_000i64, apps in proptest::collection::vec(0..9_000i64, 0..12)) {
-        let apps: Vec<App> = apps.iter().map(|e| App { name: text("x"), energy: *e }).collect();
-        let sum = sum(total, Sure::Low, &apps);
+    fn the_energy_adds_up(used in some_used()) {
+        let Used::Apps { total, apps, .. } = &used else {
+            return Ok(());
+        };
+        let sum = sum(*total, Sure::Low, apps);
         let of = |lines: &[battery_core::used::Line]| lines.iter().map(|l| l.energy).sum::<i64>();
         prop_assert_eq!(of(&sum.lines[..sum.rows]), sum.total);
         if sum.lines.len() > sum.rows {
             prop_assert_eq!(of(&sum.lines[sum.rows..]), sum.lines[sum.rows - 1].energy);
         }
-        prop_assert!(sum.total >= total && sum.rows <= 5);
+        let told = Some(*total).filter(|it| *it <= 1_000_000_000).unwrap_or(0);
+        prop_assert!(sum.total >= told && sum.rows <= 5);
     }
 
     /// `battery.count.cancel`

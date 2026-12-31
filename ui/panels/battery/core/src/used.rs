@@ -9,6 +9,8 @@ use crate::text::{Text, copy, shorten};
 pub const ROWS: usize = 4;
 /// So many are named at most, those that used most. The others are only counted.
 pub const APPS: usize = 12;
+/// No energy is more, in milliwatt hours: a computer that takes 1000 W for six weeks.
+const ENERGY: i64 = 1_000_000_000;
 /// Energy that is still being added up is asked for again after so long.
 pub const ADD_MS: u64 = 5_000;
 
@@ -82,7 +84,8 @@ fn leading(apps: &[App]) -> (Vec<usize>, i64) {
     let mut i = 0;
     while i < apps.len() {
         if let Some(app) = apps.get(i) {
-            if app.energy > 0 {
+            // One that cannot be is not told.
+            if app.energy > 0 && app.energy <= ENERGY {
                 all = all.saturating_add(app.energy);
                 let mut place = 0;
                 while place < places.len() {
@@ -139,8 +142,13 @@ pub fn sum(told: i64, sure: Sure, apps: &[App]) -> Sum {
         }
         i = i.saturating_add(1);
     }
-    // More than the whole cannot have been used: then the whole is what all of them did.
-    let total = if told > all { told } else { all };
+    // More than the whole cannot have been used: then the whole is what all of them did. So
+    // it is when the whole is not told, or cannot be.
+    let total = if told > all && told <= ENERGY {
+        told
+    } else {
+        all
+    };
     let rest = total.saturating_sub(named);
     let others = total.saturating_sub(rows);
     let mut count = lines.len();
@@ -180,6 +188,9 @@ pub fn sums_of(told: &Used) -> Sums {
         Used::Apps { total, sure, apps } => {
             let sum = sum(*total, *sure, apps);
             if sum.total <= 0 {
+                if *total < 0 || *total > ENERGY {
+                    return Sums::Failed;
+                }
                 Sums::Nothing
             } else {
                 Sums::Known(sum)
