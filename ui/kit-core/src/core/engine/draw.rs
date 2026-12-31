@@ -132,9 +132,7 @@ impl Engine {
                         }
                         if let WasAt::Field(Some(id)) = b.at {
                             if same && !shut {
-                                if let Some(place) = self.view.any_field(id) {
-                                    self.focus_field(Some(place));
-                                }
+                                self.focus_seen(id);
                             }
                         }
                     }

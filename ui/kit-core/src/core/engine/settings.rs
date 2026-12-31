@@ -108,11 +108,7 @@ impl Engine {
                     None => self.focus_search(),
                 },
                 Some(WasAt::Field(Some(id))) if !shut => {
-                    if let Some(place) = self.view.any_field(id) {
-                        if self.field_seen(place) {
-                            self.focus_field(Some(place));
-                        }
-                    }
+                    self.focus_seen(id);
                 }
                 _ => {}
             }
@@ -203,9 +199,7 @@ impl Engine {
         }
         // An edit that came along from the log keeps the marker.
         if let (Some(id), None) = (b.field, &self.edit) {
-            if let Some(place) = self.view.any_field(id) {
-                self.focus_field(Some(place));
-            }
+            self.focus_seen(id);
         }
         // It cannot come back here, so it goes on waiting.
         self.memory.log = Some(BehindLog {

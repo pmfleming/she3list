@@ -9,7 +9,7 @@
     clippy::unwrap_used
 )]
 
-use kit_core::core::engine::Engine;
+use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::*;
 use kit_core::core::find::Row;
 use kit_core::core::ids::*;
@@ -883,5 +883,31 @@ fn no_draft_is_lost_in_silence() {
             )?;
         }
         Ok(())
+    });
+}
+
+// ---- the marker ----
+
+fn is_in_sight(e: &Engine) -> bool {
+    match e.focus() {
+        Focus::Search => e.search_open(),
+        Focus::List => !e.asks(),
+        Focus::Field => e.field_place().is_none_or(|k| e.field_seen(k)),
+    }
+}
+
+#[test]
+fn the_user_keeps_the_marker_in_sight() {
+    walk(100_000, |before, after, input, _| {
+        so(
+            after.focus() != Focus::Search || (after.search_open() && !after.asks()),
+            "the marker is in a search that is closed or covered",
+        )?;
+        let by_user = !matches!(input, Input::Act(_) | Input::Tick);
+        let starts = by_user && !before.asks() && is_in_sight(before);
+        so(
+            !starts || after.view().start_on.is_some() || is_in_sight(after),
+            "the marker is out of sight",
+        )
     });
 }

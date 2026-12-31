@@ -2,9 +2,10 @@
 //! decided so; `ENGINE.md` names the places. Each test plays the shortest
 //! case, on a panel made up for it.
 
-use kit_core::core::engine::Engine;
+use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::field::{Control, Field, Value, Wording, Zone};
-use kit_core::core::ids::{CommandId, FieldId, Label, StateId};
+use kit_core::core::find::Row;
+use kit_core::core::ids::{CommandId, FieldId, Label, RowId, StateId, TabId};
 use kit_core::core::input::{Act, Awaits, Effect, Input, Key, Press, Spot, Target};
 use kit_core::core::say::{Say, Tone};
 use kit_core::core::text::Selection;
@@ -132,6 +133,34 @@ fn slider(value: i64, max: i64) -> Field {
         },
         ..words()
     }
+}
+
+/// A row that leads nowhere.
+fn row(id: u32) -> Row {
+    Row {
+        id: RowId(id),
+        name: vec![65],
+        text: vec![65],
+        words: vec![],
+        kinds: vec![],
+        quiet: false,
+        helper: false,
+        allowed: true,
+        leads_to: None,
+        enter: None,
+        heading: 0,
+        place: 0,
+        hidden: false,
+    }
+}
+
+/// A list of one row with an open page beside it.
+fn list_and_page() -> View {
+    let mut view = empty();
+    view.shape = Shape::Open;
+    view.has_page = true;
+    view.rows = vec![row(1)];
+    view
 }
 
 /// The states 1 to 3, of which 2 may be the log, and 1 may start in the search.
@@ -361,4 +390,58 @@ fn a_refused_value_that_is_replaced_is_told() {
     assert!(!told.contains(&Effect::DraftLost(FIELD)));
     let told = turn(&mut e, 3, follow(4), &draw);
     assert!(told.contains(&Effect::DraftLost(FIELD)));
+}
+
+// ---- the marker goes on when the search falls asleep ----
+
+/// A command leads to the same state, and there the search box now sleeps. The
+/// original leaves the marker in it. Here it goes to the first thing that can
+/// be used: the list if it has rows, or else the first field.
+#[test]
+fn the_marker_leaves_a_search_that_fell_asleep() {
+    let draw = |asleep, rows, fields| {
+        move |_| {
+            let mut view = empty();
+            view.search = Some(SearchBox {
+                asleep,
+                text: vec![],
+            });
+            view.commands = vec![leads_to(1)];
+            view.rows = if rows { vec![row(1)] } else { vec![] };
+            view.fields = if fields { vec![words()] } else { vec![] };
+            view
+        }
+    };
+    for (rows, fields, to) in [
+        (true, true, Focus::List),
+        (false, true, Focus::Field),
+        (false, false, Focus::Field),
+    ] {
+        let mut e = start(panel(false, true), &draw(false, rows, fields));
+        assert!(e.focus() == Focus::Search && e.search_open());
+        turn(&mut e, 1, command(), &draw(true, rows, fields));
+        assert_eq!((e.state(), e.search_open()), (StateId(1), false));
+        assert_eq!(e.focus(), to);
+        assert_eq!(e.field_place(), (!rows && fields).then_some(0));
+    }
+}
+
+/// The log gives the marker back to its field only if the field can be seen.
+#[test]
+fn the_log_gives_no_marker_to_a_field_on_a_closed_tab() {
+    let draw = |zone| {
+        move |state: StateId| {
+            let mut view = list_and_page();
+            if state.0 == 1 {
+                view.fields = vec![Field { zone, ..words() }];
+            }
+            view
+        }
+    };
+    let mut e = start(panel(true, false), &draw(Zone::Page));
+    turn(&mut e, 1, key(Key::Tab), &draw(Zone::Page));
+    assert_eq!((e.focus(), e.field_id()), (Focus::Field, Some(FIELD)));
+    turn(&mut e, 2, key(Key::F(1)), &draw(Zone::Page));
+    turn(&mut e, 3, key(Key::Escape), &draw(Zone::Tab(TabId(1))));
+    assert_eq!((e.state(), e.focus()), (StateId(1), Focus::List));
 }

@@ -340,10 +340,7 @@ fn the_marker_is_on_one_real_thing() {
             so(!f.control.is_switch(), "a switch is being edited")?;
         }
         if e.focus() == Focus::Search {
-            so(
-                e.view().search.is_some(),
-                "the marker is in a search that is not there",
-            )?;
+            so(e.search_open(), "the marker is in a search that is closed")?;
             so(!e.asks(), "the marker is under a question")?;
         }
         if let Some(id) = e.selected() {
@@ -378,12 +375,8 @@ fn the_user_never_loses_the_marker() {
         let by_panel = matches!(after.last, Some(Input::Act(_)))
             || after.engine.view().start_on.is_some()
             || before.engine.asks();
-        // A search that closes the settings or "nothing found" goes on behind
-        // them, even if the search box there is asleep: question 16.
-        let typed =
-            before.engine.state() != after.engine.state() && after.engine.focus() == Focus::Search;
         so(
-            by_panel || typed || !is_in_sight(&before.engine) || is_in_sight(&after.engine),
+            by_panel || !is_in_sight(&before.engine) || is_in_sight(&after.engine),
             "the marker is out of sight",
         )
     });

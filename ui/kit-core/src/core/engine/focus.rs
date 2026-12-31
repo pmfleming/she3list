@@ -237,8 +237,7 @@ impl Engine {
     /// drawing, its chosen part comes back; otherwise the caret is at its
     /// end.
     pub(super) fn focus_search(&mut self) {
-        // The search lies under an open question and cannot have the marker.
-        if self.asks() {
+        if !self.search_can_be_marked() {
             return;
         }
         self.mark_search();
@@ -246,10 +245,17 @@ impl Engine {
         self.edit = None;
     }
 
+    /// May the marker go into the search? Not if there is none or it sleeps,
+    /// and not while it lies under a question. The marker then stays where it
+    /// is; after a drawing that is the first thing that can be used.
+    fn search_can_be_marked(&self) -> bool {
+        self.search_open() && !self.asks()
+    }
+
     /// The same, but an edit that is open stays open for the moment: whoever
     /// calls this leaves it later, so that what was typed is told.
     pub(super) fn mark_search(&mut self) {
-        if self.focus == Focus::Search || self.asks() {
+        if self.focus == Focus::Search || !self.search_can_be_marked() {
             return;
         }
         self.focus = Focus::Search;
@@ -305,8 +311,21 @@ impl Engine {
         self.edit = None;
     }
 
+    /// Puts the marker back on a field, if it can be seen there.
+    pub(super) fn focus_seen(&mut self, id: FieldId) {
+        if let Some(place) = self.view.any_field(id) {
+            if self.field_seen(place) {
+                self.focus_field(Some(place));
+            }
+        }
+    }
+
     /// Puts the marker into the list.
     pub(super) fn focus_list(&mut self) {
+        // The list lies under an open question and cannot have the marker.
+        if self.asks() {
+            return;
+        }
         self.focus = Focus::List;
         self.field = None;
         self.edit = None;

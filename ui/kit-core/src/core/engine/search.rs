@@ -197,7 +197,6 @@ impl Engine {
     /// The row is chosen.
     pub(super) fn row_done(&mut self, to: Focus, left: Option<Left>) {
         if to == Focus::Search {
-            self.edit = None;
             self.focus_search();
         } else {
             self.focus_list();
