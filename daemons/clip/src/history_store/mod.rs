@@ -498,7 +498,10 @@ impl HistoryStore {
     }
     pub fn wipe(&self) -> BackendResult<()> {
         self.forget_searches();
-        self.call_mut(|db| db.wipe())
+        let wiped = self.call_mut(|db| db.wipe());
+        // Again: until then a search could still begin and find something.
+        self.forget_searches();
+        wiped
     }
     /// What was overwritten in the file, and whether that is still to come.
     pub fn erasures(&self) -> BackendResult<Erasures> {

@@ -219,7 +219,9 @@ impl HistoryBackend {
     }
     pub(super) fn wipe_entries(&self) -> BackendResult<OperationResult> {
         self.searches().clear();
-        self.store()?.wipe()?;
+        let wiped = self.store()?.wipe();
+        self.searches().clear();
+        wiped?;
         // The history is gone for good, but these files have parts of it too. What cannot be
         // removed now is tried again at the next start.
         cleanup(self, ArtifactRegistry::clear_all).map_err(|error| {

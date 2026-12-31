@@ -113,6 +113,16 @@ impl HistoryStore {
             return Err(invalid_data("Search needs a text"));
         }
         let revision = self.revision()?;
+        self.begin(text, collapse_self_echoes, revision)
+    }
+
+    /// Begin it, as the history was at `revision` a moment ago.
+    fn begin(
+        &self,
+        text: &str,
+        collapse_self_echoes: bool,
+        revision: u64,
+    ) -> BackendResult<Search> {
         let mut recent = self.recent();
         if let Some(search) = recent.alive(text, collapse_self_echoes, revision) {
             return Ok(search);
@@ -688,6 +698,24 @@ mod tests {
         store.shutdown().unwrap();
         block_on(search.found(usize::MAX));
         assert!(store.search("else", false).is_err());
+    }
+
+    /// The storage thread may still have work before the wipe when somebody searches.
+    #[test]
+    fn a_search_that_begins_during_a_wipe_is_forgotten_with_it() {
+        let (_directory, store) = store();
+        store.insert("text/plain", b"made-up").unwrap();
+        assert_eq!(page(&store, "made").0, 1);
+        let revision = store.revision().unwrap();
+        let release = hold(&store);
+        let wiping = store.clone();
+        let wipe = thread::spawn(move || wiping.wipe());
+        until("the wipe has begun", || store.recent().0.is_empty());
+        let _search = store.begin("made-up", false, revision).unwrap();
+        drop(release);
+        wipe.join().unwrap().unwrap();
+        assert!(store.recent().0.is_empty());
+        store.shutdown().unwrap();
     }
     #[test]
     fn the_case_of_letters_does_not_matter_and_everything_else_does() {
