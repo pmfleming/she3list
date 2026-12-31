@@ -26,5 +26,6 @@ pub mod text;
 mod view;
 pub mod words;
 
+pub use draw::AROUND_BODY;
 pub use looks::Looks;
 pub use view::{FrameEvent, PanelView};

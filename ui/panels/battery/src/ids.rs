@@ -84,7 +84,7 @@ ids!(CommandId:
 );
 
 /// All rows, by their numbers.
-const ROWS: [Row; 7] = [
+pub const ROWS: [Row; 7] = [
     Row::Battery,
     Row::Mode(Mode::Saver),
     Row::Mode(Mode::Balanced),
@@ -94,10 +94,15 @@ const ROWS: [Row; 7] = [
     Row::Rest(Rest::Hibernate),
 ];
 
+/// Its place in [`ROWS`].
+pub fn row_place(row: Row) -> usize {
+    let at = ROWS.iter().position(|it| *it == row);
+    at.unwrap_or(0)
+}
+
 /// The number of a row.
 pub fn row_id(row: Row) -> RowId {
-    let at = ROWS.iter().position(|it| *it == row);
-    RowId(at.unwrap_or(0) as u32)
+    RowId(row_place(row) as u32)
 }
 
 /// The row with this number.

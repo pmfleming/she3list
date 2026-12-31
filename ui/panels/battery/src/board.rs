@@ -1,5 +1,6 @@
 //! What the pages have in common: tiles, words and places on a board.
 
+use frame::AROUND_BODY;
 use gpui::{Rgba, SharedString};
 use kit::chart::{From, Letters, Mark, Paint, Pen};
 use kit::theme::mix;
@@ -7,11 +8,11 @@ use kit::tokens::{Palette, radius};
 
 /// How wide a page is.
 pub const WIDE: f32 = 550.;
-/// How high it is when the panel has its usual size.
-pub const HIGH: f32 = 618.;
+/// How high it is when the panel has its usual size, which is 815.
+pub const HIGH: f32 = 815. - AROUND_BODY;
 /// On a low screen its pictures get smaller, down to this. A page scrolls only if there is
-/// less. This is what a screen that is 720 high leaves it.
-pub const LOWEST: f32 = 459.;
+/// less. A screen that is 720 high leaves the panel 656.
+pub const LOWEST: f32 = 656. - AROUND_BODY;
 /// Between two tiles.
 pub const GAP: f32 = 12.;
 

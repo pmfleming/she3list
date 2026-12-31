@@ -41,8 +41,13 @@ use kit_core::desk::words;
 use crate::looks::{Block, FIELD_NAME, Line, ListLook, Looks, Placed, READ_NAME, Stands};
 use crate::view::PanelView;
 
-/// What stands over and under the body of a page: its head, its tabs, and the air between.
-const AROUND_BODY: f32 = 197.;
+/// What stands over and under the body of a page, when its head has a line of buttons.
+pub const AROUND_BODY: f32 = AROUND.0 + AROUND.1 + AROUND.2 + AROUND.3 + AROUND.4;
+/// Its parts, in pixels: the line around the panel; the head, whose buttons begin 18 over
+/// the end of its tile; the air over the cards and under them; the tabs; and what the design
+/// leaves free over the tabs. The tokens are no numbers yet while constants are made, so a
+/// test compares the two.
+const AROUND: (f32, f32, f32, f32, f32) = (1. + 1., 14. + 72. - 18. + 54., 2. + 12., 52., 7.);
 
 /// The words of a key on its chip: the letter alone for Alt, for its chip stands on
 /// a button that Alt lights.
@@ -1109,5 +1114,20 @@ impl<P: Looks> PanelView<P> {
             .ghost(ghost)
             .lit(self.engine.keys_are_lit())
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AROUND, AROUND_BODY};
+    use kit::tokens::{size, space};
+
+    #[test]
+    fn what_is_around_a_page_is_what_the_tokens_say() {
+        let head = space::ROW_GAP + size::HEAD_TILE + size::SEATS;
+        assert_eq!(AROUND.1, f32::from(head) - 18.);
+        assert_eq!(AROUND.2, f32::from(space::HAIR + space::GAP));
+        assert_eq!(AROUND.3, f32::from(size::BAND));
+        assert_eq!(f32::from(size::PANEL_HEIGHT) - AROUND_BODY, 618.);
     }
 }

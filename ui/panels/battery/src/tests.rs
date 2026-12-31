@@ -832,6 +832,27 @@ fn a_week_is_drawn_and_no_list_is_without_end() {
     );
 }
 
+/// The room that the frame says a page has is the room between its head and its tabs.
+#[test]
+fn a_page_ends_where_the_frame_says() {
+    let mut desk = Desk::open();
+    desk.keys("right");
+    for high in [815., 656.] {
+        desk.resize(1040., high);
+        let chart = desk.drawn(&format!("track-{}", MOMENT.0));
+        let page = high - frame::AROUND_BODY;
+        let [_, over, _, tall] = history::chart_at(page);
+        // The line around, the head and the air over the cards.
+        assert_eq!(f32::from(chart.origin.y), 1. + 122. + 2. + over);
+        // The air under them, what is free, the tabs and the line around.
+        let under = page - over - tall;
+        assert_eq!(
+            f32::from(chart.bottom()) + under,
+            high - 1. - 52. - 7. - 12.
+        );
+    }
+}
+
 /// No time that a daemon tells is so odd that the panel falls over it.
 #[test]
 fn a_history_from_before_all_time_can_be_read() {

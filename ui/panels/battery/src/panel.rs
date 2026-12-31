@@ -201,7 +201,7 @@ pub struct Battery {
     /// What only a new drawing can change, as the engine has it.
     drawn: Drawn,
     /// The tab that is open on each row, as the engine remembers it.
-    tabs: [Sheet; 7],
+    tabs: [Sheet; ROWS.len()],
     /// What the question is about.
     asked: Option<StateId>,
     held: Option<Held>,
@@ -329,7 +329,7 @@ impl Battery {
             rows: Default::default(),
             chosen: None,
             drawn: Drawn::default(),
-            tabs: [Sheet::First; 7],
+            tabs: [Sheet::First; ROWS.len()],
             asked: None,
             held: None,
             looks_for: String::new(),
@@ -1188,7 +1188,7 @@ impl Battery {
         }
         // With a battery that is back its tabs are too, and the engine opens the one that
         // was open.
-        let page = self.tabs[row_id(self.model.row).0 as usize % 7];
+        let page = self.tabs[row_place(self.model.row)];
         if page != self.model.page && self.model.has_page(page) {
             said.extend(self.turned(self.model.row, page));
         }
@@ -1250,6 +1250,26 @@ impl Battery {
     }
 
     /// What the engine must be told so that it shows the record as it is.
+    ///
+    /// Five times it ends early, with an act by which the engine draws the state again. The
+    /// engine asks for the view then and comes back here, and all that is left out now is
+    /// done in that round. They stand in this order because each takes for granted what the
+    /// ones before it have seen to:
+    ///
+    /// 1. The state or the row is not the one to be in: the battery is gone, or a question
+    ///    has no use any more. First, as everything below is about the state that stays.
+    /// 2. A picture is in the hand, and what is held there is gone. Before the view is made,
+    ///    which would draw it once more as held.
+    /// 3. The field that is open sleeps now. This needs the view, and comes before 4: what
+    ///    is asleep offers nothing that could be compared.
+    /// 4. An open choice offers something else. It is shut first, and before 5, for a
+    ///    drawing would open it again with what was chosen.
+    /// 5. The page has other tabs or fields than were drawn, asks something else, or the field
+    ///    with the marker looks different. Last, when nothing is open any more that a new
+    ///    drawing could lose.
+    ///
+    /// Otherwise the engine takes the new view as it stands, without drawing the state again,
+    /// so that the marker, a word that is typed and the hand stay where they are.
     pub(crate) fn redrawn(&mut self) -> Vec<Act> {
         let mut acts = Vec::new();
         let home = self.home();
@@ -1441,7 +1461,7 @@ impl Battery {
         let turn = self.model.open(self.now());
         self.model.look_back(self.first.0);
         self.model.since(self.first.1);
-        self.tabs = [Sheet::First; 7];
+        self.tabs = [Sheet::First; ROWS.len()];
         (self.asked, self.held, self.pointed) = (None, None, None);
         self.looks_for.clear();
         let mut acts = self.after(vec![turn]);
@@ -1761,7 +1781,7 @@ impl Battery {
     /// Another row is chosen, or another tab.
     fn turned(&mut self, row: Which, page: Sheet) -> Option<Act> {
         self.pointed = None;
-        self.tabs[row_id(row).0 as usize % 7] = page;
+        self.tabs[row_place(row)] = page;
         let turn = self.model.turn_to(self.now(), row, page);
         self.send(turn)
     }
