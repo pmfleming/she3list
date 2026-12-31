@@ -151,22 +151,6 @@ impl ApiService {
         Some(self.state.read(project).await)
     }
 
-    async fn theme(&self, method: &str, params: Value) -> Value {
-        let request = match decode_request::<crate::theme::ThemeRequest>(params, method) {
-            Ok(request) => request,
-            Err(error) => return error,
-        };
-        let roles = match request.resolve() {
-            Ok(roles) => roles,
-            Err(message) => return error("validation-error", message),
-        };
-        let response = crate::theme::reply(&roles);
-        if method == "theme.configure" {
-            self.state.update_theme(roles).await;
-        }
-        response
-    }
-
     /// Serves a method as `owner`; methods owned elsewhere are unsupported.
     async fn dispatch_for(&self, owner: Component, method: &str, params: Value) -> Value {
         let response = match (method, owner) {
@@ -216,7 +200,6 @@ impl ApiService {
             method if status::Method::parse(method).is_some() => {
                 answer!(status, &self.effects, method, params)
             }
-            "theme.configure" | "theme.resolve" => self.theme(method, params).await,
             "updates.refresh" => self.effects.updates_refresh().await,
             "updates.getOverview"
             | "updates.readLog"
@@ -235,13 +218,8 @@ impl ApiService {
             method if power::battery::Method::parse(method).is_some() => {
                 answer!(power::battery, &self.battery, method, params)
             }
-            "powerProfile.set" => self.effects.power_profile_set(params).await,
-            "powerProfile.resumeAutomatic" => self.effects.power_profile_resume_automatic().await,
-            "powerProfile.setBatteryAware" => {
-                self.effects.power_profile_set_battery_aware(params).await
-            }
-            "powerProfile.setActionEnabled" => {
-                self.effects.power_profile_set_action_enabled(params).await
+            method if power::profile::Method::parse(method).is_some() => {
+                answer!(power::profile, &self.effects, method, params)
             }
             method if method.starts_with("powerSleep.") => {
                 sleep::dispatch(&self.state, method, params).await

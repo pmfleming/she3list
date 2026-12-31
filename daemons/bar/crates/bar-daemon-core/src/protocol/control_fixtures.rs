@@ -1,20 +1,19 @@
 //! Offline control examples use live DTOs, reply constructors and request validation.
 //! Hardware commands are never run by this generator.
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::{
-    answer,
-    control_wire::{EnabledRequest, ProfileActionRequest, ProfileRequest, power_profile},
-    session_controls,
-};
+use super::{answer, session_controls};
 use crate::model::{
     AudioState, BrightnessState, PowerProfile, PowerProfileAction, PowerProfileState,
 };
-use bar_api::status::{
-    self,
-    audio::{DeltaRequest, MuteRequest},
-    brightness::PercentRequest,
+use bar_api::{
+    power::profile::{self, EnabledRequest, ProfileActionRequest, ProfileRequest},
+    status::{
+        self,
+        audio::{DeltaRequest, MuteRequest},
+        brightness::PercentRequest,
+    },
 };
 
 #[derive(Serialize)]
@@ -27,15 +26,13 @@ struct Case {
     rejected: Option<Value>,
 }
 
-fn rejection<T: DeserializeOwned>(method: &str, params: Value) -> (Option<Value>, Option<Value>) {
-    let reply = super::decode_request::<T>(params.clone(), method)
-        .err()
-        .expect("invalid example must be rejected");
-    (Some(params), Some(reply))
-}
-
 fn refused(method: &str, params: Value) -> (Option<Value>, Option<Value>) {
     let error = status::Request::decode(method, params.clone()).expect_err("invalid example");
+    (Some(params), Some(super::refuse(method, error)))
+}
+
+fn refused_profile(method: &str, params: Value) -> (Option<Value>, Option<Value>) {
+    let error = profile::Request::decode(method, params.clone()).expect_err("invalid example");
     (Some(params), Some(super::refuse(method, error)))
 }
 
@@ -66,12 +63,17 @@ fn brightness(result: anyhow::Result<BrightnessState>) -> Value {
     answer(session_controls::brightness(result).map(reply))
 }
 
+fn power_profile(result: anyhow::Result<PowerProfileState>) -> Value {
+    answer(session_controls::power_profile(result).map(profile::SetProfile::reply))
+}
+
 pub(super) fn fixture() -> Value {
     let mut fixture = Map::new();
     for method in ["theme.configure", "theme.resolve"] {
         let params = json!({"seed":"#6750a4", "dark":method == "theme.resolve"});
-        let request: crate::theme::ThemeRequest = serde_json::from_value(params.clone()).unwrap();
-        let reply = crate::theme::reply(&request.resolve().unwrap());
+        let request = serde_json::from_value(params.clone()).unwrap();
+        let theme = crate::theme::resolve(&request).unwrap();
+        let reply = answer(Ok(status::Reply::Theme { theme }));
         fixture.insert(
             method.into(),
             case(
@@ -79,10 +81,7 @@ pub(super) fn fixture() -> Value {
                 reply.clone(),
                 reply,
                 super::error("validation-error", "seed must be an opaque #rrggbb color"),
-                rejection::<crate::theme::ThemeRequest>(
-                    method,
-                    json!({"seed":"#6750a4", "dark":"false"}),
-                ),
+                refused(method, json!({"seed":"#6750a4", "dark":"false"})),
             ),
         );
     }
@@ -200,14 +199,14 @@ pub(super) fn fixture() -> Value {
                         profile: "performance".into(),
                     })
                     .unwrap(),
-                    rejection::<ProfileRequest>(method, json!({"profile": false})),
+                    refused_profile(method, json!({"profile": false})),
                 )
             }
             "powerProfile.setBatteryAware" => {
                 state.battery_aware = Some(true);
                 (
                     serde_json::to_value(EnabledRequest { enabled: true }).unwrap(),
-                    rejection::<EnabledRequest>(method, json!({"enabled": "true"})),
+                    refused_profile(method, json!({"enabled": "true"})),
                 )
             }
             "powerProfile.setActionEnabled" => {
@@ -218,7 +217,7 @@ pub(super) fn fixture() -> Value {
                         enabled: true,
                     })
                     .unwrap(),
-                    rejection::<ProfileActionRequest>(
+                    refused_profile(
                         method,
                         json!({"action": "amdgpu_panel_power", "enabled": "true"}),
                     ),
@@ -241,9 +240,9 @@ pub(super) fn fixture() -> Value {
             method.into(),
             case(
                 params,
-                power_profile(&Ok(state)),
-                power_profile(&Ok(limited)),
-                power_profile(&Err(
+                power_profile(Ok(state)),
+                power_profile(Ok(limited)),
+                power_profile(Err(
                     anyhow::anyhow!("denied").context("Power Profiles operation rejected")
                 )),
                 rejected,

@@ -99,11 +99,10 @@ pub fn schema<T: schemars::JsonSchema>() -> Value {
     shelllist_daemon_core::method_schemas::<(), T>()["result_schema"].take()
 }
 
-/// The entry of a stream in the published contract, with sorted keys. `state` is the
-/// schema of a state that has no type here yet, for the streams that publish one.
-pub fn registry(stream: &stream::Stream, state: Option<Value>) -> Value {
-    let state = state.or_else(|| State::schema(stream.name));
-    let mut state = state.unwrap_or_else(|| {
+/// The entry of a stream in the published contract, with sorted keys. For most
+/// streams it says of the state only that it has `available`.
+pub fn registry(stream: &stream::Stream) -> Value {
+    let mut state = State::schema(stream.name).unwrap_or_else(|| {
         json!({"type":"object", "properties":{"available":{"type":"boolean"}}, "required":["available"]})
     });
     state["properties"]["_publication"] = schema::<Publication>();

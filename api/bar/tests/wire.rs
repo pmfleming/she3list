@@ -10,7 +10,7 @@ use bar_api::{
     events::{self, Event},
     fixtures::FROZEN_TEXT,
     method_entry, methods,
-    power::{battery, operations},
+    power::{battery, operations, profile},
     read_body, read_result,
     replies::{Cancelled, ErrorCode, Subscribed, error, read_snapshot, success},
     snapshot, status, stream,
@@ -106,6 +106,8 @@ macro_rules! typed {
 typed!(
     snapshot::ReadSnapshot,
     status::MediaOperation,
+    status::ConfigureTheme,
+    status::ResolveTheme,
     status::AdjustAudio,
     status::SetAudioMuted,
     status::SetInputMuted,
@@ -143,6 +145,10 @@ typed!(
     operations::Start,
     operations::Status,
     operations::Cancel,
+    profile::SetProfile,
+    profile::ResumeAutomatic,
+    profile::SetBatteryAware,
+    profile::SetActionEnabled,
 );
 
 fn typed(name: &str) -> Option<&'static Method> {
@@ -151,11 +157,9 @@ fn typed(name: &str) -> Option<&'static Method> {
 
 /// What has no type yet. The plan in `README.md` says when it gets one.
 const LATER_STREAMS: &[&str] = &[
-    stream::THEME,
     stream::WORKSPACES,
     stream::WORKAREA,
     stream::COMPOSITOR,
-    stream::POWER_PROFILE,
     stream::POWER_SLEEP,
     stream::SLEEP_POLICY,
     stream::DISPLAY_POLICY,
@@ -192,14 +196,11 @@ fn everything_is_typed_or_planned() {
 
 #[test]
 fn the_contract_keeps_its_exact_text() {
-    // The registry has the schema of these states, and they have no type here yet.
-    let with_schema = [stream::THEME, stream::POWER_PROFILE];
     for it in frozen().filter(|it| it.kind == "registry") {
         let name = it.name.rsplit(' ').next().unwrap();
         let entry = match it.of {
             "method" => method_entry(name),
-            _ if with_schema.contains(&name) => None,
-            _ => Some(events::registry(stream::find(name).unwrap(), None)),
+            _ => Some(events::registry(stream::find(name).unwrap())),
         };
         if let Some(entry) = entry {
             assert_eq!(entry.to_string(), it.text, "{name}");
@@ -331,6 +332,8 @@ const CLOSED: &[&str] = &[
 /// Adds a field to every object, as a newer daemon may.
 fn extend(value: &mut Value) {
     match value {
+        // Every field of a theme is a colour, so it can get only colours.
+        Value::Object(map) if map.contains_key("onPrimary") => {}
         Value::Object(map) => {
             let known = map.iter_mut().filter(|(key, _)| {
                 let key = key.as_str();
@@ -397,7 +400,7 @@ fn the_example_of_every_method_is_a_call() {
             })+
         };
     }
-    examples!(snapshot, status, activity, battery, operations);
+    examples!(snapshot, status, activity, battery, operations, profile);
 }
 
 #[test]

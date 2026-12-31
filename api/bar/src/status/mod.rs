@@ -1,17 +1,19 @@
 //! `bar-daemon`: media, audio, brightness, and what else belongs to the status bar itself.
 use serde::Serialize;
-use serde_json::json;
-use shelllist_daemon_core::{ExecutionMode, MethodPolicy, Sensitivity};
+use serde_json::{Value, json};
+use shelllist_daemon_core::method_schemas;
 
 pub mod audio;
 pub mod brightness;
 pub mod media;
 pub mod osd_hardware;
+pub mod theme;
 
-use crate::stream;
+use crate::{replies::effect, stream};
 use audio::{AudioState, DeltaRequest, MuteRequest};
 use brightness::{BrightnessState, PercentRequest};
 use media::{MediaRequest, Operation};
+use theme::{ThemeRequest, ThemeRoles};
 
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
@@ -19,10 +21,24 @@ pub enum Reply {
     Media(Operation),
     Audio { audio: AudioState },
     Brightness { brightness: BrightnessState },
+    Theme { theme: ThemeRoles },
 }
 
-const fn effect(domain: &'static str) -> MethodPolicy {
-    MethodPolicy::new(ExecutionMode::Effect, Sensitivity::Effect, domain)
+/// The published entries have limits, in the domain of the power profile, that the daemon
+/// never set. So they are written into the entry only.
+fn theme_entry() -> Value {
+    let mut entry = method_schemas::<ThemeRequest, ThemeRoles>();
+    entry["response_key"] = json!("theme");
+    entry["params_example"] = json!(theme_example());
+    entry["policy"] = json!(effect("power-profile"));
+    entry
+}
+
+fn theme_example() -> ThemeRequest {
+    ThemeRequest {
+        seed: "#6750a4".into(),
+        dark: false,
+    }
 }
 
 shelllist_daemon_core::declare_api! {
@@ -35,6 +51,17 @@ shelllist_daemon_core::declare_api! {
             "params": { "operation": "play-pause", "player_id": null, "offset_seconds": null, "mode": null },
             "result": "operation",
         }),
+    }
+    // Also publishes the colours.
+    ConfigureTheme {
+        name: "theme.configure", params: ThemeRequest, result: ThemeRoles, handler: configure_theme,
+        reply: |theme| Reply::Theme { theme }, response_key: "theme", stream: stream::THEME,
+        example: theme_example(), registry: theme_entry(),
+    }
+    ResolveTheme {
+        name: "theme.resolve", params: ThemeRequest, result: ThemeRoles, handler: resolve_theme,
+        reply: |theme| Reply::Theme { theme }, response_key: "theme",
+        example: theme_example(), registry: theme_entry(),
     }
     // Also takes a mute away.
     AdjustAudio {

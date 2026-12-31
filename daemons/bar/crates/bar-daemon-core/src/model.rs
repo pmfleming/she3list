@@ -11,6 +11,9 @@ pub(crate) use bar_api::power::battery::{
     BatteryPolicyState, BatteryProfileAction, BatteryProtectionState, BatteryState, ChargeForecast,
     EnergyBin, EnergyHistory,
 };
+pub(crate) use bar_api::power::profile::{
+    BatteryAutomationState, PowerProfile, PowerProfileAction, PowerProfileHold, PowerProfileState,
+};
 pub(crate) use bar_api::status::media::{
     MediaContentType, MediaContentTypeSource, MediaControlMode, MediaPlayer, MediaSource,
     MediaSourceService, MediaState,
@@ -106,54 +109,6 @@ pub(crate) struct SleepInhibitor {
 }
 
 pub(crate) use shelllist_update_status::api::UpdateState;
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub(crate) struct PowerProfileState {
-    pub available: bool,
-    pub profile: String,
-    pub driver: String,
-    pub profiles: Vec<PowerProfile>,
-    /// Explicit manual-cycle target; absent when the current state cannot cycle.
-    pub next_manual_profile: Option<String>,
-    pub performance_degraded: String,
-    pub version: String,
-    pub battery_aware: Option<bool>,
-    pub actions: Vec<PowerProfileAction>,
-    pub active_holds: Vec<PowerProfileHold>,
-    #[serde(default)]
-    pub battery_automation: BatteryAutomationState,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub(crate) struct PowerProfile {
-    pub name: String,
-    pub driver: String,
-    pub platform_driver: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub(crate) struct PowerProfileAction {
-    pub name: String,
-    pub description: String,
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub(crate) struct PowerProfileHold {
-    pub application_id: String,
-    pub profile: String,
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default)]
-pub(crate) struct BatteryAutomationState {
-    pub level: String,
-    pub status: String,
-    pub profile: String,
-    pub error: Option<String>,
-}
 
 pub(crate) use bar_api::status::{
     audio::AudioState, brightness::BrightnessState, osd_hardware::OsdHardwareState,

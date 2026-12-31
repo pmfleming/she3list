@@ -5,7 +5,6 @@ pub(crate) mod activity_wire;
 mod battery_fixtures;
 pub(crate) mod battery_wire;
 mod control_fixtures;
-pub(crate) mod control_wire;
 mod display_fixtures;
 pub(crate) mod display_wire;
 mod notification_fixtures;
@@ -293,10 +292,6 @@ pub(crate) fn method_policy(name: &str) -> Option<shelllist_daemon_core::MethodP
         | "workspace.placement.apply"
         | "workspace.lease.release"
         | "workspace.operation.get" => Some(crate::workspace::policy(name)),
-        "powerProfile.set"
-        | "powerProfile.resumeAutomatic"
-        | "powerProfile.setBatteryAware"
-        | "powerProfile.setActionEnabled" => Some(control_wire::policy()),
         _ => None,
     }
 }
@@ -310,8 +305,8 @@ pub fn registry() -> Value {
             { "name": "search.catalog", "params": {"owner":"result-store-1", "revision":1, "items":[]}, "result":"owner,revision", "ownership":"transport-scoped; cleared on disconnect", "limits":{"catalogs_per_client":128,"items_per_catalog":20000,"bytes_per_client":4194304} },
             { "name": "search.query", "params": {"owner":"result-store-1", "revision":1,"generation":1,"query":""}, "result":"owner,revision,generation,keys" },
             { "name": "search.release", "params": {"owner":"result-store-1"}, "result":"owner" },
-            control_wire::contract::<crate::theme::ThemeRequest, crate::theme::ThemeRoles>("theme.configure", "theme", json!({"seed":"#6750a4", "dark":false})),
-            control_wire::contract::<crate::theme::ThemeRequest, crate::theme::ThemeRoles>("theme.resolve", "theme", json!({"seed":"#6750a4", "dark":false})),
+            method_entry("theme.configure"),
+            method_entry("theme.resolve"),
             method_entry("bar.snapshot"),
             method_entry("activity.queryRange"),
             method_entry("activity.refresh"),
@@ -359,10 +354,10 @@ pub fn registry() -> Value {
             method_entry("battery.startCalibration"),
             method_entry("battery.cancelCalibration"),
             method_entry("battery.setAlertPolicy"),
-            control_wire::contract::<control_wire::ProfileRequest, crate::model::PowerProfileState>("powerProfile.set", "power_profile", json!({"profile": "balanced"})),
-            control_wire::contract::<Value, crate::model::PowerProfileState>("powerProfile.resumeAutomatic", "power_profile", json!({})),
-            control_wire::contract::<control_wire::EnabledRequest, crate::model::PowerProfileState>("powerProfile.setBatteryAware", "power_profile", json!({"enabled": true})),
-            control_wire::contract::<control_wire::ProfileActionRequest, crate::model::PowerProfileState>("powerProfile.setActionEnabled", "power_profile", json!({"action": "amdgpu_panel_power", "enabled": true})),
+            method_entry("powerProfile.set"),
+            method_entry("powerProfile.resumeAutomatic"),
+            method_entry("powerProfile.setBatteryAware"),
+            method_entry("powerProfile.setActionEnabled"),
             { "name": "powerSleep.lock", "params": {}, "result": "power_sleep" },
             { "name": "powerSleep.suspend", "params": {}, "result": "power_sleep" },
             { "name": "powerSleep.hibernate", "params": {}, "result": "power_sleep" },
@@ -412,22 +407,7 @@ pub fn registry() -> Value {
 }
 
 fn stream_metadata(name: &str) -> Value {
-    let schema = match name {
-        stream::THEME => Some(shelllist_daemon_core::method_schemas::<
-            Value,
-            crate::theme::ThemeRoles,
-        >()),
-        stream::POWER_PROFILE => Some(shelllist_daemon_core::method_schemas::<
-            Value,
-            crate::model::PowerProfileState,
-        >()),
-        _ => None,
-    };
-    let stream = stream::find(name).expect("registered stream");
-    bar_api::events::registry(
-        stream,
-        schema.map(|mut schema| schema["result_schema"].take()),
-    )
+    bar_api::events::registry(stream::find(name).expect("registered stream"))
 }
 
 #[cfg(test)]

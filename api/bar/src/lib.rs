@@ -142,5 +142,6 @@ modules!(
     status,
     activity,
     power::battery,
-    power::operations
+    power::operations,
+    power::profile
 );

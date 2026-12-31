@@ -1,7 +1,9 @@
 //! What every answer has around it, and why a daemon refuses.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use shelllist_daemon_core::{ApiError, WireError, read_body};
+use shelllist_daemon_core::{
+    ApiError, ExecutionMode, MethodPolicy, Sensitivity, WireError, read_body,
+};
 
 use crate::{
     API, Snapshot,
@@ -54,6 +56,7 @@ codes! {
     BatteryOperationActive = "battery-operation-active",
     BatteryOperationInactive = "battery-operation-inactive",
     BatteryOperationFailed = "battery-operation-failed",
+    PowerProfileOperationFailed = "power-profile-operation-failed",
     OperationActive = "operation-active",
     OperationNotFound = "operation-not-found",
     /// It may have been done or not. Read the state before trying again.
@@ -94,6 +97,11 @@ pub enum RequestKind {
 pub struct Cancelled {
     pub cancelled: String,
     pub kind: RequestKind,
+}
+
+/// The limits of a method that changes something. One of a domain runs at a time.
+pub(crate) const fn effect(domain: &'static str) -> MethodPolicy {
+    MethodPolicy::new(ExecutionMode::Effect, Sensitivity::Effect, domain)
 }
 
 /// A reply as it is sent, with sorted keys.

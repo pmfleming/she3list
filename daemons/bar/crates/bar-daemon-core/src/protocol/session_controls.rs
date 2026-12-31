@@ -1,9 +1,12 @@
 //! Media, brightness, workspace and update-refresh v1 contracts. Effects remain in their domains.
 use super::Refusal;
 use crate::model::UpdateState;
-use bar_api::status::{
-    brightness::BrightnessState,
-    media::{MediaState, Operation},
+use bar_api::{
+    power::profile::PowerProfileState,
+    status::{
+        brightness::BrightnessState,
+        media::{MediaState, Operation},
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -71,6 +74,16 @@ fn media_failed(error: anyhow::Error) -> Refusal {
         bar_api::replies::ErrorCode::MediaOperationFailed,
         error.to_string(),
     )
+}
+pub(crate) fn power_profile(
+    result: anyhow::Result<PowerProfileState>,
+) -> Result<PowerProfileState, Refusal> {
+    result.map_err(|error| {
+        Refusal::new(
+            bar_api::replies::ErrorCode::PowerProfileOperationFailed,
+            error.to_string(),
+        )
+    })
 }
 /// Has the whole chain of causes in its message; the others here have the first only.
 pub(crate) fn brightness(

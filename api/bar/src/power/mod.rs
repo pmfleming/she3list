@@ -2,3 +2,4 @@
 //! different part of the daemon serves it.
 pub mod battery;
 pub mod operations;
+pub mod profile;
