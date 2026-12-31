@@ -38,7 +38,7 @@ does. All others need work that is not done unless a document says so.
 | Decided | Date |
 |---|---|
 | One database file for each daemon, "with the hope to combine them if Turso becomes reliable on many writers and many readers". The shared-file layout and the canary tests for Turso's faults stay, so a later release can be judged. | 31 Dec 2026 |
-| Nobody reads a database beside its writer. `nm-daemon debug logs` always asks the daemon; with the daemon stopped there are no logs. | 31 Dec 2026 |
+| Nobody reads a database beside its writer. `nm-daemon debug logs` always asks the daemon; with the daemon stopped there are no logs. Built: the daemon answers `daemon.logs`, see [its logs](../daemons/nm/docs/logs.md). | 31 Dec 2026 |
 | `update`: the observations server does all the writing, and the short-lived commands send to it. | 31 Dec 2026 |
 | The writing connection gets a cache of 64 MiB where a daemon writes large batches. Readers keep 1 MiB. | 31 Dec 2026 |
 | When a database cannot be opened, nothing is replaced on its own. The shell tells the person and offers three choices: restore the last snapshot, start with an empty database, or wait. | 31 Dec 2026 |

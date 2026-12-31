@@ -125,6 +125,26 @@ Quickshell and `SHELLLIST_SOURCE`; Shelllist's `tests/README.md` gives the comma
 Its native shared-session renewal test is not performance, hardware, sustained-load
 or OS-process-crash evidence.
 
+## Messages, library and programs
+
+Every request, reply, event and refusal is a type in [`api/nm`](../../api/README.md), which
+the daemon writes and its callers read. The crate's documentation says where each secret
+travels, how prompts for secrets work, and how a message may change. The exact text of all
+messages is frozen in `api/nm/test_support/wire-v2.txt`; `wire_text.rs` compares it with what
+a real service on a private bus sends.
+
+`nm_daemon::run(config, stop)` is the whole daemon, and `Config::from_environment()` the one
+place that reads its folders from the environment. `main.rs` has the arguments, the log and
+the signals. These run in processes of their own:
+
+| Program | Runs as | Why it is not in the daemon |
+|---|---|---|
+| `nm-daemon daemon` | the user | it is the daemon |
+| `nm-daemon <command>` | the user | a caller of the daemon; most do the work themselves when there is none |
+| `nm-cast-policy` | root with only `CAP_NET_ADMIN` | it changes the firewall |
+| `nm-portal-launch` | the user, in a unit of its own | the browser must outlive the daemon |
+| `nm-credential-migrate` | the user, by hand | it reads the keyring, which the daemon never does |
+
 ## Startup and packaging
 
 The Nix package installs `share/systemd/user/nm-daemon.service`, running:

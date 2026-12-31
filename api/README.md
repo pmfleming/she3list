@@ -4,13 +4,16 @@ One crate for each daemon with everything that is said on its socket: requests, 
 and events as Rust types. The daemon writes with them and its callers read with them, so
 a change on one side does not compile until the other follows. `app` is the first and
 the pattern; `clip` is the example for a daemon with large content and with replies that
-are more than one field; `bar` shows it for a large protocol that is older than its types.
+are more than one field; `bar` shows it for a large protocol that is older than its
+types; `nm` for one with secrets, with refusals that quote the line and column of a
+mistake, and with a type for each word.
 
 | Folder | Crate | Daemon |
 |---|---|---|
 | `api/app` | `app-api` | `daemons/app` |
 | `api/bar` | `bar-api` | the five session daemons of `daemons/bar`, which share one protocol. 79 of 99 methods so far, see [its plan](bar/README.md) |
 | `api/clip` | `clip-api` | `daemons/clip` |
+| `api/nm` | `nm-api` | `daemons/nm` |
 
 The folder is called like the folder of the daemon, the crate `<folder>-api`. That is
 also the protocol name in the messages, such as `"protocol":"app-api"`. `api/default.nix`
@@ -81,6 +84,11 @@ Each daemon is still a process of its own. To put two into one process, look fir
 what belongs to a process and not to a daemon: the environment, signals, logging, and in
 `app` the connection to Hyprland, whose loss ends `run` with an error.
 
+`nm` is also a command-line program, and three programs stay processes of their own beside it:
+one runs as root, one a person runs once, and one must outlive the daemon. `src/lib.rs` there
+says which. Its test in-process is `src/daemon/in_process_tests.rs`, inside the library,
+because it needs the made-up NetworkManager of the other tests.
+
 ## How to move a daemon
 
 The bytes on the socket must not change. So:
@@ -117,6 +125,11 @@ What `bar` taught, and other daemons will meet:
   daemon around the one from the crate (`Candidate` around `Preview` in `bar`).
 * **Move by subject, not by kind of file,** and let the published registry take the entries
   from the crate one by one. Then every slice builds, and the frozen text checks it.
+* **Parameters that are read from text** keep the line and column in their refusals with
+  `Request::decode_text(name, text)`. `params_optional: true` says that empty text is no
+  parameters.
+* **A type with a secret has no `Debug`.** The generated `Request` does not ask for it and prints
+  only the name of the method.
 * **Is a type both a message and a file?** Then it is often closed (`deny_unknown_fields`),
   and a new field would not be read by an older caller. Say so where it is declared.
 
@@ -162,7 +175,6 @@ Read from the code, not tried. In the order in which to do them:
 | `storage` | 5 methods. Parameters are types, replies are put together with `json!`. The model is in a module of its own. No frozen contract | yes; `service::serve(config)` already takes a configuration, but no stop signal | **It has no socket yet**, only D-Bus. The socket comes first or with it. Little else: small, a good second one |
 | `bt` | 18 methods in a table with examples as text; the schemas are **guessed from the examples**, some limits added by hand. Snapshot typed, parameters read from `Value` | yes; `run(backend, pairing)` | The parameters have no types at all and the guessed schemas must stay the same. The snapshot contains the types of stored settings. A second program, the RSSI helper, has a protocol of its own |
 | `update` | Two protocols: 9 methods `updates.*` that call themselves `bar-api`, on D-Bus only; and three system sockets with typed records in `shelllist-update-status` | five crates with libraries; the worker is a program that ends, not a daemon | It is not one daemon. Which protocol is meant has to be decided first. `src/encoding.rs` makes fingerprints from sorted keys and **depends on `preserve_order` being off**: never build it with the user interface. System sockets run with more rights |
-| `nm` | 38 methods in a typed table; many typed results, parameters by hand; events and states with `json!`. The contract is compared as exact text, the best of all | the library is one function, `run()`; everything else is private | The model contains D-Bus paths of `zbus`, which must not come into an api crate. It is a command-line program and three other binaries as well. 1,700 lines of fixtures use private types. Secrets are in some messages: no `Debug` for those types. Tests run one at a time. Parameters are read from text, not from a `Value`, and a refusal has the line and column in it; `Request::decode` takes a `Value` and would lose them |
 
 Rough size, with `app` as 1: `storage` ½, `bt` 1½, `update` 1 to 2 depending on
-the decision, `nm` 3. What is left of `bar` is in [its README](bar/README.md).
+the decision. What is left of `bar` is in [its README](bar/README.md).
