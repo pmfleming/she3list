@@ -239,7 +239,7 @@ pub(super) fn statement(
         format!(
             "SELECT COUNT(*), COALESCE(MAX(timestamp_ms),0), MIN(CASE WHEN weight > 0 THEN energy_confidence END), {aggregates} \
                  FROM (SELECT *, MAX(0, MIN(timestamp_ms,?3) - MAX(start_ms,?2)) AS weight \
-                 FROM app__resource_points WHERE target_id=?1 AND timestamp_ms>=?4 AND (timestamp_ms<=?3 OR start_ms<?3))"
+                 FROM apphistory__resource_points WHERE target_id=?1 AND timestamp_ms>=?4 AND (timestamp_ms<=?3 OR start_ms<?3))"
         )
     });
     Ok(sql!(

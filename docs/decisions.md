@@ -48,6 +48,8 @@ The store's own part of all of these is built
 | When a database cannot be opened, nothing is replaced on its own. The shell tells the person and offers three choices: restore the last snapshot, start with an empty database, or wait. The store asks and obeys; `app` passes it on over its socket, the other daemons and the shell have to follow. | 31 Dec 2026 |
 | `app`: nothing is carried over from the old files, not even the categories and workspaces the person chose. The old files stay and are not touched. | 31 Dec 2026 |
 | A namespace can do without snapshots; damaged, it then starts empty without a question. | 31 Dec 2026 |
+| `app`: the list of installed programs is not stored: "Drop them." A scan finds it again at each start. | 31 Dec 2026, 17:22 |
+| `app`: the usage history is "stored, not in backups": in a file of its own without snapshots. If that is damaged the graphs begin empty. The preferences keep their snapshots. | 31 Dec 2026, 17:25 |
 
 ## The clipboard
 

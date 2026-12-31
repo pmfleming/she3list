@@ -22,7 +22,7 @@ use crate::{
     model::{
         ApplicationEnergyOverview, ApplicationPage, ApplicationResourceHistory, OperationResult,
     },
-    persistence::Storage,
+    persistence::Databases,
     resources::{ResourceSampler, ResourceSnapshot},
     settings::{ApplicationSettings, SettingsStore},
 };
@@ -78,7 +78,7 @@ pub struct ApplicationService {
     query_slots: Arc<Semaphore>,
     ownership: Arc<StdMutex<crate::ownership::Ownership>>,
     ownership_refresh: Arc<Mutex<()>>,
-    storage: Arc<Storage>,
+    databases: Databases,
     persistence_changes: watch::Sender<Persistence>,
     history: Arc<Mutex<History>>,
     // When several are needed, acquire software before settings, and settings before
@@ -87,7 +87,7 @@ pub struct ApplicationService {
     settings: Arc<RwLock<Arc<SettingsStore>>>,
     /// Held while preferences change in the database, or are read from it. Whoever only
     /// reads them from memory never waits for it. The number is the generation of the
-    /// database that they were read from, see [`Storage::generation`].
+    /// database that they were read from, see [`crate::persistence::Storage::generation`].
     settings_updates: Arc<Mutex<u64>>,
     software: Arc<Mutex<Option<crate::software::Cache>>>,
     // Serializes update-worker runs without blocking readers of the cache.
@@ -111,14 +111,14 @@ pub struct ApplicationService {
 
 impl ApplicationService {
     pub async fn new(config: Config) -> anyhow::Result<Arc<Self>> {
-        // The launcher starts with or without its database, and does not wait for a slow
+        // The launcher starts with or without its databases, and does not wait for a slow
         // one. An ordinary one is open before the catalog is read.
-        let storage = Storage::start(config.store);
+        let databases = Databases::start(config.store);
         let catalog = tokio::task::spawn_blocking(Catalog::load).await?;
-        storage.opened(OPENING_WAIT).await;
+        databases.preferences.opened(OPENING_WAIT).await;
         let software = crate::software::Cache::new(config.update_worker);
         let service =
-            Self::build_with_catalog(config.runtime_dir, storage, Some(software), catalog);
+            Self::build_with_catalog(config.runtime_dir, databases, Some(software), catalog);
         service.settle_persistence().await;
         service.start_trackers();
         Ok(service)
@@ -127,7 +127,7 @@ impl ApplicationService {
     /// Without live trackers and without a database.
     #[cfg(test)]
     fn build() -> Arc<Self> {
-        Self::build_with(Storage::start(None))
+        Self::build_with(Databases::start(None))
     }
 
     /// Frozen synthetic input for transport boundary qualification, without live trackers.
@@ -139,13 +139,13 @@ impl ApplicationService {
     }
 
     #[cfg(test)]
-    fn build_with(storage: Arc<Storage>) -> Arc<Self> {
-        Self::build_with_catalog(None, storage, None, Catalog::default())
+    fn build_with(databases: Databases) -> Arc<Self> {
+        Self::build_with_catalog(None, databases, None, Catalog::default())
     }
 
     fn build_with_catalog(
         runtime_dir: Option<std::path::PathBuf>,
-        storage: Arc<Storage>,
+        databases: Databases,
         software: Option<crate::software::Cache>,
         catalog: Catalog,
     ) -> Arc<Self> {
@@ -159,9 +159,9 @@ impl ApplicationService {
             query_slots: Arc::new(Semaphore::new(2)),
             ownership: Arc::default(),
             ownership_refresh: Arc::default(),
-            persistence_changes: watch::channel(storage.state()).0,
-            history: Arc::new(Mutex::new(History::new(Arc::clone(&storage)))),
-            storage,
+            persistence_changes: watch::channel(persistence::state(&databases)).0,
+            history: Arc::new(Mutex::new(History::new(Arc::clone(&databases.history)))),
+            databases,
             settings: Arc::default(),
             settings_updates: Arc::default(),
             software: Arc::new(Mutex::new(software)),
@@ -486,7 +486,7 @@ impl ApplicationService {
         params: ResourceHistoryParams,
     ) -> anyhow::Result<ApplicationResourceHistory> {
         self.mark_resource_demand();
-        self.storage.opened(ASKED_WAIT).await;
+        self.databases.history.opened(ASKED_WAIT).await;
         // A caller that goes away in the middle of a write leaves it to the next one.
         let page = self
             .history
@@ -514,7 +514,7 @@ impl ApplicationService {
         params: EnergyOverviewParams,
     ) -> anyhow::Result<ApplicationEnergyOverview> {
         self.mark_resource_demand();
-        self.storage.opened(ASKED_WAIT).await;
+        self.databases.history.opened(ASKED_WAIT).await;
         let until_ms = now_milliseconds();
         let since_ms = params.since_ms.min(until_ms);
         let mut history = self.history.lock().await;

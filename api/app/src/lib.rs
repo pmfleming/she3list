@@ -119,6 +119,9 @@ pub const INTERFACE: &str = "org.laufan.AppDaemon2";
 pub const ENDPOINT: DaemonEndpoint =
     DaemonEndpoint::new("app-daemon", BUS_NAME, OBJECT_PATH, INTERFACE);
 
+/// The name of the usage history in [`persistence::Persistence::parts`].
+pub const PERSISTENCE_HISTORY: &str = "history";
+
 pub mod stream {
     pub const APPLICATIONS: &str = "applications.changed";
     pub const WINDOWS: &str = "windows.changed";

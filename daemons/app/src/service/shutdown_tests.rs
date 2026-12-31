@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 async fn shutdown_drains_sampling_and_serializes_final_save_after_older_writers()
 -> anyhow::Result<()> {
     let fixture = Fixture::new().await;
-    let service = ApplicationService::build_with(Arc::clone(&fixture.storage));
+    let service = ApplicationService::build_with(fixture.databases());
     let t = now_milliseconds() / 15_000 * 15_000 - 60_000;
     service
         .history
@@ -73,7 +73,7 @@ async fn shutdown_drains_sampling_and_serializes_final_save_after_older_writers(
 #[tokio::test]
 async fn cancelled_history_caller_loses_nothing() -> anyhow::Result<()> {
     let fixture = Fixture::new().await;
-    let service = ApplicationService::build_with(Arc::clone(&fixture.storage));
+    let service = ApplicationService::build_with(fixture.databases());
     let t = now_milliseconds() / 15_000 * 15_000 - 120_000;
     service
         .history

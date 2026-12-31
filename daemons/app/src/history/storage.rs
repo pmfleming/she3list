@@ -65,7 +65,7 @@ pub(super) async fn plan(storage: &Storage, buckets: &[Bucket]) -> Result<Plan> 
         .collect();
     for (id, epoch, latest) in &targets {
         statements.push(sql!(
-            "INSERT INTO app__cursor_epochs(target_id,epoch,last_ms) VALUES (?1,?2,?3) \
+            "INSERT INTO apphistory__cursor_epochs(target_id,epoch,last_ms) VALUES (?1,?2,?3) \
              ON CONFLICT(target_id) DO UPDATE SET epoch=excluded.epoch, last_ms=excluded.last_ms",
             id.as_str(),
             epoch.as_str(),
@@ -87,7 +87,7 @@ pub(super) async fn is_stored(storage: &Storage, plan: &Plan) -> Result<bool> {
     let mut wanted = Vec::with_capacity(plan.targets.len() + plan.energy.len());
     for (id, epoch, latest) in &plan.targets {
         wanted.push(sql!(
-            "SELECT 1 FROM app__cursor_epochs WHERE target_id=?1 AND epoch=?2 AND last_ms=?3",
+            "SELECT 1 FROM apphistory__cursor_epochs WHERE target_id=?1 AND epoch=?2 AND last_ms=?3",
             id.as_str(),
             epoch.as_str(),
             timestamp(*latest)?,
@@ -95,7 +95,7 @@ pub(super) async fn is_stored(storage: &Storage, plan: &Plan) -> Result<bool> {
     }
     for ((id, time), energy) in &plan.energy {
         wanted.push(sql!(
-            "SELECT 1 FROM app__energy_points \
+            "SELECT 1 FROM apphistory__energy_points \
              WHERE target_id=?1 AND timestamp_ms=?2 AND energy_mwh=?3",
             id.as_str(),
             timestamp(*time)?,
@@ -120,7 +120,7 @@ async fn targets(storage: &Storage, buckets: &[Bucket]) -> Result<HashMap<String
         .iter()
         .map(|id| {
             sql!(
-                "SELECT epoch,last_ms FROM app__cursor_epochs WHERE target_id=?1",
+                "SELECT epoch,last_ms FROM apphistory__cursor_epochs WHERE target_id=?1",
                 id.as_str()
             )
         })
@@ -167,7 +167,7 @@ async fn stored(
                     if latest.is_some_and(|latest| time <= latest) {
                         keys.push((id.clone(), time));
                         wanted.push(sql!(
-                            "SELECT payload,timestamp_ms,start_ms FROM app__resource_points \
+                            "SELECT payload,timestamp_ms,start_ms FROM apphistory__resource_points \
                              WHERE target_id=?1 AND timestamp_ms=?2",
                             id.as_str(),
                             timestamp(time)?,
@@ -178,7 +178,7 @@ async fn stored(
             Bucket::Energy(id, point) => {
                 keys.push((id.clone(), point.timestamp_ms));
                 wanted.push(sql!(
-                    "SELECT energy_mwh,energy_source,energy_confidence FROM app__energy_points \
+                    "SELECT energy_mwh,energy_source,energy_confidence FROM apphistory__energy_points \
                      WHERE target_id=?1 AND timestamp_ms=?2",
                     id.as_str(),
                     timestamp(point.timestamp_ms)?,
@@ -224,7 +224,7 @@ fn put_point(
     let before = piece_before(&point).and_then(|end| known.remove(&(id.to_owned(), end)));
     if let Some(before) = before {
         statements.push(sql!(
-            "DELETE FROM app__resource_points WHERE target_id=?1 AND timestamp_ms=?2",
+            "DELETE FROM apphistory__resource_points WHERE target_id=?1 AND timestamp_ms=?2",
             id,
             timestamp(before.timestamp_ms)?,
         ));
@@ -259,7 +259,7 @@ fn upsert(id: &str, point: &ResourceHistoryPoint) -> Result<Statement> {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            "INSERT INTO app__resource_points(target_id,timestamp_ms,start_ms,payload,energy_confidence,{columns}) \
+            "INSERT INTO apphistory__resource_points(target_id,timestamp_ms,start_ms,payload,energy_confidence,{columns}) \
              VALUES ({placeholders}) ON CONFLICT(target_id,timestamp_ms) DO UPDATE SET {updates}"
         )
     });
@@ -304,7 +304,7 @@ fn put_energy(
         }
     };
     Ok(sql!(
-        "INSERT INTO app__energy_points(target_id,timestamp_ms,energy_mwh,energy_source,energy_confidence) \
+        "INSERT INTO apphistory__energy_points(target_id,timestamp_ms,energy_mwh,energy_source,energy_confidence) \
          VALUES (?1,?2,?3,?4,?5) ON CONFLICT(target_id,timestamp_ms) DO UPDATE SET \
          energy_mwh=excluded.energy_mwh, energy_source=excluded.energy_source, energy_confidence=excluded.energy_confidence",
         id,
@@ -350,7 +350,7 @@ pub(super) async fn query_window(storage: &Storage, window: Window<'_>) -> Resul
     // Bounds and summaries are independent of the page/cursor.
     let upper = until.unwrap_or(i64::MAX as u64);
     let epoch_now = sql!(
-        "SELECT epoch FROM app__cursor_epochs WHERE target_id=?1 AND last_ms>=?2",
+        "SELECT epoch FROM apphistory__cursor_epochs WHERE target_id=?1 AND last_ms>=?2",
         id,
         timestamp(cutoff)?
     );
@@ -367,7 +367,7 @@ pub(super) async fn query_window(storage: &Storage, window: Window<'_>) -> Resul
             extent(id, "start_ms", "", lower, upper)?,
             extent(id, "timestamp_ms", " DESC", lower, upper)?,
             sql!(
-                "SELECT 1 FROM app__resource_points WHERE target_id=?1 AND timestamp_ms=?2",
+                "SELECT 1 FROM apphistory__resource_points WHERE target_id=?1 AND timestamp_ms=?2",
                 id,
                 after
                     .as_ref()
@@ -437,7 +437,7 @@ pub(super) async fn query_window(storage: &Storage, window: Window<'_>) -> Resul
 fn extent(id: &str, column: &str, order: &str, lower: u64, upper: u64) -> Result<Statement> {
     Ok(sql!(
         format!(
-            "SELECT {column} FROM app__resource_points WHERE target_id=?1 AND timestamp_ms>=?2 \
+            "SELECT {column} FROM apphistory__resource_points WHERE target_id=?1 AND timestamp_ms>=?2 \
              AND (timestamp_ms<=?3 OR start_ms<?3) ORDER BY timestamp_ms{order} LIMIT 1"
         ),
         id,
@@ -448,7 +448,7 @@ fn extent(id: &str, column: &str, order: &str, lower: u64, upper: u64) -> Result
 
 pub(super) fn page_statement(id: &str, lower: u64, upper: u64, limit: usize) -> Result<Statement> {
     Ok(sql!(
-        "SELECT payload,timestamp_ms,start_ms FROM app__resource_points \
+        "SELECT payload,timestamp_ms,start_ms FROM apphistory__resource_points \
          WHERE target_id=?1 AND timestamp_ms>=?2 AND timestamp_ms<=?3 ORDER BY timestamp_ms LIMIT ?4",
         id,
         timestamp(lower)?,
@@ -470,7 +470,7 @@ pub(super) async fn energy_totals(
             )
         };
         format!(
-            "SELECT target_id,SUM(energy_mwh),{},{} FROM app__energy_points \
+            "SELECT target_id,SUM(energy_mwh),{},{} FROM apphistory__energy_points \
              WHERE timestamp_ms>=?1 AND timestamp_ms<=?2 GROUP BY target_id",
             label("energy_source"),
             label("energy_confidence")

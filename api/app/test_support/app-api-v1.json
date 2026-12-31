@@ -4370,6 +4370,46 @@
                 }
               ]
             },
+            "Part": {
+              "description": "Data in a file of their own without snapshots. Nobody is asked about them: if the file\nis damaged or gone, they begin empty. One that is ready and was never replaced is not\nmentioned.",
+              "properties": {
+                "detail": {
+                  "description": "Why the file is not in use, for a person to read. Empty when it is ready.",
+                  "type": "string"
+                },
+                "last_recovery": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Recovery"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "The last time the data began empty."
+                },
+                "name": {
+                  "description": "What the data are, such as `history`.",
+                  "type": "string"
+                },
+                "retrying": {
+                  "description": "The daemon goes on trying, and the file may come back by itself.",
+                  "type": "boolean"
+                },
+                "state": {
+                  "$ref": "#/$defs/State",
+                  "description": "`ready` or `without`, never `broken`."
+                }
+              },
+              "required": [
+                "name",
+                "state",
+                "detail",
+                "retrying",
+                "last_recovery"
+              ],
+              "type": "object"
+            },
             "Problem": {
               "oneOf": [
                 {
@@ -4537,6 +4577,13 @@
                 }
               ],
               "description": "The last time a database was replaced, and what that lost."
+            },
+            "parts": {
+              "description": "Data that the daemon keeps in files of their own, if there is anything to say about\nthem. Everything above is about the main database only.",
+              "items": {
+                "$ref": "#/$defs/Part"
+              },
+              "type": "array"
             },
             "question": {
               "anyOf": [
@@ -4649,6 +4696,46 @@
                 }
               ]
             },
+            "Part": {
+              "description": "Data in a file of their own without snapshots. Nobody is asked about them: if the file\nis damaged or gone, they begin empty. One that is ready and was never replaced is not\nmentioned.",
+              "properties": {
+                "detail": {
+                  "description": "Why the file is not in use, for a person to read. Empty when it is ready.",
+                  "type": "string"
+                },
+                "last_recovery": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Recovery"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "The last time the data began empty."
+                },
+                "name": {
+                  "description": "What the data are, such as `history`.",
+                  "type": "string"
+                },
+                "retrying": {
+                  "description": "The daemon goes on trying, and the file may come back by itself.",
+                  "type": "boolean"
+                },
+                "state": {
+                  "$ref": "#/$defs/State",
+                  "description": "`ready` or `without`, never `broken`."
+                }
+              },
+              "required": [
+                "name",
+                "state",
+                "detail",
+                "retrying",
+                "last_recovery"
+              ],
+              "type": "object"
+            },
             "Problem": {
               "oneOf": [
                 {
@@ -4816,6 +4903,13 @@
                 }
               ],
               "description": "The last time a database was replaced, and what that lost."
+            },
+            "parts": {
+              "description": "Data that the daemon keeps in files of their own, if there is anything to say about\nthem. Everything above is about the main database only.",
+              "items": {
+                "$ref": "#/$defs/Part"
+              },
+              "type": "array"
             },
             "question": {
               "anyOf": [
@@ -5963,6 +6057,46 @@
                     }
                   ]
                 },
+                "Part": {
+                  "description": "Data in a file of their own without snapshots. Nobody is asked about them: if the file\nis damaged or gone, they begin empty. One that is ready and was never replaced is not\nmentioned.",
+                  "properties": {
+                    "detail": {
+                      "description": "Why the file is not in use, for a person to read. Empty when it is ready.",
+                      "type": "string"
+                    },
+                    "last_recovery": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/Recovery"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The last time the data began empty."
+                    },
+                    "name": {
+                      "description": "What the data are, such as `history`.",
+                      "type": "string"
+                    },
+                    "retrying": {
+                      "description": "The daemon goes on trying, and the file may come back by itself.",
+                      "type": "boolean"
+                    },
+                    "state": {
+                      "$ref": "#/$defs/State",
+                      "description": "`ready` or `without`, never `broken`."
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "state",
+                    "detail",
+                    "retrying",
+                    "last_recovery"
+                  ],
+                  "type": "object"
+                },
                 "Persistence": {
                   "description": "The state of a daemon's database.",
                   "properties": {
@@ -5980,6 +6114,13 @@
                         }
                       ],
                       "description": "The last time a database was replaced, and what that lost."
+                    },
+                    "parts": {
+                      "description": "Data that the daemon keeps in files of their own, if there is anything to say about\nthem. Everything above is about the main database only.",
+                      "items": {
+                        "$ref": "#/$defs/Part"
+                      },
+                      "type": "array"
                     },
                     "question": {
                       "anyOf": [

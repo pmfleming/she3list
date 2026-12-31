@@ -5,10 +5,7 @@ use super::{
 };
 use crate::{
     model::{HistoricalResourceUsage, ResourceAvailability, ResourceHistoryPoint, ResourceUsage},
-    persistence::{
-        Storage,
-        testing::{Fault, Faults, Fixture, LONG, config},
-    },
+    persistence::testing::{Fault, Faults, Fixture, LONG, config},
 };
 use std::{sync::Arc, time::Duration};
 
@@ -48,7 +45,7 @@ async fn rows(fixture: &Fixture, sql: &'static str) -> i64 {
 }
 
 async fn points(fixture: &Fixture) -> i64 {
-    rows(fixture, "SELECT COUNT(*) FROM app__resource_points").await
+    rows(fixture, "SELECT COUNT(*) FROM apphistory__resource_points").await
 }
 
 fn written(fixture: &Fixture) -> u64 {
@@ -93,9 +90,9 @@ async fn a_failed_write_loses_nothing_and_its_retry_does_not_double_count() -> a
     fixture.faults.once(Fault::Write);
     assert!(store.flush(true).await.is_err());
     for table in [
-        "SELECT COUNT(*) FROM app__resource_points",
-        "SELECT COUNT(*) FROM app__energy_points",
-        "SELECT COUNT(*) FROM app__cursor_epochs",
+        "SELECT COUNT(*) FROM apphistory__resource_points",
+        "SELECT COUNT(*) FROM apphistory__energy_points",
+        "SELECT COUNT(*) FROM apphistory__cursor_epochs",
     ] {
         assert_eq!(rows(&fixture, table).await, 0);
     }
@@ -275,14 +272,9 @@ async fn retention_deletes_resource_and_energy_rows_that_are_too_old() -> anyhow
     let mut config = config(directory.path());
     // Look for old rows after every write.
     config.sweep_interval = Duration::ZERO;
-    let storage = Storage::start(Some(config));
-    let fixture = Fixture {
-        storage: Arc::clone(&storage),
-        faults: Faults::default(),
-        directory,
-    };
+    let fixture = Fixture::history(config, directory);
     fixture.ready().await;
-    let mut store = History::new(storage);
+    let mut store = History::new(Arc::clone(&fixture.storage));
     let now = now_milliseconds();
     let energy = |timestamp_ms| {
         let point = EnergyHistoryPoint {
@@ -315,8 +307,8 @@ async fn retention_deletes_resource_and_energy_rows_that_are_too_old() -> anyhow
     assert_eq!(store.energy_totals(0, now).await?[0].energy_mwh, 1.0);
     tokio::time::timeout(LONG, async {
         while points(&fixture).await != 1
-            || rows(&fixture, "SELECT COUNT(*) FROM app__energy_points").await != 1
-            || rows(&fixture, "SELECT COUNT(*) FROM app__cursor_epochs").await != 1
+            || rows(&fixture, "SELECT COUNT(*) FROM apphistory__energy_points").await != 1
+            || rows(&fixture, "SELECT COUNT(*) FROM apphistory__cursor_epochs").await != 1
         {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -339,7 +331,9 @@ async fn sql_summaries_match_reference_without_decoding_unpaged_payloads() -> an
         })
         .collect();
     store.insert_points("app".into(), points.clone()).await?;
-    let epoch = fixture.sql("SELECT epoch FROM app__cursor_epochs").await;
+    let epoch = fixture
+        .sql("SELECT epoch FROM apphistory__cursor_epochs")
+        .await;
     let epoch = epoch[0].text(0).unwrap();
     for (start, end) in [
         (t - 1_500_000, t),
@@ -371,8 +365,8 @@ async fn sql_summaries_match_reference_without_decoding_unpaged_payloads() -> an
     // this page does not erase history; fetching that row reports the corruption.
     fixture
         .put(
-            "UPDATE app__resource_points SET payload='bad json' WHERE timestamp_ms=\
-             (SELECT MAX(timestamp_ms) FROM app__resource_points)",
+            "UPDATE apphistory__resource_points SET payload='bad json' WHERE timestamp_ms=\
+             (SELECT MAX(timestamp_ms) FROM apphistory__resource_points)",
         )
         .await;
     let query = store.query_window("app", None, None, None, 1).await;
@@ -446,7 +440,7 @@ async fn range_queries_use_indexes() -> anyhow::Result<()> {
     store.insert_points("app".into(), [point(end)]).await?;
     drop(store);
     let directory = fixture.close().await;
-    let path = directory.path().join("she3list.app.db");
+    let path = directory.path().join("she3list.apphistory.db");
     let path = path.to_str().unwrap();
     let database = turso::Builder::new_local(path).build().await?;
     let connection = database.connect()?;
@@ -454,12 +448,12 @@ async fn range_queries_use_indexes() -> anyhow::Result<()> {
     for (sql, expected) in [
         (page.sql.as_ref(), "INDEX"),
         (
-            "SELECT rowid FROM app__resource_points WHERE timestamp_ms < ?1 ORDER BY timestamp_ms LIMIT ?2",
-            "app__resource_points_by_time",
+            "SELECT rowid FROM apphistory__resource_points WHERE timestamp_ms < ?1 ORDER BY timestamp_ms LIMIT ?2",
+            "apphistory__resource_points_by_time",
         ),
         (
-            "SELECT rowid FROM app__energy_points WHERE timestamp_ms < ?1 ORDER BY timestamp_ms LIMIT ?2",
-            "app__energy_points_by_time",
+            "SELECT rowid FROM apphistory__energy_points WHERE timestamp_ms < ?1 ORDER BY timestamp_ms LIMIT ?2",
+            "apphistory__energy_points_by_time",
         ),
     ] {
         let mut rows = connection
@@ -503,10 +497,14 @@ async fn measure_the_history_after_a_day_held_up() -> anyhow::Result<()> {
         let rows = match table {
             "resource" => {
                 fixture
-                    .sql("SELECT count(*),avg(length(payload)) FROM app__resource_points")
+                    .sql("SELECT count(*),avg(length(payload)) FROM apphistory__resource_points")
                     .await
             }
-            _ => fixture.sql("SELECT count(*) FROM app__energy_points").await,
+            _ => {
+                fixture
+                    .sql("SELECT count(*) FROM apphistory__energy_points")
+                    .await
+            }
         };
         println!("{table}: rows, mean bytes: {rows:?}");
     }
@@ -521,7 +519,7 @@ async fn a_batch_for_a_database_that_is_gone_brings_nothing_of_it_back() -> anyh
     let t = (now_milliseconds() / 60_000 + 2) * 60_000;
     store.record("app", t + 1000, 1.0, &usage()).await?;
     store.flush(true).await?;
-    let epoch = "SELECT epoch FROM app__cursor_epochs";
+    let epoch = "SELECT epoch FROM apphistory__cursor_epochs";
     let old = fixture.sql(epoch).await[0].text(0).map(str::to_owned);
     store.record("app", t + 2000, 1.0, &usage()).await?;
     fixture.faults.once(Fault::Write);

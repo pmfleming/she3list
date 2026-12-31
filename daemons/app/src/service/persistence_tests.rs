@@ -6,7 +6,7 @@ use crate::{
     catalog::Catalog,
     model::ResourceUsage,
     persistence::{
-        Storage,
+        Databases,
         testing::{Fault, Faults, LONG, config},
     },
     software::Cache,
@@ -37,18 +37,24 @@ impl Daemon {
         daemon
     }
 
+    /// The faults are for both files.
     async fn start_on(directory: Arc<TempDir>, faults: Faults) -> Self {
+        let history = faults.clone();
+        Self::start_apart(directory, faults, &history).await
+    }
+
+    async fn start_apart(directory: Arc<TempDir>, faults: Faults, history: &Faults) -> Self {
         let applications = tempfile::tempdir().unwrap();
         std::fs::write(
             applications.path().join(EDITOR),
             "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor\nCategories=Development;\n",
         )
         .unwrap();
-        let storage = Storage::start(Some(config(directory.path()).with_faults(&faults)));
+        let databases = Databases::failing(directory.path(), &faults, history);
         let catalog = Catalog::from_paths(vec![applications.path().into()]);
         let software = Cache::new("/nonexistent/worker".into());
         let service =
-            ApplicationService::build_with_catalog(None, storage, Some(software), catalog);
+            ApplicationService::build_with_catalog(None, databases, Some(software), catalog);
         let caretaker = tokio::spawn(super::until_shutdown(
             super::persistence::track(Arc::downgrade(&service)),
             service.stop.subscribe(),
@@ -117,9 +123,8 @@ impl Daemon {
         Err(reply["error"]["message"].as_str().unwrap().into())
     }
 
-    /// The live part of the daemon works, and everything about the past says why it does
-    /// not.
-    async fn runs_without_its_database(&self) {
+    /// The live part of the daemon works without the person's preferences, and says so.
+    async fn runs_without_preferences(&self) {
         assert_eq!(self.category().await, "code", "the default of its entry");
         let error = self.catalog_error().await.unwrap();
         assert!(
@@ -132,6 +137,10 @@ impl Daemon {
                 && refused.ends_with("; preferences cannot be saved"),
             "{refused}"
         );
+    }
+
+    /// Everything about the past says why it is not there.
+    async fn runs_without_a_history(&self) {
         self.record().await;
         let error = self.points().await.unwrap_err();
         assert!(
@@ -145,7 +154,10 @@ impl Daemon {
 
     async fn until(&self, state: State) -> Persistence {
         let mut changes = self.service.subscribe_persistence();
-        let wait = changes.wait_for(|now| now.state == state);
+        // Ready are both, and broken can only be the preferences.
+        let both = |now: &Persistence| now.parts.iter().all(|part| part.state == State::Ready);
+        let wait =
+            changes.wait_for(|now| now.state == state && (state != State::Ready || both(now)));
         within(wait).await.unwrap().clone()
     }
 
@@ -189,7 +201,7 @@ async fn used(snapshot: bool) -> Arc<TempDir> {
     daemon.record().await;
     daemon.service.save_history().await;
     if snapshot {
-        daemon.service.storage.snapshot().await;
+        daemon.service.databases.preferences.snapshot().await;
     }
     daemon.set_category("browser").await.unwrap();
     daemon.stop().await
@@ -218,7 +230,8 @@ async fn preferences_that_arrive_after_the_first_query_reach_whoever_listens() {
     let mut states = daemon.service.subscribe_state();
     let without = daemon.until_opening_failed().await;
     assert!(without.retrying && without.question.is_none());
-    daemon.runs_without_its_database().await;
+    daemon.runs_without_preferences().await;
+    daemon.runs_without_a_history().await;
     let before = daemon.service.revisions().await;
     daemon.faults.clear();
     let ready = daemon.until(State::Ready).await;
@@ -240,7 +253,7 @@ async fn the_catalog_costs_no_write() {
     let daemon = Daemon::start().await;
     assert_eq!(daemon.catalog_error().await, None);
     daemon.service.settle_persistence().await;
-    assert_eq!(daemon.service.storage.counts().committed, 0);
+    assert_eq!(daemon.service.databases.preferences.counts().committed, 0);
     daemon.stop().await;
 }
 
@@ -272,7 +285,10 @@ async fn asks_at_start(problem: Problem) {
         ]
     );
     assert!(!question.detail.is_empty() && !broken.detail.is_empty());
-    daemon.runs_without_its_database().await;
+    daemon.runs_without_preferences().await;
+    // The history is in a file of its own.
+    daemon.record().await;
+    assert_eq!(daemon.points().await, Ok(1));
     // The same question over the socket, and nothing has happened to the file.
     let reply = daemon.call("applications.persistence", json!({})).await;
     assert_eq!(reply["data"]["persistence"]["question"]["id"], question.id);
@@ -321,7 +337,11 @@ async fn a_database_damaged_while_running_is_asked_about_and_restored_from_its_s
     // What the person chose is still in memory, and cannot be changed now.
     assert_eq!(daemon.category().await, "browser");
     assert!(daemon.set_category("text").await.is_err());
-    assert!(daemon.points().await.is_err());
+    assert_eq!(
+        daemon.points().await,
+        Ok(1),
+        "the history is in another file"
+    );
     let reply = daemon.choose(question.id, Choice::RestoreSnapshot).await;
     assert_eq!(reply["ok"], true, "{reply}");
     let now = daemon.until(State::Ready).await;
@@ -341,7 +361,7 @@ async fn a_database_damaged_while_running_is_asked_about_and_restored_from_its_s
 }
 
 #[tokio::test]
-async fn starting_empty_forgets_everything_and_keeps_the_old_file() {
+async fn starting_empty_forgets_the_preferences_and_keeps_the_old_file() {
     let daemon = Daemon::start_on(used(true).await, Faults::default()).await;
     daemon.until_category("browser").await;
     let question = daemon.damage().await.question.unwrap();
@@ -352,7 +372,7 @@ async fn starting_empty_forgets_everything_and_keeps_the_old_file() {
     let kept = std::fs::read(&recovery.kept[0]).unwrap();
     assert!(kept.starts_with(b"not a database"));
     daemon.until_category("code").await;
-    assert_eq!(daemon.points().await, Ok(0));
+    assert_eq!(daemon.points().await, Ok(1));
     daemon.stop().await;
 }
 
@@ -438,7 +458,8 @@ async fn a_second_service_is_told_who_owns_the_file_and_takes_it_over() {
     .await;
     assert_eq!((told.state, told.retrying), (State::Without, true));
     assert!(told.question.is_none(), "there is nothing to choose");
-    second.runs_without_its_database().await;
+    second.runs_without_preferences().await;
+    second.runs_without_a_history().await;
     first.set_category("media").await.unwrap();
     // When the first one ends, the second takes over what it left.
     first.stop().await;
@@ -460,7 +481,13 @@ async fn an_uncertain_preference_is_answered_as_such_and_read_again() {
         daemon.service.settle_persistence().await;
         let behind = "UPDATE app__preferences SET payload=replace(payload,'media','browser')";
         let behind = vec![store::sql!(behind)];
-        daemon.service.storage.write(behind).await.unwrap();
+        daemon
+            .service
+            .databases
+            .preferences
+            .write(behind)
+            .await
+            .unwrap();
         assert_eq!(daemon.category().await, "media", "not known in memory");
         daemon.faults.once(fault);
         let change = json!({"target_id": EDITOR, "category": "text"});
@@ -537,7 +564,7 @@ async fn a_late_messenger_tells_what_is_true_when_it_is_heard() {
     let faults = Faults::default();
     faults.always(Fault::Open);
     let config = config(directory.path()).with_faults(&faults);
-    let service = ApplicationService::build_with(Storage::start(Some(config)));
+    let service = ApplicationService::build_with(Databases::start(Some(config)));
     let changes = service.subscribe_persistence();
     let messenger = {
         // Whoever reads the state holds up whoever wants to change it.
@@ -548,7 +575,7 @@ async fn a_late_messenger_tells_what_is_true_when_it_is_heard() {
         assert!(!messenger.is_finished());
         faults.clear();
         let began = std::time::Instant::now();
-        while service.storage.ready().is_err() {
+        while service.databases.preferences.ready().is_err() {
             assert!(began.elapsed() < LONG);
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -571,7 +598,7 @@ async fn an_answer_whose_work_outlasts_the_daemon_is_not_confirmed() {
     let message = reply["error"]["message"].as_str().unwrap();
     assert!(message.contains("is being carried out"), "{message}");
     within(async {
-        while daemon.service.storage.ready().is_err() {
+        while daemon.service.databases.preferences.ready().is_err() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -586,10 +613,10 @@ async fn an_answer_whose_work_outlasts_the_daemon_is_not_confirmed() {
 async fn a_question_during_a_check_of_the_file_waits_for_it() {
     let daemon = Daemon::start().await;
     daemon.record().await;
-    let storage = &daemon.service.storage;
+    let storage = &daemon.service.databases.history;
     let mut changes = storage.changes().unwrap();
     // As another program does that finds something wrong with it.
-    let marker = daemon.directory.path().join("she3list.app.recover");
+    let marker = daemon.directory.path().join("she3list.apphistory.recover");
     std::fs::write(marker, "a test").unwrap();
     within(async {
         loop {
@@ -601,6 +628,100 @@ async fn a_question_during_a_check_of_the_file_waits_for_it() {
         }
     })
     .await;
+    assert_eq!(daemon.points().await, Ok(1));
+    daemon.stop().await;
+}
+
+/// Garbage in the place of the history's file.
+fn break_history(directory: &Path) {
+    let garbage = directory.join("garbage");
+    std::fs::write(&garbage, "not a database".repeat(1000)).unwrap();
+    std::fs::rename(garbage, directory.join("she3list.apphistory.db")).unwrap();
+}
+
+/// Everything in the directory of the databases that has this in its name.
+fn files(directory: &Path, part: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for folder in [directory.to_owned(), directory.join("snapshots")] {
+        let entries = std::fs::read_dir(folder).into_iter().flatten();
+        names.extend(entries.map(|entry| entry.unwrap().file_name().into_string().unwrap()));
+    }
+    names.retain(|name| name.contains(part));
+    names
+}
+
+/// The owner wants the usage on disk and in no copy. A damaged file is deleted, the graphs
+/// begin empty, and nobody is asked anything.
+#[tokio::test]
+async fn a_damaged_history_begins_empty_and_refuses_no_preference() {
+    for running in [false, true] {
+        let directory = used(true).await;
+        assert_eq!(
+            files(directory.path(), "apphistory-"),
+            [""; 0],
+            "no snapshot"
+        );
+        if !running {
+            break_history(directory.path());
+        }
+        let daemon = Daemon::start_on(directory, Faults::default()).await;
+        let mut told = daemon.service.subscribe_persistence();
+        if running {
+            daemon.until(State::Ready).await;
+            assert_eq!(daemon.points().await, Ok(1));
+            break_history(daemon.directory.path());
+        }
+        let replaced = |now: &Persistence| {
+            assert!(
+                now.question.is_none() && now.state != State::Broken,
+                "{now:?}"
+            );
+            let part = now.parts.first();
+            part.is_some_and(|it| it.state == State::Ready && it.last_recovery.is_some())
+        };
+        // Preferences are changed while the other file is replaced.
+        daemon.set_category("text").await.unwrap();
+        let now = within(told.wait_for(replaced)).await.unwrap().clone();
+        assert_eq!((now.state, now.last_recovery), (State::Ready, None));
+        assert_eq!(
+            (now.parts.len(), now.parts[0].name.as_str()),
+            (1, "history")
+        );
+        let recovery = now.parts[0].last_recovery.clone().unwrap();
+        assert_eq!((recovery.restored_from_ms, recovery.kept.len()), (None, 0));
+        assert_eq!(files(daemon.directory.path(), "unreadable"), [""; 0]);
+        assert_eq!(daemon.points().await, Ok(0));
+        daemon.record().await;
+        assert_eq!(daemon.points().await, Ok(1));
+        assert_eq!(daemon.category().await, "text");
+        daemon.stop().await;
+    }
+}
+
+/// The state names the file that is away. Each comes back by itself.
+#[tokio::test]
+async fn a_history_that_cannot_be_opened_is_named_and_refuses_no_preference() {
+    let (faults, history) = (Faults::default(), Faults::default());
+    history.always(Fault::Open);
+    let directory = Arc::new(tempfile::tempdir().unwrap());
+    let daemon = Daemon::start_apart(directory, faults, &history).await;
+    let mut told = daemon.service.subscribe_persistence();
+    let failed = |now: &Persistence| {
+        now.state == State::Ready
+            && (now.parts.first()).is_some_and(|it| it.detail != "the database is being opened")
+    };
+    let now = within(told.wait_for(failed)).await.unwrap().clone();
+    assert_eq!(
+        (now.parts[0].name.as_str(), now.parts[0].state),
+        ("history", State::Without)
+    );
+    assert!(now.parts[0].retrying && now.question.is_none());
+    daemon.runs_without_a_history().await;
+    daemon.set_category("media").await.unwrap();
+    assert_eq!(daemon.catalog_error().await, None);
+    history.clear();
+    assert_eq!(daemon.until(State::Ready).await, Persistence::ready(None));
+    daemon.record().await;
     assert_eq!(daemon.points().await, Ok(1));
     daemon.stop().await;
 }

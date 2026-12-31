@@ -90,7 +90,7 @@ async fn a_damaged_database_is_asked_about_and_answered_over_the_socket() -> Res
     assert_eq!(refused["error"]["code"], "validation-error");
     let history = json!({"target_id": "ok.desktop"});
     let history = old.call("applications.history", history).await?;
-    assert_eq!(history["error"]["code"], "daemon-unavailable");
+    assert_eq!(history["ok"], true, "it is in another file: {history}");
 
     let late = json!({"question": 1, "choice": "start-empty"});
     let late = shell.call("applications.persistence.choose", late).await?;
@@ -190,6 +190,57 @@ async fn a_second_daemon_ends_and_the_first_one_goes_on() -> Result<()> {
     let stored = set_category(&mut peer, "ok.desktop", "media").await?;
     ensure!(stored["ok"] == true, "{stored}");
     session.shutdown().await
+}
+
+/// The usage history has a file of its own. If that is damaged it begins empty, nobody is
+/// asked, and what the person chose stays.
+#[tokio::test]
+async fn a_damaged_history_begins_empty_and_the_preferences_stay() -> Result<()> {
+    let mut session = Session::start(true).await?;
+    let mut peer = Peer::open(&session).await?;
+    let stored = set_category(&mut peer, "ok.desktop", "media").await?;
+    ensure!(stored["ok"] == true, "{stored}");
+    drop(peer);
+    session.shutdown().await?;
+    let directory = session.state_path("she3list");
+    let history = directory.join("she3list.apphistory.db");
+    fs::write(&history, "not a database".repeat(1000))?;
+    session.start_after_shutdown().await?;
+
+    let mut shell = Peer::open(&session).await?;
+    subscribe(&mut shell, json!([stream::PERSISTENCE])).await?;
+    loop {
+        let event = shell.event(stream::PERSISTENCE).await?;
+        let now = &event["data"]["persistence"];
+        assert_eq!(now["question"], Value::Null, "{event}");
+        let part = &now["parts"][0];
+        if now["state"] == "ready" && part["state"] == "ready" {
+            assert_eq!(part["name"], app_api::PERSISTENCE_HISTORY);
+            assert_eq!(part["last_recovery"]["kept"], json!([]), "{event}");
+            break;
+        }
+    }
+    let params = json!({"target_id": "ok.desktop"});
+    let reply = shell.call("applications.history", params).await?;
+    assert_eq!(reply["data"]["history"]["points"], json!([]), "{reply}");
+    let kept = timeout(DEADLINE, async {
+        while category(&mut shell, "ok.desktop").await? != "media" {
+            sleep(Duration::from_millis(20)).await;
+        }
+        Result::<_>::Ok(())
+    });
+    kept.await??;
+    let snapshots = fs::read_dir(directory.join("snapshots"));
+    for entry in fs::read_dir(&directory)?.chain(snapshots.into_iter().flatten()) {
+        let name = entry?.file_name().into_string().unwrap();
+        // Neither the damaged file under another name nor a snapshot of the history.
+        ensure!(
+            !name.contains("unreadable") && !name.contains("apphistory-"),
+            "{name}"
+        );
+    }
+    ensure!(!fs::read(history)?.starts_with(b"not a database"));
+    session.terminate().await
 }
 
 /// Nothing is carried over from the databases of the earlier version, and nobody opens,

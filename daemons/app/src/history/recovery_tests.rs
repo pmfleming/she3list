@@ -43,7 +43,9 @@ async fn indexed_windows_match_linear_selection_including_late_overlaps() -> any
     store
         .insert_points("app".into(), points.iter().cloned())
         .await?;
-    let rows = fixture.sql("SELECT epoch FROM app__cursor_epochs").await;
+    let rows = fixture
+        .sql("SELECT epoch FROM apphistory__cursor_epochs")
+        .await;
     let epoch = rows[0].text(0).unwrap();
     for (since, until, after, limit) in [
         (0, 2500, None, 1),
@@ -155,7 +157,7 @@ async fn cursor_lifecycle_survives_restart_but_rejects_expiry_rewrites_and_backf
     );
     // As the store does with it a day later.
     fixture
-        .put("DELETE FROM app__resource_points WHERE timestamp_ms=(SELECT MIN(timestamp_ms) FROM app__resource_points)")
+        .put("DELETE FROM apphistory__resource_points WHERE timestamp_ms=(SELECT MIN(timestamp_ms) FROM apphistory__resource_points)")
         .await;
     assert!(
         store

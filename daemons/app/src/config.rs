@@ -12,8 +12,8 @@ use store::StoreConfig;
 pub struct Config {
     /// Holds the socket and the record of launches. Without it the daemon does not start.
     pub runtime_dir: Option<PathBuf>,
-    /// Without it there is no history of resource use, the catalog is composed in memory
-    /// and its settings cannot be changed.
+    /// Without it there is no history of resource use, and the person's settings are
+    /// neither known nor changed.
     pub store: Option<StoreConfig>,
     /// Asked for the installed software and its updates.
     pub update_worker: PathBuf,

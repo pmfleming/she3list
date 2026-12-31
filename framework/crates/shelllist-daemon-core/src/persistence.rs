@@ -42,6 +42,27 @@ pub struct Persistence {
     pub question: Option<Question>,
     /// The last time a database was replaced, and what that lost.
     pub last_recovery: Option<Recovery>,
+    /// Data that the daemon keeps in files of their own, if there is anything to say about
+    /// them. Everything above is about the main database only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
+}
+
+/// Data in a file of their own without snapshots. Nobody is asked about them: if the file
+/// is damaged or gone, they begin empty. One that is ready and was never replaced is not
+/// mentioned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Part {
+    /// What the data are, such as `history`.
+    pub name: String,
+    /// `ready` or `without`, never `broken`.
+    pub state: State,
+    /// Why the file is not in use, for a person to read. Empty when it is ready.
+    pub detail: String,
+    /// The daemon goes on trying, and the file may come back by itself.
+    pub retrying: bool,
+    /// The last time the data began empty.
+    pub last_recovery: Option<Recovery>,
 }
 
 /// What is wrong with a database, and what a person can choose.
@@ -131,6 +152,7 @@ impl Persistence {
             retrying: false,
             question: None,
             last_recovery,
+            parts: Vec::new(),
         }
     }
 
@@ -164,6 +186,30 @@ impl Persistence {
                 last_write_ms: None,
                 kept: vec!["/state/example.db.unreadable-1764547200000".into()],
             }),
+            parts: Vec::new(),
+        }
+    }
+
+    /// Made-up, for the frozen messages of a daemon with [`Self::parts`]: one that cannot
+    /// be used now and has begun empty before.
+    #[must_use]
+    pub fn example_with_part(name: &str) -> Self {
+        let part = Part {
+            name: name.into(),
+            state: State::Without,
+            detail: "process 4242 has the database".into(),
+            retrying: true,
+            last_recovery: Some(Recovery {
+                at_ms: 1_764_547_200_000,
+                reason: "the database is damaged".into(),
+                restored_from_ms: None,
+                last_write_ms: Some(1_764_547_100_000),
+                kept: Vec::new(),
+            }),
+        };
+        Self {
+            parts: vec![part],
+            ..Self::ready(None)
         }
     }
 }
@@ -191,6 +237,13 @@ mod tests {
         assert_eq!(
             ready,
             json!({"state":"ready", "detail":"", "retrying":false, "question":null, "last_recovery":null})
+        );
+        let with_part = serde_json::to_value(Persistence::example_with_part("history")).unwrap();
+        assert_eq!(with_part["state"], "ready");
+        assert_eq!(with_part["parts"][0]["state"], "without");
+        assert_eq!(
+            serde_json::from_value::<Persistence>(with_part).unwrap(),
+            Persistence::example_with_part("history")
         );
         let answer = json!({"question": 7, "choice": "start-empty"});
         let read: Choose = serde_json::from_value(answer).unwrap();

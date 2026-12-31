@@ -25,4 +25,4 @@ pub mod software;
 
 pub use config::Config;
 pub use daemon::run;
-pub use persistence::registration;
+pub use persistence::registrations;

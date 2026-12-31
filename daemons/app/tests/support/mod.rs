@@ -262,15 +262,24 @@ impl Session {
         }
         // The daemon has let go of its database, and it opens as what it should be.
         let directory = self.state_path("she3list");
-        anyhow::ensure!(
-            directory.join("she3list.app.db").is_file(),
-            "no database after shutdown"
-        );
+        for file in ["she3list.app.db", "she3list.apphistory.db"] {
+            anyhow::ensure!(directory.join(file).is_file(), "no {file} after shutdown");
+        }
         let config = store::StoreConfig::new(directory);
-        let store = store::Store::start(config, vec![app_daemon::registration()]);
-        let opened = store.namespace("app").ready_within(DEADLINE).await;
+        let store = store::Store::start(config, app_daemon::registrations());
+        for name in ["app", "apphistory"] {
+            let opened = store.namespace(name).ready_within(DEADLINE).await;
+            opened.map(drop).context("the database after shutdown")?;
+        }
+        // This one is replaced without a question, and that must not go unseen.
+        let files = store.health().files;
+        let history = files
+            .iter()
+            .find(|it| it.path.ends_with("she3list.apphistory.db"));
+        let replaced = history.and_then(|it| it.last_recovery.as_ref());
+        anyhow::ensure!(replaced.is_none(), "damaged: {replaced:?}");
         anyhow::ensure!(store.shutdown(DEADLINE).await, "the store did not close");
-        opened.map(drop).context("the database after shutdown")
+        Ok(())
     }
 
     /// Start the daemon again after [`Self::shutdown`].

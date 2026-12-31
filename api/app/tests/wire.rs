@@ -53,7 +53,7 @@ fn again(name: &str, text: &str) -> Result<Value, WireError> {
         "applications.execute" | "execute" => method!(Execute),
         "applications.operation.status" | "status" => method!(OperationStatus),
         "applications.settings.update" | "settings" => method!(UpdateSettings),
-        "applications.persistence" | "persistence" => method!(Persistence),
+        "applications.persistence" | "persistence" | "persistence-part" => method!(Persistence),
         "applications.persistence.choose" => method!(ChoosePersistence),
         "subscribe" => Reply::Subscribed(read_body::<Subscribed>(API, text)?),
         "cancel-subscription" | "cancel-operation" => {

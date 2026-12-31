@@ -112,8 +112,9 @@ mod tests {
     use crate::persistence::testing::Fixture;
 
     async fn stored_service(applications: &std::path::Path) -> (Arc<ApplicationService>, Fixture) {
-        let fixture = Fixture::new().await;
-        let service = ApplicationService::build_with(Arc::clone(&fixture.storage));
+        let directory = Arc::new(tempfile::tempdir().unwrap());
+        let fixture = Fixture::preferences(directory).await;
+        let service = ApplicationService::build_with(fixture.databases());
         let catalog = crate::catalog::Catalog::from_paths(vec![applications.into()]);
         *service.catalog.write().await = Arc::new(catalog);
         (service, fixture)

@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use shelllist_daemon_core::persistence::{Persistence, PersistenceData};
 
 use crate::{
-    STREAMS, VERSION,
+    PERSISTENCE_HISTORY, STREAMS, VERSION,
     events::{Event, SubscribedData},
     examples,
     methods::{self, Method},
@@ -300,6 +300,10 @@ pub fn messages() -> Vec<(String, Value)> {
         (
             "full persistence",
             methods::Persistence::reply(Persistence::example()),
+        ),
+        (
+            "full persistence-part",
+            methods::Persistence::reply(Persistence::example_with_part(PERSISTENCE_HISTORY)),
         ),
     ]
     .map(|(name, reply)| (name, replies::success(reply)));

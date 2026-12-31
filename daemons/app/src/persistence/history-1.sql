@@ -1,7 +1,4 @@
-CREATE TABLE app__preferences (
-    id TEXT PRIMARY KEY, payload TEXT NOT NULL
-) STRICT;
-CREATE TABLE app__resource_points (
+CREATE TABLE apphistory__resource_points (
     target_id TEXT NOT NULL,
     timestamp_ms INTEGER NOT NULL CHECK(timestamp_ms >= 0),
     start_ms INTEGER NOT NULL CHECK(start_ms >= 0 AND start_ms <= timestamp_ms),
@@ -14,12 +11,12 @@ CREATE TABLE app__resource_points (
     m6_value REAL, m6_peak REAL, m7_value REAL, m7_peak REAL,
     PRIMARY KEY(target_id, timestamp_ms)
 ) STRICT;
-CREATE INDEX app__resource_points_by_time ON app__resource_points(timestamp_ms);
+CREATE INDEX apphistory__resource_points_by_time ON apphistory__resource_points(timestamp_ms);
 -- Changes when stored points of an application change, and ends its cursors.
-CREATE TABLE app__cursor_epochs (
+CREATE TABLE apphistory__cursor_epochs (
     target_id TEXT PRIMARY KEY, epoch TEXT NOT NULL, last_ms INTEGER NOT NULL
 ) STRICT;
-CREATE TABLE app__energy_points (
+CREATE TABLE apphistory__energy_points (
     target_id TEXT NOT NULL,
     timestamp_ms INTEGER NOT NULL CHECK(timestamp_ms >= 0),
     energy_mwh REAL NOT NULL CHECK(energy_mwh >= 0),
@@ -27,4 +24,4 @@ CREATE TABLE app__energy_points (
     energy_confidence TEXT NOT NULL,
     PRIMARY KEY(target_id, timestamp_ms)
 ) STRICT;
-CREATE INDEX app__energy_points_by_time ON app__energy_points(timestamp_ms);
+CREATE INDEX apphistory__energy_points_by_time ON apphistory__energy_points(timestamp_ms);

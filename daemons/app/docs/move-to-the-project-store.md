@@ -10,10 +10,10 @@ history works from day to day is in [history storage](history-storage.md).
 
 | | Before | Now |
 |---|---|---|
-| Files | `software-catalog-turso-v1.db` and `resource-history-turso-v1.db` in `$XDG_STATE_HOME/app-daemon` | `$XDG_STATE_HOME/she3list/she3list.app.db`, the namespace `app` |
-| Damaged | moved aside, and started empty without a word | nothing is replaced; the person is asked on the socket |
+| Files | `software-catalog-turso-v1.db` and `resource-history-turso-v1.db` in `$XDG_STATE_HOME/app-daemon` | in `$XDG_STATE_HOME/she3list`: `she3list.app.db` with the preferences, the namespace `app`, and `she3list.apphistory.db` with the usage history, the namespace `apphistory` |
+| Damaged | moved aside, and started empty without a word | preferences: nothing is replaced, and the person is asked on the socket. History: deleted, and begins empty without a question |
 | Not there at the start | off until the daemon starts again | comes back by itself, and is read then |
-| Copies | none | the store's: every six hours, the last five |
+| Copies | none | of the preferences, the store's: every six hours, the last five. Of the history none |
 | The list of installed programs, and what `update-worker` said last | stored, written at every start | not stored: a scan finds them again |
 | A long gap in the history | one transaction | transactions of 512 rows |
 
@@ -28,8 +28,8 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 
 | File | What |
 |---|---|
-| `src/persistence.rs`, `src/persistence/1-first.sql` | the only place that names the store's types: the tables and their limits, `Storage` with reading, writing and reopening, the question and the answer |
-| `src/service/persistence.rs` | the caretaker, a task that waits for changes of the database: tells the shell and reads what is stored; and changes of preferences |
+| `src/persistence.rs`, `src/persistence/*-1.sql` | the only place that names the store's types: the tables and their limits, `Databases` with both files, `Storage` for one of them with reading, writing and reopening, the question and the answer |
+| `src/service/persistence.rs` | the caretaker, a task that waits for changes of either database: tells the shell and reads what is stored; and changes of preferences |
 | `src/settings/store.rs` | the preferences as rows |
 | `src/history.rs`, `src/history/` | the history; `payload.rs` is one point as text, `cursor.rs` the cursor |
 
@@ -38,9 +38,32 @@ moves or deletes them. Whoever wants the space back deletes `$XDG_STATE_HOME/app
 | Table | Rows | Limit |
 |---|---|---|
 | `app__preferences` | one per application the person changed | 100,000, more are refused |
-| `app__resource_points` | one per running application and 15 s | 24 hours |
-| `app__cursor_epochs` | one per application with points | 24 hours after its last point |
-| `app__energy_points` | one per running application and minute | 7 days |
+| `apphistory__resource_points` | one per running application and 15 s | 24 hours |
+| `apphistory__cursor_epochs` | one per application with points | 24 hours after its last point |
+| `apphistory__energy_points` | one per running application and minute | 7 days |
+
+### Two files
+
+They have nothing to do with each other: each is opened, checked, closed and replaced by
+itself, one that is away refuses only what needs it, and `Storage::generation` is counted
+for each.
+
+* **The preferences** have snapshots, and a damaged or missing file waits for the person.
+  This is the only question there is.
+* **The history** is registered with `Copies::Never`. It is on disk so that the graphs
+  outlast a restart. The store takes no snapshot of it. If the file is damaged or gone, at
+  the start or while the daemon runs, the store deletes it with its log and begins an empty
+  one at once. What is measured meanwhile waits in memory for that moment, or is not
+  recorded if it takes longer. `parts` on the socket says afterwards that this happened.
+* **Three cases in which the store does not begin empty by itself**, because nothing shows
+  that the file is damaged, or because the disk is: the engine fails on the file every time
+  (the store tries again on its own), another version of the engine wrote it, or the new
+  file is damaged at once as well. Then there is no history, the detail in `parts` says why,
+  and nobody is asked. Deleting `she3list.apphistory.db` begins a new one.
+* **No transaction is about both.** If the daemon is killed between a write to one and a
+  write to the other, one has it and the other has not. Nothing is wrong then: no row of
+  one refers to the other, and what the history loses is what it always loses, the
+  buckets that were not finished.
 
 ## What had to change in the daemon
 
@@ -134,6 +157,10 @@ says it in the same words.
   `stale-state`; a snapshot that does not exist `validation-error`; a database that is
   still broken `operation-failed`; one that cannot be used for another reason
   `daemon-unavailable`. In every case the event carries the question as it is now.
+* `state` and `question` are about the preferences. `parts` has an entry with the name
+  `history` while the history cannot be used, and also later if it once began empty. It has
+  a state, a detail and a last recovery of its own, and never a question. The field is
+  missing when there is nothing to say.
 * `last_recovery` stays after an answer: what was replaced, from when the data are, and
   where the old file is.
 
@@ -154,9 +181,11 @@ the history has a gap there.
 | What | Test |
 |---|---|
 | The first start is empty and asks nothing | `service::persistence_tests::the_first_start_begins_empty_without_a_question` |
+| A damaged history, at the start and while running | `…::a_damaged_history_begins_empty_and_refuses_no_preference` |
+| A history that cannot be opened | `…::a_history_that_cannot_be_opened_is_named_and_refuses_no_preference` |
 | Missing, or damaged, at the start | `…::a_database_missing_at_start_is_asked_about`, `…::a_database_damaged_at_start_is_asked_about` |
 | Damaged while running; the snapshot is restored | `…::a_database_damaged_while_running_is_asked_about_and_restored_from_its_snapshot` |
-| Start empty; the old file is kept | `…::starting_empty_forgets_everything_and_keeps_the_old_file` |
+| Start empty; the old file is kept | `…::starting_empty_forgets_the_preferences_and_keeps_the_old_file` |
 | Try again | `…::trying_again_replaces_nothing_and_takes_a_database_that_was_put_back` |
 | There is no snapshot | `…::without_a_snapshot_none_is_offered_and_asking_for_one_changes_nothing` |
 | A late answer | `…::an_answer_that_comes_too_late_does_nothing` |
@@ -167,19 +196,22 @@ the history has a gap there.
 | No directory | `…::without_a_state_directory_the_history_says_so` |
 | A preference with an unknown outcome | `…::an_uncertain_preference_is_answered_as_such_and_read_again` |
 | A gap of several hours | `history::persistence_tests::a_gap_of_hours_is_stored_in_small_transactions`, `…::a_gap_whose_middle_fails_is_completed_later` |
+| A batch for a history that has begun empty since | `…::a_batch_for_a_database_that_is_gone_brings_nothing_of_it_back` |
 | Unknown outcomes and callers that go away | `…::a_write_with_an_unknown_outcome_is_neither_lost_nor_counted_twice`, `…::a_dropped_write_is_finished_by_the_next_one` |
 | History without the database | `…::without_the_database_nothing_is_recorded_and_the_history_goes_on_afterwards` |
 | Age limits, plans of the queries | `…::retention_deletes_resource_and_energy_rows_that_are_too_old`, `…::range_queries_use_indexes` |
 | Preferences: a restart, a failed write, a row that cannot be read | `settings::store::tests` |
 | Stopping saves last | `service::shutdown_tests` |
-| The same with the real process and the socket | `tests/session/persistence.rs`: `a_damaged_database_is_asked_about_and_answered_over_the_socket`, `a_daemon_killed_during_a_write_loses_nothing_it_confirmed`, `a_second_daemon_ends_and_the_first_one_goes_on`, `the_files_of_the_earlier_version_are_left_alone` |
+| The same with the real process and the socket | `tests/session/persistence.rs`: `a_damaged_database_is_asked_about_and_answered_over_the_socket`, `a_daemon_killed_during_a_write_loses_nothing_it_confirmed`, `a_second_daemon_ends_and_the_first_one_goes_on`, `a_damaged_history_begins_empty_and_the_preferences_stay`, `the_files_of_the_earlier_version_are_left_alone` |
 
 ## Decided by the owner (31 December 2026)
 
 - **Nothing is carried over** from the old files: no history, and also not the
   categories and workspaces the person chose. The new store starts empty.
-- **A file of its own.** Every daemon has its own database file, so the resource
-  history lives in the app daemon's file and holds up nobody else.
+- **A file of its own.** Every daemon has its own database file.
+- **The history: "Stored, not in backups"** (17:25). It is on disk, so that the graphs
+  outlast a restart, but in a file of its own without snapshots. If that is damaged the
+  graphs begin empty, and nothing else is lost.
 - **A cache of 64 MiB for the writing connection,** for the large rewrites of the
   catalogue and of the history after a stall.
 - **The list of installed programs is not stored** (17:22): "Drop them." The daemon wrote it
@@ -190,9 +222,3 @@ the history has a gap there.
   What `update-worker` said went too. The daemon asks it at each start, so versions are
   missing from the catalog for the first seconds, and `observed_at` is the time at which
   this run first put the catalog together.
-
-## Open
-
-- The store copies the whole file every six hours and keeps five copies. A day of history
-  is about 8 MB in the file for each application that runs all day. With many applications that is much copying for data that are
-  gone after a day.

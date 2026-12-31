@@ -47,8 +47,8 @@ async fn measure_start_memory_and_idle_processor_time() -> Result<()> {
         )
         .await?;
     } else {
-        let epochs = "app__cursor_epochs(target_id,last_ms,epoch)";
-        seed(&after, "app__resource_points", epochs, true).await?;
+        let epochs = "apphistory__cursor_epochs(target_id,last_ms,epoch)";
+        seed(&after, "apphistory__resource_points", epochs, true).await?;
     }
 
     // One start says little: the same build differs by several megabytes.

@@ -1,20 +1,20 @@
 # Resource history
 
-The history is in the daemon's database, `$XDG_STATE_HOME/she3list/she3list.app.db`
+The history is in a file of its own, `$XDG_STATE_HOME/she3list/she3list.apphistory.db`
 (`~/.local/state/she3list/` without that variable), which the crate
-[`store`](../../../store/README.md) opens, checks, copies and recovers. How it came there,
+[`store`](../../../store/README.md) opens and checks. There are no copies of it. How it came there,
 with the measurements and the tests, is in [the move](move-to-the-project-store.md).
 Nothing is read from the files of earlier versions.
 
 ## Data
 
-- `app__resource_points`: primary key `(target_id, timestamp_ms)`, the start of the
+- `apphistory__resource_points`: primary key `(target_id, timestamp_ms)`, the start of the
   interval, one point as compact JSON without the fields that have their default value,
   and columns for the mean and the peak of the eight metrics that summaries are made of. A
   metric that is not available is NULL. The maps of capabilities are made for the points
   that are returned.
-- `app__energy_points`: the same key, with energy, source and confidence as columns.
-- `app__cursor_epochs`: one text for each application, which changes when stored points
+- `apphistory__energy_points`: the same key, with energy, source and confidence as columns.
+- `apphistory__cursor_epochs`: one text for each application, which changes when stored points
   change.
 - An index by time on both, for the age limits: 24 hours for resources, 7 days for energy.
 
@@ -38,8 +38,10 @@ What is stored survives a crash. What is not finished is lost with the process; 
 ordinary end stores it.
 
 A write either happened or it did not, or nobody knows. In the first two cases the daemon
-goes on or tries the same rows again. In the third it opens the database again and sends
-the same rows once more. Rows are whole values and not increases, so nothing counts twice.
+goes on or tries the same rows again. In the third it opens the database again and looks
+whether they are there. If they are not, it makes them anew from what is stored. Rows are
+whole values and not increases, so nothing counts twice, and nothing of a file that was
+replaced comes back.
 
 Without the database measuring goes on and nothing is recorded. `applications.history` and
 `applications.energyOverview` answer `daemon-unavailable` with the reason and never an
@@ -48,9 +50,12 @@ empty history. A wrong window or cursor is a `validation-error`.
 One question or pass runs at a time. A pass after hours of standing still can take
 several seconds, and questions about the past wait for it.
 
-## Copies
+## If the file is damaged
 
-Do not copy the `.db` alone: the last writes are in the file `-wal` beside it. Stop the
-daemon and copy the whole directory, or use the store's own copies in `snapshots/`. If the
-database is damaged the shell asks what to do; until then nothing is replaced, and
-afterwards the old file is still there under another name.
+The store deletes it and begins an empty one, at the start and while the daemon runs.
+Nobody is asked, and the preferences, which are in another file, are not affected.
+`applications.persistence` says in `parts` that it happened. The owner decided so on 31
+December 2026: "Stored, not in backups."
+
+Whoever wants a copy copies more than the `.db`: the last writes are in the file `-wal`
+beside it. Stop the daemon first.
