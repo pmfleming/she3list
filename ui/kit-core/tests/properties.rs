@@ -648,6 +648,7 @@ fn time_can_be_cut_anywhere() {
         assert_eq!(once.engine.view(), twice.engine.view(), "run {run}");
         assert_eq!(once.engine.memory(), twice.engine.memory(), "run {run}");
         assert_eq!(once.garden.heard, twice.garden.heard, "run {run}");
+        assert_eq!(once.engine, twice.engine, "run {run}");
     }
 }
 
@@ -744,6 +745,10 @@ fn a_careless_host_breaks_nothing() {
             );
             if !expected {
                 assert!(out.effects.is_empty());
+                // But for the clock nothing at all has changed.
+                let mut still = before.clone();
+                still.handle(0, input.clone());
+                assert_eq!(still, before);
                 assert_eq!(before.view(), engine.view());
                 assert_eq!(before.memory(), engine.memory());
                 assert_eq!(before.line(), engine.line());
