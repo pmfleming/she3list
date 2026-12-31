@@ -282,6 +282,7 @@ pub fn run(
     };
     if let (Some(report), true) = (&report, answer != Verdict::Broken)
         && let Err(error) = is_about(report, program, &asked, &manifest, proof)
+            .and_then(|()| left_behind(report, &out))
     {
         answer = Verdict::Broken;
         reason = format!("{error:#}");
@@ -358,6 +359,31 @@ fn is_about(
         report.schema == 2 && report.mutant.is_none() && report.toolchain == program.toolchain,
         "the report comes from another tool or another run"
     );
+    Ok(())
+}
+
+/// Whether the documents that a finished check left are the ones it reports about.
+/// They go into the ledger next to its verdict.
+fn left_behind(report: &Report, out: &Path) -> Result<()> {
+    if report.exit_code != 0 {
+        return Ok(());
+    }
+    for (name, file) in [
+        ("request", "request.json"),
+        ("model", "Model.lean"),
+        ("spec", "Spec.lean"),
+        ("proof", "Proof.lean"),
+    ] {
+        let Some(reported) = report.sha256.get(name) else {
+            continue;
+        };
+        let content =
+            std::fs::read(out.join(file)).with_context(|| format!("the check left no {file}"))?;
+        ensure!(
+            hashing::digest(&content).to_string() == *reported,
+            "{file} is not the file that the report is about"
+        );
+    }
     Ok(())
 }
 

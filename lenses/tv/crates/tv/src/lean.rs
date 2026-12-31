@@ -118,6 +118,13 @@ fn axioms(line: &str, theorem: &str) -> Option<Vec<String>> {
     Some(list.split(", ").map(str::to_owned).collect())
 }
 
+/// Items of one package that share a proof file.
+struct Group<'a> {
+    package: &'a Package,
+    proof: &'a [u8],
+    items: Vec<(&'a Request, &'a SpecNow)>,
+}
+
 impl Checker for LeanKernel {
     fn name(&self) -> &'static str {
         PROGRAM
@@ -134,7 +141,7 @@ impl Checker for LeanKernel {
     fn check(&self, workspace: &Workspace, scan: &Scan, requests: &[Request]) -> Result<Run> {
         let mut run = Run::default();
         // One run for all items of a package that share a proof file.
-        let mut groups: Vec<(&Package, &[u8], Vec<(&Request, &SpecNow)>)> = Vec::new();
+        let mut groups: Vec<Group<'_>> = Vec::new();
         for request in requests {
             let now = scan.spec(&request.id).context("an unknown item")?;
             let Some(proof) = &request.proof else {
@@ -147,18 +154,20 @@ impl Checker for LeanKernel {
                 continue;
             };
             let package = workspace.package(&now.package)?;
-            match groups
-                .iter_mut()
-                .find(|(p, text, _)| p.id == package.id && text == proof)
-            {
-                Some((_, _, items)) => items.push((request, now)),
-                None => groups.push((package, proof, vec![(request, now)])),
+            let same = |g: &&mut Group<'_>| g.package.id == package.id && g.proof == proof;
+            match groups.iter_mut().find(same) {
+                Some(group) => group.items.push((request, now)),
+                None => groups.push(Group {
+                    package,
+                    proof,
+                    items: vec![(request, now)],
+                }),
             }
         }
-        for (package, proof, items) in groups {
-            let specs: Vec<&SpecNow> = items.iter().map(|(_, now)| *now).collect();
-            let session = self.run(workspace, scan, package, &specs, Some(proof))?;
-            for (request, now) in items {
+        for group in groups {
+            let specs: Vec<&SpecNow> = group.items.iter().map(|(_, now)| *now).collect();
+            let session = self.run(workspace, scan, group.package, &specs, Some(group.proof))?;
+            for (request, now) in group.items {
                 run.outcomes.push(Outcome {
                     id: request.id.clone(),
                     evidence: request.evidence,

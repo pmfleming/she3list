@@ -1,13 +1,15 @@
 //! A small workspace, a ledger and keys in a temporary directory, driven
 //! through the real `tv` program.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
 pub struct Fixture {
     directory: TempDir,
+    /// The Cargo workspace, below the directory.
+    pub workspace: String,
     /// A build directory outside the workspace, if any.
     pub target: Option<PathBuf>,
 }
@@ -71,6 +73,7 @@ impl Fixture {
         let directory = tempfile::tempdir().expect("temporary directory");
         let fixture = Self {
             directory,
+            workspace: "ws".to_owned(),
             target: None,
         };
         fixture.write(
@@ -92,12 +95,58 @@ impl Fixture {
             .output()
             .expect("cargo");
         assert!(output.status.success(), "{output:?}");
-        for name in ["owner", "stranger"] {
-            fixture.key(name);
-        }
-        let public = fixture.read("owner.pub");
-        fixture.write("allowed_signers", &format!("owner {public}"));
+        fixture.keys();
         fixture
+    }
+
+    /// One of the sample crates, with the toolchain and an empty proof repository,
+    /// in the same places as in the real repository. Slow to use: the checkers run.
+    pub fn sample(name: &str) -> Self {
+        let lens = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let fixture = Self {
+            directory: tempfile::tempdir().expect("temporary directory"),
+            workspace: format!("lenses/tv/examples/{name}"),
+            target: None,
+        };
+        for part in [
+            "Cargo.toml",
+            "crates/tv-contract",
+            "crates/tv-contract-syntax",
+            "crates/tv-policy",
+            "toolchain",
+        ] {
+            copy(&lens.join(part), &fixture.path("lenses/tv").join(part));
+        }
+        // Everything but build output.
+        for part in ["Cargo.toml", "Cargo.lock", "src", "specs", "verification"] {
+            let from = lens.join("examples").join(name).join(part);
+            if from.exists() {
+                copy(&from, &fixture.path(&fixture.workspace).join(part));
+            }
+        }
+        std::fs::create_dir(fixture.path("she3list-proofs")).expect("proof repository");
+        fixture.keys();
+        fixture
+    }
+
+    /// The same state in a new place, to change without spoiling the original.
+    pub fn copy(&self) -> Self {
+        let copied = Self {
+            directory: tempfile::tempdir().expect("temporary directory"),
+            workspace: self.workspace.clone(),
+            target: self.target.clone(),
+        };
+        copy(self.directory.path(), copied.directory.path());
+        copied
+    }
+
+    /// A key for the owner, who may sign, and one for a stranger.
+    fn keys(&self) {
+        for name in ["owner", "stranger"] {
+            self.key(name);
+        }
+        let public = self.read("owner.pub");
+        self.write("allowed_signers", &format!("owner {public}"));
     }
 
     fn key(&self, name: &str) {
@@ -125,21 +174,29 @@ impl Fixture {
 
     /// Replaces text that must occur exactly once in the library.
     pub fn edit(&self, from: &str, to: &str) {
-        let text = self.read("ws/src/lib.rs");
+        self.edit_file("src/lib.rs", from, to);
+    }
+
+    /// The same for another file of the workspace.
+    pub fn edit_file(&self, name: &str, from: &str, to: &str) {
+        let name = format!("{}/{name}", self.workspace);
+        let text = self.read(&name);
         assert_eq!(text.matches(from).count(), 1, "{from}");
-        self.write("ws/src/lib.rs", &text.replace(from, to));
+        self.write(&name, &text.replace(from, to));
     }
 
     pub fn tv(&self, arguments: &[&str]) -> Run {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tv"));
         command
             .args(arguments)
-            .current_dir(self.path("ws"))
+            .current_dir(self.path(&self.workspace))
             .env("TV_LEDGER", self.path("ledger.db"))
             .env("TV_ALLOWED_SIGNERS", self.path("allowed_signers"))
             .env("CARGO_BUILD_JOBS", "2")
             .env("CARGO_INCREMENTAL", "0")
             .env("CARGO_PROFILE_DEV_DEBUG", "0")
+            .env_remove("TV_TOOLCHAIN")
+            .env_remove("TV_PROOFS")
             .env_remove("CARGO_TARGET_DIR");
         if let Some(target) = &self.target {
             command.env("CARGO_TARGET_DIR", target);
@@ -172,6 +229,16 @@ impl Fixture {
             ledger.forge(sql).await.expect(sql);
         });
     }
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to.parent().expect("parent")).expect("directory");
+    let output = Command::new("cp")
+        .args(["-rT"])
+        .args([from, to])
+        .output()
+        .expect("cp");
+    assert!(output.status.success(), "{output:?}");
 }
 
 pub struct Run {
