@@ -777,3 +777,29 @@ async fn a_fence_is_lifted_only_by_a_request_that_succeeds() {
     let handle = namespace.ready().expect("ready when it is done");
     assert_eq!(bodies(&handle, "alpha").await, ["perhaps"]);
 }
+
+/// Nobody has to do anything if the engine only failed for a while. The store
+/// looks again by itself, less and less often.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unclear_file_is_looked_at_again() {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path(), alpha());
+    let handle = ready(&store, "alpha").await;
+    add(&handle, "alpha", "one").await.unwrap();
+    assert!(store.shutdown(SOON).await);
+    let faults = Faults::default();
+    // Each look is three attempts, so the fourth look succeeds.
+    (0..9).for_each(|_| faults.once(Fault::CheckPanics));
+    let config = config(root.path()).with_faults(&faults);
+    let retry = config.retry;
+    let started = std::time::Instant::now();
+    let store = Store::start(config, alpha());
+    let found = broken(&store, "alpha").await;
+    assert_eq!(found.problem, Problem::Unclear);
+    let handle = ready(&store, "alpha").await;
+    assert!(started.elapsed() >= retry * (1 + 2 + 4));
+    assert_eq!(bodies(&handle, "alpha").await, ["one"]);
+    assert_eq!(store.namespace("alpha").broken(), None);
+    let health = store.health();
+    assert!(health.last_recovery.is_none() && health.set_aside.is_empty());
+}
