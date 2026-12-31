@@ -12,5 +12,6 @@ publish.workspace = true
 [dependencies]
 tv-contract = { path = "../../lenses/tv/crates/tv-contract" }
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"

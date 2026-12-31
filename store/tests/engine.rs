@@ -31,7 +31,7 @@ async fn the_engine_version_is_known() {
     let root = tempfile::tempdir().unwrap();
     let store = start(root.path(), alpha());
     ready(&store, "alpha").await;
-    let lock = include_str!("../Cargo.lock");
+    let lock = include_str!("../../Cargo.lock");
     let core = lock
         .split("[[package]]")
         .find(|package| package.contains("name = \"turso_core\""));

@@ -108,8 +108,9 @@ impl Fixture {
             workspace: format!("lenses/tv/examples/{name}"),
             target: None,
         };
+        // The macro crates take their version and edition from the root manifest.
+        copy(&lens.join("../../Cargo.toml"), &fixture.path("Cargo.toml"));
         for part in [
-            "Cargo.toml",
             "crates/tv-contract",
             "crates/tv-contract-syntax",
             "crates/tv-policy",

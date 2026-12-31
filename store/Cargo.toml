@@ -1,18 +1,3 @@
-[workspace]
-members = [".", "logic", "stress"]
-resolver = "3"
-
-[workspace.package]
-edition = "2024"
-rust-version = "1.95"
-license = "MIT"
-version = "0.1.0"
-publish = false
-
-[workspace.lints.rust]
-unsafe_code = "forbid"
-unused_must_use = "deny"
-
 [package]
 name = "store"
 description = "The project database: one Turso file shared by several processes, isolated namespaces, never required"
@@ -30,37 +15,28 @@ testing = []
 store-logic = { path = "logic" }
 rustix = { version = "1.1.4", features = ["fs", "process"] }
 thiserror = "2.0.18"
-tokio = { version = "=1.54.1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1.54", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1.44"
-# One engine version for everything that opens the file. `turso = "=0.8.4"`
-# alone lets Cargo put a newer engine underneath it, so the engine crates are
-# pinned too. Code only names `turso` (`turso::core`). To move on, change every
-# line and run the tests, the canaries in `tests/turso_facts.rs` among them.
-turso = { version = "=0.8.4", default-features = false, features = ["mimalloc"] }
-turso_core = "=0.8.4"
-turso_ext = "=0.8.4"
-turso_macros = "=0.8.4"
-turso_parser = "=0.8.4"
-turso_sdk_kit = "=0.8.4"
-turso_sdk_kit_macros = "=0.8.4"
-turso_sync_engine = "=0.8.4"
-turso_sync_sdk_kit = "=0.8.4"
+# One engine version for everything that opens the file. The root manifest pins
+# `turso` and the crates it is made of; naming them here is what makes Cargo obey
+# those pins. Code only names `turso` (`turso::core`). To move on, change the root
+# manifest and run the tests, the canaries in `tests/turso_facts.rs` among them.
+turso = { workspace = true, features = ["mimalloc"] }
+turso_core.workspace = true
+turso_ext.workspace = true
+turso_macros.workspace = true
+turso_parser.workspace = true
+turso_sdk_kit.workspace = true
+turso_sdk_kit_macros.workspace = true
+turso_sync_engine.workspace = true
+turso_sync_sdk_kit.workspace = true
 
 [dev-dependencies]
 # Enables the fault-injecting double for this crate's own tests.
 store = { path = ".", features = ["testing"] }
 tempfile = "3.27"
-tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "sync", "time"] }
 
-[lints]
-workspace = true
-
-# The engine is unusably slow unoptimised, and the stress test needs real speed.
-[profile.dev.package."*"]
-opt-level = 2
-
-# The proofs are about code that stops at an overflow. A profile counts only in
-# the workspace root, so she3list's must repeat this; `store-logic` refuses to
-# compile without it (`require_overflow_checks!`).
-[profile.release.package.store-logic]
-overflow-checks = true
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"

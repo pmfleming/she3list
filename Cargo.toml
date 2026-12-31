@@ -1,8 +1,10 @@
-# One workspace and one lockfile for the framework and every daemon.
+# One workspace and one lockfile for the daemons, the user interface, the store
+# and the verification lens. README.md says how to build and test each part.
 #
-# Build production binaries per package (`cargo build -p bt-daemon`), never with
+# Build and test per package (`cargo build -p bt-daemon`), never with
 # `--workspace`: Cargo merges the features requested by every selected package,
-# so a workspace build can change what a daemon is compiled with.
+# so a workspace build can change what a daemon is compiled with, and puts the
+# daemons' tokio into the shell.
 [workspace]
 resolver = "3"
 members = [
@@ -11,21 +13,121 @@ members = [
   "daemons/bar/crates/*",
   "daemons/clip/tools/turso-contract",
   "daemons/update/crates/*",
+  "store",
+  "store/logic",
+  "store/stress",
+  "ui/frame",
+  "ui/gallery",
+  "ui/kit",
+  "ui/kit-core",
+  "ui/platform",
+  "ui/sample",
+  "ui/shell",
+  "lenses/tv/crates/*",
 ]
 exclude = [
+  # Patched copies of other people's crates, used through [patch.crates-io] below.
   "daemons/clip/vendor/tantivy-sstable",
   "daemons/clip/vendor/turso_core",
+  # Samples that the lens checks as workspaces of their own, each with its lockfile.
+  # Their contracts must not count as contracts of this project.
+  "lenses/tv/examples",
 ]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/pmfleming/she3list"
 rust-version = "1.100"
+publish = false
 
 [workspace.dependencies]
-# Every daemon that stores data uses this one engine. Next planned move: 0.9, once it is released.
+# --- The database engine ---
+# Everything that stores data uses this one engine. Next planned move: 0.9, once it is released.
 turso = { version = "=0.8.4", default-features = false }
+# `turso = "=0.8.4"` alone lets Cargo put a newer engine underneath it. The store
+# names these too, and so holds the whole engine at one version for everybody. To
+# move on, change every line, and run the store's tests with their canaries.
+turso_core = "=0.8.4"
+turso_ext = "=0.8.4"
+turso_macros = "=0.8.4"
+turso_parser = "=0.8.4"
+turso_sdk_kit = "=0.8.4"
+turso_sdk_kit_macros = "=0.8.4"
+turso_sync_engine = "=0.8.4"
+turso_sync_sdk_kit = "=0.8.4"
+
+# --- The user interface ---
+# The daemons name their own requirements. No crate under ui/ may have tokio in its
+# tree; ui/gallery/tests/no_tokio.rs checks it.
+anyhow = "1"
+futures = "0.3"
+# Ordinary requirements; Cargo.lock records what was built. See "Upgrading" in
+# ui/README.md.
+gpui = { version = "0.3", default-features = false, features = ["wayland", "font-kit"] }
+gpui_platform = { version = "0.3", default-features = false, features = ["wayland"] }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# "default-rt" is zbus's own runtime. The shell uses it on GPUI's executor. A daemon
+# asks for "tokio" instead and must not use this line.
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+
+# --- The verification lens ---
+tv-contract = { path = "lenses/tv/crates/tv-contract" }
+tv-contract-syntax = { path = "lenses/tv/crates/tv-contract-syntax" }
+tv-ledger = { path = "lenses/tv/crates/tv-ledger" }
+tv-policy = { path = "lenses/tv/crates/tv-policy" }
+
+# For the crates under ui/. Daemons, store and lens state their own.
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = "warn"
+undocumented_unsafe_blocks = "deny"
+
+# Profiles hold for the whole workspace, and the daemons are built with Cargo's own
+# defaults, in every profile. So a setting here names one package that no daemon
+# uses; never use `package."*"` or a setting for a whole profile.
+#
+# The proofs of these two are about numbers that refuse to overflow, and so must be
+# every build of them. `bench` inherits from release and `test` from dev.
+[profile.release.package]
+kit-core = { overflow-checks = true }
+store-logic = { overflow-checks = true }
+
+[profile.dev.package]
+kit-core = { overflow-checks = true, opt-level = 1 }
+store-logic = { overflow-checks = true }
+# What draws the user interface. Unoptimised, its tests take minutes.
+cosmic-text = { opt-level = 2, debug = false }
+gpui = { opt-level = 2, debug = false }
+gpui_platform_linux = { opt-level = 2, debug = false }
+gpui_renderer_wgpu = { opt-level = 2, debug = false }
+gpui_scheduler = { opt-level = 2, debug = false }
+gpui_sum_tree = { opt-level = 2, debug = false }
+harfrust = { opt-level = 2, debug = false }
+kurbo = { opt-level = 2, debug = false }
+lyon_path = { opt-level = 2, debug = false }
+naga = { opt-level = 2, debug = false }
+proptest = { opt-level = 2, debug = false }
+read-fonts = { opt-level = 2, debug = false }
+resvg = { opt-level = 2, debug = false }
+skrifa = { opt-level = 2, debug = false }
+swash = { opt-level = 2, debug = false }
+taffy = { opt-level = 2, debug = false }
+tiny-skia = { opt-level = 2, debug = false }
+tiny-skia-path = { opt-level = 2, debug = false }
+ttf-parser = { opt-level = 2, debug = false }
+usvg = { opt-level = 2, debug = false }
+wgpu = { opt-level = 2, debug = false }
+wgpu-core = { opt-level = 2, debug = false }
+wgpu-hal = { opt-level = 2, debug = false }
+zed-font-kit = { opt-level = 2, debug = false }
+zeno = { opt-level = 2, debug = false }
 
 [patch.crates-io]
 # Turso's current Tantivy range still selects vulnerable zstd 0.13.

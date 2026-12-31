@@ -2,6 +2,7 @@
 name = "app-daemon"
 version = "0.1.0"
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Application catalog and activation daemon for Shelllist"
 repository.workspace = true

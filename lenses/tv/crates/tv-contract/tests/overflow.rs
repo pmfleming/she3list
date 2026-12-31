@@ -31,7 +31,7 @@ fn a_build_without_overflow_checks_is_refused() {
     let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("overflow-workspace");
     std::fs::create_dir_all(root.join("proved/src")).expect("a folder");
-    std::fs::copy(here.join("../../Cargo.lock"), root.join("Cargo.lock")).expect("a lock file");
+    std::fs::copy(here.join("../../../../Cargo.lock"), root.join("Cargo.lock")).expect("a lock file");
     std::fs::write(
         root.join("proved/Cargo.toml"),
         format!(
