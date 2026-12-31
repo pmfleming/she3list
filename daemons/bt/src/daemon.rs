@@ -334,7 +334,7 @@ async fn serve(
         ended = &mut works => Some(ended),
     };
     // First nobody can ask for more on the bus, and the calls that are still being answered
-    // end. They get no answer, as when the process ends.
+    // end. Whoever waits there gets an error, as when the process ends.
     stopping.begin();
     // Not dropped but closed: what is exported on it holds it too, and with it the name.
     let closed = within(QUICK, "the session bus", connection.clone().close()).await;
