@@ -1,14 +1,75 @@
 -- Generated from the contracts in the Rust source. Do not edit.
 -- Every `sorry` stands for a proof that Proof.lean must supply.
 import KitCore.Model
+import KitCore.Definitions.m_specs_engine_lean
 open Aeneas Aeneas.Std Result ControlFlow Error
 namespace kit_core
+
+/-- kit.bar.order: Outside questions, countdowns and bars that hold, the bar says the first of these that there is: why something was refused, a wrong value, a failed save, a save on its way, news, what the pointer is on, the marked field, the sentence at rest. -/
+theorem contract_kit_bar_order :
+    ∀ (e : core.engine.Engine) (l : core.say.Line), ¬ Asking e →
+              core.engine.speak.Engine.is_counting_aloud e = ok false → e.view.bar.holds = false →
+                core.engine.speak.Engine.line e = ok l →
+                  FirstToSpeak (Sentences e) (l.source, l.say, l.tone) ∨
+                  ((∀ x ∈ Sentences e, x = ok none) ∧ core.engine.speak.Engine.at_rest e = ok (l.source, l.say, l.tone)) :=
+  sorry
+
+/-- kit.bar.refusal_first: Why something was refused is said before everything else. Only a question, which first names a wrong value, and a countdown keep the bar. -/
+theorem contract_kit_bar_refusal_first :
+    ∀ (e : core.engine.Engine) (l : core.say.Line) (w : core.say.Word), e.word = some w → w.tone = .Why →
+              ¬ Asking e → core.engine.speak.Engine.is_counting_aloud e = ok false →
+                core.engine.speak.Engine.line e = ok l → l.source = .Refusal ∧ l.say = w.say :=
+  sorry
 
 /-- kit.clock.take_out: Taking one save out of the list gives back that save, and the others keep their order. -/
 theorem contract_kit_clock_take_out :
     ∀ (busy : alloc.vec.Vec core.memory.OnItsWay) (i : Std.Usize),
           ∃ r busy', core.engine.clock.take_out busy i = ok (r, busy') ∧
             r = busy.val[i.val]? ∧ busy'.val = busy.val.eraseIdx i.val :=
+  sorry
+
+/-- kit.command.asleep: A command that sleeps is never run by the user. This takes the names of the commands in one drawing to be different. -/
+theorem contract_kit_command_asleep :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect), Rest e →
+          CommandsDiffer e → User i → Turn AnyDrawing NoAct now e i es e' →
+            ∀ id on, .Command id on ∈ es → ∃ c ∈ e.view.commands.val, c.id = id ∧
+              (∀ d ∈ e.view.commands.val, d.id = id → d.asleep = false) :=
+  sorry
+
+/-- kit.command.question: While a question is open, no key runs a command that is not in the question. This takes the names of the commands in one drawing to be different. -/
+theorem contract_kit_command_question :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (es : List core.input.Effect), Rest e →
+          CommandsDiffer e → Asking e → Turn AnyDrawing NoAct now e (.Key press) es e' →
+            ∀ id on, .Command id on ∈ es → ∃ c ∈ e.view.commands.val, c.id = id ∧
+              (∀ d ∈ e.view.commands.val, d.id = id → d.place = .Question) :=
+  sorry
+
+/-- kit.command.two_presses: While the page cannot be seen, one press of a letter never runs a command that is only on the page, unless Enter does the same or the panel marked it as direct. This takes the names of the commands in one drawing to be different. -/
+theorem contract_kit_command_two_presses :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (es : List core.input.Effect), Rest e →
+          CommandsDiffer e → ¬ Asking e → core.engine.focus.Engine.page_seen e = ok false →
+            press.alt = true ∨ press.ctrl = true → (∃ letter, press.key = .Char letter) →
+              Turn AnyDrawing NoAct now e (.Key press) es e' →
+                ∀ id on, .Command id on ∈ es → ∀ c ∈ e.view.commands.val, c.id = id → OnPage c.place →
+                  c.primary = true ∨ c.direct = true :=
+  sorry
+
+/-- kit.draft.esc: Outside the log, Esc brings back the value the edit began with, closes the edit, stays where it is, and saves nothing. -/
+theorem contract_kit_draft_esc :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (es : List core.input.Effect)
+          (d : core.engine.Edit) (k : Std.Usize), Rest e → ¬ Asking e → e.edit = some d → e.field = some k →
+            press.key = .Escape → press.alt = false → press.ctrl = false → e.panel.log ≠ some e.state →
+              Turn AnyDrawing NoAct now e (.Key press) es e' →
+                e'.edit = none ∧ e'.state = e.state ∧ e'.focus = e.focus ∧ e'.field = e.field ∧ (∀ id v, .Save id v ∉ es) ∧
+                  ∀ f, e.view.fields.val[k.val]? = some f → Holds f.control (Began d) →
+                    ∃ g, e'.view.fields.val[k.val]? = some g ∧ core.field.Control.value g.control = ok (Began d) :=
+  sorry
+
+/-- kit.draft.not_lost: A changed draft is never lost in silence. After any input but one that throws it away on purpose, it is still open, waits behind something, is shown as refused, was saved, or the bar says or will say that nothing was changed, or the panel was told that it is lost. -/
+theorem contract_kit_draft_not_lost :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect)
+          (id : core.ids.FieldId) (label : core.ids.Label) (v : core.field.Value), Rest e → ¬ OnPurpose e i →
+            Draft e id label v → Turn AnyDrawing NoAct now e i es e' → Accounted id label v es e' :=
   sorry
 
 /-- kit.draft.owner: A value kept for one thing is never found under another thing or another field. -/
@@ -18,6 +79,15 @@ theorem contract_kit_draft_owner :
               core.memory.Memory.value m' o f = ok (some v) ∧
               ∀ o' f', (o', f') ≠ (o, f) →
                 core.memory.Memory.value m' o' f' = core.memory.Memory.value m o' f' :=
+  sorry
+
+/-- kit.draft.valid: What the user does never saves a value the field itself knows to be wrong. This takes the names of the fields in one drawing to be different. -/
+theorem contract_kit_draft_valid :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect), Rest e →
+          FieldsDiffer e → User i → Turn AnyDrawing NoAct now e i es e' →
+            ∀ id v, .Save id v ∈ es → ∃ f ∈ e.view.fields.val, f.id = id ∧
+              ∀ g ∈ e.view.fields.val, g.id = id →
+                ∃ c, core.field.Control.put g.control v = ok c ∧ core.field.Field.wrong (WithControl g c) = ok false :=
   sorry
 
 /-- kit.field.address: The held part is always one of the five, and a key changes no other part. -/
@@ -121,6 +191,48 @@ theorem contract_kit_fit_ways :
             ways.val[0]? = some (core.fit.Way.mk whole (core.fit.Size.mk 130#u32 100#u32) false) :=
   sorry
 
+/-- kit.focus.edit: Only a marked field is edited, and never a switch. -/
+theorem contract_kit_focus_edit :
+    ∀ (e : core.engine.Engine), Rest e → e.edit ≠ none →
+          e.focus = .Field ∧ ∃ k f, e.field = some k ∧ e.view.fields.val[k.val]? = some f ∧ ∀ on, f.control ≠ .Switch on :=
+  sorry
+
+/-- kit.focus.exists: A marked field exists, and so does the selected row. -/
+theorem contract_kit_focus_exists :
+    ∀ (e : core.engine.Engine), Rest e →
+          (∀ k, e.field = some k → k.val < e.view.fields.val.length) ∧
+          (∀ r, e.selected = some r → ∃ x ∈ e.view.rows.val, x.id = r) :=
+  sorry
+
+/-- kit.focus.in_sight: What the user does never takes the marker out of sight. -/
+theorem contract_kit_focus_in_sight :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (es : List core.input.Effect), Rest e →
+          User i → InSight e → ¬ Asking e → Turn AnyDrawing NoAct now e i es e' → e'.view.start_on = none →
+            ¬ (e'.state ≠ e.state ∧ e'.focus = .Search) → InSight e' :=
+  sorry
+
+/-- kit.focus.one: The marker is in one place. When it is in the search or in the list, no field is marked and none is edited. -/
+theorem contract_kit_focus_one :
+    ∀ (e : core.engine.Engine), Rest e → e.focus ≠ .Field → e.field = none ∧ e.edit = none :=
+  sorry
+
+/-- kit.focus.search: The marker is never in the search while a question is open. And if the panel draws a search box in every drawing that is not a question, the marker is in the search only if there is one. -/
+theorem contract_kit_focus_search :
+    (∀ (e : core.engine.Engine), Rest e → e.focus = .Search → ¬ Asking e) ∧
+          (∀ (p : core.view.Panel) (e : core.engine.Engine), ReachBy DrawnWithSearch p e →
+            core.engine.Engine.awaits e = ok .Nothing → e.focus = .Search → e.view.search ≠ none) :=
+  sorry
+
+/-- kit.focus.stop: Tab leads to a field that can be seen and used and is not being saved, or it stays where it is. It leads nowhere only if there is no such field. -/
+theorem contract_kit_focus_stop :
+    ∀ (e : core.engine.Engine) (forward : Bool), Reach e →
+              ∃ r, core.engine.focus.Engine.step e forward = ok r ∧
+                (∀ k, r = some k → core.engine.focus.Engine.is_stop e k = ok true ∧
+                  ∃ f, e.view.fields.val[k.val]? = some f ∧ (f.saving = false ∨ e.field = some k)) ∧
+                (r = none → ∀ k f, core.engine.focus.Engine.is_stop e k = ok true → e.view.fields.val[k.val]? = some f →
+                  f.saving = true) :=
+  sorry
+
 /-- kit.layout.in_view: After the choice of a long list has moved, its whole line can be seen. -/
 theorem contract_kit_layout_in_view :
     ∀ (line window scroll : Std.U32),
@@ -214,6 +326,26 @@ theorem contract_kit_ruler_nearest :
                 (v.val < r.val → |a.val - p.val| < |b.val - p.val|) :=
   sorry
 
+/-- kit.save.ends: Nothing that is due is left behind: when time has gone on, every save still on its way ends later. -/
+theorem contract_kit_save_ends :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (es : List core.input.Effect), Rest e → e.now.val ≤ now.val →
+          now.val < U64.max → Turn AnyDrawing AnyAct now e .Tick es e' → ∀ b ∈ e'.memory.busy.val, now.val < b.until.val :=
+  sorry
+
+/-- kit.save.one_by_one: If the service of the panel takes one save after another, no two overlap. -/
+theorem contract_kit_save_one_by_one :
+    ∀ (e : core.engine.Engine), Rest e → e.panel.single = true →
+          ∀ (i j : Nat) (a b : core.memory.OnItsWay), i ≠ j →
+            e.memory.busy.val[i]? = some a → e.memory.busy.val[j]? = some b →
+              a.until.val ≤ b.queued_until.val ∨ b.until.val ≤ a.queued_until.val :=
+  sorry
+
+/-- kit.save.waits: A field is drawn as waiting only while it is also drawn as being saved, unless the panel drew it otherwise. -/
+theorem contract_kit_save_waits :
+    ∀ (p : core.view.Panel) (e : core.engine.Engine), ReachBy DrawnQuiet p e →
+          ∀ f ∈ e.view.fields.val, f.waits = true → f.saving = true :=
+  sorry
+
 /-- kit.stack.lifo: The list of things to do is a stack: what was put on it last comes off first, and nothing else changes. -/
 theorem contract_kit_stack_lifo :
     (∃ t, core.engine.stack.Todo.new = ok t ∧ t.count.val ≤ t.slots.val.length ∧
@@ -229,12 +361,59 @@ theorem contract_kit_stack_lifo :
                 core.engine.stack.Todo.next t = ok (t.slots.val.take t.count.val).getLast? :=
   sorry
 
+/-- kit.step.awaits: What a step reports and what the engine says when asked are the same. -/
+theorem contract_kit_step_awaits :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
+              core.engine.Engine.handle e now i = ok (o, e') → core.engine.Engine.awaits e' = ok o.awaits :=
+  sorry
+
+/-- kit.step.not_now: An input the engine cannot take now is refused, and nothing changes but the clock. -/
+theorem contract_kit_step_not_now :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
+              core.engine.Engine.handle e now i = ok (o, e') → o.handled = .NotNow →
+                o.effects.val = [] ∧ e' = AtTime e now :=
+  sorry
+
+/-- kit.step.one_question: At most one effect of a step needs something from the caller. It is the last one, and the engine then waits for exactly that. -/
+theorem contract_kit_step_one_question :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
+              core.engine.Engine.handle e now i = ok (o, e') →
+                (∀ (k : Nat) (x : core.input.Effect), k + 1 < o.effects.val.length → o.effects.val[k]? = some x → ¬ AsksCaller x) ∧
+                (∀ s, o.effects.val.getLast? = some (.Show s) → o.awaits = .Drawing s) ∧
+                (∀ x, o.effects.val.getLast? = some x → core.input.Effect.needs_answer x = ok true → o.awaits = .Answer) :=
+  sorry
+
+/-- kit.step.total: Whatever arrives, at whatever time, the engine neither panics nor runs for ever. The one thing that can stop it is a list too long for the memory of any machine. -/
+theorem contract_kit_step_total :
+    ∀ (e : core.engine.Engine) (now : Std.U64) (i : core.input.Input), Reach e →
+              (∃ o e', core.engine.Engine.handle e now i = ok (o, e')) ∨
+                core.engine.Engine.handle e now i = fail .maximumSizeExceeded :=
+  sorry
+
+/-- kit.step.when: It refuses exactly these: anything but a drawing while it waits for one, and anything but an answer or an act of the panel while it waits for an answer. -/
+theorem contract_kit_step_when :
+    ∀ (e e' : core.engine.Engine) (now : Std.U64) (i : core.input.Input) (o : core.engine.Outcome), Reach e →
+              core.engine.Engine.handle e now i = ok (o, e') →
+                (o.handled = .NotNow ↔
+                  ((∃ s, core.engine.Engine.awaits e = ok (.Drawing s)) ∧ ¬ ∃ view, i = .Drawn view) ∨
+                  (core.engine.Engine.awaits e = ok .Answer ∧ i ≠ .Answered ∧ ¬ ∃ a, i = .Act a)) :=
+  sorry
+
 /-- kit.text.same: Two texts are the same if all their letters are, a copy has the letters of the original, and a part has those between its two ends. -/
 theorem contract_kit_text_same :
     (∀ (a b : Slice Std.U32), core.text.same a b = ok (decide (a = b))) ∧
           (∀ (a : Slice Std.U32), ∃ v, core.text.copy a = ok v ∧ v.val = a.val) ∧
           (∀ (a : Slice Std.U32) (i j : Std.Usize),
             ∃ v, core.text.part a i j = ok v ∧ v.val = a.val.extract i.val j.val) :=
+  sorry
+
+/-- kit.time.cut: It makes no difference whether time passes in one piece or in two. -/
+theorem contract_kit_time_cut :
+    ∀ (draw : core.ids.StateId → core.view.View) (e e1 e2 e3 : core.engine.Engine) (a b : Std.U64)
+          (es1 es2 es3 : List core.input.Effect), Rest e → e.now.val ≤ a.val → a.val ≤ b.val →
+            Turn (fun s view => view = draw s) NoAct a e .Tick es1 e1 →
+            Turn (fun s view => view = draw s) NoAct b e1 .Tick es2 e2 →
+            Turn (fun s view => view = draw s) NoAct b e .Tick es3 e3 → es3 = es1 ++ es2 ∧ e3 = e2 :=
   sorry
 
 /-- kit.value.eq: Two values, or two owners, are equal if everything in them is, and the copy of a value is that value. -/
