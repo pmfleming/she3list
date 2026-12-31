@@ -503,15 +503,23 @@ impl Model {
         }
     }
 
+    /// What was asked was done, and yet something quieter is told: somebody else has set
+    /// that. It is what is heard now.
+    fn lowered(&self, id: ThingId) -> Option<u32> {
+        let told = self.told_level(id)?;
+        match self.wait(id) {
+            Some(wait) if wait.said && wait.told && told < wait.sent => Some(told),
+            _ => None,
+        }
+    }
+
     /// The loudest level that is asked for without a word: some more than what was asked
     /// last, or told. What waits for an answer already was meant.
     pub(crate) fn limit(&self, id: ThingId) -> u32 {
         let told = self.told_level(id).unwrap_or(0);
         let (last, meant) = match self.wait(id) {
-            // It was done, and yet something quieter is told: somebody else has set that.
-            Some(wait) if wait.said && wait.told && told < wait.sent => (told, 0),
-            Some(wait) => (wait.sent, wait.level),
-            None => (told, 0),
+            Some(wait) if self.lowered(id).is_none() => (wait.sent, wait.level),
+            _ => (told, 0),
         };
         let limit = last.saturating_add(LEAP);
         if limit > meant { limit } else { meant }
@@ -803,8 +811,9 @@ impl Model {
                 return;
             }
         }
-        let Some(level) = self.level(id) else {
-            return;
+        let level = match (self.lowered(id), self.level(id)) {
+            (Some(level), _) | (None, Some(level)) => level,
+            (None, None) => return,
         };
         let to = if up {
             louder(level, STEP)

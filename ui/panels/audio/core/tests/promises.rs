@@ -256,6 +256,14 @@ fn a_leap_is_counted_from_what_is_told_after_the_answer() {
     let mut m = lowered();
     m.grab(at(3), on(70));
     assert!(m.is_leap());
+    // Without the hand a step goes from there too: quieter is not louder than what is heard.
+    for (wish, level) in [(Wish::Quieter, 15), (Wish::Louder, 25)] {
+        let mut m = panel_of(to(45));
+        let turn = m.wish(at(0), Wish::Quieter);
+        done(&mut m, 1, &turn);
+        tell(&mut m, 2, to(20));
+        assert_eq!(level_of(&m.wish(at(3), wish)), level);
+    }
     // Before the answer it may be older than what was asked.
     let mut m = panel_of(to(10));
     m.take(at(0));
