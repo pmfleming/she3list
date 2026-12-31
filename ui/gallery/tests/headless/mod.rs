@@ -3,9 +3,13 @@
 #![allow(dead_code, reason = "each test program uses a part of it")]
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use gallery::Scene;
-use gpui::{AnyView, AppContext as _, Context, HeadlessAppContext, IntoElement, Render, Window};
+use gallery::{Scene, Step};
+use gpui::{
+    AnyView, AppContext as _, Capslock, Context, HeadlessAppContext, IntoElement, Modifiers,
+    ModifiersChangedEvent, MouseMoveEvent, PlatformInput, Render, Window, point, px,
+};
 use image::RgbaImage;
 
 struct Root(AnyView);
@@ -40,7 +44,7 @@ pub fn context() -> HeadlessAppContext {
 /// The picture of a scene at scale 1.
 pub fn draw(scene: &Scene) -> RgbaImage {
     let mut cx = context();
-    let build = scene.build;
+    let build = scene.build.clone();
     let window = cx
         .open_window(scene.size, |window, cx| {
             let view = build(window, cx);
@@ -53,6 +57,28 @@ pub fn draw(scene: &Scene) -> RgbaImage {
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, _| window.refresh())
             .unwrap();
+    }
+    for step in &scene.steps {
+        cx.update_window(window.into(), |_, window, cx| match *step {
+            Step::Alt => {
+                let event = ModifiersChangedEvent {
+                    modifiers: Modifiers::alt(),
+                    capslock: Capslock::default(),
+                };
+                window.dispatch_event(PlatformInput::ModifiersChanged(event), cx);
+            }
+            Step::Point(x, y) => {
+                let event = MouseMoveEvent {
+                    position: point(px(x), px(y)),
+                    pressed_button: None,
+                    modifiers: window.modifiers(),
+                };
+                window.dispatch_event(PlatformInput::MouseMove(event), cx);
+            }
+        })
+        .unwrap();
+        cx.advance_clock(Duration::from_millis(700));
+        cx.run_until_parked();
     }
     cx.run_until_parked();
     cx.capture_screenshot(window.into()).expect("a picture")

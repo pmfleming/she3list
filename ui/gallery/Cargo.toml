@@ -15,6 +15,7 @@ gpui_platform.workspace = true
 log.workspace = true
 kit = { path = "../kit" }
 platform = { path = "../platform" }
+sample = { path = "../sample" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

@@ -8,4 +8,4 @@ pub mod demo;
 mod parts;
 mod scenes;
 
-pub use scenes::{Scene, scenes};
+pub use scenes::{Scene, Step, scenes, state};

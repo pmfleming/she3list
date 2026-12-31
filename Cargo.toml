@@ -7,6 +7,7 @@ members = [
     "ui/kit-core",
     "ui/kit",
     "ui/frame",
+    "ui/sample",
     "ui/gallery",
     "checks/neighbour",
 ]

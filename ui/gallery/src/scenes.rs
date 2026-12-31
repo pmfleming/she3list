@@ -1,7 +1,9 @@
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, EntityInputHandler as _,
-    Focusable as _, IntoElement, ParentElement, Pixels, Render, ScrollHandle, Size, Styled as _,
-    Window, div, px, rgb, size,
+    Focusable as _, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString, Size,
+    Styled as _, Window, div, px, rgb, size,
 };
 use kit::button::{Button, ButtonData, Place};
 use kit::chip::{Badge, Chip};
@@ -20,30 +22,46 @@ use kit::tip::Tip;
 use kit::tokens::{self, Hue, TextSpec, space, text};
 use kit::{Art, Sign, art, sign};
 
+use sample::Instead;
+
 use crate::demo::{self, Demo};
 use crate::parts::{choices, lines, numbers, questions, stand_ins, toasts};
 
-type Build = fn(&mut Window, &mut App) -> AnyView;
+type Build = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
+
+/// What a hand does before the picture is taken.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Step {
+    /// Holds Alt until the keys light up.
+    Alt,
+    /// Rests the pointer here until a tooltip shows.
+    Point(f32, f32),
+}
+
+type Plain = fn(&mut Window, &mut App) -> AnyView;
 
 /// Something to look at.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Scene {
     /// Its name, also that of its picture.
-    pub name: &'static str,
+    pub name: SharedString,
     /// The size of its window.
     pub size: Size<Pixels>,
     /// Makes its view.
     pub build: Build,
+    /// What is done with it once it is there.
+    pub steps: Vec<Step>,
 }
 
 /// Every scene.
 pub fn scenes() -> Vec<Scene> {
-    let scene = |name, width, height, build: Build| Scene {
-        name,
+    let scene = |name: &'static str, width, height, build: Plain| Scene {
+        name: name.into(),
         size: size(px(width), px(height)),
-        build,
+        build: Rc::new(build),
+        steps: Vec::new(),
     };
-    vec![
+    let parts = vec![
         scene("frame", 1040., 815., |_, cx| cx.new(Demo::new).into()),
         scene("frame-folded", 453., 815., |_, cx| {
             demo(cx, |demo| demo.folded = true)
@@ -86,7 +104,32 @@ pub fn scenes() -> Vec<Scene> {
         scene("signs", 720., 480., |_, cx| view(cx, signs)),
         scene("colours", 720., 420., |_, cx| view(cx, colours)),
         scene("type", 560., 560., |_, cx| view(cx, type_scale)),
-    ]
+    ];
+    let states = sample::SCENES
+        .into_iter()
+        .map(|name| state(name, Instead::new()));
+    parts.into_iter().chain(states).collect()
+}
+
+/// A state of the sample panel, as a scene. `instead` has other words for it.
+pub fn state(name: &'static str, instead: Instead) -> Scene {
+    let narrow = matches!(name, "shut" | "solo" | "log");
+    let width = if narrow {
+        tokens::size::LIST_WIDTH
+    } else {
+        tokens::size::PANEL_WIDTH
+    };
+    Scene {
+        name: format!("state-{name}").into(),
+        size: size(width, tokens::size::PANEL_HEIGHT),
+        build: Rc::new(move |_, cx| sample::open(name, instead.clone(), cx)),
+        steps: if name == "alt" {
+            // On the button that drops the thing.
+            vec![Step::Alt, Step::Point(931., 116.)]
+        } else {
+            Vec::new()
+        },
+    }
 }
 
 /// A view that only draws.

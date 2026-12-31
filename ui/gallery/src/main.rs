@@ -26,7 +26,7 @@ struct Shown {
 
 impl Render for Shown {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let build = self.scene.build;
+        let build = self.scene.build.clone();
         let view = self.view.get_or_insert_with(|| build(window, cx));
         gpui::ParentElement::child(div().size_full(), view.clone())
     }
@@ -74,7 +74,7 @@ fn main() {
         }
         return;
     };
-    let Some(&scene) = scenes.iter().find(|it| it.name == wanted) else {
+    let Some(scene) = scenes.into_iter().find(|it| it.name == wanted) else {
         eprintln!("no scene {wanted:?}; `gallery` alone lists them");
         std::process::exit(2);
     };
