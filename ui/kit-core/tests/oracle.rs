@@ -3,6 +3,13 @@
 //! The traces in `tests/oracle/traces` were written by the original, on a
 //! made-up panel, with random keys, clicks, drags and pauses. Every step here
 //! must give the same events, ask for the same drawings and look the same.
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 
 mod common;
 

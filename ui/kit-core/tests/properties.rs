@@ -1,6 +1,13 @@
 //! What must hold whatever happens. Random but repeatable steps, with a
 //! generator of our own, on the made-up garden panel and on views that no
 //! sensible panel would draw.
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 
 mod garden;
 use garden::*;

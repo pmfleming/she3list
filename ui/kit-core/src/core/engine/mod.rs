@@ -395,7 +395,7 @@ impl Engine {
             } => self.search_typed(text, folded, chosen),
             Input::Typed { text, chosen } => self.typed(text, chosen),
             Input::Chosen(chosen) => self.caret_moved(chosen),
-            Input::IntoSearch => self.into_search(),
+            Input::IntoSearch => self.go_into_search(),
             Input::Press(target) => {
                 self.search_before = None;
                 self.pressed(target);

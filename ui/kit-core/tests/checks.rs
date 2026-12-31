@@ -5,6 +5,13 @@
 //! others are counted as printed. `P` is `rounds/20-pass/press2.js`. A row
 //! opens the panel in a state, takes some steps, and then looks at facts. The
 //! small language of both is in `garden/mod.rs`.
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 
 mod garden;
 use garden::Desk;

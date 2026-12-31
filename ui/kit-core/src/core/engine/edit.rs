@@ -260,6 +260,15 @@ impl Engine {
         self.tell(Effect::Save(id, value));
     }
 
+    /// How long a new save has to wait for those before it.
+    fn queued_for(&self) -> u64 {
+        if self.panel.single {
+            self.memory.free_at.saturating_sub(self.now)
+        } else {
+            0
+        }
+    }
+
     /// The panel has seen a save: from now on it is on its way.
     pub(super) fn saved(&mut self, id: FieldId, place: usize, state: StateId, drawing: u32) {
         if self.in_settings() && self.panel.hides {
@@ -278,11 +287,7 @@ impl Engine {
         let after = self.left_name();
         let says = says_saved(f, after);
         let owner = self.owner();
-        let queued = if self.panel.single {
-            self.memory.free_at.saturating_sub(self.now)
-        } else {
-            0
-        };
+        let queued = self.queued_for();
         let queued_until = self.now.saturating_add(queued);
         let until = queued_until.saturating_add(SAVE_MS);
         self.memory.free_at = until;

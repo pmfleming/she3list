@@ -159,10 +159,7 @@ fn shorter_names(out: &mut Vec<Way>, text: &Text, name: &Text, at: usize) {
 /// `n` percent of `whole`, rounded up.
 fn percent_up(whole: usize, n: usize) -> usize {
     let hundredfold = whole.checked_mul(n).unwrap_or(usize::MAX);
-    match hundredfold.saturating_add(99).checked_div(100) {
-        Some(p) => p,
-        None => 0,
-    }
+    hundredfold.saturating_add(99).checked_div(100).unwrap_or(0)
 }
 
 /// Cuts a text in its middle, letter by letter.

@@ -89,10 +89,7 @@ impl Point {
             return 0;
         }
         let part = times_wide(self.inside() as i128, HUNDRED);
-        match part.checked_div(self.width as i128) {
-            Some(p) => p,
-            None => 0,
-        }
+        part.checked_div(self.width as i128).unwrap_or(0)
     }
 
     /// `round(x / width * whole)`, halves go up. `whole` must not be negative.

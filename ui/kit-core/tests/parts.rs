@@ -1,5 +1,12 @@
 //! The small parts on their own, at their edges. The expected numbers are
 //! worked out by hand from the rules in ENGINE.md, not read off the crate.
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
 
 mod garden;
 
@@ -310,12 +317,12 @@ fn a_sentence_gets_shorter_step_by_step() {
     );
     let whole = "Long pump · Runs · Old";
     // Whole in all six sizes, then without the hint beside it.
-    for i in 0..12 {
-        assert_eq!(ways[i], (whole.to_string(), i % 6, i >= 6), "way {i}");
+    for (i, way) in ways.iter().enumerate().take(12) {
+        assert_eq!(*way, (whole.to_string(), i % 6, i >= 6), "way {i}");
     }
     // Then the last part goes; the name keeps one part beside it.
-    for i in 12..18 {
-        assert_eq!(ways[i], ("Long pump · Runs".to_string(), i % 6, true));
+    for (i, way) in ways.iter().enumerate().take(18).skip(12) {
+        assert_eq!(*way, ("Long pump · Runs".to_string(), i % 6, true));
     }
     // Then the end of the name: nine letters are too few for the first two
     // small sizes, in the last one two letters must stay.

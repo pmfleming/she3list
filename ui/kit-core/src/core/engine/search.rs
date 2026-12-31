@@ -208,7 +208,7 @@ impl Engine {
     }
 
     /// The hand goes into the search box.
-    pub(super) fn into_search(&mut self) {
+    pub(super) fn go_into_search(&mut self) {
         if self.focus == Focus::Search || self.asks() || !self.search_open() {
             return;
         }
@@ -221,7 +221,7 @@ impl Engine {
         if self.asks() || !self.search_open() {
             return;
         }
-        self.into_search();
+        self.go_into_search();
         self.search_chosen = chosen.within(text.len());
         self.search_text = copy(&text);
         self.memory.rest = false;
