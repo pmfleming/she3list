@@ -682,6 +682,12 @@ fn object_matches(global: &Global<'_>, id: u32, serial: Option<u64>) -> bool {
             == serial
 }
 
+/// The properties that an `info` event brings. A device that changed in another way sends an
+/// empty list of them, which says nothing of which device it is.
+fn told(properties: Option<&DictRef>) -> Option<&DictRef> {
+    properties.filter(|properties| properties.iter().next().is_some())
+}
+
 fn device_properties_match(adapter: &str, address: &str, properties: &DictRef) -> bool {
     properties
         .get("api.bluez5.address")

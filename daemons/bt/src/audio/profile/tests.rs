@@ -188,13 +188,10 @@ fn profile_callbacks_require_a_write_and_fail_closed_without_replaying() -> anyh
     Ok(())
 }
 
-/// Known and left, because to mend it changes what callers see; whoever mends it turns this
-/// round. A device that takes the new profile tells so without its properties, for they are
-/// as before. That is taken for another device: `bluetooth.audio.setProfile` has done its
-/// work, answers `audio-operation-failed`, and does not remember the choice.
-/// Right would be to look only at properties that came.
+/// A device that takes the new profile says so without its properties, for they are as
+/// before. That says nothing of which device it is, only that it is time to ask.
 #[test]
-fn bug_a_profile_that_was_set_is_answered_as_a_failure() -> anyhow::Result<()> {
+fn a_profile_that_was_set_is_answered_as_a_success() -> anyhow::Result<()> {
     use super::{Cell, Completion, DeviceIdentity, ProfileChange, profile_parameter};
     use pipewire::{main_loop::MainLoopRc, spa::param::ParamType};
 
@@ -211,16 +208,15 @@ fn bug_a_profile_that_was_set_is_answered_as_a_failure() -> anyhow::Result<()> {
         "api.bluez5.address" => "aa:bb:cc:dd:ee:ff",
         "api.bluez5.path" => "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF",
     };
-    change.info(Some(whole.dict()), || Ok(()));
+    let unchanged = pipewire::properties::PropertiesBox::new();
+    // Nothing is written to a device that has not said which one it is.
+    assert!(!change.info(Some(unchanged.dict()), || unreachable!()));
+    assert!(change.info(Some(whole.dict()), || Ok(())));
     assert!(change.written.get());
 
-    let unchanged = pipewire::properties::PropertiesBox::new();
-    change.info(Some(unchanged.dict()), || unreachable!());
+    assert!(change.info(Some(unchanged.dict()), || unreachable!()));
     change.observe(ParamType::Profile, Pod::from_bytes(&change.bytes));
-    let error = change.completion.wait(std::time::Duration::from_secs(1));
-    assert_eq!(
-        error.unwrap_err().to_string(),
-        "PipeWire Bluetooth device changed identity"
-    );
+    let deadline = std::time::Duration::from_secs(1);
+    assert!(change.completion.wait(deadline)?);
     Ok(())
 }

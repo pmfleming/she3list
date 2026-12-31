@@ -10,7 +10,7 @@ use pw::{device::Device, spa::utils::dict::DictRef, types::ObjectType};
 
 use super::{
     AudioDevice, AudioProfile, Completion, DeviceIdentity, Global, OPERATION_TIMEOUT, Objects,
-    RegistryRc, device_properties_match, object_matches, pipewire_session,
+    RegistryRc, device_properties_match, object_matches, pipewire_session, told,
 };
 
 pub(super) fn parse_profile(pod: &pw::spa::pod::Pod) -> Option<AudioProfile> {
@@ -210,11 +210,20 @@ struct ProfileChange {
 }
 
 impl ProfileChange {
-    fn info(&self, properties: Option<&DictRef>, write: impl FnOnce() -> Result<()>) {
+    /// Returns whether to ask the device for its profile: the session manager has it in a
+    /// process of its own, and then PipeWire says only that something changed. The new value
+    /// never reaches those who subscribed to it.
+    fn info(&self, properties: Option<&DictRef>, write: impl FnOnce() -> Result<()>) -> bool {
         if self.completion.failed() {
-            return;
+            return false;
         }
-        let Some(properties) = properties else { return };
+        if let Some(properties) = told(properties) {
+            self.identified(properties, write);
+        }
+        self.written.get() && !self.completion.failed()
+    }
+
+    fn identified(&self, properties: &DictRef, write: impl FnOnce() -> Result<()>) {
         if !device_properties_match(&self.target.adapter, &self.target.address, properties) {
             self.completion
                 .fail("PipeWire Bluetooth device changed identity");
@@ -260,15 +269,18 @@ fn apply_profile(
     let listener = device
         .add_listener_local()
         .info(move |info| {
-            checked.info(info.props(), || {
-                let device = weak
-                    .upgrade()
-                    .context("PipeWire profile device disappeared")?;
+            let Some(device) = weak.upgrade() else {
+                return;
+            };
+            let ask = checked.info(info.props(), || {
                 let pod = pw::spa::pod::Pod::from_bytes(&checked.bytes)
                     .context("decode serialized PipeWire profile parameter")?;
                 device.set_param(pw::spa::param::ParamType::Profile, 0, pod);
                 Ok(())
-            })
+            });
+            if ask {
+                device.enum_params(0, Some(pw::spa::param::ParamType::Profile), 0, 1);
+            }
         })
         .param(move |_, parameter, _, _, pod| applied.observe(parameter, pod))
         .register();

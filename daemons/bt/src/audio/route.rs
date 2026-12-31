@@ -6,12 +6,12 @@ use std::{
 
 use anyhow::{Context, Result};
 use bt_api::audio::DefaultRouteOutcome;
-use pw::{device::Device, metadata::Metadata, types::ObjectType};
+use pw::{device::Device, metadata::Metadata, spa::utils::dict::DictRef, types::ObjectType};
 
 use super::{
     AudioDevice, AudioEndpoint, Completion, DeviceIdentity, EndpointKind, Global,
     OPERATION_TIMEOUT, Objects, RegistryRc, default_node_name, device_properties_match,
-    endpoint_kind, object_matches, pipewire_session, probe, pw,
+    endpoint_kind, object_matches, pipewire_session, probe, pw, told,
 };
 
 /// Make this Bluetooth device's sink the PipeWire default; performs blocking I/O.
@@ -96,6 +96,19 @@ impl RouteChange {
         self.confirm();
     }
 
+    fn info(&self, properties: Option<&DictRef>) {
+        let Some(properties) = told(properties) else {
+            return;
+        };
+        if !device_properties_match(&self.device.adapter, &self.device.address, properties) {
+            self.completion
+                .fail("PipeWire routing device changed identity");
+            return;
+        }
+        self.device_seen.set(true);
+        self.write_if_ready();
+    }
+
     fn bind_device(
         self: &Rc<Self>,
         registry: &RegistryRc,
@@ -108,23 +121,7 @@ impl RouteChange {
         let state = Rc::clone(self);
         let listener = device
             .add_listener_local()
-            .info(move |info| {
-                let Some(properties) = info.props() else {
-                    return;
-                };
-                if !device_properties_match(
-                    &state.device.adapter,
-                    &state.device.address,
-                    properties,
-                ) {
-                    state
-                        .completion
-                        .fail("PipeWire routing device changed identity");
-                    return;
-                }
-                state.device_seen.set(true);
-                state.write_if_ready();
-            })
+            .info(move |info| state.info(info.props()))
             .register();
         objects.retain(global.id, device, listener);
         Ok(())
@@ -289,9 +286,47 @@ fn effective_default_key(kind: EndpointKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        DefaultRouteOutcome, EndpointKind, configured_default_key, confirmed,
-        effective_default_key, observe,
+        Cell, Completion, DefaultRouteOutcome, EndpointKind, RefCell, RouteChange,
+        configured_default_key, confirmed, effective_default_key, observe,
     };
+
+    /// The device may change in another way while its default is set. It says so without its
+    /// properties, for they are as before.
+    #[test]
+    fn a_device_is_another_one_only_if_it_says_so() -> anyhow::Result<()> {
+        crate::audio::initialize();
+        let main_loop = pipewire::main_loop::MainLoopRc::new(None)?;
+        let change = RouteChange {
+            device: (&crate::audio::tests::audio_device()).into(),
+            node_id: 10,
+            node_serial: Some(100),
+            name: "logical".into(),
+            kind: EndpointKind::Sink,
+            completion: Completion::new(&main_loop),
+            outcome: RefCell::default(),
+            device_seen: Cell::new(false),
+            node_seen: Cell::new(false),
+            written: Cell::new(false),
+            metadata_id: Cell::new(None),
+            metadata: RefCell::default(),
+        };
+        let unchanged = pipewire::properties::PropertiesBox::new();
+        let properties = |adapter: &str| {
+            let path = format!("/org/bluez/{adapter}/dev_AA_BB_CC_DD_EE_FF");
+            pipewire::properties::properties! {
+                "api.bluez5.address" => "aa:bb:cc:dd:ee:ff",
+                "api.bluez5.path" => path.as_str(),
+            }
+        };
+        change.info(Some(unchanged.dict()));
+        assert!(!change.completion.failed() && !change.device_seen.get());
+        change.info(Some(properties("hci0").dict()));
+        change.info(Some(unchanged.dict()));
+        assert!(!change.completion.failed() && change.device_seen.get());
+        change.info(Some(properties("hci1").dict()));
+        assert!(change.completion.failed());
+        Ok(())
+    }
 
     #[test]
     fn route_confirmation_requires_a_write_and_matching_configured_and_effective_defaults() {
