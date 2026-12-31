@@ -73,15 +73,17 @@ impl Contents {
         if names.is_empty() {
             return Ok(());
         }
-        for name in names {
-            remove(&self.path(name)?)?;
-        }
-        sync_directory(&self.directory)
+        // The first failure is reported, and the others are removed all the same.
+        let removed = names
+            .iter()
+            .map(|name| remove(&self.path(name)?))
+            .fold(Ok(()), BackendResult::and);
+        removed.and(sync_directory(&self.directory))
     }
 
     /// Remove every file that is not in `named`, except those just being written.
     pub fn sweep(&self, named: &HashSet<String>) -> BackendResult<usize> {
-        let mut removed = 0;
+        let (mut removed, mut result) = (0, Ok(()));
         for entry in fs::read_dir(&self.directory).map_err(operation_error)? {
             let name = entry.map_err(operation_error)?.file_name();
             // Asked for each file, or one that is written meanwhile would be lost.
@@ -89,14 +91,14 @@ impl Contents {
                 .to_str()
                 .is_some_and(|name| named.contains(name) || self.pending().contains(name));
             if !wanted {
-                remove(&self.directory.join(name))?;
+                result = result.and(remove(&self.directory.join(name)));
                 removed += 1;
             }
         }
         if removed > 0 {
             sync_directory(&self.directory)?;
         }
-        Ok(removed)
+        result.map(|()| removed)
     }
 
     /// Only names as [`Self::write`] makes them, so that no row leads out of the folder.

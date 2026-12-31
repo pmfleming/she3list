@@ -461,6 +461,10 @@ impl HistoryStore {
         let body = Body::File(self.inner.contents.write(bytes)?);
         self.call_mut(move |db| db.replace(&id, expected, &new, body))
     }
+    /// Remove the files of contents that no entry has any more. An edit commits without them.
+    pub fn remove_doomed(&self) -> BackendResult<()> {
+        self.call(|db| db.remove_doomed())
+    }
     pub fn favorite(&self, id: &str, expected: u64, value: bool) -> BackendResult<()> {
         validate_id(id)?;
         let id = id.to_owned();

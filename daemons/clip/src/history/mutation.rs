@@ -29,6 +29,15 @@ pub(super) struct AnnotationStage {
     max_bytes: u64,
 }
 impl HistoryBackend {
+    /// After an entry was edited, remove the copies of its content before. The edit is
+    /// committed, so a failure is only told along with the result.
+    pub(super) fn remove_former(&self) -> Option<String> {
+        let contents = self.store().and_then(|store| store.remove_doomed());
+        let removed = contents.and(self.remove_lost_thumbnails());
+        removed.err().map(|error| {
+            format!("A copy of the content before is left, which is tried again: {error}")
+        })
+    }
     fn track_image_file(
         &self,
         path: &Path,
@@ -267,10 +276,11 @@ fn apply_annotation(
     backend
         .store()?
         .replace(id, revision, "image/png", &bytes)?;
+    let left = backend.remove_former();
     let mut completion = OperationCompletion {
         status: status::COMPLETED,
         message: "Image edit completed",
-        warning: None,
+        warning: left,
     };
     // Capture deduplicates against the committed image using SQL MIME/content identity.
     if let Err(error) = backend
@@ -279,7 +289,11 @@ fn apply_annotation(
         .and_then(|_| backend.selection_changed())
     {
         completion.message = "Image edit committed";
-        completion.warning = Some(format!("Clipboard publication failed: {error}"));
+        let failed = format!("Clipboard publication failed: {error}");
+        completion.warning = Some(match completion.warning {
+            Some(left) => format!("{failed}. {left}"),
+            None => failed,
+        });
     }
     Ok(completion)
 }
@@ -520,6 +534,105 @@ mod tests {
         backend.wipe_entries().unwrap();
         assert!(!staged.input.exists() && !cache.exists());
         backend.store().unwrap().shutdown().unwrap();
+    }
+
+    /// A clipboard that takes nothing, so that no test reaches the one of the desktop.
+    struct NoClipboard;
+    impl crate::selection::SelectionPublisher for NoClipboard {
+        fn publish(&self, _: &str, _: Vec<u8>) -> crate::backend::BackendResult<()> {
+            Err(super::operation_error("no clipboard here"))
+        }
+        fn publish_sensitive(&self, _: Vec<u8>, _: u16) -> crate::backend::BackendResult<()> {
+            Err(super::operation_error("no clipboard here"))
+        }
+    }
+    fn picture(width: u32) -> Vec<u8> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        // Noise, so that a wide one is a large content.
+        let image = image::RgbaImage::from_fn(width, 90, |x, y| {
+            let n = (x * 90 + y).wrapping_mul(2_654_435_761);
+            image::Rgba((n ^ (n >> 13)).wrapping_mul(1_540_483_477).to_le_bytes())
+        });
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        png.into_inner()
+    }
+    /// All folders in `directory`, recording, and with no way to a clipboard.
+    fn made_up(directory: &std::path::Path) -> super::HistoryBackend {
+        use crate::{Config, history_store::StorePolicy};
+        let folder = |name| Some(directory.join(name));
+        let mut backend = super::HistoryBackend::open(&Config {
+            runtime_dir: folder("run"),
+            history: folder("store/history.db"),
+            cache_dir: folder("cache"),
+            generated_images: folder("images"),
+            ..Config::default()
+        })
+        .unwrap();
+        backend.selection =
+            crate::selection::SelectionService::with_publisher(std::sync::Arc::new(NoClipboard));
+        let admission = StorePolicy {
+            admission: true,
+            ..Default::default()
+        };
+        backend.store().unwrap().apply_policy(admission).unwrap();
+        backend
+    }
+    fn files_in(folder: std::path::PathBuf) -> Vec<std::path::PathBuf> {
+        let files = std::fs::read_dir(folder).unwrap();
+        files.map(|it| it.unwrap().path()).collect()
+    }
+
+    /// An edited picture is another one under the same id.
+    #[test]
+    fn an_edit_leaves_nothing_of_the_picture_before() {
+        let directory = tempfile::tempdir().unwrap();
+        let backend = made_up(directory.path());
+        let store = backend.store().unwrap();
+        let mut entry = store.insert("image/png", &picture(400)).unwrap();
+        for (width, annotated) in [(410, false), (420, true)] {
+            backend.thumbnail_sync(&entry.id, None, 64).unwrap();
+            assert_eq!(files_in(directory.path().join("cache/thumbnails")).len(), 1);
+            if annotated {
+                let edited = directory.path().join("edited.png");
+                super::write_private(&edited, &picture(width)).unwrap();
+                super::apply_annotation(&backend, &entry.id, entry.revision, &edited, 1 << 26)
+                    .unwrap();
+            } else {
+                backend
+                    .replace_sync(&entry.id, entry.revision, "image/png", &picture(width))
+                    .unwrap();
+            }
+            let left = files_in(directory.path().join("cache/thumbnails"));
+            assert!(left.is_empty(), "{annotated}: {left:?}");
+            entry = store.summary(&entry.id, None).unwrap();
+        }
+
+        // If something cannot be removed, everything else still is, and the answer says so.
+        let contents = directory.path().join("store/history.db-contents");
+        let mut stuck = files_in(contents.clone());
+        assert_eq!(stuck.len(), 1);
+        let stuck = stuck.remove(0);
+        std::fs::remove_file(&stuck).unwrap();
+        std::fs::create_dir(&stuck).unwrap();
+        backend.thumbnail_sync(&entry.id, None, 64).unwrap_err();
+        let thumbnails = directory.path().join("cache/thumbnails");
+        let thumbnail = thumbnails.join(format!("{}-{}-64.png", entry.id, entry.revision));
+        std::fs::write(&thumbnail, b"made-up").unwrap();
+        let replaced = backend
+            .replace_sync(&entry.id, entry.revision, "image/png", &picture(430))
+            .unwrap();
+        assert!(!thumbnail.exists());
+        let message = replaced.publication_message;
+        assert!(message.contains("content before"), "{message}");
+        entry = replaced.entry.entry;
+        // The second file goes, although the first still cannot.
+        backend.remove_entry(&entry.id, None).unwrap_err();
+        assert_eq!(files_in(contents.clone()), [stuck.clone()]);
+        std::fs::remove_dir(&stuck).unwrap();
+        std::fs::write(&stuck, b"made-up").unwrap();
+        store.insert("text/plain", b"made-up").unwrap();
+        assert!(files_in(contents).is_empty());
+        store.shutdown().unwrap();
     }
 
     #[test]

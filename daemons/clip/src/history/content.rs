@@ -54,28 +54,36 @@ impl HistoryBackend {
         })
     }
 
-    /// Remove the thumbnails of entries that are no more.
+    /// Remove the thumbnails of entries that are no more, or that have another content by now.
     pub(super) fn remove_lost_thumbnails(&self) -> BackendResult<()> {
         let Some(cache) = &self.config.cache_dir else {
             return Ok(());
         };
-        let Ok(files) = fs::read_dir(cache.join("thumbnails")) else {
-            return Ok(());
+        let files = match fs::read_dir(cache.join("thumbnails")) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            files => files.map_err(operation_error)?,
         };
         let store = self.store()?;
-        for file in files.filter_map(Result::ok) {
+        let lost = |file: io::Result<fs::DirEntry>| {
+            let file = file.map_err(operation_error)?;
             let name = file.file_name();
-            let Some(id) = name.to_str().and_then(thumbnail_of) else {
-                continue;
+            let Some((id, revision)) = name.to_str().and_then(thumbnail_of) else {
+                return Ok(());
             };
-            match store.summary(id, None) {
-                Err(error) if error.kind == BackendErrorKind::NotFound => {
-                    fs::remove_file(file.path()).map_err(operation_error)?;
+            match store.summary(id, Some(revision)) {
+                Err(error)
+                    if matches!(
+                        error.kind,
+                        BackendErrorKind::NotFound | BackendErrorKind::Stale
+                    ) =>
+                {
+                    fs::remove_file(file.path()).map_err(operation_error)
                 }
-                found => drop(found?),
+                found => found.map(drop),
             }
-        }
-        Ok(())
+        };
+        // The first failure is reported, and the others are removed all the same.
+        files.map(lost).fold(Ok(()), BackendResult::and)
     }
 }
 
@@ -417,15 +425,14 @@ fn prune_thumbnail_cache(directory: &Path) {
     }
 }
 
-/// The entry of a thumbnail: `entry-<uuid>` of `entry-<uuid>-<revision>-<edge>.png`, the
+/// The entry of a thumbnail and its revision: `entry-<uuid>` and the first number of `entry-<uuid>-<revision>-<edge>.png`, the
 /// names `thumbnail_sync` writes.
-fn thumbnail_of(name: &str) -> Option<&str> {
+fn thumbnail_of(name: &str) -> Option<(&str, u64)> {
     let parts = name.strip_prefix("entry-")?.strip_suffix(".png")?;
     uuid::Uuid::parse_str(parts.get(..36)?).ok()?;
     let (revision, edge) = parts.get(37..)?.split_once('-')?;
-    revision.parse::<u64>().ok()?;
     edge.parse::<u32>().ok()?;
-    name.get(.."entry-".len() + 36)
+    Some((name.get(.."entry-".len() + 36)?, revision.parse().ok()?))
 }
 
 fn cache_dir(config: &Config) -> BackendResult<&Path> {

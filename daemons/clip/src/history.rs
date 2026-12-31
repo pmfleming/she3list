@@ -261,6 +261,7 @@ impl HistoryBackend {
         bytes: &[u8],
     ) -> BackendResult<ReplacementResult> {
         let summary = self.store()?.replace(id, expected, mime, bytes)?;
+        let left = self.remove_former();
         let details = content::entry_details(
             StoredEntry {
                 summary: summary.clone(),
@@ -274,13 +275,16 @@ impl HistoryBackend {
             Some(summary.revision),
             MAX_DETAILS_BYTES as u64,
         );
-        let (selection_published, publication_message) = match publication {
+        let (selection_published, mut publication_message) = match publication {
             Ok(_) => (true, "Replacement published to the clipboard".to_owned()),
             Err(error) => (
                 false,
                 format!("Replacement committed, but clipboard publication failed: {error}"),
             ),
         };
+        if let Some(left) = left {
+            publication_message += &format!(". {left}");
+        }
         Ok(ReplacementResult {
             entry: details,
             selection_published,

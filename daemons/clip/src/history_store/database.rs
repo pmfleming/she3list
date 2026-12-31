@@ -54,7 +54,7 @@ impl Held {
 }
 
 pub(super) struct Database {
-    /// `None` only after a failure to open the file again, which also blocks.
+    /// `None` only while the file cannot be opened again, see [`Self::open_again`].
     pub(super) engine: Option<Engine>,
     _owner: Owner,
     pub(super) path: PathBuf,
@@ -273,12 +273,16 @@ impl Database {
             return Err(BackendError::uncertain(message));
         }
         // Only now: until the commit, a file still had its row.
-        if self.contents.remove(&self.doomed).is_ok() {
-            self.doomed.clear();
-        } else {
-            tracing::warn!("A clipboard content file could not be removed yet");
+        if let Err(error) = self.remove_doomed() {
+            tracing::warn!(%error, "A clipboard content file could not be removed yet");
         }
         result
+    }
+    /// Remove the content files whose rows are gone, also those where this failed before.
+    pub(super) fn remove_doomed(&mut self) -> BackendResult<()> {
+        self.contents.remove(&self.doomed)?;
+        self.doomed.clear();
+        Ok(())
     }
     /// One statement in its own transaction.
     pub(super) fn write(&mut self, sql: &str, params: impl IntoParams) -> BackendResult<()> {
@@ -837,12 +841,11 @@ impl Database {
             db.bump().map(drop)
         })?;
         self.want_erased();
-        if self.doomed.is_empty() {
-            return Ok(());
-        }
-        Err(operation_error(
-            "The entries are deleted, but a content file could not be removed; this is tried again",
-        ))
+        self.remove_doomed().map_err(|error| {
+            operation_error(format!(
+                "The entries are deleted, but a content file could not be removed; this is tried again: {error}",
+            ))
+        })
     }
     /// Delete everything but the policy, the revision and the records of generated files.
     ///
