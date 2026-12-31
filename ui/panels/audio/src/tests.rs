@@ -1359,6 +1359,32 @@ fn news(chance: &mut Chance, desk: &mut Desk) {
     }
 }
 
+/// Something happens to the very thing that is in the hand, or to its page.
+fn strikes(chance: &mut Chance, desk: &mut Desk) {
+    let [page, hand] = desk.look(|it| {
+        let model = &it.panel().model;
+        let key = |id| model.thing(id).map(|it| string(&it.told.key));
+        [model.chosen, model.look].map(|it| it.and_then(key))
+    });
+    let (Some(page), what) = (page, chance.below(5)) else {
+        return;
+    };
+    let one = hand.unwrap_or_else(|| page.clone());
+    println!("  strikes {what} {page} {one}");
+    let is_program = |it: &Pretend| it.things.iter().any(|it| it.plays && it.key == letters(&one));
+    desk.change(|it| match what {
+        0 => it.goes(&page),
+        1 if is_program(it) => it.ends(&one),
+        // It only listens from now on.
+        2 if is_program(it) => {
+            (it.of(&one).plays, it.of(&one).listens) = (false, true);
+            it.changed();
+        }
+        3 => it.reply = Some(Reply::Refused),
+        _ => it.of(&page).level = Some(40),
+    });
+}
+
 /// A quarter of the rounds. `SHE3LIST_ROUNDS=5000,200` plays others: from which, and
 /// how many in each quarter.
 fn play(quarter: u64) {
@@ -1376,6 +1402,13 @@ fn play(quarter: u64) {
             _ => Desk::open(),
         };
         println!("round {round}");
+        if round % 4 == 1 {
+            // Nobody has a name.
+            desk.change(|it| {
+                let programs = it.things.iter_mut().filter(|it| it.kind == Kind::Program);
+                programs.for_each(|it| it.name = letters(""));
+            });
+        }
         for _ in 0..60 {
             match chance.below(20) {
                 0..=10 => {
@@ -1387,6 +1420,10 @@ fn play(quarter: u64) {
                     let by = *chance.of(&[60, 300, 700, 1200, 5000, 11_000]);
                     println!("  wait {by}");
                     desk.wait(by);
+                    if desk.open_field() == Some(LEVEL) {
+                        println!("  and down");
+                        desk.keys("down");
+                    }
                 }
                 13 | 14 => news(&mut chance, &mut desk),
                 15 | 16 => {
@@ -1395,15 +1432,20 @@ fn play(quarter: u64) {
                         continue;
                     }
                     let mut spot = |x, y| (chance.below(x) as f32, chance.below(y) as f32);
-                    let (from, to) = (spot(170, 468), spot(420, 578));
+                    let (mut from, to) = (spot(170, 468), spot(420, 578));
+                    let seats = desk.look(|it| it.panel().window().1.shown);
+                    if field != LEVEL && seats > 0 && chance.below(4) > 0 {
+                        from = seat(seats, chance.below(seats));
+                    }
                     let still = chance.below(3) == 0;
                     let to = if still { from } else { to };
                     println!("  pull {field:?} {from:?} to {to:?}");
                     desk.pull(field, from, to, false);
                     // Meanwhile anything can happen.
                     for _ in 0..chance.below(4) {
-                        match chance.below(6) {
-                            0..=2 => news(&mut chance, &mut desk),
+                        match chance.below(8) {
+                            0 | 1 => news(&mut chance, &mut desk),
+                            2 | 6 | 7 => strikes(&mut chance, &mut desk),
                             3 => {
                                 let by = *chance.of(&[60, 300, 1200, 5000]);
                                 println!("  wait {by}");
