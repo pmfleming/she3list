@@ -826,6 +826,23 @@ fn a_page_that_is_open_follows_what_the_daemon_tells() {
     assert_eq!(desk.says(), "Paper Boat holds Performance");
 }
 
+/// The tab that was open last on a row is only opened again if it is there.
+#[test]
+fn a_tab_that_is_gone_is_not_opened_again() {
+    let mut desk = Desk::open();
+    desk.click("row-4").keys("right f7");
+    let lock = Row::Rest(Rest::Lock);
+    assert_eq!(desk.place(), (lock, Sheet::Levels));
+    let battery = desk.daemon.borrow().told.battery.clone();
+    desk.change(|it| it.told.battery = None);
+    desk.click("row-5").click("row-4");
+    assert_eq!(desk.place(), (lock, Sheet::First));
+    desk.change(|it| it.told.battery = battery);
+    assert_eq!(desk.place(), (lock, Sheet::Levels));
+    desk.click("row-5").click("row-4");
+    assert_eq!(desk.place(), (lock, Sheet::Levels));
+}
+
 /// A field that the daemon refuses goes back to what holds, also where the marker is.
 #[test]
 fn what_is_refused_goes_back() {

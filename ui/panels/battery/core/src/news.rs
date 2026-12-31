@@ -555,13 +555,21 @@ impl Model {
         self.draft = None;
     }
 
-    /// Another row, or another tab of its page.
+    /// Another row, or another tab of its page. A row that is not there is not chosen, and
+    /// for a tab that the row does not have now its first one is opened.
     pub fn turn_to(&mut self, now: Now, row: Row, page: Page) -> Turn {
-        if row != self.row || page != self.page {
+        let was = (self.row, self.page);
+        if self.has_row(row) {
+            self.row = row;
+        }
+        self.page = if self.has_page(page) {
+            page
+        } else {
+            Page::First
+        };
+        if was.0 != self.row || was.1 != self.page {
             self.draft = None;
         }
-        self.row = row;
-        self.page = page;
         self.pass(now)
     }
 

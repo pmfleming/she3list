@@ -427,16 +427,17 @@ fn run(m: &mut Model, now: Now, event: &Event) -> Turn {
         Event::Wish(wish) => return m.wish(now, *wish),
         Event::Open(true) => return m.open(now),
         Event::Turn(row, page) => {
-            let rows = m.rows();
-            let row = rows[row % rows.len()];
-            let mut there = m.clone();
-            there.row = row;
-            let page = if there.has_page(*page) {
-                *page
-            } else {
-                Page::First
-            };
-            return m.turn_to(now, row, page);
+            // Of all rows and tabs, also those that are not there.
+            let rows = [
+                Row::Battery,
+                Row::Mode(Mode::Saver),
+                Row::Mode(Mode::Balanced),
+                Row::Mode(Mode::Performance),
+                Row::Rest(Rest::Lock),
+                Row::Rest(Rest::Suspend),
+                Row::Rest(Rest::Hibernate),
+            ];
+            return m.turn_to(now, rows[*row], *page);
         }
         Event::Save => {
             let mut turn = m.pass(now);

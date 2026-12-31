@@ -310,7 +310,7 @@ impl Model {
     /// The rows of the list.
     pub fn rows(&self) -> Vec<Row> {
         let mut rows: Vec<Row> = Vec::new();
-        if self.battery.is_some() || self.sleep.is_none() {
+        if self.has_row(Row::Battery) {
             rows.push(Row::Battery);
             rows.push(Row::Mode(Mode::Saver));
             rows.push(Row::Mode(Mode::Balanced));
@@ -667,6 +667,14 @@ impl Model {
         match &self.used {
             Some((_, used)) => *used == Used::Failed,
             None => false,
+        }
+    }
+
+    /// Is there such a row? Before anything was told all of them are there.
+    pub fn has_row(&self, row: Row) -> bool {
+        match row {
+            Row::Rest(_) => true,
+            _ => self.battery.is_some() || self.sleep.is_none(),
         }
     }
 

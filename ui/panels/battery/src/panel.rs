@@ -1148,6 +1148,12 @@ impl Battery {
         for turn in turns {
             said.extend(self.send(turn));
         }
+        // With a battery that is back its tabs are too, and the engine opens the one that
+        // was open.
+        let page = self.tabs[row_id(self.model.row).0 as usize % 7];
+        if page != self.model.page && self.model.has_page(page) {
+            said.extend(self.turned(self.model.row, page));
+        }
         let mut acts = self.redrawn();
         acts.append(&mut said);
         acts

@@ -974,3 +974,20 @@ fn reading_again_reads_the_energy_too() {
     let turn = m.turn_to(at(10_800), Row::Battery, Page::Used);
     assert_eq!(want(&turn), Want::Used(Period::Week));
 }
+
+/// A tab that a row does not have is not opened, nor a row that is not there.
+#[test]
+fn nothing_is_opened_that_is_not_there() {
+    let mut m = panel();
+    m.turn_to(start(), Row::Rest(Rest::Lock), Page::Levels);
+    assert_eq!(m.page, Page::Levels);
+    m.turn_to(start(), Row::Rest(Rest::Lock), Page::Health);
+    assert_eq!(m.page, Page::First);
+    let mut told = told();
+    told.battery = None;
+    let mut m = panel_of(told);
+    m.turn_to(start(), Row::Rest(Rest::Lock), Page::Levels);
+    assert_eq!(m.page, Page::First);
+    m.turn_to(start(), Row::Battery, Page::First);
+    assert_eq!(m.row, Row::Rest(Rest::Lock));
+}
