@@ -163,3 +163,34 @@ async fn a_newer_question_ends_the_one_that_waits_and_no_other() {
         assert_eq!(answer["ok"], true, "{answer}");
     }
 }
+
+/// A view that is opened again on the same connection counts from the beginning again.
+#[tokio::test]
+async fn the_question_asked_last_wins_whatever_its_number_is() {
+    let gate = DetailsGate::new(0);
+    let mut backend = FakeBackend::default();
+    backend.hooks.query_gate = Some(gate.clone());
+    let api = Arc::new(ApiService::new(Arc::new(backend)));
+    let start = |query: &str, generation: u64| {
+        let api = api.clone();
+        let params = json!({"query":query, "generation":generation});
+        tokio::spawn(async move { ask(&api, QUERY, params, ":1.1").await })
+    };
+    let first = start("orchard", 5);
+    gate.entered.notified().await;
+    // Another page of the same, and a look at the newest entries, are no other question.
+    let same = start("orchard", 5);
+    gate.entered.notified().await;
+    let newest = start("", 0);
+    let second = start("meadow", 0);
+    for ended in [first, same] {
+        let ended = tokio::time::timeout(Duration::from_secs(30), ended).await;
+        let ended = ended.expect("the older question goes on").unwrap();
+        assert_eq!(ended["error"]["code"], "busy", "{ended}");
+    }
+    gate.release.add_permits(2);
+    for answer in [newest, second] {
+        let answer = answer.await.unwrap();
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
+}

@@ -60,7 +60,38 @@ macro_rules! run_backend {
     }};
 }
 
-type Searches = HashMap<Option<String>, (u64, Search)>;
+/// The last search of each caller, which ends the one before. The daemon counts the requests
+/// itself: the generation is the caller's own number, and may begin again at any time.
+#[derive(Default)]
+struct Searches {
+    turns: u64,
+    last: HashMap<String, (u64, Option<Search>)>,
+}
+
+impl Searches {
+    /// `owner` asks for something. Until there is a search for it, the one before is kept, as
+    /// it may be the same.
+    fn arrived(&mut self, owner: &str) -> u64 {
+        self.turns += 1;
+        self.last.entry(owner.to_owned()).or_default().0 = self.turns;
+        self.turns
+    }
+
+    /// Keep the search of that request, unless another one has arrived since, or the owner is
+    /// gone.
+    fn keep(&mut self, owner: &str, turn: u64, search: Search) {
+        if let Some(last) = self.last.get_mut(owner)
+            && last.0 == turn
+        {
+            last.1 = Some(search);
+        }
+    }
+
+    #[cfg(test)]
+    fn of(&self, owner: &str) -> Option<Search> {
+        self.last.get(owner)?.1.clone()
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct HistoryBackend {
@@ -74,7 +105,6 @@ pub struct HistoryBackend {
     operations: Arc<Operations>,
     active_artifact: Arc<Mutex<Option<PathBuf>>>,
     selection: SelectionService,
-    /// The last search of each caller, with the generation it was asked for.
     searches: Arc<Mutex<Searches>>,
 }
 
@@ -102,7 +132,7 @@ impl HistoryBackend {
     pub async fn shutdown(&self) -> BackendResult<()> {
         let _gate = self.operation_gate.lock().await;
         self.closed.store(true, Ordering::SeqCst);
-        self.searches().clear();
+        self.searches().last.clear();
         self.operations.stop().await?;
         let backend = self.clone();
         run_blocking(move || {
@@ -389,16 +419,20 @@ impl ClipboardBackend for HistoryBackend {
     async fn search(&self, request: SearchRequest) -> BackendResult<SearchPage> {
         let SearchRequest { owner, query } = request;
         if searched_text(&query.query)?.is_empty() {
-            self.searches().remove(&owner);
+            if let Some(owner) = owner {
+                self.end_search(&owner);
+            }
             return Ok(SearchPage::of_all(run_read!(self, browse_sync(query))?));
         }
-        // This is the caller's search from now on, which ends the one before, unless a
-        // newer request has overtaken this one.
+        // Nobody can end the search of a caller without a name, so it ends with the answer.
+        // What it has found out is remembered for the next question.
+        let owner = owner.map(|owner| {
+            let turn = self.searches().arrived(&owner);
+            (owner, turn)
+        });
         let keep = |search| {
-            let mut searches = self.searches();
-            let newest = searches.get(&owner).map(|(newest, _)| *newest);
-            if newest.is_none_or(|newest| newest <= query.generation) {
-                searches.insert(owner.clone(), (query.generation, search));
+            if let Some((owner, turn)) = &owner {
+                self.searches().keep(owner, *turn, search);
             }
         };
         let wanted = query.offset.saturating_add(query.limit);
@@ -406,10 +440,10 @@ impl ClipboardBackend for HistoryBackend {
             .await
     }
     fn search_owners(&self) -> Vec<String> {
-        self.searches().keys().flatten().cloned().collect()
+        self.searches().last.keys().cloned().collect()
     }
     fn end_search(&self, owner: &str) {
-        self.searches().remove(&Some(owner.to_owned()));
+        self.searches().last.remove(owner);
     }
     async fn details(&self, opaque_id: &str, max_text_bytes: usize) -> BackendResult<EntryDetails> {
         let id = opaque_id.to_owned();
@@ -688,6 +722,44 @@ mod tests {
             backend.change_token().await.unwrap()
         );
         assert!(backend.details(&old.id, 100).await.is_err());
+        backend.shutdown().await.unwrap();
+    }
+
+    /// The generation is the caller's own number, and may begin again at any time.
+    #[tokio::test]
+    async fn the_last_search_of_a_caller_is_kept_and_no_other() {
+        let (_directory, backend) = fixture();
+        let store = backend.store().unwrap();
+        store.insert("text/plain", b"orchard and meadow").unwrap();
+        let ask = async |owner: Option<&str>, query: &str, generation| {
+            let query = HistoryQuery {
+                query: query.into(),
+                generation,
+                offset: 0,
+                limit: 10,
+                collapse_self_echoes: false,
+            };
+            let owner = owner.map(str::to_owned);
+            let page = backend.search(SearchRequest { owner, query }).await;
+            assert_eq!(page.unwrap().entries.len(), 1);
+        };
+        let kept = |owner: &str| backend.searches().of(owner);
+        for (query, generation) in [("orchard", 10), ("meadow", 1), ("and", 1), ("orchard", 0)] {
+            ask(Some(":1.1"), query, generation).await;
+            let expected = store.search(query, false).unwrap();
+            assert!(kept(":1.1").is_some_and(|it| it.is(&expected)), "{query}");
+        }
+        // Whoever cannot be told from others does not take their search away.
+        ask(None, "meadow", 11).await;
+        assert_eq!(backend.search_owners(), [":1.1"]);
+        assert!(kept(":1.1").is_some());
+        assert_eq!(backend.searches().last.len(), 1);
+        // What was asked before the caller left is not kept after that.
+        let turn = backend.searches().arrived(":1.1");
+        backend.end_search(":1.1");
+        let late = store.search("meadow", false).unwrap();
+        backend.searches().keep(":1.1", turn, late);
+        assert!(kept(":1.1").is_none());
         backend.shutdown().await.unwrap();
     }
 }

@@ -218,9 +218,9 @@ impl HistoryBackend {
         ))
     }
     pub(super) fn wipe_entries(&self) -> BackendResult<OperationResult> {
-        self.searches().clear();
+        self.searches().last.clear();
         let wiped = self.store()?.wipe();
-        self.searches().clear();
+        self.searches().last.clear();
         wiped?;
         // The history is gone for good, but these files have parts of it too. What cannot be
         // removed now is tried again at the next start.

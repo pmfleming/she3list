@@ -6,6 +6,7 @@
 //! cursor replayed against another query, owner or daemon process.
 use std::{
     collections::HashMap,
+    hash::{BuildHasher, RandomState},
     sync::{Arc, Mutex, PoisonError},
     time::Instant,
 };
@@ -30,9 +31,21 @@ pub(crate) struct HistorySearch {
     instance: String,
     started: Instant,
     admission: Arc<Semaphore>,
-    /// The newest generation of each caller that waits for a page.
-    newest: Mutex<HashMap<String, watch::Sender<u64>>>,
+    /// The newest question of each caller that waits for a page.
+    newest: Mutex<HashMap<String, watch::Sender<Newest>>>,
+    /// Tells the questions apart without keeping their texts.
+    texts: RandomState,
 }
+#[derive(Default)]
+struct Newest {
+    /// How many there were. This is counted here: the generation is the caller's own number,
+    /// and begins again when a view is opened again.
+    turn: u64,
+    question: Question,
+}
+/// A text to look for. Pages of the same are the same question.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Question(Option<u64>);
 impl Default for HistorySearch {
     fn default() -> Self {
         Self {
@@ -40,6 +53,7 @@ impl Default for HistorySearch {
             started: Instant::now(),
             admission: Arc::new(Semaphore::new(2)),
             newest: Mutex::default(),
+            texts: RandomState::new(),
         }
     }
 }
@@ -112,36 +126,43 @@ impl HistorySearch {
         })
         .map_err(search_failed)
     }
-    /// Run a query until the caller asks for another text, which it does with every letter
+    /// The question that `query` asks. A look at the newest entries, without a text, is none.
+    pub(crate) fn question(&self, query: &str, generation: u64) -> Question {
+        let query = query.trim();
+        Question((!query.is_empty()).then(|| self.texts.hash_one((query, generation))))
+    }
+    /// Run a query until the caller asks another question, which it does with every letter
     /// it types. A search through a large history takes a while, and only the last one is
     /// wanted: the ones before are given up, or the new one would have to wait for them.
     pub(crate) async fn newest<T>(
         &self,
         owner: Option<&str>,
-        generation: u64,
+        question: Question,
         query: impl Future<Output = Result<T, ApiError>>,
     ) -> Result<T, ApiError> {
         let admitted = async {
             let _permit = self.admission.acquire().await.map_err(search_failed)?;
             query.await
         };
-        let Some(owner) = owner else {
+        let (Some(owner), Question(Some(_))) = (owner, question) else {
             return admitted.await;
         };
-        let mut newest = {
+        let (mut newest, turn) = {
             let mut callers = self.newest.lock().unwrap_or_else(PoisonError::into_inner);
             callers.retain(|_, it| it.receiver_count() > 0);
             let caller = callers.entry(owner.to_owned()).or_default();
             caller.send_if_modified(|it| {
-                let newer = generation > *it;
-                *it = generation.max(*it);
-                newer
+                let another = it.question != question;
+                it.turn += u64::from(another);
+                it.question = question;
+                another
             });
-            caller.subscribe()
+            let turn = caller.borrow().turn;
+            (caller.subscribe(), turn)
         };
         tokio::select! {
             biased;
-            Ok(_) = newest.wait_for(|it| *it > generation) => {
+            Ok(_) = newest.wait_for(|it| it.turn != turn) => {
                 Err(ApiError::new(ErrorCode::Busy, "A newer clipboard search took the place of this one"))
             }
             answer = admitted => answer,

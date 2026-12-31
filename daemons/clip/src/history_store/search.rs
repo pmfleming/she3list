@@ -219,6 +219,11 @@ impl HistoryStore {
 }
 
 impl Search {
+    #[cfg(test)]
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
     /// Wait until the search is over or has found `count` entries in the history as it was
     /// when it was asked for, or later.
     pub async fn found(&self, count: usize) {

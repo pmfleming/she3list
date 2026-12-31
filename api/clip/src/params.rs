@@ -90,8 +90,7 @@ pub struct SearchParams {
     /// Like that of [`QueryParams`]. Without a text this is the whole history.
     #[serde(default)]
     pub query: String,
-    /// Comes back in the reply, to tell a late page from the one that is wanted. Count it up
-    /// with every new text.
+    /// Comes back in the reply, to tell a late page from the one that is wanted.
     #[serde(default)]
     pub generation: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
