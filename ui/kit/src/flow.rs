@@ -8,6 +8,7 @@
 use gpui::{Rgba, SharedString};
 
 use crate::chart::{From, Letters, Mark, Paint, Pen, Spot, Wide};
+use crate::fitting::fitting;
 use crate::icons::{Icon, Sign};
 use crate::theme::mix;
 use crate::tokens::{Hue, Palette, radius};
@@ -140,17 +141,7 @@ pub struct Seat {
 
 /// Cuts a text that is too wide.
 pub fn cut(text: &str, letters: Letters, room: f32, wide: Wide) -> String {
-    if wide(text, letters) <= room {
-        return text.to_owned();
-    }
-    let mut kept: String = text.to_owned();
-    while kept.pop().is_some() {
-        let short = format!("{}…", kept.trim_end());
-        if wide(&short, letters) <= room {
-            return short;
-        }
-    }
-    String::new()
+    fitting(text, room, &|text| wide(text, letters))
 }
 
 impl Seat {
@@ -313,6 +304,22 @@ mod tests {
         fn a_cut_name_has_room(name in "[A-Za-z ]{0,40}", room in 10.0..200f32) {
             let letters = Letters::new(14., 500.);
             prop_assert!(half(&cut(&name, letters, room, &half), letters) <= room);
+        }
+    }
+
+    /// A name comes from a program, and can be of any length.
+    #[test]
+    fn a_long_name_is_not_measured_again_and_again() {
+        let measured = std::cell::Cell::new(0);
+        let wide = |text: &str, letters: Letters| {
+            measured.set(measured.get() + text.chars().count());
+            half(text, letters)
+        };
+        for text in ["Paper Boat ".repeat(455), "paperboat".repeat(556)] {
+            measured.set(0);
+            let short = cut(&text, Letters::new(14., 500.), 130., &wide);
+            assert!(short.ends_with('…'));
+            assert!(measured.get() < 1_000, "{} letters", measured.get());
         }
     }
 

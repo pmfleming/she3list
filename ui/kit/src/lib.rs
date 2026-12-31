@@ -16,6 +16,7 @@ pub mod chip;
 pub mod choice;
 pub mod fan;
 pub mod field_row;
+pub mod fitting;
 pub mod flow;
 pub mod frame;
 pub mod head;
