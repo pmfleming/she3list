@@ -1187,3 +1187,42 @@ fn what_was_answered_stays_so_while_the_daemon_is_away() {
     assert_eq!(turn.says, Some(Word::Done(suspend)));
     assert!(!m.is_busy(Kind::Rest));
 }
+
+/// `battery.known.absurd`, also while an earlier change of it is under way.
+#[test]
+fn what_is_not_known_any_more_is_not_what_was_asked_for() {
+    let usual = sleep().reserve.unwrap();
+    let mut told = told();
+    let mut m = panel();
+    let turn = m.wish(start(), Wish::Reserve(Reserve { at: 6, ..usual }));
+    assert_eq!(turn.asks.len(), 1);
+    told.sleep.reserve = Some(Reserve { at: 150, ..usual });
+    m.hear(after(10), News::Told(told));
+    assert_eq!(m.reserve(), None);
+    assert_eq!(m.reserve_guard(), Guard::NotKnown);
+    assert!(m.ahead().iter().all(|it| it.mile != Mile::Hibernate));
+}
+
+/// `battery.ask.offered`, with the level in the hand while the news comes.
+#[test]
+fn a_hibernating_level_that_cannot_be_set_is_not_held() {
+    let not_known = |told: &mut Told| told.sleep.reserve = None;
+    let cannot = |told: &mut Told| told.sleep.hibernate = Can::No;
+    for change in [not_known, cannot] {
+        let mut told = told();
+        let mut m = panel();
+        m.hold_line(Line::Hibernate);
+        m.drag_line(6);
+        assert!(m.draft_want().is_some());
+        change(&mut told);
+        let level = told.sleep.reserve.map(|it| it.at);
+        m.hear(after(10), News::Told(told));
+        assert_eq!((m.draft, m.draft_want()), (None, None));
+        assert_eq!(m.line_at(Line::Hibernate), level);
+        m.hold_line(Line::Hibernate);
+        assert_eq!(m.draft, None);
+        // The others do not depend on it.
+        m.hold_line(Line::Low);
+        assert!(m.draft.is_some());
+    }
+}

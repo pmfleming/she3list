@@ -301,11 +301,18 @@ impl Model {
         }
     }
 
+    /// Can this level be set at all?
+    fn has_line(&self, line: Line) -> bool {
+        let known = self.battery.is_some() && self.level_at(line).is_some();
+        known && (line != Line::Hibernate || !self.cannot_hibernate())
+    }
+
     /// Takes a line of the battery.
     pub fn hold_line(&mut self, line: Line) {
         match line {
             Line::Stop => self.hold_limits(true),
             Line::Resume => self.hold_limits(false),
+            _ if !self.has_line(line) => self.draft = None,
             _ => {
                 self.draft = match self.level_at(line) {
                     Some(at) => Some(Draft::Level(LevelDraft {
@@ -629,7 +636,7 @@ impl Model {
                 _ => false,
             },
             Some(Draft::Limits(_)) => self.limits().is_some() && !self.is_calibrating(),
-            Some(Draft::Level(_)) => self.battery.is_some(),
+            Some(Draft::Level(draft)) => self.has_line(draft.line),
             Some(Draft::Idle(_)) => self.dozes(),
         };
         if !stays {

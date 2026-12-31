@@ -358,17 +358,22 @@ impl Model {
         Some(battery.levels)
     }
 
-    /// Hibernating by itself, as it was set last.
+    /// Hibernating by itself, as it was set last. If the daemon tells nothing that can be, it
+    /// is not known, whatever was asked for.
     pub fn reserve(&self) -> Option<Reserve> {
+        let told = match &self.sleep {
+            Some(sleep) => sleep.reserve,
+            None => None,
+        };
+        if told.is_none() {
+            return None;
+        }
         if let Some(errand) = self.errand(Kind::Reserve) {
             if let Want::Reserve(reserve) = errand.ask.want {
                 return Some(reserve);
             }
         }
-        match &self.sleep {
-            Some(sleep) => sleep.reserve,
-            None => None,
-        }
+        told
     }
 
     /// Does the computer sleep by itself, and do its lid and its idle times count?
