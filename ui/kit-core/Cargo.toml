@@ -18,6 +18,13 @@ default = ["desk"]
 desk = []
 
 [dependencies]
+# The contracts. A macro that checks its fields at compile time and leaves the
+# code as it is: nothing of it is in the compiled crate or in the Lean model.
+tv-contract = { path = "../../lenses/tv/crates/tv-contract" }
+
+# What is proved is the core alone, without the convenience layer.
+[package.metadata.tv]
+prove-without-default-features = true
 
 [[test]]
 name = "checks"

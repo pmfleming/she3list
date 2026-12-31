@@ -3,6 +3,7 @@
 use super::{ALT_MS, Effect, Engine, Focus, Then, Tone};
 use crate::core::memory::OnItsWay;
 use crate::core::plain::alike;
+use tv_contract::contract;
 
 /// What is due next.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -230,6 +231,16 @@ impl Engine {
 }
 
 /// Takes one save out of the list; the others keep their order.
+#[contract(
+    id = "kit.clock.take_out",
+    promise = "Taking one save out of the list gives back that save, and the others keep their order.",
+    statement = r#"
+        ∀ (busy : alloc.vec.Vec core.memory.OnItsWay) (i : Std.Usize),
+          ∃ r busy', core.engine.clock.take_out busy i = ok (r, busy') ∧
+            r = busy.val[i.val]? ∧ busy'.val = busy.val.eraseIdx i.val
+    "#,
+    tier = T4,
+)]
 fn take_out(busy: &mut Vec<OnItsWay>, i: usize) -> Option<OnItsWay> {
     let mut old: Vec<OnItsWay> = Vec::new();
     core::mem::swap(&mut old, busy);

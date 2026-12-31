@@ -6,6 +6,7 @@ use super::plain::alike;
 use super::say::Say;
 use super::text::{Selection, Text};
 use super::view::Service;
+use tv_contract::contract;
 
 /// What a value belongs to.
 #[derive(Clone, Copy)]
@@ -254,6 +255,18 @@ impl Memory {
     }
 
     /// Remembers a value.
+    #[contract(
+        id = "kit.draft.owner",
+        promise = "A value kept for one thing is never found under another thing or another field.",
+        statement = r#"
+            ∀ (m m' : core.memory.Memory) (o : core.memory.Owner) (f : core.ids.FieldId)
+              (v : core.field.Value), core.memory.Memory.keep m o f v = ok m' →
+              core.memory.Memory.value m' o f = ok (some v) ∧
+              ∀ o' f', (o', f') ≠ (o, f) →
+                core.memory.Memory.value m' o' f' = core.memory.Memory.value m o' f'
+        "#,
+        tier = T4,
+    )]
     pub fn keep(&mut self, owner: Owner, field: FieldId, value: Value) {
         let mut i = 0;
         while i < self.values.len() {
