@@ -120,3 +120,23 @@ ambiguous. Each can be changed; the ones marked **owner** deserve a look.
     that Rust's harness writes to a file. Printed lines are not reliable: output
     from a child process lands inside them. The `--logfile` option is marked
     deprecated; if it goes, every test will report no result and the gate fails.
+36. **Each checkout builds in its own directory.** Cargo gives two checkouts of the
+    same package the same file names. With a shared `CARGO_TARGET_DIR`, Cargo ran
+    one checkout's test program for the other, and broken code passed. If the
+    build directory is outside the workspace, `tv` adds a part for the checkout.
+
+## Known limits
+
+- **Definitions that a statement imports are not in its hash.** The paper counts
+  them as part of what a person reviews. Only the Lean side can list them, so
+  this has to be settled with the toolchain (owner). Until then, a changed
+  definition does not ask for a new signature.
+- **The gate cannot notice deleted approvals of deleted contracts.** Whoever can
+  write the ledger file can delete rows. Deleting never makes an item that is in
+  the code pass, but it can hide that an approved contract was removed. The
+  protection is a ledger file that agents cannot write, or review of the diff.
+- **Tests run as ordinary programs.** A test that is written to deceive the runner
+  can do so, because it has the same rights. Review of the test's card is the
+  answer to that.
+- **There is no command yet to store a proof or to fill in a review card.** The
+  ledger has the functions: `add_proof`, `record_check` and `update_card`.

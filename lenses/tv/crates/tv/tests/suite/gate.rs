@@ -243,6 +243,13 @@ fn a_shared_build_directory_does_not_mix_two_checkouts() {
     broken.target = Some(shared.path().to_owned());
     let mut good = Fixture::new();
     good.target = Some(shared.path().to_owned());
+    // Cargo's file names depend on the dependencies too, so both use the same.
+    let macros = good.path("tv-contract");
+    for fixture in [&good, &broken] {
+        let manifest = fixture.read("ws/Cargo.toml");
+        let path = macros.to_str().expect("UTF-8");
+        fixture.write("ws/Cargo.toml", &manifest.replace("../tv-contract", path));
+    }
     good.tv(&["test"]).succeeds();
     broken.tv(&["test"]).fails_with("1 failed");
 }
