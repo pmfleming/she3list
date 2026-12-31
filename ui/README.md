@@ -42,7 +42,24 @@ thread. `ui/gallery/tests/no_tokio.rs` checks the dependency tree of every crate
 here, so a new crate under `ui/` must be added to its list.
 
 The daemons do use tokio, and `cargo build --workspace` merges the features of
-all members. @MERGE@
+all members.
+What that does to the shell depends on the crate. Each line was tried
+on 31 December 2026:
+
+| A member turns on `tokio` in … | `cargo build -p gallery` | `cargo build --workspace` |
+|---|---|---|
+| zbus 6, as every daemon does | no tokio | tokio is in the shell's binary and never starts. zbus 6 uses it only on a thread inside a tokio runtime, and the shell has none. All tests pass. |
+| zbus 5, GPUI's own | no tokio | It builds and works, but GPUI's D-Bus starts a tokio runtime with one thread per core inside the shell. |
+| ashpd or oo7 in GPUI's versions | no tokio | It does not compile: "You can't enable both async-io & tokio features at once" ([#828](https://github.com/zed-industries/gpui/issues/828)). |
+
+So three rules for the workspace:
+
+1. The daemons stay on zbus 6 and do not use zbus 5, ashpd 0.13 or 0.14, or oo7
+   0.7 with `tokio`. `no_tokio.rs` fails if a member does.
+2. What is installed is built per package (`cargo build -p …`), so the shell that
+   runs has no tokio in it. `--workspace` is for checking.
+3. The shell's zbus keeps `default-rt`: without tokio, it is the only runtime zbus
+   has.
 
 ## The gallery
 
