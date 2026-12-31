@@ -5,17 +5,19 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use anyhow::{Context, Result};
-use tv_ledger::{CheckResult, Dated, Ledger, Review, ReviewState, SubjectKind, Test, TestResult};
-use tv_policy::evidence::defining_evidence;
+use tv_ledger::{CheckResult, CheckSubject, Dated, Ledger, Test, TestResult};
+use tv_policy::documents::Signed;
 use tv_policy::{
-    ContentHash, Evidence, EvidenceState, Record, Standing, Tier, approved, documents,
-    evidence_state, gate as rules, required_evidence, standing,
+    ContentHash, Evidence, EvidenceState, Record, Standing, Tier, TrustedModel, approved,
+    current_models, documents, evidence_state, gate as rules, required_evidence, standing,
+    unapproved_models,
 };
 
 use crate::approval::Signers;
+use crate::cards;
 use crate::checker::Checker;
 use crate::evidence::{Approvals, Toolchains, records};
-use crate::scan::{Scan, SpecNow};
+use crate::scan::{ModelNow, Scan, SpecNow};
 use crate::workspace::Workspace;
 
 /// Everything both commands need.
@@ -30,7 +32,10 @@ pub struct View<'a> {
 
 struct Assessment {
     approved: bool,
-    evidence: Vec<(Evidence, Result<EvidenceState, String>)>,
+    /// The evidence that the tier asks for. Only T0 asks for none.
+    evidence: Option<(Evidence, Result<EvidenceState, String>)>,
+    /// The hand-written models that the evidence rests on.
+    models: Vec<TrustedModel>,
     standing: Standing,
     records: Vec<Record>,
 }
@@ -60,11 +65,12 @@ impl<'a> View<'a> {
         signers: &'a Signers,
         checkers: &[Box<dyn Checker>],
     ) -> Result<Self> {
+        let scan = Scan::of(workspace)?;
         Ok(Self {
             ledger,
-            scan: Scan::of(workspace)?,
             approvals: Approvals::verify(ledger, signers).await?,
-            toolchains: Toolchains::of(checkers, workspace),
+            toolchains: Toolchains::of(checkers, workspace, &scan),
+            scan,
             tests: ledger.tests().await?,
             signers,
         })
@@ -73,28 +79,40 @@ impl<'a> View<'a> {
     async fn assess(&self, now: &SpecNow) -> Result<Assessment> {
         let records = records(self.ledger, &self.scan, &self.tests, &now.spec.id).await?;
         let approved = approved(now.spec.statement, &self.approvals.facts);
-        let evidence: Vec<_> = required_evidence(now.spec.tier)
-            .iter()
-            .map(|&evidence| {
-                let state = self
-                    .toolchains
-                    .hashes(now, evidence)
-                    .map(|hashes| evidence_state(&hashes, evidence, &records));
-                (evidence, state)
-            })
-            .collect();
-        let own = defining_evidence(now.spec.tier);
-        let own_state = evidence
-            .iter()
-            .find(|(evidence, _)| Some(*evidence) == own)
-            .and_then(|(_, state)| state.clone().ok())
-            .unwrap_or(EvidenceState::Missing);
+        let mut models = Vec::new();
+        let evidence = required_evidence(now.spec.tier).map(|evidence| {
+            let state = self.toolchains.hashes(now, evidence).map(|hashes| {
+                models = current_models(&hashes, &records);
+                evidence_state(&hashes, evidence, &records)
+            });
+            (evidence, state)
+        });
+        let state = match &evidence {
+            Some((_, Ok(state))) => *state,
+            _ => EvidenceState::Missing,
+        };
+        let signed = approved && unapproved_models(&models, &self.approvals.facts).is_empty();
         Ok(Assessment {
             approved,
-            standing: standing(now.spec.tier, approved, own_state),
+            standing: standing(now.spec.tier, signed, state),
             evidence,
+            models,
             records,
         })
+    }
+
+    /// What a reader must know about each model that a result rests on.
+    fn model_text(&self, model: &TrustedModel) -> String {
+        let place = self
+            .scan
+            .model(&model.name)
+            .map_or("no longer in the code", |now| now.location.as_str());
+        let signed = if approved(model.hash, &self.approvals.facts) {
+            "trusted by signature, not proved"
+        } else {
+            "NOT APPROVED, so the result does not count"
+        };
+        format!("the hand-written model {} ({place}): {signed}", model.name)
     }
 
     pub async fn status(&self) -> Result<String> {
@@ -112,11 +130,15 @@ impl<'a> View<'a> {
                 "    approval {}",
                 self.approval_text(now, found.approved)
             )?;
-            for (evidence, state) in &found.evidence {
-                match state {
-                    Ok(state) => writeln!(out, "    {evidence}: {state}")?,
-                    Err(reason) => writeln!(out, "    {evidence}: missing ({reason})")?,
+            match &found.evidence {
+                Some((evidence, Ok(state))) => writeln!(out, "    {evidence}: {state}")?,
+                Some((evidence, Err(reason))) => {
+                    writeln!(out, "    {evidence}: missing ({reason})")?;
                 }
+                None => writeln!(out, "    evidence: none that could be checked")?,
+            }
+            for model in &found.models {
+                writeln!(out, "    rests on {}", self.model_text(model))?;
             }
         }
         if self.scan.specs.is_empty() {
@@ -127,7 +149,17 @@ impl<'a> View<'a> {
         for (standing, count) in counts {
             writeln!(out, "    {standing}: {count}")?;
         }
-        self.test_counts(&mut out).await?;
+        let unsigned = |m: &&ModelNow| !approved(m.model.hash, &self.approvals.facts);
+        for model in self.scan.models.iter().filter(unsigned) {
+            let name = &model.model.name;
+            writeln!(
+                out,
+                "Problem: the hand-written model {name} ({}) is not approved.",
+                model.location
+            )?;
+        }
+        let cards = cards::all(&self.scan, self.ledger).await?;
+        out.push_str(&cards::counts(&cards)?);
         for id in self.removed() {
             writeln!(
                 out,
@@ -152,47 +184,13 @@ impl<'a> View<'a> {
     fn approval_text(&self, now: &SpecNow, approved: bool) -> &'static str {
         if approved {
             "signed for the current statement"
-        } else if self.approvals.approved.contains(&now.spec.id) {
+        } else if !self.approvals.statements(&now.spec.id).is_empty() {
             "missing: an earlier statement was approved, not this one"
         } else if !self.signers.path.is_file() {
             "missing: there is no allowed-signers file to verify signatures with"
         } else {
             "missing"
         }
-    }
-
-    /// Tests by category, and how many cards nobody has reviewed. Only cards of
-    /// tests as they are written now count.
-    async fn test_counts(&self, out: &mut String) -> Result<()> {
-        let reviews = self.ledger.reviews().await?;
-        let mut latest: BTreeMap<String, &Dated<Test>> = BTreeMap::new();
-        for test in &self.tests {
-            latest.insert(test.row.subject(), test);
-        }
-        let mut categories: BTreeMap<&str, usize> = BTreeMap::new();
-        let (mut unreviewed, mut unexplained, mut uncategorised) = (0, 0, 0);
-        for (subject, test) in &latest {
-            match find_card(&reviews, SubjectKind::Test, subject, test.row.test) {
-                Some(card) => {
-                    *categories.entry(card.category.as_str()).or_default() += 1;
-                    unreviewed += usize::from(card.state == ReviewState::Unreviewed);
-                    unexplained += usize::from(card.explanation.is_none());
-                }
-                None => uncategorised += 1,
-            }
-        }
-        writeln!(out, "Recorded tests: {}", latest.len())?;
-        for (category, count) in categories {
-            writeln!(out, "    {category}: {count}")?;
-        }
-        if uncategorised > 0 {
-            writeln!(out, "    without a category: {uncategorised}")?;
-        }
-        writeln!(
-            out,
-            "    unreviewed: {unreviewed}, unexplained: {unexplained}"
-        )?;
-        Ok(())
     }
 
     pub async fn explain(&self, id: &str) -> Result<String> {
@@ -211,7 +209,9 @@ impl<'a> View<'a> {
                 "It was last seen on {} at {}.",
                 spec.item, spec.location
             )?;
-            if self.approvals.retired.iter().any(|r| r == id) {
+            let approved = self.approvals.statements(id);
+            let retired = |hash| self.approvals.retired.contains(hash);
+            if !approved.is_empty() && approved.iter().all(retired) {
                 writeln!(out, "Its retirement was signed.")?;
             }
         }
@@ -240,7 +240,7 @@ impl<'a> View<'a> {
             "Approval: {}.",
             self.approval_text(now, found.approved)
         )?;
-        for (evidence, state) in &found.evidence {
+        if let Some((evidence, state)) = &found.evidence {
             match state {
                 Ok(state) => writeln!(out, "Evidence, {evidence}: {state}.")?,
                 Err(reason) => writeln!(out, "Evidence, {evidence}: missing ({reason}).")?,
@@ -250,8 +250,45 @@ impl<'a> View<'a> {
                     .await?;
             }
         }
+        for model in &found.models {
+            writeln!(out, "It rests on {}.", self.model_text(model))?;
+        }
+        for (label, _) in &now.relies_on {
+            writeln!(out, "The statement gets its meaning from {label}.")?;
+        }
         writeln!(out, "\nStatement hash: {}", spec.statement)?;
         writeln!(out, "Code hash:      {}", spec.code)?;
+        self.cards_and_documents(out, &spec.id).await
+    }
+
+    /// The review card of everything that supports an item, and the documents of
+    /// its last check.
+    async fn cards_and_documents(&self, out: &mut String, id: &str) -> Result<()> {
+        writeln!(out, "\nSupported by:")?;
+        let entries = cards::all(&self.scan, self.ledger).await?;
+        for entry in &entries {
+            if !entry.subject.specs.iter().any(|s| s == id) {
+                continue;
+            }
+            let (kind, name) = (entry.subject.kind, &entry.subject.name);
+            writeln!(
+                out,
+                "    {kind} {name} ({}, {}): {}",
+                entry.category(),
+                entry.state(),
+                entry.explanation().unwrap_or("no explanation yet")
+            )?;
+        }
+        let checks = self.ledger.checks(id).await?;
+        if let Some(last) = checks.last() {
+            writeln!(
+                out,
+                "\nDocuments of the last check (`tv document HASH` prints one):"
+            )?;
+            for (name, hash) in &last.row.documents {
+                writeln!(out, "    {hash}  {name}")?;
+            }
+        }
         Ok(())
     }
 
@@ -291,12 +328,9 @@ impl<'a> View<'a> {
             let Some(text) = self.ledger.document_text(hash).await? else {
                 continue;
             };
-            let what = if documents::statement_id(&text) == Some(id) {
-                "the statement"
-            } else if documents::retirement_id(&text) == Some(id) {
-                "the retirement"
-            } else {
-                continue;
+            let what = match Signed::read(&text) {
+                Some(signed) if signed.subject() == id => format!("the {}", signed.kind()),
+                _ => continue,
             };
             let verb = if fact.signature_valid {
                 "signed"
@@ -308,17 +342,23 @@ impl<'a> View<'a> {
             events.push((row.approved_at.clone(), event));
         }
         for proof in self.ledger.proofs(id).await? {
-            let short = proof.row.1.document.to_string()[..12].to_owned();
-            events.push((proof.at, format!("proof {short} was stored")));
+            let row = &proof.row.1;
+            let short = &row.document.to_string()[..12];
+            let event = format!("proof {short} from {} was stored", row.location);
+            events.push((proof.at, event));
         }
         for check in self.ledger.checks(id).await? {
             let row = &check.row;
             let result = match row.result {
                 CheckResult::Passed => "passed",
                 CheckResult::Failed => "failed",
+                CheckResult::Unsupported => "could not handle it",
             };
             let mut event = format!("{} {} {result}", row.checker, row.checker_version);
-            if row.evidence == Evidence::KernelChecked {
+            if let CheckSubject::Harness(name) = &row.subject {
+                write!(event, ", harness {name}")?;
+            }
+            if row.evidence == Evidence::KernelChecked && row.result == CheckResult::Passed {
                 let axioms = match row.axioms.as_slice() {
                     [] => "no axioms".to_owned(),
                     axioms => format!("the axioms {}", axioms.join(", ")),
@@ -330,7 +370,6 @@ impl<'a> View<'a> {
             }
             events.push((check.at, event));
         }
-        let reviews = self.ledger.reviews().await?;
         for test in &self.tests {
             if test.row.link.as_ref().is_none_or(|l| l.spec_id != id) {
                 continue;
@@ -341,10 +380,7 @@ impl<'a> View<'a> {
                 TestResult::Failed => "failed",
                 TestResult::Ignored => "was ignored",
             };
-            let mut event = format!("{} test {} {result}", row.kind, row.name);
-            if let Some(card) = find_card(&reviews, SubjectKind::Test, &row.subject(), row.test) {
-                write!(event, " ({}, {})", card.category, card.state)?;
-            }
+            let event = format!("{} test {} {result}", row.kind, row.name);
             events.push((test.at.clone(), event));
         }
         events.sort();
@@ -357,15 +393,4 @@ impl<'a> View<'a> {
         }
         Ok(())
     }
-}
-
-fn find_card<'r>(
-    reviews: &'r [Review],
-    kind: SubjectKind,
-    subject: &str,
-    hash: ContentHash,
-) -> Option<&'r Review> {
-    reviews
-        .iter()
-        .find(|r| r.subject_kind == kind && r.subject == subject && r.subject_hash == hash)
 }

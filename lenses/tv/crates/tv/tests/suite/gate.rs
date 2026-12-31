@@ -212,11 +212,12 @@ fn a_removed_contract_fails_until_its_retirement_is_signed() {
 }
 
 #[test]
-fn proved_and_bounded_items_fail_while_their_checkers_are_stubs() {
+fn an_item_without_its_evidence_fails_at_every_tier() {
     for (tier, reason) in [
         ("T2", "no conformance or differential test"),
-        ("T3", "the Kani checker is a stub"),
-        ("T4", "the Lean kernel checker is a stub"),
+        // Without the pinned tools nothing can be proved, and the gate says so.
+        ("T3", "there is no lenses/tv/toolchain above the workspace"),
+        ("T4", "there is no lenses/tv/toolchain above the workspace"),
         ("T0", "names no evidence that this gate can check"),
         ("D", "no checker gives design-checked evidence yet"),
     ] {

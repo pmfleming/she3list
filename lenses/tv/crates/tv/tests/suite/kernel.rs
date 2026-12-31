@@ -11,9 +11,9 @@ use tv::checker::{Checker, Outcome, Request, Run};
 use tv::gate;
 use tv::scan::Scan;
 use tv::workspace::Workspace;
-use tv_ledger::hashing::toolchain_hash;
+use tv_ledger::hashing::{statement_hash, toolchain_hash};
 use tv_ledger::{Check, CheckResult, CheckSubject, DocumentKind, Ledger, Proof};
-use tv_policy::{Evidence, Hashes, RerunResult};
+use tv_policy::{Evidence, Hashes, RerunResult, TrustedModel};
 
 const LIB: &str = r#"
 #[tv_contract::contract(
@@ -41,6 +41,7 @@ enum Behaviour {
 struct StandIn {
     behaviour: Behaviour,
     toolchain: &'static str,
+    models: Vec<TrustedModel>,
     /// Whether the last request came with a proof.
     saw_proof: Rc<Cell<bool>>,
 }
@@ -54,7 +55,7 @@ impl Checker for StandIn {
         &Evidence::ALL
     }
 
-    fn toolchain(&self, _: &Workspace) -> Result<String> {
+    fn toolchain(&self, _: &Workspace, _: &Scan) -> Result<String> {
         Ok(self.toolchain.to_owned())
     }
 
@@ -77,7 +78,11 @@ impl Checker for StandIn {
             let result = if kernel && request.proof.as_deref() != Some(PROOF) {
                 RerunResult::Failed("the proof does not check".to_owned())
             } else {
-                RerunResult::Passed { hashes, axioms }
+                RerunResult::Passed {
+                    hashes,
+                    axioms,
+                    models: self.models.clone(),
+                }
             };
             run.outcomes.push(Outcome {
                 id: request.id.clone(),
@@ -108,6 +113,10 @@ impl Proved {
     }
 
     async fn store(&self, proof: &[u8], axioms: &[&str]) -> Result<()> {
+        self.store_as(proof, axioms, CheckResult::Passed).await
+    }
+
+    async fn store_as(&self, proof: &[u8], axioms: &[&str], result: CheckResult) -> Result<()> {
         let scan = Scan::of(&Workspace::load(&self.fixture.path("ws"))?)?;
         let ledger = self.ledger().await?;
         let spec = &scan.specs[0].spec;
@@ -122,73 +131,41 @@ impl Proved {
                 spec_id: spec.id.clone(),
                 hashes,
                 document,
+                location: "proofs/Demo/Proof.lean".into(),
             })
             .await?;
-        // The two test-based kinds of evidence come from the test table.
-        self.store_tests(&ledger, &hashes, &spec.id).await?;
-        for evidence in [Evidence::BoundedChecked, Evidence::KernelChecked] {
-            let kernel = evidence == Evidence::KernelChecked;
-            ledger
-                .record_check(&Check {
-                    spec_id: spec.id.clone(),
-                    evidence,
-                    subject: if kernel {
-                        CheckSubject::Proof(proof)
-                    } else {
-                        CheckSubject::Harness("one".into())
-                    },
-                    checker: "stand-in".into(),
-                    checker_version: "1".into(),
-                    hashes,
-                    result: CheckResult::Passed,
-                    axioms: if kernel {
-                        axioms.iter().map(|a| (*a).to_owned()).collect()
-                    } else {
-                        vec![]
-                    },
-                    detail: String::new(),
-                    document: None,
-                })
-                .await?;
-        }
-        Ok(())
-    }
-
-    async fn store_tests(&self, ledger: &Ledger, hashes: &Hashes, id: &str) -> Result<()> {
-        use tv_ledger::{CategorySource, Test, TestLink, TestResult};
-        use tv_policy::{Category, TestKind};
-        let scan = Scan::of(&Workspace::load(&self.fixture.path("ws"))?)?;
-        let log = ledger.put_document(DocumentKind::TestLog, b"").await?;
-        let rows: Vec<_> = scan
-            .tests
-            .iter()
-            .map(|((package, target, name), now)| {
-                let test = Test {
-                    package: package.clone(),
-                    target: target.clone(),
-                    name: name.clone(),
-                    kind: TestKind::Conformance,
-                    link: Some(TestLink {
-                        spec_id: id.to_owned(),
-                        statement: hashes.statement,
-                        code: hashes.code,
-                    }),
-                    toolchain: hashes.toolchain,
-                    test: now.hash,
-                    result: TestResult::Passed,
-                    log,
-                };
-                (test, Category::Conformance, CategorySource::Declared)
+        ledger
+            .record_check(&Check {
+                spec_id: spec.id.clone(),
+                evidence: Evidence::KernelChecked,
+                subject: CheckSubject::Proof(proof),
+                checker: "stand-in".into(),
+                checker_version: "1".into(),
+                hashes,
+                result,
+                axioms: axioms.iter().map(|a| (*a).to_owned()).collect(),
+                models: vec![],
+                detail: String::new(),
+                documents: vec![],
             })
-            .collect();
-        ledger.record_tests(&rows).await
+            .await
     }
 
     async fn gate(&self, behaviour: Behaviour, toolchain: &'static str) -> Result<(String, bool)> {
+        self.gate_with(behaviour, toolchain, vec![]).await
+    }
+
+    async fn gate_with(
+        &self,
+        behaviour: Behaviour,
+        toolchain: &'static str,
+        models: Vec<TrustedModel>,
+    ) -> Result<(String, bool)> {
         let saw_proof = Rc::new(Cell::new(false));
         let checkers: Vec<Box<dyn Checker>> = vec![Box::new(StandIn {
             behaviour,
             toolchain,
+            models,
             saw_proof: Rc::clone(&saw_proof),
         })];
         let workspace = Workspace::load(&self.fixture.path("ws"))?;
@@ -204,25 +181,11 @@ impl Proved {
     }
 }
 
-/// The conformance test that T2 to T4 need.
-const TEST: &str = r#"
-#[tv_contract::verifies("demo.one", kind = conformance)]
-#[test]
-fn agrees() { assert_eq!(demo::one(), 1); }
-"#;
-
-async fn proved() -> Result<Proved> {
-    let proved = Proved::new().await?;
-    proved.fixture.write("ws/tests/model.rs", TEST);
-    proved.store(PROOF, &["propext"]).await?;
-    Ok(proved)
-}
-
 #[tokio::test]
 async fn a_current_proof_passes_and_every_weakness_fails() -> Result<()> {
-    let proved = proved().await?;
+    let proved = Proved::new().await?;
     let (text, saw_proof) = proved.gate(Behaviour::Honest, "tools 1").await?;
-    assert_eq!(text, "");
+    assert_eq!(text, "", "no test is needed below a proof");
     assert!(saw_proof, "the checker gets the stored proof");
 
     for (behaviour, toolchain, reason) in [
@@ -248,7 +211,7 @@ async fn a_current_proof_passes_and_every_weakness_fails() -> Result<()> {
 
 #[tokio::test]
 async fn a_stored_pass_does_not_replace_the_kernel() -> Result<()> {
-    let proved = proved().await?;
+    let proved = Proved::new().await?;
     // A newer proof of the same version that the ledger calls passed.
     proved
         .store(b"theorem one_spec : one = 1 := sorry", &["propext"])
@@ -260,7 +223,7 @@ async fn a_stored_pass_does_not_replace_the_kernel() -> Result<()> {
 
 #[tokio::test]
 async fn a_recorded_extra_axiom_fails() -> Result<()> {
-    let proved = proved().await?;
+    let proved = Proved::new().await?;
     proved
         .store(PROOF, &["propext", "Lean.ofReduceBool"])
         .await?;
@@ -271,7 +234,7 @@ async fn a_recorded_extra_axiom_fails() -> Result<()> {
 
 #[tokio::test]
 async fn changed_code_leaves_the_proof_stale() -> Result<()> {
-    let proved = proved().await?;
+    let proved = Proved::new().await?;
     proved.fixture.edit("{ 1 }", "{ 2 - 1 }");
     let (text, saw_proof) = proved.gate(Behaviour::Honest, "tools 1").await?;
     assert!(
@@ -281,6 +244,45 @@ async fn changed_code_leaves_the_proof_stale() -> Result<()> {
     assert!(
         !saw_proof,
         "a proof of older code is not offered to the checker"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_attempt_counts_until_a_good_proof_replaces_it() -> Result<()> {
+    let proved = Proved::new().await?;
+    let bad = b"theorem one_spec : one = 1 := sorry";
+    proved.store_as(bad, &[], CheckResult::Failed).await?;
+    let (text, _) = proved.gate(Behaviour::Honest, "tools 1").await?;
+    assert!(text.contains("kernel-checked evidence is failed"), "{text}");
+
+    // An answer that is none is not a refutation, and not a pass either.
+    proved.store_as(bad, &[], CheckResult::Unsupported).await?;
+    let (text, _) = proved.gate(Behaviour::Honest, "tools 1").await?;
+    assert!(
+        text.contains("kernel-checked evidence is missing"),
+        "{text}"
+    );
+
+    proved.store(PROOF, &["propext"]).await?;
+    let (text, _) = proved.gate(Behaviour::Honest, "tools 1").await?;
+    assert_eq!(text, "");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unsigned_model_behind_a_proof_fails() -> Result<()> {
+    let proved = Proved::new().await?;
+    let model = TrustedModel {
+        name: "alloc.vec.Vec.pop".into(),
+        hash: statement_hash("def x := 1"),
+    };
+    let (text, _) = proved
+        .gate_with(Behaviour::Honest, "tools 1", vec![model])
+        .await?;
+    assert!(
+        text.contains("rests on the hand-written model alloc.vec.Vec.pop"),
+        "{text}"
     );
     Ok(())
 }

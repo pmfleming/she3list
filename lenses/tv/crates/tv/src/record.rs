@@ -19,20 +19,20 @@ pub struct Summary {
 }
 
 /// What is known about a test apart from its result.
-struct Card {
-    kind: TestKind,
-    category: Category,
-    source: CategorySource,
-    hash: ContentHash,
-    specs: Vec<String>,
+pub struct Card {
+    pub kind: TestKind,
+    pub category: Category,
+    pub source: CategorySource,
+    pub hash: ContentHash,
+    pub specs: Vec<String>,
 }
 
-fn card(scan: &Scan, key: &TestKey) -> Card {
+pub fn card(scan: &Scan, key: &TestKey) -> Card {
     let (package, target, name) = key;
     if let Some(now) = scan.tests.get(key) {
         let (category, source) = match now.category {
             Some(category) => (category, CategorySource::Declared),
-            None => (categorise(name, now.kind), CategorySource::Rule),
+            None => (categorise(name, Some(now.kind)), CategorySource::Rule),
         };
         return Card {
             kind: now.kind,
@@ -68,7 +68,7 @@ fn card(scan: &Scan, key: &TestKey) -> Card {
         .unwrap_or_else(|| tv_ledger::hashing::content_hash(name.as_bytes()));
     Card {
         kind,
-        category: categorise(name, kind),
+        category: categorise(name, Some(kind)),
         source: CategorySource::Rule,
         hash,
         specs: Vec::new(),
@@ -82,7 +82,7 @@ pub async fn run(workspace: &Workspace, ledger: &Ledger) -> Result<Summary> {
         "the scan has problems, so no result can be trusted:\n{}",
         scan.problems.join("\n")
     );
-    let toolchain_document = CargoTests.toolchain(workspace)?;
+    let toolchain_document = CargoTests.toolchain(workspace, &scan)?;
     let TestRun {
         results,
         log,

@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use anyhow::{Context, Result};
 use tv_ledger::hashing;
-use tv_policy::documents::{self, CodePart};
+use tv_policy::documents::{self, Part};
 
 use crate::source::{Piece, Source, Subject, read_include};
 use crate::tokens::Summary;
@@ -29,7 +29,7 @@ pub struct Closure<'a> {
     /// The first piece of the target itself.
     own: usize,
     own_len: usize,
-    build_scripts: Vec<CodePart>,
+    build_scripts: Vec<Part>,
     packages: Vec<String>,
 }
 
@@ -69,7 +69,7 @@ impl<'a> Closure<'a> {
             {
                 let bytes = std::fs::read(&script.source)
                     .with_context(|| format!("cannot read {}", script.source.display()))?;
-                build_scripts.push(CodePart {
+                build_scripts.push(Part {
                     label: format!("build script of {}", package.name),
                     digest: hashing::digest(&bytes),
                 });
@@ -85,8 +85,14 @@ impl<'a> Closure<'a> {
         })
     }
 
-    /// The code document of one item.
-    pub fn document(&self, item: &str, subject: &Subject) -> Result<String> {
+    /// The code document of one item. `mentioned` are the names that its claim
+    /// speaks about: a statement about two functions depends on both.
+    pub fn document(
+        &self,
+        item: &str,
+        subject: &Subject,
+        mentioned: &BTreeSet<String>,
+    ) -> Result<String> {
         let own = self.own..self.own + self.own_len;
         let mut queue: Vec<usize> = match subject {
             Subject::Piece(index) => vec![self.own + index],
@@ -94,18 +100,21 @@ impl<'a> Closure<'a> {
                 .filter(|i| self.pieces[*i].module.starts_with(path))
                 .collect(),
         };
+        queue.extend(self.named(mentioned));
+        queue.sort_unstable();
+        queue.dedup();
         let mut reached: BTreeSet<usize> = queue.iter().copied().collect();
         let mut parts = self.build_scripts.clone();
         while let Some(index) = queue.pop() {
             let piece = self.pieces[index];
-            parts.push(CodePart {
+            parts.push(Part {
                 label: piece.label.clone(),
                 digest: piece.summary.digest(),
             });
             let mut names = piece.summary.names.clone();
             for include in &piece.summary.includes {
                 let (path, bytes, is_source) = read_include(piece, include)?;
-                parts.push(CodePart {
+                parts.push(Part {
                     label: format!("file {path} included by {}", piece.label),
                     digest: hashing::digest(&bytes),
                 });
@@ -118,11 +127,7 @@ impl<'a> Closure<'a> {
                     names.extend(Summary::of(tokens).names);
                 }
             }
-            let mentioned = names
-                .iter()
-                .filter_map(|name| self.by_name.get(name.as_str()))
-                .flatten()
-                .copied();
+            let mentioned = self.named(&names);
             let headers = (0..self.pieces.len()).filter(|i| {
                 let header = self.pieces[*i];
                 header.header
@@ -136,6 +141,35 @@ impl<'a> Closure<'a> {
             }
         }
         Ok(documents::code(item, &parts, &self.packages))
+    }
+
+    /// The pieces that any of the names may use.
+    fn named(&self, names: &BTreeSet<String>) -> impl Iterator<Item = usize> {
+        names
+            .iter()
+            .filter_map(|name| self.by_name.get(name.as_str()))
+            .flatten()
+            .copied()
+    }
+
+    /// Everything that only Kani compiles and that these harnesses use, the
+    /// harnesses included, with the names all of it mentions. The indices count
+    /// from the start of the target.
+    pub fn harness_code(&self, harnesses: &[usize]) -> (Vec<&'a Piece>, BTreeSet<String>) {
+        let mut queue: Vec<usize> = harnesses.iter().map(|i| self.own + i).collect();
+        let mut reached: BTreeSet<usize> = queue.iter().copied().collect();
+        let mut names = BTreeSet::new();
+        while let Some(index) = queue.pop() {
+            let piece = self.pieces[index];
+            for next in self.named(&piece.summary.names) {
+                if self.pieces[next].kani.is_some() && reached.insert(next) {
+                    queue.push(next);
+                }
+            }
+            names.extend(piece.summary.names.iter().cloned());
+        }
+        let pieces = reached.into_iter().map(|i| self.pieces[i]).collect();
+        (pieces, names)
     }
 
     /// Labels start with the crate's name after the kind.

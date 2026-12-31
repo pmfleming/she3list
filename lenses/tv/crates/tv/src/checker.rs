@@ -4,11 +4,16 @@
 //! evidence needs exactly one checker; the gate fails for items whose evidence
 //! has none.
 
-use anyhow::{Result, bail};
+use std::rc::Rc;
+
+use anyhow::Result;
 use tv_policy::{Evidence, Hashes, RerunResult};
 
 use crate::cargo_tests::CargoTests;
+use crate::kani::KaniBounded;
+use crate::lean::LeanKernel;
 use crate::scan::Scan;
+use crate::tools::Tools;
 use crate::workspace::Workspace;
 
 /// One item to check, exactly as the code states it now.
@@ -48,60 +53,25 @@ pub trait Checker {
     /// The toolchain document: every tool version and setting that could
     /// change a result. Its hash is the toolchain hash. An error means that the
     /// checker cannot run here.
-    fn toolchain(&self, workspace: &Workspace) -> Result<String>;
+    fn toolchain(&self, workspace: &Workspace, scan: &Scan) -> Result<String>;
 
     /// Runs the check from the current source. It never reads a stored result.
+    ///
+    /// The gate calls this also without requests, because a run can find
+    /// problems that belong to no item, such as a failing test.
     fn check(&self, workspace: &Workspace, scan: &Scan, requests: &[Request]) -> Result<Run>;
 }
 
-/// STUB: the Lean kernel check of T4 items. The interface that will fill it is
-/// in README.md, under "Checker commands".
-pub struct LeanKernel;
-
-/// STUB: the Kani bounded check of T3 items. The interface that will fill it is
-/// in README.md, under "Checker commands".
-pub struct KaniBounded;
-
-impl Checker for LeanKernel {
-    fn name(&self) -> &'static str {
-        "lean-kernel"
-    }
-
-    fn provides(&self) -> &'static [Evidence] {
-        &[Evidence::KernelChecked]
-    }
-
-    fn toolchain(&self, _: &Workspace) -> Result<String> {
-        bail!("the Lean kernel checker is a stub")
-    }
-
-    fn check(&self, _: &Workspace, _: &Scan, _: &[Request]) -> Result<Run> {
-        bail!("the Lean kernel checker is a stub")
-    }
-}
-
-impl Checker for KaniBounded {
-    fn name(&self) -> &'static str {
-        "kani"
-    }
-
-    fn provides(&self) -> &'static [Evidence] {
-        &[Evidence::BoundedChecked]
-    }
-
-    fn toolchain(&self, _: &Workspace) -> Result<String> {
-        bail!("the Kani checker is a stub")
-    }
-
-    fn check(&self, _: &Workspace, _: &Scan, _: &[Request]) -> Result<Run> {
-        bail!("the Kani checker is a stub")
-    }
-}
-
-pub fn all() -> Vec<Box<dyn Checker>> {
+/// Every checker. The proof tools are built from the pinned flake when an item
+/// first needs them.
+pub fn all(tools: &Rc<Tools>) -> Vec<Box<dyn Checker>> {
     vec![
         Box::new(CargoTests),
-        Box::new(KaniBounded),
-        Box::new(LeanKernel),
+        Box::new(KaniBounded {
+            tools: Rc::clone(tools),
+        }),
+        Box::new(LeanKernel {
+            tools: Rc::clone(tools),
+        }),
     ]
 }

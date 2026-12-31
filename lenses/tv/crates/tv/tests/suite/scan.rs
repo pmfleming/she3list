@@ -228,15 +228,13 @@ fn every_test_is_recorded_with_a_category() {
         "demo.double: tested",
         "tested: current",
         "signed for the current statement",
-        "Recorded tests: 7",
+        "Tests: 7; 7 unreviewed, 0 flagged, 7 without an explanation",
         "behaviour: 5",
         "panic_freedom: 1",
         "round_trip: 1",
-        "unreviewed: 7",
     ] {
         assert!(text.contains(line), "no {line:?} in:\n{text}");
     }
-    assert!(!text.contains("without a category"), "{text}");
 }
 
 #[test]
@@ -249,7 +247,8 @@ fn explain_tells_the_whole_story() {
         "It claims T1 Tested: tests that name it pass.",
         "The ledger supports: tested.",
         "owner signed the statement",
-        "unit test tests::doubles passed (behaviour, unreviewed)",
+        "unit test tests::doubles passed",
+        "test demo lib tests::doubles (behaviour, unreviewed): no explanation yet",
     ] {
         assert!(text.contains(part), "no {part:?} in:\n{text}");
     }
@@ -264,7 +263,7 @@ fn a_statement_hash_can_be_checked_by_hand() {
     let now = scan.spec("demo.double").expect("spec");
     assert_eq!(
         now.statement_document,
-        "she3list-tv statement v1\nid: demo.double\nitem: demo::double\ntier: T1\n\
+        "she3list-tv statement v2\nid: demo.double\nitem: demo::double\ntier: T1\n\
          promise: Doubling a small number gives twice the number.\nstatement:\n\
          ∀ x, x < 128 → double x = 2 * x"
     );

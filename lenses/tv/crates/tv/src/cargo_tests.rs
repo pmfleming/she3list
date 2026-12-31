@@ -340,7 +340,7 @@ impl Checker for CargoTests {
         &[Evidence::Tested, Evidence::ModelTested]
     }
 
-    fn toolchain(&self, workspace: &Workspace) -> Result<String> {
+    fn toolchain(&self, workspace: &Workspace, _: &Scan) -> Result<String> {
         let mut entries = vec![
             (
                 "rustc".to_owned(),
@@ -433,6 +433,7 @@ fn linked_result(
     RerunResult::Passed {
         hashes: request.hashes,
         axioms: Vec::new(),
+        models: Vec::new(),
     }
 }
 

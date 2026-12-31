@@ -5,11 +5,13 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use tv_ledger::Ledger;
-use tv_policy::{Evidence, Hashes, Rerun, RerunResult, Tier, gate as rules, required_evidence};
+use tv_policy::{
+    Evidence, Hashes, Rerun, RerunResult, Tier, approved, gate as rules, required_evidence,
+};
 
 use crate::approval::Signers;
 use crate::checker::{Checker, Request};
-use crate::evidence::{Approvals, Toolchains, records};
+use crate::evidence::{Approvals, Toolchains, proof_in_force, records};
 use crate::scan::Scan;
 use crate::workspace::Workspace;
 
@@ -61,7 +63,18 @@ pub async fn run(
         ));
     }
 
-    let toolchains = Toolchains::of(checkers, workspace);
+    for now in &scan.models {
+        if !approved(now.model.hash, &approvals.facts) {
+            let name = &now.model.name;
+            problems.push(format!(
+                "the hand-written model {name} ({}) has no valid signed approval for its current \
+                 text; read it and sign it with `tv approve --model {name}`",
+                now.location
+            ));
+        }
+    }
+
+    let toolchains = Toolchains::of(checkers, workspace, &scan);
     let requests = requests(ledger, &scan, &toolchains).await?;
     let mut results: HashMap<(String, Evidence), RerunResult> = HashMap::new();
     for checker in checkers {
@@ -70,9 +83,6 @@ pub async fn run(
             .filter(|r| checker.provides().contains(&r.evidence))
             .cloned()
             .collect();
-        if mine.is_empty() {
-            continue;
-        }
         match checker.check(workspace, &scan, &mine) {
             Ok(run) => {
                 problems.extend(run.problems);
@@ -98,8 +108,8 @@ pub async fn run(
     for now in &scan.specs {
         let id = &now.spec.id;
         let reruns: Vec<Rerun> = required_evidence(now.spec.tier)
-            .iter()
-            .map(|&evidence| {
+            .into_iter()
+            .map(|evidence| {
                 let expected: Result<Hashes, String> = toolchains.hashes(now, evidence);
                 let result = match (&expected, results.remove(&(id.clone(), evidence))) {
                     (Err(reason), _) => RerunResult::NotChecked(reason.clone()),
@@ -136,16 +146,17 @@ pub async fn run(
 async fn requests(ledger: &Ledger, scan: &Scan, toolchains: &Toolchains) -> Result<Vec<Request>> {
     let mut requests = Vec::new();
     for now in &scan.specs {
-        for &evidence in required_evidence(now.spec.tier) {
+        if let Some(evidence) = required_evidence(now.spec.tier) {
             let Ok(hashes) = toolchains.hashes(now, evidence) else {
                 continue;
             };
             let mut proof = None;
             if evidence == Evidence::KernelChecked {
-                // The newest proof of exactly this version.
+                // The proof must come from the ledger, so that what is checked
+                // again is what was recorded.
                 let proofs = ledger.proofs(&now.spec.id).await?;
-                if let Some(row) = proofs.iter().rev().find(|p| p.row.1.hashes == hashes) {
-                    let document = ledger.document(row.row.1.document).await?;
+                if let Some((_, row)) = proof_in_force(&proofs, &hashes) {
+                    let document = ledger.document(row.document).await?;
                     proof = document.map(|d| d.content);
                 }
             }

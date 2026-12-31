@@ -298,6 +298,12 @@ impl Workspace {
         self.packages.iter().filter(|p| p.member)
     }
 
+    pub fn package(&self, name: &str) -> Result<&Package> {
+        self.members()
+            .find(|p| p.name == name)
+            .with_context(|| format!("there is no package {name} in the workspace"))
+    }
+
     /// What `package` is built from: the indices of its local packages, itself
     /// included, and one line for every package, local or not.
     pub fn build_closure(&self, package: &Package) -> (Vec<usize>, Vec<String>) {

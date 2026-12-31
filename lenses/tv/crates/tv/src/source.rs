@@ -11,7 +11,7 @@ use syn::visit::{self, Visit};
 use syn::{Attribute, Item, Meta};
 use tv_contract_syntax::{Contract, Verifies};
 use tv_ledger::hashing;
-use tv_policy::{ContentHash, Digest, TestKind};
+use tv_policy::{Category, ContentHash, Digest, TestKind};
 
 use crate::tokens::{Include, Summary, last_segment, plain};
 use crate::workspace::{Target, TargetKind};
@@ -29,6 +29,8 @@ pub struct Piece {
     pub file: PathBuf,
     /// The attributes of a module, which hold for everything inside it.
     pub header: bool,
+    /// For code that only Kani compiles: its text, laid out in a standard way.
+    pub kani: Option<String>,
 }
 
 /// What a contract is attached to.
@@ -57,12 +59,25 @@ pub struct FoundTest {
     pub hash: ContentHash,
 }
 
+/// A Kani harness: a claim about the code, written as code.
+pub struct FoundHarness {
+    /// The name Kani prints.
+    pub name: String,
+    /// The specifications it checks.
+    pub specs: Vec<String>,
+    pub category: Option<Category>,
+    /// The piece with this index holds it.
+    pub piece: usize,
+    pub hash: ContentHash,
+}
+
 /// Everything found in one target.
 #[derive(Default)]
 pub struct Source {
     pub pieces: Vec<Piece>,
     pub contracts: Vec<FoundContract>,
     pub tests: Vec<FoundTest>,
+    pub harnesses: Vec<FoundHarness>,
     /// Anything that could hide a contract or a dependency from the scanner.
     pub problems: Vec<String>,
     files: Vec<Digest>,
@@ -81,6 +96,7 @@ impl Source {
             path: Vec::new(),
             modules: 0,
             test_depth: 0,
+            kani_depth: 0,
             file: PathBuf::new(),
             directory: PathBuf::new(),
             holder: None,
@@ -120,6 +136,8 @@ struct Reader {
     modules: usize,
     /// Above zero inside `#[cfg(test)]`.
     test_depth: usize,
+    /// Above zero inside `#[cfg(kani)]`.
+    kani_depth: usize,
     file: PathBuf,
     /// Where the files of child modules are.
     directory: PathBuf,
@@ -130,9 +148,12 @@ struct Reader {
     marks_read: usize,
 }
 
-fn is_test_only(attributes: &[Attribute]) -> bool {
+/// Whether the attributes hold `#[cfg(condition)]`.
+fn is_only_for(condition: &str, attributes: &[Attribute]) -> bool {
     attributes.iter().any(|a| match &a.meta {
-        Meta::List(list) => list.path.is_ident("cfg") && list.tokens.to_string().trim() == "test",
+        Meta::List(list) => {
+            list.path.is_ident("cfg") && list.tokens.to_string().trim() == condition
+        }
         _ => false,
     })
 }
@@ -144,6 +165,26 @@ fn segment(attribute: &Attribute) -> String {
         .last()
         .map(|s| plain(&s.ident))
         .unwrap_or_default()
+}
+
+/// `#[kani::proof]` and `#[kani::proof_for_contract(...)]`.
+fn is_harness_attribute(attribute: &Attribute) -> bool {
+    let path: Vec<String> = attribute
+        .path()
+        .segments
+        .iter()
+        .map(|s| plain(&s.ident))
+        .collect();
+    matches!(path.as_slice(), [krate, name] if krate == "kani" && name.starts_with("proof"))
+}
+
+/// The text of a piece as a person signs it: comments are gone, and the layout
+/// does not depend on how the source was typed.
+fn standard_text(tokens: &TokenStream) -> String {
+    match syn::parse2::<syn::File>(tokens.clone()) {
+        Ok(file) => prettyplease::unparse(&file),
+        Err(_) => tokens.to_string(),
+    }
 }
 
 fn is_test_attribute(name: &str) -> bool {
@@ -280,6 +321,7 @@ impl Reader {
         if !self.product || self.test_depth > 0 {
             return None;
         }
+        let kani = (self.kani_depth > 0).then(|| standard_text(&tokens));
         self.source.pieces.push(Piece {
             label,
             module: self.path[..self.modules].to_vec(),
@@ -287,6 +329,7 @@ impl Reader {
             summary: Summary::of(tokens),
             file: self.file.clone(),
             header: false,
+            kani,
         });
         Some(self.source.pieces.len() - 1)
     }
@@ -329,13 +372,35 @@ impl Reader {
 
         let line = tokens.span().start().line;
         let is_test = attributes.iter().any(|a| is_test_attribute(&segment(a)));
+        let is_harness = attributes.iter().any(is_harness_attribute);
         let mut links = Vec::new();
         for attribute in attributes.iter().filter(|a| segment(a) == "verifies") {
             match attribute.parse_args::<Verifies>() {
-                Ok(link) if is_test => links.push(link),
-                Ok(_) => self.problem(line, &format!("{item} has `verifies` but is not a test")),
+                Ok(link) if is_test || is_harness => links.push(link),
+                Ok(_) => self.problem(
+                    line,
+                    &format!("{item} has `verifies` but is not a test or a harness"),
+                ),
                 Err(error) => self.problem(line, &format!("`verifies` is not valid: {error}")),
             }
+        }
+        if is_harness {
+            let Some(piece) = subject else {
+                return self.problem(line, &format!("{item} is a harness on test code"));
+            };
+            // Also outside `#[cfg(kani)]`, what a harness says is a claim.
+            self.source.pieces[piece]
+                .kani
+                .get_or_insert_with(|| standard_text(&tokens));
+            let name = self.path.iter().map(String::as_str).chain([name]);
+            self.source.harnesses.push(FoundHarness {
+                name: name.collect::<Vec<_>>().join("::"),
+                category: links.iter().find_map(|l| l.category),
+                specs: links.into_iter().map(|l| l.id).collect(),
+                piece,
+                hash: ContentHash(Summary::of(tokens).digest()),
+            });
+            return;
         }
         if is_test {
             let property = attributes
@@ -367,8 +432,10 @@ impl Reader {
         subject.push(name.clone());
         self.contracts(&module.attrs, &item, Some(&Subject::Module(subject)));
 
-        let depth = usize::from(is_test_only(&module.attrs));
+        let depth = usize::from(is_only_for("test", &module.attrs));
+        let kani_depth = usize::from(is_only_for("kani", &module.attrs));
         self.test_depth += depth;
+        self.kani_depth += kani_depth;
         self.path.push(name.clone());
         let outer_modules = std::mem::replace(&mut self.modules, self.path.len());
         let mut header = TokenStream::new();
@@ -401,6 +468,7 @@ impl Reader {
         self.modules = outer_modules;
         self.path.pop();
         self.test_depth -= depth;
+        self.kani_depth -= kani_depth;
     }
 
     fn module_file(&mut self, module: &syn::ItemMod, name: &str, explicit: Option<String>) {
@@ -664,10 +732,13 @@ impl<'ast> Visit<'ast> for Reader {
             Item::Use(i) => &i.attrs,
             _ => &[],
         };
-        let depth = usize::from(is_test_only(attributes));
+        let depth = usize::from(is_only_for("test", attributes));
+        let kani_depth = usize::from(is_only_for("kani", attributes));
         self.test_depth += depth;
+        self.kani_depth += kani_depth;
         self.visit_product_item(item);
         self.test_depth -= depth;
+        self.kani_depth -= kani_depth;
     }
 
     fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
