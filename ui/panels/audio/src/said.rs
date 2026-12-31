@@ -102,6 +102,14 @@ impl Voice<'_> {
         }
     }
 
+    /// What a program hears. Its microphone may have no row, and then nobody knows.
+    pub fn heard_by(&self, thing: &Thing) -> Hears {
+        match self.model.hears(thing) {
+            None if thing.told.hears.is_some() => Hears::Maybe,
+            microphone => self.hears(microphone),
+        }
+    }
+
     // ---- What a thing does ----
 
     /// The sentence about the chosen thing.
@@ -250,16 +258,14 @@ impl Voice<'_> {
         }
         if thing.told.listens {
             let first = parts.is_empty();
-            parts.push(
-                self.say(match (self.hears(self.model.hears(thing)), first) {
-                    (Hears::You, true) => "Hears you",
-                    (Hears::You, false) => "hears you",
-                    (Hears::Maybe, true) => "May hear you",
-                    (Hears::Maybe, false) => "may hear you",
-                    (Hears::Nothing, true) => "Listens, hears nothing",
-                    (Hears::Nothing, false) => "hears nothing",
-                }),
-            );
+            parts.push(self.say(match (self.heard_by(thing), first) {
+                (Hears::You, true) => "Hears you",
+                (Hears::You, false) => "hears you",
+                (Hears::Maybe, true) => "May hear you",
+                (Hears::Maybe, false) => "may hear you",
+                (Hears::Nothing, true) => "Listens, hears nothing",
+                (Hears::Nothing, false) => "hears nothing",
+            }));
         }
         if parts.is_empty() {
             parts.push(self.say("Neither plays nor listens"));
@@ -720,6 +726,9 @@ impl Voice<'_> {
             if at != Some(chosen.id) {
                 return match at {
                     Some(at) => self.fill("{} listens to {}", &[&name, &self.name(at)]),
+                    None if self.heard_by(thing) == Hears::Maybe => {
+                        self.fill("{} may hear you", &[&name])
+                    }
                     None => self.fill("{} has no microphone", &[&name]),
                 };
             }

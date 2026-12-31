@@ -620,6 +620,45 @@ fn nothing_shows_a_microphone_as_shut_while_it_opens() {
     });
 }
 
+/// A program that listens to a microphone without a row is not said to hear nothing.
+#[test]
+fn a_listener_may_be_heard_by_a_microphone_that_is_not_listed() {
+    for key in ["k".repeat(1001), "gone".into()] {
+        let mut desk = Desk::open();
+        desk.change(|it| {
+            let mut mic = it.of("mic").clone();
+            (mic.key, mic.muted) = (letters(&key), Some(false));
+            if key.len() > 1000 {
+                it.things.push(mic);
+            }
+            let burrow = it.of("burrow");
+            (burrow.listens, burrow.plays) = (true, false);
+            burrow.hears = Some(letters(&key));
+        });
+        desk.choose("Burrow");
+        assert_eq!(desk.says(), "May hear you");
+        desk.look(|view| {
+            let audio = view.panel();
+            let caption = audio.scene_of(audio.model.this().unwrap()).caption;
+            assert_eq!(caption[0].1, "May hear you");
+        });
+        desk.choose(MIC)
+            .keys("right")
+            .pull(PLAYS, seat(1, 0), seat(1, 0), false);
+        let burrow = desk.look(|it| {
+            let id = it.panel().model.look.unwrap();
+            it.panel().voice().beside(id)
+        });
+        assert_eq!(burrow, "Burrow may hear you");
+        let note = desk.look(|view| {
+            let audio = view.panel();
+            let places = audio.scene_of(audio.model.this().unwrap()).column;
+            places[0].seat.note.clone().unwrap().1
+        });
+        assert_eq!(&note[..], "May hear you");
+    }
+}
+
 /// The setting is one of the panel. The daemon hears nothing of it.
 #[test]
 fn empty_sockets_are_listed_if_the_owner_wants_them() {

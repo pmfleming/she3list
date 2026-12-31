@@ -44,6 +44,16 @@ fn copy_key(text: &Option<Text>) -> Option<Text> {
     }
 }
 
+/// The same where it matters that there was one: what is left of one that is too long
+/// belongs to nothing that is kept.
+fn cut_key(key: &Text) -> Text {
+    if key.len() > LONGEST_KEY {
+        short_copy(key)
+    } else {
+        copy(key)
+    }
+}
+
 /// Is this the key that is meant, if one is?
 fn is_key(meant: &Option<Text>, key: &Text) -> bool {
     match meant {
@@ -70,15 +80,13 @@ fn copy_told(told: &Told) -> Told {
         paused: told.paused,
         listens: told.listens,
         at: copy_key(&told.at),
-        hears: copy_key(&told.hears),
+        hears: match &told.hears {
+            Some(key) => Some(cut_key(key)),
+            None => None,
+        },
         goal: match &told.goal {
             Some(goal) => Some(crate::seam::Goal {
-                // One that is too long belongs to nothing that is kept.
-                key: if goal.key.len() > LONGEST_KEY {
-                    short_copy(&goal.key)
-                } else {
-                    copy(&goal.key)
-                },
+                key: cut_key(&goal.key),
                 name: short_copy(&goal.name),
             }),
             None => None,

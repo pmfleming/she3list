@@ -160,6 +160,9 @@ impl Audio {
                     (true, Flow::Unsure, _) => self.words.say("May hear you"),
                     (true, ..) => self.words.say("Hears you"),
                     (_, _, Some(at)) => self.words.fill("Uses {}", &[&self.voice().name(at)]),
+                    _ if self.voice().heard_by(thing) == Hears::Maybe => {
+                        self.words.say("May hear you")
+                    }
                     _ => self.words.say("No microphone"),
                 };
                 seat.note = Some((None, note.into()));
@@ -333,11 +336,10 @@ impl Audio {
 
     /// What stands under a thing, only if there is something special.
     fn caption(&self, thing: &Thing) -> Vec<(Option<Sign>, String, Ink)> {
-        let model = &self.model;
         let word = |word: &'static str| self.words.say(word);
         let mut lines = Vec::new();
         if thing.told.listens {
-            let (text, ink) = match self.voice().hears(model.hears(thing)) {
+            let (text, ink) = match self.voice().heard_by(thing) {
                 Hears::You => (word("Hears you"), Ink::Bright),
                 Hears::Maybe => (word("May hear you"), Ink::Warn),
                 Hears::Nothing => (String::new(), Ink::Soft),
