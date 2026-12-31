@@ -327,7 +327,8 @@ pub(crate) fn find_domain_error(error: &Error) -> Option<&DomainError> {
 }
 
 pub(crate) fn ensure_domain(operation: ErrorOperation, error: Error) -> Error {
-    if find_domain_error(&error).is_some() {
+    // An error that a command already printed must stay one, or it is printed again.
+    if find_domain_error(&error).is_some() || crate::output::is_reported_error(&error) {
         return error;
     }
     let message = format!("{error:#}");
@@ -557,6 +558,12 @@ mod tests {
                 assert_eq!(report.details["field"], "target");
             }
         }
+    }
+
+    #[test]
+    fn an_error_that_was_printed_is_not_made_a_second_one() {
+        let error = ensure_domain(ErrorOperation::Initialize, crate::output::reported_error());
+        assert!(crate::output::is_reported_error(&error));
     }
 
     #[test]
