@@ -107,9 +107,11 @@ impl TableLimit {
             Self::KeepNewest { table, .. } | Self::RefuseBeyond { table, .. } => table,
         }
     }
-    pub(crate) fn max_rows(&self) -> u64 {
+    /// How many rows are left when the old ones have been deleted, if any are.
+    pub(crate) fn kept(&self) -> Option<u64> {
         match self {
-            Self::KeepNewest { max_rows, .. } | Self::RefuseBeyond { max_rows, .. } => *max_rows,
+            Self::KeepNewest { max_rows, .. } => Some(*max_rows),
+            Self::RefuseBeyond { .. } => None,
         }
     }
 }

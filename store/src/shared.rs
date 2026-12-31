@@ -154,6 +154,9 @@ pub(crate) struct Shared {
     live: Mutex<Option<Arc<Live>>>,
     /// Bumped at every change of state, for those who wait for one.
     pub(crate) changes: watch::Sender<u64>,
+    /// How often old rows were looked for. Nobody but a test needs to know.
+    #[cfg(test)]
+    pub(crate) sweeps: std::sync::atomic::AtomicU32,
 }
 
 /// The files that this process uses, and which of its namespaces are in each.
@@ -234,6 +237,8 @@ impl Shared {
             wake: Condvar::new(),
             live: Mutex::default(),
             changes: watch::Sender::new(0),
+            #[cfg(test)]
+            sweeps: std::sync::atomic::AtomicU32::new(0),
         }
     }
 

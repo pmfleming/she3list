@@ -7,7 +7,7 @@
 //! its transaction and nothing else.
 use crate::{
     choice::{Broken, NotDone},
-    config::Registration,
+    config::{Registration, TableLimit},
     engine::{self, Connection, Output},
     error::{EngineError, Unavailable, Why, WriteError},
     faults::{Fault, Faults},
@@ -1043,17 +1043,19 @@ impl Writer {
         let now = files::now_ms();
         let interval =
             i64::try_from(self.shared.config.sweep_interval.as_millis()).unwrap_or(i64::MAX);
-        let smallest = registration
-            .limits
-            .iter()
-            .map(|limit| limit.max_rows())
-            .min();
+        // Without a table that loses its old rows there is nothing to do.
+        let smallest = registration.limits.iter().filter_map(TableLimit::kept);
+        let smallest = smallest.min()?;
         let upkeep = &mut self.upkeep[index];
         let due = store_logic::due(upkeep.last_sweep_ms, now, interval);
-        let slack = retention::slack(smallest.unwrap_or(0));
+        let slack = retention::slack(smallest);
         if !upkeep.pending && !retention::sweep_now(upkeep.changed_since_sweep, slack, due) {
             return None;
         }
+        #[cfg(test)]
+        self.shared
+            .sweeps
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Always more than the last write brought in, so a sweep catches up.
         let most = SWEEP_ROWS.max(upkeep.last_change.saturating_mul(2));
         // A fault that a test arms is meant for a service's write. This can run
@@ -1185,5 +1187,54 @@ fn take_snapshot(
     }
     if damage.is_some() {
         shared.attend(|inner| inner.damage = damage);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Files, Overflow, Registration, Statement, Store, TableLimit, testing};
+    use std::{
+        sync::{Arc, atomic::Ordering},
+        time::Duration,
+    };
+
+    /// A small table that refuses rows has none to delete, so it does not make
+    /// the store look for old rows more often in the others.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_table_that_loses_rows_is_swept() {
+        let keep = TableLimit::KeepNewest {
+            table: "alpha__log",
+            order_by: "id",
+            max_rows: 1000,
+            max_age: None,
+        };
+        let refuse = |table, max_rows| TableLimit::RefuseBeyond { table, max_rows };
+        for files in [Files::PerNamespace, Files::Shared] {
+            // One sweep when the namespace is ready, and none for twenty rows.
+            for (limit, sweeps) in [(keep.clone(), 1), (refuse("alpha__log", 1000), 0)] {
+                let root = tempfile::tempdir().expect("directory");
+                let mut config = testing::quick_config(root.path());
+                config.files = files;
+                let own = Registration::new("alpha", "alpha", Overflow::Refuse)
+                    .migration(
+                        "CREATE TABLE alpha__one(id INTEGER PRIMARY KEY) STRICT;
+                         CREATE TABLE alpha__log(id INTEGER PRIMARY KEY) STRICT;",
+                    )
+                    .limit(refuse("alpha__one", 1))
+                    .limit(limit);
+                let store = Store::start(config, vec![own]);
+                let namespace = store.namespace("alpha");
+                let ready = namespace.ready_within(Duration::from_secs(20)).await;
+                let ready = ready.expect("ready");
+                for _ in 0..20 {
+                    let row = Statement::new("INSERT INTO alpha__log DEFAULT VALUES", vec![]);
+                    ready.write(vec![row]).await.expect("written");
+                }
+                let shared = Arc::clone(&store.parts[0]);
+                assert!(store.shutdown(Duration::from_secs(20)).await);
+                let counted = shared.sweeps.load(Ordering::Relaxed);
+                assert_eq!(counted, sweeps, "{files:?}");
+            }
+        }
     }
 }
