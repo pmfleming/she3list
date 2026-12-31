@@ -27,10 +27,13 @@ let
     time-weather-core = "panels/time-weather/core";
   };
   crates = lib.attrNames folders;
-  # From elsewhere: the messages of a real daemon, which the client's tests speak, and
+  # From elsewhere: the messages of a real daemon, which the client's tests speak, those of
+  # another, which must not compile there, those of the bar, whose sockets it finds, and
   # the macro of the contracts in kit-core with what it is made of.
   borrowed = [
     "api/app"
+    "api/bar"
+    "api/clip"
     "lenses/tv/crates/tv-contract"
     "lenses/tv/crates/tv-contract-syntax"
     "lenses/tv/crates/tv-policy"

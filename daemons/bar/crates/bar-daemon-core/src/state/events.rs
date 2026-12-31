@@ -26,17 +26,9 @@ enum Channel {
     Transitions(broadcast::Sender<DomainEvent>),
 }
 
-pub(super) fn ordered(stream: &str) -> bool {
-    use crate::protocol::stream::{BATTERY, NOTIFICATION_ACTIVE, OSD_HARDWARE, POWER_SLEEP};
-    matches!(
-        stream,
-        POWER_SLEEP | BATTERY | NOTIFICATION_ACTIVE | OSD_HARDWARE
-    )
-}
-
 impl Source {
     pub(super) fn new(stream: &str) -> Self {
-        let channel = if ordered(stream) {
+        let channel = if bar_api::stream::find(stream).is_some_and(|stream| stream.ordered) {
             Channel::Transitions(broadcast::channel(128).0)
         } else {
             Channel::State(

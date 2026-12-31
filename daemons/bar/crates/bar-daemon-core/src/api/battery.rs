@@ -1,51 +1,55 @@
-use serde_json::Value;
-
-use super::decode_request;
-
 use crate::{
     battery::{
         self,
         config::{self, valid_thresholds},
     },
-    model::BatteryProfileAction,
+    protocol::{Refusal, battery_wire},
     state::StateStore,
 };
-
-use crate::protocol::battery_wire::{
-    self, AlertPolicyRequest, BatteryRequest, ErrorCode, InhibitionRequest, ProtectionRequest,
-    ThresholdRequest, error,
+use bar_api::{
+    power::battery::{
+        self as wire, AlertPolicyRequest, BatteryDeviceState, BatteryProfileAction, BatteryRequest,
+        BatteryState, Changed, HOURS, HistoryRequest, HistoryView, InhibitionRequest,
+        ProtectionRequest, ThresholdRequest,
+    },
+    replies::ErrorCode,
 };
 
-type Response = Result<Value, Value>;
+type Response = Result<Changed, Refusal>;
 
-impl AlertPolicyRequest {
-    pub(crate) fn apply_to(self, config: &mut config::BatteryConfig) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self != Self::default(),
-            "battery.setAlertPolicy requires at least one policy field"
-        );
-        config.warning_percent = self.warning_percent.unwrap_or(config.warning_percent);
-        config.critical_percent = self.critical_percent.unwrap_or(config.critical_percent);
-        config.notify_when_full = self.notify_when_full.unwrap_or(config.notify_when_full);
-        // Resolve legacy defaults before applying partial updates.
-        let mut warning = config.warning_profile();
-        let mut critical = config.critical_profile();
-        if let Some(value) = self.auto_power_saver {
-            let action = if value {
-                BatteryProfileAction::PowerSaver
-            } else {
-                BatteryProfileAction::KeepCurrent
-            };
-            warning = action;
-            critical = action;
-        }
-        config.warning_profile = Some(self.warning_profile.unwrap_or(warning));
-        config.critical_profile = Some(self.critical_profile.unwrap_or(critical));
-        config.auto_power_saver = config.policy().auto_power_saver;
-        config.notify_warning = self.notify_warning.unwrap_or(config.notify_warning);
-        config.notify_critical = self.notify_critical.unwrap_or(config.notify_critical);
-        config.validate()
+fn error(code: ErrorCode, message: impl Into<String>) -> Refusal {
+    Refusal::new(code, message)
+}
+
+pub(crate) fn apply_policy(
+    request: AlertPolicyRequest,
+    config: &mut config::BatteryConfig,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        request != AlertPolicyRequest::default(),
+        "battery.setAlertPolicy requires at least one policy field"
+    );
+    config.warning_percent = request.warning_percent.unwrap_or(config.warning_percent);
+    config.critical_percent = request.critical_percent.unwrap_or(config.critical_percent);
+    config.notify_when_full = request.notify_when_full.unwrap_or(config.notify_when_full);
+    // Resolve legacy defaults before applying partial updates.
+    let mut warning = config.warning_profile();
+    let mut critical = config.critical_profile();
+    if let Some(value) = request.auto_power_saver {
+        let action = if value {
+            BatteryProfileAction::PowerSaver
+        } else {
+            BatteryProfileAction::KeepCurrent
+        };
+        warning = action;
+        critical = action;
     }
+    config.warning_profile = Some(request.warning_profile.unwrap_or(warning));
+    config.critical_profile = Some(request.critical_profile.unwrap_or(critical));
+    config.auto_power_saver = config.policy().auto_power_saver;
+    config.notify_warning = request.notify_warning.unwrap_or(config.notify_warning);
+    config.notify_critical = request.notify_critical.unwrap_or(config.notify_critical);
+    config.validate()
 }
 
 pub(super) struct BatteryApi {
@@ -57,45 +61,83 @@ impl BatteryApi {
         Self { state }
     }
 
-    pub(super) async fn dispatch(&self, method: &str, params: Value) -> Value {
-        let result = match method {
-            "battery.history" => {
-                #[derive(serde::Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Request {
-                    #[serde(default)]
-                    hours: Option<u16>,
-                }
-                let request: Request = match super::decode_request(params, method) {
-                    Ok(request) => request,
-                    Err(error) => return error,
-                };
-                let hours = request.hours.unwrap_or(6);
-                if ![6, 24, 168].contains(&hours) {
-                    return super::error(
-                        "validation-error",
-                        "Battery history range must be 6, 24 or 168 hours",
-                    );
-                }
-                Ok(battery_wire::history_window(
-                    battery::history_snapshot(),
-                    hours,
-                ))
-            }
-            "battery.setThresholds" => self.battery_set_thresholds(params).await,
-            "battery.setProtection" => self.battery_set_protection(params).await,
-            "battery.chargeOnce" => self.battery_charge_once(params).await,
-            "battery.setChargingInhibited" => self.battery_set_charging_inhibited(params).await,
-            "battery.startCalibration" => self.battery_start_calibration(params).await,
-            "battery.cancelCalibration" => self.battery_cancel_calibration(params).await,
-            "battery.setAlertPolicy" => self.battery_set_alert_policy(params).await,
-            _ => Err(super::unsupported_method(method)),
-        };
-        result.unwrap_or_else(|response| response)
+    async fn save_policy_change(&self, next_config: config::BatteryConfig) -> Response {
+        save_config(&next_config).await?;
+        self.battery_response(None).await
     }
 
-    async fn battery_set_thresholds(&self, params: Value) -> Response {
-        let request: ThresholdRequest = decode_request(params, "battery.setThresholds")?;
+    async fn apply_policy_change(
+        &self,
+        battery_id: &str,
+        start: u8,
+        end: u8,
+        previous_config: config::BatteryConfig,
+        mut next_config: config::BatteryConfig,
+    ) -> Response {
+        save_config(&next_config).await?;
+        match battery::helper::set_thresholds(battery_id, start, end).await {
+            Ok(result) => {
+                let device = next_config.device_mut(battery_id);
+                device.accepted_reported_start_percent = Some(result.actual_start_percent);
+                device.accepted_reported_end_percent = Some(result.actual_end_percent);
+                save_config(&next_config).await?;
+                self.hardware_response(battery_id, Some(result)).await
+            }
+            Err(error_value) => {
+                config::save_config(&previous_config).await.map_err(|rollback_error| {
+                    error(ErrorCode::BatteryOperationFailed, format!(
+                        "{error_value}; battery configuration rollback also failed: {rollback_error}"
+                    ))
+                })?;
+                Err(helper_error(error_value))
+            }
+        }
+    }
+
+    // Caller still holds the effects lock: another action cannot install a
+    // newer uncertainty fence between this confirmation and clearing it.
+    async fn hardware_response(
+        &self,
+        battery_id: &str,
+        result: Option<battery::helper::ThresholdWriteResult>,
+    ) -> Response {
+        let mut runtime = load_runtime().await?;
+        runtime
+            .authorization_uncertain_batteries
+            .retain(|id| id != battery_id);
+        save_runtime(&runtime).await?;
+        self.battery_response(result.map(|result| (battery_id, result)))
+            .await
+    }
+
+    async fn battery_response(
+        &self,
+        operation: Option<(&str, battery::helper::ThresholdWriteResult)>,
+    ) -> Response {
+        battery_wire::changed(battery::refresh_state(&self.state).await, operation)
+    }
+}
+
+impl wire::Handler for BatteryApi {
+    type Error = Refusal;
+
+    async fn battery_history(
+        &self,
+        request: HistoryRequest,
+        _: Option<String>,
+    ) -> Result<HistoryView, Refusal> {
+        let hours = request.hours.unwrap_or(HOURS[0]);
+        if !HOURS.contains(&hours) {
+            return Err(error(
+                ErrorCode::ValidationError,
+                "Battery history range must be 6, 24 or 168 hours",
+            ));
+        }
+        let history = battery::history_snapshot();
+        Ok(battery_wire::history_window(history, hours))
+    }
+
+    async fn set_thresholds(&self, request: ThresholdRequest, _: Option<String>) -> Response {
         if !valid_thresholds(request.start_percent, request.end_percent) {
             return Err(error(
                 ErrorCode::ValidationError,
@@ -131,8 +173,7 @@ impl BatteryApi {
         }
     }
 
-    async fn battery_set_protection(&self, params: Value) -> Response {
-        let request: ProtectionRequest = decode_request(params, "battery.setProtection")?;
+    async fn set_protection(&self, request: ProtectionRequest, _: Option<String>) -> Response {
         let requested_thresholds = optional_thresholds(request.start_percent, request.end_percent)
             .map_err(|message| error(ErrorCode::ValidationError, message))?;
         let _guard = battery::lock_effects().await;
@@ -153,8 +194,7 @@ impl BatteryApi {
             .await
     }
 
-    async fn battery_charge_once(&self, params: Value) -> Response {
-        let request: BatteryRequest = decode_request(params, "battery.chargeOnce")?;
+    async fn charge_once(&self, request: BatteryRequest, _: Option<String>) -> Response {
         let _guard = battery::lock_effects().await;
         let (battery_id, restore_start, restore_end) = self
             .state
@@ -162,13 +202,13 @@ impl BatteryApi {
                 require_power(&s.battery, "battery.chargeOnce")?;
                 let device = requested_device(request.battery_id.as_deref(), &s.battery)?;
                 let (start, end) = restoration_thresholds(device, "battery.chargeOnce")?;
-                Ok::<_, Value>((device.id.clone(), start, end))
+                Ok::<_, Refusal>((device.id.clone(), start, end))
             })
             .await?;
         let previous_runtime = load_runtime().await?;
         if previous_runtime.has_durable_operation() {
             return Err(error(
-                ErrorCode::OperationActive,
+                ErrorCode::BatteryOperationActive,
                 "another durable battery operation is already active",
             ));
         }
@@ -188,8 +228,11 @@ impl BatteryApi {
         }
     }
 
-    async fn battery_set_charging_inhibited(&self, params: Value) -> Response {
-        let request: InhibitionRequest = decode_request(params, "battery.setChargingInhibited")?;
+    async fn set_charging_inhibited(
+        &self,
+        request: InhibitionRequest,
+        _: Option<String>,
+    ) -> Response {
         let _guard = battery::lock_effects().await;
         let battery_id = requested_battery_id(request.battery_id.as_deref(), &self.state).await?;
         self.state
@@ -212,8 +255,7 @@ impl BatteryApi {
         self.hardware_response(&battery_id, None).await
     }
 
-    async fn battery_start_calibration(&self, params: Value) -> Response {
-        let request: BatteryRequest = decode_request(params, "battery.startCalibration")?;
+    async fn start_calibration(&self, request: BatteryRequest, _: Option<String>) -> Response {
         let _guard = battery::lock_effects().await;
         let battery_id = requested_battery_id(request.battery_id.as_deref(), &self.state).await?;
         let (restore_start, restore_end) = self
@@ -234,8 +276,7 @@ impl BatteryApi {
         self.hardware_response(&battery_id, None).await
     }
 
-    async fn battery_cancel_calibration(&self, params: Value) -> Response {
-        let request: BatteryRequest = decode_request(params, "battery.cancelCalibration")?;
+    async fn cancel_calibration(&self, request: BatteryRequest, _: Option<String>) -> Response {
         let _guard = battery::lock_effects().await;
         let battery_id = requested_battery_id(request.battery_id.as_deref(), &self.state).await?;
         let mut runtime = load_runtime().await?;
@@ -243,7 +284,7 @@ impl BatteryApi {
             || runtime.operation_battery_id != battery_id
         {
             return Err(error(
-                ErrorCode::OperationInactive,
+                ErrorCode::BatteryOperationInactive,
                 format!("battery {battery_id} is not being calibrated"),
             ));
         }
@@ -259,7 +300,7 @@ impl BatteryApi {
             runtime.operation_restore_end_percent,
         ) else {
             return Err(error(
-                ErrorCode::StateFailed,
+                ErrorCode::BatteryStateFailed,
                 "calibration restoration thresholds are missing",
             ));
         };
@@ -272,17 +313,16 @@ impl BatteryApi {
                 result.actual_end_percent,
                 result.verified,
             )
-            .map_err(|value| error(ErrorCode::OperationFailed, value.to_string()))?;
+            .map_err(|value| error(ErrorCode::BatteryOperationFailed, value.to_string()))?;
         save_runtime(&runtime).await?;
         self.hardware_response(&battery_id, None).await
     }
 
-    async fn battery_set_alert_policy(&self, params: Value) -> Response {
-        let request: AlertPolicyRequest = decode_request(params, "battery.setAlertPolicy")?;
+    async fn set_alert_policy(&self, request: AlertPolicyRequest, _: Option<String>) -> Response {
         let _guard = battery::lock_effects().await;
         let mut next_config = config::load_config()
             .await
-            .map_err(|value| error(ErrorCode::ConfigFailed, value.to_string()))?;
+            .map_err(|value| error(ErrorCode::BatteryConfigFailed, value.to_string()))?;
         let requested_actions = [
             request
                 .warning_profile
@@ -291,8 +331,7 @@ impl BatteryApi {
                 .critical_profile
                 .filter(|action| *action != next_config.critical_profile()),
         ];
-        request
-            .apply_to(&mut next_config)
+        apply_policy(request, &mut next_config)
             .map_err(|value| error(ErrorCode::ValidationError, value.to_string()))?;
         // Keep-current is always valid, even if the profile service is offline.
         let unavailable = self
@@ -320,114 +359,54 @@ impl BatteryApi {
         }
         self.save_policy_change(next_config).await
     }
-
-    async fn save_policy_change(&self, next_config: config::BatteryConfig) -> Response {
-        save_config(&next_config).await?;
-        Ok(self.battery_response(None).await)
-    }
-
-    async fn apply_policy_change(
-        &self,
-        battery_id: &str,
-        start: u8,
-        end: u8,
-        previous_config: config::BatteryConfig,
-        mut next_config: config::BatteryConfig,
-    ) -> Response {
-        save_config(&next_config).await?;
-        match battery::helper::set_thresholds(battery_id, start, end).await {
-            Ok(result) => {
-                let device = next_config.device_mut(battery_id);
-                device.accepted_reported_start_percent = Some(result.actual_start_percent);
-                device.accepted_reported_end_percent = Some(result.actual_end_percent);
-                save_config(&next_config).await?;
-                self.hardware_response(battery_id, Some(result)).await
-            }
-            Err(error_value) => {
-                config::save_config(&previous_config).await.map_err(|rollback_error| {
-                    error(ErrorCode::OperationFailed, format!(
-                        "{error_value}; battery configuration rollback also failed: {rollback_error}"
-                    ))
-                })?;
-                Err(helper_error(error_value))
-            }
-        }
-    }
-
-    // Caller still holds the effects lock: another action cannot install a
-    // newer uncertainty fence between this confirmation and clearing it.
-    async fn hardware_response(
-        &self,
-        battery_id: &str,
-        result: Option<battery::helper::ThresholdWriteResult>,
-    ) -> Response {
-        let mut runtime = load_runtime().await?;
-        runtime
-            .authorization_uncertain_batteries
-            .retain(|id| id != battery_id);
-        save_runtime(&runtime).await?;
-        Ok(self
-            .battery_response(result.map(|result| (battery_id, result)))
-            .await)
-    }
-
-    async fn battery_response(
-        &self,
-        operation: Option<(&str, battery::helper::ThresholdWriteResult)>,
-    ) -> Value {
-        battery_wire::response(battery::refresh_state(&self.state).await, operation)
-    }
 }
 
-async fn load_runtime() -> Result<config::BatteryRuntimeState, Value> {
+async fn load_runtime() -> Result<config::BatteryRuntimeState, Refusal> {
     config::load_runtime()
         .await
-        .map_err(|value| error(ErrorCode::StateFailed, value.to_string()))
+        .map_err(|value| error(ErrorCode::BatteryStateFailed, value.to_string()))
 }
 
-async fn save_runtime(runtime: &config::BatteryRuntimeState) -> Result<(), Value> {
+async fn save_runtime(runtime: &config::BatteryRuntimeState) -> Result<(), Refusal> {
     config::save_runtime(runtime)
         .await
-        .map_err(|value| error(ErrorCode::StateFailed, value.to_string()))
+        .map_err(|value| error(ErrorCode::BatteryStateFailed, value.to_string()))
 }
 
-async fn save_config(config: &config::BatteryConfig) -> Result<(), Value> {
+async fn save_config(config: &config::BatteryConfig) -> Result<(), Refusal> {
     config::save_config(config)
         .await
-        .map_err(|value| error(ErrorCode::ConfigFailed, value.to_string()))
+        .map_err(|value| error(ErrorCode::BatteryConfigFailed, value.to_string()))
 }
 
-fn require_power(battery: &crate::model::BatteryState, action: &str) -> Result<(), Value> {
+fn require_power(battery: &BatteryState, action: &str) -> Result<(), Refusal> {
     battery.plugged.then_some(()).ok_or_else(|| {
         error(
-            ErrorCode::NotPlugged,
+            ErrorCode::BatteryNotPlugged,
             format!("{action} requires external power"),
         )
     })
 }
 
-fn restoration_thresholds(
-    device: &crate::model::BatteryDeviceState,
-    action: &str,
-) -> Result<(u8, u8), Value> {
+fn restoration_thresholds(device: &BatteryDeviceState, action: &str) -> Result<(u8, u8), Refusal> {
     device
         .protection
         .start_percent
         .zip(device.protection.end_percent)
         .ok_or_else(|| {
             error(
-                ErrorCode::ProtectionUnsupported,
+                ErrorCode::BatteryProtectionUnsupported,
                 format!("{action} requires readable charge thresholds"),
             )
         })
 }
 
 fn require_behaviour<'a>(
-    battery: &'a crate::model::BatteryState,
+    battery: &'a BatteryState,
     battery_id: &str,
     behaviour: &str,
     action: &str,
-) -> Result<&'a crate::model::BatteryDeviceState, Value> {
+) -> Result<&'a BatteryDeviceState, Refusal> {
     let device = requested_device(Some(battery_id), battery)?;
     device
         .protection
@@ -437,17 +416,17 @@ fn require_behaviour<'a>(
         .then_some(device)
         .ok_or_else(|| {
             error(
-                ErrorCode::OperationUnsupported,
+                ErrorCode::BatteryOperationUnsupported,
                 format!("battery {battery_id} cannot {action}"),
             )
         })
 }
 
-fn helper_error(failure: anyhow::Error) -> Value {
+fn helper_error(failure: anyhow::Error) -> Refusal {
     if battery::authorization::is_unknown(&failure) {
-        crate::api::error("outcome-unknown", failure.to_string())
+        error(ErrorCode::OutcomeUnknown, failure.to_string())
     } else {
-        error(ErrorCode::OperationFailed, failure.to_string())
+        error(ErrorCode::BatteryOperationFailed, failure.to_string())
     }
 }
 
@@ -468,10 +447,10 @@ async fn begin_calibration(
     restore_start: u8,
     restore_end: u8,
     previous: &config::BatteryRuntimeState,
-) -> Result<(), Value> {
+) -> Result<(), Refusal> {
     if previous.has_durable_operation() {
         return Err(error(
-            ErrorCode::OperationActive,
+            ErrorCode::BatteryOperationActive,
             "another durable battery operation is already active",
         ));
     }
@@ -504,16 +483,16 @@ async fn rollback_runtime(
     previous: &config::BatteryRuntimeState,
     failure: anyhow::Error,
     operation: &str,
-) -> Value {
+) -> Refusal {
     if battery::authorization::is_unknown(&failure) {
         // The writer persisted a no-replay fence. Preserve restoration data
         // rather than claiming a failed start could not have touched hardware.
-        return crate::api::error("outcome-unknown", failure.to_string());
+        return error(ErrorCode::OutcomeUnknown, failure.to_string());
     }
     match config::save_runtime(previous).await {
-        Ok(()) => error(ErrorCode::OperationFailed, failure.to_string()),
+        Ok(()) => error(ErrorCode::BatteryOperationFailed, failure.to_string()),
         Err(rollback_error) => error(
-            ErrorCode::OperationFailed,
+            ErrorCode::BatteryOperationFailed,
             format!("{failure}; {operation} state rollback also failed: {rollback_error}"),
         ),
     }
@@ -525,9 +504,9 @@ async fn rollback_calibration_hardware(
     restore_end: u8,
     previous: &config::BatteryRuntimeState,
     failure: anyhow::Error,
-) -> Value {
+) -> Refusal {
     if battery::authorization::is_unknown(&failure) {
-        return crate::api::error("outcome-unknown", failure.to_string());
+        return error(ErrorCode::OutcomeUnknown, failure.to_string());
     }
     let mut message = failure.to_string();
     match battery::helper::set_thresholds(battery_id, restore_start, restore_end).await {
@@ -536,28 +515,28 @@ async fn rollback_calibration_hardware(
             result.actual_start_percent, result.actual_end_percent
         )),
         Ok(_) => {}
-        Err(error) => {
-            message.push_str(&format!("; threshold rollback also failed: {error}"));
-            if battery::authorization::is_unknown(&error) {
-                return crate::api::error("outcome-unknown", message);
+        Err(cause) => {
+            message.push_str(&format!("; threshold rollback also failed: {cause}"));
+            if battery::authorization::is_unknown(&cause) {
+                return error(ErrorCode::OutcomeUnknown, message);
             }
         }
     }
-    if let Err(error) = config::save_runtime(previous).await {
+    if let Err(cause) = config::save_runtime(previous).await {
         message.push_str(&format!(
-            "; calibration state rollback also failed: {error}"
+            "; calibration state rollback also failed: {cause}"
         ));
     }
-    error(ErrorCode::OperationFailed, message)
+    error(ErrorCode::BatteryOperationFailed, message)
 }
 
 async fn start_charging_inhibition(
     battery_id: &str,
     previous: &config::BatteryRuntimeState,
-) -> Result<(), Value> {
+) -> Result<(), Refusal> {
     if previous.has_durable_operation() {
         return Err(error(
-            ErrorCode::OperationActive,
+            ErrorCode::BatteryOperationActive,
             "another durable battery operation is already active",
         ));
     }
@@ -575,12 +554,12 @@ async fn start_charging_inhibition(
 async fn stop_charging_inhibition(
     battery_id: &str,
     mut runtime: config::BatteryRuntimeState,
-) -> Result<(), Value> {
+) -> Result<(), Refusal> {
     if runtime.operation != config::OperationKind::Inhibit
         || runtime.operation_battery_id != battery_id
     {
         return Err(error(
-            ErrorCode::OperationInactive,
+            ErrorCode::BatteryOperationInactive,
             format!("charging is not durably inhibited for {battery_id}"),
         ));
     }
@@ -592,14 +571,14 @@ async fn stop_charging_inhibition(
 }
 
 // Caller holds the battery effects lock through persistence and hardware writes.
-async fn editable_policy() -> Result<config::BatteryConfig, Value> {
+async fn editable_policy() -> Result<config::BatteryConfig, Refusal> {
     let config = config::load_config()
         .await
-        .map_err(|value| error(ErrorCode::ConfigFailed, value.to_string()))?;
+        .map_err(|value| error(ErrorCode::BatteryConfigFailed, value.to_string()))?;
     let runtime = load_runtime().await?;
     if runtime.has_durable_operation() {
         return Err(error(
-            ErrorCode::OperationActive,
+            ErrorCode::BatteryOperationActive,
             "charge policy cannot change during a durable battery operation",
         ));
     }
@@ -608,15 +587,15 @@ async fn editable_policy() -> Result<config::BatteryConfig, Value> {
 
 fn requested_device<'a>(
     requested: Option<&str>,
-    battery: &'a crate::model::BatteryState,
-) -> Result<&'a crate::model::BatteryDeviceState, Value> {
+    battery: &'a BatteryState,
+) -> Result<&'a BatteryDeviceState, Refusal> {
     let device = match requested {
         Some(id) => battery.devices.iter().find(|device| device.id == id),
         None => battery.devices.first(),
     };
     device.ok_or_else(|| {
         error(
-            ErrorCode::Unavailable,
+            ErrorCode::BatteryUnavailable,
             requested.map_or_else(
                 || "no controllable system battery is available".into(),
                 |id| format!("battery {id} is unavailable"),
@@ -628,7 +607,7 @@ fn requested_device<'a>(
 async fn requested_battery_id(
     requested: Option<&str>,
     state: &StateStore,
-) -> Result<String, Value> {
+) -> Result<String, Refusal> {
     state
         .read(|s| requested_device(requested, &s.battery).map(|device| device.id.clone()))
         .await
@@ -636,20 +615,26 @@ async fn requested_battery_id(
 
 #[cfg(test)]
 mod tests {
+    use super::wire;
+    use crate::protocol;
+    use serde_json::Value;
+
+    async fn dispatch(api: &super::BatteryApi, method: &str, params: Value) -> Value {
+        answer!(wire, api, method, params)
+    }
+
     #[tokio::test]
     async fn history_windows_are_bounded_read_only_requests() {
         use serde_json::json;
         let api = super::BatteryApi::new(crate::state::StateStore::default());
         for hours in [6, 24, 168] {
-            let reply = api
-                .dispatch("battery.history", json!({"hours":hours}))
-                .await;
+            let reply = dispatch(&api, "battery.history", json!({"hours":hours})).await;
             assert_eq!(reply["ok"], true);
             assert_eq!(reply["data"]["history"]["hours"], hours);
             assert!(reply["data"]["history"]["chart"]["percentage"]["segments"].is_array());
         }
         assert_eq!(
-            api.dispatch("battery.history", json!({})).await["data"]["history"]["hours"],
+            dispatch(&api, "battery.history", json!({})).await["data"]["history"]["hours"],
             6
         );
         for params in [
@@ -660,7 +645,7 @@ mod tests {
             json!({"hours":"6"}),
             json!({"unexpected":true}),
         ] {
-            assert_eq!(api.dispatch("battery.history", params).await["ok"], false);
+            assert_eq!(dispatch(&api, "battery.history", params).await["ok"], false);
         }
     }
     #[tokio::test]
@@ -669,11 +654,12 @@ mod tests {
         let api = super::BatteryApi::new(crate::state::StateStore::default());
         for (method, case) in fixture["cases"].as_object().unwrap() {
             let params = serde_json::Value::Null;
-            let reply = api.dispatch(method, params).await;
+            let reply = dispatch(&api, method, params).await;
             assert_eq!(reply, case["rejected"], "{method}");
         }
         assert_eq!(
-            api.dispatch(
+            dispatch(
+                &api,
                 "battery.setThresholds",
                 serde_json::json!({"battery_id":"BAT0", "start_percent":80, "end_percent":60})
             )
@@ -684,7 +670,7 @@ mod tests {
             )
         );
     }
-    use super::AlertPolicyRequest;
+    use super::{AlertPolicyRequest, apply_policy};
     use crate::{battery::config::BatteryConfig, model::BatteryProfileAction};
 
     #[test]
@@ -697,13 +683,13 @@ mod tests {
             "warning_profile": "balanced", "notify_warning": false, "notify_when_full": false
         }))
         .unwrap();
-        request.apply_to(&mut config).unwrap();
+        apply_policy(request, &mut config).unwrap();
         assert_eq!(config.warning_profile(), BatteryProfileAction::Balanced);
         assert_eq!(config.critical_profile(), BatteryProfileAction::KeepCurrent);
         assert!(!config.notify_warning && config.notify_critical && !config.notify_when_full);
         let request: AlertPolicyRequest =
             serde_json::from_value(serde_json::json!({"notify_critical": false})).unwrap();
-        request.apply_to(&mut config).unwrap();
+        apply_policy(request, &mut config).unwrap();
         assert_eq!(config.warning_profile(), BatteryProfileAction::Balanced);
         assert_eq!(config.critical_profile(), BatteryProfileAction::KeepCurrent);
         assert!(!config.notify_warning && !config.notify_critical);
@@ -711,7 +697,7 @@ mod tests {
             "warning_profile": "keep-current", "critical_profile": "performance"
         }))
         .unwrap();
-        request.apply_to(&mut config).unwrap();
+        apply_policy(request, &mut config).unwrap();
         assert_eq!(config.warning_profile(), BatteryProfileAction::KeepCurrent);
         assert_eq!(config.critical_profile(), BatteryProfileAction::Performance);
         assert!(
@@ -725,7 +711,7 @@ mod tests {
             serde_json::json!({"warning_percent": 5, "critical_percent": 10}),
         ] {
             let request: AlertPolicyRequest = serde_json::from_value(value).unwrap();
-            assert!(request.apply_to(&mut config).is_err());
+            assert!(apply_policy(request, &mut config).is_err());
         }
     }
 }

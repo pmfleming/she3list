@@ -27,7 +27,7 @@ use app_api::methods::{OperationStatus, Refresh, Revision};
 use app_api::model::ApplicationPage;
 use app_api::params::{OperationStatusParams, QueryParams};
 use app_api::replies::ErrorCode;
-use app_api::{API, SOCKET, stream};
+use app_api::{AppDaemon, SOCKET, stream};
 use client::{Client, Error, Limits, NotSent, Options, Presence, Subscription, Update, Why};
 use futures_lite::future::{block_on, or};
 use rustix::process::{Pid, Signal, kill_process};
@@ -186,7 +186,7 @@ fn wait<T>(what: &str, work: impl Future<Output = T>) -> T {
     found.unwrap_or_else(|| panic!("waited in vain: {what}"))
 }
 
-fn refresh(client: &Client) -> ApplicationPage {
+fn refresh(client: &Client<AppDaemon>) -> ApplicationPage {
     let params = QueryParams {
         query: String::new(),
         category: String::new(),
@@ -234,7 +234,7 @@ fn the_real_daemon_comes_goes_and_comes_back() {
         longest_pause: 500,
         ..Limits::default()
     };
-    let (client, work) = Client::new(Options::new(API, session.socket()).limits(limits));
+    let (client, work) = Client::new(Options::new(AppDaemon, session.socket()).limits(limits));
     std::thread::spawn(move || block_on(work));
     let mut changes = client.subscribe(&[stream::APPLICATIONS, stream::OPERATION], Event::parse);
     let away = |why| move |it: &Update<_>| matches!(it, Update::Away(it) if *it == why);

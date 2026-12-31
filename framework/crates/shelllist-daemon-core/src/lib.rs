@@ -7,7 +7,8 @@ pub use caller::{
     ReceivedEvent, ServerMessage, TransportRefusal, WireError, read_body, read_result,
 };
 pub use contract::{
-    CONTRACT_VERSION, Call, CallError, ExecutionMode, MethodPolicy, Sensitivity, method_schemas,
+    CONTRACT_VERSION, Call, CallError, CallTo, ExecutionMode, MethodPolicy, Sensitivity, Target,
+    method_schemas,
 };
 pub use decimal::fixed_decimal;
 mod endpoint;

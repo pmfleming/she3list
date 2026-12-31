@@ -1,38 +1,7 @@
 //! Observed-time windowing and measurement validity belong to the battery domain.
 //! QML paints these segments and hit-tests them; it never decides which readings exist.
 use crate::model::{BatteryHistoryPoint, BatteryHistoryState};
-use serde::Serialize;
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct Point {
-    x: f64,
-    value: f64,
-    timestamp_ms: u64,
-    charging: bool,
-    label: String,
-}
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct Break {
-    from: Point,
-    to: Point,
-}
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Series {
-    segments: Vec<Vec<Point>>,
-    breaks: Vec<Break>,
-    maximum: f64,
-    axis_maximum: f64,
-    tick_labels: Vec<String>,
-    active_duration_ms: u64,
-    duration_label: String,
-    has_active_timeline: bool,
-}
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct Chart {
-    percentage: Series,
-    power: Series,
-}
+use bar_api::power::battery::{Break, Chart, Point, Series};
 
 fn observed(point: &BatteryHistoryPoint) -> bool {
     point.timestamp_ms > 0
@@ -55,25 +24,28 @@ fn metric(point: &BatteryHistoryPoint, power: bool) -> Option<f64> {
     }
     Some(value)
 }
-impl Point {
-    fn new(point: &BatteryHistoryPoint, first: u64, duration: u64, power: bool) -> Option<Self> {
-        let value = metric(point, power)?;
-        Some(Self {
-            x: if duration > 0 {
-                (point.active_time_ms - first) as f64 / duration as f64
-            } else {
-                0.5
-            },
-            value,
-            timestamp_ms: point.timestamp_ms,
-            charging: point.charging,
-            label: if power {
-                crate::presentation::measurement(value, " W")?
-            } else {
-                format!("{value:.0}%")
-            },
-        })
-    }
+fn chart_point(
+    point: &BatteryHistoryPoint,
+    first: u64,
+    duration: u64,
+    power: bool,
+) -> Option<Point> {
+    let value = metric(point, power)?;
+    Some(Point {
+        x: if duration > 0 {
+            (point.active_time_ms - first) as f64 / duration as f64
+        } else {
+            0.5
+        },
+        value,
+        timestamp_ms: point.timestamp_ms,
+        charging: point.charging,
+        label: if power {
+            crate::presentation::measurement(value, " W")?
+        } else {
+            format!("{value:.0}%")
+        },
+    })
 }
 fn series(points: &[&BatteryHistoryPoint], power: bool) -> Series {
     let first = points.iter().map(|p| p.active_time_ms).min().unwrap_or(0);
@@ -95,7 +67,7 @@ fn series(points: &[&BatteryHistoryPoint], power: bool) -> Series {
     };
     let mut previous: Option<&BatteryHistoryPoint> = None;
     for point in points {
-        let Some(next) = Point::new(point, first, duration, power) else {
+        let Some(next) = chart_point(point, first, duration, power) else {
             previous = None;
             continue;
         };
@@ -104,7 +76,7 @@ fn series(points: &[&BatteryHistoryPoint], power: bool) -> Series {
                 && point.active_time_ms > old.active_time_ms
                 && point.timestamp_ms > old.timestamp_ms
         });
-        result.push(next, continuous, previous.is_some());
+        push(&mut result, next, continuous, previous.is_some());
         previous = Some(point);
     }
     result.axis_maximum = if power {
@@ -120,22 +92,20 @@ fn series(points: &[&BatteryHistoryPoint], power: bool) -> Series {
     result
 }
 
-impl Series {
-    fn push(&mut self, next: Point, continuous: bool, previous_valid: bool) {
-        self.maximum = self.maximum.max(next.value);
-        let last = self.segments.last_mut();
-        if continuous && let Some(segment) = last {
-            segment.push(next);
-            return;
-        }
-        if previous_valid && let Some(from) = last.and_then(|segment| segment.last()) {
-            self.breaks.push(Break {
-                from: from.clone(),
-                to: next.clone(),
-            });
-        }
-        self.segments.push(vec![next]);
+fn push(series: &mut Series, next: Point, continuous: bool, previous_valid: bool) {
+    series.maximum = series.maximum.max(next.value);
+    let last = series.segments.last_mut();
+    if continuous && let Some(segment) = last {
+        segment.push(next);
+        return;
     }
+    if previous_valid && let Some(from) = last.and_then(|segment| segment.last()) {
+        series.breaks.push(Break {
+            from: from.clone(),
+            to: next.clone(),
+        });
+    }
+    series.segments.push(vec![next]);
 }
 
 pub(crate) fn project(history: &BatteryHistoryState, hours: u16) -> Chart {

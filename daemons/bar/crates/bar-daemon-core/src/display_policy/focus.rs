@@ -4,16 +4,15 @@
 use super::{HyprlandClient, POLICY_WRITE, ensure_enabled, layout};
 use crate::{
     paths::{data_file, load_json_or_default, save_json_atomic},
-    protocol::display_wire::{Empty, Patch},
     state::StateStore,
 };
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use bar_api::displays::focus::{State, Values};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use shelllist_daemon_core::XdgRoot;
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
-pub(super) type Values = BTreeMap<String, Value>;
 #[derive(Clone, Copy)]
 enum Kind {
     Bool,
@@ -50,13 +49,6 @@ const OPTIONS: &[(&str, Kind)] = &[
     ("binds:hide_special_on_workspace_change", Bool),
 ];
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct State {
-    pub available: bool,
-    pub values: Values,
-    pub saved: Values,
-    pub error: Option<String>,
-}
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
@@ -250,20 +242,12 @@ async fn change<B: Backend>(
     result
 }
 
+/// Without values, back to what the compositor had.
 pub(crate) async fn action(
-    method: &str,
-    params: Value,
+    patch: Option<Values>,
     store: &StateStore,
 ) -> Result<super::DisplayPolicyState> {
     ensure_enabled()?;
-    let patch = match method {
-        "displayFocus.set" => Some(serde_json::from_value::<Patch>(params)?.values),
-        "displayFocus.reset" => {
-            serde_json::from_value::<Empty>(params)?;
-            None
-        }
-        _ => bail!("Unknown focus action"),
-    };
     let _guard = POLICY_WRITE.lock().await;
     layout::ensure_policy_change_allowed().await?;
     let focus = tokio::time::timeout(

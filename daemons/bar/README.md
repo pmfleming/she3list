@@ -34,8 +34,9 @@ shutdown, excluding later legacy startups. The status endpoint uses the distinct
 Workspace shortcuts and maintenance commands remain `bar-daemon workspace ...`
 and `bar-daemon agenda ...`; idle callbacks address the power owner.
 
-Each session process has its own assembly crate. Shared policy, wire DTOs and
-transport code live in `bar-daemon-core`, which has no PipeWire or udev dependency.
+Each session process has its own assembly crate. Shared policy and transport code live
+in `bar-daemon-core`, which has no PipeWire or udev dependency. What is said on the
+sockets is in [`api/bar`](../../api/bar/README.md), which callers use too.
 Native providers depend on the small `bar-native-api` contract: only status and
 notifications link PipeWire, and only power links udev. An ELF dependency test
 checks these boundaries for the actual executables, including debug builds.

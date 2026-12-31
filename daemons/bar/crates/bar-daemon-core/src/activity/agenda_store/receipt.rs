@@ -1,5 +1,5 @@
 //! One persisted-receipt validation contract for startup, lookup and restore.
-use super::model::{MutationResult, identifier};
+use super::model::{MutationResult, identifier, validate};
 use anyhow::{Result, ensure};
 
 pub(super) fn decode(
@@ -22,7 +22,7 @@ pub(super) fn decode(
         "invalid receipt identity/revision/outcome"
     );
     if let Some(item) = &result.item {
-        item.validate()?;
+        validate(item)?;
     }
     if let Some(id) = &result.deleted_id {
         identifier(id)?;

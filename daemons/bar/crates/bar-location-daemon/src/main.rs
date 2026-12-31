@@ -1,7 +1,3 @@
-//! Session-independent system timezone authority; never changes UTC/NTP.
-mod location;
-use bar_location_api as location_place;
-
 use clap::Parser;
 use std::path::PathBuf;
 
@@ -32,7 +28,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let args = Args::parse();
-    location::run(
+    bar_location_daemon::run(
         directory(
             args.state_directory,
             "STATE_DIRECTORY",

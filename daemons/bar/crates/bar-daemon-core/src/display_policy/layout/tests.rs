@@ -2,7 +2,7 @@ use super::{
     Backend, Document, Layout, Output, Runtime, Setting, ensure_policy_change_allowed_at,
     finish_at, mode, preview_at, tick_at,
 };
-use crate::{paths::load_json_or_default, state::StateStore};
+use crate::{display_policy::rules::*, paths::load_json_or_default, state::StateStore};
 use anyhow::{Context, Result, bail};
 use std::{
     cell::{Cell, RefCell},
@@ -139,10 +139,10 @@ async fn physical_identity_and_relative_geometry_survive_connector_changes() {
     external.x = 1536;
     f.backend.outputs.borrow_mut().push(external);
     let mut proposed = Layout::observed(&f.backend.outputs.borrow());
-    proposed.outputs[1].relative = Some(super::Relative {
+    proposed.outputs[1].relative = Some(bar_api::displays::layout::Relative {
         reference: "eDP-1".into(),
-        side: super::placement::Side::Right,
-        alignment: super::placement::Alignment::Center,
+        side: bar_api::displays::layout::Side::Right,
+        alignment: bar_api::displays::layout::Alignment::Center,
         gap: 12,
     });
     proposed.outputs[0].scale = 2.0;
@@ -193,10 +193,10 @@ async fn ambiguous_identity_and_placement_cycles_fail_before_any_write() {
     let mut proposed = proposed;
     for i in 0..2 {
         proposed.outputs[i].match_connector = true;
-        proposed.outputs[i].relative = Some(super::Relative {
+        proposed.outputs[i].relative = Some(bar_api::displays::layout::Relative {
             reference: proposed.outputs[1 - i].name.clone(),
-            side: super::placement::Side::Right,
-            alignment: super::placement::Alignment::Start,
+            side: bar_api::displays::layout::Side::Right,
+            alignment: bar_api::displays::layout::Alignment::Start,
             gap: 0,
         });
     }

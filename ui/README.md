@@ -108,20 +108,21 @@ here never go into the same `cargo build` that is installed, nor `cargo test`.
 
 ## Talking to a daemon
 
-`client::Client` is one connection to one daemon, for any crate in `api/`. `client-gpui`
+`client::Client` is one connection to one daemon, for any crate in `api/`. It knows the
+daemon as a type, so a method of another daemon does not compile (see below). `client-gpui`
 has what a panel needs on top of it: a `Daemon`, which the shell starts and keeps, and a
 `Line`, which the panel's `Source` holds.
 
 ```rust
 // In the shell, once for each daemon. The daemons take few connections: share it.
-let apps = Daemon::start(Options::new(app_api::API, session_socket(app_api::SOCKET)?), cx);
+let apps = Daemon::start(Options::session(AppDaemon)?, cx);
 
 // Where the panel's view is made. `tell` is the panel's own function for news.
 let view = cx.weak_entity();
 let tell = move |news, cx: &mut App| {
     let _ = view.update(cx, |view, cx| panel::tell(view, &news, cx));
 };
-let line = Line::new(&apps, tell, cx);
+let line: Line<AppDaemon, News> = Line::new(&apps, tell, cx);
 
 // In the source. Neither waits.
 line.follow(&[stream::APPLICATIONS], Event::parse, |line, update| …);
@@ -131,6 +132,18 @@ line.ask::<methods::Refresh>(&params, Duration::from_secs(5), |result| Some(News
 `ui/client-gpui/tests/source.rs` is a whole panel with such a source, to copy from.
 Reading, JSON and types are worked on in the background; only `news` and the panel run on
 GPUI's thread. A flood of events leaves time for everything else there.
+
+**Only the daemon's own methods** go down a line. `declare_api!` writes down for each method
+who answers it (`CallTo`), and `ask` and `Client::call` take no other:
+
+```rust
+line.ask::<clip_api::methods::HistoryRevision>(&params, wait, |_| None);
+// error[E0277]: `AppDaemon` does not answer the method `clip_api::methods::HistoryRevision`
+```
+
+Bar's five daemons share one protocol and are five types: `bar_api::BarDaemon`,
+`PowerDaemon` and so on. Streams are names, not types: the daemon refuses one of another
+daemon while the program runs (`Update::Refused`).
 
 **A subscription** says everything a panel has to know, in this order:
 
