@@ -29,8 +29,8 @@ pub(crate) const BATCH_BYTES: usize = 2 << 20;
 
 /// The tables of the daemon. A released migration is never edited: add another.
 pub fn registration() -> Registration {
-    // Rows of these are counted before every commit. The limits are far away on
-    // purpose: the smallest of all tables also says how often old rows are looked for.
+    // Rows of these are counted before every commit, so they are small tables. Those with
+    // one row say so themselves.
     let bounded = |table| TableLimit::RefuseBeyond {
         table,
         max_rows: 100_000,

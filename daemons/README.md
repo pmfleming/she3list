@@ -138,7 +138,8 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
 * **`EXPLAIN` is refused** by the store. A test of query plans opens a copy of the schema
   with `turso` as a development dependency.
 * **The unoptimised engine is too slow** for the store's time limits. Run the tests with
-  `--profile store`.
+  `--profile store`, and say so in `Cargo.toml` for `tv`: `[package.metadata.tv]`,
+  `test-profile = "store"`.
 * **`default.nix`** needs `store/src`, `store/logic` and the three crates of the lens that
   hold the contracts in `members`, and their files in `files`. `app/default.nix` can be
   copied. A new file has to be in the index of git before Nix sees it.

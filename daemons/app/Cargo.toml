@@ -7,6 +7,10 @@ license.workspace = true
 description = "Application catalog and activation daemon for Shelllist"
 repository.workspace = true
 
+# The unoptimised engine needs longer than the store allows for a transaction of 2 MiB.
+[package.metadata.tv]
+test-profile = "store"
+
 [features]
 benchmarks = ["dep:allocation-counter"]
 
