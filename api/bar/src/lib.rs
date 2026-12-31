@@ -134,12 +134,7 @@ macro_rules! modules {
         /// The entry of a method in the published contract, with sorted keys. `None` for
         /// a method that is not declared here.
         pub fn method_entry(name: &str) -> Option<Value> {
-            let mut entry = None;
-            $(entry = entry.or_else(|| Some($($module)::+::Method::parse(name)?.registry_entry()));)+
-            if let Some(entry) = &mut entry {
-                entry.sort_all_objects();
-            }
-            entry
+            None$(.or_else(|| Some($($module)::+::Method::parse(name)?.registry_entry())))+
         }
 
         /// The limits of a method, for the few that declare them.

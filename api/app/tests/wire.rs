@@ -192,3 +192,15 @@ fn the_registry_is_the_frozen_one_and_sorted() -> serde_json::Result<()> {
     assert_eq!(registry.to_string(), sorted.to_string());
     Ok(())
 }
+
+/// There is one entry of a method, whoever asks for it.
+#[test]
+fn a_method_gives_the_entry_that_the_registry_has() {
+    let registry = app_api::registry();
+    let published = registry["methods"].as_array().unwrap();
+    assert_eq!(published.len(), Method::ALL.len());
+    for (method, published) in Method::ALL.iter().zip(published) {
+        let entry = method.registry_entry().to_string();
+        assert_eq!(entry, published.to_string(), "{}", method.name());
+    }
+}

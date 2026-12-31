@@ -302,12 +302,14 @@ macro_rules! declare_api {
                     serde_json::json!(params)
                 }),+ }
             }
+            /// The published entry, with sorted keys.
             pub fn registry_entry(self) -> serde_json::Value {
                 let mut entry = match self { $(Self::$variant => $crate::method_registry_entry!(
                     self, $params, $result, [$($registry)?] [$($pagination)?]
                 )),+ };
                 entry["name"] = serde_json::json!(self.name());
-                $(let entry = ($published)(self, entry);)?
+                $(let mut entry = ($published)(self, entry);)?
+                entry.sort_all_objects();
                 entry
             }
         }

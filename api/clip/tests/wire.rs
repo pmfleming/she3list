@@ -218,7 +218,8 @@ fn a_method_gives_the_entry_that_the_registry_has() {
     let published = registry["methods"].as_array().unwrap();
     assert_eq!(published.len(), Method::ALL.len());
     for (method, published) in Method::ALL.iter().zip(published) {
-        assert_eq!(method.registry_entry(), *published, "{}", method.name());
+        let entry = method.registry_entry().to_string();
+        assert_eq!(entry, published.to_string(), "{}", method.name());
     }
 }
 
