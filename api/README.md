@@ -45,8 +45,7 @@ policy and example, and makes from them:
 **The daemon is a type.** `pub struct AppDaemon;` with `impl Target for AppDaemon` in `lib.rs`
 says the protocol and the socket, and `daemons: [crate::AppDaemon];` at the head of
 `declare_api!` whose methods follow. A caller connects with it:
-`client::Options::new(AppDaemon, session_socket(AppDaemon)?)`. When several daemons share a
-protocol, each has a type of its own; `api/bar` does it, and its `bar.snapshot`, which all
+`client::Options::session(AppDaemon)?`. When several daemons share a protocol, each has a type of its own; `api/bar` does it, and its `bar.snapshot`, which all
 five answer, names all five. `ClientMessage::call` and `read_result` know no connection and
 take any method; a daemon is not concerned at all.
 

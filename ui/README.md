@@ -115,7 +115,7 @@ has what a panel needs on top of it: a `Daemon`, which the shell starts and keep
 
 ```rust
 // In the shell, once for each daemon. The daemons take few connections: share it.
-let apps = Daemon::start(Options::new(AppDaemon, session_socket(AppDaemon)?), cx);
+let apps = Daemon::start(Options::session(AppDaemon)?, cx);
 
 // Where the panel's view is made. `tell` is the panel's own function for news.
 let view = cx.weak_entity();
