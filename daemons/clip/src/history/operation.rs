@@ -4,7 +4,7 @@ use std::{
     collections::{HashMap, VecDeque},
     fs::{self, File, OpenOptions},
     future::Future,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -317,8 +317,12 @@ impl super::HistoryBackend {
     }
 }
 
+/// A folder that nobody else may enter. Folders above it that are missing are made the same,
+/// each private from the start.
 pub(super) fn private_directory(path: PathBuf) -> BackendResult<PathBuf> {
-    fs::create_dir_all(&path).map_err(operation_error)?;
+    let mut new = fs::DirBuilder::new();
+    let made = new.recursive(true).mode(0o700).create(&path);
+    made.map_err(operation_error)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).map_err(operation_error)?;
     Ok(path)
 }

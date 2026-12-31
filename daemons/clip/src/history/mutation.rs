@@ -736,6 +736,53 @@ mod tests {
         janitor.await.unwrap();
     }
 
+    /// Nothing made from an entry may be readable for others, not even for a moment.
+    #[test]
+    fn new_folders_and_thumbnails_are_private_from_the_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        // As they are on a desktop where the daemon runs for the first time.
+        let root = directory.path().join("home");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let backend = made_up(&root.join("new"));
+        let store = backend.store().unwrap();
+        let png = picture(5);
+        let entry = store.insert("image/png", &png).unwrap();
+        backend.stage_annotation(&entry.id, None, 1 << 20).unwrap();
+        let content = super::resolved_content("image/png", &png, 1 << 20);
+        super::prepare_image_file(&backend, &content, &png).unwrap();
+        backend.thumbnail_sync(&entry.id, None, 64).unwrap();
+
+        let mut folders = vec![root.join("new")];
+        while let Some(folder) = folders.pop() {
+            let mode = |path: &std::path::Path| {
+                std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+            };
+            assert_eq!(mode(&folder), 0o700, "{}", folder.display());
+            for path in files_in(folder) {
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    assert_eq!(mode(&path), 0o600, "{}", path.display());
+                }
+            }
+        }
+        // What a kill in the middle of a thumbnail leaves is in nobody's way, and goes with
+        // its entry.
+        let thumbnails = root.join("new/cache/thumbnails");
+        let thumbnail = files_in(thumbnails.clone()).remove(0);
+        let part = thumbnail.with_extension("png.part");
+        std::fs::remove_file(&thumbnail).unwrap();
+        std::fs::write(&part, b"cut off").unwrap();
+        backend.thumbnail_sync(&entry.id, None, 64).unwrap();
+        assert_eq!(files_in(thumbnails.clone()), [thumbnail]);
+        std::fs::write(&part, b"cut off").unwrap();
+        backend.remove_entry(&entry.id, None).unwrap();
+        assert!(files_in(thumbnails).is_empty());
+        store.shutdown().unwrap();
+    }
+
     #[test]
     fn staging_never_overwrites_or_removes_an_existing_file() {
         let directory = tempfile::tempdir().unwrap();

@@ -1,5 +1,8 @@
 //! Bounded image decoding and semantic file/image interpretation, independent of storage.
-use super::{HistoryBackend, MAX_DETAILS_BYTES};
+use super::{
+    HistoryBackend, MAX_DETAILS_BYTES,
+    operation::{private_directory, private_file},
+};
 use crate::{
     Config,
     backend::{
@@ -14,9 +17,8 @@ use crate::{
 use image::{DynamicImage, ImageReader, Limits};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, Permissions},
-    io::{self, BufRead, BufReader, Seek},
-    os::unix::fs::PermissionsExt,
+    fs::{self, File},
+    io::{self, BufRead, BufReader, Seek, Write},
     path::{Path, PathBuf},
 };
 use url::Url;
@@ -105,11 +107,28 @@ fn write_thumbnail(
         _ => return Err(invalid_entry("Clipboard entry cannot be thumbnailed")),
     };
     let thumbnail = image.thumbnail(edge, edge);
+    let mut png = io::Cursor::new(Vec::new());
     thumbnail
-        .save_with_format(path, image::ImageFormat::Png)
+        .write_to(&mut png, image::ImageFormat::Png)
         .map_err(|_| invalid_entry("Clipboard thumbnail could not be written"))?;
-    private_permissions(path, 0o600)?;
+    write_whole(path, png.get_ref())?;
     Ok((thumbnail.width(), thumbnail.height()))
+}
+
+/// Write a private file under another name first, so that it is never there in part.
+fn write_whole(path: &Path, bytes: &[u8]) -> BackendResult<()> {
+    let part = path.with_extension("png.part");
+    let written = match fs::remove_file(&part) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(operation_error(error)),
+        _ => private_file(&part).and_then(|mut file| {
+            file.write_all(bytes)
+                .and_then(|()| fs::rename(&part, path))
+                .map_err(operation_error)
+        }),
+    };
+    written.inspect_err(|_| {
+        let _ = fs::remove_file(&part);
+    })
 }
 
 pub(super) fn entry_details(
@@ -396,9 +415,8 @@ pub(super) fn clear_cache(config: &Config) -> BackendResult<()> {
 }
 fn thumbnail_directory(cache: &Path) -> BackendResult<PathBuf> {
     let directory = cache.join("thumbnails");
-    fs::create_dir_all(&directory)
+    let directory = private_directory(directory)
         .map_err(|_| BackendError::unavailable("Clipboard thumbnail cache is unavailable"))?;
-    private_permissions(&directory, 0o700)?;
     prune_thumbnail_cache(&directory);
     Ok(directory)
 }
@@ -425,10 +443,11 @@ fn prune_thumbnail_cache(directory: &Path) {
     }
 }
 
-/// The entry of a thumbnail and its revision: `entry-<uuid>` and the first number of `entry-<uuid>-<revision>-<edge>.png`, the
-/// names `thumbnail_sync` writes.
+/// The entry of a thumbnail and its revision, from the names that `thumbnail_sync` writes,
+/// `entry-<uuid>-<revision>-<edge>.png`, or from one that was not finished.
 fn thumbnail_of(name: &str) -> Option<(&str, u64)> {
-    let parts = name.strip_prefix("entry-")?.strip_suffix(".png")?;
+    let whole = name.strip_suffix(".part").unwrap_or(name);
+    let parts = whole.strip_prefix("entry-")?.strip_suffix(".png")?;
     uuid::Uuid::parse_str(parts.get(..36)?).ok()?;
     let (revision, edge) = parts.get(37..)?.split_once('-')?;
     edge.parse::<u32>().ok()?;
@@ -438,10 +457,6 @@ fn thumbnail_of(name: &str) -> Option<(&str, u64)> {
 fn cache_dir(config: &Config) -> BackendResult<&Path> {
     let directory = config.cache_dir.as_deref();
     directory.ok_or_else(|| BackendError::unavailable("Clipboard cache directory is unavailable"))
-}
-fn private_permissions(path: &Path, mode: u32) -> BackendResult<()> {
-    fs::set_permissions(path, Permissions::from_mode(mode))
-        .map_err(|_| BackendError::unavailable("Clipboard thumbnail cache is unavailable"))
 }
 
 #[cfg(test)]
