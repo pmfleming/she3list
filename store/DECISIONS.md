@@ -160,6 +160,20 @@ log is emptied.
   limit by a tenth, plus one transaction, for a moment. A service's write never
   fails because of old rows.
 
+## Proofs
+
+- **What is proved is `logic/` alone**, 29 contracts on its functions. They hold for
+  every input, in the Lean model that Charon and Aeneas make of the code. The locks,
+  the engine and the code around `logic/` are tested.
+- **The contracts are attributes on the functions.** `tv-contract` is a macro crate
+  that returns each item unchanged: the Lean model is the same with and without
+  the attributes, and `logic/` still has no run-time dependency.
+- **Overflow checks are demanded, not only set.** Cargo reads profiles from the
+  workspace root, so a crate cannot turn them on for itself. `store-logic` asks the
+  compiler and does not compile without them, in any workspace or profile.
+- **The review cards are in `verification/cards.txt`**, because the ledger is not in
+  Git. A card explains; it is not evidence.
+
 ## Not included
 
 - **Import.** Dropped by the owner. The crate never touches the earlier daemons'

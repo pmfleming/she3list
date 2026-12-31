@@ -104,9 +104,24 @@ cargo run --release -p store-stress -- run --layer store --seconds 60 --workers 
 ```
 
 `--layer engine` does the same without this crate, and shows why it has locks of
-its own. A workspace that includes this crate must repeat the
-`profile.release.package.store-logic` setting from `Cargo.toml`.
+its own.
+
+A workspace that includes this crate must repeat the
+`profile.release.package.store-logic` setting from `Cargo.toml`, because Cargo reads
+profiles from the root only. Without overflow checks `store-logic` does not compile,
+and the error names the setting.
+
+## Checking the proofs
+
+The pure core in `logic/` states what it promises in `#[contract]` attributes, proved
+in Lean. With `tv` from `lenses/tv` and the proof repository:
+
+```text
+tv prove            check the proofs again and record the results
+tv status           what is proved, stale, or waiting for approval
+verification/cards.sh    write the review cards of the proofs and tests into the ledger
+```
 
 See [DECISIONS.md](DECISIONS.md) for why it is built this way and how far several
-processes on one file can be trusted, and [SPECS.md](SPECS.md) for the promises
-of the pure core.
+processes on one file can be trusted, and [SPECS.md](SPECS.md) for an index of the
+contracts.
