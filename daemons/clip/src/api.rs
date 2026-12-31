@@ -16,8 +16,8 @@ use clip_api::{
         SessionParams, SettingsUpdate, WipeParams,
     },
     replies::{
-        self, Capture, Challenge, ClipboardSettings, CommitReply, Edit, EditCancelled, ErrorCode,
-        HistoryReply, PauseReply, Reply, RevisionReply, SearchReply, Session, SettingsReply,
+        self, Capture, Challenge, CommitReply, Edit, EditCancelled, ErrorCode, HistoryReply,
+        PauseReply, Reply, RevisionReply, SearchReply, Session, SettingsReply, UpdatedSettings,
     },
     stream,
 };
@@ -731,7 +731,7 @@ impl Handler for ApiService {
         &self,
         params: SettingsUpdate,
         _: Option<String>,
-    ) -> Result<ClipboardSettings, ApiError> {
+    ) -> Result<UpdatedSettings, ApiError> {
         self.settings.update(params).await.map_err(settings_error)
     }
 

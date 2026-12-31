@@ -7,7 +7,10 @@ use std::{
     },
 };
 
-use clip_api::replies::RetentionLimits;
+use clip_api::{
+    LEFT_AFTER_DELETING,
+    replies::{RetentionLimits, UpdatedSettings},
+};
 pub use clip_api::{
     params::SettingsUpdate,
     replies::{CaptureState, ClipboardSettings, RetentionState},
@@ -198,7 +201,7 @@ impl SettingsManager {
         self.state.lock().ok()?.load_error.clone()
     }
 
-    pub async fn update(&self, update: SettingsUpdate) -> Result<ClipboardSettings, String> {
+    pub async fn update(&self, update: SettingsUpdate) -> Result<UpdatedSettings, String> {
         let _transaction = self.transaction.lock().await;
         let current = self.preferences()?;
         let mut updated = apply_update(update, &current)?;
@@ -212,13 +215,20 @@ impl SettingsManager {
         }
         // A saved preference is not evidence of applied SQL policy. Retry even
         // when the requested value is unchanged after a previous failure.
-        self.apply_retention(&updated)
+        let removed = self
+            .apply_retention(&updated)
             .await
             .map_err(|error| format!("{SETTINGS_SAVED}, but {error}"))?;
         self.apply_capture(&updated)
             .await
             .map_err(|error| format!("{SETTINGS_SAVED}, but {error}"))?;
-        self.get()
+        let entries = if removed == 1 { "entry" } else { "entries" };
+        Ok(UpdatedSettings {
+            settings: self.get()?,
+            message: (removed > 0).then(|| {
+                format!("The new limits removed {removed} {entries}. {LEFT_AFTER_DELETING}")
+            }),
+        })
     }
 
     pub(crate) async fn initialize_retention(&self) -> Result<(), String> {
@@ -246,7 +256,8 @@ impl SettingsManager {
         }
         // Store admission starts closed. Do not pause the untouched controller:
         // a valid active preference must retain its first-start bootstrap.
-        self.policy.apply(store_policy(&self.preferences()?)).await
+        let limits = store_policy(&self.preferences()?);
+        self.policy.apply(limits).await.map(drop)
     }
 
     /// Go on with the limits of the history, so that none of it is removed.
@@ -290,9 +301,9 @@ impl SettingsManager {
             .is_ok_and(|limits| limits_match(&limits, desired))
     }
 
-    async fn apply_retention(&self, desired: &ClipboardSettings) -> Result<(), String> {
+    async fn apply_retention(&self, desired: &ClipboardSettings) -> Result<u64, String> {
         if self.retention_matches(desired).await {
-            return Ok(());
+            return Ok(0);
         }
         self.quiesce_locked().await?;
         self.policy.apply(store_policy(desired)).await
@@ -607,12 +618,12 @@ mod tests {
         async fn policy(&self) -> Result<super::StorePolicy, String> {
             Ok(self.policy.lock().unwrap().clone())
         }
-        async fn apply(&self, policy: super::StorePolicy) -> Result<(), String> {
+        async fn apply(&self, policy: super::StorePolicy) -> Result<u64, String> {
             if self.fail_policy.load(SeqCst) {
                 return Err("injected policy failure".into());
             }
             *self.policy.lock().unwrap() = policy;
-            Ok(())
+            Ok(0)
         }
     }
 
@@ -851,7 +862,12 @@ mod tests {
             max_entries: Some(1005),
             ..Default::default()
         };
-        manager.update(limits).await.unwrap();
+        let updated = manager.update(limits).await.unwrap();
+        assert_eq!(updated.settings.max_entries, 1005);
+        // Whoever lowers a limit is told what that removed, and what it does not do.
+        let message = updated.message.unwrap();
+        assert!(message.contains("removed 6 entries. "), "{message}");
+        assert!(message.ends_with(clip_api::LEFT_AFTER_DELETING));
         assert_eq!(held(&store), 1005);
         store
             .apply_policy(super::StorePolicy {

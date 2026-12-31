@@ -9,8 +9,12 @@
 //! `CLIP_WIRE_RECORD=<file>` writes what was sent instead of comparing it.
 use super::*;
 use crate::{
-    backend::*, capture::CaptureControl, daemon::subscription::HistoryUpdate,
-    history_store::HistoryStore, model::*, settings::SettingsManager,
+    backend::*,
+    capture::CaptureControl,
+    daemon::subscription::HistoryUpdate,
+    history_store::{HistoryStore, StorePolicy},
+    model::*,
+    settings::SettingsManager,
 };
 use futures_util::StreamExt;
 use serde_json::value::RawValue;
@@ -1153,8 +1157,11 @@ async fn record_settings(directory: &Path) -> Vec<(String, String)> {
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("settings.json"), "not json").unwrap();
     let store = HistoryStore::open(&directory.join("store/history.db")).unwrap();
-    let settings =
-        SettingsManager::with_store(Some(state.join("settings.json")), Arc::new(Dropping), store);
+    let settings = SettingsManager::with_store(
+        Some(state.join("settings.json")),
+        Arc::new(Dropping),
+        store.clone(),
+    );
     let fixture = Fixture::with_settings(Backend::new(entries()), settings).await;
     let (stop, task) = fixture.listen(config()).await;
     let mut daemon = Recorder::new(&fixture).await;
@@ -1167,6 +1174,19 @@ async fn record_settings(directory: &Path) -> Vec<(String, String)> {
     let none = json!({"max_entries":null});
     daemon.call("clipboard.settings.update nothing", none).await;
     daemon.call("clipboard.settings.get store", json!({})).await;
+    let limits = store.policy().unwrap();
+    let admission = true;
+    store
+        .apply_policy(StorePolicy {
+            admission,
+            ..limits
+        })
+        .unwrap();
+    for text in ["one", "two", "three"] {
+        store.insert("text/plain", text.as_bytes()).unwrap();
+    }
+    let less = json!({"max_entries":1});
+    daemon.call("clipboard.settings.update removed", less).await;
     // Capture says it is still paused, so resuming it cannot be verified.
     daemon
         .refused(

@@ -500,7 +500,8 @@ impl HistoryStore {
         let state = self.inner.submission.lock();
         state.is_ok_and(|state| state.sender.is_none())
     }
-    pub fn apply_policy(&self, policy: StorePolicy) -> BackendResult<()> {
+    /// How many entries the new limits have removed.
+    pub fn apply_policy(&self, policy: StorePolicy) -> BackendResult<u64> {
         self.call_mut(move |db| db.apply_policy(policy))
     }
     /// How many entries there are that are no favourites, and how many that are.

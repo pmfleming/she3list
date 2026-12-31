@@ -363,7 +363,7 @@ impl Database {
             max_total_bytes: unsigned(row, 4)?,
         })
     }
-    pub(super) fn apply_policy(&mut self, policy: StorePolicy) -> BackendResult<()> {
+    pub(super) fn apply_policy(&mut self, policy: StorePolicy) -> BackendResult<u64> {
         if policy.max_entries > 100_000
             || policy.max_favorites > 10_000
             || !(1..=MAX_ENTRY_BYTES).contains(&policy.max_entry_bytes)
@@ -372,6 +372,8 @@ impl Database {
         {
             return Err(invalid_data("Invalid history retention policy"));
         }
+        let held = |db: &Self| db.held.regular + db.held.favorites;
+        let all = held(self);
         self.transaction(|db| {
             let before = db.policy()?;
             if before == policy {
@@ -393,7 +395,7 @@ impl Database {
             }
             db.bump().map(drop)
         })?;
-        Ok(())
+        Ok(all.saturating_sub(held(self)))
     }
     fn set_policy(&self, policy: &StorePolicy) -> BackendResult<()> {
         self.engine()?.set_policy(policy)

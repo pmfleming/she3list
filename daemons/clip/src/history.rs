@@ -361,8 +361,9 @@ impl HistoryBackend {
                 format!("Replacement committed, but clipboard publication failed: {error}"),
             ),
         };
+        publication_message += &format!(". {}", clip_api::LEFT_AFTER_EDITING);
         if let Some(left) = left {
-            publication_message += &format!(". {left}");
+            publication_message += &format!(" {left}");
         }
         Ok(ReplacementResult {
             entry: details,
@@ -642,6 +643,9 @@ mod tests {
             .unwrap();
         assert!(!result.selection_published);
         assert!(result.publication_message.contains("committed"));
+        // Whoever edits is told what that does not do.
+        let left = clip_api::LEFT_AFTER_EDITING;
+        assert!(result.publication_message.ends_with(left));
         assert_eq!(result.entry.entry.id, entry.id);
         assert!(result.entry.preview_truncated);
         assert_eq!(store.get(&entry.id, None).unwrap().bytes, bytes);

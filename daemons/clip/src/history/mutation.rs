@@ -14,7 +14,7 @@ use crate::{
     model::{EntryKind, OperationResult, status},
     selection::{effective_limit, read_path, validate_size},
 };
-use clip_api::LEFT_AFTER_DELETING;
+use clip_api::{LEFT_AFTER_DELETING, LEFT_AFTER_EDITING};
 use std::{
     borrow::Cow,
     fs,
@@ -349,7 +349,7 @@ fn apply_annotation(
     let left = backend.remove_former();
     let mut completion = OperationCompletion {
         status: status::COMPLETED,
-        message: "Image edit completed",
+        message: format!("Image edit completed. {LEFT_AFTER_EDITING}"),
         warning: left,
     };
     // Capture deduplicates against the committed image using SQL MIME/content identity.
@@ -358,7 +358,7 @@ fn apply_annotation(
         .publish("image/png", bytes, max_bytes)
         .and_then(|_| backend.selection_changed())
     {
-        completion.message = "Image edit committed";
+        completion.message = format!("Image edit committed. {LEFT_AFTER_EDITING}");
         let failed = format!("Clipboard publication failed: {error}");
         completion.warning = Some(match completion.warning {
             Some(left) => format!("{failed}. {left}"),

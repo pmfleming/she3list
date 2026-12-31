@@ -28,7 +28,7 @@ pub enum Reply {
     Committed(CommitReply),
     Paused(PauseReply),
     Settings(SettingsReply),
-    SettingsUpdated { settings: ClipboardSettings },
+    SettingsUpdated { settings: UpdatedSettings },
     Challenge { challenge: Challenge },
     Subscribed(Subscribed),
     Cancelled(Cancelled),
@@ -194,6 +194,17 @@ pub struct ClipboardSettings {
     pub capture_paused: bool,
     pub private_mode: bool,
     pub collapse_self_echoes: bool,
+}
+
+/// The settings as they are after a change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UpdatedSettings {
+    #[serde(flatten)]
+    pub settings: ClipboardSettings,
+    /// How many entries the new limits removed, and what that does not do. Only if there
+    /// were any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 impl Default for ClipboardSettings {

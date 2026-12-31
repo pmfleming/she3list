@@ -18,8 +18,8 @@ use crate::{
         WipeParams,
     },
     replies::{
-        Challenge, ClipboardSettings, CommitReply, Edit, EditCancelled, HistoryReply, PauseReply,
-        Reply, RevisionReply, SearchReply, Session, SettingsReply,
+        Challenge, CommitReply, Edit, EditCancelled, HistoryReply, PauseReply, Reply,
+        RevisionReply, SearchReply, Session, SettingsReply, UpdatedSettings,
     },
     stream,
 };
@@ -170,7 +170,7 @@ shelllist_daemon_core::declare_api! {
         policy: READ, stream: None::<&str>, example: json!({}),
     }
     UpdateSettings {
-        name: "clipboard.settings.update", params: SettingsUpdate, result: ClipboardSettings, handler: update_settings,
+        name: "clipboard.settings.update", params: SettingsUpdate, result: UpdatedSettings, handler: update_settings,
         reply: |settings| Reply::SettingsUpdated { settings }, response_key: "settings",
         policy: EFFECT, stream: None::<&str>,
         example: SettingsUpdate { max_entries: Some(1000), max_entry_bytes: Some(16_777_216), collapse_self_echoes: Some(true), ..SettingsUpdate::default() },

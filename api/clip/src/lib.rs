@@ -77,7 +77,9 @@
 //! a deleted entry may stay in there until something else is written over it, and so may
 //! what an entry said before `entry.edit.commit`. Only a wipe leaves nothing, as it makes
 //! a new file. The message of a deletion ends with [`LEFT_AFTER_DELETING`], and a window
-//! that asks before it deletes can say the same.
+//! that asks before it deletes can say the same. That of an edit has [`LEFT_AFTER_EDITING`],
+//! and `settings.update` answers with a [message](replies::UpdatedSettings::message) when the
+//! new limits removed entries.
 //!
 //! # Changing a message
 //!
@@ -169,6 +171,9 @@ pub const OPERATION_RETENTION_SECONDS: u64 = 300;
 /// What whoever deletes some entries should know. A wipe leaves nothing.
 pub const LEFT_AFTER_DELETING: &str = "Deleted text may stay in the database file until \
     something overwrites it; only a wipe of the whole history leaves nothing.";
+/// The same for whoever edits an entry.
+pub const LEFT_AFTER_EDITING: &str = "What the entry was before may stay in the database file \
+    until something overwrites it; only a wipe of the whole history leaves nothing.";
 /// What confirms that the history is to be wiped.
 pub const WIPE: &str = "WIPE";
 

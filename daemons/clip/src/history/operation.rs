@@ -93,7 +93,7 @@ fn remove_files(paths: &[PathBuf]) {
 
 pub(super) struct OperationCompletion {
     pub status: &'static str,
-    pub message: &'static str,
+    pub message: String,
     pub warning: Option<String>,
 }
 
@@ -216,8 +216,12 @@ impl Operations {
             state.active.remove(&id)?;
             let event = match result {
                 Ok(completion) => {
-                    let mut event =
-                        OperationResult::with_id(id, action, completion.status, completion.message);
+                    let mut event = OperationResult::with_id(
+                        id,
+                        action,
+                        completion.status,
+                        &completion.message,
+                    );
                     event.warning = completion.warning;
                     event
                 }
@@ -398,7 +402,7 @@ impl super::HistoryBackend {
                 }
                 Ok(OperationCompletion {
                     status: "completed",
-                    message: "Done",
+                    message: "Done".into(),
                     warning: None,
                 })
             },
@@ -472,7 +476,7 @@ mod tests {
                     .unwrap();
                     Ok(OperationCompletion {
                         status: "completed",
-                        message: "Committed",
+                        message: "Committed".into(),
                         warning: Some("Publication failed".into()),
                     })
                 },

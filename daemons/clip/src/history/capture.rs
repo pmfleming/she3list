@@ -31,7 +31,7 @@ impl CaptureSink for HistoryBackend {
             policy.admission = enabled;
             store.apply_policy(policy)
         };
-        apply().map_err(|error| error.to_string())
+        apply().map(drop).map_err(|error| error.to_string())
     }
     /// Storage errors keep their certainty (see `BackendError::is_uncertain`);
     /// local failures before submission are definite: nothing was written.
