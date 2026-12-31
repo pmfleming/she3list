@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Context as _;
+use shelllist_daemon_core::persistence::Persistence;
 use tokio::{
     sync::{Mutex, Notify, RwLock, Semaphore, broadcast, watch},
     time,
@@ -22,12 +22,11 @@ use crate::{
     model::{
         ApplicationEnergyOverview, ApplicationPage, ApplicationResourceHistory, OperationResult,
     },
+    persistence::Storage,
     resources::{ResourceSampler, ResourceSnapshot},
     settings::{ApplicationSettings, SettingsStore},
 };
 
-#[cfg(test)]
-use crate::history::HistoryStore;
 mod action;
 #[cfg(feature = "benchmarks")]
 pub(crate) mod benchmarks;
@@ -35,6 +34,7 @@ mod catalog_watch;
 mod energy_labels;
 mod identity;
 mod operations;
+mod persistence;
 pub(crate) mod query;
 mod service_units;
 mod software;
@@ -77,15 +77,23 @@ pub struct ApplicationService {
     query_slots: Arc<Semaphore>,
     ownership: Arc<StdMutex<crate::ownership::Ownership>>,
     ownership_refresh: Arc<Mutex<()>>,
+    storage: Arc<Storage>,
+    persistence_changes: watch::Sender<Persistence>,
     history: Arc<Mutex<History>>,
-    // When both are needed, acquire settings before resources. Tokio's fair
-    // RwLocks can deadlock even readers when writers queue between acquisitions.
+    // When several are needed, acquire software before settings, and settings before
+    // resources. Tokio's fair RwLocks can deadlock even readers when writers queue
+    // between acquisitions.
     settings: Arc<RwLock<Arc<SettingsStore>>>,
-    settings_updates: Arc<Mutex<()>>,
+    /// Held while preferences change in the database, or are read from it. Whoever only
+    /// reads them from memory never waits for it. The number is the generation of the
+    /// database that they were read from, see [`Storage::generation`].
+    settings_updates: Arc<Mutex<u64>>,
     software: Arc<Mutex<Option<crate::software::Cache>>>,
     // Serializes update-worker runs without blocking readers of the cache.
     software_refresh: Mutex<()>,
     software_revision: Arc<AtomicU64>,
+    /// The catalog may differ from the stored one.
+    catalog_changed: Arc<Notify>,
     state_changes: broadcast::Sender<StateRevision>,
     operation_changes: broadcast::Sender<OperationResult>,
     operations: Mutex<OperationRegistry>,
@@ -93,7 +101,7 @@ pub struct ApplicationService {
     launch_locks: StdMutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     resource_sampling: StdMutex<ResourceSamplingPolicy>,
     resource_demand_changed: Notify,
-    resume_events: watch::Receiver<u64>,
+    resumes: watch::Sender<u64>,
     stopping: AtomicBool,
     stop: watch::Sender<bool>,
     compositor_failure: watch::Sender<Option<shelllist_hyprland::IpcError>>,
@@ -104,75 +112,63 @@ pub struct ApplicationService {
 
 impl ApplicationService {
     pub async fn new(config: Config) -> anyhow::Result<Arc<Self>> {
-        // Unreadable persisted state degrades its feature; the launcher starts.
-        let path = config.resource_history;
-        let history = tokio::task::spawn_blocking(move || History::open(path.as_deref())).await?;
-        let (path, worker) = (config.software_catalog, config.update_worker);
-        let (cache, settings, catalog) = tokio::task::spawn_blocking(move || {
-            let path = path.context("application catalog state directory unavailable");
-            let (cache, settings) = open_software_catalog(path, worker);
-            (cache, settings, Catalog::load())
-        })
-        .await?;
-        Ok(Self::build_with_catalog(
-            true,
-            config.runtime_dir,
-            history,
-            Some(cache),
-            settings,
-            catalog,
-        ))
+        // The launcher starts with or without its database, and does not wait for a slow
+        // one. An ordinary one is open before the catalog is read.
+        let storage = Storage::start(config.store);
+        let catalog = tokio::task::spawn_blocking(Catalog::load).await?;
+        storage.opened(OPENING_WAIT).await;
+        let software = crate::software::Cache::new(config.update_worker);
+        let service =
+            Self::build_with_catalog(config.runtime_dir, storage, Some(software), catalog);
+        service.settle_persistence().await;
+        service.start_trackers();
+        Ok(service)
     }
 
+    /// Without live trackers and without a database.
     #[cfg(test)]
-    fn build(trackers: bool) -> Arc<Self> {
-        Self::build_with_history(trackers, HistoryStore::load(None))
+    fn build() -> Arc<Self> {
+        Self::build_with(Storage::start(None))
     }
 
     /// Frozen synthetic input for transport boundary qualification, without live trackers.
     #[cfg(test)]
     pub(crate) async fn with_fixture_catalog(catalog: Catalog) -> Arc<Self> {
-        let service = Self::build(false);
+        let service = Self::build();
         *service.catalog.write().await = Arc::new(catalog);
         service
     }
 
     #[cfg(test)]
-    fn build_with_history(trackers: bool, history: HistoryStore) -> Arc<Self> {
-        Self::build_with_catalog(
-            trackers,
-            None,
-            history.into(),
-            None,
-            SettingsStore::default(),
-            Catalog::default(),
-        )
+    fn build_with(storage: Arc<Storage>) -> Arc<Self> {
+        Self::build_with_catalog(None, storage, None, Catalog::default())
     }
+
     fn build_with_catalog(
-        trackers: bool,
         runtime_dir: Option<std::path::PathBuf>,
-        history: History,
+        storage: Arc<Storage>,
         software: Option<crate::software::Cache>,
-        settings: SettingsStore,
         catalog: Catalog,
     ) -> Arc<Self> {
         let (state_changes, _) = broadcast::channel(32);
         let (operation_changes, _) = broadcast::channel(64);
-        let (resume_sender, resume_events) = watch::channel(0);
         let (stop, _) = watch::channel(false);
-        let service = Arc::new(Self {
+        Arc::new(Self {
             catalog: RwLock::new(Arc::new(catalog)),
             windows: RwLock::new(Arc::new(Snapshot::default())),
             resources: RwLock::new(Arc::new(ResourceSnapshot::default())),
             query_slots: Arc::new(Semaphore::new(2)),
             ownership: Arc::default(),
             ownership_refresh: Arc::default(),
-            history: Arc::new(Mutex::new(history)),
-            settings: Arc::new(RwLock::new(Arc::new(settings))),
-            settings_updates: Arc::new(Mutex::new(())),
+            persistence_changes: watch::channel(storage.state()).0,
+            history: Arc::new(Mutex::new(History::new(Arc::clone(&storage)))),
+            storage,
+            settings: Arc::default(),
+            settings_updates: Arc::default(),
             software: Arc::new(Mutex::new(software)),
             software_refresh: Mutex::new(()),
             software_revision: Arc::new(AtomicU64::new(0)),
+            catalog_changed: Arc::default(),
             state_changes,
             operation_changes,
             operations: Mutex::new(OperationRegistry::default()),
@@ -180,40 +176,45 @@ impl ApplicationService {
             launch_locks: StdMutex::new(HashMap::new()),
             resource_sampling: StdMutex::new(ResourceSamplingPolicy::default()),
             resource_demand_changed: Notify::new(),
-            resume_events,
+            resumes: watch::channel(0).0,
             stopping: AtomicBool::new(false),
             stop,
             compositor_failure: watch::channel(None).0,
             background_tasks: StdMutex::new(Vec::new()),
             shutdown_lock: Mutex::new(()),
             request_gate: RwLock::new(()),
-        });
-        if trackers && tokio::runtime::Handle::try_current().is_ok() {
-            let tasks = vec![
-                tokio::spawn(until_shutdown(
-                    shelllist_daemon_tokio::monitor_resumes(resume_sender),
-                    service.stop.subscribe(),
-                )),
-                tokio::spawn(until_shutdown(
-                    watcher::track_state(Arc::downgrade(&service)),
-                    service.stop.subscribe(),
-                )),
-                tokio::spawn(track_resources(Arc::downgrade(&service))),
-                tokio::spawn(until_shutdown(
-                    software::track(Arc::downgrade(&service)),
-                    service.stop.subscribe(),
-                )),
-                tokio::spawn(until_shutdown(
-                    service_units::track(Arc::downgrade(&service)),
-                    service.stop.subscribe(),
-                )),
-            ];
-            *service
-                .background_tasks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = tasks;
-        }
-        service
+        })
+    }
+
+    fn start_trackers(self: &Arc<Self>) {
+        let service = self;
+        let tasks = vec![
+            tokio::spawn(until_shutdown(
+                shelllist_daemon_tokio::monitor_resumes(service.resumes.clone()),
+                service.stop.subscribe(),
+            )),
+            tokio::spawn(until_shutdown(
+                watcher::track_state(Arc::downgrade(&service)),
+                service.stop.subscribe(),
+            )),
+            tokio::spawn(track_resources(Arc::downgrade(&service))),
+            tokio::spawn(until_shutdown(
+                software::track(Arc::downgrade(&service)),
+                service.stop.subscribe(),
+            )),
+            tokio::spawn(until_shutdown(
+                persistence::track(Arc::downgrade(&service)),
+                service.stop.subscribe(),
+            )),
+            tokio::spawn(until_shutdown(
+                service_units::track(Arc::downgrade(&service)),
+                service.stop.subscribe(),
+            )),
+        ];
+        *service
+            .background_tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = tasks;
     }
 
     pub(crate) async fn request_permit(
@@ -270,7 +271,7 @@ impl ApplicationService {
                 tracing::warn!(%error, "background task failed during shutdown");
             }
         }
-        self.save_history_final().await;
+        self.save_everything().await;
     }
 
     pub async fn refresh(&self) {
@@ -475,13 +476,8 @@ impl ApplicationService {
             .await
             .by_id(&params.target_id)
             .and_then(|entry| entry.autostart);
-        let update = Arc::clone(&self.settings_updates).lock_owned().await;
-        let (next, settings) = self.settings.read().await.prepare_patch(
-            params.target_id,
-            params.category,
-            params.new_workspace,
-        )?;
-        self.persist_software_settings(Arc::new(next), update)
+        let settings = self
+            .store_preference(params.target_id, params.category, params.new_workspace)
             .await?;
         self.publish_state().await;
         Ok((settings, autostart))
@@ -492,20 +488,21 @@ impl ApplicationService {
         params: ResourceHistoryParams,
     ) -> anyhow::Result<ApplicationResourceHistory> {
         self.mark_resource_demand();
-        let mut history = Arc::clone(&self.history).lock_owned().await;
-        let (target_id, page) = tokio::task::spawn_blocking(move || {
-            let page = history.query_window(
+        // A caller that goes away in the middle of a write leaves it to the next one.
+        let page = self
+            .history
+            .lock()
+            .await
+            .query_window(
                 &params.target_id,
                 params.since_ms,
                 params.until_ms,
                 params.cursor.as_deref(),
                 params.limit,
-            )?;
-            Ok::<_, anyhow::Error>((params.target_id, page))
-        })
-        .await??;
+            )
+            .await?;
         Ok(ApplicationResourceHistory {
-            target_id,
+            target_id: params.target_id,
             summary: page.summary,
             points: page.points,
             has_more: page.has_more,
@@ -520,9 +517,9 @@ impl ApplicationService {
         self.mark_resource_demand();
         let until_ms = now_milliseconds();
         let since_ms = params.since_ms.min(until_ms);
-        let mut history = Arc::clone(&self.history).lock_owned().await;
-        let totals = tokio::task::spawn_blocking(move || history.energy_totals(since_ms, until_ms))
-            .await??;
+        let mut history = self.history.lock().await;
+        let totals = history.energy_totals(since_ms, until_ms).await?;
+        drop(history);
         Ok(energy_labels::overview(
             totals,
             &*self.catalog.read().await,
@@ -548,23 +545,8 @@ impl ApplicationService {
     }
 
     pub async fn save_history(&self) {
-        self.persist_history(false, "resource history could not be saved")
-            .await;
-    }
-
-    pub async fn save_history_final(&self) {
-        self.persist_history(true, "final resource history could not be saved")
-            .await;
-    }
-
-    async fn persist_history(&self, final_save: bool, message: &'static str) {
-        // The worker owns serialization even if its async caller is cancelled.
-        // Queries, sampling, maintenance and final saves share this one gate.
-        let mut history = Arc::clone(&self.history).lock_owned().await;
-        match tokio::task::spawn_blocking(move || history.flush(final_save)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "{message}"),
-            Err(error) => tracing::warn!(%error, "resource history persistence task failed"),
+        if let Err(error) = self.history.lock().await.flush(false).await {
+            tracing::warn!(%error, "resource history could not be saved");
         }
     }
 
@@ -636,49 +618,11 @@ impl ApplicationService {
     }
 }
 
-/// Open the software catalog store, or compose it in memory for this run.
-fn open_software_catalog(
-    path: anyhow::Result<std::path::PathBuf>,
-    worker: std::path::PathBuf,
-) -> (crate::software::Cache, SettingsStore) {
-    match path.and_then(|path| open_software_store(&path)) {
-        Ok((store, settings, observations)) => (
-            crate::software::Cache::new(store, observations, worker),
-            settings,
-        ),
-        Err(error) => {
-            tracing::error!(error = %format!("{error:#}"), "software catalog store disabled");
-            let reason = format!("software catalog store unavailable: {error:#}");
-            (
-                crate::software::Cache::degraded(reason, worker),
-                SettingsStore::default(),
-            )
-        }
-    }
-}
-
-fn open_software_store(
-    path: &std::path::Path,
-) -> anyhow::Result<(
-    crate::software::store::Store,
-    SettingsStore,
-    crate::software::Observations,
-)> {
-    use crate::software::store::Store;
-    let store = crate::store_recovery::retry_busy(|| Store::open(path))?;
-    // Rows this version cannot decode are unreadable contents as well.
-    match store
-        .settings()
-        .and_then(|settings| Ok((settings, store.observations()?)))
-    {
-        Ok((settings, observations)) => Ok((store, settings, observations)),
-        Err(error) => Err(match store.quarantine() {
-            Ok(moved) => error.context(moved),
-            Err(failed) => error.context(format!("could not be moved aside: {failed:#}")),
-        }),
-    }
-}
-
+/// How long the start waits for a database that is being opened.
+const OPENING_WAIT: Duration = Duration::from_secs(1);
+/// How long the end may take: after a write with an unknown outcome the database is opened
+/// again, and what is queued is finished.
+const CLOSING_WAIT: Duration = Duration::from_secs(5);
 const ACTIVE_RESOURCE_SAMPLE_INTERVAL: Duration = Duration::from_secs(2);
 // Without a recent query, history/energy request or launch nobody watches the
 // live values. Cumulative CPU/IO/energy counters stay exact over a longer
@@ -717,7 +661,7 @@ async fn track_resources(service: std::sync::Weak<ApplicationService>) {
     let Some(initial) = service.upgrade() else {
         return;
     };
-    let mut resumes = initial.resume_events.clone();
+    let mut resumes = initial.resumes.subscribe();
     let mut resume_generation = *resumes.borrow_and_update();
     drop(initial);
     while let Some(service) = service
@@ -804,10 +748,18 @@ async fn sample_resources(service: &ApplicationService, sampler: &mut ResourceSa
                 .push(window.pid);
         }
         let snapshot = owned_sampler.sample_scanned(&roots, &catalog, &ownership, scan);
-        (owned_sampler, snapshot, changed)
+        let samples: Vec<_> = snapshot
+            .target_roots()
+            .iter()
+            .map(|(id, pids)| {
+                let usage = snapshot.usage_for_target(id, pids.iter().copied());
+                (id.clone(), usage)
+            })
+            .collect();
+        (owned_sampler, snapshot, samples, changed)
     })
     .await;
-    let Ok((next_sampler, snapshot, ownership_changed)) = sampled else {
+    let Ok((next_sampler, snapshot, samples, ownership_changed)) = sampled else {
         tracing::warn!("application resource sampler task failed");
         return;
     };
@@ -821,32 +773,20 @@ async fn sample_resources(service: &ApplicationService, sampler: &mut ResourceSa
         sample_milliseconds,
         "application resources sampled"
     );
-    let snapshot = Arc::new(snapshot);
-    let history_snapshot = Arc::clone(&snapshot);
-    let mut history = Arc::clone(&service.history).lock_owned().await;
-    let recorded = tokio::task::spawn_blocking(move || {
-        let samples: Vec<_> = history_snapshot
-            .target_roots()
-            .iter()
-            .map(|(id, pids)| {
-                (
-                    id.as_str(),
-                    history_snapshot.usage_for_target(id, pids.iter().copied()),
-                )
-            })
-            .collect();
-        history.record_batch(
+    let recorded = service
+        .history
+        .lock()
+        .await
+        .record_batch(
             now_milliseconds(),
-            history_snapshot.interval_seconds(),
-            samples.iter().map(|(id, usage)| (*id, usage)),
+            snapshot.interval_seconds(),
+            samples.iter().map(|(id, usage)| (id.as_str(), usage)),
         )
-    })
-    .await;
-    match recorded {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => tracing::warn!(%error, "resource history sample could not be committed"),
-        Err(error) => tracing::warn!(%error, "resource history worker failed"),
+        .await;
+    if let Err(error) = recorded {
+        tracing::warn!(%error, "resource history sample could not be committed");
     }
+    let snapshot = Arc::new(snapshot);
     let mut resources = service.resources.write().await;
     let changed = resources.runtime_revision() != snapshot.runtime_revision();
     *resources = snapshot;
@@ -857,7 +797,7 @@ async fn sample_resources(service: &ApplicationService, sampler: &mut ResourceSa
 }
 
 #[cfg(test)]
-mod degraded_tests;
+mod persistence_tests;
 #[cfg(test)]
 mod shutdown_tests;
 #[cfg(test)]

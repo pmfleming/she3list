@@ -1,166 +1,212 @@
-//! The software catalog store, owned exclusively by app-daemon. No JSON
-//! import, automatic schema upgrade, reset, or second writer.
-use super::Snapshot;
-use crate::owned_store::{OwnedStore, StoreSpec};
-use crate::settings::{ApplicationSettings, SettingsStore};
-use crate::store_recovery::Quarantined;
+//! What the database remembers of the catalog and of the person's preferences.
+//!
+//! Preferences are the only thing here that cannot be found out again: a change is
+//! acknowledged when it is on disk. The rest is written when somebody has time, only
+//! where it differs from what is there, and can be written again at any moment.
+use super::{Observations, Snapshot};
+use crate::{
+    persistence::{BATCH_BYTES, Storage, fingerprint},
+    settings::{ApplicationSettings, SettingsStore},
+};
 use anyhow::{Result, ensure};
-use std::{collections::BTreeMap, path::Path};
+use std::collections::{BTreeMap, HashMap};
+use store::{ReadError, Row, Statement, WriteError, sql};
 
-pub(crate) struct Store {
-    db: OwnedStore,
+const MOST_RECORDS: usize = 8192;
+
+/// Which catalog the database holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stored {
+    pub revision: u64,
+    pub observed_at: u64,
 }
 
-fn spec() -> StoreSpec {
-    StoreSpec {
-        noun: "catalog",
-        application_id: 0x41504341, // APCA
-        version: 1,
-        cache_kib: 4096,
-        schema: "
-            CREATE TABLE applications (id TEXT PRIMARY KEY, kind TEXT NOT NULL, category TEXT NOT NULL, sort_name TEXT NOT NULL, payload TEXT NOT NULL) STRICT;
-            CREATE INDEX application_groups ON applications(kind,category,sort_name,id);
-            CREATE TABLE preferences (id TEXT PRIMARY KEY, payload TEXT NOT NULL) STRICT;
-            CREATE TABLE snapshot (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL) STRICT;
-            CREATE TABLE worker_observation (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL) STRICT;
-        "
-        .into(),
-        probes: [
-            "SELECT id,kind,category,sort_name,payload FROM applications LIMIT 0",
-            "SELECT id,payload FROM preferences LIMIT 0",
-            "SELECT id,payload FROM snapshot LIMIT 0",
-            "SELECT id,payload FROM worker_observation LIMIT 0",
-        ]
-        .map(String::from)
-        .into(),
-    }
+pub(crate) struct Loaded {
+    pub settings: SettingsStore,
+    pub stored: Option<Stored>,
+    pub observations: Option<Observations>,
 }
 
-impl Store {
-    #[cfg(test)]
-    pub(crate) fn test_sql(&self, sql: &str) -> Result<()> {
-        Ok(futures::executor::block_on(
-            self.db.connection.execute_batch(sql),
-        )?)
-    }
-    pub(crate) fn open(path: &Path) -> Result<Self> {
-        let db = futures::executor::block_on(OwnedStore::open(path, &spec()))?;
-        Ok(Self { db })
-    }
-    /// Move this store aside after its rows were rejected.
-    pub(crate) fn quarantine(self) -> Result<Quarantined> {
-        self.db.quarantine()
-    }
-    pub(crate) fn settings(&self) -> Result<SettingsStore> {
-        self.db.healthy()?;
-        futures::executor::block_on(async {
-            let mut rows = self
-                .db
-                .connection
-                .query("SELECT id,payload FROM preferences", ())
-                .await?;
-            let mut entries = BTreeMap::new();
-            while let Some(row) = rows.next().await? {
-                let settings: ApplicationSettings = serde_json::from_str(&row.get::<String>(1)?)?;
-                ensure!(
-                    settings.category.is_empty()
-                        || crate::settings::workspace_for_category(&settings.category).is_some(),
-                    "invalid catalog category"
-                );
-                entries.insert(row.get::<String>(0)?, settings);
-            }
-            Ok(SettingsStore::from_entries(entries))
+pub(crate) async fn load(storage: &Storage) -> Result<Loaded, ReadError> {
+    let mut rows = storage
+        .read(vec![
+            sql!("SELECT id,payload FROM app__preferences"),
+            sql!("SELECT revision,observed_at FROM app__catalog"),
+            sql!("SELECT payload FROM app__worker_observation"),
+        ])
+        .await?
+        .into_iter();
+    let mut next = || rows.next().unwrap_or_default();
+    let preferences: BTreeMap<_, _> = next().iter().filter_map(preference).collect();
+    let stored = next().first().and_then(|row| {
+        Some(Stored {
+            revision: row.integer(0)?.cast_unsigned(),
+            observed_at: row.integer(1)?.cast_unsigned(),
         })
-    }
-    pub(crate) fn snapshot(&self) -> Result<Option<Snapshot>> {
-        self.db.healthy()?;
-        futures::executor::block_on(async {
-            let Some(mut snapshot) = self.singleton::<Snapshot>("snapshot").await? else {
-                return Ok(None);
-            };
-            let mut rows = self.db.connection.query("SELECT payload FROM applications ORDER BY CASE kind WHEN 'desktop-application' THEN 0 WHEN 'desktop-shortcut' THEN 1 WHEN 'command-line' THEN 2 WHEN 'system' THEN 3 ELSE 4 END, category,sort_name,id", ()).await?;
-            while let Some(row) = rows.next().await? {
-                snapshot
-                    .entries
-                    .push(serde_json::from_str(&row.get::<String>(0)?)?);
-            }
-            Ok(Some(snapshot))
-        })
-    }
-    pub(crate) fn observations(&self) -> Result<super::Observations> {
-        self.db.healthy()?;
-        futures::executor::block_on(self.singleton("worker_observation"))
-            .map(Option::unwrap_or_default)
-    }
-    /// Decode the payload of a single-row table.
-    async fn singleton<T: serde::de::DeserializeOwned>(&self, table: &str) -> Result<Option<T>> {
-        let sql = format!("SELECT payload FROM {table} WHERE id=1");
-        match self.db.connection.query(sql, ()).await?.next().await? {
-            Some(row) => Ok(Some(serde_json::from_str(&row.get::<String>(0)?)?)),
-            None => Ok(None),
+    });
+    let observations = next().first().and_then(|row| {
+        serde_json::from_str(row.text(0)?)
+            .inspect_err(|error| tracing::warn!(%error, "the last answer of the worker is lost"))
+            .ok()
+    });
+    Ok(Loaded {
+        settings: SettingsStore::from_entries(preferences),
+        stored,
+        observations,
+    })
+}
+
+/// A preference that this version cannot read stays where it is until the person sets
+/// another one. It is no reason to refuse all of them.
+fn preference(row: &Row) -> Option<(String, ApplicationSettings)> {
+    let id = row.text(0)?;
+    let read = serde_json::from_str::<ApplicationSettings>(row.text(1)?);
+    match read {
+        Ok(settings)
+            if settings.category.is_empty()
+                || crate::settings::workspace_for_category(&settings.category).is_some() =>
+        {
+            Some((id.to_owned(), settings))
+        }
+        other => {
+            let error = other.err().map(|error| error.to_string());
+            tracing::error!(id, ?error, "a stored preference cannot be read");
+            None
         }
     }
-    async fn put_singleton(&self, table: &str, payload: &impl serde::Serialize) -> Result<()> {
-        let sql = format!(
-            "INSERT INTO {table}(id,payload) VALUES (1,?1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload"
+}
+
+pub(crate) async fn put_preference(
+    storage: &Storage,
+    id: &str,
+    settings: &ApplicationSettings,
+) -> Result<(), WriteError> {
+    let payload =
+        serde_json::to_string(settings).map_err(|error| WriteError::Failed(error.to_string()))?;
+    let statement = sql!(
+        "INSERT INTO app__preferences(id,payload) VALUES (?1,?2) \
+         ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
+        id,
+        payload,
+    );
+    storage.write(vec![statement]).await.map(drop)
+}
+
+/// Bring the stored catalog up to this one. Of several transactions the first says that
+/// the catalog is incomplete and the last that it is complete, so whoever is stopped in
+/// between only has to begin again.
+pub(crate) async fn save(
+    storage: &Storage,
+    snapshot: &Snapshot,
+    observations: &Observations,
+) -> Result<()> {
+    ensure!(
+        snapshot.entries.len() <= MOST_RECORDS,
+        "software catalog exceeds {MOST_RECORDS} records"
+    );
+    let mut found = storage
+        .read(vec![
+            sql!("SELECT revision FROM app__catalog"),
+            sql!("SELECT revision FROM app__worker_observation"),
+            sql!("SELECT id,revision FROM app__applications"),
+        ])
+        .await?
+        .into_iter();
+    let mut next = || found.next().unwrap_or_default();
+    let revision = snapshot.revision.cast_signed();
+    let only = |rows: Vec<Row>| rows.first().and_then(|row| row.integer(0));
+    if only(next()) == Some(revision) {
+        return Ok(());
+    }
+    let observed = only(next());
+    let mut stored: HashMap<String, i64> = next()
+        .iter()
+        .filter_map(|row| Some((row.text(0)?.to_owned(), row.integer(1)?)))
+        .collect();
+    let mut batches = Batches::new(storage);
+    for record in &snapshot.entries {
+        let payload = serde_json::to_string(record)?;
+        let print = fingerprint(&payload);
+        if stored.remove(&record.id) != Some(print) {
+            let bytes = payload.len();
+            let statement = sql!(
+                "INSERT INTO app__applications(id,revision,payload) VALUES (?1,?2,?3) \
+                 ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, payload=excluded.payload",
+                record.id.as_str(),
+                print,
+                payload,
+            );
+            batches.push(bytes, statement).await?;
+        }
+    }
+    for id in stored.into_keys() {
+        let statement = sql!("DELETE FROM app__applications WHERE id=?1", id);
+        batches.push(0, statement).await?;
+    }
+    let payload = serde_json::to_string(observations)?;
+    let print = fingerprint(&payload);
+    if observed != Some(print) {
+        let bytes = payload.len();
+        let statement = sql!(
+            "INSERT INTO app__worker_observation(id,revision,payload) VALUES (1,?1,?2) \
+             ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, payload=excluded.payload",
+            print,
+            payload,
         );
-        self.db
-            .connection
-            .execute(sql, [serde_json::to_string(payload)?])
-            .await?;
+        batches.push(bytes, statement).await?;
+    }
+    let complete = sql!(
+        "INSERT INTO app__catalog(id,revision,observed_at) VALUES (1,?1,?2) \
+         ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, observed_at=excluded.observed_at",
+        revision,
+        snapshot.observed_at.cast_signed(),
+    );
+    batches.finish(complete).await
+}
+
+#[cfg(test)]
+mod tests;
+
+/// Sends statements in transactions of about [`BATCH_BYTES`].
+struct Batches<'a> {
+    storage: &'a Storage,
+    waiting: Vec<Statement>,
+    bytes: usize,
+    split: bool,
+}
+
+impl<'a> Batches<'a> {
+    fn new(storage: &'a Storage) -> Self {
+        Self {
+            storage,
+            waiting: Vec::new(),
+            bytes: 0,
+            split: false,
+        }
+    }
+
+    async fn push(&mut self, bytes: usize, statement: Statement) -> Result<()> {
+        if self.bytes + bytes > BATCH_BYTES && !self.waiting.is_empty() {
+            if !self.split {
+                self.waiting.push(sql!("DELETE FROM app__catalog"));
+                self.split = true;
+            }
+            self.send().await?;
+        }
+        self.bytes += bytes;
+        self.waiting.push(statement);
         Ok(())
     }
-    // Runs while holding an owned mutex in spawn_blocking: cancellation cannot
-    // interrupt a transaction or publish an uncommitted category change.
-    pub(crate) fn replace(
-        &mut self,
-        snapshot: &Snapshot,
-        settings: Option<&SettingsStore>,
-        observations: &super::Observations,
-    ) -> Result<()> {
-        self.db.healthy()?;
-        ensure!(
-            snapshot.entries.len() <= 8192,
-            "software catalog exceeds 8192 records"
-        );
-        futures::executor::block_on(async {
-            self.db.begin().await?;
-            let result = self.write(snapshot, settings, observations).await;
-            self.db.finish(result).await
-        })
+
+    async fn finish(mut self, last: Statement) -> Result<()> {
+        self.waiting.push(last);
+        self.send().await
     }
-    async fn write(
-        &self,
-        snapshot: &Snapshot,
-        settings: Option<&SettingsStore>,
-        observations: &super::Observations,
-    ) -> Result<()> {
-        let connection = &self.db.connection;
-        connection.execute("DELETE FROM applications", ()).await?;
-        for record in &snapshot.entries {
-            connection.execute("INSERT INTO applications(id,kind,category,sort_name,payload) VALUES (?1,?2,?3,?4,?5)",
-                turso::params![record.id.clone(), record.kind.clone(), record.category.clone(), record.name.to_lowercase(), serde_json::to_string(record)?]).await?;
-        }
-        let metadata = Snapshot {
-            entries: Vec::new(),
-            error: snapshot.error.clone(),
-            ..*snapshot
-        };
-        self.put_singleton("snapshot", &metadata).await?;
-        self.put_singleton("worker_observation", observations)
-            .await?;
-        let Some(settings) = settings else {
-            return Ok(());
-        };
-        connection.execute("DELETE FROM preferences", ()).await?;
-        for (id, preference) in settings.entries() {
-            connection
-                .execute(
-                    "INSERT INTO preferences(id,payload) VALUES (?1,?2)",
-                    turso::params![id.clone(), serde_json::to_string(preference)?],
-                )
-                .await?;
-        }
+
+    async fn send(&mut self) -> Result<()> {
+        self.bytes = 0;
+        let statements = std::mem::take(&mut self.waiting);
+        self.storage.write(statements).await?;
         Ok(())
     }
 }

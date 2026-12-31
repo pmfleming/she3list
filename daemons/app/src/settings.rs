@@ -38,9 +38,6 @@ impl SettingsStore {
             applications,
         }
     }
-    pub(crate) fn entries(&self) -> &BTreeMap<String, ApplicationSettings> {
-        &self.applications
-    }
     pub(crate) fn category_for<'a>(&'a self, id: &str, categories: &[String]) -> &'a str {
         self.for_application(id)
             .filter(|s| s.category_set)

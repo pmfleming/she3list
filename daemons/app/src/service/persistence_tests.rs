@@ -1,0 +1,500 @@
+//! What the daemon does while its database is late, damaged, gone or somebody else's,
+//! what it asks the person, and what each answer does.
+use super::{ApplicationService, Arc, QueryParams, UpdateSettingsParams, now_milliseconds};
+use crate::{
+    api::ApiService,
+    catalog::Catalog,
+    model::ResourceUsage,
+    persistence::{
+        Storage,
+        testing::{Fault, Faults, LONG, config},
+    },
+    software::Cache,
+};
+use serde_json::{Value, json};
+use shelllist_daemon_core::persistence::{Choice, Choose, Persistence, Problem, State};
+use std::{future::Future, path::Path, time::Duration};
+use tempfile::TempDir;
+
+const EDITOR: &str = "editor.desktop";
+
+/// A service with one application, its database and the task that looks after it, but
+/// without the trackers of the live desktop.
+struct Daemon {
+    service: Arc<ApplicationService>,
+    api: ApiService,
+    faults: Faults,
+    directory: Arc<TempDir>,
+    _applications: TempDir,
+}
+
+impl Daemon {
+    async fn start() -> Self {
+        let daemon = Self::start_on(Arc::new(tempfile::tempdir().unwrap()), Faults::default());
+        let daemon = daemon.await;
+        daemon.until(State::Ready).await;
+        daemon
+    }
+
+    async fn start_on(directory: Arc<TempDir>, faults: Faults) -> Self {
+        let applications = tempfile::tempdir().unwrap();
+        std::fs::write(
+            applications.path().join(EDITOR),
+            "[Desktop Entry]\nType=Application\nName=Editor\nExec=editor\nCategories=Development;\n",
+        )
+        .unwrap();
+        let storage = Storage::start(Some(config(directory.path()).with_faults(&faults)));
+        let catalog = Catalog::from_paths(vec![applications.path().into()]);
+        let software = Cache::new("/nonexistent/worker".into());
+        let service =
+            ApplicationService::build_with_catalog(None, storage, Some(software), catalog);
+        let caretaker = tokio::spawn(super::until_shutdown(
+            super::persistence::track(Arc::downgrade(&service)),
+            service.stop.subscribe(),
+        ));
+        service.background_tasks.lock().unwrap().push(caretaker);
+        Self {
+            api: ApiService::new(Arc::clone(&service)),
+            service,
+            faults,
+            directory,
+            _applications: applications,
+        }
+    }
+
+    async fn stop(self) -> Arc<TempDir> {
+        self.service.shutdown().await;
+        self.directory
+    }
+
+    async fn call(&self, method: &str, params: Value) -> Value {
+        self.api.dispatch_owned(method, params, None).await
+    }
+
+    /// The category that the launcher shows for the only application.
+    async fn category(&self) -> String {
+        let query = json!({"query": "", "limit": 10});
+        let query: QueryParams = serde_json::from_value(query).unwrap();
+        let page = self.service.query(query).await.unwrap();
+        assert_eq!(page.applications.len(), 1);
+        page.applications[0].identity.category.clone()
+    }
+
+    async fn set_category(&self, category: &str) -> anyhow::Result<()> {
+        let params = UpdateSettingsParams {
+            target_id: EDITOR.into(),
+            category: Some(Some(category.into())),
+            new_workspace: None,
+            autostart: None,
+        };
+        self.service.update_settings(params).await.map(drop)
+    }
+
+    async fn catalog_error(&self) -> Option<String> {
+        let catalog = self.service.software_catalog(false).await.unwrap();
+        assert_eq!(catalog.entries.len(), 1);
+        catalog.error
+    }
+
+    async fn record(&self) {
+        let now = now_milliseconds() / 15_000 * 15_000;
+        let mut history = self.service.history.lock().await;
+        let usage = ResourceUsage::default();
+        let samples = [(EDITOR, &usage)];
+        history.record_batch(now, 1.0, samples).await.unwrap();
+    }
+
+    /// How many points the history has, or its error.
+    async fn points(&self) -> Result<usize, String> {
+        let params = json!({"target_id": EDITOR});
+        let reply = self.call("applications.history", params).await;
+        if reply["ok"] == true {
+            let points = &reply["data"]["history"]["points"];
+            return Ok(points.as_array().unwrap().len());
+        }
+        assert_eq!(reply["error"]["code"], "daemon-unavailable");
+        Err(reply["error"]["message"].as_str().unwrap().into())
+    }
+
+    /// The live part of the daemon works, and everything about the past says why it does
+    /// not.
+    async fn runs_without_its_database(&self) {
+        assert_eq!(self.category().await, "code", "the default of its entry");
+        let error = self.catalog_error().await.unwrap();
+        assert!(
+            error.starts_with("software catalog store unavailable: "),
+            "{error}"
+        );
+        let refused = self.set_category("text").await.unwrap_err().to_string();
+        assert!(
+            refused.starts_with("software catalog store unavailable: ")
+                && refused.ends_with("; preferences cannot be saved"),
+            "{refused}"
+        );
+        self.record().await;
+        let error = self.points().await.unwrap_err();
+        assert!(
+            error.starts_with("resource history unavailable: "),
+            "{error}"
+        );
+        let params = json!({"since_ms": 0});
+        let energy = self.call("applications.energyOverview", params).await;
+        assert_eq!(energy["error"]["code"], "daemon-unavailable");
+    }
+
+    async fn until(&self, state: State) -> Persistence {
+        let mut changes = self.service.subscribe_persistence();
+        let wait = changes.wait_for(|now| now.state == state);
+        within(wait).await.unwrap().clone()
+    }
+
+    async fn until_category(&self, category: &str) {
+        within(async {
+            while self.category().await != category {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+    }
+
+    async fn choose(&self, question: i64, choice: Choice) -> Value {
+        let params = serde_json::to_value(Choose { question, choice }).unwrap();
+        within(self.call("applications.persistence.choose", params)).await
+    }
+}
+
+async fn within<T>(work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(LONG, work).await.expect("in time")
+}
+
+fn database(directory: &Path) -> std::path::PathBuf {
+    directory.join("she3list.app.db")
+}
+
+/// A directory in which the daemon ran once: the person moved the editor to "media", a
+/// snapshot was taken, and then the person changed their mind to "browser".
+async fn used(snapshot: bool) -> Arc<TempDir> {
+    let daemon = Daemon::start().await;
+    daemon.set_category("media").await.unwrap();
+    daemon.record().await;
+    daemon.service.save_history().await;
+    if snapshot {
+        daemon.service.storage.snapshot().await;
+    }
+    daemon.set_category("browser").await.unwrap();
+    daemon.stop().await
+}
+
+#[tokio::test]
+async fn preferences_that_arrive_after_the_first_query_reach_whoever_listens() {
+    let directory = used(false).await;
+    let faults = Faults::default();
+    faults.always(Fault::Open);
+    let daemon = Daemon::start_on(directory, faults).await;
+    let mut states = daemon.service.subscribe_state();
+    let without = daemon.until(State::Without).await;
+    assert!(without.retrying && without.question.is_none());
+    daemon.runs_without_its_database().await;
+    let before = daemon.service.revisions().await;
+    daemon.faults.clear();
+    let ready = daemon.until(State::Ready).await;
+    assert_eq!(ready, Persistence::ready(None));
+    // The event that makes the shell ask again.
+    within(async { while states.recv().await.unwrap().settings == before.settings {} }).await;
+    assert_eq!(daemon.category().await, "browser");
+    assert_eq!(daemon.catalog_error().await, None);
+    daemon.record().await;
+    assert!(daemon.points().await.unwrap() >= 1);
+    daemon.set_category("text").await.unwrap();
+    assert_eq!(daemon.category().await, "text");
+    daemon.stop().await;
+}
+
+/// The catalog that was put together without the database is stored when it is there.
+#[tokio::test]
+async fn a_store_that_comes_back_while_the_daemon_runs_gets_the_catalog() {
+    let faults = Faults::default();
+    faults.always(Fault::Open);
+    let daemon = Daemon::start_on(Arc::new(tempfile::tempdir().unwrap()), faults).await;
+    daemon.until(State::Without).await;
+    daemon.runs_without_its_database().await;
+    daemon.faults.clear();
+    daemon.until(State::Ready).await;
+    let catalog = daemon.service.software_catalog(false).await.unwrap();
+    let stored = within(async {
+        loop {
+            let loaded = crate::software::store::load(&daemon.service.storage).await;
+            if let Some(stored) = loaded.unwrap().stored {
+                return stored;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert_eq!(
+        (stored.revision, stored.observed_at),
+        (catalog.revision, catalog.observed_at)
+    );
+    let directory = daemon.stop().await;
+    // An unchanged catalog keeps the time at which it was first seen.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let again = Daemon::start_on(directory, Faults::default()).await;
+    again.until(State::Ready).await;
+    within(async {
+        while again.service.storage.generation() != *again.service.settings_updates.lock().await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let later = again.service.software_catalog(false).await.unwrap();
+    if later.revision == catalog.revision {
+        assert_eq!(later.observed_at, catalog.observed_at);
+    }
+    again.stop().await;
+}
+
+/// How the database is broken before the daemon starts.
+fn break_file(directory: &Path, problem: Problem) {
+    let file = database(directory);
+    match problem {
+        Problem::Missing => std::fs::remove_file(&file).unwrap(),
+        _ => std::fs::write(&file, "not a database".repeat(1000)).unwrap(),
+    }
+    let _ = std::fs::remove_file(directory.join("she3list.app.db-wal"));
+}
+
+async fn asks_at_start(problem: Problem) {
+    let directory = used(true).await;
+    break_file(directory.path(), problem);
+    let before = std::fs::read(database(directory.path())).ok();
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
+    let broken = daemon.until(State::Broken).await;
+    let question = broken.question.unwrap();
+    assert_eq!(question.problem, problem);
+    assert!(question.snapshot_ms.is_some() && !question.deletes);
+    assert_eq!(
+        question.choices,
+        [
+            Choice::RestoreSnapshot,
+            Choice::StartEmpty,
+            Choice::TryAgain
+        ]
+    );
+    assert!(!question.detail.is_empty() && !broken.detail.is_empty());
+    daemon.runs_without_its_database().await;
+    // The same question over the socket, and nothing has happened to the file.
+    let reply = daemon.call("applications.persistence", json!({})).await;
+    assert_eq!(reply["data"]["persistence"]["question"]["id"], question.id);
+    let after = std::fs::read(database(daemon.directory.path())).ok();
+    assert_eq!(before, after, "nobody chose anything");
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_database_missing_at_start_is_asked_about() {
+    asks_at_start(Problem::Missing).await;
+}
+
+#[tokio::test]
+async fn a_database_damaged_at_start_is_asked_about() {
+    asks_at_start(Problem::Damaged).await;
+}
+
+/// The first start of all has no database, and nobody is asked anything.
+#[tokio::test]
+async fn the_first_start_begins_empty_without_a_question() {
+    let daemon = Daemon::start().await;
+    assert_eq!(daemon.category().await, "code");
+    assert_eq!(daemon.points().await, Ok(0));
+    assert_eq!(daemon.service.persistence(), Persistence::ready(None));
+    daemon.stop().await;
+}
+
+impl Daemon {
+    /// Put garbage in the place of the database while the daemon uses it.
+    async fn damage(&self) -> Persistence {
+        let file = database(self.directory.path());
+        let garbage = self.directory.path().join("garbage");
+        std::fs::write(&garbage, "not a database".repeat(1000)).unwrap();
+        let _ = std::fs::remove_file(self.directory.path().join("she3list.app.db-wal"));
+        std::fs::rename(&garbage, &file).unwrap();
+        self.until(State::Broken).await
+    }
+}
+
+#[tokio::test]
+async fn a_database_damaged_while_running_is_asked_about_and_restored_from_its_snapshot() {
+    let daemon = Daemon::start_on(used(true).await, Faults::default()).await;
+    daemon.until_category("browser").await;
+    let question = daemon.damage().await.question.unwrap();
+    // What the person chose is still in memory, and cannot be changed now.
+    assert_eq!(daemon.category().await, "browser");
+    assert!(daemon.set_category("text").await.is_err());
+    assert!(daemon.points().await.is_err());
+    let reply = daemon.choose(question.id, Choice::RestoreSnapshot).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let now = daemon.until(State::Ready).await;
+    let recovery = now.last_recovery.unwrap();
+    assert_eq!(recovery.restored_from_ms, question.snapshot_ms);
+    assert!(!recovery.kept.is_empty());
+    for kept in &recovery.kept {
+        assert!(Path::new(kept).exists(), "{kept}");
+    }
+    // The database counts, also where memory knew something newer.
+    daemon.until_category("media").await;
+    assert_eq!(daemon.points().await, Ok(1));
+    daemon.set_category("text").await.unwrap();
+    let again = Daemon::start_on(daemon.stop().await, Faults::default()).await;
+    again.until_category("text").await;
+    again.stop().await;
+}
+
+#[tokio::test]
+async fn starting_empty_forgets_everything_and_keeps_the_old_file() {
+    let daemon = Daemon::start_on(used(true).await, Faults::default()).await;
+    daemon.until_category("browser").await;
+    let question = daemon.damage().await.question.unwrap();
+    let reply = daemon.choose(question.id, Choice::StartEmpty).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let recovery = daemon.until(State::Ready).await.last_recovery.unwrap();
+    assert_eq!(recovery.restored_from_ms, None);
+    let kept = std::fs::read(&recovery.kept[0]).unwrap();
+    assert!(kept.starts_with(b"not a database"));
+    daemon.until_category("code").await;
+    assert_eq!(daemon.points().await, Ok(0));
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn trying_again_replaces_nothing_and_takes_a_database_that_was_put_back() {
+    let directory = used(true).await;
+    let sound = std::fs::read(database(directory.path())).unwrap();
+    break_file(directory.path(), Problem::Damaged);
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
+    let question = daemon.until(State::Broken).await.question.unwrap();
+    let reply = daemon.choose(question.id, Choice::TryAgain).await;
+    assert_eq!(reply["error"]["code"], "operation-failed", "{reply}");
+    let still = daemon.until(State::Broken).await.question.unwrap();
+    let file = std::fs::read(database(daemon.directory.path())).unwrap();
+    assert!(file.starts_with(b"not a database"), "nothing was replaced");
+    // The person puts a copy of their own back and says so.
+    std::fs::write(database(daemon.directory.path()), sound).unwrap();
+    let reply = daemon.choose(still.id, Choice::TryAgain).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    daemon.until(State::Ready).await;
+    daemon.until_category("browser").await;
+    assert_eq!(daemon.points().await, Ok(1));
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn without_a_snapshot_none_is_offered_and_asking_for_one_changes_nothing() {
+    let directory = used(false).await;
+    break_file(directory.path(), Problem::Damaged);
+    let daemon = Daemon::start_on(directory, Faults::default()).await;
+    let question = daemon.until(State::Broken).await.question.unwrap();
+    assert_eq!(question.snapshot_ms, None);
+    assert_eq!(question.choices, [Choice::StartEmpty, Choice::TryAgain]);
+    let reply = daemon.choose(question.id, Choice::RestoreSnapshot).await;
+    assert_eq!(reply["error"]["code"], "validation-error", "{reply}");
+    let question = daemon.until(State::Broken).await.question.unwrap();
+    let reply = daemon.choose(question.id, Choice::StartEmpty).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    daemon.until(State::Ready).await;
+    daemon.set_category("text").await.unwrap();
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn an_answer_that_comes_too_late_does_nothing() {
+    let daemon = Daemon::start_on(used(true).await, Faults::default()).await;
+    daemon.until_category("browser").await;
+    // Nothing was asked.
+    let reply = daemon.choose(1, Choice::StartEmpty).await;
+    assert_eq!(reply["error"]["code"], "stale-state", "{reply}");
+    let question = daemon.damage().await.question.unwrap();
+    // Another question was asked.
+    let reply = daemon.choose(question.id - 1, Choice::StartEmpty).await;
+    assert_eq!(reply["error"]["code"], "stale-state", "{reply}");
+    assert_eq!(daemon.service.persistence().state, State::Broken);
+    let reply = daemon.choose(question.id, Choice::RestoreSnapshot).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    daemon.until(State::Ready).await;
+    // The second of two dialogs is answered after the first one.
+    let reply = daemon.choose(question.id, Choice::StartEmpty).await;
+    assert_eq!(reply["error"]["code"], "stale-state", "{reply}");
+    daemon.until_category("media").await;
+    daemon.stop().await;
+}
+
+/// The service of a second daemon runs, and is told who has the database.
+#[tokio::test]
+async fn two_starts_at_once_share_nothing_and_the_second_is_told_who_owns_the_file() {
+    let first = Daemon::start_on(used(false).await, Faults::default()).await;
+    first.until_category("browser").await;
+    let second = Daemon::start_on(Arc::clone(&first.directory), Faults::default()).await;
+    let told = within(async {
+        let mut changes = second.service.subscribe_persistence();
+        let owned = |now: &Persistence| now.detail.contains(&std::process::id().to_string());
+        changes.wait_for(owned).await.unwrap().clone()
+    })
+    .await;
+    assert_eq!((told.state, told.retrying), (State::Without, true));
+    assert!(told.question.is_none(), "there is nothing to choose");
+    second.runs_without_its_database().await;
+    first.set_category("media").await.unwrap();
+    // When the first one ends, the second takes over what it left.
+    first.stop().await;
+    second.until(State::Ready).await;
+    second.until_category("media").await;
+    second.stop().await;
+}
+
+/// Nobody knows whether the change was stored: it is refused, and what the database says
+/// afterwards counts.
+#[tokio::test]
+async fn an_uncertain_preference_is_refused_and_read_again() {
+    for (fault, expected) in [(Fault::CommitUnheard, "text"), (Fault::CommitLost, "media")] {
+        let daemon = Daemon::start().await;
+        daemon.set_category("media").await.unwrap();
+        daemon.service.settle_persistence().await;
+        daemon.faults.once(fault);
+        let error = daemon.set_category("text").await.unwrap_err().to_string();
+        assert!(error.ends_with("; preferences cannot be saved"), "{error}");
+        daemon.until_category(expected).await;
+        within(async {
+            while let Err(error) = daemon.set_category("browser").await {
+                assert!(error.to_string().contains("unavailable"), "{error}");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert_eq!(daemon.category().await, "browser");
+        daemon.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn without_a_state_directory_the_history_says_so() {
+    let service = ApplicationService::build();
+    let state = service.persistence();
+    assert_eq!((state.state, state.retrying), (State::Without, false));
+    let api = ApiService::new(Arc::clone(&service));
+    for (method, params) in [
+        ("applications.history", json!({"target_id": "app"})),
+        ("applications.energyOverview", json!({"since_ms": 0})),
+    ] {
+        let reply = api.dispatch_owned(method, params, None).await;
+        assert_eq!(reply["error"]["code"], "daemon-unavailable", "{reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert_eq!(
+            message,
+            "resource history unavailable: there is no state directory to keep it in"
+        );
+    }
+    let answer = json!({"question": 1, "choice": "start-empty"});
+    let method = "applications.persistence.choose";
+    let reply = api.dispatch_owned(method, answer, None).await;
+    assert_eq!(reply["error"]["code"], "daemon-unavailable", "{reply}");
+    service.shutdown().await;
+}

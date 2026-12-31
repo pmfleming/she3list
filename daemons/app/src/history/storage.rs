@@ -1,11 +1,22 @@
+//! What the history reads and writes, as statements for the store.
+//!
+//! This process is the only one that writes these tables, and [`super::History`] is
+//! borrowed for as long as something is planned and written. So reading first and
+//! writing later needs no transaction around both.
 use super::{
-    ENERGY_RETENTION_MILLISECONDS, FinishedBuckets, HistoryPage, PendingEnergy,
-    RETENTION_MILLISECONDS, ResourceHistoryPoint, aggregate, decode_cursor, encode_cursor, invalid,
-    new_cursor_epoch, summary,
+    Bucket, ENERGY_RETENTION_MILLISECONDS, EnergyHistoryPoint, HistoryPage, PendingEnergy,
+    RETENTION_MILLISECONDS, ResourceHistoryPoint, aggregate, cursor, invalid, payload, summary,
+};
+use crate::{
+    metrics::{merge_label, rounded},
+    persistence::Storage,
 };
 use anyhow::{Context, Result, ensure};
-use std::{collections::HashMap, sync::LazyLock};
-use turso::{Value, params};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    sync::LazyLock,
+};
+use store::{Row, Statement, Value, sql};
 
 pub(super) fn timestamp(value: u64) -> Result<i64> {
     value
@@ -13,329 +24,444 @@ pub(super) fn timestamp(value: u64) -> Result<i64> {
         .context("history timestamp exceeds signed 64-bit milliseconds")
 }
 
-impl super::database::Database {
-    pub(super) async fn apply(
-        &mut self,
-        finished: FinishedBuckets,
-        now: u64,
-        force_prune: bool,
-    ) -> Result<()> {
-        self.store.healthy()?;
-        let prune = force_prune
-            || self
-                .last_prune
-                .is_none_or(|last| now < last || now - last >= 60_000);
-        if finished.resources.is_empty() && finished.energy.is_empty() && !prune {
-            return Ok(());
-        }
-        self.store.begin().await?;
-        let result = async {
-            for (id, point) in finished.resources {
-                self.insert_resource(&id, point).await?;
+/// What is known of one application while a batch is planned.
+struct Target {
+    epoch: Option<String>,
+    latest: Option<u64>,
+}
+
+type Key = (String, u64);
+
+/// The statements that store these buckets.
+///
+/// They say what each row is afterwards, and never "add this to it". So the same
+/// statements can be sent again when nobody knows whether they were stored.
+pub(super) async fn plan(storage: &Storage, buckets: &[Bucket]) -> Result<Vec<Statement>> {
+    let mut targets = targets(storage, buckets).await?;
+    let (mut points, mut energy) = stored(storage, buckets, &targets).await?;
+    let mut statements = Vec::with_capacity(buckets.len() + targets.len());
+    for bucket in buckets {
+        match bucket {
+            Bucket::Resources(id, point) => {
+                let target = targets.get_mut(id).context("a planned application")?;
+                statements.extend(put_point(id, point.clone(), target, &mut points)?);
             }
-            for (id, point) in finished.energy {
-                self.add_energy(&id, point).await?;
+            Bucket::Energy(id, point) => {
+                statements.push(put_energy(id, point, &mut energy)?);
             }
-            if prune {
-                self.prune(now).await?;
-            }
-            #[cfg(test)]
-            self.store.inject_write_fault()?;
-            Ok(())
         }
-        .await;
-        self.store.finish(result).await?;
-        if prune {
-            self.last_prune = Some(now);
-        }
-        Ok(())
     }
-
-    async fn add_energy(&self, id: &str, point: super::EnergyHistoryPoint) -> Result<()> {
-        ensure!(
-            point.energy_mwh.is_finite() && point.energy_mwh >= 0.0,
-            "invalid energy history value"
-        );
-        // Labels keep the known value; distinct known values become "mixed".
-        static UPSERT: LazyLock<String> = LazyLock::new(|| {
-            let merge = |column: &str| {
-                format!(
-                    "{column}=CASE WHEN energy_points.{column} IN ('','unavailable') THEN excluded.{column} \
-                     WHEN excluded.{column} IN ('','unavailable') OR energy_points.{column}=excluded.{column} THEN energy_points.{column} ELSE 'mixed' END"
-                )
-            };
-            format!(
-                "INSERT INTO energy_points(target_id,timestamp_ms,energy_mwh,energy_source,energy_confidence) VALUES (?1,?2,?3,?4,?5) \
-                 ON CONFLICT(target_id,timestamp_ms) DO UPDATE SET energy_mwh=energy_points.energy_mwh+excluded.energy_mwh, {}, {}",
-                merge("energy_source"),
-                merge("energy_confidence")
-            )
-        });
-        self.store
-            .connection
-            .execute(
-                UPSERT.as_str(),
-                params![
-                    id,
-                    timestamp(point.timestamp_ms)?,
-                    point.energy_mwh,
-                    point.energy_source,
-                    point.energy_confidence
-                ],
-            )
-            .await?;
-        Ok(())
-    }
-
-    async fn prune(&self, now: u64) -> Result<()> {
-        let connection = &self.store.connection;
-        for (table, retention) in [
-            ("resource_points", RETENTION_MILLISECONDS),
-            ("energy_points", ENERGY_RETENTION_MILLISECONDS),
-        ] {
-            let cutoff = timestamp(now.saturating_sub(retention))?;
-            connection
-                .execute(
-                    format!("DELETE FROM {table} WHERE timestamp_ms < ?"),
-                    [cutoff],
-                )
-                .await?;
-        }
-        connection.execute("DELETE FROM cursor_epochs WHERE NOT EXISTS (SELECT 1 FROM resource_points WHERE resource_points.target_id=cursor_epochs.target_id)", ()).await?;
-        Ok(())
-    }
-
-    async fn point(&self, id: &str, timestamp_ms: u64) -> Result<Option<ResourceHistoryPoint>> {
-        self.store.connection
-            .query(
-                "SELECT payload,timestamp_ms,start_ms FROM resource_points WHERE target_id=? AND timestamp_ms=?",
-                params![id, timestamp(timestamp_ms)?],
-            )
-            .await?
-            .next()
-            .await?
-            .map(|row| decode_point(&row))
-            .transpose()
-    }
-
-    async fn insert_resource(&self, id: &str, mut point: ResourceHistoryPoint) -> Result<()> {
-        let latest = self
-            .first_integer("SELECT timestamp_ms FROM resource_points WHERE target_id=? ORDER BY timestamp_ms DESC LIMIT 1", [id])
-            .await?;
-        let mut rewrite = latest.is_some_and(|latest| point.timestamp_ms <= latest as u64);
-        if let Some(previous) = self
-            .point(id, point.timestamp_ms.saturating_sub(point.duration_ms))
-            .await?
-            && aggregate::adjacent_in_bucket(&previous, &point)
-        {
-            self.store
-                .connection
-                .execute(
-                    "DELETE FROM resource_points WHERE target_id=? AND timestamp_ms=?",
-                    params![id, timestamp(previous.timestamp_ms)?],
-                )
-                .await?;
-            point = aggregate::PendingPoint::merge_finished(&previous, point);
-            rewrite = true;
-        }
-        if let Some(previous) = self.point(id, point.timestamp_ms).await? {
-            point = aggregate::PendingPoint::merge_finished(&previous, point);
-        }
-        point.resources.metric_availability = crate::model::MetricAvailability::empty();
-        // This shape depends only on the fixed schema, never on row values.
-        static UPSERT: LazyLock<String> = LazyLock::new(|| {
-            let names = summary::sql_column_names();
-            let columns = format!(
-                "target_id,timestamp_ms,start_ms,payload,energy_confidence,{}",
-                names.join(",")
-            );
-            let placeholders = vec!["?"; 5 + names.len()].join(",");
-            let updates = ["start_ms", "payload", "energy_confidence"]
-                .into_iter()
-                .chain(names.iter().map(String::as_str))
-                .map(|name| format!("{name}=excluded.{name}"))
-                .collect::<Vec<_>>()
-                .join(",");
-            format!(
-                "INSERT INTO resource_points({columns}) VALUES ({placeholders}) ON CONFLICT(target_id,timestamp_ms) DO UPDATE SET {updates}"
-            )
-        });
-        let mut values = vec![
-            Value::Text(id.to_owned()),
-            Value::Integer(timestamp(point.timestamp_ms)?),
-            Value::Integer(timestamp(
-                point.timestamp_ms.saturating_sub(point.duration_ms),
-            )?),
-            Value::Text(serde_json::to_string(&point)?),
-        ];
-        values.extend(summary::sql_values(&point));
-        self.store
-            .connection
-            .execute(UPSERT.as_str(), values)
-            .await?;
-        // Rewriting retained points invalidates outstanding cursors.
-        let conflict = if rewrite {
-            "UPDATE SET epoch=excluded.epoch"
-        } else {
-            "NOTHING"
-        };
-        self.store.connection.execute(format!("INSERT INTO cursor_epochs(target_id,epoch) VALUES (?,?) ON CONFLICT(target_id) DO {conflict}"), params![id, new_cursor_epoch()]).await?;
-        Ok(())
-    }
-
-    pub(super) async fn epoch(&self, id: &str) -> Result<String> {
-        Ok(self
-            .store
-            .connection
-            .query("SELECT epoch FROM cursor_epochs WHERE target_id=?", [id])
-            .await?
-            .next()
-            .await?
-            .map(|row| row.get::<String>(0))
-            .transpose()?
-            .unwrap_or_default())
-    }
-
-    /// The first column of the first row matching `sql`, if any.
-    async fn first_integer(
-        &self,
-        sql: &str,
-        values: impl turso::IntoParams,
-    ) -> Result<Option<i64>> {
-        self.store
-            .connection
-            .query(sql, values)
-            .await?
-            .next()
-            .await?
-            .map(|row| row.get::<i64>(0))
-            .transpose()
-            .map_err(Into::into)
-    }
-
-    /// Decode a pagination cursor that still names a retained point.
-    async fn cursor_position(
-        &self,
-        id: &str,
-        cursor: Option<&str>,
-        epoch: &str,
-        cutoff: u64,
-    ) -> Result<Option<u64>> {
-        let Some(after) = cursor
-            .map(|cursor| decode_cursor(cursor, id, epoch).map_err(invalid))
-            .transpose()?
-        else {
-            return Ok(None);
-        };
-        let exists = after >= cutoff
-            && self
-                .first_integer(
-                    "SELECT 1 FROM resource_points WHERE target_id=? AND timestamp_ms=?",
-                    params![id, timestamp(after).map_err(invalid)?],
-                )
-                .await?
-                .is_some();
-        if !exists {
-            return Err(invalid(
-                "history cursor expired; restart pagination without a cursor",
+    for (id, target) in targets {
+        if let (Some(epoch), Some(latest)) = (target.epoch, target.latest) {
+            statements.push(sql!(
+                "INSERT INTO app__cursor_epochs(target_id,epoch,last_ms) VALUES (?1,?2,?3) \
+                 ON CONFLICT(target_id) DO UPDATE SET epoch=excluded.epoch, last_ms=excluded.last_ms",
+                id,
+                epoch,
+                timestamp(latest)?,
             ));
         }
-        Ok(Some(after))
     }
+    Ok(statements)
+}
 
-    /// The earliest start and latest end of points overlapping the window.
-    async fn extent(&self, id: &str, lower: u64, upper: u64) -> Result<(Option<i64>, Option<i64>)> {
-        // The primary key seeks by target and endpoint; no other application's rows decode.
-        let bounds = "target_id=?1 AND timestamp_ms>=?2 AND (timestamp_ms<=?3 OR start_ms<?3)";
-        let first = self.first_integer(&format!("SELECT start_ms FROM resource_points WHERE {bounds} ORDER BY timestamp_ms LIMIT 1"), params![id, timestamp(lower)?, timestamp(upper)?]).await?;
-        let last = self.first_integer(&format!("SELECT timestamp_ms FROM resource_points WHERE {bounds} ORDER BY timestamp_ms DESC LIMIT 1"), params![id, timestamp(lower)?, timestamp(upper)?]).await?;
-        Ok((first, last))
-    }
+async fn targets(storage: &Storage, buckets: &[Bucket]) -> Result<HashMap<String, Target>> {
+    let mut ids: Vec<&String> = buckets
+        .iter()
+        .filter_map(|bucket| match bucket {
+            Bucket::Resources(id, _) => Some(id),
+            Bucket::Energy(..) => None,
+        })
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let wanted = ids
+        .iter()
+        .map(|id| {
+            sql!(
+                "SELECT epoch,last_ms FROM app__cursor_epochs WHERE target_id=?1",
+                id.as_str()
+            )
+        })
+        .collect();
+    let found = read(storage, wanted).await?;
+    Ok(ids
+        .into_iter()
+        .zip(found)
+        .map(|(id, rows)| {
+            let row = rows.first();
+            let target = Target {
+                epoch: row.and_then(|row| row.text(0)).map(str::to_owned),
+                latest: row.and_then(|row| row.integer(1)).map(i64::cast_unsigned),
+            };
+            (id.clone(), target)
+        })
+        .collect())
+}
 
-    pub(super) async fn query_window(
-        &self,
-        id: &str,
-        since: Option<u64>,
-        until: Option<u64>,
-        cursor: Option<&str>,
-        limit: usize,
-        now: u64,
-    ) -> Result<HistoryPage> {
-        self.store.healthy()?;
-        let cutoff = now.saturating_sub(RETENTION_MILLISECONDS);
-        let epoch = self.epoch(id).await?;
-        let after = self.cursor_position(id, cursor, &epoch, cutoff).await?;
-        let lower = since.unwrap_or(0).max(cutoff);
-        // Bounds and summaries are independent of the page/cursor.
-        let upper = until.unwrap_or(i64::MAX as u64);
-        let (first, last) = self.extent(id, lower, upper).await?;
-        let end = until.unwrap_or_else(|| now.max(last.unwrap_or(0) as u64));
-        let start = since.unwrap_or_else(|| first.map_or(end, |value| value as u64));
-        let summary =
-            summary::sql_summary(&self.store.connection, id, lower, start, end, &epoch).await?;
-        let mut page = HistoryPage {
-            points: Vec::new(),
-            summary,
-            has_more: false,
-            next_cursor: cursor.map(str::to_owned),
-        };
-        if after.is_some_and(|after| after >= upper) {
-            return Ok(page);
-        }
-        // Use a range constraint rather than an OR around the cursor so the
-        // composite index can seek directly, including deep pagination.
-        let page_lower = lower.max(after.map_or(0, |after| after.saturating_add(1)));
-        let mut rows = self.store.connection.query("SELECT payload,timestamp_ms,start_ms FROM resource_points WHERE target_id=? AND timestamp_ms>=? AND timestamp_ms<=? ORDER BY timestamp_ms LIMIT ?", params![id, timestamp(page_lower)?, timestamp(upper)?, (limit + 1) as i64]).await?;
-        page.points.reserve(limit.min(256));
-        while let Some(row) = rows.next().await? {
-            if page.points.len() == limit {
-                page.has_more = true;
-                break;
+/// The point that ends where this one begins, if both are pieces of one bucket.
+fn piece_before(point: &ResourceHistoryPoint) -> Option<u64> {
+    let end = point.timestamp_ms.saturating_sub(point.duration_ms);
+    aggregate::in_one_bucket(end, point.timestamp_ms).then_some(end)
+}
+
+/// Every stored row that these buckets change. An ordinary pass only adds points, and
+/// then this reads nothing but the energy of the minute.
+async fn stored(
+    storage: &Storage,
+    buckets: &[Bucket],
+    targets: &HashMap<String, Target>,
+) -> Result<(
+    HashMap<Key, ResourceHistoryPoint>,
+    HashMap<Key, EnergyHistoryPoint>,
+)> {
+    let mut keys = Vec::new();
+    let mut wanted = Vec::new();
+    for bucket in buckets {
+        match bucket {
+            Bucket::Resources(id, point) => {
+                let latest = targets.get(id).and_then(|target| target.latest);
+                let times = [Some(point.timestamp_ms), piece_before(point)];
+                for time in times.into_iter().flatten() {
+                    if latest.is_some_and(|latest| time <= latest) {
+                        keys.push((id.clone(), time));
+                        wanted.push(sql!(
+                            "SELECT payload,timestamp_ms,start_ms FROM app__resource_points \
+                             WHERE target_id=?1 AND timestamp_ms=?2",
+                            id.as_str(),
+                            timestamp(time)?,
+                        ));
+                    }
+                }
             }
-            page.points.push(summary::normalize(decode_point(&row)?));
+            Bucket::Energy(id, point) => {
+                keys.push((id.clone(), point.timestamp_ms));
+                wanted.push(sql!(
+                    "SELECT energy_mwh,energy_source,energy_confidence FROM app__energy_points \
+                     WHERE target_id=?1 AND timestamp_ms=?2",
+                    id.as_str(),
+                    timestamp(point.timestamp_ms)?,
+                ));
+            }
         }
-        if let Some(point) = page.points.last() {
-            page.next_cursor = Some(encode_cursor(id, point.timestamp_ms, &epoch)?);
-        }
-        Ok(page)
     }
+    let (mut points, mut energy) = (HashMap::new(), HashMap::new());
+    for (key, rows) in keys.into_iter().zip(read(storage, wanted).await?) {
+        match rows.first() {
+            Some(row) if row.text(0).is_some() => {
+                // One that cannot be read is replaced by what is known now.
+                match decode_point(row) {
+                    Ok(point) => drop(points.insert(key, point)),
+                    Err(error) => tracing::error!(%error, id = key.0, "a stored point is lost"),
+                }
+            }
+            Some(row) => {
+                let point = EnergyHistoryPoint {
+                    timestamp_ms: key.1,
+                    energy_mwh: row.real(0).unwrap_or_default(),
+                    energy_source: row.text(1).unwrap_or_default().into(),
+                    energy_confidence: row.text(2).unwrap_or_default().into(),
+                };
+                energy.insert(key, point);
+            }
+            None => {}
+        }
+    }
+    Ok((points, energy))
+}
 
-    pub(super) async fn energy_totals(
-        &self,
-        since: u64,
-        until: u64,
-        now: u64,
-    ) -> Result<HashMap<String, PendingEnergy>> {
-        self.store.healthy()?;
+fn put_point(
+    id: &str,
+    mut point: ResourceHistoryPoint,
+    target: &mut Target,
+    known: &mut HashMap<Key, ResourceHistoryPoint>,
+) -> Result<Vec<Statement>> {
+    let mut statements = Vec::with_capacity(1);
+    let mut rewrite = target
+        .latest
+        .is_some_and(|latest| point.timestamp_ms <= latest);
+    let before = piece_before(&point).and_then(|end| known.remove(&(id.to_owned(), end)));
+    if let Some(before) = before {
+        statements.push(sql!(
+            "DELETE FROM app__resource_points WHERE target_id=?1 AND timestamp_ms=?2",
+            id,
+            timestamp(before.timestamp_ms)?,
+        ));
+        point = aggregate::PendingPoint::merge_finished(&before, point);
+        rewrite = true;
+    }
+    let key = (id.to_owned(), point.timestamp_ms);
+    if let Some(same) = known.get(&key) {
+        point = aggregate::PendingPoint::merge_finished(same, point);
+    }
+    point.resources.metric_availability = crate::model::MetricAvailability::empty();
+    statements.push(upsert(id, &point)?);
+    // Rewriting retained points invalidates outstanding cursors.
+    if rewrite || target.epoch.is_none() {
+        target.epoch = Some(cursor::new_epoch());
+    }
+    target.latest = target.latest.max(Some(point.timestamp_ms));
+    known.insert(key, point);
+    Ok(statements)
+}
+
+fn upsert(id: &str, point: &ResourceHistoryPoint) -> Result<Statement> {
+    // This shape depends only on the fixed schema, never on row values.
+    static UPSERT: LazyLock<String> = LazyLock::new(|| {
+        let names = summary::sql_column_names();
+        let columns = names.join(",");
+        let placeholders = vec!["?"; 5 + names.len()].join(",");
+        let updates = ["start_ms", "payload", "energy_confidence"]
+            .into_iter()
+            .chain(names.iter().map(String::as_str))
+            .map(|name| format!("{name}=excluded.{name}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "INSERT INTO app__resource_points(target_id,timestamp_ms,start_ms,payload,energy_confidence,{columns}) \
+             VALUES ({placeholders}) ON CONFLICT(target_id,timestamp_ms) DO UPDATE SET {updates}"
+        )
+    });
+    let start = point.timestamp_ms.saturating_sub(point.duration_ms);
+    let mut values = vec![
+        Value::from(id),
+        Value::from(timestamp(point.timestamp_ms)?),
+        Value::from(timestamp(start)?),
+        Value::from(payload::encode(point)?),
+    ];
+    values.extend(summary::sql_values(point));
+    Ok(Statement::new(UPSERT.as_str(), values))
+}
+
+/// The energy of a minute with this piece added. Labels keep the known value; distinct
+/// known values become "mixed".
+fn put_energy(
+    id: &str,
+    point: &EnergyHistoryPoint,
+    known: &mut HashMap<Key, EnergyHistoryPoint>,
+) -> Result<Statement> {
+    ensure!(
+        point.energy_mwh.is_finite() && point.energy_mwh >= 0.0,
+        "invalid energy history value"
+    );
+    let total = match known.entry((id.to_owned(), point.timestamp_ms)) {
+        Entry::Vacant(entry) => entry.insert(point.clone()),
+        Entry::Occupied(entry) => {
+            let total = entry.into_mut();
+            total.energy_mwh = rounded(total.energy_mwh + point.energy_mwh, 4);
+            for (label, next) in [
+                (&mut total.energy_source, &point.energy_source),
+                (&mut total.energy_confidence, &point.energy_confidence),
+            ] {
+                if label == "unavailable" {
+                    label.clone_from(next);
+                } else {
+                    merge_label(label, next);
+                }
+            }
+            total
+        }
+    };
+    Ok(sql!(
+        "INSERT INTO app__energy_points(target_id,timestamp_ms,energy_mwh,energy_source,energy_confidence) \
+         VALUES (?1,?2,?3,?4,?5) ON CONFLICT(target_id,timestamp_ms) DO UPDATE SET \
+         energy_mwh=excluded.energy_mwh, energy_source=excluded.energy_source, energy_confidence=excluded.energy_confidence",
+        id,
+        timestamp(point.timestamp_ms)?,
+        total.energy_mwh,
+        total.energy_source.as_str(),
+        total.energy_confidence.as_str(),
+    ))
+}
+
+async fn read(storage: &Storage, statements: Vec<Statement>) -> Result<Vec<Vec<Row>>> {
+    if statements.is_empty() {
+        return Ok(Vec::new());
+    }
+    storage
+        .read(statements)
+        .await
+        .map_err(super::unavailable_for_reading)
+}
+
+/// What a page is asked for with; the window is not decided yet.
+pub(super) struct Window<'a> {
+    pub(super) id: &'a str,
+    pub(super) since: Option<u64>,
+    pub(super) until: Option<u64>,
+    pub(super) cursor: Option<&'a str>,
+    pub(super) limit: usize,
+    pub(super) now: u64,
+}
+
+pub(super) async fn query_window(storage: &Storage, window: Window<'_>) -> Result<HistoryPage> {
+    let Window {
+        id,
+        since,
+        until,
+        cursor,
+        limit,
+        now,
+    } = window;
+    let after = cursor.map(|text| cursor::read(text, id)).transpose()?;
+    let cutoff = now.saturating_sub(RETENTION_MILLISECONDS);
+    let lower = since.unwrap_or(0).max(cutoff);
+    // Bounds and summaries are independent of the page/cursor.
+    let upper = until.unwrap_or(i64::MAX as u64);
+    let epoch_now = sql!(
+        "SELECT epoch FROM app__cursor_epochs WHERE target_id=?1 AND last_ms>=?2",
+        id,
+        timestamp(cutoff)?
+    );
+    let epoch_of = |rows: Option<&Vec<Row>>| {
+        let row = rows.and_then(|rows| rows.first());
+        row.and_then(|row| row.text(0))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let first = read(
+        storage,
+        vec![
+            epoch_now.clone(),
+            extent(id, "start_ms", "", lower, upper)?,
+            extent(id, "timestamp_ms", " DESC", lower, upper)?,
+            sql!(
+                "SELECT 1 FROM app__resource_points WHERE target_id=?1 AND timestamp_ms=?2",
+                id,
+                after
+                    .as_ref()
+                    .map_or(Ok(-1), |after| timestamp(after.timestamp_ms)
+                        .map_err(invalid))?,
+            ),
+        ],
+    )
+    .await?;
+    let epoch = epoch_of(first.first());
+    if let Some(after) = &after {
+        after.check(
+            &epoch,
+            cutoff,
+            first.get(3).is_some_and(|rows| !rows.is_empty()),
+        )?;
+    }
+    let bound = |index: usize| {
+        let row = first.get(index).and_then(|rows| rows.first());
+        row.and_then(|row| row.integer(0)).map(i64::cast_unsigned)
+    };
+    let end = until.unwrap_or_else(|| now.max(bound(2).unwrap_or(0)));
+    let start = since.unwrap_or_else(|| bound(1).unwrap_or(end));
+    let after = after.map(|after| after.timestamp_ms);
+    // Use a range constraint rather than an OR around the cursor so the
+    // composite index can seek directly, including deep pagination.
+    let page_lower = lower.max(after.map_or(0, |after| after.saturating_add(1)));
+    let mut second = read(
+        storage,
+        vec![
+            epoch_now,
+            summary::statement(id, lower, start, end)?,
+            page_statement(id, page_lower, upper, limit)?,
+        ],
+    )
+    .await?;
+    // The database can have been replaced between the two reads, and nothing else can
+    // have changed it.
+    ensure!(
+        epoch_of(second.first()) == epoch,
+        "resource history unavailable: the database was replaced during this request"
+    );
+    let rows = second.pop().unwrap_or_default();
+    let summarized = second.pop().unwrap_or_default();
+    let mut page = HistoryPage {
+        points: Vec::with_capacity(rows.len().min(limit)),
+        summary: summary::from_row(
+            summarized.first().context("missing history summary")?,
+            start,
+            end,
+            &epoch,
+        )?,
+        has_more: rows.len() > limit,
+        next_cursor: cursor.map(str::to_owned),
+    };
+    for row in rows.iter().take(limit) {
+        page.points.push(summary::normalize(decode_point(row)?));
+    }
+    if let Some(point) = page.points.last() {
+        page.next_cursor = Some(cursor::write(id, point.timestamp_ms, &epoch)?);
+    }
+    Ok(page)
+}
+
+/// One end of the stored points that touch the window. The primary key seeks by target
+/// and endpoint; no other application's rows decode.
+fn extent(id: &str, column: &str, order: &str, lower: u64, upper: u64) -> Result<Statement> {
+    Ok(sql!(
+        format!(
+            "SELECT {column} FROM app__resource_points WHERE target_id=?1 AND timestamp_ms>=?2 \
+             AND (timestamp_ms<=?3 OR start_ms<?3) ORDER BY timestamp_ms{order} LIMIT 1"
+        ),
+        id,
+        timestamp(lower)?,
+        timestamp(upper)?,
+    ))
+}
+
+pub(super) fn page_statement(id: &str, lower: u64, upper: u64, limit: usize) -> Result<Statement> {
+    Ok(sql!(
+        "SELECT payload,timestamp_ms,start_ms FROM app__resource_points \
+         WHERE target_id=?1 AND timestamp_ms>=?2 AND timestamp_ms<=?3 ORDER BY timestamp_ms LIMIT ?4",
+        id,
+        timestamp(lower)?,
+        timestamp(upper)?,
+        (limit + 1) as i64,
+    ))
+}
+
+pub(super) async fn energy_totals(
+    storage: &Storage,
+    since: u64,
+    until: u64,
+    now: u64,
+) -> Result<HashMap<String, PendingEnergy>> {
+    static SQL: LazyLock<String> = LazyLock::new(|| {
         let label = |column: &str| {
             format!(
                 "CASE COUNT(DISTINCT CASE WHEN {column} NOT IN ('','unavailable') THEN {column} END) WHEN 0 THEN '' WHEN 1 THEN MIN(CASE WHEN {column} NOT IN ('','unavailable') THEN {column} END) ELSE 'mixed' END"
             )
         };
-        let mut rows = self.store.connection.query(format!("SELECT target_id,SUM(energy_mwh),{},{} FROM energy_points WHERE timestamp_ms>=? AND timestamp_ms<=? GROUP BY target_id", label("energy_source"), label("energy_confidence")), params![timestamp(since.max(now.saturating_sub(ENERGY_RETENTION_MILLISECONDS)))?, timestamp(until)?]).await?;
-        let mut totals = HashMap::new();
-        while let Some(row) = rows.next().await? {
-            totals.insert(
-                row.get(0)?,
-                PendingEnergy {
-                    energy_mwh: row.get(1)?,
-                    energy_source: row.get(2)?,
-                    energy_confidence: row.get(3)?,
-                    ..Default::default()
-                },
-            );
-        }
-        Ok(totals)
-    }
+        format!(
+            "SELECT target_id,SUM(energy_mwh),{},{} FROM app__energy_points \
+             WHERE timestamp_ms>=?1 AND timestamp_ms<=?2 GROUP BY target_id",
+            label("energy_source"),
+            label("energy_confidence")
+        )
+    });
+    let oldest = since.max(now.saturating_sub(ENERGY_RETENTION_MILLISECONDS));
+    let statement = sql!(SQL.as_str(), timestamp(oldest)?, timestamp(until)?);
+    let rows = read(storage, vec![statement]).await?.pop();
+    let text = |row: &Row, index| row.text(index).unwrap_or_default().to_owned();
+    Ok(rows
+        .unwrap_or_default()
+        .iter()
+        .map(|row| {
+            let total = PendingEnergy {
+                energy_mwh: row.real(1).unwrap_or_default(),
+                energy_source: text(row, 2),
+                energy_confidence: text(row, 3),
+                ..Default::default()
+            };
+            (text(row, 0), total)
+        })
+        .collect())
 }
 
-fn decode_point(row: &turso::Row) -> Result<ResourceHistoryPoint> {
-    let point: ResourceHistoryPoint = serde_json::from_str(&row.get::<String>(0)?)
+pub(super) fn decode_point(row: &Row) -> Result<ResourceHistoryPoint> {
+    let point = payload::decode(row.text(0).unwrap_or_default())
         .context("invalid resource history row; database was not reset")?;
     ensure!(
-        timestamp(point.timestamp_ms)? == row.get::<i64>(1)?
-            && timestamp(point.timestamp_ms.saturating_sub(point.duration_ms))?
-                == row.get::<i64>(2)?,
+        Some(timestamp(point.timestamp_ms)?) == row.integer(1)
+            && Some(timestamp(
+                point.timestamp_ms.saturating_sub(point.duration_ms)
+            )?) == row.integer(2),
         "resource history payload disagrees with its indexed interval; database was not reset"
     );
     Ok(point)

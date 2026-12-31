@@ -29,7 +29,8 @@ shelllist-daemon-core = { path = "../../framework/crates/shelllist-daemon-core" 
 shelllist-daemon-tokio = { path = "../../framework/crates/shelllist-daemon-tokio" }
 shelllist-hyprland = { path = "../../framework/crates/shelllist-hyprland" }
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
-turso = { workspace = true }
+# The project database; app-daemon owns the namespace `app` in it.
+store = { path = "../../store" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
@@ -42,4 +43,7 @@ harness = false
 required-features = ["benchmarks"]
 
 [dev-dependencies]
+# Only to ask the engine for its plan of a query, which the store lets nobody do.
+turso = { workspace = true }
+store = { path = "../../store", features = ["testing"] }
 rustix = { version = "1", features = ["process"] }

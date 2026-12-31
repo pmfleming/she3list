@@ -4,7 +4,7 @@ use super::{ApplicationAction, ApplicationService, ExecuteParams};
 async fn query_waiting_for_settings_does_not_block_resource_publication() {
     use futures::{pin_mut, poll};
 
-    let service = ApplicationService::build(false);
+    let service = ApplicationService::build();
     let settings_update = service.settings.write().await;
     let query = service.query(serde_json::from_str("{}").unwrap());
     pin_mut!(query);
@@ -46,7 +46,7 @@ fn query_snapshots_release_locks_but_abandoned_workers_retain_admission() {
         .build()
         .unwrap()
         .block_on(async {
-            let service = ApplicationService::build(false);
+            let service = ApplicationService::build();
             let (release, gate) = gated_blocking_worker().await;
             let mut query = Box::pin(service.query(serde_json::from_str("{}").unwrap()));
             assert!(
@@ -248,7 +248,7 @@ async fn demand_and_resume_interrupt_a_background_sampling_wait() {
     use futures::{pin_mut, poll};
     use std::time::{Duration, Instant};
 
-    let service = ApplicationService::build(false);
+    let service = ApplicationService::build();
     let (resume, mut resumes) = tokio::sync::watch::channel(0_u64);
     resumes.borrow_and_update();
     // Sampled three seconds ago: due at the active rate, not the background one.

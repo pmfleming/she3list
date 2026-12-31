@@ -191,7 +191,19 @@ impl Peer {
         );
         Ok(serde_json::from_str(&line)?)
     }
-    async fn request(&mut self, mut request: Value) -> Result<Value> {
+    /// The next event of a stream. Those of other streams are passed over.
+    pub(super) async fn event(&mut self, stream: &str) -> Result<Value> {
+        loop {
+            let record = match self.events.pop_front() {
+                Some(record) => record,
+                None => self.record().await?,
+            };
+            if record["event"]["stream"] == stream {
+                return Ok(record["event"].clone());
+            }
+        }
+    }
+    pub(super) async fn request(&mut self, mut request: Value) -> Result<Value> {
         self.sequence += 1;
         request["id"] = json!(format!("request-{}", self.sequence));
         let kind = match request["op"].as_str() {

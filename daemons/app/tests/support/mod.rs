@@ -108,7 +108,10 @@ impl Session {
         let connection = zbus::connection::Builder::address(address.as_str())
             .build()
             .await?;
-        let mut command = Command::new(env!("CARGO_BIN_EXE_app-daemon"));
+        // Another build of the daemon can be measured with the same session.
+        let binary = std::env::var_os("APP_DAEMON_TEST_BINARY")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_app-daemon").into());
+        let mut command = Command::new(binary);
         command
             .arg("daemon")
             .stdout(Stdio::null())
@@ -205,12 +208,19 @@ impl Session {
         .await
         .context("fixture process did not start")
     }
-    pub async fn shutdown(&mut self) -> Result<()> {
-        let pid = Pid::from_raw(self.daemon.id().context("daemon exited early")? as i32)
-            .context("daemon pid")?;
-        kill_process(pid, Signal::TERM)?;
+    pub fn daemon_pid(&self) -> Result<Pid> {
+        let id = self.daemon.id().context("daemon exited early")?;
+        Pid::from_raw(id as i32).context("daemon pid")
+    }
+    /// Ask the daemon to end, and wait until it has.
+    pub async fn terminate(&mut self) -> Result<()> {
+        kill_process(self.daemon_pid()?, Signal::TERM)?;
         let status = timeout(DEADLINE, self.daemon.wait()).await??;
         anyhow::ensure!(status.success(), "daemon shutdown failed: {status}");
+        Ok(())
+    }
+    pub async fn shutdown(&mut self) -> Result<()> {
+        self.terminate().await?;
         self.validate_history_after_shutdown().await
     }
 
@@ -226,23 +236,25 @@ impl Session {
     }
 
     async fn validate_history_after_shutdown(&self) -> Result<()> {
-        let path = self.state_path("app-daemon/resource-history-turso-v1.db");
-        anyhow::ensure!(path.is_file(), "history database missing after shutdown");
-        let database = turso::Builder::new_local(path.to_str().context("history path")?)
-            .with_io(turso::IoBackend::Syscall)
-            .experimental_multiprocess_wal(true)
-            .build()
-            .await?;
-        let connection = database.connect()?;
-        let version = connection
-            .query("PRAGMA user_version", ())
-            .await?
-            .next()
-            .await?
-            .context("history schema missing")?
-            .get::<i64>(0)?;
-        anyhow::ensure!(version == 1, "unexpected history schema");
-        Ok(())
+        if std::env::var_os("APP_DAEMON_TEST_BINARY").is_some() {
+            return Ok(()); // An older build keeps its data elsewhere.
+        }
+        // The daemon has let go of its database, and it opens as what it should be.
+        let directory = self.state_path("she3list");
+        anyhow::ensure!(
+            directory.join("she3list.app.db").is_file(),
+            "no database after shutdown"
+        );
+        let config = store::StoreConfig::new(directory);
+        let store = store::Store::start(config, vec![app_daemon::registration()]);
+        let opened = store.namespace("app").ready_within(DEADLINE).await;
+        anyhow::ensure!(store.shutdown(DEADLINE).await, "the store did not close");
+        opened.map(drop).context("the database after shutdown")
+    }
+
+    /// Start the daemon again after [`Self::shutdown`].
+    pub async fn start_after_shutdown(&mut self) -> Result<()> {
+        self.start_again().await
     }
 }
 

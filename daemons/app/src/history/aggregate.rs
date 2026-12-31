@@ -89,13 +89,9 @@ struct WeightedNetwork {
     connection_count: f64,
 }
 
-pub(super) fn adjacent_in_bucket(
-    first: &ResourceHistoryPoint,
-    second: &ResourceHistoryPoint,
-) -> bool {
-    first.timestamp_ms == second.timestamp_ms.saturating_sub(second.duration_ms)
-        && first.timestamp_ms.saturating_sub(1) / BUCKET_MILLISECONDS
-            == second.timestamp_ms.saturating_sub(1) / BUCKET_MILLISECONDS
+/// Whether points that end at these times are pieces of the same bucket.
+pub(super) fn in_one_bucket(first: u64, second: u64) -> bool {
+    first.saturating_sub(1) / BUCKET_MILLISECONDS == second.saturating_sub(1) / BUCKET_MILLISECONDS
 }
 
 impl PendingPoint {

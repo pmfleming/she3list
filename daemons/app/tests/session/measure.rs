@@ -1,0 +1,217 @@
+//! Memory, start time and idle processor time of a build of the daemon, with a day of
+//! made-up history and 1500 programs. For a comparison run it with two builds:
+//!
+//! ```text
+//! APP_DAEMON_TEST_BINARY=/path/to/app-daemon cargo test --profile store -p app-daemon \
+//!     --test session measure -- --ignored --nocapture
+//! ```
+use super::support::{Session, call};
+use anyhow::{Context, Result};
+use app_api::model::ResourceHistoryPoint;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const APPLICATIONS: usize = 4;
+const POINTS: u64 = 5700;
+const STARTS: usize = 7;
+
+#[tokio::test]
+#[ignore = "measures a release build for a minute"]
+async fn measure_start_memory_and_idle_processor_time() -> Result<()> {
+    let mut session = Session::start(true).await?;
+    let entries = session.root.path().join("data/applications");
+    for index in 0..1500 {
+        fs::write(
+            entries.join(format!("app-{index:04}.desktop")),
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Application {index:04}\nComment=Edit documents and media\nKeywords=editor;documents;\nCategories=Development;\nExec=true\n"
+            ),
+        )?;
+    }
+    call(&session.proxy().await?, "applications.refresh", json!({})).await?;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    session.terminate().await?;
+    let state = session.root.path().join("state");
+    let before = state.join("app-daemon/resource-history-turso-v1.db");
+    let after = state.join("she3list/she3list.app.db");
+    if before.exists() {
+        seed(
+            &before,
+            "resource_points",
+            "cursor_epochs(target_id,epoch)",
+            false,
+        )
+        .await?;
+    } else {
+        let epochs = "app__cursor_epochs(target_id,last_ms,epoch)";
+        seed(&after, "app__resource_points", epochs, true).await?;
+    }
+
+    let mut starts = Vec::new();
+    for start in 0..STARTS {
+        let began = Instant::now();
+        session.start_after_shutdown().await?;
+        starts.push(began.elapsed());
+        if start + 1 < STARTS {
+            session.terminate().await?;
+        }
+    }
+    starts.sort();
+    println!(
+        "start until answered: median {:?}, all {starts:?}",
+        starts[STARTS / 2]
+    );
+    let process = Path::new("/proc").join(session.daemon_pid()?.as_raw_pid().to_string());
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    memory(&process, "after the start")?;
+    let ticks = processor(&process)?;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let used = processor(&process)? - ticks;
+    println!("idle: {used} ticks of 10 ms in 30 s");
+    memory(&process, "idle")?;
+    let proxy = session.proxy().await?;
+    let mut times = Vec::new();
+    for round in 0..20 {
+        let target = format!("app-{:04}.desktop", round % APPLICATIONS);
+        let began = Instant::now();
+        let params = json!({"target_id": target, "limit": 1000});
+        let reply = call(&proxy, "applications.history", params).await?;
+        let points = &reply["data"]["history"]["points"];
+        anyhow::ensure!(points.as_array().map(Vec::len) == Some(1000), "{reply}");
+        times.push(began.elapsed());
+    }
+    times.sort();
+    println!(
+        "a page of 1000 points of 5700: median {:?}, longest {:?}",
+        times[10], times[19]
+    );
+    memory(&process, "after 20 pages of history")?;
+    session.terminate().await?;
+    for file in [
+        before,
+        after,
+        state.join("app-daemon/software-catalog-turso-v1.db"),
+    ] {
+        if let Ok(data) = file.metadata() {
+            let name = file
+                .file_name()
+                .context("name")?
+                .to_string_lossy()
+                .into_owned();
+            println!("{name}: {} MB", data.len() >> 20);
+        }
+    }
+    Ok(())
+}
+
+/// One day of points, written past the daemon, which does not run.
+async fn seed(path: &Path, table: &str, epochs: &str, short: bool) -> Result<()> {
+    let database = turso::Builder::new_local(path.to_str().context("path")?);
+    let database = database.build().await?;
+    let connection = database.connect()?;
+    connection.execute("BEGIN", ()).await?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    let end = now / 15_000 * 15_000;
+    let sql = format!(
+        "INSERT INTO {table}(target_id,timestamp_ms,start_ms,payload,m0_value,m0_peak,m1_value,m1_peak) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"
+    );
+    for application in 0..APPLICATIONS {
+        let id = format!("app-{application:04}.desktop");
+        for index in 0..POINTS {
+            let time = end - (POINTS - index) * 15_000;
+            let cpu = (index % 40) as f64 / 10.0;
+            let memory = 300_000_000 + index * 4096;
+            let payload = payload(&point(time, cpu, memory)?, short)?;
+            let memory = memory as f64;
+            let values = turso::params![
+                id.as_str(),
+                time as i64,
+                (time - 15_000) as i64,
+                payload,
+                cpu,
+                cpu,
+                memory,
+                memory
+            ];
+            connection.execute(sql.as_str(), values).await?;
+        }
+        let epochs = if short {
+            format!("INSERT INTO {epochs} VALUES (?1,{end},?2)")
+        } else {
+            format!("INSERT INTO {epochs} VALUES (?1,?2)")
+        };
+        connection.execute(epochs, [id.as_str(), "epoch"]).await?;
+    }
+    connection.execute("COMMIT", ()).await?;
+    Ok(())
+}
+
+/// An application with a window that computes, reads a little and has no graphics.
+fn point(time: u64, cpu: f64, memory: u64) -> Result<ResourceHistoryPoint> {
+    Ok(serde_json::from_value(json!({
+        "timestamp_ms": time, "duration_ms": 15_000, "coverage": 1.0, "sample_count": 1,
+        "cpu_percent": cpu * 16.0, "cpu_percent_of_machine": cpu, "memory_bytes": memory,
+        "memory_rss_bytes": memory + 90_000_000, "memory_pss_bytes": memory,
+        "memory_private_bytes": memory - 20_000_000, "process_count": 7, "thread_count": 91,
+        "major_faults_per_second": 0.13, "logical_read_bytes": 51_234, "logical_write_bytes": 9_876,
+        "logical_read_bytes_per_second": 3415.6, "logical_write_bytes_per_second": 658.4,
+        "read_operations": 120, "write_operations": 33, "read_operations_per_second": 8.0,
+        "write_operations_per_second": 2.2, "open_file_disk_bytes": 1_234_567,
+        "referenced_file_disk_bytes": 234_567_890, "network_connection_count": 3,
+        "energy_mwh": 0.7, "average_power_watts": 0.168, "energy_source": "rapl",
+        "energy_confidence": "low",
+        "availability": {"cpu": true, "memory": true, "storage": true, "energy": true},
+        "peaks": {"cpu_percent": cpu * 16.0, "cpu_percent_of_machine": cpu, "memory_bytes": memory}
+    }))?)
+}
+
+/// As each version of the daemon stores it: `history/payload.rs`.
+fn payload(point: &ResourceHistoryPoint, short: bool) -> Result<String> {
+    fn shorten(fields: &mut Value) {
+        if let Some(fields) = fields.as_object_mut() {
+            fields.retain(|name, value| {
+                if name != "availability" {
+                    shorten(value);
+                }
+                *value != json!(0)
+                    && *value != json!(0.0)
+                    && *value != json!({})
+                    && *value != json!("")
+            });
+        }
+    }
+    let mut value = serde_json::to_value(point)?;
+    if short {
+        shorten(&mut value);
+        return Ok(value.to_string());
+    }
+    Ok(serde_json::to_string(point)?)
+}
+
+fn memory(process: &Path, when: &str) -> Result<()> {
+    let rollup = fs::read_to_string(process.join("smaps_rollup"))?;
+    let of = |name: &str| {
+        let line = rollup.lines().find(|line| line.starts_with(name));
+        line.and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .unwrap_or_default()
+            / 1024
+    };
+    println!(
+        "memory {when}: {} MB resident, {} MB of its own (PSS), {} MB anonymous",
+        of("Rss:"),
+        of("Pss:"),
+        of("Anonymous:")
+    );
+    Ok(())
+}
+
+fn processor(process: &Path) -> Result<u64> {
+    let stat = fs::read_to_string(process.join("stat"))?;
+    let fields = stat.rsplit(')').next().context("stat")?;
+    let fields: Vec<_> = fields.split_whitespace().collect();
+    Ok(fields[11].parse::<u64>()? + fields[12].parse::<u64>()?)
+}
