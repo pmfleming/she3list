@@ -56,10 +56,11 @@ does. All others need work that is not done unless a document says so.
 
 | Decided | Date |
 |---|---|
-| `kit.draft.not_lost`: a second F1 keeps the draft that already waits. The engine changes; the contract stays as written. | 31 Dec 2026 |
-| `kit.focus.in_sight`: when the search box goes inactive, the marker moves to the first thing that can be used. The engine changes; the contract stays as written. | 31 Dec 2026 |
-| `kit.time.cut`: a countdown that follows another starts at the moment the first ran out. The engine changes; the contract stays as written. | 31 Dec 2026 |
-| Escape in a panel's list closes the panel. | 31 Dec 2026 |
+| `kit.draft.not_lost`: a second F1 keeps the draft that already waits. Built; the contract stayed as written. | 31 Dec 2026 |
+| `kit.focus.in_sight`: when the search box goes inactive, the marker moves to the first thing that can be used. Built; the contract stayed as written. | 31 Dec 2026 |
+| `kit.time.cut`: a countdown that follows another starts at the moment the first ran out. Built; the contract stayed as written. | 31 Dec 2026 |
+| Escape in a panel's list closes the panel. An open page is folded away first. Built; the contract is `kit.focus.escape`. | 31 Dec 2026 |
+| Fields and commands of one drawing have different names. This stays a rule for panels; a build for tests stops at a drawing that breaks it. | 31 Dec 2026 |
 
 ## Every panel
 
@@ -108,6 +109,6 @@ does. All others need work that is not done unless a document says so.
 
 ## Still with the owner
 
-- The twenty questions in `ui/kit-core/ENGINE.md`, section 14, other than Escape: they are best judged by trying the gallery.
+- The twenty questions in `ui/kit-core/ENGINE.md`, section 15, other than Escape in the list: they are best judged by trying the gallery.
 - The checks at the real keyboard in `ui/README.md`, "To check by hand".
 - Reading and signing the contracts.
