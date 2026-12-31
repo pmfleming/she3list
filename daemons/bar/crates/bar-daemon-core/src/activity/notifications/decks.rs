@@ -1,18 +1,11 @@
 //! Daemon-owned toast ordering and bounded reading leases. UI only renders decks.
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use bar_api::notifications::active::ToastDeck;
 
-use super::model::ActiveNotification;
+use super::{model::ActiveNotification, rules::*};
 
 pub(super) const LEASE_MS: u64 = 3_000;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ToastDeck {
-    pub monitor: String,
-    pub key: String,
-    pub records: Vec<ActiveNotification>,
-}
 
 #[derive(Default)]
 pub(super) struct Decks {
@@ -120,7 +113,7 @@ impl Decks {
 
 #[cfg(test)]
 mod tests {
-    use super::super::model::incoming;
+    use super::super::{model::incoming, rules::*};
     use super::{ActiveNotification, BTreeMap, Decks};
 
     fn record(id: u32, app: &str) -> ActiveNotification {

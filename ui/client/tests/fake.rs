@@ -11,7 +11,7 @@ use app_api::events::{Data, Event, SubscribedData};
 use app_api::methods::{Revision, UpdateSettings};
 use app_api::params::UpdateSettingsParams;
 use app_api::replies::{self, ErrorCode, Reply, Subscribed};
-use app_api::{API, ClientMessage, ClientRequest, stream};
+use app_api::{API, AppDaemon, ClientMessage, ClientRequest, stream};
 use client::{Asked, Client, Error, Limits, NotSent, Options, Presence, Unknown, Update, Why};
 use futures_lite::future::{block_on, or};
 use serde_json::{Value, json};
@@ -46,17 +46,17 @@ impl Place {
         UnixListener::bind(self.path()).unwrap()
     }
 
-    fn client(&self) -> Client {
+    fn client(&self) -> Client<AppDaemon> {
         self.client_with(Limits::default())
     }
 
-    fn client_with(&self, limits: Limits) -> Client {
+    fn client_with(&self, limits: Limits) -> Client<AppDaemon> {
         start(&self.path(), limits)
     }
 }
 
-fn start(path: &Path, limits: Limits) -> Client {
-    let (client, work) = Client::new(Options::new(API, path).limits(limits));
+fn start(path: &Path, limits: Limits) -> Client<AppDaemon> {
+    let (client, work) = Client::new(Options::new(AppDaemon, path).limits(limits));
     std::thread::spawn(move || block_on(work));
     client
 }
@@ -144,11 +144,11 @@ fn wait<T>(work: impl Future<Output = T>) -> T {
     .expect("nothing came")
 }
 
-fn ask(client: &Client) -> Asked<u64> {
+fn ask(client: &Client<AppDaemon>) -> Asked<u64> {
     client.call::<Revision>(&json!({}), LONG)
 }
 
-fn changes(client: &Client) -> client::Subscription<Event<'static>> {
+fn changes(client: &Client<AppDaemon>) -> client::Subscription<Event<'static>> {
     client.subscribe(&[stream::APPLICATIONS], Event::parse)
 }
 
@@ -162,7 +162,7 @@ fn revision_of(update: Option<Update<Event<'static>>>) -> u64 {
     }
 }
 
-fn becomes(client: &Client, wanted: &Presence) {
+fn becomes(client: &Client<AppDaemon>, wanted: &Presence) {
     let mut presences = client.presences();
     wait(async { while presences.next().await.as_ref() != Some(wanted) {} });
 }
@@ -645,7 +645,7 @@ fn everything_ends_with_its_owner() {
     let listener = place.listen();
 
     // The work ends when nobody needs it any more, and not before.
-    let (client, work) = Client::new(Options::new(API, place.path()));
+    let (client, work) = Client::new(Options::new(AppDaemon, place.path()));
     let work = std::thread::spawn(move || block_on(work));
     let mut peer = Peer::accept(&listener);
     let mut changes = changes(&client);
@@ -656,7 +656,7 @@ fn everything_ends_with_its_owner() {
     work.join().unwrap();
 
     // Whoever still waits when the work is dropped is told so.
-    let (client, work) = Client::new(Options::new(API, place.path()));
+    let (client, work) = Client::new(Options::new(AppDaemon, place.path()));
     let mut presences = client.presences();
     let asked = ask(&client);
     drop(work);

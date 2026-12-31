@@ -7,5 +7,5 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
-serde = { version = "1", features = ["derive"] }
+bar-api = { path = "../../../../api/bar" }
 chrono-tz = "0.10"

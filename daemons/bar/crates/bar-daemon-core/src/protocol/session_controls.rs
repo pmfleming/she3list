@@ -1,18 +1,16 @@
-//! Media, workspace and update-refresh v1 contracts. Effects remain in their domains.
-use crate::model::{MediaControlMode, MediaState, UpdateState};
+//! Media, brightness, workspace and update-refresh v1 contracts. Effects remain in their domains.
+use super::Refusal;
+use crate::model::UpdateState;
+use bar_api::{
+    power::profile::PowerProfileState,
+    status::{
+        brightness::BrightnessState,
+        media::{MediaState, Operation},
+    },
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Deserialize, Serialize)]
-pub(crate) struct MediaRequest {
-    pub operation: String,
-    #[serde(default)]
-    pub player_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset_seconds: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<MediaControlMode>,
-}
 #[derive(Deserialize, Serialize)]
 pub(crate) struct WorkspaceRequest {
     pub workspace_id: i64,
@@ -22,20 +20,6 @@ pub(crate) struct WorkspaceRequest {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Reply<'a> {
-    Media {
-        operation: &'a str,
-        player_id: Option<&'a str>,
-        media: &'a MediaState,
-    },
-    Playback {
-        operation: &'a str,
-        player_id: &'a str,
-    },
-    Seek {
-        operation: &'a str,
-        player_id: &'a str,
-        offset_seconds: i64,
-    },
     Workspace {
         operation: &'static str,
         workspace_id: i64,
@@ -47,52 +31,70 @@ enum Reply<'a> {
 }
 #[derive(Clone, Copy)]
 pub(crate) enum ErrorCode {
-    Media,
     Workspace,
     Updates,
-    Validation,
 }
 impl ErrorCode {
     pub(crate) fn reply(self, message: impl Into<String>) -> Value {
         super::error(
             match self {
-                Self::Media => "media-operation-failed",
                 Self::Workspace => "workspace-focus-failed",
                 Self::Updates => "update-refresh-failed",
-                Self::Validation => "validation-error",
             },
             message,
         )
     }
 }
-pub(crate) fn preference(operation: &str, result: anyhow::Result<MediaState>) -> Value {
-    match result {
-        Ok(state) => super::serialized_success(Reply::Media {
-            operation,
-            player_id: state.active_player.as_deref(),
-            media: &state,
-        }),
-        Err(error) => ErrorCode::Media.reply(error.to_string()),
-    }
+pub(crate) fn preference(
+    operation: &str,
+    result: anyhow::Result<MediaState>,
+) -> Result<Operation, Refusal> {
+    let media = result.map_err(media_failed)?;
+    Ok(Operation {
+        operation: operation.into(),
+        player_id: media.active_player.clone(),
+        offset_seconds: None,
+        media: Some(media),
+    })
 }
-pub(crate) fn playback(operation: &str, result: anyhow::Result<String>) -> Value {
-    match result {
-        Ok(player_id) => super::serialized_success(Reply::Playback {
-            operation,
-            player_id: &player_id,
-        }),
-        Err(error) => ErrorCode::Media.reply(error.to_string()),
-    }
+pub(crate) fn playback(
+    operation: &str,
+    offset_seconds: Option<i64>,
+    result: anyhow::Result<String>,
+) -> Result<Operation, Refusal> {
+    Ok(Operation {
+        operation: operation.into(),
+        player_id: Some(result.map_err(media_failed)?),
+        offset_seconds,
+        media: None,
+    })
 }
-pub(crate) fn seek(operation: &str, offset_seconds: i64, result: anyhow::Result<String>) -> Value {
-    match result {
-        Ok(player_id) => super::serialized_success(Reply::Seek {
-            operation,
-            player_id: &player_id,
-            offset_seconds,
-        }),
-        Err(error) => ErrorCode::Media.reply(error.to_string()),
-    }
+fn media_failed(error: anyhow::Error) -> Refusal {
+    Refusal::new(
+        bar_api::replies::ErrorCode::MediaOperationFailed,
+        error.to_string(),
+    )
+}
+pub(crate) fn power_profile(
+    result: anyhow::Result<PowerProfileState>,
+) -> Result<PowerProfileState, Refusal> {
+    result.map_err(|error| {
+        Refusal::new(
+            bar_api::replies::ErrorCode::PowerProfileOperationFailed,
+            error.to_string(),
+        )
+    })
+}
+/// Has the whole chain of causes in its message; the others here have the first only.
+pub(crate) fn brightness(
+    result: anyhow::Result<BrightnessState>,
+) -> Result<BrightnessState, Refusal> {
+    result.map_err(|error| {
+        Refusal::new(
+            bar_api::replies::ErrorCode::BrightnessOperationFailed,
+            format!("{error:#}"),
+        )
+    })
 }
 pub(crate) fn workspace(request: &WorkspaceRequest, result: anyhow::Result<()>) -> Value {
     match result {

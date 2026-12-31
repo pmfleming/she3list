@@ -7,7 +7,6 @@ use crate::{
         ActivityService,
         notifications::{engine::NotificationEngine, service::NotificationService},
     },
-    api::ApiService,
     daemon::subscriptions::BarDaemon,
     media::MediaService,
     state::StateStore,

@@ -3,6 +3,8 @@ use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::ApiIdentity;
+
 /// One coordinated product cutover, not a negotiated range of supported versions.
 pub const CONTRACT_VERSION: u32 = 2;
 
@@ -70,12 +72,30 @@ pub fn method_schemas<P: JsonSchema, R: JsonSchema>() -> Value {
 /// what it gives, and the field of the reply's `data` that holds it.
 pub trait Call {
     const NAME: &'static str;
+    /// Empty when the reply has no such field. Then `WHOLE_BODY` is true.
     const RESPONSE_KEY: &'static str;
-    /// `Result` is all of `data`, not only that field: the reply says more beside it.
+    /// `Result` is all of `data`, not only that field: the reply says more beside it, or
+    /// has no such field.
     const WHOLE_BODY: bool = false;
     type Params;
     type Result;
 }
+
+/// A daemon as a type, for connections that know whom they lead to. Its `api` crate has
+/// one unit struct for each socket, such as `app_api::AppDaemon`.
+pub trait Target: std::fmt::Debug + Copy + Send + Sync + 'static {
+    const API: ApiIdentity;
+    /// It listens at `<SOCKET>.sock` in `$XDG_RUNTIME_DIR`.
+    const SOCKET: &'static str;
+}
+
+/// A method that the daemon `T` answers. [`declare_api`](crate::declare_api) says this of
+/// each method for the daemons that it names.
+#[diagnostic::on_unimplemented(
+    message = "`{T}` does not answer the method `{Self}`",
+    label = "a method of another daemon"
+)]
+pub trait CallTo<T: Target>: Call {}
 
 /// Why a call could not be read. The daemon answers with its own error code.
 #[derive(Debug)]
@@ -84,16 +104,113 @@ pub enum CallError {
     Params(serde_json::Error),
 }
 
-/// The table of methods that both macros below declare. Not for direct use.
+/// Not for direct use.
 #[doc(hidden)]
 #[macro_export]
-macro_rules! declare_method_table {
-    ($($variant:ident {
-        name: $name:literal, params: $params:ty, result: $result:ty,
-        response_key: $key:literal, policy: $policy:expr, stream: $stream:expr,
-        example: $example:expr, $(pagination: $pagination:expr,)?
-    })+) => {
+macro_rules! declared {
+    () => {
+        None
+    };
+    ($value:expr) => {
+        Some($value)
+    };
+}
+
+/// Not for direct use.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! response_key {
+    () => {
+        ""
+    };
+    ($key:literal) => {
+        $key
+    };
+}
+
+/// Not for direct use.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! answered_by {
+    ($method:ident, [$($daemon:ty),+]) => {
+        $(impl $crate::CallTo<$daemon> for $method {})+
+    };
+}
+
+/// Not for direct use.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! target_sockets {
+    ([$($daemon:ty),+]) => {
+        &[$(<$daemon as $crate::Target>::SOCKET),+]
+    };
+}
+
+/// The published entry of a method: as written by hand, or made from its types.
+/// Not for direct use.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! method_registry_entry {
+    ($method:expr, $params:ty, $result:ty, [$registry:expr] []) => {
+        $registry
+    };
+    ($method:expr, $params:ty, $result:ty, [] [$($pagination:expr)?]) => {{
+        let mut entry = $crate::method_schemas::<$params, $result>();
+        entry["response_key"] = serde_json::json!($method.response_key());
+        entry["params_example"] = $method.example();
+        if let Some(stream) = $method.stream() {
+            entry["stream"] = serde_json::json!(stream);
+        }
+        if let Some(policy) = $method.policy() {
+            entry["policy"] = serde_json::json!(policy);
+        }
+        $(entry["pagination"] = $pagination;)?
+        entry
+    }};
+}
+
+/// Declares the methods of a daemon in its `api` crate: names, types, policies,
+/// examples and the registry. The daemon implements the `Handler` trait this makes,
+/// one function for each method, so a method without a handler or with other types
+/// does not compile. A caller uses the unit struct of a method through [`Call`].
+///
+/// `daemons` names who answers these methods, as types ([`Target`](crate::Target)). A
+/// connection to another daemon does not take them: that does not compile. There is more
+/// than one only where several daemons share a protocol and all answer the same method.
+///
+/// A handler also gets the identity of the connection that asks, given by the
+/// server and never read from the message.
+///
+/// `whole_body: true` after `response_key` is for a reply with more than one field:
+/// `result` is then the type of the whole body, see [`Call::WHOLE_BODY`]. Only with it can
+/// `response_key` be left out, for a reply that has no such field.
+///
+/// `policy`, `stream` and `pagination` can be left out. `registry` is for a protocol
+/// whose contract was published by hand before it had types: the entry as it is, without
+/// its name. The types then need no schemas.
+#[macro_export]
+macro_rules! declare_api {
+    (
+        daemons: $daemons:tt;
+        reply: $reply:ty;
+        $($variant:ident {
+            name: $name:literal,
+            params: $params:ty,
+            result: $result:ty,
+            handler: $handler:ident,
+            reply: $build:expr,
+            $(response_key: $key:literal,)?
+            $(whole_body: $whole:literal,)?
+            $(policy: $policy:expr,)?
+            $(stream: $stream:expr,)?
+            example: $example:expr,
+            $(pagination: $pagination:expr,)?
+            $(registry: $registry:expr,)?
+        })+
+    ) => {
         pub const METHODS: &[&str] = &[$($name),+];
+        /// The [`Target::SOCKET`]($crate::Target::SOCKET) of each daemon that answers these.
+        pub const SOCKETS: &[&str] = $crate::target_sockets!($daemons);
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum Method { $($variant),+ }
         impl Method {
@@ -106,61 +223,31 @@ macro_rules! declare_method_table {
                 match self { $(Self::$variant => $name),+ }
             }
             pub const fn response_key(self) -> &'static str {
-                match self { $(Self::$variant => $key),+ }
+                match self { $(Self::$variant => $crate::response_key!($($key)?)),+ }
             }
-            pub const fn policy(self) -> $crate::MethodPolicy {
-                match self { $(Self::$variant => $policy),+ }
+            /// `None`: the daemon sets no deadline and no limits for this method.
+            pub const fn policy(self) -> Option<$crate::MethodPolicy> {
+                match self { $(Self::$variant => $crate::declared!($($policy)?)),+ }
             }
-            pub fn registry_entry(self) -> serde_json::Value {
+            /// The stream that tells when the result of this method changed.
+            pub const fn stream(self) -> Option<&'static str> {
+                match self { $(Self::$variant => $crate::declared!($($stream)?)),+ }
+            }
+            /// Parameters that the daemon can read.
+            pub fn example(self) -> serde_json::Value {
                 match self { $(Self::$variant => {
                     let params: $params = $example;
-                    let mut entry = $crate::method_schemas::<$params, $result>();
-                    entry["name"] = serde_json::json!($name);
-                    entry["response_key"] = serde_json::json!($key);
-                    entry["params_example"] = serde_json::json!(params);
-                    entry["stream"] = serde_json::json!($stream);
-                    entry["policy"] = serde_json::json!(self.policy());
-                    $(entry["pagination"] = $pagination;)?
-                    entry
+                    serde_json::json!(params)
                 }),+ }
             }
+            pub fn registry_entry(self) -> serde_json::Value {
+                let mut entry = match self { $(Self::$variant => $crate::method_registry_entry!(
+                    self, $params, $result, [$($registry)?] [$($pagination)?]
+                )),+ };
+                entry["name"] = serde_json::json!(self.name());
+                entry
+            }
         }
-    };
-}
-
-/// Declares the methods of a daemon in its `api` crate: names, types, policies,
-/// examples and the registry. The daemon implements the `Handler` trait this makes,
-/// one function for each method, so a method without a handler or with other types
-/// does not compile. A caller uses the unit struct of a method through [`Call`].
-///
-/// A handler also gets the identity of the connection that asks, given by the
-/// server and never read from the message.
-///
-/// `whole_body: true` after `response_key` is for a reply with more than one field:
-/// `result` is then the type of the whole body, see [`Call::WHOLE_BODY`].
-#[macro_export]
-macro_rules! declare_api {
-    (
-        reply: $reply:ty;
-        $($variant:ident {
-            name: $name:literal,
-            params: $params:ty,
-            result: $result:ty,
-            handler: $handler:ident,
-            reply: $build:expr,
-            response_key: $key:literal,
-            $(whole_body: $whole:literal,)?
-            policy: $policy:expr,
-            stream: $stream:expr,
-            example: $example:expr,
-            $(pagination: $pagination:expr,)?
-        })+
-    ) => {
-        $crate::declare_method_table! { $($variant {
-            name: $name, params: $params, result: $result, response_key: $key,
-            policy: $policy, stream: $stream, example: $example,
-            $(pagination: $pagination,)?
-        })+ }
         /// A call that was read: the method and its parameters.
         #[derive(Debug)]
         pub enum Request { $($variant($params)),+ }
@@ -198,85 +285,50 @@ macro_rules! declare_api {
         }
         impl $crate::Call for $variant {
             const NAME: &'static str = $name;
-            const RESPONSE_KEY: &'static str = $key;
+            const RESPONSE_KEY: &'static str = $crate::response_key!($($key)?);
             $(const WHOLE_BODY: bool = $whole;)?
             type Params = $params;
             type Result = $result;
-        })+
-    };
-}
-
-/// One declaration links wire name, live parameter/result types, policy, handler,
-/// registry and fixture reply constructor. Domain errors and validation stay local.
-///
-/// For a daemon without an `api` crate; the others use [`declare_api`].
-#[macro_export]
-macro_rules! declare_methods {
-    (
-        api: $api:ty, error: $error:ty, reply: $reply:ty,
-        decode: $decode:path, unsupported: $unsupported:expr;
-        $($variant:ident {
-            name: $name:literal,
-            params: $params:ty,
-            result: $result:ty,
-            handler: $handler:ident,
-            reply: $build:expr,
-            response_key: $key:literal,
-            policy: $policy:expr,
-            stream: $stream:expr,
-            example: $example:expr,
-            $(pagination: $pagination:expr,)?
-        })+
-    ) => {
-        $crate::declare_method_table! { $($variant {
-            name: $name, params: $params, result: $result, response_key: $key,
-            policy: $policy, stream: $stream, example: $example,
-            $(pagination: $pagination,)?
-        })+ }
-        pub(crate) enum Request { $($variant($params)),+ }
-        impl Request {
-            pub(crate) fn decode(name: &str, params: serde_json::Value) -> Result<Self, $error> {
-                let method = Method::parse(name).ok_or_else(|| ($unsupported)(name))?;
-                match method { $(Method::$variant => $decode(params).map(Self::$variant)),+ }
-            }
-            pub(crate) async fn dispatch(self, api: &$api, owner: Option<String>) -> Result<$reply, $error> {
-                match self { $(Self::$variant(params) => {
-                    let result: Result<$result, $error> = api.$handler(params, owner).await;
-                    result.map($variant::reply)
-                }),+ }
-            }
         }
-        $(pub(crate) struct $variant;
-        impl $variant {
-            pub(crate) fn reply(value: $result) -> $reply { ($build)(value) }
-        })+
+        const _: () = assert!(
+            <$variant as $crate::Call>::WHOLE_BODY
+                || !<$variant as $crate::Call>::RESPONSE_KEY.is_empty(),
+            "a method without `response_key` needs `whole_body: true`",
+        );
+        $crate::answered_by!($variant, $daemons);)+
     };
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ExecutionMode, MethodPolicy, Sensitivity, method_schemas};
+    use super::{CallError, ExecutionMode, MethodPolicy, Sensitivity, method_schemas};
     use schemars::JsonSchema;
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
-    #[derive(Default, Serialize, Deserialize, JsonSchema)]
+
+    use crate::{ApiIdentity, Target};
+    #[derive(Debug, Clone, Copy)]
+    pub struct TestDaemon;
+    impl Target for TestDaemon {
+        const API: ApiIdentity = ApiIdentity::new("test", 1);
+        const SOCKET: &'static str = "test-daemon";
+    }
+    #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]
-    pub(crate) struct Params {
+    pub struct Params {
         #[serde(default)]
         count: u32,
     }
-    pub(crate) struct Api;
-    impl Api {
-        async fn count(&self, params: Params, _owner: Option<String>) -> Result<u32, String> {
+    struct Api;
+    impl Handler for Api {
+        type Error = String;
+        async fn count(&self, params: Params, _: Option<String>) -> Result<u32, String> {
             Ok(params.count)
         }
     }
-    fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
-        serde_json::from_value(value).map_err(|error| error.to_string())
-    }
-    declare_methods! {
-        api: Api, error: String, reply: Value,
-        decode: decode, unsupported: |name| format!("Unsupported method: {name}");
+    declare_api! {
+        daemons: [TestDaemon];
+        reply: Value;
         Count {
             name: "test.count",
             params: Params,
@@ -296,6 +348,7 @@ mod tests {
             task::{Context, Poll, Waker},
         };
         assert_eq!(METHODS, &["test.count"]);
+        assert_eq!(SOCKETS, &["test-daemon"]);
         assert!(crate::validate_unique_names(METHODS).is_ok());
         assert!(crate::validate_unique_names(&[METHODS[0], METHODS[0]]).is_err());
         assert_eq!(Method::ALL[0].name(), METHODS[0]);
@@ -316,5 +369,60 @@ mod tests {
                 .poll(&mut Context::from_waker(Waker::noop())),
             Poll::Ready(Ok(json!({"count":4})))
         );
+    }
+
+    /// What a protocol needs that had a contract before it had types.
+    mod by_hand {
+        use super::{CallError, TestDaemon, json};
+        use crate::{Call, Target, read_result};
+        use serde_json::Value;
+        #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+        pub struct Moved {
+            from: u32,
+            to: u32,
+        }
+        declare_api! {
+            daemons: [TestDaemon];
+            reply: Value;
+            Move {
+                name: "test.move", params: u32, result: Moved, handler: go,
+                reply: |moved| json!(moved), whole_body: true, stream: "test.changed", example: 4,
+                registry: json!({"params": "a number", "result": "from,to"}),
+            }
+        }
+        struct Daemon;
+        impl Handler for Daemon {
+            type Error = String;
+            async fn go(&self, to: u32, _: Option<String>) -> Result<Moved, String> {
+                Ok(Moved { from: 1, to })
+            }
+        }
+        #[test]
+        fn a_method_without_policy_or_schemas_whose_result_is_the_whole_body() {
+            assert_eq!(METHODS, &[Method::ALL[0].name()]);
+            assert_eq!(SOCKETS, &[TestDaemon::SOCKET]);
+            assert_eq!(Method::Move.response_key(), "");
+            assert_eq!(Method::Move.policy(), None);
+            assert_eq!(Method::Move.stream(), Some("test.changed"));
+            assert_eq!(Method::Move.example(), 4);
+            let entry = json!({"name": "test.move", "params": "a number", "result": "from,to"});
+            assert_eq!(Method::Move.registry_entry(), entry);
+            let Err(CallError::Params(error)) = Request::decode(Move::NAME, json!("x")) else {
+                panic!("a text is no number");
+            };
+            assert_eq!(
+                error.to_string(),
+                "invalid type: string \"x\", expected u32"
+            );
+            let request = Request::decode(Move::NAME, json!(4)).unwrap();
+            let call = std::pin::pin!(request.dispatch(&Daemon, None));
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            let std::task::Poll::Ready(Ok(body)) = Future::poll(call, &mut context) else {
+                panic!("nothing to wait for");
+            };
+            let reply = crate::success(TestDaemon::API, body).to_string();
+            let moved = read_result::<Move>(TestDaemon::API, &reply).unwrap();
+            assert_eq!(moved, Moved { from: 1, to: 4 });
+        }
     }
 }

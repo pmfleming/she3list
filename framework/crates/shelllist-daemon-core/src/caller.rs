@@ -203,7 +203,7 @@ pub fn read_body<T: DeserializeOwned>(api: ApiIdentity, reply: &str) -> Result<T
     Ok(serde_json::from_str(data.get())?)
 }
 
-/// What the method `C` gave.
+/// What the method `C` gave: one field of `data`, or all of it, as [`Call::WHOLE_BODY`] says.
 pub fn read_result<C: Call>(api: ApiIdentity, reply: &str) -> Result<C::Result, WireError>
 where
     C::Result: DeserializeOwned,

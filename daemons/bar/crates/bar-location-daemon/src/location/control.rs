@@ -5,7 +5,7 @@ use super::{
     storage::{Accepted, State},
     wall_time,
 };
-use crate::location_place::Place;
+use crate::location_place::{Place, Validate};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};

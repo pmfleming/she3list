@@ -48,6 +48,10 @@ Run nm's tests from `daemons/nm`, or pass `-- --test-threads=1`. They must run
 serially, and Cargo reads the setting in `daemons/nm/.cargo/config.toml` only
 when it starts in that directory.
 
+For bar, write `-p 'bar-[!a]*' -p 'bar-a[!p]*'`. The shorter `bar-*` also takes `bar-api`,
+whose tests change the order of the keys in every package of the same call, see
+[its README](../api/README.md).
+
 Do not run `cargo test --workspace -- --include-ignored`. Some ignored tests use
 the real user systemd manager, a compositor or hardware. The Nix builds run each
 daemon's safe set, including the ignored tests it allows, in a sandbox:

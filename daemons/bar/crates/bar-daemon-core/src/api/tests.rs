@@ -31,7 +31,7 @@ async fn dispatch_preserves_projection_publication_validation_and_failure_fences
             .unwrap()
             .iter()
             .map(|name| {
-                let spec = crate::protocol::read_wire::stream_spec(name.as_str().unwrap()).unwrap();
+                let spec = stream::find(name.as_str().unwrap()).unwrap();
                 (
                     spec.snapshot_key.into(),
                     full["data"]["snapshot"][spec.snapshot_key].clone(),

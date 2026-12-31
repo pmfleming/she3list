@@ -128,8 +128,8 @@ pub mod replies;
 
 pub use methods::METHODS;
 pub use shelllist_daemon_core::{
-    ApiError, Call, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage, WireError,
-    read_body, read_result,
+    ApiError, Call, CallTo, ClientMessage, ClientRequest, ClientRoute, RouteKind, ServerMessage,
+    Target, WireError, read_body, read_result,
 };
 
 use serde_json::{Value, json};
@@ -147,6 +147,15 @@ pub const OBJECT_PATH: &str = "/org/laufan/ClipDaemon";
 pub const INTERFACE: &str = "org.laufan.ClipDaemon2";
 pub const ENDPOINT: DaemonEndpoint =
     DaemonEndpoint::new("clip-daemon", BUS_NAME, OBJECT_PATH, INTERFACE);
+
+/// The daemon as a type: a connection to it takes its own methods and no others.
+#[derive(Debug, Clone, Copy)]
+pub struct ClipDaemon;
+
+impl Target for ClipDaemon {
+    const API: ApiIdentity = API;
+    const SOCKET: &'static str = SOCKET;
+}
 
 pub const MAX_QUERY_LIMIT: usize = 200;
 pub const MAX_QUERY_BYTES: usize = 4096;
