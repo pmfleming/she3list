@@ -492,13 +492,9 @@ async fn an_uncertain_preference_is_answered_as_such_and_read_again() {
         daemon.service.settle_persistence().await;
         let behind = "UPDATE app__preferences SET payload=replace(payload,'media','browser')";
         let behind = vec![store::sql!(behind)];
-        daemon
-            .service
-            .databases
-            .preferences
-            .write(behind)
-            .await
-            .unwrap();
+        let storage = &daemon.service.databases.preferences;
+        let opening = storage.opening().unwrap();
+        storage.write(opening, behind).await.unwrap();
         assert_eq!(daemon.category().await, "media", "not known in memory");
         daemon.faults.once(fault);
         let change = json!({"target_id": EDITOR, "category": "text"});
@@ -825,6 +821,57 @@ async fn the_daemon_never_answers_for_the_preferences() {
     let now = daemon.service.persistence();
     assert_eq!(now.state, State::Broken);
     assert_eq!(now.question.unwrap().id, question.id);
+    daemon.stop().await;
+}
+
+/// A change of one field is made to what is stored. If another database takes its place
+/// before the write, the other fields of the old one do not come back with it.
+#[tokio::test]
+async fn a_change_made_to_a_database_that_is_gone_is_refused() {
+    let daemon = Daemon::start_on(used(false).await, Faults::default()).await;
+    daemon.until_category("browser").await;
+    let held = daemon.service.settings.write().await;
+    let service = Arc::clone(&daemon.service);
+    let change = tokio::spawn(async move {
+        let params = UpdateSettingsParams {
+            target_id: EDITOR.into(),
+            category: None,
+            new_workspace: Some(true),
+            autostart: None,
+        };
+        service.update_settings(params).await.map(drop)
+    });
+    within(async {
+        while daemon.service.settings_updates.try_lock().is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let garbage = daemon.directory.path().join("garbage");
+    std::fs::write(&garbage, "not a database".repeat(1000)).unwrap();
+    std::fs::rename(garbage, database(daemon.directory.path())).unwrap();
+    // The caretaker waits for the change that is under way, and tells nothing.
+    let question = within(async {
+        loop {
+            if let Some(question) = daemon.service.persistence().question {
+                break question.id;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let choice = Choice::StartEmpty;
+    let answer = Choose { question, choice };
+    within(daemon.service.databases.preferences.choose(answer))
+        .await
+        .unwrap();
+    drop(held);
+    let refused = within(change).await.unwrap().unwrap_err().to_string();
+    assert!(
+        refused.ends_with("; preferences cannot be saved"),
+        "{refused}"
+    );
+    daemon.until_category("code").await;
     daemon.stop().await;
 }
 

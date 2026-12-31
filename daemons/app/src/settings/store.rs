@@ -32,8 +32,10 @@ fn preference(row: &Row) -> Option<(String, ApplicationSettings)> {
     }
 }
 
+/// `opening` is the one that the other fields of `settings` were read from.
 pub(crate) async fn put_preference(
     storage: &Storage,
+    opening: u64,
     id: &str,
     settings: &ApplicationSettings,
 ) -> Result<(), WriteError> {
@@ -45,7 +47,7 @@ pub(crate) async fn put_preference(
         id,
         payload,
     );
-    storage.write(vec![statement]).await.map(drop)
+    storage.write(opening, vec![statement]).await.map(drop)
 }
 
 #[cfg(test)]

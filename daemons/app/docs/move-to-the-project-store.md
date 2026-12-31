@@ -79,7 +79,8 @@ itself, one that is away refuses only what needs it, and each counts its opening
 * **Storage comes and goes.** Everything asks `ready()` each time. The store
   counts how often it has opened the database (`Storage::opening`), also when nobody saw it
   away. Whoever keeps a copy in memory compares the number and reads again: after an answer
-  of the person, after a write with an unknown outcome, and when it came back by itself.
+  of the person, after a write with an unknown outcome, and when it came back by itself. A write names the
+  opening that it was made from, and is refused if there is another one by then.
 * **Rows are absolute.** Energy was *added* to its row; a write that had to be repeated
   counted it twice. Now the sum is made before the write, and the same rows can be sent
   again. That is safe because this process is the only writer and the lock on the history
@@ -200,6 +201,7 @@ the history has a gap there.
 | Start empty; the old file is kept | `…::starting_empty_forgets_the_preferences_and_keeps_the_old_file` |
 | Try again | `…::trying_again_replaces_nothing_and_takes_a_database_that_was_put_back` |
 | There is no snapshot | `…::without_a_snapshot_none_is_offered_and_asking_for_one_changes_nothing` |
+| A change made to a database that is gone | `…::a_change_made_to_a_database_that_is_gone_is_refused` |
 | A late answer | `…::an_answer_that_comes_too_late_does_nothing` |
 | Two services on one file | `…::a_second_service_is_told_who_owns_the_file_and_takes_it_over` |
 | The database comes later | `…::preferences_that_arrive_after_the_first_query_reach_whoever_listens` |

@@ -14,7 +14,13 @@ async fn preferences_survive_a_restart() -> Result<()> {
         Some(Some("media".into())),
         Some(true),
     )?;
-    put_preference(&fixture.storage, "editor.desktop", &settings).await?;
+    put_preference(
+        &fixture.storage,
+        fixture.storage.opening()?,
+        "editor.desktop",
+        &settings,
+    )
+    .await?;
     let fixture = Fixture::preferences(fixture.close().await).await;
     let loaded = load(&fixture.storage).await?;
     assert_eq!(loaded.for_application("editor.desktop"), Some(&settings));
@@ -30,9 +36,21 @@ async fn a_failed_preference_leaves_the_old_one() -> Result<()> {
         category_set: true,
         ..Default::default()
     };
-    put_preference(&fixture.storage, "app", &settings("media")).await?;
+    put_preference(
+        &fixture.storage,
+        fixture.storage.opening()?,
+        "app",
+        &settings("media"),
+    )
+    .await?;
     fixture.faults.once(Fault::Write);
-    let failed = put_preference(&fixture.storage, "app", &settings("text")).await;
+    let failed = put_preference(
+        &fixture.storage,
+        fixture.storage.opening()?,
+        "app",
+        &settings("text"),
+    )
+    .await;
     assert!(failed.unwrap_err().nothing_stored());
     let loaded = load(&fixture.storage).await?;
     assert_eq!(loaded.for_application("app"), Some(&settings("media")));
@@ -53,7 +71,13 @@ async fn an_unreadable_preference_is_no_reason_to_refuse_the_others() -> Result<
     assert!(loaded.for_application("strange").is_none());
     assert_eq!(loaded.for_application("good").unwrap().category, "text");
     // It stays where it is until the person sets another.
-    put_preference(&fixture.storage, "bad", &ApplicationSettings::default()).await?;
+    put_preference(
+        &fixture.storage,
+        fixture.storage.opening()?,
+        "bad",
+        &ApplicationSettings::default(),
+    )
+    .await?;
     let loaded = load(&fixture.storage).await?;
     assert!(loaded.for_application("bad").is_some());
     Ok(())

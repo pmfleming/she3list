@@ -166,8 +166,21 @@ impl Storage {
 
     /// Store all of it or nothing. If nobody can say which, the database is opened again
     /// and has another [`Self::opening`].
-    pub(crate) async fn write(&self, statements: Vec<Statement>) -> Result<Written, WriteError> {
+    ///
+    /// Statements are made from what was read, so they are only for that `opening`. If
+    /// there is another one by now, nothing is stored.
+    pub(crate) async fn write(
+        &self,
+        opening: u64,
+        statements: Vec<Statement>,
+    ) -> Result<Written, WriteError> {
         let ready = self.ready()?;
+        if ready.opening() != opening {
+            return Err(WriteError::Unavailable(Unavailable {
+                why: Why::Waiting(Waiting::Reopening),
+                detail: "the database was opened again before the write".into(),
+            }));
+        }
         // Whoever stops waiting does not hear of an uncertain write. The next one who asks
         // is told that the namespace is fenced, and the caretaker opens it again.
         #[cfg(test)]
@@ -525,7 +538,9 @@ pub(crate) mod testing {
         }
 
         pub(crate) async fn put(&self, sql: &'static str) {
-            self.storage.write(vec![store::sql!(sql)]).await.unwrap();
+            let opening = self.storage.opening().unwrap();
+            let statements = vec![store::sql!(sql)];
+            self.storage.write(opening, statements).await.unwrap();
         }
 
         /// What the store has counted since it was started.

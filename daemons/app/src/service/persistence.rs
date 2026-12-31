@@ -166,8 +166,7 @@ impl ApplicationService {
         // In a task of its own: a caller that goes away must not leave a preference on
         // disk that memory does not know.
         tokio::spawn(async move {
-            let _update = update;
-            preferences::put_preference(&storage, &target_id, &stored)
+            preferences::put_preference(&storage, *update, &target_id, &stored)
                 .await
                 .map_err(|error| match error {
                     store::WriteError::Unavailable(error) => not_saved(reason(&error)),

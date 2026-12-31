@@ -228,7 +228,10 @@ impl History {
                 }
                 continue;
             }
-            let result = self.storage.write(sending.plan.statements.clone()).await;
+            let result = self
+                .storage
+                .write(opening, sending.plan.statements.clone())
+                .await;
             if let Err(error) = result {
                 if refused(&error) {
                     tracing::error!(%error, "a part of the resource history is lost");
