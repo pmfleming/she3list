@@ -1,0 +1,842 @@
+//! The promises of `../../SPECS.md`, section 4, one test for each.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
+mod common;
+
+use battery_core::charge::{Ahead, Doing, Guard, Mile, OLD, Zone};
+use battery_core::clock::{HOUR, MINUTE};
+use battery_core::draft::{Draft, Key};
+use battery_core::idle::{Hand, Pair, Step, moved, stepped, total};
+use battery_core::levels::{Line, Rule};
+use battery_core::model::{ANSWER_MS, Kind, Model, Page, Row, SHOW_MS, WORK_MS};
+use battery_core::past::{Range, Spot, ago_of};
+use battery_core::seam::*;
+use battery_core::show::{BatteryEnd, Bottom, ByCharge, ModeEnd, RestEnd, Why, Wish, Word, health};
+use battery_core::used::{Sums, Who, sum};
+use common::*;
+
+fn typed(m: &mut Model, digits: &str) {
+    for digit in digits.chars() {
+        assert!(m.key(Key::Digit(digit.to_digit(10).unwrap()), false));
+    }
+}
+
+fn past(m: &mut Model, points: Vec<Point>) {
+    m.past = Some(points);
+}
+
+// ---- What is known ----
+
+/// `battery.known.none`
+#[test]
+fn what_was_not_told_is_not_a_zero() {
+    let mut bare = told_with(|b| {
+        b.flow = None;
+        b.outlook = Outlook::Estimating;
+        let pack = &mut b.packs[0];
+        (pack.energy, pack.full, pack.new, pack.cycles) = (None, None, None, None);
+        pack.limits = None;
+    });
+    bare.modes = None;
+    bare.idle = None;
+    let m = panel_of(bare);
+    assert_eq!(m.battery_end(), BatteryEnd::Estimating);
+    assert_eq!(m.left(), None);
+    assert!(m.ahead().is_empty());
+    assert_eq!(health(m.this().unwrap()), None);
+    assert_eq!(
+        battery_core::show::energies(m.battery.as_ref().unwrap()),
+        None
+    );
+    assert_eq!((m.limits(), m.times()), (None, None));
+    assert_eq!(m.mode_end(Mode::Saver), ModeEnd::NotAvailable);
+    let Some(Spot::Point { flow, .. }) = m.spot(m.present_place()) else {
+        panic!("now is a point");
+    };
+    assert_eq!(flow, None);
+    let new = Model::new(Range::Hours, Period::Week);
+    assert_eq!(new.bottom(), Bottom::New);
+    assert_eq!(new.battery_end(), BatteryEnd::Empty);
+}
+
+/// `battery.known.absurd`
+#[test]
+fn what_cannot_be_is_not_believed() {
+    let m = panel_of(told_with(|b| {
+        b.percent = 130;
+        b.flow = Some(-2_000_000);
+        b.outlook = Outlook::Ends {
+            target: 0,
+            seconds: 4_000_000,
+        };
+        b.packs[0].full = Some(0);
+        b.packs[0].limits.as_mut().unwrap().resume = 90;
+        b.read = START + HOUR;
+    }));
+    let battery = m.battery.as_ref().unwrap();
+    assert_eq!((battery.percent, battery.flow), (100, None));
+    assert_eq!(battery.outlook, Outlook::Nothing);
+    assert_eq!(
+        (battery.packs[0].full, battery.packs[0].limits),
+        (None, None)
+    );
+    assert_eq!(battery.read, START, "nothing was read after now");
+    let mut m = panel();
+    let ask = m.wish(start(), Wish::Read);
+    assert_eq!(want(&ask), Want::Read);
+    let mut told = told();
+    told.battery.as_mut().unwrap().newest = START + 1;
+    let turn = m.hear(start(), News::Told(told));
+    let points = vec![point(30, 80, 0), point(40, 70, 0), point(-10, 60, 0)];
+    let ask = number(&turn);
+    m.hear(start(), News::Past { ask, points });
+    assert_eq!(
+        m.past.as_ref().unwrap().len(),
+        1,
+        "in order, and not from later"
+    );
+}
+
+// ---- The end ----
+
+/// `battery.end.stands`
+#[test]
+fn the_end_is_a_moment() {
+    let mut m = panel();
+    let end = m.end().unwrap();
+    assert_eq!(end, (0, START + 170 * MINUTE));
+    assert_eq!(m.left(), Some(170 * MINUTE));
+    m.pass(after(90_000));
+    assert_eq!(m.end(), Some(end));
+    assert_eq!(m.left(), Some(170 * MINUTE - 90_000));
+}
+
+/// `battery.end.levels`
+#[test]
+fn the_levels_are_passed_on_the_way() {
+    let m = panel();
+    let at = |mile, percent: i64| Ahead {
+        mile,
+        percent: percent as u32,
+        at: START + (68 - percent) * 170 * MINUTE / 68,
+        vain: false,
+    };
+    assert_eq!(
+        m.ahead(),
+        [
+            at(Mile::Low, 20),
+            at(Mile::Critical, 10),
+            at(Mile::Hibernate, 4),
+            at(Mile::End, 0)
+        ]
+    );
+    // One that something blocks is there, but in vain.
+    let mut told = told();
+    told.sleep.block = Some(Block {
+        app: text("Paper Boat"),
+        why: text("Copying"),
+    });
+    let m = panel_of(told);
+    let vain: Vec<bool> = m.ahead().iter().map(|a| a.vain).collect();
+    assert_eq!(vain, [false, false, true, false]);
+    assert_eq!(m.reserve_guard(), Guard::Blocked);
+}
+
+/// `battery.end.old`
+#[test]
+fn from_an_old_reading_nothing_follows() {
+    let mut m = panel();
+    m.pass(after(OLD as u64 - 1));
+    assert!(m.end().is_some());
+    m.pass(after(OLD as u64));
+    assert_eq!((m.end(), m.left()), (None, None));
+    assert!(m.ahead().is_empty());
+    assert_eq!(m.battery_end(), BatteryEnd::Old(OLD));
+    assert_eq!(m.bottom(), Bottom::Old(OLD));
+}
+
+/// `battery.end.plugged`
+#[test]
+fn a_weak_charger_does_not_pass_the_levels() {
+    let m = panel_of(told_with(|b| b.plugged = true));
+    assert_eq!(m.doing(), Doing::Draining);
+    let miles: Vec<Mile> = m.ahead().iter().map(|a| a.mile).collect();
+    assert_eq!(miles, [Mile::End]);
+    let low = panel_of(told_with(|b| (b.plugged, b.percent) = (true, 5)));
+    assert_eq!((low.zone(), low.level()), (Zone::Normal, Zone::Normal));
+}
+
+#[test]
+fn it_says_what_the_battery_does() {
+    let doing = |change: &dyn Fn(&mut Battery)| {
+        let mut told = plugged();
+        change(told.battery.as_mut().unwrap());
+        panel_of(told).doing()
+    };
+    assert_eq!(doing(&|_| {}), Doing::Between);
+    assert_eq!(doing(&|b| b.percent = 80), Doing::Stopped(80));
+    assert_eq!(doing(&|b| b.percent = 60), Doing::Waiting);
+    assert_eq!(doing(&|b| b.percent = 100), Doing::Full);
+    assert_eq!(doing(&|b| b.flow = Some(20_000)), Doing::Charging);
+    assert_eq!(doing(&|b| b.packs[0].paused = true), Doing::Paused);
+    assert_eq!(doing(&|b| b.packs[0].once = true), Doing::Once);
+    assert_eq!(doing(&|b| b.plugged = false), Doing::OnBattery);
+    let calibrates = |b: &mut Battery| {
+        b.packs[0].calibrates = Some(Phase::Draining);
+        b.flow = Some(-9_000);
+    };
+    assert_eq!(doing(&calibrates), Doing::Calibrating);
+    let mut none = told();
+    none.battery = None;
+    assert_eq!(panel_of(none).doing(), Doing::None);
+}
+
+// ---- The past ----
+
+/// `battery.past.window`
+#[test]
+fn the_window_holds_what_is_inside_it() {
+    let mut m = panel();
+    let all: Vec<Point> = (1..40).rev().map(|i| point(i * 15, 50, -1_000)).collect();
+    past(&mut m, all);
+    assert_eq!(m.width(), 6 * HOUR);
+    // 24 quarters of an hour, and now.
+    assert_eq!(m.spots().len(), 25);
+    assert_eq!(ago_of(&m.spots()[0]), 6 * HOUR);
+    m.look_back(Range::Day);
+    assert_eq!(m.spots().len(), 40);
+    assert_eq!(m.width(), 39 * 15 * MINUTE, "as long as what there is");
+    past(&mut m, vec![point(10, 50, 0)]);
+    assert_eq!(m.width(), HOUR, "but at least an hour");
+    past(&mut m, Vec::new());
+    assert!(m.is_bare() && m.bars().is_empty() && m.ticks().is_empty());
+}
+
+/// `battery.past.off`
+#[test]
+fn time_while_it_was_off_has_no_width() {
+    let mut m = panel();
+    let mut before = point(600, 80, -5_000);
+    before.used = point(15, 0, 0).used;
+    let mut on = point(15, 64, -5_000);
+    on.follows = false;
+    past(&mut m, vec![before, on]);
+    let spots = m.spots();
+    let ago = 15 * MINUTE;
+    assert_eq!(ago_of(&spots[0]), ago);
+    let off = Spot::Off {
+        ago,
+        from: before.at,
+        to: on.at,
+        was: 80,
+        is: 64,
+    };
+    assert_eq!(spots[1], off);
+    assert_eq!(m.line()[..2], [(ago, 8_000), (ago, 6_400)]);
+    // Now is not far behind a daemon that has slept.
+    let mut m = panel_of(told_with(|b| b.read = START - 5 * HOUR));
+    past(&mut m, vec![point(300, 50, 0)]);
+    assert_eq!(ago_of(m.spots().last().unwrap()), 20 * MINUTE);
+}
+
+/// `battery.past.walk`
+#[test]
+fn every_place_can_be_walked_to() {
+    let mut m = panel();
+    m.hold_moment();
+    let now = m.present_place();
+    assert_eq!(m.draft, Some(Draft::Moment(now)));
+    let mut seen = vec![now];
+    while m.key(Key::Right, false) {
+        let Some(Draft::Moment(place)) = m.draft else {
+            panic!("still walking")
+        };
+        if seen.contains(&place) {
+            break;
+        }
+        seen.push(place);
+    }
+    assert_eq!(seen.len(), 5, "now, three levels and the end");
+    assert!(matches!(m.spot(*seen.last().unwrap()), Some(Spot::Ahead(a)) if a.mile == Mile::End));
+    m.key(Key::End, false);
+    assert_eq!(m.draft, Some(Draft::Moment(now)));
+    m.key(Key::Home, false);
+    m.key(Key::Left, true);
+    assert_eq!(m.draft, Some(Draft::Moment(0)));
+    m.key(Key::Right, true);
+    assert_eq!(m.draft, Some(Draft::Moment(4)));
+}
+
+/// `battery.past.mean`
+#[test]
+fn a_bar_is_what_flowed() {
+    let mut m = panel();
+    m.battery.as_mut().unwrap().flow = None;
+    past(
+        &mut m,
+        vec![
+            point(70, 50, 90_000),
+            point(58, 50, 40_000),
+            point(55, 50, 20_000),
+            point(50, 50, -30_000),
+            point(35, 50, 0),
+            point(20, 50, 0),
+        ],
+    );
+    let bars: Vec<i64> = m.bars().iter().map(|bar| bar.flow).collect();
+    // The first one is of a stretch that is not whole, so it has no bar.
+    assert_eq!(bars, [30_000, -30_000]);
+    assert_eq!(m.measure(), 120_000);
+    past(&mut m, vec![point(60, 50, 40_000), point(50, 50, 60_000)]);
+    assert_eq!(m.measure(), 60_000);
+}
+
+#[test]
+fn a_day_begins_at_midnight_on_the_wall() {
+    let mut m = panel();
+    m.look_back(Range::Day);
+    let all: Vec<Point> = (1..80).rev().map(|i| point(i * 15, 50, -1_000)).collect();
+    past(&mut m, all);
+    let ticks = m.ticks();
+    assert!(ticks[0].day);
+    // 11:20 on the wall, so midnight was 11 h 20 min ago.
+    assert_eq!(ticks[0].ago, 11 * HOUR + 20 * MINUTE);
+    let hours: Vec<i64> = ticks[1..].iter().map(|t| t.ago / HOUR).collect();
+    assert_eq!(hours, [17, 11, 5], "18:00, midnight and 6:00");
+}
+
+// ---- Limits ----
+
+/// `battery.limits.valid`
+#[test]
+fn a_limit_is_only_asked_for_if_it_can_be() {
+    let mut m = panel();
+    m.hold_limits(true);
+    typed(&mut m, "60");
+    assert_eq!(m.rule(), Some(Rule::ResumeBelow));
+    assert_eq!(m.draft_want(), None);
+    m.key(Key::Back, false);
+    m.key(Key::Back, false);
+    assert_eq!(m.rule(), Some(Rule::NeedsNumber));
+    typed(&mut m, "0");
+    assert_eq!(m.rule(), Some(Rule::Stop));
+    m.key(Key::Left, false);
+    typed(&mut m, "55");
+    m.key(Key::Right, false);
+    typed(&mut m, "95");
+    assert_eq!(m.draft_want(), Some(Want::Limits(PackId(0), 55, 95)));
+    m.drag_line(20);
+    assert_eq!(m.line_at(Line::Stop), Some(56), "not under the other one");
+    let turn = m.wish(start(), Wish::Limits(90, 80));
+    assert_eq!(turn.says, Some(Word::Why(Why::NoNumber)));
+}
+
+/// `battery.limits.holds`
+#[test]
+fn the_old_limits_hold_until_the_battery_has_taken_the_new() {
+    let mut now = plugged();
+    let mut m = panel_of(now.clone());
+    let turn = m.wish(start(), Wish::Limits(50, 60));
+    let limits = m.limits().unwrap();
+    assert_eq!((limits.resume, limits.stop), (50, 60));
+    assert_eq!((m.holds(), m.keeps()), (Some((70, 80)), Some((70, 80))));
+    assert_eq!(m.goal(), 80);
+    // Refused: what was asked is still shown, with what holds.
+    let ask = number(&turn);
+    m.hear(start(), answer(ask, Reply::Refused));
+    assert_eq!(m.holds(), Some((70, 80)));
+    assert_eq!(m.bottom(), Bottom::Refused(Want::Limits(PackId(0), 50, 60)));
+    let again = m.wish(start(), Wish::Again);
+    // It took the wish, and keeps to something else.
+    let limits = &mut now.battery.as_mut().unwrap().packs[0].limits;
+    let limits = limits.as_mut().unwrap();
+    (limits.resume, limits.stop, limits.holds) = (50, 60, Some((45, 60)));
+    m.hear(after(10), answer(number(&again), Reply::Done));
+    let turn = m.hear(after(20), News::Told(now));
+    assert_eq!(turn.says, None, "not done");
+    let turn = m.pass(after(10 + SHOW_MS));
+    assert_eq!(turn.says, Some(Word::Took(45, 60)));
+    assert_eq!(m.battery_end(), BatteryEnd::Holds(45, 60));
+}
+
+/// `battery.limits.pack`
+#[test]
+fn a_limit_is_for_the_pack_that_is_shown() {
+    let mut m = panel_of(told_with(|b| b.packs.push(pack(7))));
+    assert!(m.has_several());
+    m.show_pack(PackId(7));
+    m.hold_limits(true);
+    m.key(Key::Up, true);
+    assert_eq!(m.draft_want(), Some(Want::Limits(PackId(7), 70, 85)));
+    let turn = m.wish(start(), Wish::Protect);
+    assert_eq!(want(&turn), Want::Protect(PackId(7), true));
+    m.show_pack(PackId(0));
+    m.hear(start(), answer(number(&turn), Reply::Refused));
+    let turn = m.wish(start(), Wish::Again);
+    assert_eq!(want(&turn), Want::Protect(PackId(7), true), "the same one");
+    // The pack is taken out.
+    m.show_pack(PackId(7));
+    m.hear(start(), News::Told(told()));
+    assert_eq!(m.pack, PackId(0));
+}
+
+// ---- Levels ----
+
+/// `battery.levels.valid`
+#[test]
+fn the_levels_keep_their_order() {
+    let mut m = panel();
+    m.hold_line(Line::Low);
+    typed(&mut m, "9");
+    assert_eq!(m.rule(), Some(Rule::CriticalAt(10)));
+    m.drag_line(3);
+    assert_eq!(m.line_at(Line::Low), Some(10));
+    m.hold_line(Line::Critical);
+    m.key(Key::Up, true);
+    m.key(Key::Up, true);
+    m.key(Key::Up, true);
+    assert_eq!(m.line_at(Line::Critical), Some(20));
+    m.hold_line(Line::Hibernate);
+    typed(&mut m, "21");
+    assert_eq!(m.rule(), Some(Rule::Takes(1, 20)));
+    m.key(Key::Down, true);
+    assert_eq!(m.rule(), None);
+    let reserve = Reserve {
+        on: true,
+        at: 0,
+        warn: 60,
+    };
+    assert_eq!(m.why(Wish::Reserve(reserve)), Some(Why::NoNumber));
+    let mut wrong = levels();
+    wrong.critical.at = 30;
+    assert_eq!(m.why(Wish::Levels(wrong)), Some(Why::NoNumber));
+}
+
+/// `battery.levels.off`
+#[test]
+fn a_level_that_is_off_does_nothing() {
+    let mut told = told_with(|b| {
+        b.percent = 15;
+        b.levels.low.on = false;
+    });
+    let m = panel_of(told.clone());
+    assert_eq!((m.zone(), m.level()), (Zone::Low, Zone::Normal));
+    assert!(m.ahead().iter().all(|a| a.mile != Mile::Low));
+    assert_eq!(m.mode_wanted(), Some(Mode::Performance));
+    assert_eq!(m.comes_at(Mode::Balanced), None);
+    told.battery.as_mut().unwrap().levels.low.on = true;
+    let m = panel_of(told);
+    assert_eq!(m.level(), Zone::Low);
+    assert_eq!(m.mode_wanted(), Some(Mode::Balanced));
+}
+
+// ---- Idle times ----
+
+/// `battery.idle.valid`
+#[test]
+fn it_suspends_before_it_hibernates() {
+    let mut m = panel();
+    m.hold_idle(false, Hand::Hibernate);
+    typed(&mut m, "20");
+    assert_eq!(m.rule(), Some(Rule::Order));
+    m.key(Key::Back, false);
+    m.key(Key::Back, false);
+    typed(&mut m, "99999");
+    assert_eq!(m.rule(), Some(Rule::SevenDays));
+    m.put_back();
+    m.key(Key::Right, false);
+    let Some(Want::Idle(idle)) = m.draft_want() else {
+        panic!("times")
+    };
+    let span = Span {
+        suspend: 30,
+        more: 60,
+    };
+    assert_eq!((idle.battery, idle.plugged), (span, common::idle().plugged));
+    // Typing the first one leaves the second where it stands.
+    m.hold_idle(false, Hand::Suspend);
+    typed(&mut m, "45");
+    let Some(Draft::Idle(draft)) = m.draft else {
+        panic!("times")
+    };
+    assert_eq!((draft.pair.suspend, total(draft.pair)), (45, 60));
+}
+
+/// `battery.idle.back`
+#[test]
+fn a_handle_that_comes_back_leaves_the_other_where_it_was() {
+    let mut m = panel();
+    m.hold_idle(false, Hand::Suspend);
+    for minutes in [45, 90, 240, 0, 720, 5, 30] {
+        m.drag_idle(minutes);
+    }
+    assert!(!m.is_changed());
+    for key in [Key::Right, Key::Right, Key::End, Key::Home, Key::Left] {
+        m.key(key, false);
+        assert_eq!(m.rule(), None);
+    }
+    m.drag_idle(30);
+    assert!(!m.is_changed());
+    // Never by itself: the second time is kept for the lid.
+    let pair = Pair {
+        suspend: 30,
+        more: 30,
+    };
+    let never = moved(pair, Hand::Suspend, 0);
+    assert_eq!((never.suspend, never.more, total(never)), (0, 30, 0));
+    assert_eq!(stepped(never, Hand::Suspend, Step::Shorter), Some(720));
+}
+
+#[test]
+fn a_computer_that_cannot_hibernate_has_one_handle() {
+    let mut told = told();
+    told.sleep.hibernate = Can::No;
+    let mut m = panel_of(told);
+    m.hold_idle(false, Hand::Suspend);
+    m.key(Key::Up, false);
+    m.key(Key::Right, false);
+    let Some(Want::Idle(idle)) = m.draft_want() else {
+        panic!("times")
+    };
+    assert_eq!((idle.battery.suspend, idle.battery.more), (45, 30));
+}
+
+/// `battery.draft.leaves`
+#[test]
+fn nothing_is_asked_for_before_it_is_saved() {
+    let mut m = panel();
+    m.hold_line(Line::Low);
+    m.drag_line(40);
+    assert_eq!(m.line_at(Line::Low), Some(40));
+    assert_eq!(m.levels().unwrap().low.at, 20, "what is in force waits");
+    assert_eq!(m.ahead()[0].percent, 20);
+    m.put_back();
+    assert!(!m.is_changed() && m.draft_want().is_none());
+    m.drag_line(40);
+    m.let_go();
+    assert_eq!(m.line_at(Line::Low), Some(20));
+    assert!(m.errands.is_empty());
+}
+
+// ---- Energy ----
+
+fn app(name: &str, energy: i64) -> App {
+    App {
+        name: text(name),
+        energy,
+    }
+}
+
+/// `battery.used.sum`
+#[test]
+fn the_rows_add_up() {
+    let apps: Vec<App> = [5, 40, 0, 7, 30, 2, 11]
+        .iter()
+        .map(|e| app(&format!("App {e}"), *e))
+        .collect();
+    let sum = sum(100, Sure::High, &apps);
+    assert_eq!(sum.rows, 5);
+    let of = |lines: &[battery_core::used::Line]| lines.iter().map(|l| l.energy).sum::<i64>();
+    assert_eq!(of(&sum.lines[..5]), 100);
+    assert_eq!(sum.lines[4].who, Who::Others);
+    assert_eq!(of(&sum.lines[5..]), sum.lines[4].energy);
+    assert_eq!(sum.lines[0].who, Who::App(text("App 40")));
+    assert_eq!(sum.lines[5].who, Who::Within(text("App 5")));
+    assert_eq!(sum.lines[7].who, Who::Rest);
+}
+
+/// `battery.used.none`
+#[test]
+fn nothing_used_is_not_nothing_known() {
+    let mut m = panel();
+    let turn = m.turn_to(start(), Row::Battery, Page::Used);
+    assert_eq!(
+        (want(&turn), m.sums()),
+        (Want::Used(Period::Week), Sums::Reading)
+    );
+    let used = |ask, used| News::Used { ask, used };
+    m.hear(start(), used(number(&turn), Used::Adding));
+    assert_eq!(m.sums(), Sums::Adding);
+    let turn = m.pass(after(5_000));
+    let none = Used::Apps {
+        total: 0,
+        sure: Sure::Low,
+        apps: Vec::new(),
+    };
+    m.hear(after(5_000), used(number(&turn), none));
+    assert_eq!(m.sums(), Sums::Nothing);
+    let turn = m.pass(after(65_000));
+    m.hear(after(65_000), used(number(&turn), Used::Failed));
+    assert_eq!(m.sums(), Sums::Failed);
+    // Another period is another question.
+    m.since(Period::Charge);
+    assert_eq!(m.sums(), Sums::Reading);
+    assert_eq!(want(&m.pass(after(65_001))), Want::Used(Period::Charge));
+}
+
+// ---- Asking ----
+
+/// `battery.ask.one`
+#[test]
+fn one_change_of_a_kind_at_a_time() {
+    let mut m = panel_of(plugged());
+    m.wish(start(), Wish::Protect);
+    for wish in [Wish::Once, Wish::Pause, Wish::Calibrate, Wish::Limits(1, 2)] {
+        let turn = m.wish(start(), wish);
+        assert_eq!(turn.says, Some(Word::Why(Why::Busy)));
+        assert!(turn.asks.is_empty());
+    }
+    // Another kind does not wait.
+    assert_eq!(
+        want(&m.wish(start(), Wish::Mode(Mode::Saver))),
+        Want::Mode(Mode::Saver)
+    );
+    let turn = m.wish(start(), Wish::Mode(Mode::Balanced));
+    assert_eq!(turn.says, Some(Word::Why(Why::Switching(Mode::Saver))));
+    assert_eq!(m.mode_end(Mode::Saver), ModeEnd::Asked);
+}
+
+/// `battery.ask.offered`
+#[test]
+fn it_says_why_not() {
+    let m = panel();
+    assert_eq!(m.why(Wish::Once), Some(Why::PlugFirst));
+    assert_eq!(m.why(Wish::Calibrate), Some(Why::PlugFirst));
+    assert_eq!(m.why(Wish::Follow), Some(Why::LevelsOn));
+    assert_eq!(m.why(Wish::Mode(Mode::Performance)), Some(Why::InUse));
+    assert_eq!(m.why(Wish::Stop), Some(Why::NothingToStop));
+    assert_eq!(m.why(Wish::Again), Some(Why::NothingFailed));
+    assert_eq!(m.why(Wish::Tune(Tune::Graphics, true)), Some(Why::NoTune));
+    let m = panel_of(told_with(|b| b.plugged = true));
+    assert_eq!(m.why(Wish::Once), Some(Why::NoLimitOn));
+    let m = panel_of(told_with(|b| b.packs[0].limits = None));
+    assert_eq!(m.why(Wish::Protect), Some(Why::NoLimits));
+    let mut told = plugged();
+    told.battery.as_mut().unwrap().packs[0].calibrates = Some(Phase::Draining);
+    told.sleep.awake = true;
+    let m = panel_of(told);
+    assert_eq!(m.why(Wish::Protect), Some(Why::Calibrating));
+    assert_eq!((m.why(Wish::Calibrate), m.why(Wish::Stop)), (None, None));
+    assert_eq!(m.why(Wish::Rest(Rest::Suspend)), Some(Why::Awake));
+    assert_eq!(m.why(Wish::Rest(Rest::Lock)), None);
+    let mut told = common::told();
+    told.sleep.hibernate = Can::No;
+    told.idle = None;
+    let m = panel_of(told);
+    let cannot = Some(Why::Cannot(Rest::Hibernate));
+    assert_eq!(m.why(Wish::Rest(Rest::Hibernate)), cannot);
+    assert_eq!(m.why(Wish::Idle(common::idle())), Some(Why::NoIdle));
+}
+
+/// `battery.ask.truth`
+#[test]
+fn it_is_done_when_the_daemon_shows_it() {
+    let mut now = plugged();
+    let mut m = panel_of(now.clone());
+    let turn = m.wish(start(), Wish::Protect);
+    let off = want(&turn);
+    assert_eq!(turn.says, None);
+    assert!(m.is_protected(), "not yet");
+    let turn = m.hear(start(), answer(number(&turn), Reply::Done));
+    assert_eq!(turn.says, None);
+    done(&mut now, &off);
+    let turn = m.hear(start(), News::Told(now));
+    assert_eq!(turn.says, Some(Word::Done(off)));
+    assert!(!m.is_protected() && !m.is_busy(Kind::Battery));
+}
+
+/// `battery.ask.end`
+#[test]
+fn every_wait_ends() {
+    let mut m = panel_of(plugged());
+    m.wish(start(), Wish::Pause);
+    m.wish(start(), Wish::Awake);
+    m.wish(start(), Wish::Read);
+    m.wish(start(), Wish::Rest(Rest::Lock));
+    assert_eq!(m.errands.len(), 4);
+    m.pass(after(ANSWER_MS));
+    assert_eq!(m.errands.len(), 1, "a battery may take longer");
+    m.pass(after(WORK_MS));
+    assert!(m.errands.is_empty());
+}
+
+/// `battery.ask.unknown`
+#[test]
+fn no_answer_is_not_a_no() {
+    let mut m = panel();
+    m.wish(start(), Wish::Rest(Rest::Suspend));
+    assert_eq!(m.rest_end(Rest::Suspend), RestEnd::Asked);
+    let turn = m.pass(after(ANSWER_MS));
+    let suspend = Want::Rest(Rest::Suspend);
+    assert_eq!(turn.says, Some(Word::Failed(suspend, true)));
+    assert!(turn.asks.is_empty());
+    assert_eq!(m.bottom(), Bottom::Unknown(suspend));
+    assert_eq!(m.rest_end(Rest::Suspend), RestEnd::NotKnown);
+    assert_eq!(m.why(Wish::Rest(Rest::Suspend)), Some(Why::Unanswered));
+    // What the daemon is at has no end by the clock.
+    let mut m = panel();
+    m.wish(start(), Wish::Rest(Rest::Suspend));
+    let mut told = told();
+    told.sleep.doing = Some(Rest::Suspend);
+    m.hear(after(10), News::Told(told.clone()));
+    m.pass(after(ANSWER_MS * 10));
+    assert_eq!(m.resting(), Some(Rest::Suspend));
+    told.sleep.doing = None;
+    let turn = m.hear(after(ANSWER_MS * 11), News::Told(told));
+    assert_eq!(turn.says, Some(Word::Done(suspend)));
+}
+
+/// `battery.ask.again`
+#[test]
+fn trying_again_is_the_same() {
+    let mut m = panel();
+    let mut times = idle();
+    times.battery.more = 90;
+    let turn = m.wish(start(), Wish::Idle(times));
+    assert_eq!(m.times(), Some(times), "it is shown at once");
+    m.hear(start(), answer(number(&turn), Reply::Refused));
+    assert_eq!(m.times(), Some(idle()), "and what holds after that");
+    let turn = m.wish(start(), Wish::Again);
+    assert_eq!(want(&turn), Want::Idle(times));
+    m.hear(start(), answer(number(&turn), Reply::Refused));
+    let turn = m.wish(start(), Wish::Drop);
+    assert!(turn.asks.is_empty());
+    assert_eq!(turn.says, Some(Word::Dropped(Want::Idle(times), false)));
+    assert_eq!(m.failure(), None);
+    // A level that could not switch the mode.
+    let mut told = told_with(|b| b.percent = 15);
+    told.modes.as_mut().unwrap().stuck = true;
+    let mut m = panel_of(told);
+    assert_eq!(m.bottom(), Bottom::Stuck(Mode::Balanced));
+    assert_eq!(m.by_charge(), ByCharge::Failed);
+    assert_eq!(want(&m.clone().wish(start(), Wish::Again)), Want::Follow);
+    assert_eq!(
+        want(&m.wish(start(), Wish::Drop)),
+        Want::Mode(Mode::Performance)
+    );
+}
+
+// ---- The countdown ----
+
+fn counting(seconds: u32) -> Told {
+    let mut told = told_with(|b| b.percent = 4);
+    told.sleep.counts = Some(seconds);
+    told
+}
+
+/// `battery.count.cancel`
+#[test]
+fn it_can_be_cancelled_from_everywhere() {
+    let m = panel_of(counting(42));
+    let all = everywhere(&m);
+    assert_eq!(all.len(), 7 + 7 + 2);
+    for (row, page) in all {
+        for wish in [Wish::Calibrate, Wish::Stop] {
+            let mut m = m.clone();
+            m.turn_to(start(), row, page);
+            assert_eq!(m.bottom(), Bottom::Counts(42));
+            let turn = m.wish(start(), wish);
+            assert!(turn.asks.iter().any(|ask| ask.want == Want::Spare));
+        }
+    }
+}
+
+/// `battery.count.still`
+#[test]
+fn it_only_counts_down() {
+    let mut m = panel_of(counting(42));
+    m.pass(after(10_400));
+    assert_eq!(m.counts(), Some(32));
+    m.hear(after(10_500), News::Told(counting(33)));
+    assert_eq!(m.counts(), Some(32), "a message takes its time");
+    m.hear(after(10_600), News::Told(counting(20)));
+    assert_eq!(m.counts(), Some(20));
+    m.hear(after(10_700), News::Told(counting(60)));
+    assert_eq!(m.counts(), Some(20));
+    m.hear(after(10_800), News::Told(told()));
+    assert_eq!(m.counts(), None);
+    m.hear(after(10_900), News::Told(counting(60)));
+    assert_eq!(m.counts(), Some(60), "another one");
+}
+
+/// `battery.count.daemon`
+#[test]
+fn the_daemon_hibernates_and_not_the_panel() {
+    let mut m = panel_of(counting(2));
+    let turn = m.pass(after(2_000));
+    assert_eq!((turn.says, turn.asks.len()), (Some(Word::TimeUp), 0));
+    assert!(m.counts().is_none() && m.ended);
+    assert!(m.pass(after(9_000)).asks.is_empty());
+}
+
+// ---- The rest ----
+
+/// `battery.mode.wait`
+#[test]
+fn levels_that_wait_do_not_switch() {
+    let mut told = told_with(|b| b.percent = 15);
+    told.modes.as_mut().unwrap().follows = false;
+    let mut m = panel_of(told);
+    assert!(m.levels_wait() && m.is_mode_odd());
+    assert_eq!(m.by_charge(), ByCharge::Waits);
+    assert_eq!(m.mode_wanted(), Some(Mode::Performance));
+    let waits: Vec<bool> = m.bands().iter().map(|band| band.waits).collect();
+    assert_eq!(waits, [false, true, true]);
+    assert_eq!(want(&m.wish(start(), Wish::Follow)), Want::Follow);
+    assert_eq!(m.mode_end(Mode::Balanced), ModeEnd::Asked);
+}
+
+/// `battery.clock.quiet`
+#[test]
+fn after_a_call_nothing_is_due() {
+    let mut m = panel();
+    assert_eq!(m.due(), Some(m.now.ms + 60_000), "the next minute");
+    m.shut();
+    assert_eq!(m.due(), None);
+    m.wish(start(), Wish::Awake);
+    assert_eq!(m.due(), Some(m.now.ms + ANSWER_MS));
+    let mut m = panel_of(counting(42));
+    m.pass(after(400));
+    assert_eq!(m.due(), Some(start().ms + 1_000), "when it shows 41");
+}
+
+/// `battery.clock.back`
+#[test]
+fn a_clock_that_is_set_breaks_nothing() {
+    let mut m = panel();
+    let mut now = after(1_000);
+    now.utc -= 5 * HOUR;
+    now.ms -= 500_000;
+    m.pass(now);
+    assert_eq!((m.now.ms, m.age()), (start().ms, 0));
+    assert!(m.left().unwrap() > 0);
+    assert!(!m.line().is_empty() || m.is_bare());
+    now.utc += 9_000 * HOUR;
+    m.pass(now);
+    assert!(m.is_old() && m.end().is_none());
+    // Half an hour of use was seen, and two times it may have been off.
+    assert_eq!(m.width(), HOUR + 10 * MINUTE);
+}
+
+/// `battery.down.quiet`
+#[test]
+fn a_daemon_that_is_away_is_not_asked() {
+    let mut m = panel_of(plugged());
+    m.wish(start(), Wish::Pause);
+    let turn = m.hear(start(), News::Down);
+    assert_eq!(turn.says, Some(Word::Gone));
+    assert!(m.errands.is_empty());
+    assert_eq!(m.bottom(), Bottom::Down);
+    assert_eq!(m.why(Wish::Protect), Some(Why::Down));
+    assert!(m.turn_to(start(), Row::Battery, Page::Used).asks.is_empty());
+    assert_eq!(want(&m.wish(start(), Wish::Read)), Want::Read);
+    let turn = m.hear(start(), News::Told(plugged()));
+    assert_eq!(turn.says, Some(Word::Back));
+}
