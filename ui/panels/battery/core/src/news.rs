@@ -449,11 +449,12 @@ impl Model {
         let Some(errand) = self.errands.get(place) else {
             return;
         };
-        let want = errand.ask.want;
-        if let (Want::Rest(_), true) = (want, errand.said) {
-            // It has been answered already.
+        if errand.said {
+            // It has been answered already. A second answer says nothing new, and would make
+            // the wait for the daemon's message begin again.
             return;
         }
+        let want = errand.ask.want;
         // No message tells what became of these.
         let ends = match want {
             Want::Read | Want::Past | Want::Used(_) | Want::Rest(_) => true,

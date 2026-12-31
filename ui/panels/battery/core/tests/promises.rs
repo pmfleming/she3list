@@ -16,7 +16,7 @@ use battery_core::draft::{Draft, Key};
 use battery_core::idle::{Hand, Pair, Step, moved, stepped, total};
 use battery_core::levels::{Line, Rule, stop_within};
 use battery_core::model::{
-    ANSWER_MS, GONE_MS, Kind, Model, PACKS, PAST_MS, Page, Row, SHOW_MS, WORK_MS,
+    ANSWER_MS, GONE_MS, Kind, Model, PACKS, PAST_MS, Page, Row, SHOW_MS, WORK_MS, kind,
 };
 use battery_core::past::{POINTS, Range, Recorded, Spot};
 use battery_core::seam::*;
@@ -388,6 +388,43 @@ fn a_limit_is_for_the_pack_that_is_shown() {
     m.show_pack(PackId(7));
     m.hear(start(), News::Told(told()));
     assert_eq!(m.pack, PackId(0));
+}
+
+/// `battery.ask.end`: a request has one answer. A second one says nothing and keeps
+/// nothing waiting, whatever was asked.
+#[test]
+fn only_the_first_answer_counts() {
+    let all = [
+        Wish::Awake,
+        Wish::Mode(Mode::Saver),
+        Wish::Tune(Tune::Trickle, true),
+        Wish::Limits(60, 90),
+        Wish::Rest(Rest::Suspend),
+    ];
+    for wish in all {
+        let mut m = panel();
+        let turn = m.wish(start(), wish);
+        let ask = number(&turn);
+        if wish == Wish::Rest(Rest::Suspend) {
+            // This one is over with its answer, if the daemon is not at it any more.
+            let mut told = told();
+            told.sleep.doing = Some(Rest::Suspend);
+            m.hear(after(5), News::Told(told));
+        }
+        m.hear(after(10), answer(ask, Reply::Done));
+        for reply in [Reply::Unknown, Reply::Refused] {
+            let turn = m.hear(after(20), answer(ask, reply));
+            assert_eq!((turn.says, m.trouble), (None, None), "{wish:?}, {reply:?}");
+        }
+        if wish != Wish::Rest(Rest::Suspend) {
+            let mut at = 1_000;
+            while at <= 10_000 {
+                m.hear(after(at), answer(ask, Reply::Done));
+                at += 1_000;
+            }
+            assert!(!m.is_busy(kind(&want(&turn))), "{wish:?}");
+        }
+    }
 }
 
 /// `battery.limits.pack`: what is in the hand is for one pack and goes with it.
