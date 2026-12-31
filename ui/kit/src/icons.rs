@@ -15,8 +15,21 @@ pub fn sign(sign: Sign, size: Pixels, colour: Rgba) -> Svg {
 
 /// A picture of `size`.
 pub fn art(art: Art, size: Pixels) -> Img {
-    img(art.path()).size(size).flex_none()
+    let img = if size > DRAWN_SMALL {
+        img(gpui::SharedString::from(format!("{LARGE}{}", art.path())))
+    } else {
+        img(art.path())
+    };
+    img.size(size).flex_none()
 }
+
+/// GPUI draws a picture once, at twice the size that its file gives: 64 pixels here. Up
+/// to about this size it is shown from that.
+const DRAWN_SMALL: Pixels = gpui::px(72.);
+
+/// Before the path of a picture: the same, drawn three times as large. A small picture
+/// is not shown from it, because it would be scaled down too far.
+pub(crate) const LARGE: &str = "large/";
 
 /// Either kind, for places that show both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

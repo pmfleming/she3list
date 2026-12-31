@@ -7,6 +7,7 @@
 //! |---|---|
 //! | [`Event::Press`] | `Input::Press`; [`Part`] mirrors its `Target` |
 //! | [`Event::Point`] | `Input::Point`; mirrors `Pointed` |
+//! | [`Event::Over`] | nothing: the panel hears of it from the frame |
 //! | [`Event::Grab`], then [`hand`] | `Input::DragStart`, `DragMove`, `DragEnd`; [`Grip`] mirrors its `Grip` |
 //! | [`KeyPress`] from [`keys`] | `Input::Key`; [`Key`] mirrors its `Key` |
 //! | [`alt`] | `Input::Alt` |
@@ -120,6 +121,8 @@ pub enum Event {
     /// The left button went down on the line or the picture of a field. What the
     /// hand does next comes from [`hand`].
     Grab(Id, Track, Point<Pixels>),
+    /// The pointer moves over the picture of a field, and holds nothing.
+    Over(Id, Track, Point<Pixels>),
 }
 
 /// Who hears the events. Cheap to clone; every component takes one.
@@ -163,17 +166,23 @@ impl Reporter {
 
     /// Something laid over a line or a picture that lets the hand take hold of it.
     pub fn track(&self, id: Id, picture: bool) -> impl IntoElement + use<> {
-        let reporter = self.clone();
+        let (reporter, over) = (self.clone(), self.clone());
         let hold = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
                 let track = Track { bounds, picture };
+                let over_box = hitbox.clone();
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble
                         && event.button == MouseButton::Left
                         && hitbox.is_hovered(window)
                     {
                         reporter.report(Event::Grab(id, track, event.position), window, cx);
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && picture && over_box.is_hovered(window) {
+                        over.report(Event::Over(id, track, event.position), window, cx);
                     }
                 });
             },

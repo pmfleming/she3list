@@ -4,6 +4,7 @@ use std::borrow::Cow;
 
 use gpui::{App, AssetSource, Result, SharedString};
 
+use crate::icons::LARGE;
 use crate::{Art, Sign};
 
 /// Give this to `Application::with_assets`.
@@ -15,10 +16,28 @@ fn icons() -> impl Iterator<Item = (&'static str, &'static [u8])> {
     signs.chain(Art::ALL.iter().map(|art| (art.path(), art.bytes())))
 }
 
+/// The same picture with a size of its own, by which GPUI draws it.
+fn enlarged(bytes: &[u8]) -> Vec<u8> {
+    const TAG: &str = "<svg ";
+    let text = String::from_utf8_lossy(bytes);
+    let sized = format!("{TAG}width=\"96\" height=\"96\" ");
+    text.replacen(TAG, &sized, 1).into_bytes()
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        let found = icons().find(|(name, _)| *name == path);
-        Ok(found.map(|(_, bytes)| Cow::Borrowed(bytes)))
+        let (small, large) = match path.strip_prefix(LARGE) {
+            Some(rest) => (rest, true),
+            None => (path, false),
+        };
+        let found = icons().find(|(name, _)| *name == small);
+        Ok(found.map(|(_, bytes)| {
+            if large {
+                Cow::Owned(enlarged(bytes))
+            } else {
+                Cow::Borrowed(bytes)
+            }
+        }))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
@@ -57,5 +76,7 @@ pub(crate) fn load_font(cx: &App) -> Result<()> {
         font!("620-84"),
         font!("620-76"),
         font!("620-70"),
+        // As large as a clock.
+        font!("530-large"),
     ])
 }

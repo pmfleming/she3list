@@ -407,7 +407,7 @@ impl Looks for Media {
             HeadingLook {
                 name: self.words.show(name),
                 count: Some(count.to_string().into()),
-                keep: false,
+                ..HeadingLook::default()
             }
         });
         ListLook::Rows(headings.into())

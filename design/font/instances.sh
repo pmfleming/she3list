@@ -15,7 +15,7 @@ set -eu
 cd "$(dirname "$(readlink -f "$0")")"
 cut() {
   weight=$1 width=$2 out=$3
-  axes=("wght=$weight" "wdth=$width" opsz=14)
+  axes=("wght=$weight" "wdth=$width" "opsz=${opsz:-14}")
   for axis in GRAD slnt XOPQ YOPQ XTRA YTUC YTLC YTAS YTDE YTFI; do axes+=("$axis=drop"); done
   fonttools varLib.instancer RobotoFlex.ttf "${axes[@]}" --static --no-recalc-timestamp -q -o "$out.ttf"
   [ "$width" = 100 ] && return
@@ -33,3 +33,10 @@ wait
 # The name over a page: wider at its full size, narrower where it is long.
 for width in 106 92 84 76 70; do cut 620 $width "RobotoFlex-620-$width" & done
 wait
+# Figures as large as a clock are drawn for that size: closer, and with finer joints.
+opsz=116 cut 530 100 "RobotoFlex-530-large"
+fonttools ttx -q -t name -o large.ttx RobotoFlex-530-large.ttf
+sed -i "/Copyright/!{s/Roboto Flex/Roboto Flex Large/; s/RobotoFlex-/RobotoFlexLarge-/}" large.ttx
+fonttools ttx -q -m RobotoFlex-530-large.ttf -o large.new large.ttx
+mv large.new RobotoFlex-530-large.ttf
+rm large.ttx

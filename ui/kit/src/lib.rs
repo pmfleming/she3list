@@ -11,6 +11,7 @@ pub mod address;
 pub mod assets;
 pub mod buffer;
 pub mod button;
+pub mod chart;
 pub mod chip;
 pub mod choice;
 pub mod field_row;

@@ -12,6 +12,7 @@ layer-shell windows on Hyprland.
 | `ui/frame` | Joins the two: `PanelView` is a whole panel in the shared frame. |
 | `ui/sample` | A panel about made-up things, in each of the 22 states of the design's shared frame. |
 | `ui/panels/media` | The Media panel, the first real one: its `SPECS.md`, its state in `core` without GPUI, and its description to the frame. |
+| `ui/panels/time-weather` | The Time and weather panel, in the same three parts. It has the first charts and the first search that asks a daemon. |
 | `ui/shell` | The shell process, `she3list`: a bar on every monitor, and the panels. |
 | `ui/gallery` | Every component in every state with made-up data, the screenshot tests and the canaries. |
 | `ui/nested` | Tests against a real Hyprland that runs without a screen, cut off from the desktop. |
@@ -23,17 +24,17 @@ layer-shell windows on Hyprland.
    GPUI ─────────────────────────► frame ─────────► kit-core (decides)
     ▲                               │  ◄─────────      │ effects
     │        plain data             │    state         ▼
-   kit ◄────────────────────────────┘               the panel (sample, media):
+   kit ◄────────────────────────────┘               the panel (sample, media, time-weather):
     ▲                                               its words, its pictures
     └── design/ by build.rs                            │ what is wanted   ▲ news
                                                        ▼                  │
-                                                    media-core (its record)
+                                                    media-core, time-weather-core (its record)
                                                        │ asks             ▲ news
                                                        ▼                  │
                                                     a Source: made up, later a daemon
 
-shell ──► frame, sample, media, platform ──► GPUI, Hyprland
-gallery ► kit, sample, media
+shell ──► frame, sample, the panels, platform ──► GPUI, Hyprland
+gallery ► kit, sample, the panels
 ```
 
 - **The kit does not decide.** It draws what it is given and reports what was
@@ -52,7 +53,7 @@ gallery ► kit, sample, media
   `$XDG_RUNTIME_DIR/she3list-<display>.lock` for as long as it lives; the system
   lets go of it whatever way the process ends. A second start says so and ends with
   status 3. `she3list toggle media`, `open media`, `close`, `status` and `quit` ask the
-  running one. One panel is open at a time.
+  running one; the third panel is `time-weather`. One panel is open at a time.
   `status` never tells what was typed.
 - **The daemons are not connected yet.** `ui/shell/src/daemons.rs` says where their
   typed clients go, and by what way their messages reach a panel.
@@ -112,14 +113,17 @@ nix run .#gallery -- frame      # shows one; stop it with Ctrl+C
 
 The window lets keys and presses through. With `SHE3LIST_KEYBOARD=take` it takes
 the keyboard, and Escape or a press outside closes it. The scenes called `state-…`
-are the sample panel, and `state-media-…` the Media panel; with the keyboard they can be used, not only looked at.
+are the sample panel, `state-media-…` the Media panel and `state-time-…` Time and weather;
+with the keyboard they can be used, not only looked at. `charts` and `picker` have what
+that panel brought to the kit.
 
 ## Tests
 
 ```sh
 # Everything without a compositor:
 ./dev cargo test -p frame -p gallery -p kit -p kit-core \
-    -p media -p media-core -p platform -p sample -p shell
+    -p media -p media-core -p platform -p sample -p shell \
+    -p time-weather -p time-weather-core
 ./dev cargo build -p gallery --bins --examples
 ./dev cargo build -p shell
 nix develop .#nested -c ui/nested/run            # against a nested Hyprland, about a minute
@@ -139,7 +143,7 @@ The flake builds the dependencies by themselves and keeps them. The first
   have told their panel the same things in the same order, and what is drawn must
   be what the engine says. It runs all tables of `kit-core`'s own checks, a set for
   the mouse, and random play. A failure names the step.
-- **The Media panel** (`ui/panels/media`): the promises of its core, one test each, and
+- **The panels** (`ui/panels`): the promises of each core, one test each, and
   random events; and the panel in a window with random play. `SHE3LIST_ROUNDS=5000,200` plays
   other rounds: from which, and how many in each of the four parts.
 - **Screenshots** need no compositor and no graphics card. GPUI draws each scene
@@ -153,17 +157,18 @@ The flake builds the dependencies by themselves and keeps them. The first
   Whoever has them can compare. `tests/reference.rs` describes the folder.
   `SHE3LIST_REFERENCE=folder ./dev cargo test -p gallery --test reference -- --nocapture`
   prints how much of each state differs and draws where, into that folder. For the
-  Media panel the variable is `SHE3LIST_REFERENCE_MEDIA`. Without
-  the variable it says that it was skipped. Keep the folder outside the repository.
+  Media panel the variable is `SHE3LIST_REFERENCE_MEDIA`, for Time and weather
+  `SHE3LIST_REFERENCE_TIME`. Without the variable it says that it was skipped. Keep the folder outside the repository.
 - **Nested tests** use the host's Hyprland binary inside a sandbox with its own
   D-Bus, `/tmp`, processes and network. `ui/nested/run panel text` runs only those
   two, `STAND=path` tests another build of the stand and `SHE3LIST=path` one of the
-  shell. `shell`, `media`, `once` and `shell-looks` test the shell itself. The driver that types refuses to run
+  shell. `shell`, `media`, `time-weather`, `once` and `shell-looks` test the shell itself. The driver that types refuses to run
   outside the sandbox.
 
 ## A new panel
 
-`ui/panels/media` is the pattern. In this order:
+`ui/panels/media` is the pattern, and `ui/panels/time-weather` shows it with a search that asks
+the daemon, a page that is one picture, and time that is worked out. In this order:
 
 1. **`SPECS.md`**: every state, row, control and key; for each thing it shows or asks
    for, which message of the daemon has it, by name, or that none has; how anything is
@@ -174,7 +179,10 @@ The flake builds the dependencies by themselves and keeps them. The first
    takes news, `Model::wish` what the person wants, `Model::pass` that time has passed;
    each gives back what to ask and what to say. `Model::why` is the one place that knows
    when something cannot be done. `show.rs` works out what is to be seen. The time is an
-   argument everywhere.
+   argument everywhere. `Model::due` says when to call `pass`
+   next. After a call nothing may be due any more, whatever the state, also while the daemon
+   is gone; otherwise the panel wakes a thousand times a second and nobody sees it. Have
+   `chance.rs` check that after every event.
 3. **Tests of the core**: `promises.rs` has one for every promise, by its name, and
    `chance.rs` checks them after random events.
 4. **The panel**, a crate beside it: `ids.rs` its numbers, `said.rs` every sentence,
@@ -206,11 +214,51 @@ What to know about the engine before you begin:
   `Engine::search` when a drawing is shown (`Effect::IsShown`).
 - When the record chooses another row by itself, send `Act::Keep` with it, or the
   engine goes on showing the row before.
+- A command at a row (`Place::Row`) is seen and works only while the marker is on that row.
+  A button that every row has, such as the plus of a found place, is a command of the bar
+  with a look that hides it there (`CommandLook`).
+- In the narrow list the letter of a command of the page first opens the page and names
+  the command. Only the second press does it.
+- Escape and Tab in an open field both end it with `Discarded`. A panel cannot tell them
+  apart. After an edit the marker stays on the field, whichever way it ended.
+- Settings that are left with an arrow or the pointer say nothing. What they had open has to
+  be closed when another drawing is shown (`Effect::IsShown`).
 - An edit that waits behind the settings is dropped without a word when a row or the
   search is used there.
 - A panel hears nothing of the page being folded, the marker moving, or being opened
   again. The frame tells the first two with `Looks::seen`, the shell the last by the
   function in `panels.rs`.
+
+## Charts
+
+GPUI has none. Ours are in `ui/kit/src/chart`, in three layers, and the two lower ones are
+plain functions that are tested without a window.
+
+| Layer | Use it for |
+|---|---|
+| `Scale`, `extent`, `round_step`, `ticks`, `curves`, `Taken` | Values to pixels and back, round steps, a smooth line through points, places for numbers that do not touch. |
+| `Mark`, `Drawing`, `Fitted` | A picture of your own, as a list of areas, lines, words and signs. The list is made by a plain function, so that a test can read what is drawn. `Fitted` shows it smaller where there is no room. |
+| `Chart` with `ChartData` | One value over time, ready to use: Battery's history is meant to be this. |
+
+`Chart` can draw: one value along one axis, as a line or as a ground; a smooth line that
+never goes beyond the values on either side of it; gaps where nothing is known; colours by
+height; guides across and names below; the numbers at the points you name, left out where they would touch;
+one marker. It has a name and a value for a screen reader and reports the hand and the pointer;
+`ChartData::plan` says which value is under them.
+
+It cannot draw, or does not:
+
+- two lines in one chart, or two scales. `trace` and `Scale` give the lines for a drawing of
+  your own;
+- bars, except one by one with `low_high`, and no pies or stacked areas;
+- axes that are not linear, and dates: the panel chooses what stands at the bottom and what
+  it is called;
+- zooming, scrolling and values that move by themselves to where they belong;
+- colours that flow into each other. Paint comes in bands with sharp edges;
+- pictures under a cut (`Mark::Within`), and cuts other than between two heights: GPUI only
+  cuts to rectangles;
+- a very long history: every point is a piece of the line. It was tried with up to 60
+  points; thin out a longer one, or measure it first.
 
 ## Remove when upstream has …
 
@@ -253,8 +301,9 @@ These have no test, so look at them when GPUI moves:
 |---|---|
 | Closing with Escape from the list | A question for the owner. In the list the engine keeps Escape: it folds the page, and after that does nothing. Only an empty search, or a panel without rows, passes it on to the shell. `shell.sh` has it as a canary. |
 | Multi-line editor | A note is shown in lines, and written on one line with `¶` for the ends. The buffer handles one line. Needs wrapped layout, moving by line, and scrolling to the caret. Several times the work of the single-line field. |
-| Charts | Nothing in GPUI. The fans' curve in `ui/sample/src/vents.rs` is a drawing for that one place. |
+| The fans' curve | `ui/sample/src/vents.rs` still draws it by itself. It could be made with `kit::chart`. |
 | The Media panel's daemon | It has a made-up one. `ui/panels/media/SPECS.md` says which message becomes what, and what `bar-daemon` lacks. |
+| The daemon of Time and weather | Made up too. Its `SPECS.md` has what `bar-daemon` and `bar-location-daemon` lack: the next change of a clock, the offset of a found place, readings that can be missing, errors that can be told apart. |
 | Settings of panels | Nobody keeps them. Media forgets "Show short sounds" when the shell ends. |
 | Toasts on the screen | The kit draws one (`kit/src/toast.rs`). No window shows it yet. |
 | The log of all panels | A panel asks for it with `FrameEvent::OpenLog`; the shell only writes that down. |
@@ -316,7 +365,8 @@ and `flake.lock` record what was built.
 nix flake update                   # the newest Rust overlay, Hyprland tools, Mesa
 ./dev cargo update                 # the newest versions the requirements allow
 ./dev cargo test --no-fail-fast -p frame -p gallery -p kit -p kit-core \
-    -p media -p media-core -p platform -p sample -p shell
+    -p media -p media-core -p platform -p sample -p shell \
+    -p time-weather -p time-weather-core
 ./dev cargo build -p gallery --bins --examples
 ./dev cargo build -p shell
 nix develop .#nested -c ui/nested/run

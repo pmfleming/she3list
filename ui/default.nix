@@ -19,6 +19,8 @@ let
     platform = "platform";
     sample = "sample";
     shell = "shell";
+    time-weather = "panels/time-weather";
+    time-weather-core = "panels/time-weather/core";
   };
   crates = lib.attrNames folders;
   # The macro of the contracts in kit-core, and what it is made of.

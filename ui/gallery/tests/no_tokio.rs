@@ -48,7 +48,7 @@ fn has_tokio(tree: &str) -> bool {
 #[test]
 fn no_crate_of_the_shell_has_tokio() {
     let packages = members("ui");
-    for known in ["shell", "gallery", "kit-core", "media", "media-core"] {
+    for known in ["shell", "gallery", "media-core", "time-weather-core"] {
         assert!(packages.iter().any(|it| it == known), "{packages:?}");
     }
     for package in &packages {
@@ -67,7 +67,7 @@ fn no_crate_of_the_shell_has_tokio() {
 fn the_cores_stand_alone() {
     let mut cores = members("ui");
     cores.retain(|it| it.ends_with("-core"));
-    for known in ["kit-core", "media-core"] {
+    for known in ["kit-core", "media-core", "time-weather-core"] {
         assert!(cores.iter().any(|it| it == known), "{cores:?}");
     }
     for package in &cores {

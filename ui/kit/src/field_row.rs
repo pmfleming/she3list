@@ -59,6 +59,8 @@ pub enum FieldShape {
     Whole(Pixels),
     /// The same, but it reaches further out, with room around it for the ring.
     Wide(Pixels),
+    /// A picture that is the whole page, as high as the room there is.
+    Page,
     /// Something under the name, as wide as the card.
     Under,
 }
@@ -161,6 +163,10 @@ impl RenderOnce for FieldRow {
             (_, Trouble::Failed) => Some(colours.error),
             _ => None,
         };
+        let whole = match shape {
+            FieldShape::Whole(height) | FieldShape::Wide(height) => Some(height),
+            _ => None,
+        };
         let value = match shape {
             FieldShape::Box => div()
                 .relative()
@@ -178,11 +184,14 @@ impl RenderOnce for FieldRow {
                 .children(ring.map(around))
                 .child(div().flex_1().min_w_0().child(self.value))
                 .children(self.end),
-            FieldShape::Whole(height) | FieldShape::Wide(height) => div()
+            FieldShape::Whole(_) | FieldShape::Wide(_) | FieldShape::Page => div()
                 .relative()
                 .flex_1()
                 .min_w_0()
-                .h(height)
+                .map(|it| match whole {
+                    Some(height) => it.h(height),
+                    None => it.h_full(),
+                })
                 .child(self.value)
                 // It has no name that could say so.
                 .children(ring.map(|colour| {
@@ -208,10 +217,6 @@ impl RenderOnce for FieldRow {
             FieldShape::End => label.flex_1().min_w_0(),
             _ => label.flex_none().w(size::FIELD_NAME),
         };
-        let whole = match shape {
-            FieldShape::Whole(height) | FieldShape::Wide(height) => Some(height),
-            _ => None,
-        };
         let line = div()
             .id(("field", id))
             .debug_selector(|| format!("field-{id}"))
@@ -222,7 +227,7 @@ impl RenderOnce for FieldRow {
             .gap(space::GAP)
             // One that is a picture as wide as the card says so in its own way.
             .opacity(match (trouble, shape) {
-                (_, FieldShape::Wide(_)) => 1.,
+                (_, FieldShape::Wide(_) | FieldShape::Page) => 1.,
                 (Trouble::Absent, _) => 0.45,
                 _ => 1.,
             })
@@ -233,14 +238,18 @@ impl RenderOnce for FieldRow {
                     .left(px(match shape {
                         FieldShape::Whole(_) => -15.,
                         FieldShape::Wide(_) => -3.,
+                        FieldShape::Page => -11.,
                         _ => -13.,
                     }))
-                    .top(match shape {
+                    .map(|it| match shape {
                         // Beside the line, which is not in the middle.
-                        FieldShape::Wide(_) => px(14.),
+                        FieldShape::Wide(_) => it.top(px(14.)),
+                        FieldShape::Page => {
+                            it.top(gpui::relative(0.5)).mt(-size::MARKER_HEIGHT / 2.)
+                        }
                         _ => {
                             let high = band.or(whole).unwrap_or(size::FIELD);
-                            (high - size::MARKER_HEIGHT) / 2. + px(2.)
+                            it.top((high - size::MARKER_HEIGHT) / 2. + px(2.))
                         }
                     })
                     .w(size::MARKER_WIDTH)
@@ -271,6 +280,7 @@ impl RenderOnce for FieldRow {
                 line.flex_col().gap(px(0.)).mb(space::ITEM).child(head)
             }
             None if matches!(shape, FieldShape::Wide(_)) => line.w_auto().mx(px(-10.)).mt(px(7.)),
+            None if shape == FieldShape::Page => line.h_full(),
             None if whole.is_some() => line.w_auto().mx(px(-2.)).my(px(6.)),
             None => line
                 .min_h(size::FIELD)

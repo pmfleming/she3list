@@ -2904,6 +2904,7 @@ dependencies = [
  "rustix 1.1.6",
  "sample",
  "serde_json",
+ "time-weather",
  "wayland-client",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
@@ -7314,6 +7315,7 @@ dependencies = [
  "media",
  "platform",
  "sample",
+ "time-weather",
 ]
 
 [[package]]
@@ -8223,6 +8225,25 @@ checksum = "7e689342a48d2ea927c87ea50cabf8594854bf940e9310208848d680d668ed85"
 dependencies = [
  "num-conv",
  "time-core",
+]
+
+[[package]]
+name = "time-weather"
+version = "0.1.0"
+dependencies = [
+ "frame",
+ "gpui",
+ "kit",
+ "kit-core",
+ "proptest",
+ "time-weather-core",
+]
+
+[[package]]
+name = "time-weather-core"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]

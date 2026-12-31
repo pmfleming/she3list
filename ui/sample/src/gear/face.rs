@@ -318,7 +318,7 @@ impl Looks for Gear {
                 let headings = headings.map(|(name, things)| HeadingLook {
                     name: self.words.show(name),
                     count: Some(things.len().to_string().into()),
-                    keep: false,
+                    ..HeadingLook::default()
                 });
                 ListLook::Rows(headings.into())
             }
