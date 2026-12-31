@@ -249,8 +249,13 @@ macro_rules! declare_api {
             }
         }
         /// A call that was read: the method and its parameters.
-        #[derive(Debug)]
         pub enum Request { $($variant($params)),+ }
+        /// Names the method only: parameters may carry a secret, and then have no `Debug`.
+        impl ::core::fmt::Debug for Request {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.write_str(match self { $(Self::$variant(_) => concat!(stringify!($variant), "(..)")),+ })
+            }
+        }
         impl Request {
             pub fn decode(name: &str, params: serde_json::Value) -> Result<Self, $crate::CallError> {
                 match Method::parse(name).ok_or($crate::CallError::UnknownMethod)? {
@@ -415,6 +420,7 @@ mod tests {
                 "invalid type: string \"x\", expected u32"
             );
             let request = Request::decode(Move::NAME, json!(4)).unwrap();
+            assert_eq!(format!("{request:?}"), "Move(..)");
             let call = std::pin::pin!(request.dispatch(&Daemon, None));
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
             let std::task::Poll::Ready(Ok(body)) = Future::poll(call, &mut context) else {
@@ -423,6 +429,40 @@ mod tests {
             let reply = crate::success(TestDaemon::API, body).to_string();
             let moved = read_result::<Move>(TestDaemon::API, &reply).unwrap();
             assert_eq!(moved, Moved { from: 1, to: 4 });
+        }
+    }
+
+    /// Parameters that carry a secret can do without `Debug`, and a request does not
+    /// show them.
+    mod secret {
+        use super::{TestDaemon, json};
+        use serde_json::Value;
+        #[derive(serde::Serialize, serde::Deserialize)]
+        pub struct Passphrase {
+            passphrase: String,
+        }
+        declare_api! {
+            daemons: [TestDaemon];
+            reply: Value;
+            Unlock {
+                name: "test.unlock", params: Passphrase, result: usize, handler: unlock,
+                reply: |length| json!(length), whole_body: true,
+                example: Passphrase { passphrase: "synthetic".into() },
+                registry: json!({}),
+            }
+        }
+        struct Daemon;
+        impl Handler for Daemon {
+            type Error = String;
+            async fn unlock(&self, it: Passphrase, _: Option<String>) -> Result<usize, String> {
+                Ok(it.passphrase.len())
+            }
+        }
+        #[test]
+        fn the_debug_text_of_a_request_has_no_parameters() {
+            let request = Request::decode("test.unlock", Method::Unlock.example()).unwrap();
+            assert_eq!(format!("{request:?}"), "Unlock(..)");
+            let _ = request.dispatch(&Daemon, None);
         }
     }
 }
