@@ -18,6 +18,8 @@ rustPlatform.buildRustPackage {
   };
   cargoLock.lockFile = ../../Cargo.lock;
   cargoBuildFlags = [ "-p" "tv" ];
+  # It only writes requests here, so a quick build matters more than speed.
+  buildType = "debug";
   # The tests start Cargo and Nix, which a build sandbox does not have.
   doCheck = false;
 }

@@ -10,10 +10,10 @@ installed system-wide.
 
 Three limits matter most for planning:
 
-- **Common library calls have no model yet**, among them `Vec::pop`,
-  `Vec::remove`, `?` on an `Option`, `str::len`, string equality and
-  `String::push_str`. Code can call them, but nothing that relies on them can be
-  proved until someone writes a model. `iter().position` and `any` are the same.
+- **Common library calls have no model yet**, among them `Vec::remove`,
+  `?` on an `Option`, `str::len`, string equality and `String::push_str`. Code can
+  call them, but nothing that relies on them can be proved until someone writes a
+  model and signs it. `iter().position` and `any` are the same.
 - **Floats, `dyn`, slice patterns and early exits from nested loops are refused.**
 - **Lean 4.38.0-rc2 is a release candidate.** Aeneas requires exactly that version.
 
@@ -29,8 +29,9 @@ and 18 GiB of Nix store.
 ./check.sh probe --out OUT                            # which Rust Aeneas accepts
 ```
 
-`OUT` must be empty or not exist. The proof repository is `$SHE3LIST_PROOFS`, or
-a `she3list-proofs` folder found next to the checkout's parent.
+`OUT` must be empty or not exist. The proof repository is `$TV_PROOFS`, or a
+`she3list-proofs` folder found next to the checkout's parent. These commands record
+nothing; `tv prove` runs the same checkers and writes the results to the ledger.
 
 ## Calling the checks from another program
 
@@ -41,15 +42,30 @@ each check:
 lean_check=$(nix build --no-link --print-out-paths .#lean-check)/bin/lean-check
 kani_check=$(nix build --no-link --print-out-paths .#kani-check)/bin/kani-check
 
-$lean_check CRATE_DIR --proofs PROOF_REPO --out OUT [--module NAME] [--patch FILE] [--proof FILE] [--no-publish]
-$kani_check CRATE_DIR --out OUT [--patch FILE] [--timeout SECONDS]
+tv request lean REQUEST     # in the crate; `kani` for the other
+
+$lean_check --request REQUEST --out OUT [--proof FILE] [--patch FILE]
+$kani_check --request REQUEST --out OUT [--patch FILE] [--timeout SECONDS]
+$lean_check --toolchain     # what a toolchain hash covers, as JSON
 ```
 
 Both ignore the caller's `PATH` and tool settings, work on copies inside `OUT`,
-and can run in parallel. Pass `--no-publish` in CI, or `lean-check` updates
-`Model.lean` and `Spec.lean` in the proof repository. `LEAN_NUM_THREADS` and
-`CARGO_BUILD_JOBS` default to 6. The two bundled independent checkers ignore the
+and can run in parallel. Neither writes to the proof repository. `LEAN_NUM_THREADS`
+and `CARGO_BUILD_JOBS` default to 6. With `CHECK_CARGO_HOME` set to a Cargo home,
+crates come from the downloads in it and nothing is fetched. The two bundled independent checkers ignore the
 limit and use every core for about a second.
+
+A request is a folder that `tv` writes from the contracts in the code. The checkers
+read no contract themselves:
+
+| In the request | Content |
+|---|---|
+| `request.json` | The crate, each contract with its theorem and hashes, and the SHA-256 of every file |
+| `source/` | A copy of the crate and of the local packages it is built from |
+| `lean/Spec.lean` | The contracts as theorems without proofs |
+| `lean/Definitions/`, `lean/Models/` | Hand-written definitions and models, as Lean compiles them |
+
+Both checkers compute the hashes again and stop with exit 3 if one differs.
 
 | Exit | `lean-check` | `kani-check` |
 |---|---|---|
@@ -61,8 +77,8 @@ limit and use every core for about a second.
 `OUT/result.json` holds the verdict for every run that got past argument
 checking. The fields to read are `verdict`, `stage`, `exit_code`, `message`,
 `sha256`, `contracts` or `harnesses`, and `toolchain`. `toolchain.store_paths`
-changes whenever a tool, a dependency or a gate script changes, so it can serve
-as the toolchain hash.
+changes whenever a tool or a dependency changes, and `toolchain.program` also when
+a script does. `tv` makes its toolchain hash from all of it.
 
 `stage` for `lean-check`:
 
@@ -73,8 +89,9 @@ as the toolchain hash.
 | 1 | `proof-build` | The proof does not compile. A wrong function ends here. |
 | 1 | `theorem-missing`, `statement-mismatch` | A contract has no theorem, or a different one |
 | 1 | `axioms`, `kernel` | A non-standard axiom, or a kernel said no |
-| 2 | `contracts`, `charon`, `aeneas`, `spec-build` | Translation failed |
-| 3 | `patch`, `workspace`, `comparator`, `axioms` | A tool failed |
+| 2 | `charon`, `aeneas`, `spec-build` | Translation failed, or a statement does not compile |
+| 3 | `request` | A file in the request is not the one that it names |
+| 3 | `patch`, `models`, `sandbox`, `rests-on`, `workspace`, `comparator`, `axioms` | A tool failed |
 
 Documents for the ledger, all in `OUT`:
 
@@ -83,7 +100,8 @@ Documents for the ledger, all in `OUT`:
 | `Model.lean` | The Rust code as Aeneas translated it |
 | `Spec.lean` | The contracts as Lean statements |
 | `Proof.lean` | The proof that was checked |
-| `contracts.tsv` | ID, theorem, function, source line |
+| `request.json` | What was asked |
+| `Definitions/`, `Models/` | The hand-written files that were compiled in |
 | `comparator.json` | Lean's own report: builds, statement match, axioms, each kernel |
 | `axioms.txt` | `#print axioms`, one line per theorem |
 | `unmodelled.txt` | Library calls that came out as axioms |
@@ -128,18 +146,20 @@ Aeneas commit and follow its files; never move Lean or Charon on their own.
 
 ## What the gate checks
 
-1. The contracts are copied from the Rust doc comments into `Spec.lean`. The
-   parser refuses a contract that carries a proof, contains a second command,
-   reuses an ID, or never mentions the function it is attached to.
-   Contracts may be in any source file; one in `src/clamp.rs` names its function
-   `clamp.clamp_selection`.
-2. Charon and Aeneas regenerate `Model.lean`. Hand edits to either file are
-   overwritten.
-3. A quick text guard refuses words such as `sorry`, `axiom` and `native_decide`.
-4. **The comparator decides.** It builds the specification and the proof in a
+1. The source, the statements and every hand-written file are the ones that the
+   request names. `tv` reads the contracts from the `#[contract]` attributes and
+   refuses a statement that carries a proof or a second command, or that never
+   mentions its function.
+2. Charon and Aeneas generate `Model.lean`. A library function without a model comes
+   out as an axiom. `scripts/models.awk` puts a hand-written model in its place as a
+   definition of exactly the type that Aeneas derived.
+3. The statements are compiled before any proof is near, and `scripts/RestsOn.lean`
+   lists the hand-written files that each one reaches.
+4. A quick text guard refuses words such as `sorry`, `axiom` and `native_decide`.
+5. **The comparator decides.** It builds the specification and the proof in a
    sandbox, requires identical statements about identical definitions, allows
    only `propext`, `Classical.choice` and `Quot.sound`, and replays the proofs.
-5. `#print axioms` is recorded and checked again for each theorem.
+6. `#print axioms` is recorded and checked again for each theorem.
 
 The paper's standalone `comparator` is deprecated: since Lean 4.35 it is built in
 as `lake comparator`, so its version always matches Lean. With `--paranoid`, which
@@ -150,11 +170,14 @@ All four accepted the 4,705 declarations behind the sample proofs.
 ## Evidence that it can say no
 
 `./check.sh selftest` runs the honest samples, every seeded bug and a set of
-dishonest proofs, and requires each to stop at the expected gate. All 17 did:
+dishonest proofs and requests, and requires each to stop at the expected gate. All
+21 did:
 
 | Run | What is wrong | Stopped at |
 |---|---|---|
-| `focus-sample`, `frame-codec` | Nothing | Passed, exit 0 |
+| `focus-sample`, `undo-sample`, `frame-codec` | Nothing | Passed, exit 0 |
+| `no-proof` | There is no proof file | `proof-missing` |
+| `request-other-model`, `request-other-source` | A file was changed after `tv` wrote the request | `request`, exit 3 |
 | `next-overshoots-end` | Focus moves past the last row | `proof-build` |
 | `next-overflows` | Overflows at the largest integer | `proof-build` |
 | `prev-sticks-at-start` | Does not wrap at the first row | `proof-build` |
@@ -260,8 +283,9 @@ a release build of a proved crate needs `overflow-checks = true`.
   readable Lean, close to the source.
 - Carry text, but decide on something else. Give rows an ID, and compare IDs.
 - Keep positions in integers, not `f32`.
-- Shorten a list by building a new `Vec` in a loop until `pop`, `remove` and
-  `truncate` have models. Writing those models is the most useful next step.
+- Shorten a list by building a new `Vec` in a loop until `remove` and `truncate`
+  have models. Copy the one of `Vec::pop` from `examples/undo-sample` if you need it.
+  Writing the others is the most useful next step.
 - Put an inner loop that may exit early in its own function.
 - Spell out `match` instead of using `?` on an `Option`, and a loop instead of
   `position`, `any`, `map` or `collect`.
@@ -283,10 +307,9 @@ a release build of a proved crate needs `overflow-checks = true`.
 
 ## Open points
 
-- **Hand-written models are not supported yet.** When a proof needs one, the gate
-  needs a reviewed `Models.lean` that agents cannot edit, listed as trusted.
-- **Contracts are free text in doc comments.** The contract attribute can replace
-  them; only `scripts/contracts.awk` would change.
+- **Hand-written models are trusted.** `examples/undo-sample` proves a function on a
+  model of `Vec::pop`. The gate requires a signature on the model, but nothing
+  compares it with the real library yet. That is a job for differential tests.
 - **The model is not compared with the compiled code.** The paper's differential
   tests are still to be built.
 - **The checks need user namespaces** for the sandbox. A runner that is itself
