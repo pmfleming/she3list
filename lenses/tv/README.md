@@ -6,7 +6,7 @@ choices made where it is silent are in [DECISIONS.md](DECISIONS.md).
 
 | Crate | What it is |
 | --- | --- |
-| `tv-contract` | The macros: `#[contract]`, `module_contract!` and `#[verifies]`. They check their fields and leave the item unchanged. |
+| `tv-contract` | The macros: `#[contract]`, `module_contract!` and `#[verifies]`, which check their fields and leave the item unchanged, and `require_overflow_checks!`. |
 | `tv-contract-syntax` | The grammar of those macros, shared with the scanner. |
 | `tv-policy` | The rules: tiers, what each hash covers, staleness, what the gate accepts. Pure functions, no dependencies. |
 | `tv-ledger` | The Turso database: schema, typed rows, SHA-256. |
@@ -80,6 +80,11 @@ translate it. `f x = .ok r` means "`f x` returns `r` without panicking".
 `UndoSample/Spec.lean` in the proof repository. Write the same theorem with a proof
 into `UndoSample/Proof.lean`, and run `tv prove` again. The proof imports the model
 and the definitions, never `Spec`.
+
+A proof holds only for builds with overflow checks, and Cargo takes that setting from
+the root of the workspace, wherever the crate is used. Put
+`tv_contract::require_overflow_checks!();` into the root of a proved crate: it does
+not compile without them.
 
 A library function that Aeneas does not know comes out as an axiom, and no proof
 may rest on it. A hand-written model can take its place:
