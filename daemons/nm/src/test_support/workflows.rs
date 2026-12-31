@@ -703,12 +703,11 @@ pub(crate) fn isolated(name: &str, run: impl FnOnce() -> Result<()>) -> Result<(
         std::fs::write(std::env::var("NM_WORKFLOW_COMPLETED")?, "ok")?;
         return Ok(());
     }
-    let directory = std::env::temp_dir().join(format!(
-        "nm-workflow-{}-{name}-{}",
-        std::process::id(),
-        crate::cache::now_ms()
-    ));
-    std::fs::create_dir(&directory)?;
+    // Short, because a socket path in it has room for 107 bytes.
+    let directory = tempfile::Builder::new()
+        .prefix("nm-workflow-")
+        .tempdir()?
+        .keep();
     let completed = directory.join("completed");
     let mut child = std::process::Command::new(std::env::current_exe()?)
         .process_group(0)

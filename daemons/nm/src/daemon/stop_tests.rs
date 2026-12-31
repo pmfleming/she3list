@@ -5,7 +5,6 @@ use crate::test_support::{
     workflows::{FakeNm, isolated},
 };
 use anyhow::{bail, ensure};
-use std::os::unix::fs::PermissionsExt;
 use tokio::runtime::Handle;
 
 struct Service {
@@ -89,7 +88,6 @@ fn failed_export() -> Result<()> {
 fn failed_disconnect() -> Result<()> {
     isolated(concat!(module_path!(), "::failed_disconnect"), || {
         let runtime = std::path::PathBuf::from(std::env::var("XDG_RUNTIME_DIR")?);
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700))?;
         let service = Service::new()?;
         let connection = service.connection.clone();
         // The object is gone before the daemon removes it, so that step fails. The
