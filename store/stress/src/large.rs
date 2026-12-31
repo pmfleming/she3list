@@ -8,10 +8,13 @@
 //! * `survivor`: other processes read and write their own namespaces all the time;
 //! * `joiner`: one process that only reads survives, and a new one joins it;
 //! * `cold`: nobody survives, and a new process starts alone;
-//! * `cleanup`: as `joiner`, but the process that cleans up after the dead
-//!   writer is killed while doing so.
+//! * `cleanup`: two processes that only read survive, and whichever cleans up
+//!   after the dead writer is killed while doing so.
 //!
-//! In `joiner` and `cold`, what the dead writer left is copied and given to the
+//! In `joiner` a process that starts after the kill is often killed as well,
+//! before it has the file open: the engine may be building the index again.
+//!
+//! In `joiner`, `cleanup` and `cold`, what the dead writer left is copied and given to the
 //! bare engine as well. That says how often the danger was real.
 use crate::{
     Options, engine_layer, judge,
@@ -34,8 +37,9 @@ use store::{ReadOnly, Ready, Registration, Statement, Store, StoreConfig, WriteE
 /// Large transactions kept in the database.
 pub const KEEP: i64 = 4;
 const SOON: Duration = Duration::from_secs(60);
-/// The number under which the process that only reads writes its log.
+/// The numbers under which the processes that only read write their logs.
 const PEEK: usize = 9;
+const PEEK_TOO: usize = 8;
 
 pub fn config(mut config: StoreConfig) -> StoreConfig {
     config.snapshot_interval = Some(Duration::from_secs(15));
@@ -324,17 +328,6 @@ fn noted(options: &Options) -> bool {
     std::fs::read(lock).is_ok_and(|bytes| bytes.first() == Some(&1))
 }
 
-/// Whether somebody keeps every reader out: the log is being emptied.
-fn readers_kept_out(options: &Options) -> bool {
-    let lock = options.data().join("she3list.read.lock");
-    File::open(lock).is_ok_and(|file| {
-        matches!(
-            file.try_lock_shared(),
-            Err(std::fs::TryLockError::WouldBlock)
-        )
-    })
-}
-
 /// Turso's index of the log in shared memory: the number of its entries, and
 /// the last frame that counts as committed. There is one entry for each frame,
 /// so more entries than frames are what a writer left that died in between.
@@ -359,6 +352,22 @@ fn await_entries(options: &Options, limit: Duration) {
             return;
         }
     }
+}
+
+/// The process that keeps every reader out. The kernel's list has a line
+/// `1: FLOCK ADVISORY WRITE <process> <device>:<inode> 0 EOF` for it.
+fn who_keeps_readers_out(options: &Options) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt as _;
+    let lock = std::fs::metadata(options.data().join("she3list.read.lock")).ok()?;
+    let inode = format!(":{}", lock.ino());
+    std::fs::read_to_string("/proc/locks")
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let held = parts.get(1) == Some(&"FLOCK") && parts.get(3) == Some(&"WRITE");
+            (held && parts.get(5)?.ends_with(&inode)).then(|| parts[4].parse().ok())?
+        })
 }
 
 fn kill(child: &mut Child) {
@@ -388,6 +397,10 @@ struct Counts {
     /// It left entries in the shared index that do not count.
     left_entries: u32,
     kills_while_cleaning_up: u32,
+    /// Started after a kill and killed before they had the file open, and how
+    /// often that left an index that is not complete.
+    kills_while_joining: u32,
+    left_half_an_index: u32,
     /// How often what was left was tried on the bare engine, and failed there.
     bare_tried: u32,
     bare_failed: u32,
@@ -411,7 +424,7 @@ pub fn drive(options: &Options) -> ExitCode {
         layer: crate::Layer::Store,
         directory: options.directory.clone(),
         large_mib: options.large_mib.max(1),
-        workers: 1 + survivors + usize::from(cleanup),
+        workers: 1 + survivors,
         case: options.case.clone(),
         sync: options.sync.clone(),
         ..*options
@@ -424,6 +437,9 @@ pub fn drive(options: &Options) -> ExitCode {
         .collect();
     if matches!(options.case.as_str(), "joiner" | "cleanup") {
         others.push(options.spawn_as("peek", PEEK, rng.next()));
+    }
+    if cleanup {
+        others.push(options.spawn_as("peek", PEEK_TOO, rng.next()));
     }
     let mut problems = Vec::new();
     // How long a transaction takes from its announcement, by kind.
@@ -497,26 +513,55 @@ pub fn drive(options: &Options) -> ExitCode {
                 *bare.entry(error).or_default() += 1;
             }
         }
-        while cleanup && noted(options) && counts.kills_while_cleaning_up < 10_000 {
-            let mut cleaner = options.spawn(1, rng.next());
-            let met = until(&mut cleaner, || {
-                readers_kept_out(options) || !noted(options)
-            });
-            if met && noted(options) {
-                std::thread::sleep(Duration::from_micros(rng.below(30_000)));
+        if options.case == "joiner" {
+            for _ in 0..rng.below(3) {
+                let mut joiner = options.spawn(0, rng.next());
+                let limit = Duration::from_millis(20 + rng.below(300));
+                let since = Instant::now();
+                let half = || {
+                    index_of_the_log(options)
+                        .is_some_and(|(entries, committed)| entries < committed)
+                };
+                while !half() && since.elapsed() < limit {}
+                kill(&mut joiner);
+                counts.kills_while_joining += 1;
+                counts.left_half_an_index += u32::from(half());
             }
-            kill(&mut cleaner);
-            let interrupted = noted(options);
-            counts.kills_while_cleaning_up += u32::from(interrupted);
+        }
+        while cleanup && noted(options) && counts.kills_while_cleaning_up < 10_000 {
+            let since = Instant::now();
+            let cleaner = loop {
+                let pid = who_keeps_readers_out(options);
+                if pid.is_some() || !noted(options) || since.elapsed() > SOON {
+                    break pid;
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            };
+            // Only ever a process that was started here.
+            let Some(index) = others.iter().position(|child| Some(child.id()) == cleaner) else {
+                break;
+            };
+            std::thread::sleep(Duration::from_micros(rng.below(30_000)));
+            let interrupted = noted(options) && who_keeps_readers_out(options) == cleaner;
+            if !interrupted {
+                break;
+            }
+            kill(&mut others[index]);
+            counts.kills_while_cleaning_up += 1;
+            others[index] = options.spawn_as("peek", [PEEK, PEEK_TOO][index], rng.next());
             // Now and then the next one is the large writer itself.
-            if !interrupted || rng.below(3) == 0 {
+            if rng.below(3) == 0 {
                 break;
             }
         }
         for (index, child) in others.iter_mut().enumerate() {
             if let Ok(Some(status)) = child.try_wait() {
                 problems.push(format!("round {round}: survivor {index} ended: {status}"));
-                *child = options.spawn(index + 1, rng.next());
+                *child = if survivors == 0 {
+                    options.spawn_as("peek", [PEEK, PEEK_TOO][index], rng.next())
+                } else {
+                    options.spawn(index + 1, rng.next())
+                };
             }
         }
         for name in ["last-recovery", "she3list.recover"] {
