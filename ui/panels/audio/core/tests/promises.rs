@@ -264,6 +264,13 @@ fn taking_hold_beside_the_level_does_not_move_it() {
     m.drag(at(4), on(84));
     assert_eq!(m.hand.unwrap().level, 80);
 
+    // Not even a mute ends by that, nor by a hand that is right on the wave.
+    for level in [58, 60] {
+        let mut m = panel_of(with(room(), "Box", |it| it.muted = Some(true)));
+        m.take(at(0));
+        assert_eq!(m.grab(at(1), on(level)), Turn::nothing());
+    }
+
     // Far from the level the hand takes it at once; beside every wave it holds nothing.
     let mut m = panel();
     m.take(m.now);

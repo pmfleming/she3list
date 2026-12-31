@@ -583,16 +583,13 @@ impl Model {
             return turn;
         }
         let gap = (touch.level as i64).saturating_sub(hand.level as i64);
-        let beside = if gap < BESIDE && gap > BESIDE.saturating_neg() {
-            gap
-        } else {
-            0
-        };
+        let keeps = gap < BESIDE && gap > BESIDE.saturating_neg();
         self.hand = Some(Hand {
-            beside: Some(beside),
+            beside: Some(if keeps { gap } else { 0 }),
+            typed: None,
             ..hand
         });
-        if beside == 0 {
+        if !keeps {
             self.move_to(touch.level, &mut turn);
         }
         turn

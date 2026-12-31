@@ -350,7 +350,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.seats.seen` | Of any number of programs at most seven are on the picture, the marked one is among them, and the counts say how many are not. | P |
 | `fan.level.back` | The place of a level on the fan leads back to that level. | D P |
 | `fan.hand.near` | How far the hand is said to be from a wave is how far it is. Only a strip beside the last wave, and one beside the first, count as on it; the corners beside their ends are empty. | D P |
-| `fan.hand.keeps` | Taking hold beside the bright wave does not move it. | P |
+| `fan.hand.keeps` | Taking hold of the bright wave, or beside it, does not move it, and changes nothing else either. | P |
 | `flow.seats.apart` | No two seats touch, and all stay on the picture. | D P |
 
 ## 5. Where this differs from the design
