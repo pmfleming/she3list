@@ -2,8 +2,9 @@
 
 The battery, the three power modes, and locking and sleeping, one row each. The page of
 the battery shows its past and what comes, the levels at which something happens, what
-used its energy, and how worn it is. This file was written before the code. It says what
-the panel shows, what it asks of the daemons, and what it promises.
+used its energy, and how worn it is. This file was written before the code and brought up
+to it afterwards. It says what the panel shows, what it asks of the daemons, and what it
+promises. No real daemon is connected yet.
 
 The panel has three parts:
 
@@ -25,7 +26,8 @@ A **pack** is one of several batteries.
 
 ### States
 
-The gallery has a picture of each, `state-battery-<name>`.
+The gallery has a picture of each, `state-battery-<name>`, and of six pages on a screen
+that is only 720 high, `low-battery-<name>`.
 
 | Name | What it is | What is special in it |
 |---|---|---|
@@ -70,7 +72,7 @@ The gallery has a picture of each, `state-battery-<name>`.
 | `nohistory` | Nothing recorded | |
 | `noenergy`, `adding` | No energy by app; not added up yet | |
 | `held` | An application holds a mode | |
-| `nomode` | The power service does not answer | |
+| `nomode` | The power service does not answer | Which mode is on and which one was picked is "Not known". The levels are still there, drawn as waiting. |
 | `switchfailed` | A level could not switch the mode | |
 | `nohib` | The computer cannot hibernate | |
 | `rights` | Hibernating asks for a password | |
@@ -80,7 +82,7 @@ The gallery has a picture of each, `state-battery-<name>`.
 | `messages` | What the panel has said, the second tab of the settings | Not drawn in the design. |
 | `refreshing` | Being read again | Everything stays usable. |
 | `nomatch` | Nothing has these words | |
-| `down` | The daemon does not answer | Not drawn in the design. |
+| `down` | The daemon does not answer | Not drawn in the design. It comes a second after the daemon went away; until then the last data stay, and every command says that the service is away. |
 
 ### The line over the list
 
@@ -136,7 +138,8 @@ Behind it "≈ 42 min", "estimating" or "9 min ago".
 | Alt X | everywhere | Stops what counts or calibrates | |
 | Alt R, Alt Z | while something has failed or has no answer | Tries again, leaves it | |
 
-A sleeping button says why when it is pressed.
+A sleeping button says why when it is pressed. While the battery is being set all commands
+that set it sleep.
 
 ### The tabs
 
@@ -179,7 +182,10 @@ battery:
 
 A number is moved with ↑ ↓ (Shift: five), typed, or dragged on the battery. A press on
 the number itself opens it for typing. The hand that goes far to the side puts the old
-value back. The battery is drawn with the number in the hand; what is in force and what
+value back. Only Enter and letting go save: Escape and Tab both drop what is in the hand,
+because the engine tells a panel the same for the two. A number that cannot be stays in the
+hand after Enter, and the line says why. So does one for which an earlier one is still being
+saved. The battery is drawn with the number in the hand; what is in force and what
 is foretold wait until it is saved.
 
 **Energy by app.** The sum with an estimate of how sure it is, since the last charge or
@@ -202,9 +208,16 @@ hibernated, with two handles. ↑ ↓ goes to the other one, ← → from step t
 never, digits are minutes, at most seven days. "Same when plugged in", or a second line.
 What the lid does. Who blocks sleep.
 
+**On a low screen** the pictures get smaller, down to a page of 459 pixels, which is what a
+screen 720 high leaves; only below that a page scrolls. Rows, switches and numbers keep
+their size and move closer together (`board.rs`, `Looks::room`).
+
+**Long names**, of an application or of a maker, are cut after two lines, and a tip shows
+them whole.
+
 ### The settings
 
-*General*: what History and Energy open with, and what cannot be used here, each struck
+*General*: what History and Energy open with (kept until the shell ends), and what cannot be used here, each struck
 through. *Messages*, F1: what the panel has said.
 
 ### The line at the bottom
@@ -238,7 +251,7 @@ these out.
 | Flow | `Battery::flow` | `power_watts`, `power_available`, `charging`, `state` | Milliwatts, plus for in. The daemon sends the amount without a direction; it goes out if `state` is `discharging`. `None` if `power_available` is `false`, or if it is plugged in, not charging and not discharging and the amount is not 0. |
 | The end of the way | `Battery::outlook` | `forecast.status`, `.target`, `.seconds` | `valid` is `Ends`, `estimating` is `Estimating`, all others are `Nothing`. |
 | **When it was read** | `Battery::read` | **missing** | The daemon sends a message only when something changed. A battery that stands still cannot be told from one that is not read any more. It needs `read_unix_ms`, and to send it at least once a minute. Until then the state `stale` cannot be shown. |
-| The packs | `Battery::packs` | `devices[]` | `vendor`, `model`, `serial`, `cycles`, `energy_now_wh`, `energy_full_wh`, `energy_design_wh` can each be missing. `energy_full_wh` of the whole is not told; the panel adds the packs up. |
+| The packs | `Battery::packs` | `devices[]` | `vendor`, `model`, `serial`, `cycles`, `energy_now_wh`, `energy_full_wh`, `energy_full_design_wh` can each be missing. `energy_full_wh` of the whole is not told; the panel adds the packs up. |
 | Limits, asked and in force | `Pack::limits` | `devices[].protection`: `supported`, `desired_enabled`, `desired_start_percent`, `desired_end_percent`; `start_percent`, `end_percent`, `thresholds_verified` | `holds` is what the battery reports, if that is not what was asked. |
 | To 100% once; paused by the owner; whether it can be paused and calibrated | `Pack::once`, `paused`, `may_pause`, `may_calibrate` | `protection.charge_once_active`; `charge_behaviour == "inhibit-charge"`; `available_behaviours` | |
 | Being calibrated | `Pack::calibrates` | `operation.kind == "calibration"`, `.phase`, `.battery_id` | |
@@ -359,7 +372,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.ask.truth` | A change is said to be done only when the daemon has told it. | P |
 | `battery.ask.end` | Everything that is under way comes to an end, also when no answer comes. | P |
 | `battery.ask.unknown` | When no answer comes, that is what the panel says, and it does not ask again by itself. | P |
-| `battery.ask.again` | Trying again asks for the same thing, and leaving it asks for nothing. | P |
+| `battery.ask.again` | Trying again asks for the same thing, and leaving it changes nothing. | P |
 | `battery.sure.asked` | Calibrating, and hibernating by itself, are only switched on after a question. | V |
 | `battery.count.cancel` | A countdown can be cancelled from every row, tab and width with the same key. | P V |
 | `battery.count.still` | The countdown never goes up. | P |
@@ -367,6 +380,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.mode.wait` | While the levels wait, no page says that they switch the mode. | |
 | `battery.clock.quiet` | After any call nothing is due any more at that time. | P |
 | `battery.clock.back` | A clock that is set, back or forward, breaks nothing. | P |
+| `battery.down.moment` | A daemon that is back within a second was never missed: what it told stays, and nothing is asked in between. | P |
 | `battery.down.quiet` | While the daemon does not answer nothing is asked but to read again. | P |
 | `battery.page.same` | The record, the engine and the screen show the same after everything that can happen. | V |
 | `slider.value.back` | A value on a line leads to a place, and that place back to the value. | D P |
@@ -402,9 +416,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
     daemon's notice would.
 11. **Which keys act at once in the narrow list?** The design's open list (`marks.js`, "Quieter,
     louder and mute act at once …") asks this about Audio; here Alt O, P, C and A first open
-    the page and name the command, and Alt B, L, U and H act at once. None of the other
-    entries of that list is about this panel, except that on a screen below about 1450 pixels
-    only the list opens, which the frame decides.
-12. **Who drew the design's battery signs and pictures?** They are used here as the design has
-    them, and it does not say. Please confirm it before the repository is published, together
-    with the others in `design/README.md`.
+    the page and name the command, and Alt B, L, U and H act at once.
+12. **Is a countdown a warning too?** A warning has words in their normal colour. The words of
+    a countdown in the line at the bottom are amber, in every panel, as the design has them,
+    and so are "Blocked", "Held" and "Limited" at the end of a row, which have no ground.
