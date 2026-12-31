@@ -10,6 +10,7 @@ members = [
     "ui/sample",
     "ui/gallery",
     "ui/shell",
+    "ui/panels/media/core",
     "checks/neighbour",
 ]
 
@@ -52,5 +53,11 @@ debug = false
 overflow-checks = true
 opt-level = 1
 debug = "line-tables-only"
+[profile.dev.package.media-core]
+overflow-checks = true
+opt-level = 1
+debug = "line-tables-only"
+[profile.release.package.media-core]
+overflow-checks = true
 [profile.release.package.kit-core]
 overflow-checks = true

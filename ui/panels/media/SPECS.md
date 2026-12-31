@@ -209,13 +209,13 @@ the method `media.operation`.
 | Pause | `Want::Pause` | `pause` | |
 | Pause everything | one `Want::Pause` for each | `pause`, once for each | **One request for all.** Between two requests another player can start. |
 | The next piece, the one before | `Want::Next`, `Want::Previous` | `next`, `previous` | |
-| Go to a place | `Want::Go` with `from`, `to` and `by` | `seek` with `offset_seconds: by` | **Jumping to a place.** The daemon has only steps of whole seconds from where the player is. The jump therefore lands off by what the estimate is off, and by up to a second. MPRIS has `SetPosition`, which needs the number of the piece. |
+| Go to a place | `Want::Go` with `to` and `by` | `seek` with `offset_seconds: by` | **Jumping to a place.** The daemon has only steps of whole seconds from where the player is. The jump therefore lands off by what the estimate is off, and by up to a second. MPRIS has `SetPosition`, which needs the number of the piece. |
 | 30 seconds back or on, when the place is not known | `Want::Step` | `seek` | |
 | Show the window | `Want::Raise` | `raise` | |
 | Keep a player on the bar | `Want::Keep` | `select` | Forgotten when the daemon ends. |
 | Let the bar follow | `Want::Follow` | `automatic` | |
 | The bar's side buttons | `Want::Buttons` | `set-mode`, `mode` | Forgotten when the player closes, or the daemon ends. |
-| Read again | `Want::Read` | **missing** | Reading a snapshot gives back what the daemon has, not what the players say. Alt K needs the players asked. |
+| Read again | `Want::Read` | **missing** | The answer comes after the message. Reading a snapshot gives back what the daemon has, not what the players say. Alt K needs the players asked. |
 | What a short sound is | `Want::Rules` | **missing** | The limit in seconds, and whether they take the bar and the media keys. The daemon decides both, so it must know and keep them. |
 | Show the player in Audio | `Want::Audio` | none, and none is needed | This one is for the shell. |
 
@@ -263,7 +263,7 @@ tried on random events in `core/tests/chance.rs`.
 | `media.place.end` | The place that is shown never lies past the end of the piece. | P |
 | `media.place.still` | The place of a player that does not play does not move. | P |
 | `media.place.known` | The place counts on only while it is known that the player plays. | P |
-| `media.place.forward` | Between two messages the place never goes back. | P |
+| `media.place.forward` | Between two messages the place never goes back, but for a jump that was asked for. | P |
 | `media.place.wake` | At the moment the panel wakes, the shown second is another one, and just before it was not. | P |
 | `media.list.once` | Every player has one row, and no two rows have the same number. | P |
 | `media.list.still` | A message does not change the order of the rows that were there. | P |
