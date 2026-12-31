@@ -128,7 +128,10 @@ impl RenderOnce for List {
             height if height <= px(0.) => window.viewport_size().height,
             height => height,
         };
-        let scrolled = -self.handle.offset().y;
+        // The wheel can push the offset past either end; GPUI corrects it only after
+        // this frame was built.
+        let most = (total - seen).max(px(0.));
+        let scrolled = (-self.handle.offset().y).clamp(px(0.), most);
         let view = in_view(&tops, scrolled - BEYOND, scrolled + seen + BEYOND);
 
         let row_of = |item: &Item| match item {
