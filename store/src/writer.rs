@@ -31,7 +31,7 @@ use store_logic::{
     lifecycle::{self, Event, Refusal, State, Trouble, Waiting},
     log::{Emptying, emptying},
     queue::{AfterBusy, after_busy},
-    recovery::{Chosen, Copies, Request, Suspicion, chosen_by, must_leave, suspect},
+    recovery::{Copies, Request, Suspicion, deletes, must_leave, suspect},
     retention,
 };
 use tokio::sync::oneshot;
@@ -271,10 +271,14 @@ impl Writer {
             last_write_ms: finding.last_write_ms,
             snapshot_ms,
             bad_snapshots,
-            deletes: shared.layout.copies == Copies::Never,
+            deletes: deletes(shared.layout.copies, None),
+            copies: shared.layout.copies,
         };
         if same.is_none_or(|open| open.broken != broken) {
             tracing::error!(?broken, "the database waits for a choice");
+        }
+        if let Err(error) = session::note_question(&shared.layout) {
+            tracing::error!(%error, "a restart may replace the database without an answer");
         }
         self.question = Some(Question {
             file,
@@ -403,17 +407,15 @@ impl Writer {
             None => session::enter(config, &shared.layout)?,
             Some(name) => self.own_file(name)?,
         }
-        let (chosen, about) = match (&self.question, shared.take_up()) {
-            (Some(question), Some(request)) => (chosen_by(request), question.file),
-            // The file was opened for him, and closed again before his namespace
-            // could be used. Whatever is wrong with it now, he has seen nothing
-            // of it. To look again is still what he wants.
-            (None, Some(Request::TryAgain)) => (Chosen::Keep, None),
-            _ => (Chosen::Nothing, None),
-        };
+        // Without a question, the file was opened for him, and closed again
+        // before his namespace could be used. Whatever is wrong with it now, he
+        // has seen nothing of it. To look again is still what he wants.
+        let asked = self.question.is_some();
+        let request = shared.take_up();
         let wish = Wish {
-            chosen,
-            about,
+            request: request.filter(|request| asked || *request == Request::TryAgain),
+            about: self.question.as_ref().and_then(|question| question.file),
+            asked,
             distrusted,
         };
         let opened = session::open(config, &shared.layout, wish, || shared.stopping());
@@ -442,7 +444,8 @@ impl Writer {
             };
         }
         let connection = {
-            let _reading = turns::reading(&shared.layout, config.busy_wait)?;
+            let stopping = || shared.stopping();
+            let _reading = turns::reading(&shared.layout, config.busy_wait, stopping)?;
             let connection = opened.connections.pop().ok_or_else(|| {
                 EngineError::Other("the database was opened without connections".into())
             })?;
@@ -458,7 +461,9 @@ impl Writer {
             connection
         };
         let file = opened.file;
-        let live = Live::new(opened, config.clone(), shared.layout.clone())?;
+        let live = Live::new(opened, config.clone(), shared.layout.clone(), || {
+            shared.stopping()
+        })?;
         #[cfg(test)]
         let _ = live.writer.set(connection.clone());
         let live = Arc::new(live);
@@ -613,29 +618,17 @@ impl Writer {
             let why = Why::Waiting(waiting);
             shared.settle(Err(Unavailable { why, detail }.into()));
         };
-        let settled = |event: Event, detail: &str| {
+        // A fenced namespace stays fenced, but whoever has asked hears why.
+        let rejected = |refusal: Refusal, detail: String| {
+            shared.event(index, Event::Rejected(refusal), &detail);
             if asked {
-                let because = "the service asked for a recovery";
-                shared.event(index, Event::ReopenRequested, because);
-                shared.event(index, Event::OwnershipTaken, because);
-            }
-            shared.event(index, event, detail);
-            if asked {
-                let result = {
-                    let inner = shared.inner();
-                    let slot = &inner.slots[index];
-                    if lifecycle::usable(slot.core) {
-                        Ok(())
-                    } else {
-                        Err(slot.unavailable().into())
-                    }
-                };
-                shared.settle(result);
+                let why = Why::Disabled(refusal);
+                shared.settle(Err(Unavailable { why, detail }.into()));
             }
         };
         let fault = shared.inner().slots[index].fault.clone();
         if let Some(fault) = fault {
-            settled(Event::Rejected(Refusal::RegistrationInvalid), &fault);
+            rejected(Refusal::RegistrationInvalid, fault);
             return None;
         }
         if self.upkeep[index].ownership.is_none() {
@@ -679,10 +672,18 @@ impl Writer {
                 )
             });
         match prepared {
-            Ok(()) => settled(Event::Prepared, ""),
-            Err(NotPrepared::Rejected(refusal, detail)) => {
-                settled(Event::Rejected(refusal), &detail);
+            Ok(()) => {
+                if asked {
+                    let because = "the service asked for a recovery";
+                    shared.event(index, Event::ReopenRequested, because);
+                    shared.event(index, Event::OwnershipTaken, because);
+                }
+                shared.event(index, Event::Prepared, "");
+                if asked {
+                    shared.settle(Ok(()));
+                }
             }
+            Err(NotPrepared::Rejected(refusal, detail)) => rejected(refusal, detail),
             Err(NotPrepared::Later(error)) => {
                 if let Some(reason) = error.alarm() {
                     return Some(Leave::Recover(reason));

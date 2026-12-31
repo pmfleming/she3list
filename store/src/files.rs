@@ -109,6 +109,11 @@ impl Layout {
     pub(crate) fn recovering(&self) -> PathBuf {
         self.named("recovering")
     }
+    /// Exists from the moment when a person is asked about the database until it
+    /// can be opened again. Only where damage is not always asked about.
+    pub(crate) fn asked(&self) -> PathBuf {
+        self.named("asked")
+    }
     /// Exclusive, held by the process that writes the namespace. If the
     /// namespace has a file to itself, this is what keeps everybody else out
     /// of it.
@@ -320,13 +325,17 @@ fn set_aside(main: &Path, stamp: i64) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
+/// The name of the set whose move was begun and not finished.
+fn begun_move(main: &Path) -> io::Result<Option<i64>> {
+    let mut lines = read_record(&beside(main, MOVING))?.into_iter();
+    Ok(lines.find_map(|(name, value)| (name == "stamp").then(|| value.parse().ok())?))
+}
+
 /// Choose the name of a set, and write it down until all of it has moved. If
 /// an earlier move was interrupted, its name is used again for the rest.
 fn begin_move(main: &Path) -> io::Result<i64> {
     let record = beside(main, MOVING);
-    let begun = read_record(&record)?
-        .into_iter()
-        .find_map(|(name, value)| (name == "stamp").then(|| value.parse::<i64>().ok())?);
+    let begun = begun_move(main)?;
     // The database itself may have been gone already, so any file will do that
     // has the name. No other set can have it: it was free when it was chosen.
     if let Some(stamp) = begun
@@ -437,6 +446,17 @@ pub(crate) fn delete(main: &Path, contents_too: bool, faults: &Faults) -> io::Re
     Ok(())
 }
 
+/// Delete what a move that was not finished has moved. Its name was free when it
+/// was chosen, so nothing else has it.
+pub(crate) fn delete_half_moved(main: &Path) -> io::Result<()> {
+    if let Some(stamp) = begun_move(main)? {
+        for path in set_aside(main, stamp)? {
+            remove_member(&path)?;
+        }
+    }
+    Ok(())
+}
+
 /// Where a process may be killed between two files of a set.
 fn interruption(faults: &Faults) {
     let fault = Fault::RecoveryPanicsBetweenFiles;
@@ -520,8 +540,13 @@ impl Lock {
         Self::within(path, limit, cancelled, File::try_lock)
     }
 
-    pub(crate) fn shared_within(path: &Path, limit: Duration) -> io::Result<Option<Self>> {
-        Self::within(path, limit, || false, File::try_lock_shared)
+    /// The same, together with others.
+    pub(crate) fn shared_within(
+        path: &Path,
+        limit: Duration,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<Option<Self>> {
+        Self::within(path, limit, cancelled, File::try_lock_shared)
     }
 
     /// The pauses are short and uneven, so that a process that takes the lock

@@ -171,7 +171,7 @@ impl Handler for ApiService {
                     NotDone::NotBroken | NotDone::Outdated | NotDone::AlreadyAsked => {
                         ErrorCode::StaleState
                     }
-                    NotDone::NoSnapshot => ErrorCode::ValidationError,
+                    NotDone::NoSnapshot | NotDone::NotOffered => ErrorCode::ValidationError,
                     NotDone::StillBroken(_) => ErrorCode::OperationFailed,
                     NotDone::Unavailable(_) => ErrorCode::DaemonUnavailable,
                 };

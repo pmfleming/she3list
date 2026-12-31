@@ -593,8 +593,15 @@ async fn a_snapshot_that_was_moved_is_in_the_report() {
 
 /// The same, but then the sound file is put back, so the recovery ends without
 /// an entry in its report. The next one, much later, has nothing to do with it.
+/// Earlier versions left the note about the move without the report.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_move_that_is_over_is_not_in_a_later_report() {
+    for reported in [true, false] {
+        a_move_that_is_over(reported).await;
+    }
+}
+
+async fn a_move_that_is_over(reported: bool) {
     let root = tempfile::tempdir().unwrap();
     let store = start(root.path(), alpha());
     let handle = ready(&store, "alpha").await;
@@ -608,7 +615,9 @@ async fn a_move_that_is_over_is_not_in_a_later_report() {
     std::fs::write(beside(".moving"), "stamp=5\n").unwrap();
     std::fs::rename(&newest, beside(".unreadable-5")).unwrap();
     let begun = root.path().join(format!("{}.recovering", stem("alpha")));
-    std::fs::write(&begun, "at_ms=5\nreason=damaged\nchosen=restore\n").unwrap();
+    if reported {
+        std::fs::write(&begun, "at_ms=5\nreason=damaged\nchosen=restore\n").unwrap();
+    }
 
     let store = start(root.path(), alpha());
     let handle = ready(&store, "alpha").await;
@@ -622,4 +631,39 @@ async fn a_move_that_is_over_is_not_in_a_later_report() {
     let record = store.health().last_recovery.unwrap();
     assert_eq!(record.bad_snapshots, [] as [PathBuf; 0]);
     assert!(beside(".unreadable-5").exists() && !beside(".moving").exists());
+}
+
+/// A service can tell that its namespace was opened anew, also if it never saw
+/// it gone. Ordinary work does not look like that.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_opening_has_a_number() {
+    let test = test_store(alpha());
+    let store = &test.store;
+    let first = ready(store, "alpha").await;
+    assert_eq!(first.opening(), 1);
+    let handle = first.clone();
+    add(&handle, "alpha", "one").await.unwrap();
+    add(&handle, "alpha", "one").await.unwrap_err();
+    assert_eq!(ready(store, "alpha").await.opening(), 1);
+    let later = |number: u64| {
+        until("it is opened again", move || {
+            let ready = store.namespace("alpha").ready();
+            ready.is_ok_and(|ready| ready.opening() == number)
+        })
+    };
+    // The same database.
+    store.request_check("a look").unwrap();
+    later(2).await;
+    // After an uncertain write.
+    test.faults.once(Fault::CommitUnheard);
+    let uncertain = add(&handle, "alpha", "three").await;
+    assert!(matches!(uncertain, Err(store::WriteError::Uncertain(_))));
+    store.namespace("alpha").reopen();
+    later(3).await;
+    // Another database, that somebody has put there.
+    test.break_database("alpha").await;
+    choose(store, "alpha", Request::StartEmpty).await;
+    later(4).await;
+    assert_eq!(store.health().namespaces[0].openings, 4);
+    assert_eq!(first.opening(), 1);
 }

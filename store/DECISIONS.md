@@ -174,9 +174,15 @@ question: `Namespace::broken()`, also in `health()`. `Namespace::recover()` take
 answer. The README has the types and an example. How it was decided:
 
 - **To wait is to do nothing.** The service runs on without persistence, across restarts
-  too. There is no request for it and no deadline. `TryAgain` is for the person who has put
-  the file back; it replaces nothing, whatever was laid down for damage. Such a database is
-  replaced without a question only when nobody was asked about it.
+  too. There is no request for it and no deadline.
+- **Once a person has been asked, nothing is replaced before he has answered**, whatever was
+  laid down for damage: not when the file changes, not when the store looks again, and not at
+  the next start. Where damage otherwise starts empty, `she3list.<namespace>.asked` remembers
+  that until the database can be opened again. Before, this held for one look only.
+- **`TryAgain` is for the person who has put the file back**, and never replaces a database
+  that is there. It is also a later choice than the one before it: a replacement that was
+  written down and has not touched the file is over then, also for the next process. One that
+  has already removed the file is finished, because nothing is left there to look at.
 - **Four problems, told apart**: `Missing`; `Damaged`, found twice by a complete check;
   `Unclear`, where the engine fails every time and the file may be perfectly sound; and
   `OtherEngine`, where another version wrote it and going back may help. All of them offer
@@ -202,7 +208,8 @@ answer. The README has the types and an example. How it was decided:
   holds for an empty start as well: to throw away a sound database is not a recovery.
 - **If a replacement cannot be finished**, because the disk is full for example, the
   question comes back with the reason and is tried again by itself; meanwhile something else
-  can be chosen.
+  can be chosen. If nobody was asked in the first place, nobody is asked now: the namespace is
+  `Unavailable` with the reason, and it goes on as soon as it can.
 - A request that comes while the store is just looking at the file is carried out after
   that look. At first it was now and then answered with it, unheard; a test found that.
 
@@ -212,34 +219,56 @@ The answer is kept until the snapshots change. When it is restored it is checked
 ## A namespace without copies
 
 **Decided by the owner on 31 December 2026:** "The clipboard's file has no snapshots: a wipe
-is a wipe, and a damaged history starts empty." `Registration::copies` has three values:
+is a wipe, and a damaged history starts empty." The second half was changed at 17:15 on the
+same day. Asked whether a damaged clipboard history is deleted or kept aside, the owner
+chose neither: **"Ask me each time."** The daemon starts with no history, the panel shows
+the choice (delete it, keep it aside, try again), and until the person has chosen nothing is
+recorded and nothing is replaced. `Registration::copies` therefore has four values, and this
+is what each of them promises:
 
-| | Snapshots | Database damaged or missing | The damaged file |
-|---|---|---|---|
-| `Snapshots`, the default | yes | a person chooses | kept under another name |
-| `OnlyDamaged` | no | starts empty at once | kept under another name |
-| `Never` | no | starts empty at once | deleted |
+| | `Snapshots`, the default | `OnlyDamaged` | `Never` | `AskEachTime` |
+|---|---|---|---|---|
+| Snapshots | every six hours, the last five | none | none | none |
+| The database is found damaged or missing | a person is asked | starts empty, no question | starts empty, no question | a person is asked |
+| Nobody can tell (`Unclear`, `OtherEngine`), or the new database is damaged too | a person is asked | a person is asked | a person is asked | a person is asked |
+| Once he was asked, until he answers | nothing is replaced, also after a restart | the same | the same | the same |
+| What starts empty by itself does with the old file | - | keeps it under another name | deletes it | - |
+| `StartEmpty` | keeps the old file under another name | the same | deletes it | keeps it |
+| `DeleteAndStartEmpty` | refused | refused | refused | deletes the old file, and what this recovery had already moved aside |
+| `RestoreSnapshot` | if there is a good one | refused | refused | refused |
+| `TryAgain` | looks, and replaces nothing that is there | the same | the same | the same |
+| For | preferences, and all that is not listed on the right | data that can be lost but may be worth a look | data that can be lost: the usage figures of applications | the clipboard's history |
 
-- **`Never` is the strict reading**, and it has to be chosen. A damaged history that is kept
-  still holds what was wiped before the damage, but it is also all that is left of the
-  history. Which of the two the clipboard uses is a question for the owner.
-- `Unclear` and `OtherEngine` ask a person here too. Nothing says that such a file is
-  damaged, so nobody has decided that it may go.
+- **`AskEachTime` decides nothing in advance.** No look at the file, no restart, and no
+  replacement that an earlier setting had begun gives the database up without an answer. Each
+  start checks the file, finds the damage again and puts the question again, under a new name.
+  What it offers is `Broken::choices()`, and that is exactly what is accepted.
+- **The owner decided at 17:25 that the usage figures of applications** have a file of their
+  own without snapshots, and start empty when damaged, without a question. `Never` and
+  `OnlyDamaged` promise that as before.
+- `RestoreSnapshot` is offered without the setting too, as long as there are snapshots from
+  before. They are deleted once the database is open, and so are, with `Never`, the databases
+  that were set aside.
+- `Unclear` and `OtherEngine` ask a person everywhere. Nothing says that such a file is
+  damaged, so nobody has decided that it may go. A service that has no way to show the
+  question goes on without its data until the engine can open the file.
 - A damaged database is replaced without a question once. If the new one is found damaged as
   well, the disk is the problem and not the file, and a person is asked.
 - The copy before a new engine is still made, since it is what protects against an engine
   that spoils the file. It is deleted as soon as the new engine has opened the database, or at
   once if it cannot be read. If the engine can read it and still fails on the database, it
   stays while the person is asked, as something to go back to.
-- Snapshots from before the setting, and with `Never` the databases that were set aside,
-  are deleted once the database is open.
 - Refused in the shared file: a snapshot there holds the data of all namespaces.
 
 **A wipe.** What is deleted from a table stays in unused parts of the file until something
 else is written there, and Turso 0.8.4 cannot clear it: there is no `secure_delete`, and
 `VACUUM` in place is experimental. Overwriting a value before deleting it leaves parts of
-long ones (`canary_deleted_contents_stay_in_the_file`). Only a new file is rid of it. Not
-built; whether a wipe should go that far is a question for the owner.
+long ones (`canary_deleted_contents_stay_in_the_file`). Only a new file is rid of it. The
+owner decided on 31 December 2026 that deleting one entry of the clipboard need not go that
+far, and that "Wipe everything" starts a new file. The store has no operation for that yet:
+a new file is made only for a database that cannot be opened. And a damaged database that was
+kept aside still holds the text: whoever wipes has to delete the files in
+`health().set_aside` too. The store never opens them again, so the service may.
 
 **Large contents.** `Registration::with_contents()` gives a namespace a private directory
 beside its database, `she3list.<namespace>.db-contents`. The crate builds only what a service
@@ -448,10 +477,10 @@ all the same names it itself.
 
 ### Who would have to change
 
-- **`nm`**: `nm-daemon debug logs` opens the log database beside the daemon, also with
-  `--follow` and after the daemon has ended. It would have to ask the daemon, and with
-  the daemon stopped there would be no logs to see, unless the command registers the
-  namespace itself while nobody else has it.
+- **`nm`**: `nm-daemon debug logs` opened the log database beside the daemon, also with
+  `--follow` and after the daemon had ended. That has changed with the new interface of the
+  network daemon: the command asks the running daemon over its socket, page by page, and with
+  the daemon stopped it says so and shows no logs.
 - **`update`**: the server behind `/run/nixos-update-observations.sock` reads the
   database beside short-lived commands that write it. Either that server does the
   writing too, or it waits its turn for the file.
@@ -509,14 +538,16 @@ on many writers and many readers". So:
   tells the person and offers three choices: restore the last snapshot, start with an
   empty file, or wait. The store's side is built ("The person's choice"); the shell's is
   not.
-- A namespace can do without snapshots, and a damaged one then starts empty ("A namespace
-  without copies"). That is for the clipboard.
+- A namespace can do without snapshots, and its owner says what happens to a damaged one ("A
+  namespace without copies"). For the clipboard a person is asked each time; the usage
+  figures of applications start empty.
 - Contents above 64 KiB of the clipboard will be kept as files beside the database, so its
   largest entries no longer need one large transaction. The store has the place for them;
   the rest is the daemon's work.
 - Nothing is carried over from the earlier daemons' files, and there is no importer.
 
-No daemon uses the store yet.
+The application daemon is the first that uses the store, on a branch that is not merged yet.
+The others still have stores of their own.
 
 ## Engine versions
 
@@ -605,18 +636,20 @@ log is emptied.
 
 - **What is proved is `logic/` alone**, by contracts on its functions that hold for every
   input, in the Lean model that Charon and Aeneas make of the code. The locks, the engine
-  and the code around `logic/` are tested. Of 36 contracts, 25 were proved and say the same
-  as before; 4 were proved and now say something else; 7 are new. The last eleven **are not
+  and the code around `logic/` are tested. Of 41 contracts, 25 were proved and say the same
+  as before; 4 were proved and now say something else; 12 are new. The last sixteen **are not
   proved**, and some of the 25 have to be checked again because the code under them changed.
   [SPECS.md](SPECS.md) has the list.
+- **The ledger of proofs and approvals** will be a tracked file in this repository, beside
+  the contracts, changed only by commits that the owner makes or approves (decided by the
+  owner on 31 December 2026, 17:18).
 - **The contracts are attributes on the functions.** `tv-contract` is a macro crate
   that returns each item unchanged: the Lean model is the same with and without
   the attributes, and `logic/` still has no run-time dependency.
 - **Overflow checks are demanded, not only set.** Cargo reads profiles from the
   workspace root, so a crate cannot turn them on for itself. `store-logic` asks the
   compiler and does not compile without them, in any workspace or profile.
-- **The review cards are in `verification/cards.txt`**, because the ledger is not in
-  Git. A card explains; it is not evidence.
+- **The review cards are in `verification/cards.txt`.** A card explains; it is not evidence.
 
 ## Not included
 
@@ -629,9 +662,8 @@ log is emptied.
 
 ## Open
 
-- Whether the clipboard uses `Copies::Never` or `Copies::OnlyDamaged`.
-- Whether a wipe has to clear the unused parts of the file as well ("A wipe").
-- Where the permanent ledger of the proofs and approvals lives.
-- Whether `store.queue.turns_go_round` is enough as it is stated. It is about one turn; a
-  test follows several.
+- An operation that starts a new file on request, for "Wipe everything" ("A wipe").
+- The owner decided on 31 December 2026, 17:21, that `store.queue.turns_go_round` is stated for
+  many turns. The new statement is `store.queue.nobody_is_passed_twice`. It has no proof yet,
+  and its wording waits for the owner's approval; until then the old one stays beside it.
 - **Full-text search** and other experimental engine features.

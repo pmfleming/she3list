@@ -108,6 +108,7 @@ impl Live {
         mut opened: Opened,
         config: StoreConfig,
         layout: Layout,
+        stopping: impl Fn() -> bool,
     ) -> Result<Self, EngineError> {
         let for_snapshots = opened.connections.pop().ok_or_else(|| {
             EngineError::Other("the database was opened without connections".into())
@@ -115,7 +116,7 @@ impl Live {
         for_snapshots.set_busy_timeout(config.busy_wait);
         let idle = std::mem::take(&mut opened.connections);
         {
-            let _reading = turns::reading(&layout, config.busy_wait)?;
+            let _reading = turns::reading(&layout, config.busy_wait, stopping)?;
             engine::set_cache(&for_snapshots, config.read_cache_kib)?;
             for connection in &idle {
                 configure(connection, &config)?;
@@ -161,8 +162,11 @@ impl Live {
         self.config.faults.fail(Fault::Read)?;
         let borrowed = self.borrow(self.config.read_limit)?;
         let connection = &borrowed.connection;
+        let limit = self.config.read_limit;
+        let reading = turns::reading(&self.layout, limit, || self.is_closing());
+        self.check_open()?;
         // Until the last statement has ended.
-        let _reading = turns::reading(&self.layout, self.config.read_limit)?;
+        let _reading = reading?;
         let deadline = Instant::now() + self.config.read_limit;
         let mut result = self.read_on(connection, expected.as_ref(), statements, deadline);
         // The engine cannot learn about another process's new tables inside a
@@ -278,7 +282,9 @@ impl Live {
         &self,
         body: impl FnOnce(&Connection) -> T,
     ) -> Result<T, EngineError> {
-        let _reading = turns::reading(&self.layout, self.config.busy_wait)?;
+        // Before it begins there is nothing that `close` could interrupt.
+        let limit = self.config.busy_wait;
+        let _reading = turns::reading(&self.layout, limit, || self.is_closing())?;
         let connection = &self.for_snapshots;
         locked(&self.active).push(connection.clone());
         let result = body(connection);
@@ -315,7 +321,9 @@ fn recognise(connection: &Connection, expected: &Expected<'_>) -> Result<(), Unr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Files, Overflow, Registration, Store, TableLimit, testing::quick_config};
+    use crate::{
+        Files, Overflow, Registration, Store, TableLimit, files::Lock, testing::quick_config,
+    };
 
     /// What is set is what the engine has, for every connection of a running
     /// store: the one that writes, those that read and the one for snapshots. The
@@ -400,6 +408,48 @@ mod tests {
             let took = asked.elapsed();
             copying.join().expect("no panic");
             assert!(took < Duration::from_secs(10), "{files:?}: {took:?}");
+        }
+    }
+
+    /// Another process empties the log, and nobody may read meanwhile. Whoever
+    /// waits for that, for a snapshot or to read, stops when the store closes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closing_does_not_wait_for_those_who_wait_to_read() {
+        for snapshot in [true, false] {
+            let root = tempfile::tempdir().expect("directory");
+            let mut config = quick_config(root.path());
+            (config.busy_wait, config.read_limit) =
+                (Duration::from_secs(30), Duration::from_secs(30));
+            let own = Registration::new("alpha", "alpha", Overflow::Refuse)
+                .migration("CREATE TABLE alpha__all(id INTEGER PRIMARY KEY) STRICT;")
+                .limit(TableLimit::RefuseBeyond {
+                    table: "alpha__all",
+                    max_rows: 1,
+                });
+            let store = Store::start(config, vec![own]);
+            let namespace = store.namespace("alpha");
+            let ready = namespace.ready_within(Duration::from_secs(20)).await;
+            ready.expect("ready");
+            let live = store.parts[0].live().expect("open");
+            let limit = Duration::from_secs(20);
+            let other = Lock::exclusive_within(&live.layout.readers(), limit, || false)
+                .expect("a lock")
+                .expect("nobody reads for that long");
+            let waiting = std::thread::spawn(move || {
+                if snapshot {
+                    live.with_connection(|_| ()).is_err()
+                } else {
+                    let all = Statement::new("SELECT id FROM alpha__all", Vec::new());
+                    live.read("alpha", None, &[all]).is_err()
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let asked = Instant::now();
+            assert!(store.shutdown(Duration::from_secs(60)).await);
+            let took = asked.elapsed();
+            drop(other);
+            assert!(waiting.join().expect("no panic"), "it did not wait");
+            assert!(took < Duration::from_secs(10), "{snapshot}: {took:?}");
         }
     }
 }

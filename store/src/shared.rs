@@ -97,6 +97,9 @@ pub(crate) struct Slot {
     pub(crate) queue: VecDeque<Job>,
     pub(crate) bytes: u64,
     pub(crate) counts: Counts,
+    /// How often it has become usable, each time with a database that may be
+    /// another one.
+    pub(crate) openings: u64,
     /// One read at a time, so a namespace cannot take every blocking thread.
     pub(crate) reads: Arc<Semaphore>,
 }
@@ -207,6 +210,7 @@ impl Shared {
                 queue: VecDeque::new(),
                 bytes: 0,
                 counts: Counts::default(),
+                openings: 0,
                 reads: Arc::new(Semaphore::new(1)),
             });
         }
@@ -289,6 +293,7 @@ impl Shared {
                 Event::UncertainWrite => slot.counts.uncertain += 1,
                 _ => {}
             }
+            slot.openings += u64::from(!lifecycle::usable(before) && lifecycle::usable(slot.core));
             let changed = slot.core != before;
             if changed {
                 slot.detail = detail.to_owned();
@@ -353,7 +358,8 @@ impl Shared {
                 .broken
                 .as_ref()
                 .is_some_and(|broken| broken.snapshot_ms.is_some());
-            match consider(open, about, snapshot, inner.asked.is_some(), request) {
+            let (copies, busy) = (self.layout.copies, inner.asked.is_some());
+            match consider(open, about, snapshot, copies, busy, request) {
                 Answer::Accept => {
                     inner.asked = Some(Asked {
                         request,
@@ -370,6 +376,7 @@ impl Shared {
                 Answer::Outdated => return Err(NotDone::Outdated),
                 Answer::AlreadyAsked => return Err(NotDone::AlreadyAsked),
                 Answer::NoSnapshot => return Err(NotDone::NoSnapshot),
+                Answer::NotOffered => return Err(NotDone::NotOffered),
             }
         }
         self.wake.notify_all();

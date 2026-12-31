@@ -115,9 +115,14 @@ pub(crate) fn relieve(
     Ok(())
 }
 
-/// Keep checkpoints away while reading.
-pub(crate) fn reading(layout: &Layout, limit: Duration) -> Result<Lock, EngineError> {
-    Lock::shared_within(&layout.readers(), limit)?.ok_or(EngineError::Busy)
+/// Keep checkpoints away while reading. `Busy` when that takes too long, or when
+/// `cancelled`.
+pub(crate) fn reading(
+    layout: &Layout,
+    limit: Duration,
+    cancelled: impl Fn() -> bool,
+) -> Result<Lock, EngineError> {
+    Lock::shared_within(&layout.readers(), limit, cancelled)?.ok_or(EngineError::Busy)
 }
 
 /// Empty the log if it has grown and there is a pause in the reading. The longer

@@ -1,5 +1,6 @@
-//! A namespace that takes no snapshots. Damage does not wait for a person, and
-//! nothing is left lying about that somebody may have wiped.
+//! A namespace that takes no snapshots. Damage does not wait for a person, or
+//! waits for him each time, and nothing is left lying about that somebody may
+//! have wiped.
 mod common;
 use common::*;
 use std::{
@@ -11,7 +12,16 @@ use store::{
     testing::{Fault, Faults, damage_file, quick_config},
 };
 
+/// Those whose owner has laid down that damage starts empty.
 const WITHOUT: [Copies; 2] = [Copies::OnlyDamaged, Copies::Never];
+/// All that take no snapshots.
+const NO_SNAPSHOTS: [Copies; 3] = [Copies::OnlyDamaged, Copies::Never, Copies::AskEachTime];
+const REQUESTS: [Request; 4] = [
+    Request::RestoreSnapshot,
+    Request::StartEmpty,
+    Request::DeleteAndStartEmpty,
+    Request::TryAgain,
+];
 const SECRET: &str = "a password that was copied";
 
 fn alpha(copies: Copies) -> Vec<Registration> {
@@ -59,7 +69,7 @@ async fn with_secret(root: &Path, copies: Copies) {
 /// Neither on its own nor on request, and whoever asks is told why.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_snapshot_is_ever_taken() {
-    for copies in WITHOUT {
+    for copies in NO_SNAPSHOTS {
         let root = tempfile::tempdir().unwrap();
         let mut config = config(root.path());
         config.snapshot_interval = Some(Duration::from_millis(50));
@@ -285,7 +295,7 @@ async fn trying_again_replaces_nothing_at_the_second_look_either() {
 /// known to be sound. Those of others stay.
 #[tokio::test(flavor = "multi_thread")]
 async fn copies_from_before_are_deleted() {
-    for copies in WITHOUT {
+    for copies in NO_SNAPSHOTS {
         let root = tempfile::tempdir().unwrap();
         with_secret(root.path(), Copies::Snapshots).await;
         damage_file(&main_file(root.path())).unwrap();
@@ -309,7 +319,7 @@ async fn copies_from_before_are_deleted() {
         ready(&store, "alpha").await;
         assert!(snapshots(root.path(), "alpha").is_empty());
         assert_eq!(snapshots(root.path(), "beta").len(), 1);
-        let kept = usize::from(copies == Copies::OnlyDamaged);
+        let kept = usize::from(copies != Copies::Never);
         assert_eq!(holding(root.path(), SECRET).len(), kept, "{copies:?}");
         assert_eq!(store.health().set_aside.is_empty(), kept == 0);
     }
@@ -371,7 +381,7 @@ async fn only_the_owner_starts_empty() {
 /// promised. The namespace is refused instead, and the others are not.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shared_file_cannot_promise_it() {
-    for copies in WITHOUT {
+    for copies in NO_SNAPSHOTS {
         let root = tempfile::tempdir().unwrap();
         let mut config = quick_config(root.path());
         config.files = Files::Shared;
@@ -411,6 +421,8 @@ async fn large_contents_go_where_the_database_goes() {
         (Copies::Snapshots, Some(Request::StartEmpty)),
         (Copies::OnlyDamaged, None),
         (Copies::Never, None),
+        (Copies::AskEachTime, Some(Request::StartEmpty)),
+        (Copies::AskEachTime, Some(Request::DeleteAndStartEmpty)),
     ] {
         for (wrong, fault) in ["missing", "a bad page"].into_iter().flat_map(|wrong| {
             [
@@ -468,7 +480,8 @@ async fn large_contents_go_where_the_database_goes() {
             assert_eq!(bodies(&handle, "alpha").await, expected, "{case}");
             let set_aside = store.health().set_aside;
             let moved = |path: &&PathBuf| path.join("digest").exists();
-            let kept = usize::from(!restored && copies != Copies::Never);
+            let deleted = copies == Copies::Never || request == Some(Request::DeleteAndStartEmpty);
+            let kept = usize::from(!restored && !deleted);
             assert_eq!(set_aside.iter().filter(moved).count(), kept, "{case}");
             if kept == 1 {
                 let record = store.health().last_recovery.unwrap();
@@ -516,7 +529,7 @@ async fn large_contents_are_asked_for() {
 /// and the copy does not lie about until somebody answers.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copy_that_cannot_be_read_is_not_left() {
-    for copies in [Copies::Snapshots, Copies::OnlyDamaged, Copies::Never] {
+    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
         let root = tempfile::tempdir().unwrap();
         with_secret(root.path(), copies).await;
         let snapshots = root.path().join("snapshots");
@@ -577,5 +590,365 @@ async fn a_new_database_that_is_damaged_too_is_not_replaced() {
         assert_eq!(set_aside(), usize::from(copies == Copies::OnlyDamaged));
         faults.clear();
         choose(&store, "alpha", Request::TryAgain).await;
+    }
+}
+
+/// Damage that is met while nobody has been asked starts empty here. But once a
+/// person has been asked, nothing is replaced until he has chosen: not when the
+/// file changes, not when the store looks again by itself, and not at the next
+/// start.
+#[tokio::test(flavor = "multi_thread")]
+async fn once_asked_nothing_is_replaced_before_the_answer() {
+    for copies in WITHOUT {
+        for next in ["the file changes", "the time to try again", "a new start"] {
+            let case = format!("{copies:?}, {next}");
+            let root = tempfile::tempdir().unwrap();
+            with_secret(root.path(), copies).await;
+            let main = main_file(root.path());
+            let faults = Faults::default();
+            (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+            let mut config = config(root.path()).with_faults(&faults);
+            let long = Duration::from_secs(60);
+            match next {
+                "the file changes" => config.retry = long,
+                "the time to try again" => {
+                    (config.retry, config.poll) = (Duration::from_secs(1), long);
+                }
+                _ => (config.retry, config.poll) = (long, long),
+            }
+            let mut store = Store::start(config, alpha(copies));
+            assert_eq!(broken(&store, "alpha").await.problem, Problem::Unclear);
+            damage_file(&main).unwrap();
+            let before = std::fs::read(&main).unwrap();
+            if next == "a new start" {
+                assert!(store.shutdown(SOON).await);
+                store = start(root.path(), alpha(copies));
+            }
+            let namespace = store.namespace("alpha");
+            until("it is looked at again", || {
+                let damaged = |found: store::Broken| found.problem == Problem::Damaged;
+                namespace.broken().is_some_and(damaged) || namespace.ready().is_ok()
+            })
+            .await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(store.health().last_recovery.is_none(), "{case}");
+            assert!(std::fs::read(&main).unwrap() == before, "{case}");
+
+            // With the answer, the question is over, also for the next time.
+            let handle = choose(&store, "alpha", Request::StartEmpty).await;
+            assert!(bodies(&handle, "alpha").await.is_empty(), "{case}");
+            assert!(store.shutdown(SOON).await);
+            std::fs::remove_file(&main).unwrap();
+            let store = start(root.path(), alpha(copies));
+            ready(&store, "alpha").await;
+            let record = store.health().last_recovery.unwrap();
+            assert_eq!(record.chosen, None, "{case}");
+        }
+    }
+}
+
+/// Nobody is asked because an empty start fails for a while. It goes on by
+/// itself, and the service hears why it has to wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_start_that_fails_goes_on_without_a_question() {
+    for copies in WITHOUT {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        damage_file(&main_file(root.path())).unwrap();
+        // The new database cannot be made.
+        let obstacle = root.path().join("she3list.alpha.db.new");
+        std::fs::create_dir(&obstacle).unwrap();
+        let store = start(root.path(), alpha(copies));
+        let namespace = store.namespace("alpha");
+        until("it says why", || {
+            let why = namespace.ready().err().unwrap();
+            assert_eq!(namespace.broken(), None, "{copies:?}: {why}");
+            why.detail.contains("could not be finished")
+        })
+        .await;
+        std::fs::remove_dir(&obstacle).unwrap();
+        let handle = ready(&store, "alpha").await;
+        assert!(bodies(&handle, "alpha").await.is_empty());
+        let record = store.health().last_recovery.unwrap();
+        assert_eq!(
+            (record.chosen, record.deleted),
+            (None, copies == Copies::Never)
+        );
+        assert!(!record.reason.contains("missing"), "{record:?}");
+    }
+}
+
+/// An empty start was written down, and then the process died before it had
+/// touched the file. Whoever is asked about that file, and wants to look again,
+/// has not agreed to an empty start.
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_does_not_finish_what_has_touched_nothing() {
+    for copies in WITHOUT {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let main = main_file(root.path());
+        let begun = root.path().join("she3list.alpha.recovering");
+        std::fs::write(&begun, "at_ms=5\nreason=a bad page\n").unwrap();
+        let faults = Faults::default();
+        (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+        let mut config = config(root.path()).with_faults(&faults);
+        (config.retry, config.poll) = (Duration::from_secs(60), Duration::from_secs(60));
+        let store = Store::start(config, alpha(copies));
+        let found = broken(&store, "alpha").await;
+        assert_eq!(found.problem, Problem::Unclear);
+        damage_file(&main).unwrap();
+        let before = std::fs::read(&main).unwrap();
+        let again = answer(&store, "alpha", found.found_ms, Request::TryAgain).await;
+        let Err(NotDone::StillBroken(found)) = again else {
+            panic!("{copies:?}: {again:?}");
+        };
+        assert_eq!(found.problem, Problem::Damaged);
+        assert!(std::fs::read(&main).unwrap() == before, "{copies:?}");
+        assert!(store.shutdown(SOON).await);
+        let store = start(root.path(), alpha(copies));
+        assert_eq!(broken(&store, "alpha").await.problem, Problem::Damaged);
+        assert!(std::fs::read(&main).unwrap() == before, "{copies:?}");
+        choose(&store, "alpha", Request::StartEmpty).await;
+        assert_eq!(store.health().last_recovery.unwrap().reason, "a bad page");
+    }
+}
+
+/// What can go wrong with a closed database.
+const WRONG: [&str; 4] = ["missing", "a bad page", "no bytes", "only the log"];
+
+fn spoil(main: &Path, wrong: &str) {
+    match wrong {
+        "missing" => std::fs::remove_file(main).unwrap(),
+        "a bad page" => damage_file(main).unwrap(),
+        "no bytes" => std::fs::write(main, "").unwrap(),
+        _ => {
+            std::fs::remove_file(main).unwrap();
+            std::fs::write(format!("{}-wal", main.display()), SECRET).unwrap();
+        }
+    }
+}
+
+/// Everything in the directory that belongs to the database itself.
+fn files_of(main: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let name = main.file_name().unwrap().to_str().unwrap();
+    let mut found: Vec<_> = std::fs::read_dir(main.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with(name)
+        })
+        .map(|path| (path.clone(), std::fs::read(&path).unwrap_or_default()))
+        .collect();
+    found.sort();
+    found
+}
+
+/// The owner's "Ask me each time". Whatever is wrong and whatever was begun
+/// without a person, nothing is replaced at any look or start before he has
+/// chosen, and then what he has chosen is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn asked_each_time() {
+    let copies = Copies::AskEachTime;
+    for (wrong, request) in WRONG.into_iter().flat_map(|wrong| {
+        [Request::StartEmpty, Request::DeleteAndStartEmpty].map(|request| (wrong, request))
+    }) {
+        let case = format!("{wrong}, {request:?}");
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let main = main_file(root.path());
+        spoil(&main, wrong);
+        let before = files_of(&main);
+        for number in 0..4 {
+            if number == 2 {
+                // By a version whose owner had laid down an empty start.
+                let begun = root.path().join("she3list.alpha.recovering");
+                std::fs::write(begun, "at_ms=5\nreason=damage\ndeleted=1\n").unwrap();
+            }
+            let store = start(root.path(), alpha(copies));
+            let namespace = store.namespace("alpha");
+            let found = broken(&store, "alpha").await;
+            assert_eq!((found.copies, found.deletes), (copies, false));
+            assert_eq!(
+                found.choices(),
+                [
+                    Request::StartEmpty,
+                    Request::DeleteAndStartEmpty,
+                    Request::TryAgain
+                ]
+            );
+            let words = found.to_string();
+            assert!(
+                words.contains("keep the old file") && words.contains("delete the old file"),
+                "{words}"
+            );
+            // To look again changes nothing, and neither does the time.
+            let again = answer(&store, "alpha", found.found_ms, Request::TryAgain).await;
+            assert!(matches!(again, Err(NotDone::StillBroken(_))), "{again:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(namespace.ready().is_err() && namespace.broken().is_some());
+            assert!(store.health().last_recovery.is_none(), "{case}");
+            assert!(files_of(&main) == before, "{case}, start {number}");
+            assert!(store.shutdown(SOON).await);
+        }
+
+        let store = start(root.path(), alpha(copies));
+        let handle = choose(&store, "alpha", request).await;
+        assert!(bodies(&handle, "alpha").await.is_empty(), "{case}");
+        let health = store.health();
+        let record = health.last_recovery.unwrap();
+        assert_eq!(record.chosen, Some(request), "{case}");
+        let all = holding(root.path(), SECRET);
+        if request == Request::DeleteAndStartEmpty {
+            assert!(record.deleted && record.moved_aside.is_empty(), "{case}");
+            assert!(health.set_aside.is_empty() && all.is_empty(), "{all:?}");
+        } else {
+            assert_eq!(record.moved_aside, health.set_aside, "{case}");
+            let kept = usize::from(["a bad page", "only the log"].contains(&wrong));
+            assert_eq!(all.len(), kept, "{case}: {all:?}");
+            assert!(all.iter().all(|path| record.moved_aside.contains(path)));
+        }
+        // Each time: the answer was for that one.
+        add(&handle, "alpha", "two").await.unwrap();
+        assert!(store.shutdown(SOON).await);
+        fold(&main);
+        spoil(&main, wrong);
+        let store = start(root.path(), alpha(copies));
+        broken(&store, "alpha").await;
+    }
+}
+
+/// The same while the service runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn asked_each_time_while_it_runs() {
+    let test = store::testing::TestStore::new(alpha(Copies::AskEachTime));
+    let handle = ready(&test.store, "alpha").await;
+    add(&handle, "alpha", "one").await.unwrap();
+    let broken = test.break_database("alpha").await;
+    assert_eq!(broken.problem, Problem::Damaged);
+    assert!(add(&handle, "alpha", "two").await.is_err());
+    choose(&test.store, "alpha", Request::DeleteAndStartEmpty).await;
+    assert!(bodies(&handle, "alpha").await.is_empty());
+    assert!(test.store.health().set_aside.is_empty());
+}
+
+/// What a question offers is exactly what is accepted, whatever is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_offered_is_what_is_accepted() {
+    for copies in [Copies::Snapshots].into_iter().chain(NO_SNAPSHOTS) {
+        for request in REQUESTS {
+            let case = format!("{copies:?} {request:?}");
+            let root = tempfile::tempdir().unwrap();
+            with_secret(root.path(), copies).await;
+            let faults = Faults::default();
+            (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+            let mut config = config(root.path()).with_faults(&faults);
+            config.retry = Duration::from_secs(60);
+            let store = Store::start(config, alpha(copies));
+            let found = broken(&store, "alpha").await;
+            assert_eq!(found.choices().contains(&request), found.offers(request));
+            let done = answer(&store, "alpha", found.found_ms, request).await;
+            if found.offers(request) {
+                assert_eq!(done, Ok(()), "{case}");
+                continue;
+            }
+            let expected = match request {
+                Request::RestoreSnapshot => NotDone::NoSnapshot,
+                _ => NotDone::NotOffered,
+            };
+            assert_eq!(done, Err(expected), "{case}");
+            assert_eq!(store.namespace("alpha").broken(), Some(found), "{case}");
+            // With the snapshot, if there is one.
+            let there = 1 + usize::from(copies == Copies::Snapshots);
+            assert_eq!(holding(root.path(), SECRET).len(), there, "{case}");
+        }
+    }
+}
+
+/// The process dies while it does what was chosen. The next one finishes that,
+/// and nothing else, without a question.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_chosen_is_finished_as_it_was_chosen() {
+    let copies = Copies::AskEachTime;
+    for (request, fault) in [Request::StartEmpty, Request::DeleteAndStartEmpty]
+        .into_iter()
+        .flat_map(|request| {
+            [
+                Fault::RecoveryPanicsBetweenFiles,
+                Fault::RecoveryPanicsHalfway,
+                Fault::RecoveryPanicsAtTheEnd,
+            ]
+            .map(|fault| (request, fault))
+        })
+    {
+        let case = format!("{request:?} {fault:?}");
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        damage_file(&main_file(root.path())).unwrap();
+        let faults = Faults::default();
+        let store = Store::start(config(root.path()).with_faults(&faults), alpha(copies));
+        let found = broken(&store, "alpha").await;
+        faults.always(fault);
+        let died = answer(&store, "alpha", found.found_ms, request).await;
+        assert!(died.is_err(), "{case}");
+        assert!(store.shutdown(SOON).await);
+
+        let store = start(root.path(), alpha(copies));
+        let handle = ready(&store, "alpha").await;
+        assert!(bodies(&handle, "alpha").await.is_empty(), "{case}");
+        let record = store.health().last_recovery.unwrap();
+        assert_eq!(record.chosen, Some(request), "{case}");
+        let delete = request == Request::DeleteAndStartEmpty;
+        assert_eq!(record.deleted, delete, "{case}");
+        assert_eq!(record.moved_aside.is_empty(), delete, "{case}");
+        let left = holding(root.path(), SECRET).len();
+        assert_eq!(left, usize::from(!delete), "{case}");
+    }
+}
+
+/// The damaged file was to be kept, and is under its new name already when that
+/// fails. Then the person prefers to delete it. That goes for all of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_of_mind_deletes_what_was_moved_already() {
+    for reported in [true, false] {
+        let copies = Copies::AskEachTime;
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let main = main_file(root.path());
+        damage_file(&main).unwrap();
+        // The new database cannot be made.
+        let obstacle = root.path().join("she3list.alpha.db.new");
+        std::fs::create_dir(&obstacle).unwrap();
+        let mut config = config(root.path());
+        (config.retry, config.poll) = (Duration::from_secs(60), Duration::from_secs(60));
+        let store = Store::start(config, alpha(copies));
+        let found = broken(&store, "alpha").await;
+        let failed = answer(&store, "alpha", found.found_ms, Request::StartEmpty).await;
+        let Err(NotDone::StillBroken(found)) = failed else {
+            panic!("{failed:?}");
+        };
+        let moved = holding(root.path(), SECRET);
+        assert!(moved.len() == 1 && moved[0] != main, "{moved:?}");
+        if !reported {
+            // As if it had died before it could say what it had moved.
+            let begun = root.path().join("she3list.alpha.recovering");
+            std::fs::write(begun, "at_ms=5\nreason=damage\nchosen=empty\n").unwrap();
+            let name = moved[0].display().to_string();
+            let stamp = name.rsplit_once('-').unwrap().1;
+            let moving = root.path().join("she3list.alpha.db.moving");
+            std::fs::write(moving, format!("stamp={stamp}\n")).unwrap();
+        }
+        std::fs::remove_dir(&obstacle).unwrap();
+        let request = Request::DeleteAndStartEmpty;
+        let done = answer(&store, "alpha", found.found_ms, request).await;
+        assert_eq!(done, Ok(()));
+        assert_eq!(holding(root.path(), SECRET), [] as [PathBuf; 0]);
+        let health = store.health();
+        assert!(health.set_aside.is_empty(), "{:?}", health.set_aside);
+        let record = health.last_recovery.unwrap();
+        assert!(record.deleted && record.moved_aside.is_empty());
     }
 }

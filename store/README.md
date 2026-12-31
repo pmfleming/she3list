@@ -93,7 +93,7 @@ daemon has to work without a store, for minutes or for ever.
 let clip = Registration::new("clip", "she3list.clip", Overflow::Refuse)
     // .migration(..) and a .limit(..) for every table
     .large_writes()          // only if it writes more than about 4 MiB at once
-    .copies(Copies::Never)   // only if the owner has said so for these data
+    .copies(Copies::AskEachTime) // only if the owner has said so for these data
     .with_contents();        // only for contents that are too large for rows
 Store::start(StoreConfig::new(directory), vec![clip])
 # }
@@ -106,13 +106,17 @@ Store::start(StoreConfig::new(directory), vec![clip])
 | `transaction_limit` | 1 s | it writes large batches: `large_writes()` sets 4 s |
 | `write_cache_kib`, for the connection that writes | 1 MiB | the same: `large_writes()` sets 64 MiB. The connections that read have `StoreConfig::read_cache_kib`, 1 MiB each. |
 | `max_transaction_bytes` | 32 MiB | hardly ever. Split the batch. |
-| `copies` | `Copies::Snapshots` | the data may not lie about in copies. `Copies::OnlyDamaged`: no snapshots, and a damaged or missing database starts empty at once, without a question; the damaged file is kept under another name. `Copies::Never`: that is deleted too. |
+| `copies` | `Copies::Snapshots` | the data may not lie about in copies, or are not worth them. All three others take no snapshots. `Copies::AskEachTime`: a person is asked about a damaged or missing database, as by default, and also whether it is deleted or kept aside. `Copies::OnlyDamaged`: it starts empty at once, without a question, and the damaged file is kept under another name. `Copies::Never`: the same, but the damaged file is deleted. [All that each promises](DECISIONS.md#a-namespace-without-copies). |
 | `contents` | no | it has contents too large for rows, see 5. |
 
 **3. Use it, and expect it to be gone.** Call `namespace.ready()` before each piece of
 work. An error of the kind `Waiting(..)` means: go on from memory, do not store, and do not
 queue writes for later without a limit. After it comes back, **read everything again**: the
-database may be an older one or empty. `namespace.changes()` wakes a task at every change.
+database may be an older one or empty. It can go and come back between two looks, so do not
+rely on having seen it gone: `ready.opening()` is a number that goes up by one at every
+opening. Keep it with what you have read, and read again when `ready()` shows another one.
+It is also in `health().namespaces[..].openings`. `namespace.changes()` wakes a task at every
+change.
 
 **4. Pass the choice to the person.** If the database is missing or damaged the store
 changes nothing. `namespace.broken()` then says what is wrong and what can be done, and
@@ -129,11 +133,12 @@ if let Some(broken) = namespace.broken() {
     // broken.detail        what exactly was found
     // broken.snapshot_ms   when the newest good snapshot was taken, if there is one
     // broken.last_write_ms when the database was last written: what lies between is lost
-    // broken.offers(..)    which buttons to show
+    // broken.choices()     which buttons to show; nothing else is accepted
+    // broken.deletes       StartEmpty deletes the old file, and does not keep it aside
     // broken.found_ms      goes back with the answer
     tell_the_shell(format!("{broken}"));
 }
-// When the shell answers with RestoreSnapshot, StartEmpty or TryAgain:
+// When the shell answers with one of the choices:
 match namespace.recover(found_ms, request).await {
     Ok(()) => {} // ready again: read everything anew
     Err(NotDone::StillBroken(now)) => tell_the_shell(format!("{now}")),
@@ -143,14 +148,19 @@ match namespace.recover(found_ms, request).await {
 # }
 ```
 
+- **There are four choices, and never all of them.** `RestoreSnapshot` if there is a good one;
+  `StartEmpty`, which keeps the old file under another name unless `deletes` says otherwise;
+  `DeleteAndStartEmpty` only with `Copies::AskEachTime`, where the person decides that each
+  time; and `TryAgain`.
 - **To wait is to ask for nothing.** The daemon runs on without persistence, for as long
   as the person likes, also over restarts: each start looks again and asks again. What
   happens meanwhile is in memory only and lost with the process. The store looks again by
   itself in two cases: the file has changed, or it is `Unclear` and may work the next
   time, with pauses that grow to 32 times `retry`, about a minute.
-- **`TryAgain` never replaces anything**, also not in a namespace whose damage otherwise
-  starts empty. It is the button for "I have put the file back". Only a replacement that was
-  already begun is finished.
+- **Once a person has been asked, nothing is replaced until he answers**, also in a namespace
+  whose damage otherwise starts empty, and also after a restart.
+- **`TryAgain` never replaces a database that is there.** It is the button for "I have put the
+  file back". Only a replacement that has already removed the database is finished.
 - **A sound database is never replaced**, whatever was asked: it is checked once more
   first, and opened if nothing is wrong with it.
 - `Ok` means that the namespace can be used. `Unavailable` can also come after the database
@@ -167,14 +177,15 @@ match namespace.recover(found_ms, request).await {
 **5. Large contents.** With `with_contents()`, `ready.contents()` is a private directory,
 `she3list.<namespace>.db-contents`, that belongs to the database. Only the owner gets it,
 and when the database starts empty the directory goes with the old one: under its new name,
-or for good with `Copies::Never`. The store never looks inside, so the daemon does the rest:
+or for good if the database is deleted. The store never looks inside, so the daemon does the rest:
 
 - Write the file under a temporary name, `sync_all`, rename, sync the directory, then write
   the row. Delete the row first, then the file.
 - At each `ready` after a pause, delete files that no row names.
 - They are in no snapshot. After a restore, a row can name a file that is gone: treat that
   entry as lost.
-- To wipe, delete the rows and then every file in the directory. The files are gone then.
+- To wipe, delete the rows and then every file in the directory, and everything that
+  `health().set_aside` lists: a damaged database that was kept aside. The files are gone then.
   What was in rows stays in unused parts of the database until something is written over it;
   see "A wipe" in [DECISIONS.md](DECISIONS.md#a-namespace-without-copies).
 
@@ -183,10 +194,14 @@ or for good with `Copies::Never`. The store never looks inside, so the daemon do
 - the daemon starts, serves and stops with `TestStore::unavailable`, and picks the store up
   when `faults.clear()` brings it back;
 - the store goes away in the middle: `faults.once(Fault::Damage)`, then a write;
-- `break_database`: the state that the shell gets, each of the three answers through the
-  socket, with a snapshot and without one, and an answer that comes too late;
-- after `StartEmpty` and `RestoreSnapshot` the daemon does not go on with what it remembers;
-- with `Copies::Never`: delete the file, and see that it starts empty without a question;
+- `break_database`: the state that the shell gets, each of `choices()` through the socket,
+  with a snapshot and without one, and an answer that comes too late;
+- after each of them but `TryAgain` the daemon does not go on with what it remembers, and
+  neither after `store.request_check(..)`, which closes and opens the database;
+- with `Copies::AskEachTime`: until the answer nothing is recorded, and a second start asks
+  again;
+- with `Copies::Never` and `Copies::OnlyDamaged`: delete the file, and see that it starts
+  empty without a question;
 - an `Uncertain` write (`Fault::CommitUnheard`, `Fault::CommitLost`) is neither repeated
   nor assumed;
 - the largest batch it can produce stays inside its limits.
@@ -227,14 +242,14 @@ begin with `she3list` instead of `she3list.<namespace>`.
 It finds out whether the database can be used: the first process to open a file runs the
 complete check, and whoever meets damage later has it checked again. If it is damaged or
 gone, the store closes it and waits for [the person's choice](#what-a-daemon-does-to-use-the-store).
-Only a namespace without snapshots starts empty at once.
+Only with `Copies::OnlyDamaged` and `Copies::Never` it starts empty at once.
 
 It never repairs a database, and never replaces one unasked, except as just said. Rejected
 files stay beside the new one until somebody removes them:
 `she3list.<namespace>.db.unreadable-<time>`, and with the same beginning its log,
 `...-wal`. To look at one, copy both and open the copy; the last transactions may be in the
-log only. It deletes one thing on its own: what a namespace with `Copies::OnlyDamaged` or
-`Copies::Never` may not keep.
+log only. It deletes one thing on its own: what a namespace may not keep, which is snapshots
+for all but the default setting, and with `Copies::Never` the rejected files too.
 
 If the engine crashes on the file every time, nobody can tell whether the file is damaged.
 The health calls that `Unclear`. It is never given up without a person, whatever `copies`
