@@ -18,11 +18,23 @@ use crate::scan::{Scan, SpecNow};
 use crate::tools::Program;
 use crate::workspace::{Package, Workspace};
 
-/// The folder with the proofs, looked for in the workspace and in every folder
-/// above it.
+/// The folder with the proofs, looked for in the workspace and in the folders
+/// above it, up to the root of the repository.
 const PROOFS: &str = "proofs";
 /// What tells it from another folder of that name: the Lean project's own file.
 const LAKE_FILE: &str = "lakefile.toml";
+
+/// What the root of a repository has: a folder, or a file in a worktree.
+const REPOSITORY: &str = ".git";
+/// The variable that names the folder with the proofs.
+pub const PROOFS_VARIABLE: &str = "TV_PROOFS";
+
+/// A folder with proofs that somebody has named, and how.
+pub struct Named {
+    pub folder: PathBuf,
+    /// `--proofs`, or the variable.
+    pub by: &'static str,
+}
 
 #[derive(Default)]
 pub struct Summary {
@@ -46,7 +58,7 @@ pub struct Prover<'a> {
     pub lean: LeanKernel,
     pub kani: KaniBounded,
     /// The folder with the proofs. Without one, it is looked for.
-    pub proofs: Option<PathBuf>,
+    pub proofs: Option<Named>,
 }
 
 impl Prover<'_> {
@@ -69,6 +81,17 @@ impl Prover<'_> {
             );
         }
         scan.record(self.ledger).await?;
+        let mut folder = None;
+        if scan
+            .specs
+            .iter()
+            .any(|s| s.spec.tier == Tier::T4 && (ids.is_empty() || ids.contains(&s.spec.id)))
+        {
+            let (proofs, why) = self.proofs_folder()?;
+            // Before anything is written there.
+            println!("proofs: {} ({why})", proofs.display());
+            folder = Some(proofs);
+        }
         let mut summary = Summary::default();
         for package in self.workspace.members() {
             let of_tier = |tier: Tier| -> Vec<&SpecNow> {
@@ -82,8 +105,9 @@ impl Prover<'_> {
             if !bounded.is_empty() {
                 self.bounded(&scan, package, &bounded, &mut summary).await?;
             }
-            if !proved.is_empty() {
-                self.proved(&scan, package, &proved, &mut summary).await?;
+            if let (false, Some(folder)) = (proved.is_empty(), &folder) {
+                self.proved(&scan, package, &proved, folder, &mut summary)
+                    .await?;
             }
         }
         ensure!(
@@ -98,11 +122,12 @@ impl Prover<'_> {
         scan: &Scan,
         package: &Package,
         specs: &[&SpecNow],
+        proofs: &Path,
         summary: &mut Summary,
     ) -> Result<()> {
         let first = specs.first().context("there is nothing to prove")?;
         let library = tv_policy::lean::library_name(&first.crate_name);
-        let folder = self.proofs_folder()?.join(&library);
+        let folder = proofs.join(&library);
         let file = folder.join("Proof.lean");
         let proof = match std::fs::read(&file) {
             Ok(text) => Some(text),
@@ -307,25 +332,41 @@ impl Prover<'_> {
         Ok(())
     }
 
-    fn proofs_folder(&self) -> Result<PathBuf> {
-        let folder = match &self.proofs {
-            Some(folder) => folder.clone(),
-            None => self
-                .workspace
-                .root
-                .ancestors()
-                .map(|d| d.join(PROOFS))
-                .find(|d| d.join(LAKE_FILE).is_file())
-                .with_context(|| {
-                    format!(
-                        "there is no {PROOFS}/{LAKE_FILE} in the workspace or above it; \
-                         name the folder with --proofs"
-                    )
-                })?,
+    /// Where the proofs are, and why there.
+    fn proofs_folder(&self) -> Result<(PathBuf, String)> {
+        let (folder, why) = match &self.proofs {
+            Some(named) => (named.folder.clone(), format!("named by {}", named.by)),
+            None => (
+                self.found_proofs()?,
+                String::from("found in this repository"),
+            ),
         };
-        folder
+        let folder = folder
             .canonicalize()
-            .with_context(|| format!("there are no proofs at {}", folder.display()))
+            .with_context(|| format!("there are no proofs at {} ({why})", folder.display()))?;
+        Ok((folder, why))
+    }
+
+    /// The workspace and the folders above it are searched, up to the root of
+    /// the repository. Generated files are written there, so a folder of
+    /// somebody else is never taken.
+    fn found_proofs(&self) -> Result<PathBuf> {
+        let workspace = &self.workspace.root;
+        let root = workspace
+            .ancestors()
+            .find(|d| d.join(REPOSITORY).exists())
+            .unwrap_or(workspace);
+        workspace
+            .ancestors()
+            .take_while(|d| d.starts_with(root))
+            .map(|d| d.join(PROOFS))
+            .find(|d| d.join(LAKE_FILE).is_file())
+            .with_context(|| {
+                format!(
+                    "there is no {PROOFS}/{LAKE_FILE} in the workspace, or above it in \
+                     the same repository; name the folder with --proofs"
+                )
+            })
     }
 }
 

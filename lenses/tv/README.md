@@ -150,7 +150,7 @@ builds the pinned tools, which takes about half an hour.
 | Ledger | `--ledger` | `TV_LEDGER` | `$XDG_STATE_HOME/she3list-dev/ledger.db` |
 | Allowed signers | `--allowed-signers` | `TV_ALLOWED_SIGNERS` | `$XDG_CONFIG_HOME/she3list-dev/allowed_signers` |
 | Proof tools | `--toolchain` | `TV_TOOLCHAIN` | `lenses/tv/toolchain` below a folder above the workspace |
-| Proofs | `tv prove --proofs` | `TV_PROOFS` | `proofs`, with a `lakefile.toml`, in the workspace or a folder above it |
+| Proofs | `tv prove --proofs` | `TV_PROOFS` | `proofs`, with a `lakefile.toml`, in the workspace, or above it in the same repository |
 | Workspace | `--workspace` | | the current directory |
 
 One ledger serves one workspace. Use another file for another project.
@@ -158,6 +158,8 @@ One ledger serves one workspace. Use another file for another project.
 In a checkout of this repository nothing has to be set for the proofs: `tv` takes the
 ones of that checkout, so every branch and every worktree is checked against its own.
 `tv prove` writes the generated files there, and only `Proof.lean` is written by hand.
+Its first line says which folder it uses and why: found in this repository, named by
+`TV_PROOFS` or named by `--proofs`. It never looks above the folder with `.git`.
 
 ### Approvals
 

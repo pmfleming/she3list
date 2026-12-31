@@ -130,6 +130,8 @@ impl Fixture {
             &lens.join("../../proofs/lakefile.toml"),
             &fixture.path("proofs/lakefile.toml"),
         );
+        // The proofs are looked for up to the root of a repository.
+        fixture.write(".git/HEAD", "");
         fixture.keys();
         fixture
     }
@@ -207,6 +209,11 @@ impl Fixture {
     }
 
     pub fn tv(&self, arguments: &[&str]) -> Run {
+        self.tv_with(arguments, &[])
+    }
+
+    /// The same with more in the environment.
+    pub fn tv_with(&self, arguments: &[&str], more: &[(&str, &std::ffi::OsStr)]) -> Run {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tv"));
         command
             .args(arguments)
@@ -222,6 +229,7 @@ impl Fixture {
         if let Some(target) = &self.target {
             command.env("CARGO_TARGET_DIR", target);
         }
+        command.envs(more.iter().copied());
         Run::from(command.output().expect("tv"))
     }
 

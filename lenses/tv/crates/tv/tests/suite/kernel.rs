@@ -341,25 +341,54 @@ async fn an_unsigned_model_behind_a_proof_fails() -> Result<()> {
 }
 
 #[test]
-fn the_proofs_are_looked_for_in_the_folders_above_the_code() {
-    const NONE: &str = "there is no proofs/lakefile.toml in the workspace or above it";
+fn the_proofs_are_looked_for_up_to_the_root_of_the_repository() {
+    const NONE: &str = "there is no proofs/lakefile.toml in the workspace, or above it in";
     let fixture = Fixture::with(LIB);
     fixture.tv(&["prove"]).breaks_with(NONE);
     // Another folder of the same name is not taken for it.
     fixture.write("ws/proofs/notes.txt", "");
     fixture.tv(&["prove"]).breaks_with(NONE);
-
-    let no_tools = |arguments: &[&str]| {
-        let text = fixture.tv(arguments).breaks_with("toolchain");
-        assert!(!text.contains("proofs"), "{text}");
-    };
+    // What lies above the repository belongs to somebody else, and so does what
+    // lies above a workspace that is in no repository.
     fixture.write("proofs/lakefile.toml", "");
-    no_tools(&["prove"]);
+    fixture.tv(&["prove"]).breaks_with(NONE);
+    fixture.write("ws/.git/HEAD", "");
+    fixture.tv(&["prove"]).breaks_with(NONE);
+    std::fs::remove_dir_all(fixture.path("ws/.git")).expect("the folder");
+
+    let uses = |run: crate::common::Run, folder: &str, why: &str| {
+        let folder = fixture.path(folder).canonicalize().expect("a folder");
+        let text = run.breaks_with("toolchain");
+        let line = format!("proofs: {} ({why})\n", folder.display());
+        assert!(text.contains(&line), "{text}");
+    };
+    // A worktree has a file of that name instead of a folder.
+    fixture.write(".git", "gitdir: elsewhere");
+    let found = "found in this repository";
+    uses(fixture.tv(&["prove"]), "proofs", found);
     // One that is named is used wherever it is and whatever is in it.
     fixture.write("elsewhere/notes.txt", "");
-    let elsewhere = fixture.path("elsewhere");
-    no_tools(&["prove", "--proofs", elsewhere.to_str().expect("UTF-8")]);
+    fixture.write("other/notes.txt", "");
+    let (elsewhere, other) = (fixture.path("elsewhere"), fixture.path("other"));
+    let flag = ["prove", "--proofs", elsewhere.to_str().expect("UTF-8")];
+    uses(fixture.tv(&flag), "elsewhere", "named by --proofs");
+    let named = |arguments: &[&str], value: &std::ffi::OsStr| {
+        fixture.tv_with(arguments, &[("TV_PROOFS", value)])
+    };
+    uses(
+        named(&["prove"], other.as_os_str()),
+        "other",
+        "named by TV_PROOFS",
+    );
+    uses(
+        named(&flag, other.as_os_str()),
+        "elsewhere",
+        "named by --proofs",
+    );
+    uses(named(&["prove"], "".as_ref()), "proofs", found);
     fixture
         .tv(&["prove", "--proofs", "missing"])
-        .breaks_with("there are no proofs at missing");
+        .breaks_with("there are no proofs at missing (named by --proofs)");
+    named(&["prove"], "missing".as_ref())
+        .breaks_with("there are no proofs at missing (named by TV_PROOFS)");
 }

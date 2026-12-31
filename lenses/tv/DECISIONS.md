@@ -264,8 +264,10 @@ ones marked **decided by the owner** are settled.
     change to the code and the proof it needs are now one change, a checkout has all
     that a check needs, and a branch or a worktree finds its own proofs.
 63. **`tv` recognises the folder by its `lakefile.toml`**, since `proofs` is a common name.
-    It looks in the workspace and in every folder above it, so that the samples, which
-    are workspaces of their own, find it too. `TV_PROOFS` and `--proofs` name another.
+    It looks in the workspace and in the folders above it, so that the samples, which
+    are workspaces of their own, find it too, but not above the root of the repository:
+    `tv prove` writes there. `TV_PROOFS` and `--proofs` name another, and the output says
+    which folder is used and why.
 64. **Approvals are committed, the signers file is not.** `proofs/approvals` is where
     `tv approvals export` puts them. Whoever can change the repository can delete or
     add a file there, but not make a signature that counts; and a deleted file shows
