@@ -3,7 +3,7 @@
 | Path | What it is |
 |---|---|
 | `tokens.toml` | Colours, type, spacing, corners, elevation, motion and sizes. The only source: `ui/kit/build.rs` generates `kit::tokens` from it. |
-| `icons/sign/` | Line signs on a 24-unit grid, stroke 2, for settings and actions. Drawn in the colour of the text beside them. |
+| `icons/sign/` | Line signs on a 24-unit grid (`left` and `right`: 12), stroke 2, for settings and actions. Drawn in the colour of the text beside them. |
 | `icons/art/` | Flat coloured pictures on a 32-unit grid, for things. Drawn as they are. |
 | `font/` | Roboto Flex and its licence. |
 
@@ -17,11 +17,16 @@ copy a page, a picture of a page, or any text from it.
 
 ### Font
 
-`font/RobotoFlex.ttf` is Roboto Flex 3.200, copyright The Roboto Flex
-Project Authors, <https://github.com/googlefonts/roboto-flex>. Licence: SIL Open
-Font License 1.1, in `font/OFL.txt`. The file is byte for byte the one nixpkgs
+`font/RobotoFlex.ttf` is Roboto Flex 3.200. Licence: SIL Open Font License 1.1, in
+`font/OFL.txt`, which says "Copyright 2011 The Roboto Flex Project Authors
+(https://github.com/googlefonts/roboto-flex)". The name table of the font itself
+says "Copyright 2017 The Roboto Flex Project Authors
+(https://github.com/TypeNetwork/Roboto-Flex)". The licence reserves no font name. The file is byte for byte the one nixpkgs
 packages as `roboto-flex` 3.200 (SHA-256 `a55c1e67…195825e`). "Roboto" is a
 trademark of Google.
+
+The files `RobotoFlex-400.ttf` to `RobotoFlex-650.ttf` are fixed weights cut from it
+by `font/instances.sh`, because GPUI ignores the weights inside a variable font.
 
 ### Icons
 

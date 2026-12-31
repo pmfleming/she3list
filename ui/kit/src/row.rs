@@ -1,9 +1,9 @@
 //! A row of the list, and the heading over a group of rows.
 
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Pixels, RenderOnce,
-    Rgba, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Toggled, Window,
-    canvas, div, point, px, relative,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, RenderOnce, Rgba,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Toggled, Window, canvas, div,
+    point, px, relative,
 };
 
 use crate::button::{Button, ButtonData, Place};
@@ -305,8 +305,16 @@ impl RenderOnce for Row {
             .child(div().flex().flex_none().gap(space::TIGHT).children(actions))
             .children(match chosen {
                 Chosen::No => None,
-                Chosen::Open => Some(chevron(true, px(16.), colours.accent_over)),
-                Chosen::Closed => Some(chevron(false, px(19.), colours.accent_over)),
+                Chosen::Open => Some(
+                    sign(Sign::Left, px(14.), colours.accent_over)
+                        .absolute()
+                        .right(px(16.)),
+                ),
+                Chosen::Closed => Some(
+                    sign(Sign::Right, px(14.), colours.accent_over)
+                        .absolute()
+                        .right(px(19.)),
+                ),
             })
             .children(data.work.map(|work| {
                 let line = div().absolute().left(px(24.)).right(px(24.)).bottom(px(5.));
@@ -347,33 +355,6 @@ fn gauge(level: f32, colours: &Palette) -> impl IntoElement + use<> {
                 .rounded_full()
                 .bg(colours.ink_soft),
         )
-}
-
-fn chevron(left: bool, right: Pixels, colour: Rgba) -> gpui::AnyElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, (), window, _| {
-            let mid = bounds.center();
-            let (near, far) = if left {
-                (px(2.5), px(-2.5))
-            } else {
-                (px(-2.5), px(2.5))
-            };
-            let mut path = PathBuilder::stroke(px(2.));
-            path.move_to(mid + point(near, px(-5.)));
-            path.line_to(mid + point(far, px(0.)));
-            path.line_to(mid + point(near, px(5.)));
-            if let Ok(path) = path.build() {
-                window.paint_path(path, colour);
-            }
-        },
-    )
-    .absolute()
-    .right(right)
-    .top((size::ROW - px(14.)) / 2.)
-    .w(px(10.))
-    .h(px(14.))
-    .into_any_element()
 }
 
 /// The line that runs while nobody knows how long it takes.

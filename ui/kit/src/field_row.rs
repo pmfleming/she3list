@@ -2,14 +2,14 @@
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, Rgba, SharedString, Styled as _, Transformation,
-    Window, div, percentage, px, svg,
+    ParentElement as _, PathBuilder, Pixels, RenderOnce, Rgba, SharedString, Styled as _, Window,
+    canvas, div, point, px,
 };
 
 use crate::icons::{Sign, sign};
 use crate::seam::{Id, Part, Reporter, Spot};
 use crate::theme::{TextStyled as _, palette};
-use crate::tokens::{Palette, motion, radius, size, space, text};
+use crate::tokens::{motion, radius, size, space, text};
 
 /// How a field stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -91,9 +91,7 @@ impl RenderOnce for FieldRow {
         let seat = match state {
             FieldState::Invalid => sign(Sign::Warn, size::SIGN, colours.error).into_any_element(),
             FieldState::Failed => sign(Sign::Failed, size::SIGN, colours.error).into_any_element(),
-            FieldState::Saving => {
-                turning_ring(("saving", id), size::SIGN_SMALL, colours.accent, colours)
-            }
+            FieldState::Saving => turning_ring(("saving", id), size::SIGN_SMALL, colours.accent),
             _ => sign(name_sign, size::SIGN, colours.ink_soft).into_any_element(),
         };
         let seat = div()
@@ -179,29 +177,59 @@ impl RenderOnce for FieldRow {
     }
 }
 
+/// The line through the sign of a field that does not apply.
 fn slash(colour: Rgba) -> impl IntoElement {
-    sign(Sign::Ban, size::SIGN_BUTTON, colour)
-        .absolute()
-        .left(px(2.))
-        .top(px(-2.))
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let mut path = PathBuilder::stroke(px(2.));
+            path.move_to(bounds.bottom_left());
+            path.line_to(bounds.top_right());
+            if let Ok(path) = path.build() {
+                window.paint_path(path, colour);
+            }
+        },
+    )
+    .absolute()
+    .left(px(4.))
+    .top_0()
+    .size(size::SIGN)
 }
 
 /// The ring that turns while something is on its way.
-pub(crate) fn turning_ring(
-    id: impl Into<ElementId>,
-    size: Pixels,
-    ink: Rgba,
-    _: &Palette,
-) -> AnyElement {
-    svg()
-        .path(Sign::Restart.path())
-        .size(size)
+pub(crate) fn turning_ring(id: impl Into<ElementId>, size: Pixels, ink: Rgba) -> AnyElement {
+    div()
         .flex_none()
-        .text_color(ink)
+        .size(size)
         .with_animation(
             id,
             Animation::new(motion::TURN).repeat().with_max_fps(30.),
-            |ring, turn| ring.with_transformation(Transformation::rotate(percentage(turn))),
+            move |ring, turn| {
+                ring.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| {
+                            let radius = bounds.size.width / 2. - px(1.);
+                            let mut path = PathBuilder::stroke(px(2.));
+                            // Three quarters of a circle.
+                            for step in 0..=36 {
+                                let part = turn + step as f32 / 48.;
+                                let (sin, cos) = (part * std::f32::consts::TAU).sin_cos();
+                                let at = bounds.center() + point(radius * cos, radius * sin);
+                                if step == 0 {
+                                    path.move_to(at);
+                                } else {
+                                    path.line_to(at);
+                                }
+                            }
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, ink);
+                            }
+                        },
+                    )
+                    .size_full(),
+                )
+            },
         )
         .into_any_element()
 }

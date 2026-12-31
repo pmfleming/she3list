@@ -128,6 +128,7 @@ impl RenderOnce for PageHead {
                     .text(spec)
                     .text_color(colours.ink)
                     .line_clamp(2)
+                    .text_ellipsis()
                     .child(self.name),
             )
             .children(self.state.map(|(state, tone)| {

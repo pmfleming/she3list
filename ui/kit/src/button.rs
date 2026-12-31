@@ -162,8 +162,14 @@ impl RenderOnce for Button {
                 .h(size::PRIMARY_HEIGHT)
                 .rounded_full()
                 .gap(px(14.)),
-            Place::Seat => shape.w(size::SEAT_WIDTH).h(size::SEAT_HEIGHT),
-            Place::Row => shape.w(size::ROW_ACTION_WIDTH).h(size::ROW_ACTION_HEIGHT),
+            Place::Seat => shape
+                .min_w(size::SEAT_WIDTH)
+                .h(size::SEAT_HEIGHT)
+                .px(px(5.)),
+            Place::Row => shape
+                .min_w(size::ROW_ACTION_WIDTH)
+                .h(size::ROW_ACTION_HEIGHT)
+                .px(px(5.)),
             Place::Head => shape
                 .h(size::SEARCH)
                 .pl(px(11.))
@@ -182,7 +188,7 @@ impl RenderOnce for Button {
         };
         let shape = shape
             .child(if data.busy {
-                crate::field_row::turning_ring(("busy", data.id), glyph - px(4.), ink, colours)
+                crate::field_row::turning_ring(("busy", data.id), glyph - px(4.), ink)
             } else {
                 sign(data.sign, glyph, ink).into_any_element()
             })
