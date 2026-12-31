@@ -124,7 +124,8 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
   Keep a number that goes up and compare it, instead of remembering "loaded".
 * **`without` is also the state of the first moments.** A test that waits for it waits for
   nothing; look at `detail`. A person is not told of a database that is only being opened.
-* **The start checks the whole file**, 0.3 s for 31 MB. Do not wait for it without a limit.
+* **The start checks the whole file**, and that takes longer the larger it is: the start of
+  `app` with 31 MB went from 0.23 to 0.3 s. Do not wait for it without a limit.
 * **`recover()` can take as long as copying the file.** Await it in the task of the
   request, never where the socket is read, and stop waiting when the daemon ends.
   `Err(Unavailable)` does not mean that nothing was replaced: look at `last_recovery`.
@@ -141,6 +142,10 @@ details; `app/src/persistence.rs`, `app/src/service/persistence.rs` and
 * **`default.nix`** needs `store/src`, `store/logic` and the three crates of the lens that
   hold the contracts in `members`, and their files in `files`. `app/default.nix` can be
   copied. A new file has to be in the index of git before Nix sees it.
+
+* **One measurement of memory says little.** The same build differs by 20 MB from start to
+  start. Take the median of several starts, with both builds side by side, and compare
+  `Anonymous` and not the resident size.
 
 ### Tests every daemon needs
 

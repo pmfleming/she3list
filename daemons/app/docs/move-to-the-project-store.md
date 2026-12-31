@@ -92,8 +92,26 @@ Old rows are deleted by the store, in small steps of its own.
 ## Memory and start
 
 Release builds, on the same made-up data: 1500 programs, 5,700 points for each of four
-applications. `tests/session/measure.rs` says how to repeat it. The figures are in
-MEASUREMENTS
+applications. `tests/session/measure.rs` says how to repeat it. All builds ran side by
+side; medians of nine starts, with the smallest and the largest. Memory is what the process
+has for itself (anonymous).
+
+| | Before | Now | Now, without `mimalloc` |
+|---|---|---|---|
+| Memory 3 s after the start, MB | 33 (25 to 50) | 60 (53 to 72) | 39 (30 to 69) |
+| Memory after 8 pages of history, MB | 71 (59 to 96) | 108 (96 to 120) | 69 (55 to 95) |
+| Processor time in 30 s without work | 80 to 90 ms | 60 ms | 70 to 80 ms |
+| Start until the first answer | 0.22 to 0.24 s | 0.28 to 0.32 s | 0.32 to 0.37 s |
+| One page of 1000 points | 0.22 to 0.26 s | 0.23 to 0.24 s | 0.24 to 0.26 s |
+| File | 45 MB | 31 MB | 31 MB |
+
+The times are medians of two rounds of seven starts on a quieter computer. The store
+checks the whole file before it opens it, which is probably why the start takes longer.
+
+**The memory allocator decides.** `store` turns on the feature `mimalloc` of `turso`, which
+replaces the allocator of the whole process and keeps freed memory. The third column is a
+build with that one line changed: as large as before within the spread. The 64 MiB cache
+for writing makes no difference here. Not measured: a daemon that has run for days.
 
 ## The question on the socket
 
