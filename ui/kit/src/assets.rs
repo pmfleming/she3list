@@ -46,5 +46,16 @@ pub(crate) fn load_font(cx: &App) -> Result<()> {
         font!("600"),
         font!("620"),
         font!("650"),
+        // The narrower and the wider letters, see `theme::TextStyled::stretch`.
+        font!("400-92"),
+        font!("400-84"),
+        font!("400-80"),
+        font!("400-76"),
+        font!("400-72"),
+        font!("620-106"),
+        font!("620-92"),
+        font!("620-84"),
+        font!("620-76"),
+        font!("620-70"),
     ])
 }

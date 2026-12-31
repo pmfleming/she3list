@@ -1,6 +1,6 @@
 //! The palette in use, and small helpers to draw with the tokens.
 
-use gpui::{App, FontWeight, Global, Rgba, Styled};
+use gpui::{App, FontWeight, Global, Pixels, Rgba, SharedString, Styled, TextRun, Window, font};
 
 use crate::tokens::{DARK, FAMILY, Palette, TextSpec};
 
@@ -38,5 +38,38 @@ pub trait TextStyled: Styled + Sized {
             .line_height(spec.line)
             .font_weight(FontWeight(spec.weight))
     }
+
+    /// Letters that are `width` percent as wide. Goes after [`Self::text`]. The
+    /// widths there are: for weight 400 92, 84, 80, 76 and 72; for weight 620 106,
+    /// 92, 84, 76 and 70.
+    fn stretch(self, width: u32) -> Self {
+        self.font_family(family(width))
+    }
 }
 impl<T: Styled> TextStyled for T {}
+
+/// The name under which the letters of one width are loaded: GPUI cannot be asked
+/// for a width, so each is a family of its own.
+fn family(width: u32) -> SharedString {
+    match width {
+        100 => FAMILY.into(),
+        width => format!("{FAMILY} {width}").into(),
+    }
+}
+
+/// How wide `text` is on one line in `spec`, with letters `width` percent wide.
+pub fn measure(text: &str, spec: TextSpec, width: u32, window: &Window) -> Pixels {
+    let mut font = font(family(width));
+    font.weight = FontWeight(spec.weight);
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: gpui::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text = SharedString::from(text.to_owned());
+    let line = window.text_system().shape_line(text, spec.size, &[run], None);
+    line.width()
+}
