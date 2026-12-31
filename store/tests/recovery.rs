@@ -213,7 +213,9 @@ async fn damage_at_run_time_is_judged_by_a_check() {
     faults.once(Fault::Damage);
     let error = add(&handle, "alpha", "two").await.unwrap_err();
     assert!(matches!(error, WriteError::Failed(_)), "{error:?}");
-    let handle = ready_again(&store).await;
+    // The one who is told of the damage is not told that the store is ready
+    // before the file has been checked.
+    let handle = ready(&store, "alpha").await;
     assert_eq!(bodies(&handle, "alpha").await, ["one"]);
     assert!(store.health().set_aside.is_empty(), "the file was sound");
     assert!(!root.path().join("she3list.recover").exists());
@@ -228,13 +230,10 @@ async fn damage_at_run_time_is_judged_by_a_check() {
             .is_some_and(|record| record.restored_from_ms.is_some())
     })
     .await;
-    assert_eq!(bodies(&ready_again(&store).await, "alpha").await, ["one"]);
-}
-
-async fn ready_again(store: &Store) -> store::Ready {
-    // The first look may still see the state from before the alarm.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    ready(store, "alpha").await
+    assert_eq!(
+        bodies(&ready(&store, "alpha").await, "alpha").await,
+        ["one"]
+    );
 }
 
 /// A process that keeps crying wolf gives up instead of stopping the others
@@ -245,20 +244,17 @@ async fn endless_false_alarms_end() {
     let faults = Faults::default();
     let store = Store::start(quick_config(root.path()).with_faults(&faults), alpha());
     faults.always(Fault::Damage);
-    for _ in 0..200 {
-        if store.health().detail.contains("does not confirm") {
-            break;
-        }
-        if let Ok(handle) = store.namespace("alpha").ready() {
-            let _ = add(&handle, "alpha", "x").await;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    // Three times the file is checked, found sound and opened again.
+    for alarm in 1..=4 {
+        let handle = ready(&store, "alpha").await;
+        let error = add(&handle, "alpha", "x").await.unwrap_err();
+        assert!(matches!(error, WriteError::Failed(_)), "{alarm}: {error:?}");
     }
-    assert!(
-        store.health().detail.contains("does not confirm"),
-        "{:?}",
-        store.health()
-    );
+    until("it gives up", || {
+        store.health().detail.contains("does not confirm")
+    })
+    .await;
+    assert!(store.namespace("alpha").ready().is_err());
     let other = start(root.path(), vec![notes("beta", Overflow::Refuse)]);
     add(&ready(&other, "beta").await, "beta", "unaffected")
         .await
@@ -464,11 +460,18 @@ async fn a_process_that_cannot_join_does_not_disturb_for_ever() {
     let second = Store::start(quick_config(root.path()).with_faults(&faults), beta());
     // When the first process closes the file, the second may be the one that
     // opens it alone; that attempt fails as well and disturbs nobody.
-    until("the file was checked at least once", || {
-        second.health().detail.contains("the engine panicked")
+    until("it gives up", || {
+        second.health().detail.contains("does not confirm")
     })
     .await;
-    let handle = ready_again(&first).await;
+    // Nobody raises an alarm any more. The first process takes the last one
+    // back when it has the file again.
+    let marker = root.path().join("she3list.recover");
+    until("the first has the file again", || {
+        !marker.exists() && first.health().open
+    })
+    .await;
+    let handle = ready(&first, "alpha").await;
     assert_eq!(bodies(&handle, "alpha").await, ["one"]);
     assert!(first.health().last_recovery.is_none());
     assert!(first.health().set_aside.is_empty());

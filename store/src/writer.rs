@@ -200,7 +200,14 @@ impl Writer {
         }
         let opened = session::open(config, &shared.layout, || shared.stopping());
         if opened.as_ref().is_err_and(|refused| refused.alarmed) {
-            self.suspected = session::identity(&shared.layout.main()).ok();
+            // Nobody raises an alarm before the last one has been dealt with.
+            let file = session::identity(&shared.layout.main()).ok();
+            self.false_alarms = if file.is_some() && file == self.suspected {
+                self.false_alarms + 1
+            } else {
+                0
+            };
+            self.suspected = file;
         }
         let mut opened = opened?;
         // The same file again means the check found nothing wrong with it.
@@ -229,10 +236,7 @@ impl Writer {
             inner.detail.clear();
         });
         let leave = self.serve(&connection, &live);
-        // Said before the database is taken away, so that nobody who is told
-        // that a namespace is ready finds it gone.
-        let (waiting, detail) = leave.explained();
-        shared.file_closed(waiting, detail);
+        self.announce(Some(&leave));
         shared.set_live(None);
         drop(connection);
         live.close();
@@ -244,6 +248,16 @@ impl Writer {
             }
         }
         Ok(leave)
+    }
+
+    /// Say that the database will be closed: before it is, so that nobody who is
+    /// told that a namespace is ready finds it gone, and before the caller whose
+    /// write failed hears of it, so that he can wait for the next one.
+    fn announce(&self, leave: Option<&Leave>) {
+        if let Some(leave) = leave {
+            let (waiting, detail) = leave.explained();
+            self.shared.file_closed(waiting, detail);
+        }
     }
 
     fn serve(&mut self, connection: &Connection, live: &Arc<Live>) -> Leave {
@@ -432,6 +446,7 @@ impl Writer {
                     return None;
                 }
                 let result = self.settled(index, &ended.end, changed);
+                self.announce(ended.leave.as_ref());
                 if let Some(reply) = reply {
                     let _ = reply.send(result.map(|()| Written {
                         rows_changed: changed,
@@ -705,6 +720,7 @@ impl Writer {
         } else {
             self.settled(index, &ended.end, changed)
         };
+        self.announce(ended.leave.as_ref());
         if let Some(granted) = granted {
             let error = result.clone().err().unwrap_or(WriteError::FileBusy);
             let _ = granted.send(Err(error));
