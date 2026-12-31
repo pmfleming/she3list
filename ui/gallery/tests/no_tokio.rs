@@ -53,6 +53,7 @@ fn no_crate_of_the_shell_has_tokio() {
         "gallery",
         "client",
         "client-gpui",
+        "audio-core",
         "media-core",
         "time-weather-core",
     ] {
@@ -74,7 +75,7 @@ fn no_crate_of_the_shell_has_tokio() {
 fn the_cores_stand_alone() {
     let mut cores = members("ui");
     cores.retain(|it| it.ends_with("-core"));
-    for known in ["kit-core", "media-core", "time-weather-core"] {
+    for known in ["kit-core", "audio-core", "media-core", "time-weather-core"] {
         assert!(cores.iter().any(|it| it == known), "{cores:?}");
     }
     for package in &cores {

@@ -12,6 +12,8 @@ let
   # Every crate below this folder, and where it is. ui/gallery/tests/no_tokio.rs keeps
   # tokio out of them.
   folders = {
+    audio = "panels/audio";
+    audio-core = "panels/audio/core";
     client = "client";
     client-gpui = "client-gpui";
     frame = "frame";

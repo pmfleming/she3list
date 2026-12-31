@@ -15,6 +15,7 @@ layer-shell windows on Hyprland.
 | `ui/sample` | A panel about made-up things, in each of the 22 states of the design's shared frame. |
 | `ui/panels/media` | The Media panel, the first real one: its `SPECS.md`, its state in `core` without GPUI, and its description to the frame. |
 | `ui/panels/time-weather` | The Time and weather panel, in the same three parts. It has the first charts and the first search that asks a daemon. |
+| `ui/panels/audio` | The Audio panel, in the same three parts. It has the level that is heard while it is moved, and a page that is one picture with several fields on it. |
 | `ui/shell` | The shell process, `she3list`: a bar on every monitor, and the panels. |
 | `ui/gallery` | Every component in every state with made-up data, the screenshot tests and the canaries. |
 | `ui/nested` | Tests against a real Hyprland that runs without a screen, cut off from the desktop. |
@@ -26,11 +27,11 @@ layer-shell windows on Hyprland.
    GPUI ─────────────────────────► frame ─────────► kit-core (decides)
     ▲                               │  ◄─────────      │ effects
     │        plain data             │    state         ▼
-   kit ◄────────────────────────────┘               the panel (sample, media, time-weather):
+   kit ◄────────────────────────────┘               the panel (sample, media, time-weather, audio):
     ▲                                               its words, its pictures
     └── design/ by build.rs                            │ what is wanted   ▲ news
                                                        ▼                  │
-                                                    media-core, time-weather-core (its record)
+                                                    media-core, time-weather-core, audio-core (its record)
                                                        │ asks             ▲ news
                                                        ▼                  │
                                                     a Source: made up, later a daemon
@@ -55,7 +56,7 @@ gallery ► kit, sample, the panels
   `$XDG_RUNTIME_DIR/she3list-<display>.lock` for as long as it lives; the system
   lets go of it whatever way the process ends. A second start says so and ends with
   status 3. `she3list toggle media`, `open media`, `close`, `status` and `quit` ask the
-  running one; the third panel is `time-weather`. One panel is open at a time.
+  running one; the other panels are `time-weather` and `audio`. One panel is open at a time.
   `status` never tells what was typed.
 - **No panel is connected to its daemon yet.** What it takes is there, see "Talking to a
   daemon". `ui/shell/src/daemons.rs` says where the connections go.
@@ -195,15 +196,16 @@ nix run .#gallery -- frame      # shows one; stop it with Ctrl+C
 
 The window lets keys and presses through. With `SHE3LIST_KEYBOARD=take` it takes
 the keyboard, and Escape or a press outside closes it. The scenes called `state-…`
-are the sample panel, `state-media-…` the Media panel and `state-time-…` Time and weather;
-with the keyboard they can be used, not only looked at. `charts` and `picker` have what
-that panel brought to the kit.
+are the sample panel, `state-media-…` the Media panel, `state-time-…` Time and weather
+and `state-audio-…` Audio; with the keyboard they can be used, not only looked at. `charts`
+and `picker` have what Time and weather brought to the kit, `fans`, `seats` and `doubts` what
+Audio did.
 
 ## Tests
 
 ```sh
 # Everything without a compositor:
-./dev cargo test -p client -p client-gpui -p frame -p gallery \
+./dev cargo test -p audio -p audio-core -p client -p client-gpui -p frame -p gallery \
     -p kit -p kit-core -p media -p media-core -p platform -p sample -p shell \
     -p time-weather -p time-weather-core
 ./dev cargo build -p gallery --bins --examples
@@ -240,17 +242,18 @@ The flake builds the dependencies by themselves and keeps them. The first
   `SHE3LIST_REFERENCE=folder ./dev cargo test -p gallery --test reference -- --nocapture`
   prints how much of each state differs and draws where, into that folder. For the
   Media panel the variable is `SHE3LIST_REFERENCE_MEDIA`, for Time and weather
-  `SHE3LIST_REFERENCE_TIME`. Without the variable it says that it was skipped. Keep the folder outside the repository.
+  `SHE3LIST_REFERENCE_TIME`, for Audio `SHE3LIST_REFERENCE_AUDIO`. Without the variable it says that it was skipped. Keep the folder outside the repository.
 - **Nested tests** use the host's Hyprland binary inside a sandbox with its own
   D-Bus, `/tmp`, processes and network. `ui/nested/run panel text` runs only those
   two, `STAND=path` tests another build of the stand and `SHE3LIST=path` one of the
-  shell. `shell`, `media`, `time-weather`, `once` and `shell-looks` test the shell itself. The driver that types refuses to run
+  shell. `shell`, `media`, `time-weather`, `audio`, `once` and `shell-looks` test the shell itself. The driver that types refuses to run
   outside the sandbox.
 
 ## A new panel
 
 `ui/panels/media` is the pattern, and `ui/panels/time-weather` shows it with a search that asks
-the daemon, a page that is one picture, and time that is worked out. In this order:
+the daemon, a page that is one picture, and time that is worked out. `ui/panels/audio` has values that
+are asked for while the hand still moves them. In this order:
 
 1. **`SPECS.md`**: every state, row, control and key; for each thing it shows or asks
    for, which message of the daemon has it, by name, or that none has; how anything is
@@ -291,7 +294,17 @@ What to know about the engine before you begin:
   the daemon decides must be put there with `Act::Put` (`Media::truth`).
 - A field whose value is not a draft but a request has `acts: true`.
 - What a panel answers to an effect that waits for no answer comes after everything
-  else. Do not compute it from what may have changed by then.
+  else. Do not compute it from what may have changed by then. A press on a button closes an
+  open field first, so its `Discarded` comes before the `Command` and is answered after it.
+  `Audio` answers with one `Act::Put`, which comes back as `Effect::Changed` when the rest is
+  done, and brings the drawing up to date only then.
+- `Act::Follow` adds and removes no field either, and does not change which are off. If the
+  record does that, `Act::Go(Goto::State(state))` draws the state anew; a field that is open
+  and still there stays open.
+- A gesture remembers its field by its place in the list. Fields that can come and go
+  while the hand is on another one have to stand after it.
+- The number of a level, a command that says why it sleeps, and the switch over the list
+  stand in different places and must agree. Ask the core for all of them, once.
 - A panel is not told of what is typed while there are no rows. Look at
   `Engine::search` when a drawing is shown (`Effect::IsShown`).
 - When the record chooses another row by itself, send `Act::Keep` with it, or the
@@ -299,6 +312,9 @@ What to know about the engine before you begin:
 - A command at a row (`Place::Row`) is seen and works only while the marker is on that row.
   A button that every row has, such as the plus of a found place, is a command of the bar
   with a look that hides it there (`CommandLook`).
+- `Block::Stage` is a page that is one picture with several fields on it, each with its place.
+  `Looks::scene` draws what lies under them, buttons included. It gets smaller as a whole on a
+  low screen; what the hand reports has to be measured against the size it was drawn for.
 - In the narrow list the letter of a command of the page first opens the page and names
   the command. Only the second press does it.
 - Escape and Tab in an open field both end it with `Discarded`. A panel cannot tell them
@@ -310,6 +326,11 @@ What to know about the engine before you begin:
 - A panel hears nothing of the page being folded, the marker moving, or being opened
   again. The frame tells the first two with `Looks::seen`, the shell the last by the
   function in `panels.rs`.
+
+A level that is asked for while it moves needs four things, all of them in `audio-core`'s
+`hand.rs`: what was there before, so that Escape can bring it back; at most one request on
+its way, and the last value after its answer; deafness to what the daemon tells meanwhile; and
+a value of its own for "nobody knows", which is never 0.
 
 ## Charts
 
@@ -379,19 +400,24 @@ These have no test, so look at them when GPUI moves:
 
 ## Decided for every panel
 
-The owner decided these on 31 December 2026. They are not built unless a line says so.
+The owner decided these on 31 December 2026. A line says where they are built already.
 The full list is in `docs/decisions.md`.
 
 - **A daemon that goes away:** the panel keeps its last data for about a second and
-  only then says that the data is not available, so a quick restart is not seen.
+  only then says that the data is not available, so a quick restart is not seen. Audio does
+  this (`LOST` in its core).
 - **Escape** in a panel's list closes the panel.
-- **A warning** has an amber ground and words in their normal colour.
-- **A long title** is cut after two lines; a tip shows it whole.
+- **A warning** has an amber ground and words in their normal colour. That is what a
+  panel gets; Audio does. Media and Time and weather still ask for amber words with
+  `Looks::amber`, which can go then.
+- **A long title** is cut after two lines; a tip shows it whole. A panel gets
+  this with `Looks::brief`; Audio does. A tip has as many lines as it needs.
 - **A low screen:** a panel's picture gets smaller so that its controls stay in sight.
-  Time and weather does this; Media has to.
+  Time and weather and Audio do this; Media has to.
 - **Dark only** for version 1. A light set of colours can follow; the colours are tokens.
 - **Shortcuts:** Super I opens the Tray, Super O Audio, Super F1 Messages, Super comma
-  goes to a pop-up.
+  goes to a pop-up. The shell offers `she3list:audio`, and the nested tests bind it to Super
+  O; the line in the desktop's own configuration comes with the change to the new shell.
 - **A database that cannot be opened:** the shell tells the person and offers to restore
   the last snapshot, to start empty, or to wait.
 
@@ -404,6 +430,8 @@ The full list is in `docs/decisions.md`.
 | The fans' curve | `ui/sample/src/vents.rs` still draws it by itself. It could be made with `kit::chart`. |
 | The Media panel's daemon | It has a made-up one. `ui/panels/media/SPECS.md` says which message becomes what, and what `bar-daemon` lacks. |
 | The daemon of Time and weather | Made up too. Its `SPECS.md` has what `bar-daemon` and `bar-location-daemon` lack: the next change of a clock, the offset of a found place, readings that can be missing, errors that can be told apart. |
+| The daemon of Audio | Made up too. `bar-daemon` knows the output and the microphone in use, two mutes and steps of the output's level. Its `SPECS.md` lists the rest: all devices, exact levels, programs, and codes for errors. |
+| The mixer and the Bluetooth panel | Audio has a button for each. `audio::Source::open` says that nobody can open them yet. |
 | Settings of panels | Nobody keeps them. Media forgets "Show short sounds" when the shell ends. |
 | Toasts on the screen | The kit draws one (`kit/src/toast.rs`). No window shows it yet. |
 | The log of all panels | A panel asks for it with `FrameEvent::OpenLog`; the shell only writes that down. |
@@ -464,8 +492,8 @@ and `flake.lock` record what was built.
 ```sh
 nix flake update                   # the newest Rust overlay, Hyprland tools, Mesa
 ./dev cargo update                 # the newest versions the requirements allow
-./dev cargo test --no-fail-fast -p client -p client-gpui -p frame -p gallery \
-    -p kit -p kit-core -p media -p media-core -p platform -p sample -p shell \
+./dev cargo test --no-fail-fast -p audio -p audio-core -p client -p client-gpui \
+    -p frame -p gallery -p kit -p kit-core -p media -p media-core -p platform -p sample -p shell \
     -p time-weather -p time-weather-core
 ./dev cargo build -p gallery --bins --examples
 ./dev cargo build -p shell

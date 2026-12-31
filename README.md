@@ -49,8 +49,8 @@ nix develop -c cargo test --locked -p app-api           # or clip-api
 nix develop -c cargo test --profile store --locked -p store -p store-logic -p store-stress
 
 # User interface
-./dev cargo test --locked -p client -p client-gpui -p frame -p gallery \
-    -p kit -p kit-core -p media -p media-core -p platform -p sample -p shell \
+./dev cargo test --locked -p audio -p audio-core -p client -p client-gpui -p frame \
+    -p gallery -p kit -p kit-core -p media -p media-core -p platform -p sample -p shell \
     -p time-weather -p time-weather-core
 ./dev cargo build --locked -p gallery --bins --examples
 ./dev cargo build --locked -p shell
