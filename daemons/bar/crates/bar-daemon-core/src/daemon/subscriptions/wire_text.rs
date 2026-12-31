@@ -845,9 +845,11 @@ async fn subscriptions(lines: &mut Lines) {
         }
     };
     push("full", peer.events().await);
-    let mut empty = BarSnapshot::default();
-    // Equal state is not published again.
-    empty.theme = crate::theme::scheme(material_colors::color::Argb::from_u32(0xff008577), false);
+    let empty = BarSnapshot {
+        // Equal state is not published again.
+        theme: crate::theme::scheme(material_colors::color::Argb::from_u32(0xff008577), false),
+        ..Default::default()
+    };
     publish(&state, empty).await;
     push("empty", peer.events().await);
 
