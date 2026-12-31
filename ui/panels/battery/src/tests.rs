@@ -23,6 +23,7 @@ use kit::tokens::DARK;
 use kit_core::core::engine::Focus;
 use kit_core::core::field::{Control, Value};
 use kit_core::core::ids::{FieldId, Label, RowId, StateId};
+use kit_core::core::input::Act;
 use kit_core::core::view::{Chord, View};
 use kit_core::desk::words::{Texts as _, letters, sentence};
 
@@ -603,6 +604,36 @@ fn a_countdown_is_cancelled_from_everywhere_with_the_same_key() {
                 assert!(!desk.says().starts_with("Hibernating"), "{}", desk.says());
             }
         }
+    }
+}
+
+/// `battery.count.cancel`, for a panel that opens by itself when the countdown begins: at
+/// the row that hibernates, without anybody having pressed a key.
+#[test]
+fn a_panel_that_opens_for_a_countdown_cancels_it_from_where_it_stands() {
+    for narrow in [false, true] {
+        let mut desk = Desk::open();
+        desk.change(|it| {
+            it.battery().percent = 4;
+            it.count(400, 60);
+        });
+        let view = desk.view.clone();
+        (desk.app).update(|cx| {
+            view.update(cx, |view, cx| {
+                crate::opened(view, cx);
+                view.act(Act::Fold(narrow), cx);
+                view.choose(row_id(Row::Rest(Rest::Hibernate)), cx);
+            });
+        });
+        desk.app.run_until_parked();
+        assert_eq!(desk.place().0, Row::Rest(Rest::Hibernate));
+        assert_eq!(desk.is_folded(), narrow);
+        assert!(desk.says().starts_with("Hibernating in"), "{}", desk.says());
+        desk.asked();
+        desk.keys("alt-c");
+        assert_eq!(desk.asked(), [Want::Spare], "{narrow}");
+        desk.wait(400);
+        assert!(!desk.says().starts_with("Hibernating"), "{}", desk.says());
     }
 }
 

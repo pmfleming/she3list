@@ -207,11 +207,13 @@ battery:
 
 A number is moved with ↑ ↓ (Shift: five), typed, or dragged on the battery. A press on
 the number itself opens it for typing. The hand that goes far to the side puts the old
-value back. Only Enter and letting go save: Escape and Tab both drop what is in the hand,
-because the engine tells a panel the same for the two. A number that cannot be stays in the
-hand after Enter, and the line says why. So does one for which an earlier one is still being
-saved. The battery is drawn with the number in the hand; what is in force and what
-is foretold wait until it is saved.
+value back. Only Enter and letting go save today: Escape and Tab both drop what is in the
+hand, because the engine tells a panel the same for the two. It is decided that Tab and Shift
+Tab save it and go on (section 5), but that is not yet built. A number that cannot be stays
+in the hand after Enter, and the line says why. So does one for which an earlier one is still
+being saved, and one that is entered while the service is away for a moment. The battery is
+drawn with the number in the hand; what is in force and what is foretold wait until it is
+saved.
 
 **Energy by app.** The sum with an estimate of how sure it is, since the last charge or
 of seven days; four applications and "Other". ↑ ↓ read one by one, also those inside
@@ -470,33 +472,64 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `chart.ahead.apart` | No two signs of what comes touch. | D P |
 | `chart.bars.clear` | No bar touches an upright line that crosses its height. | D P |
 
-## 5. Questions for the owner
+## 5. What the owner decided
 
-1. **What is "off" for a level?** The design has one switch for it. The daemon can only stop
-   telling and stop switching, so it forgets the mode the level had. Should the daemon keep
-   it (`warning_enabled`)? The panel is built as if it did.
-2. **Which mode comes back when the charge is normal again?** The page has "You: Performance"
-   for the time before a level. The daemon does not tell it.
-3. **How old may a reading be?** The design shows one of nine minutes. The panel calls it old
-   after three. The daemon does not tell when it read, so today none would ever look old.
-4. **Is one point every 15 minutes enough?** The design was drawn with a denser curve. Six
-   hours have 24 points, and a charge of twenty minutes has one or two.
-5. **Should the way ahead be the daemon's or the panel's?** The daemon foretells one end. The
-   levels on the way are worked out from it, straight on. A charge slows down near 100%, so
-   the last part of a full charge takes longer than shown.
-6. **Is ±60 W the right measure?** Above 60 W it becomes ±120 W, so the same bar can mean
-   twice as much a day later.
-7. **Should a press on the limits while they are off switch them on?** The design lets them be
-   moved and says "protection is off". They are saved, and nothing else happens.
-8. **May the panel tell an application's reason for blocking sleep?** It is a sentence of that
-   application and can hold what is being played or edited.
-9. **Two packs: calibrate one, or both?** The design acts on the chosen one, and names it in
-   the button.
-10. **What shows a countdown while the panel is closed?** The design says nothing. Only the
-    daemon's notice would.
-11. **Which keys act at once in the narrow list?** The design's open list (`marks.js`, "Quieter,
-    louder and mute act at once …") asks this about Audio; here Alt O, P, C and A first open
-    the page and name the command, and Alt B, L, U and H act at once.
-12. **Is a countdown a warning too?** A warning has words in their normal colour. The words of
-    a countdown in the line at the bottom are amber, in every panel, as the design has them,
-    and so are "Blocked", "Held" and "Limited" at the end of a row, which have no ground.
+These were questions. The owner answered them on 31 December 2026; the answer is in quotes.
+What is still to be built is said with each one, and where.
+
+1. **What is "off" for a level?** "Remember it." A level that is off keeps its number and its
+   mode. The panel is built so. **Daemon:** a switch for each level, `warning_enabled` and
+   `critical_enabled`; today it can only stop telling and stop switching, and forgets the
+   mode.
+2. **Which mode comes back when the charge is normal again?** "The mode I picked last." The
+   page has it as "You: Performance". The panel is built so. **Daemon:** it has to remember
+   that mode, also over a restart, and tell it (`Modes::picked`). Until it does, all that can be
+   told is the mode in force: above the levels that is the picked one, but at a level "You:"
+   then names the mode that the level has switched on.
+3. **How old may a reading be?** "Three minutes." The panel is built so: from then on it says
+   how old the reading is and foretells nothing. **Daemon:** it has to tell when it read, and at
+   least once a minute; until then no reading looks old.
+4. **How many points has the history?** "Dense for today, thin for the week." The panel takes
+   a point each minute of the last day and one each quarter of an hour before that, and thins
+   what is more (section 3). **Daemon:** it has to keep them so; today it has only the latter.
+   ← → walk from point to point, so with them a step is a minute.
+5. **Is the way ahead the daemon's or the panel's?** "The daemon, as a curve." The panel draws
+   the points that it is told and puts the levels on them. With none told the way is straight.
+   **Daemon:** `forecast.points`, as section 2 has it.
+6. **What is the measure of the flow?** "Fixed by the charger and battery." The axis ends at the
+   strongest flow there ever was, rounded up to full tens of watts, the same in every range.
+   With none told it ends at ±60 W. **Daemon:** it has to keep that flow for good and tell it,
+   `power_max_watts`.
+7. **Does a press on the limits while they are off switch them on?** "No, only save them." The
+   panel is built so.
+8. **May the panel tell an application's reason for blocking sleep?** "show it & keep it". It
+   is on the page of *Suspend* and *Hibernate*, and may be kept with the messages of the panel
+   like anything else that it says. The panel is built so; the messages are in memory, the last
+   100, and gone with the shell. Whether a log on a disk may have it is **not decided**, and the
+   panel writes none.
+9. **Two packs: calibrate one, or both?** "The chosen pack." The panel is built so, and names it
+   in the button.
+10. **What shows a countdown while the panel is closed?** "The bar, and the panel opens." The
+    bar shows it, and the panel opens by itself at the row where Alt C cancels, without taking
+    the keyboard. The panel is ready for that: opened at *Hibernate* or at any other row, as a
+    list or with its page, it counts in its line and Alt C cancels. **Bar:** the countdown.
+    **Shell:** three things.
+    - A way to open a panel at a row: `battery::opened`, and then the row (`PanelView::choose`).
+      `Panels::open` knows only which panel.
+    - A way to open it without the keyboard: today that is one setting for all panels
+      (`KeyboardPermit`), not one for each time.
+    - A way for Alt C to get there. A window without the keyboard hears no key until somebody
+      presses it with the pointer, so while it counts the compositor has to hand Alt C to the
+      shell, or the owner has to press Stop.
+11. **Which keys act at once in the narrow list?** "As built." Alt B, L, U and H act at once;
+    Alt O, P, C and A first open the page and name the command, but Alt C cancels a countdown
+    at once.
+12. **Are the words of a countdown amber?** "Normal words, amber sign." Words are never
+    coloured. A small amber sign stands before a countdown and before "Blocked", "Held" and
+    "Limited" at the end of a row. **Kit:** not built. It changes the pictures of every panel,
+    so it is done once for all of them. Until then these words are amber here.
+
+One more answer was given for every panel. **What do Tab and Shift Tab do with what is in the
+hand?** "Tab keeps it and moves on": they save it and go to the next field, and only Escape puts
+the old value back. **Engine** (`ui/kit-core`): not built. Today they drop it here, see the
+numbers of *Levels* in section 1.

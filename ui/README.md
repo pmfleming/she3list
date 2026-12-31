@@ -454,7 +454,7 @@ The full list is in `docs/decisions.md`.
 | The fans' curve | `ui/sample/src/vents.rs` still draws it by itself. It could be made with `kit::chart`. |
 | The Media panel's daemon | It has a made-up one. `ui/panels/media/SPECS.md` says which message becomes what, and what `bar-daemon` lacks. |
 | The daemon of Time and weather | Made up too. Its `SPECS.md` has what `bar-daemon` and `bar-location-daemon` lack: the next change of a clock, the offset of a found place, readings that can be missing, errors that can be told apart. |
-| Battery's daemon | Made up too. Its `SPECS.md` marks the eight things the daemons lack. `bar-daemon`: whether there is no battery or it could not be read, when it was read, reading again, the mode that was picked, one switch for a level, that sleeping waits for a password, and which way the flow went at a point of the history. `app-daemon`: that the energy is still being added up. |
+| Battery's daemon | Made up too. Its `SPECS.md` marks what the daemons lack. `bar-daemon`: whether there is no battery or it could not be read, when it was read, reading again, the mode that was picked, one switch for a level, that sleeping waits for a password, which way the flow went at a point of the history, a point each minute of the last day, the strongest flow there ever was, and the way that the charge will go. `app-daemon`: that the energy is still being added up. |
 | Settings of panels | Nobody keeps them. Media forgets "Show short sounds" when the shell ends. |
 | Toasts on the screen | The kit draws one (`kit/src/toast.rs`). No window shows it yet. |
 | The log of all panels | A panel asks for it with `FrameEvent::OpenLog`; the shell only writes that down. |
