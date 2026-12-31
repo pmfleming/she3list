@@ -497,3 +497,72 @@ async fn an_interrupted_recovery_is_finished_and_reported() {
         }
     }
 }
+
+/// A snapshot is of one moment, although transactions are committed and the log
+/// is emptied while it is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_snapshot_is_of_one_moment() {
+    let root = tempfile::tempdir().unwrap();
+    let tables = "CREATE TABLE pair__first(id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;
+                  CREATE TABLE pair__second(id INTEGER PRIMARY KEY, body TEXT NOT NULL) STRICT;";
+    let mut pair = store::Registration::new("pair", "pair", Overflow::Refuse).migration(tables);
+    for table in ["pair__first", "pair__second"] {
+        pair = pair.limit(store::TableLimit::RefuseBeyond {
+            table,
+            max_rows: 100_000,
+        });
+    }
+    let mut config = config(root.path());
+    config.snapshots_kept = 100;
+    let store = Store::start(config, vec![pair]);
+    let handle = ready(&store, "pair").await;
+    let both = |count: usize| -> Vec<store::Statement> {
+        let text = "x".repeat(3000);
+        ["pair__first", "pair__second"]
+            .iter()
+            .flat_map(|table| {
+                let insert = format!("INSERT INTO {table}(body) VALUES (?1)");
+                std::iter::repeat_n(sql!(insert, text.clone()), count)
+            })
+            .collect()
+    };
+    handle.write(both(1500)).await.unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writing = tokio::spawn({
+        let (stop, handle, one) = (stop.clone(), handle.clone(), both(20));
+        async move {
+            let mut count = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                handle.write(one.clone()).await.unwrap();
+                count += 1;
+            }
+            count
+        }
+    });
+    for _ in 0..12 {
+        store.snapshot().await.result.unwrap();
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(writing.await.unwrap() > 20);
+    assert!(store.shutdown(SOON).await);
+    let taken = snapshots(root.path(), "pair");
+    assert_eq!(taken.len(), 12);
+    for path in taken {
+        let counts = counts(&path, ["pair__first", "pair__second"]);
+        assert_eq!(counts[0], counts[1], "{}", path.display());
+    }
+}
+
+/// How many rows the tables of a finished snapshot have, by the bare engine.
+fn counts(path: &std::path::Path, tables: [&str; 2]) -> [i64; 2] {
+    use turso::core::{Database, OpenOptions, SqliteDialect, UnixIO};
+    let options = OpenOptions::new(std::sync::Arc::new(SqliteDialect));
+    let io = std::sync::Arc::new(UnixIO::new().unwrap());
+    let database = Database::open(io, path.to_str().unwrap(), options).unwrap();
+    let connection = database.connect().unwrap();
+    tables.map(|table| {
+        let count = connection.prepare(format!("SELECT count(*) FROM {table}"));
+        let rows = count.unwrap().run_collect_rows().unwrap();
+        rows[0][0].as_int().unwrap()
+    })
+}

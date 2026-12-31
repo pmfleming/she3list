@@ -386,7 +386,8 @@ impl Writer {
         if let Some(leave) = self.maintain(connection, turns::relieve) {
             return Some(leave);
         }
-        if let (Some(name), Some(lock)) = (self.shared.layout.only, &self.upkeep[0].ownership)
+        let owned = self.upkeep.first().and_then(|own| own.ownership.as_ref());
+        if let (Some(name), Some(lock)) = (self.shared.layout.only, owned)
             && !lock.is_at(&self.shared.layout.ownership(name))
         {
             let reason = "the owner's lock file was deleted or replaced";

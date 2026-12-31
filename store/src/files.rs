@@ -63,8 +63,7 @@ impl Layout {
     pub(crate) fn turn(&self) -> PathBuf {
         self.named("write.lock")
     }
-    /// Shared by readers, exclusive for whoever empties the log. Shared file
-    /// only.
+    /// Shared by readers, exclusive for whoever empties the log.
     pub(crate) fn readers(&self) -> PathBuf {
         self.named("read.lock")
     }

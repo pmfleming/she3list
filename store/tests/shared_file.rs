@@ -246,3 +246,25 @@ async fn processes_with_different_engines_do_not_share_the_file() {
     copies.retain(|path| path.to_string_lossy().contains("before-turso"));
     assert_eq!(copies.len(), 1);
 }
+
+/// A process without a namespace of its own keeps the file open and reads.
+#[tokio::test]
+async fn a_process_that_only_reads_stays() {
+    let root = tempfile::tempdir().unwrap();
+    let owner = start(root.path(), alpha());
+    let handle = ready(&owner, "alpha").await;
+    let guest = start(root.path(), Vec::new());
+    until("it is open", || guest.health().open).await;
+    let reader = guest.reader(ReadOnly {
+        name: "alpha",
+        identity: "alpha",
+        versions: 1..=1,
+    });
+    for count in 1..=20 {
+        add(&handle, "alpha", &count.to_string()).await.unwrap();
+        let rows = reader.query(sql!("SELECT count(*) FROM alpha__notes"));
+        assert_eq!(rows.await.unwrap()[0].integer(0), Some(count));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(guest.health().open, "{:?}", guest.health());
+    }
+}

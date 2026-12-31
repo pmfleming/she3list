@@ -12,9 +12,11 @@
 //!
 //! Whoever needs both takes the write turn first.
 //!
-//! A namespace that has a file to itself needs neither. One process has that
-//! file open, one thread of it writes, and Turso runs in its normal mode, whose
-//! locks between the connections of one process are in memory and end with it.
+//! A namespace that has a file to itself needs no write turn: one process has
+//! that file open, and one thread of it writes. The read lock is needed there as
+//! well, because of the snapshots. `VACUUM INTO` reads without a read
+//! transaction (0.8.4), so the engine does not know that somebody needs the log,
+//! and if it is emptied meanwhile, the snapshot is of several moments at once.
 use crate::{
     engine::{self, Connection},
     error::EngineError,
@@ -113,22 +115,22 @@ pub(crate) fn relieve(
     Ok(())
 }
 
-/// Keep checkpoints away while reading. In a file of its own the engine does.
-pub(crate) fn reading(layout: &Layout, limit: Duration) -> Result<Option<Lock>, EngineError> {
-    if layout.only.is_some() {
-        return Ok(None);
-    }
-    let lock = Lock::shared_within(&layout.readers(), limit)?;
-    lock.ok_or(EngineError::Busy).map(Some)
+/// Keep checkpoints away while reading.
+pub(crate) fn reading(layout: &Layout, limit: Duration) -> Result<Lock, EngineError> {
+    Lock::shared_within(&layout.readers(), limit)?.ok_or(EngineError::Busy)
 }
 
-/// How long to wait for a pause in the reading before the log is emptied.
-/// `None`: it may grow on.
-fn patience(layout: &Layout, limit: Duration) -> Option<Duration> {
-    match emptying(files::length(&layout.log())) {
-        Emptying::Leave => None,
-        Emptying::IfQuiet => Some(Duration::from_millis(20)),
-        Emptying::Wait | Emptying::CloseEverywhere => Some(limit),
+/// Empty the log if it has grown and there is a pause in the reading. The longer
+/// it is, the longer this waits for one.
+fn shorten(connection: &Connection, layout: &Layout, limit: Duration) -> Result<(), EngineError> {
+    let patience = match emptying(files::length(&layout.log())) {
+        Emptying::Leave => return Ok(()),
+        Emptying::IfQuiet => Duration::from_millis(20),
+        Emptying::Wait | Emptying::CloseEverywhere => limit,
+    };
+    match Lock::exclusive_within(&layout.readers(), patience, || false)? {
+        Some(_alone) => engine::empty_log(connection),
+        None => Ok(()),
     }
 }
 
@@ -139,12 +141,11 @@ pub(crate) fn tidy(
     layout: &Layout,
     limit: Duration,
 ) -> Result<(), EngineError> {
-    let Some(limit_alone) = patience(layout, limit) else {
+    if emptying(files::length(&layout.log())) == Emptying::Leave {
         return Ok(());
-    };
+    }
     if layout.only.is_some() {
-        connection.set_busy_timeout(limit_alone);
-        return engine::empty_log(connection);
+        return shorten(connection, layout, limit);
     }
     let (turn, unfinished) = match WriteTurn::take(layout, limit) {
         Err(EngineError::Busy) => return Ok(()),
@@ -154,12 +155,8 @@ pub(crate) fn tidy(
         // The next writer cleans up, and that empties the log as well.
         return Ok(());
     }
-    // Asked again: somebody else may have done it in the meantime.
-    if let Some(patience) = patience(layout, limit)
-        && let Some(_alone) = Lock::exclusive_within(&layout.readers(), patience, || false)?
-    {
-        engine::empty_log(connection)?;
-    }
+    // This looks again: somebody else may have done it in the meantime.
+    shorten(connection, layout, limit)?;
     turn.finish();
     Ok(())
 }
