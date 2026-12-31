@@ -203,12 +203,12 @@ shelllist_daemon_core::declare_api! {
     reply: Reply;
     TogglePanel {
         name: "notifications.togglePanel", params: NoParams, result: Operation, handler: toggle_panel,
-        reply: Reply::Operation, response_key: "", example: NoParams,
+        reply: Reply::Operation, whole_body: true, example: NoParams,
         registry: json!({"params": {}, "result": "operation"}),
     }
     ToggleDnd {
         name: "notifications.toggleDnd", params: NoParams, result: Operation, handler: toggle_dnd,
-        reply: Reply::Operation, response_key: "", example: NoParams,
+        reply: Reply::Operation, whole_body: true, example: NoParams,
         registry: json!({"params": {}, "result": "operation"}),
     }
     SetDnd {
@@ -249,7 +249,7 @@ shelllist_daemon_core::declare_api! {
     }
     Delete {
         name: "notifications.delete", params: DeleteRequest, result: Deletion, handler: delete,
-        reply: Reply::Deletion, response_key: "",
+        reply: Reply::Deletion, whole_body: true,
         example: DeleteRequest { token: "confirmation-token".into(), cancel: false },
         registry: json!({
             "params": {"token": "confirmation-token", "cancel": false},
@@ -291,7 +291,7 @@ shelllist_daemon_core::declare_api! {
     }
     Dismiss {
         name: "notifications.dismiss", params: NotificationRequest, result: Operation, handler: dismiss,
-        reply: Reply::Operation, response_key: "", example: NotificationRequest { id: 1 },
+        reply: Reply::Operation, whole_body: true, example: NotificationRequest { id: 1 },
         registry: json!({"params": {"id": 1}, "result": "operation"}),
     }
     SnoozeSharing {
@@ -337,23 +337,23 @@ shelllist_daemon_core::declare_api! {
     }
     Clear {
         name: "notifications.clear", params: NoParams, result: Operation, handler: clear,
-        reply: Reply::Operation, response_key: "", example: NoParams,
+        reply: Reply::Operation, whole_body: true, example: NoParams,
         registry: json!({"params": {}, "result": "operation"}),
     }
     ClearGroup {
         name: "notifications.clearGroup", params: GroupRequest, result: Operation, handler: clear_group,
-        reply: Reply::Operation, response_key: "", example: GroupRequest { group_key: "calendar".into() },
+        reply: Reply::Operation, whole_body: true, example: GroupRequest { group_key: "calendar".into() },
         registry: json!({"params": {"group_key": "calendar"}, "result": "operation"}),
     }
     Snooze {
         name: "notifications.snooze", params: SnoozeRequest, result: Operation, handler: snooze,
-        reply: Reply::Operation, response_key: "",
+        reply: Reply::Operation, whole_body: true,
         example: SnoozeRequest { id: 1, until_unix_ms: EXAMPLE_TIME },
         registry: json!({"params": {"id": 1, "until_unix_ms": EXAMPLE_TIME}, "result": "operation"}),
     }
     InvokeAction {
         name: "notifications.invokeAction", params: ActionRequest, result: Operation, handler: invoke_action,
-        reply: Reply::Operation, response_key: "",
+        reply: Reply::Operation, whole_body: true,
         example: ActionRequest { id: 1, action_key: "default".into(), activation_token: None },
         registry: json!({
             "params": {"id": 1, "action_key": "default", "activation_token": null},
@@ -363,7 +363,7 @@ shelllist_daemon_core::declare_api! {
     // For a notification with the action `inline-reply`.
     SendReply {
         name: "notifications.reply", params: ReplyRequest, result: Operation, handler: reply,
-        reply: Reply::Operation, response_key: "",
+        reply: Reply::Operation, whole_body: true,
         example: ReplyRequest { id: 1, text: "Reply".into() },
         registry: json!({"params": {"id": 1, "text": "Reply"}, "result": "operation"}),
     }

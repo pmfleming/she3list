@@ -250,22 +250,22 @@ shelllist_daemon_core::declare_api! {
     reply: Reply;
     Lock {
         name: "powerSleep.lock", params: NoParams, result: Accepted, handler: lock,
-        reply: Reply::Accepted, response_key: "", stream: stream::POWER_SLEEP, example: NoParams,
+        reply: Reply::Accepted, whole_body: true, stream: stream::POWER_SLEEP, example: NoParams,
         registry: json!({"params": {}, "result": "power_sleep"}),
     }
     Suspend {
         name: "powerSleep.suspend", params: NoParams, result: Accepted, handler: suspend,
-        reply: Reply::Accepted, response_key: "", stream: stream::POWER_SLEEP, example: NoParams,
+        reply: Reply::Accepted, whole_body: true, stream: stream::POWER_SLEEP, example: NoParams,
         registry: json!({"params": {}, "result": "power_sleep"}),
     }
     Hibernate {
         name: "powerSleep.hibernate", params: NoParams, result: Accepted, handler: hibernate,
-        reply: Reply::Accepted, response_key: "", stream: stream::POWER_SLEEP, example: NoParams,
+        reply: Reply::Accepted, whole_body: true, stream: stream::POWER_SLEEP, example: NoParams,
         registry: json!({"params": {}, "result": "power_sleep"}),
     }
     SetKeepAwake {
         name: "powerSleep.setKeepAwake", params: KeepAwakeRequest, result: Accepted, handler: set_keep_awake,
-        reply: Reply::Accepted, response_key: "", stream: stream::POWER_SLEEP,
+        reply: Reply::Accepted, whole_body: true, stream: stream::POWER_SLEEP,
         example: KeepAwakeRequest { enabled: true },
         registry: json!({"params": {"enabled": true}, "result": "power_sleep"}),
     }
@@ -285,7 +285,7 @@ shelllist_daemon_core::declare_api! {
     }
     Idle {
         name: "powerSleep.idle", params: IdleRequest, result: Accepted, handler: idle,
-        reply: Reply::Accepted, response_key: "", stream: stream::POWER_SLEEP,
+        reply: Reply::Accepted, whole_body: true, stream: stream::POWER_SLEEP,
         example: IdleRequest { sleep_minutes: 30, generation: "1234-5678".into(), episode: 1 },
         registry: json!({
             "params": {"sleep_minutes": 30, "generation": "1234-5678", "episode": 1},

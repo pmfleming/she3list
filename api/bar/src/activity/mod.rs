@@ -138,7 +138,7 @@ shelllist_daemon_core::declare_api! {
     reply: Reply;
     Refresh {
         name: "activity.refresh", params: NoParams, result: Refreshed, handler: refresh,
-        reply: Reply::Refreshed, response_key: "", stream: stream::ACTIVITY, example: NoParams,
+        reply: Reply::Refreshed, whole_body: true, stream: stream::ACTIVITY, example: NoParams,
         registry: json!({"params": {}, "result": "activity"}),
     }
     SearchLocations {
@@ -149,13 +149,13 @@ shelllist_daemon_core::declare_api! {
     }
     AddLocation {
         name: "locations.add", params: Add, result: Saved, handler: add_location,
-        reply: Reply::Saved, response_key: "", stream: stream::ACTIVITY,
+        reply: Reply::Saved, whole_body: true, stream: stream::ACTIVITY,
         example: Add { place: place_example(), revision: 1 },
         registry: json!({"params": {"place": "object", "revision": "integer"}, "result": "activity"}),
     }
     RemoveLocation {
         name: "locations.remove", params: Remove, result: Saved, handler: remove_location,
-        reply: Reply::Saved, response_key: "", stream: stream::ACTIVITY,
+        reply: Reply::Saved, whole_body: true, stream: stream::ACTIVITY,
         example: Remove { id: "city:1".into(), revision: 1 },
         registry: json!({"params": {"id": "string", "revision": "integer"}, "result": "activity"}),
     }
@@ -227,25 +227,25 @@ shelllist_daemon_core::declare_api! {
     }
     ListAgenda {
         name: "agenda.list", params: ListRequest, result: ListResult, handler: list_agenda,
-        reply: Reply::Items, response_key: "", stream: stream::ACTIVITY,
+        reply: Reply::Items, whole_body: true, stream: stream::ACTIVITY,
         example: ListRequest { limit: Some(100), ..Default::default() },
         registry: json!({"params": {"query": "", "day": null, "cursor": null, "limit": 100}, "result": "items,next_cursor,catalog_revision,today,timezone"}),
     }
     GetItem {
         name: "agenda.get", params: Get, result: Item, handler: get_item,
-        reply: Reply::Item, response_key: "", stream: stream::ACTIVITY,
+        reply: Reply::Item, whole_body: true, stream: stream::ACTIVITY,
         example: Get { id: "local-1".into() },
         registry: json!({"params": {"id": "local-1"}, "result": "item,catalog_revision"}),
     }
     CreateItem {
         name: "agenda.create", params: Create, result: MutationResult, handler: create_item,
-        reply: Reply::Changed, response_key: "", stream: stream::ACTIVITY,
+        reply: Reply::Changed, whole_body: true, stream: stream::ACTIVITY,
         example: Create { request_id: "create-1".into(), item: item_example() },
         registry: json!({"params": {"request_id": "create-1", "item": {"kind": "event", "title": "Plan release"}}, "result": "item,catalog_revision,request_id"}),
     }
     PatchItem {
         name: "agenda.patch", params: Patch, result: MutationResult, handler: patch_item,
-        reply: Reply::Changed, response_key: "", stream: stream::ACTIVITY,
+        reply: Reply::Changed, whole_body: true, stream: stream::ACTIVITY,
         example: Patch {
             request_id: "patch-1".into(),
             id: "local-1".into(),
@@ -259,13 +259,13 @@ shelllist_daemon_core::declare_api! {
     }
     DeleteItem {
         name: "agenda.delete", params: Delete, result: MutationResult, handler: delete_item,
-        reply: Reply::Changed, response_key: "", stream: stream::ACTIVITY,
+        reply: Reply::Changed, whole_body: true, stream: stream::ACTIVITY,
         example: Delete { request_id: "delete-1".into(), id: "local-1".into(), expected_revision: 1 },
         registry: json!({"params": {"request_id": "delete-1", "id": "local-1", "expected_revision": 1}, "result": "item,deleted_id,catalog_revision,request_id"}),
     }
     MarkDays {
         name: "agenda.markers", params: MarkersRequest, result: MarkersResult, handler: mark_days,
-        reply: Reply::Markers, response_key: "", stream: stream::ACTIVITY,
+        reply: Reply::Markers, whole_body: true, stream: stream::ACTIVITY,
         example: MarkersRequest { from_date: "2026-10-01".into(), to_date: "2026-10-31".into() },
         registry: json!({"params": {"from_date": "2026-10-01", "to_date": "2026-10-31"}, "result": "days,catalog_revision,today,timezone"}),
     }

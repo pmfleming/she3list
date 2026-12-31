@@ -69,14 +69,14 @@ pub fn method_schemas<P: JsonSchema, R: JsonSchema>() -> Value {
 }
 
 /// One method as types, for whoever calls it: its name on the wire, what it takes,
-/// what it gives, and the field of the reply's `data` that holds it. An empty
-/// name means that the result is the whole of `data`.
+/// what it gives, and the field of the reply's `data` that holds it.
 pub trait Call {
     const NAME: &'static str;
+    /// Empty when the reply has no such field. Then `WHOLE_BODY` is true.
     const RESPONSE_KEY: &'static str;
     /// `Result` is all of `data`, not only that field: the reply says more beside it, or
     /// has no such field.
-    const WHOLE_BODY: bool = Self::RESPONSE_KEY.is_empty();
+    const WHOLE_BODY: bool = false;
     type Params;
     type Result;
 }
@@ -113,6 +113,18 @@ macro_rules! declared {
     };
     ($value:expr) => {
         Some($value)
+    };
+}
+
+/// Not for direct use.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! response_key {
+    () => {
+        ""
+    };
+    ($key:literal) => {
+        $key
     };
 }
 
@@ -170,7 +182,8 @@ macro_rules! method_registry_entry {
 /// server and never read from the message.
 ///
 /// `whole_body: true` after `response_key` is for a reply with more than one field:
-/// `result` is then the type of the whole body, see [`Call::WHOLE_BODY`].
+/// `result` is then the type of the whole body, see [`Call::WHOLE_BODY`]. Only with it can
+/// `response_key` be left out, for a reply that has no such field.
 ///
 /// `policy`, `stream` and `pagination` can be left out. `registry` is for a protocol
 /// whose contract was published by hand before it had types: the entry as it is, without
@@ -186,7 +199,7 @@ macro_rules! declare_api {
             result: $result:ty,
             handler: $handler:ident,
             reply: $build:expr,
-            response_key: $key:literal,
+            $(response_key: $key:literal,)?
             $(whole_body: $whole:literal,)?
             $(policy: $policy:expr,)?
             $(stream: $stream:expr,)?
@@ -210,7 +223,7 @@ macro_rules! declare_api {
                 match self { $(Self::$variant => $name),+ }
             }
             pub const fn response_key(self) -> &'static str {
-                match self { $(Self::$variant => $key),+ }
+                match self { $(Self::$variant => $crate::response_key!($($key)?)),+ }
             }
             /// `None`: the daemon sets no deadline and no limits for this method.
             pub const fn policy(self) -> Option<$crate::MethodPolicy> {
@@ -272,11 +285,16 @@ macro_rules! declare_api {
         }
         impl $crate::Call for $variant {
             const NAME: &'static str = $name;
-            const RESPONSE_KEY: &'static str = $key;
+            const RESPONSE_KEY: &'static str = $crate::response_key!($($key)?);
             $(const WHOLE_BODY: bool = $whole;)?
             type Params = $params;
             type Result = $result;
         }
+        const _: () = assert!(
+            <$variant as $crate::Call>::WHOLE_BODY
+                || !<$variant as $crate::Call>::RESPONSE_KEY.is_empty(),
+            "a method without `response_key` needs `whole_body: true`",
+        );
         $crate::answered_by!($variant, $daemons);)+
     };
 }
@@ -368,7 +386,7 @@ mod tests {
             reply: Value;
             Move {
                 name: "test.move", params: u32, result: Moved, handler: go,
-                reply: |moved| json!(moved), response_key: "", stream: "test.changed", example: 4,
+                reply: |moved| json!(moved), whole_body: true, stream: "test.changed", example: 4,
                 registry: json!({"params": "a number", "result": "from,to"}),
             }
         }

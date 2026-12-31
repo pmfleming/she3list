@@ -53,8 +53,8 @@ take any method; a daemon is not concerned at all.
 The result of a method is the field `response_key` of the reply. When a reply says more
 beside that field, such as `clipboard.history.query`, the declaration says
 `whole_body: true` after `response_key`, and the result is the type of the whole body.
-An empty `response_key` says the same of a reply that has no such field. New methods
-should need neither.
+With it, `response_key` can be left out when the reply has no such field. New methods
+should not need it.
 
 `policy`, `stream` and `pagination` can be left out, for a method that has none; the entry in
 the registry then does not have them either. `registry: json!(..)` gives the entry as it

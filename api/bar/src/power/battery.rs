@@ -394,7 +394,7 @@ shelllist_daemon_core::declare_api! {
     }
     SetThresholds {
         name: "battery.setThresholds", params: ThresholdRequest, result: Changed, handler: set_thresholds,
-        reply: changed, response_key: "", stream: stream::BATTERY,
+        reply: changed, whole_body: true, stream: stream::BATTERY,
         example: ThresholdRequest { battery_id: "BAT0".into(), start_percent: 75, end_percent: 80 },
         registry: json!({
             "params": {"battery_id": "BAT0", "start_percent": 75, "end_percent": 80},
@@ -403,7 +403,7 @@ shelllist_daemon_core::declare_api! {
     }
     SetProtection {
         name: "battery.setProtection", params: ProtectionRequest, result: Changed, handler: set_protection,
-        reply: changed, response_key: "", stream: stream::BATTERY,
+        reply: changed, whole_body: true, stream: stream::BATTERY,
         example: ProtectionRequest {
             battery_id: Some("BAT0".into()), enabled: true, start_percent: Some(75), end_percent: Some(80),
         },
@@ -414,28 +414,28 @@ shelllist_daemon_core::declare_api! {
     }
     ChargeOnce {
         name: "battery.chargeOnce", params: BatteryRequest, result: Changed, handler: charge_once,
-        reply: changed, response_key: "", stream: stream::BATTERY, example: first_battery(),
+        reply: changed, whole_body: true, stream: stream::BATTERY, example: first_battery(),
         registry: json!({"params": {"battery_id": "BAT0"}, "result": "battery"}),
     }
     SetChargingInhibited {
         name: "battery.setChargingInhibited", params: InhibitionRequest, result: Changed, handler: set_charging_inhibited,
-        reply: changed, response_key: "", stream: stream::BATTERY,
+        reply: changed, whole_body: true, stream: stream::BATTERY,
         example: InhibitionRequest { battery_id: Some("BAT0".into()), enabled: true },
         registry: json!({"params": {"battery_id": "BAT0", "enabled": true}, "result": "battery"}),
     }
     StartCalibration {
         name: "battery.startCalibration", params: BatteryRequest, result: Changed, handler: start_calibration,
-        reply: changed, response_key: "", stream: stream::BATTERY, example: first_battery(),
+        reply: changed, whole_body: true, stream: stream::BATTERY, example: first_battery(),
         registry: json!({"params": {"battery_id": "BAT0"}, "result": "battery"}),
     }
     CancelCalibration {
         name: "battery.cancelCalibration", params: BatteryRequest, result: Changed, handler: cancel_calibration,
-        reply: changed, response_key: "", stream: stream::BATTERY, example: first_battery(),
+        reply: changed, whole_body: true, stream: stream::BATTERY, example: first_battery(),
         registry: json!({"params": {"battery_id": "BAT0"}, "result": "battery"}),
     }
     SetAlertPolicy {
         name: "battery.setAlertPolicy", params: AlertPolicyRequest, result: Changed, handler: set_alert_policy,
-        reply: changed, response_key: "", stream: stream::BATTERY,
+        reply: changed, whole_body: true, stream: stream::BATTERY,
         example: AlertPolicyRequest {
             warning_percent: Some(25), critical_percent: Some(12), notify_when_full: Some(true),
             auto_power_saver: None, notify_warning: Some(true), notify_critical: Some(true),
