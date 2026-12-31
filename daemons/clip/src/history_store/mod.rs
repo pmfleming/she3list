@@ -103,6 +103,8 @@ struct Submission {
 struct Inner {
     contents: Contents,
     recent: Mutex<search::Recent>,
+    /// Every thread that searches has a clone.
+    searching: Arc<()>,
     submission: Arc<Mutex<Submission>>,
     /// Signalled after every write attempt and on shutdown, so observers can
     /// re-read the revision instead of polling it.
@@ -215,6 +217,7 @@ impl HistoryStore {
                 inner: Arc::new(Inner {
                     contents,
                     recent: Mutex::default(),
+                    searching: Arc::default(),
                     submission: Arc::new(Mutex::new(Submission {
                         sender: Some(sender),
                         bytes: 0,

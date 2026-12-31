@@ -43,6 +43,7 @@ pub enum BackendErrorKind {
     Stale,
     InvalidData,
     OperationFailed,
+    Busy,
 }
 
 impl BackendErrorKind {
@@ -53,6 +54,7 @@ impl BackendErrorKind {
             Self::Stale => ErrorCode::StaleAction,
             Self::InvalidData => ErrorCode::InvalidEntry,
             Self::OperationFailed => ErrorCode::OperationFailed,
+            Self::Busy => ErrorCode::Busy,
         }
     }
 }

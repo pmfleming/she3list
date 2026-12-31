@@ -25,8 +25,11 @@ use tokio::sync::watch;
 
 /// How many entries the storage thread lists in one go.
 const LISTED: usize = 256;
-/// How many searches leave something behind for the next one.
+/// How many searches leave something behind for the next one, besides those still wanted.
 const REMEMBERED: usize = 3;
+/// How many searches run at once. A caller has one, and for a moment those that it gave up
+/// while it was typing.
+const MOST: usize = 8;
 const CHUNK_BYTES: usize = 1024 * 1024;
 
 /// A running or finished search. Clones are the same search.
@@ -89,6 +92,20 @@ impl Recent {
             })
     }
 
+    /// Forget the oldest one that nobody comes back for, or else its caller would begin a
+    /// new search with every question.
+    fn make_room(&mut self) {
+        while self.0.len() >= REMEMBERED {
+            let unwanted =
+                |it: &Remembered| it.search.strong_count() == usize::from(it.finished.is_some());
+            match self.0.iter().position(unwanted) {
+                Some(index) => drop(self.0.remove(index)),
+                None if self.0.len() >= MOST => drop(self.0.pop_front()),
+                None => break,
+            }
+        }
+    }
+
     /// What is known for `text` before it begins. An entry without a part of the text does
     /// not have the whole text either, so every further letter has less to look through.
     fn known(&self, text: &str) -> HashMap<i64, (u64, bool)> {
@@ -137,6 +154,12 @@ impl HistoryStore {
         if let Some(search) = recent.alive(text, collapse_self_echoes, revision) {
             return Ok(search);
         }
+        if Arc::strong_count(&self.inner.searching) > MOST {
+            return Err(BackendError::new(
+                BackendErrorKind::Busy,
+                "Too many clipboard searches at once; ask again in a moment",
+            ));
+        }
         let finder = Finder::new(text)?;
         let verdicts = Arc::new(Verdicts {
             text: text.to_owned(),
@@ -153,11 +176,10 @@ impl HistoryStore {
             verdicts: verdicts.clone(),
             collapse: collapse_self_echoes,
             finder,
+            _place: self.inner.searching.clone(),
         };
         recent.0.retain(|it| it.verdicts.text != text);
-        while recent.0.len() >= REMEMBERED {
-            recent.0.pop_front();
-        }
+        recent.make_room();
         recent.0.push_back(Remembered {
             verdicts,
             search: Arc::downgrade(&shared),
@@ -269,6 +291,8 @@ struct Run {
     verdicts: Arc<Verdicts>,
     collapse: bool,
     finder: Finder,
+    /// One of [`MOST`].
+    _place: Arc<()>,
 }
 
 impl Drop for Run {
@@ -722,6 +746,25 @@ mod tests {
         block_on(search.found(1));
         let page = store.search_page(&search, 0, 1).unwrap().unwrap();
         assert_eq!(page.entries[0].preview, "made-up newest");
+    }
+
+    #[test]
+    fn only_so_many_searches_run_at_once() {
+        let (_directory, store) = store();
+        store.insert("text/plain", b"made-up").unwrap();
+        let revision = store.revision().unwrap();
+        let busy = hold(&store);
+        let begin = |n: usize| store.begin(&format!("made-up {n}"), false, revision);
+        let mut running: Vec<_> = (0..MOST).map(|n| begin(n).unwrap()).collect();
+        let refused = begin(MOST).err().expect("there is no end of threads");
+        assert_eq!(refused.kind, BackendErrorKind::Busy);
+        // The same text again is no other search.
+        assert!(begin(1).unwrap().is(&running[1]));
+        // Nobody wants the first one any more, and its place is free as soon as it notices.
+        drop(running.remove(0));
+        drop(busy);
+        until("a place is free", || begin(MOST).is_ok());
+        store.shutdown().unwrap();
     }
 
     #[test]
