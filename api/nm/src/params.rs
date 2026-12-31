@@ -274,7 +274,7 @@ quiet! {
     HotspotStartParams { "ssid", "security", "band", "channel", "hidden", "device" }
     QrPayloadParams {}
     QrConnectParams { "remember", "ifname" }
-    ConnectTargetParams { "remember", "key", "target", "wep_key_type", "enterprise_identity" }
+    ConnectTargetParams { "remember", "key", "target", "wep_key_type" }
     SecretProvideParams { "request_id", "save", "cancel" }
 }
 

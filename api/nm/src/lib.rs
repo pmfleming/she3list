@@ -129,9 +129,11 @@
 //! `enterprise`: `pin`: invalid type: integer, expected a string at line 3 column 13
 //! ```
 //!
-//! That is so for every field that the type does not name as one without a secret, for a text
-//! or a number in the place of the whole object, and for each item of a list. What is known
-//! to be no secret is still quoted, such as the `channel` of a hotspot. A caller that cannot
+//! That is so for every field that the type does not name as an open one, for a text or a
+//! number in the place of the whole object, and for each item of a list. What is known to be no
+//! secret is open and still quoted, such as the `channel` of a hotspot. The login of a company
+//! network with the paths of its keys, the hardware address, the host name and the users of a
+//! profile are no secrets, but they are closed too: a refusal may end in a report of a bug. A caller that cannot
 //! read a reply with a secret gets such an error too. A new type with a secret goes into
 //! `quiet!`, in `src/quiet.rs`. A program that reads a secret as a type of its own does it with
 //! [`read_quietly`].

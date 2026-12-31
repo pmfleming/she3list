@@ -529,8 +529,8 @@ pub struct WifiProfileUpdate {
 /// Advanced profile fields. Every field is optional; `None` leaves the saved
 /// value untouched, and an explicit `Some(None)`-style clear uses an empty
 /// string or zero as documented per field.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, PartialEq, Default, Deserialize, Serialize)]
+#[serde(remote = "Self", default, deny_unknown_fields)]
 pub struct WifiProfileAdvancedUpdate {
     pub autoconnect_priority: Option<i32>,
     /// Empty string clears the restriction.
@@ -570,8 +570,8 @@ pub struct WifiProfileAdvancedUpdate {
 
 /// 802.1X fields a frontend can round-trip. Secret values move through the
 /// existing `secrets` map, never through this structure.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, PartialEq, Default, Deserialize, Serialize)]
+#[serde(remote = "Self", default, deny_unknown_fields)]
 pub struct ProfileEnterpriseUpdate {
     pub eap: Option<Vec<String>>,
     pub identity: Option<String>,
@@ -983,6 +983,12 @@ fn ssid_bytes_or_display<'a>(ssid_bytes: &'a [u8], display_ssid: &'a str) -> Cow
 
 crate::quiet::quiet! {
     EnterpriseAuth {}
+    ProfileEnterpriseUpdate {}
+    WifiProfileAdvancedUpdate {
+        "autoconnect_priority", "bssid", "mtu", "mode", "band", "channel", "casting_enabled",
+        "firewall_zone", "secondaries", "ipv4_dad_timeout", "ipv4_never_default", "ipv6_never_default",
+        "ipv4_ignore_auto_routes", "ipv6_ignore_auto_routes", "ipv4_may_fail", "ipv6_may_fail", "ipv6_privacy",
+    }
     WifiProfileSecret {}
     WifiProfileUpdate { "autoconnect", "metered", "hidden", "mac_address_policy", "send_hostname", "ipv4", "ipv6", "expected_version", "advanced" }
     WifiSharePayload {}

@@ -3,7 +3,8 @@ use nm_api::{
     fixtures::frozen,
     methods::Request,
     model::{
-        EnterpriseAuth, HotspotShare, HotspotStartResult, WifiProfileSecret, WifiSharePayload,
+        EnterpriseAuth, HotspotShare, HotspotStartResult, ProfileEnterpriseUpdate,
+        WifiProfileSecret, WifiSharePayload,
     },
     params::{
         ConnectTargetParams, HotspotStartParams, QrConnectParams, QrPayloadParams,
@@ -66,7 +67,9 @@ fn refuse(method: &str, params: &Value, place: &str, field: &str) {
         for refusal in refusals(method, &params) {
             refused += 1;
             silent(&refusal, &format!("{method} {place} {value}"));
-            let named = field.is_empty() || refusal.contains(&format!("`{field}`"));
+            let named = field.is_empty()
+                || refusal.contains(&format!("`{field}`"))
+                || refusal.starts_with("unknown field `a`, ");
             assert!(named, "{method} {place} {value}: {refusal}");
         }
     }
@@ -128,16 +131,44 @@ fn no_refusal_repeats_a_secret() {
         refuse("wifi.profile.operation", &forget, &place, field);
     }
 
+    let login = json!(ProfileEnterpriseUpdate::default());
     let update = json!({"operation": "update", "path": PATH,
-        "settings": {"password": "", "secrets": {"psk": ""}}});
+        "settings": {"password": "", "secrets": {"psk": ""}, "advanced": {"enterprise": login}}});
     for (place, field) in [
         ("", ""),
         ("/settings", ""),
         ("/settings/password", "password"),
         ("/settings/secrets", "secrets"),
         ("/settings/secrets/psk", "secrets"),
+        ("/settings/advanced", ""),
+        ("/settings/advanced/enterprise", "enterprise"),
     ] {
         refuse("wifi.profile.operation", &update, place, field);
+    }
+    for field in login.as_object().unwrap().keys() {
+        let place = format!("/settings/advanced/enterprise/{field}");
+        refuse("wifi.profile.operation", &update, &place, field);
+    }
+}
+
+/// These are no secrets, but they tell who somebody is and which machine it is, and a refusal
+/// may end in a report of a bug.
+#[test]
+fn no_refusal_repeats_who_somebody_is() {
+    let key = json!({"key": "ssid-hex:61", "enterprise_identity": null});
+    let field = "enterprise_identity";
+    refuse("wifi.connectTarget", &key, "/enterprise_identity", field);
+    for field in [
+        "mac_address",
+        "cloned_mac_address",
+        "permissions",
+        "ipv4_dhcp_client_id",
+        "ipv4_dhcp_hostname",
+    ] {
+        let update = json!({"operation": "update", "path": PATH,
+            "settings": {"advanced": {field: null}}});
+        let place = format!("/settings/advanced/{field}");
+        refuse("wifi.profile.operation", &update, &place, field);
     }
 }
 
