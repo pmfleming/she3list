@@ -405,20 +405,22 @@ impl Model {
         while left >= 0 {
             let to = left.saturating_mul(bin);
             let (mut into, mut out) = (Flows::none(), Flows::none());
+            // The time in which nothing flowed. Of a flow that is not known nothing is said.
+            let mut still: i64 = 0;
             while let Some(point) = self.reading(&all, place) {
                 if now.saturating_sub(point.used) < to {
                     break;
                 }
-                let flow = point.flow.unwrap_or(0);
                 let time = self.time_of(&all, place, &point);
-                if flow > 0 {
-                    into.add(flow, time);
-                } else if flow < 0 {
-                    out.add(flow, time);
+                match point.flow {
+                    Some(flow) if flow > 0 => into.add(flow, time),
+                    Some(flow) if flow < 0 => out.add(flow, time),
+                    Some(_) => still = still.saturating_add(time),
+                    None => {}
                 }
                 place = place.saturating_add(1);
             }
-            self.bars_of(from, to, &into, &out, &mut bars);
+            self.bars_of(from, to, (&into, &out, still), &mut bars);
             from = to;
             left = left.saturating_sub(1);
         }
@@ -440,12 +442,14 @@ impl Model {
         within(time, MINUTE, EACH)
     }
 
-    /// The bars of one stretch of time, up to two.
-    fn bars_of(&self, from: i64, to: i64, into: &Flows, out: &Flows, bars: &mut Vec<Bar>) {
-        let both = into.time.saturating_add(out.time);
-        let (mut in_by, mut out_by) = (both, both);
+    /// The bars of one stretch of time, up to two: from what went in, from what went out, and
+    /// from the time in which nothing did.
+    fn bars_of(&self, from: i64, to: i64, of: (&Flows, &Flows, i64), bars: &mut Vec<Bar>) {
+        let (into, out, still) = of;
+        let all = into.time.saturating_add(out.time).saturating_add(still);
+        let (mut in_by, mut out_by) = (all, all);
         if self.range == Range::Hours {
-            // A short stretch: what was measured in it, not how long it lasted.
+            // A short stretch: how strong it was while it flowed, not how long that lasted.
             in_by = into.time;
             out_by = out.time;
         }

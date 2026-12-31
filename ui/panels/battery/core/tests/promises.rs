@@ -377,6 +377,32 @@ fn a_bar_is_what_flowed() {
     assert_eq!(bars, [90_000, mean, -30_000]);
 }
 
+/// `battery.past.mean`: in a day and a week the time in which nothing flowed counts too, but
+/// not that of which nothing is known.
+#[test]
+fn a_long_bar_tells_how_much_flowed_in_all_its_time() {
+    let mut m = panel();
+    m.battery.as_mut().unwrap().flow = None;
+    // 40 W for half an hour, and nothing for an hour and a half: 10 W in two hours.
+    let steady = |minutes: i64, flow| steady(minutes, 50, flow);
+    let into = (91..=120).rev().map(|at| steady(at, 40_000));
+    let mut points: Vec<Point> = into.chain((1..=90).rev().map(|at| steady(at, 0))).collect();
+    past(&mut m, points.clone());
+    m.look_back(Range::Week);
+    let bars: Vec<i64> = m.bars().iter().map(|bar| bar.flow).collect();
+    assert_eq!(bars, [10_000]);
+    // In a short one it is how strong it was while it flowed.
+    m.look_back(Range::Hours);
+    assert!(m.bars().iter().all(|bar| bar.flow == 40_000));
+    for point in &mut points[30..] {
+        point.flow = None;
+    }
+    past(&mut m, points);
+    m.look_back(Range::Week);
+    let bars: Vec<i64> = m.bars().iter().map(|bar| bar.flow).collect();
+    assert_eq!(bars, [40_000]);
+}
+
 /// `battery.past.measure`
 #[test]
 fn a_bar_means_the_same_in_every_view() {

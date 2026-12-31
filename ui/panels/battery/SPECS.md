@@ -212,8 +212,9 @@ hand, because the engine tells a panel the same for the two. It is decided that 
 Tab save it and go on (section 5), but that is not yet built. A number that cannot be stays
 in the hand after Enter, and the line says why. So does one for which an earlier one is still
 being saved, and one that is entered while the service is away for a moment. The battery is
-drawn with the number in the hand; what is in force and what is foretold wait until it is
-saved.
+drawn with the number in the hand, but with the one that is saved as long as the former cannot
+be, for there is no place for it (the picture `stopwrong`); what is in force and what is
+foretold wait until it is saved.
 
 **Energy by app.** The sum with an estimate of how sure it is, since the last charge or
 of seven days; four applications and "Other". ↑ ↓ read one by one, also those inside
@@ -391,7 +392,14 @@ clock is from UTC where the owner is.
   message tells the offset of the past.
 - **A bar** is the mean over time of the flow in its stretch: each point counts for the time
   up to its neighbour, a minute at least and a quarter of an hour at most. Where the points
-  are denser they do not weigh more.
+  are denser they do not weigh more. In 24 hours and 7 days a bar tells how much flowed in all
+  of its time: the time in which nothing flowed counts, and so does that of the other way. Only
+  time of which the flow is not known does not. In 6 hours a stretch is a quarter of an hour,
+  and a bar tells how strong the flow was while there was one: a charger that was pulled out a
+  minute after the window begins gives a full bar at its left edge (the picture `pastminutes`).
+- **The bars of a thinned history** are the mean of the points that are left, and those are the
+  ones that stood out. So they read higher than the true mean. That is only so with more than
+  2,500 points (section 4), which the daemon will never have.
 - **The countdown** ends at a `ms`. A message moves the end only if it says something more
   than a second and a half away from what the panel counts, so that it never jumps back.
   When it ends, the panel does not hibernate: the daemon does.
