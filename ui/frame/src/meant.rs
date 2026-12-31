@@ -3,15 +3,30 @@
 //! Whoever types looks at one thing: the field, the question or the row with the marker.
 //! When something else than the owner takes that away, the engine puts the marker
 //! elsewhere, and a key that was on its way already would do something else than it was
-//! meant to. An Enter for a number would then press the large button of a row. A panel in
-//! which that matters is asked first, see [`Looks::lost`](crate::Looks::lost).
+//! meant to. An Enter for a number would then press the large button of a row.
+//!
+//! So a guard holds from then on. While it does, no key leads to anything, whatever key it
+//! is, but one that names its own target: an F key, and a letter with Alt or Ctrl. A panel in
+//! which that matters says why, see [`Looks::lost`](crate::Looks::lost).
+//!
+//! The guard ends
+//!
+//! * when what was gone is there again, before anybody can have looked at the other thing;
+//! * when the hand presses or pulls something, or a key that names its target puts the
+//!   marker elsewhere, or the panel is opened;
+//! * [`STILL_MS`] after the last key that was kept, if that or one before it was Enter,
+//!   Space or Escape: whoever pressed it has read the line by then;
+//! * before any of these was pressed, with a key that moves the marker, but not within
+//!   [`STILL_MS`] of the loss or of the last key that was kept.
+//!
+//! A key that was kept does not end it, and neither does one that has moved nothing.
 
 use kit_core::core::engine::{Engine, Focus};
 use kit_core::core::ids::{FieldId, RowId, StateId};
 use kit_core::core::input::{Act, Input, Key, Press};
 
-/// So long after it is gone, or after the last such key, keys that move or type are still
-/// meant for it. In milliseconds.
+/// So long after it is gone, or after the last such key, every key is still meant for it. And
+/// so long somebody has to have had something in view to mean it. In milliseconds.
 const STILL_MS: u64 = 2_000;
 
 /// What has the marker.
@@ -43,17 +58,24 @@ impl Meant {
     /// Would a key go to something else now? Where a row was and none is, no key does
     /// anything to one.
     fn is_gone(self, now: Self) -> bool {
-        self != now
-            && self != Self::Nothing
-            && !(matches!(self, Self::Row(_)) && now == Self::Nothing)
+        self != now && !(matches!(self, Self::Row(_) | Self::Nothing) && now == Self::Nothing)
     }
 }
 
 /// What the owner saw last, and since when it is gone.
 #[derive(Default)]
 pub(crate) struct Aim {
-    meant: Meant,
-    gone: Option<u64>,
+    /// What the next key is meant for. Nothing is known before there was anything.
+    meant: Option<Meant>,
+    /// What has the marker, and since when.
+    last: Meant,
+    since: u64,
+    /// Something else has the marker than what is meant, since then.
+    lost: Option<u64>,
+    /// A key was kept then.
+    kept: Option<u64>,
+    /// What was gone when the guard began to hold.
+    gone: Meant,
 }
 
 /// What becomes of a key.
@@ -61,75 +83,131 @@ pub(crate) struct Aim {
 pub(crate) enum Late {
     /// It is meant for what there is.
     No,
-    /// It was meant for this. More of them may follow.
+    /// It was meant for this, and more of them may follow.
     More(Meant),
-    /// The same, and it is the last one: whoever pressed it reads the line now.
+    /// The same, and whoever pressed it reads the line now.
     Last(Meant),
 }
 
 impl Aim {
-    /// Something came in. What the owner does is done with the panel in view.
-    pub fn after(&mut self, by: By, now: u64, engine: &Engine) {
-        if by == By::Opening {
-            *self = Self::default();
+    /// Something came in, and this is there now.
+    pub fn after(&mut self, by: By, now: u64, is: Meant) {
+        let moved = is != self.last;
+        match by {
+            By::Opening => {
+                *self = Self {
+                    since: now,
+                    ..Self::default()
+                };
+                return;
+            }
+            By::Hand => self.sees(is),
+            By::Name | By::Key if !self.holds(now) => self.sees(is),
+            // The owner has put the marker there.
+            By::Name if moved => self.sees(is),
+            By::Key if moved && !self.is_soon(now) => self.sees(is),
+            By::Name | By::Key => {
+                if self.lost.is_none() {
+                    self.meant = Some(is);
+                }
+            }
+            By::Others => self.compares(moved, now, is),
+        }
+        if moved {
+            (self.last, self.since) = (is, now);
+        }
+    }
+
+    /// The owner knows what is there. Nothing else is meant any more.
+    fn sees(&mut self, is: Meant) {
+        self.meant = Some(is);
+        (self.lost, self.kept) = (None, None);
+    }
+
+    /// Something else than the owner may have changed it.
+    fn compares(&mut self, moved: bool, now: u64, is: Meant) {
+        let read = now >= self.since.saturating_add(STILL_MS);
+        if moved && read {
+            // What was there for so long has been seen.
+            self.meant = Some(self.last);
+        }
+        let Some(meant) = self.meant else {
+            self.meant = Some(is).filter(|_| is != Meant::Nothing);
             return;
-        }
-        let is = Meant::of(engine);
-        if by == By::Owner || self.meant == Meant::Nothing {
-            self.meant = is;
-        }
-        self.gone = match self.gone {
-            _ if !self.meant.is_gone(is) => None,
-            None => Some(now),
-            since => since,
         };
+        if !meant.is_gone(is) {
+            self.lost = None;
+        } else if moved || self.lost.is_none() {
+            self.lost = Some(now);
+            self.gone = meant;
+        }
+    }
+
+    /// Is a key still meant for what is gone, whatever it does?
+    fn is_soon(&self, now: u64) -> bool {
+        let last = self.lost.max(self.kept);
+        last.is_some_and(|last| now < last.saturating_add(STILL_MS))
+    }
+
+    /// Does the guard hold?
+    fn holds(&self, now: u64) -> bool {
+        self.lost.is_some() || self.is_soon(now)
     }
 
     /// Was this key meant for something that is gone?
-    pub fn is_late(&self, now: u64, press: Press, focus: Focus) -> Late {
-        let Some(gone) = self.gone else {
-            return Late::No;
-        };
-        if press.alt || press.ctrl || press.meta {
-            // These say themselves what they do, wherever the marker is.
+    pub fn is_late(&self, now: u64, press: Press, engine: &Engine) -> Late {
+        if !self.holds(now) || names(press) || matches!(press.key, Key::PageUp | Key::PageDown) {
             return Late::No;
         }
-        let row = matches!(self.meant, Meant::Row(_));
+        let (there, search) = (Meant::of(engine), engine.focus() == Focus::Search);
+        let row = matches!(self.gone, Meant::Row(_) | Meant::Nothing);
+        let same = self.gone == there;
+        let space = press.key == Key::Char(u32::from(' '));
         let ends = match press.key {
             Key::Enter => true,
+            // It leaves what is still there, and closes the panel from any row.
+            Key::Escape if same || row => return Late::No,
+            Key::Escape => true,
             // In the search it is a letter.
-            Key::Char(letter) if letter == u32::from(' ') => !row || focus != Focus::Search,
-            Key::Escape => !row,
-            _ => false,
+            _ => space && !(row && search),
         };
         if ends {
-            return Late::Last(self.meant);
+            return Late::Last(self.gone);
         }
-        let goes_on = matches!(
+        let types = matches!(press.key, Key::Char(_) | Key::Backspace | Key::Delete);
+        let moves = matches!(
             press.key,
-            Key::Char(_)
-                | Key::Backspace
-                | Key::Delete
-                | Key::Up
-                | Key::Down
-                | Key::Left
-                | Key::Right
-                | Key::Home
-                | Key::End
+            Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End
         );
-        if goes_on && !row && now < gone.saturating_add(STILL_MS) {
-            return Late::More(self.meant);
+        // A search asks for nothing, and neither does what an open field takes.
+        let is_open = same && engine.edit().is_some();
+        if !self.is_soon(now) || row && types || is_open && (types || moves) {
+            return Late::No;
         }
-        Late::No
+        Late::More(self.gone)
     }
 
     /// Such a key was kept.
-    pub fn kept(&mut self, late: Late, now: u64, engine: &Engine) {
-        match late {
-            Late::No => {}
-            Late::More(_) => self.gone = Some(now),
-            Late::Last(_) => self.after(By::Owner, now, engine),
+    pub fn kept(&mut self, late: Late, now: u64) {
+        if late == Late::No {
+            return;
         }
+        self.kept = Some(now);
+        if matches!(late, Late::Last(_)) {
+            self.lost = None;
+            self.meant = Some(self.last);
+        }
+    }
+}
+
+/// Does this key say itself what it does, wherever the marker is? An F key does, and
+/// whatever is pressed with Alt, and a letter with Ctrl. Ctrl+Enter does not: it answers a
+/// question, and saves a field.
+fn names(press: Press) -> bool {
+    match press.key {
+        Key::F(_) => true,
+        Key::Char(_) if press.ctrl => true,
+        _ => press.alt && !press.ctrl,
     }
 }
 
@@ -138,9 +216,13 @@ impl Aim {
 pub(crate) enum By {
     /// The panel is opened. What there was the last time is not meant any more.
     Opening,
-    /// The owner. A pointer that only passes over things does not count, nor does Alt by
-    /// itself.
-    Owner,
+    /// The owner's hand. A pointer that only passes over things does not count, nor does Alt
+    /// by itself.
+    Hand,
+    /// A key that says itself what it is for.
+    Name,
+    /// Any other key, and a letter that it has typed.
+    Key,
     /// The panel, or time.
     Others,
 }
@@ -150,14 +232,13 @@ impl By {
     pub fn of(input: &Input) -> Self {
         match input {
             Input::Act(Act::Reset) => Self::Opening,
-            Input::Key(_)
-            | Input::Press(_)
-            | Input::Search { .. }
-            | Input::Typed { .. }
+            Input::Key(press) if names(*press) => Self::Name,
+            Input::Key(_) | Input::Search { .. } | Input::Typed { .. } => Self::Key,
+            Input::Press(_)
             | Input::IntoSearch
             | Input::DragStart(..)
             | Input::DragMove(_)
-            | Input::DragEnd => Self::Owner,
+            | Input::DragEnd => Self::Hand,
             _ => Self::Others,
         }
     }

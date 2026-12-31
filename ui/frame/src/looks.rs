@@ -419,8 +419,8 @@ pub trait Looks: Host + Texts + 'static {
     /// pressed that was meant for it. A panel that gives an answer keeps the key: nothing is
     /// done with it, and the answer says why. The engine gets it otherwise.
     ///
-    /// Keys with Alt, Ctrl or Meta do not come here, and Tab neither: they do the same
-    /// wherever the marker is.
+    /// An F key and a letter with Alt or Ctrl do not come here: they name what they are for.
+    /// Every other key does, Tab and Ctrl+Enter too, for as long as [`Meant`] says.
     fn lost(&mut self, _: Meant) -> Option<Vec<Act>> {
         None
     }

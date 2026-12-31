@@ -27,7 +27,7 @@ use kit_core::desk::words::{letters, string};
 use kit_core::desk::{Host, begin, drive};
 
 use crate::looks::Looks;
-use crate::meant::{Aim, By, Late};
+use crate::meant::{Aim, By, Late, Meant};
 use crate::text;
 
 /// What the frame tells the window it is in.
@@ -295,7 +295,7 @@ impl<P: Looks> PanelView<P> {
         };
         let handled = drive(&mut self.engine, &mut heard, now, input);
         let effects = heard.effects;
-        self.aim.after(by, now, &self.engine);
+        self.aim.after(by, now, Meant::of(&self.engine));
         self.follow(effects, cx);
         handled
     }
@@ -303,7 +303,7 @@ impl<P: Looks> PanelView<P> {
     /// Does the panel keep this key, as what it was meant for is gone?
     fn is_kept(&mut self, press: Press, cx: &mut Context<Self>) -> bool {
         let now = self.now(cx);
-        let late = self.aim.is_late(now, press, self.engine.focus());
+        let late = self.aim.is_late(now, press, &self.engine);
         let (Late::More(meant) | Late::Last(meant)) = late else {
             return false;
         };
@@ -314,7 +314,7 @@ impl<P: Looks> PanelView<P> {
         for act in acts {
             self.input(Input::Act(act), cx);
         }
-        self.aim.kept(late, now, &self.engine);
+        self.aim.kept(late, now);
         true
     }
 

@@ -1652,7 +1652,10 @@ fn only_the_keys_that_were_on_their_way_are_kept() {
     desk.keys("5 backspace left").wait(1_500).keys("5 enter");
     assert_eq!((desk.rows().len(), desk.asked()), (7, vec![]));
     assert_eq!(desk.place().0, Row::Rest(Rest::Suspend));
-    desk.keys("enter");
+    // Neither does one that is pressed twice, or held.
+    desk.keys("enter").wait(1_900).keys("enter");
+    assert_eq!(desk.asked(), []);
+    desk.wait(2_100).keys("enter");
     assert_eq!(desk.asked(), suspend());
 
     // Later they are not a part of it any more.
@@ -1683,8 +1686,16 @@ fn an_enter_that_was_meant_for_a_row_or_a_question_that_is_gone_asks_nothing() {
     desk.change(|it| it.told.battery = None).keys("enter");
     assert_eq!(desk.asked(), []);
     assert_eq!(desk.says(), "Lock is chosen now · nothing done");
-    desk.keys("enter");
+    desk.wait(2_100).keys("enter");
     assert_eq!(desk.asked(), [Want::Rest(Rest::Lock)]);
+
+    // Whoever has looked at "Try again" for so long means that.
+    let mut desk = Desk::open();
+    desk.tell(News::Down).wait(GONE_MS + 3_000);
+    assert_eq!(desk.state(), DOWN);
+    desk.change(|_| {}).keys("enter");
+    assert_eq!((desk.state(), desk.asked()), (MAIN, vec![]));
+    assert_eq!(desk.says(), "Battery is chosen now · nothing done");
 
     let mut desk = Desk::with("charge=74 plugged flow=0");
     desk.keys("right alt-c");
@@ -1699,6 +1710,67 @@ fn an_enter_that_was_meant_for_a_row_or_a_question_that_is_gone_asks_nothing() {
         (desk.asked(), desk.says()),
         (vec![], "Plug in first · nothing done".into())
     );
+}
+
+/// `battery.key.meant`: Ctrl+Enter answers a question and saves a field, so it is meant for
+/// them like Enter alone.
+#[test]
+fn ctrl_enter_for_a_question_or_a_field_that_is_gone_asks_nothing() {
+    for row in ["row-0", "row-5", "row-6"] {
+        let mut desk = Desk::with("charge=74 plugged flow=0");
+        desk.click(row).keys("right alt-c");
+        assert_eq!(desk.state(), CALIBRATE);
+        desk.change(|it| it.battery().plugged = false);
+        desk.keys("ctrl-enter");
+        assert_eq!(desk.asked(), [], "{row}");
+        assert_eq!(desk.says(), "Plug in first · nothing done");
+    }
+    let mut desk = Desk::open();
+    desk.click("row-6").keys("right").mark(ON_BATTERY);
+    desk.keys("enter 4").change(|it| it.told.idle = None);
+    desk.keys("ctrl-enter");
+    assert_eq!(desk.asked(), []);
+}
+
+/// No key opens the way for an Enter that comes right after it, whether it moves the marker
+/// or not.
+#[test]
+fn an_enter_after_another_key_is_meant_for_what_is_gone_too() {
+    let first = [
+        "tab",
+        "shift-tab",
+        "ctrl-tab",
+        "down",
+        "up",
+        "left",
+        "right",
+        "home",
+        "4",
+        "tab down tab",
+    ];
+    for key in first {
+        // A field.
+        let mut desk = Desk::open();
+        desk.click("row-6").keys("right").mark(ON_BATTERY);
+        desk.keys("enter 4").change(|it| it.told.idle = None);
+        desk.keys(key).keys("enter");
+        assert_eq!(desk.asked(), [], "{key}");
+        assert!(desk.says().contains(" · nothing "), "{}", desk.says());
+
+        // The chosen row.
+        let mut desk = Desk::open();
+        desk.keys("right").change(|it| it.told.battery = None);
+        desk.keys(key).keys("enter");
+        assert_eq!(desk.asked(), [], "{key}");
+        assert!(desk.says().contains(" · nothing "), "{}", desk.says());
+
+        // A question.
+        let mut desk = Desk::with("charge=74 plugged flow=0");
+        desk.click("row-6").keys("right alt-c");
+        desk.change(|it| it.battery().plugged = false);
+        desk.keys(key).keys("enter");
+        assert_eq!(desk.asked(), [], "{key}");
+    }
 }
 
 // ---- At random ----
