@@ -137,7 +137,7 @@ impl Old {
         }
         // Closed before the exchange: the engine must not hold the old file any longer.
         drop(self);
-        drop(new.close()?);
+        new.close()?;
         replacement::decide(path)?;
         replacement::finish(path)?;
         tracing::info!(

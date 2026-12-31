@@ -1,12 +1,11 @@
 //! The open database file: the engine's connection, and statements on it.
 use super::{
-    erase::HEADER,
     files::{private_file, protect_sidecars},
     schema::SCHEMA,
 };
 use crate::backend::{BackendError, BackendResult, invalid_data, operation_error};
 use futures_lite::future::block_on;
-use std::{collections::HashSet, fs::File, os::unix::fs::FileExt, path::Path};
+use std::{collections::HashSet, fs::File, path::Path};
 use turso::{Connection, IntoParams, Row};
 
 pub(super) const APP_ID: i64 = 0x434c_4950;
@@ -17,7 +16,7 @@ pub(super) const SCHEMA_VERSION: i64 = 3;
 pub(super) struct Engine {
     conn: Connection,
     _database: turso::Database,
-    file: File,
+    _file: File,
 }
 
 impl Engine {
@@ -36,7 +35,7 @@ impl Engine {
         Ok(Self {
             conn,
             _database: database,
-            file,
+            _file: file,
         })
     }
 
@@ -73,9 +72,8 @@ impl Engine {
     }
 
     /// Checkpoint and disconnect. The file is all there is then.
-    pub fn close(self) -> BackendResult<File> {
-        self.checkpoint()?;
-        Ok(self.file)
+    pub fn close(self) -> BackendResult<()> {
+        self.checkpoint()
     }
 
     pub fn initialize(&self) -> BackendResult<()> {
@@ -142,24 +140,6 @@ impl Engine {
             ));
         }
         Ok(())
-    }
-
-    /// The header of the file itself, whatever the log holds.
-    pub fn header(&self) -> BackendResult<[u8; HEADER]> {
-        let mut header = [0; HEADER];
-        let read = self.file.read_exact_at(&mut header, 0);
-        read.map_err(operation_error).map(|()| header)
-    }
-
-    /// The first pages of all tables and indexes but the schema itself.
-    pub fn roots(&self) -> BackendResult<Vec<u32>> {
-        self.rows(
-            "SELECT rootpage FROM sqlite_schema WHERE rootpage IS NOT NULL AND rootpage<>0",
-            (),
-        )?
-        .iter()
-        .map(|row| unsigned(row, 0))
-        .collect()
     }
 
     pub fn exec(&self, sql: &str, params: impl IntoParams) -> BackendResult<u64> {

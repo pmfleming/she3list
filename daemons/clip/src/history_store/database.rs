@@ -2,7 +2,6 @@ use super::{
     ArtifactRecord, InlineEchoRecord, MAX_ENTRY_BYTES, StorePolicy,
     contents::{Contents, same},
     engine::{Engine, in_range, integer, sql_int, text, unsigned},
-    erase::Schedule,
     files::{
         Owner, SIDECARS, exists_unfollowed, open_private, protect_sidecars, secure_directory,
         sidecar,
@@ -36,7 +35,7 @@ const TEXT_TIME: Duration = Duration::from_millis(8);
 
 /// What the history holds, kept along so that no write has to count.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Held {
+struct Held {
     regular: u64,
     favorites: u64,
     bytes: u64,
@@ -55,17 +54,16 @@ impl Held {
 
 pub(super) struct Database {
     /// `None` only while the file cannot be opened again, see [`Self::open_again`].
-    pub(super) engine: Option<Engine>,
+    engine: Option<Engine>,
     _owner: Owner,
-    pub(super) path: PathBuf,
+    path: PathBuf,
     contents: Contents,
     pub(super) blocked: bool,
     /// The entry last put on the clipboard (captured, or restored by us); not
     /// merely the newest row. A deleted current entry leaves nothing current.
     /// Seeded from the newest row at open, since the clipboard outlives restarts.
     current: Option<String>,
-    pub(super) held: Held,
-    pub(super) schedule: Schedule,
+    held: Held,
     /// Content files whose rows the running transaction deletes, and those that
     /// could not be removed after an earlier one.
     doomed: Vec<String>,
@@ -131,7 +129,6 @@ impl Database {
             blocked: false,
             current: None,
             held: Held::default(),
-            schedule: Schedule::default(),
             doomed: Vec::new(),
         };
         db.count()?;
@@ -141,7 +138,6 @@ impl Database {
         db.current = db.newest()?;
         db.policy()?;
         db.revision()?;
-        db.want_erased();
         protect_sidecars(path)?;
         Ok(db)
     }
@@ -221,10 +217,9 @@ impl Database {
             self.engine = None;
             BackendError::unavailable(format!("The history cannot be opened now: {error}"))
         })?;
-        self.want_erased();
         Ok(())
     }
-    pub(super) fn engine(&self) -> BackendResult<&Engine> {
+    fn engine(&self) -> BackendResult<&Engine> {
         let engine = self.engine.as_ref();
         engine.ok_or_else(|| BackendError::unavailable("History database is closed"))
     }
@@ -285,7 +280,7 @@ impl Database {
         Ok(())
     }
     /// One statement in its own transaction.
-    pub(super) fn write(&mut self, sql: &str, params: impl IntoParams) -> BackendResult<()> {
+    fn write(&mut self, sql: &str, params: impl IntoParams) -> BackendResult<()> {
         self.transaction(|db| db.exec(sql, params).map(drop))
     }
     fn bump(&self) -> BackendResult<u64> {
@@ -333,7 +328,6 @@ impl Database {
             db.retain(&policy, None)?;
             db.bump().map(drop)
         })?;
-        self.want_erased();
         Ok(())
     }
     fn set_policy(&self, policy: &StorePolicy) -> BackendResult<()> {
@@ -785,7 +779,6 @@ impl Database {
         {
             file.keep();
         }
-        self.want_erased();
         result
     }
     pub(super) fn favorite(&mut self, id: &str, expected: u64, value: bool) -> BackendResult<()> {
@@ -840,7 +833,6 @@ impl Database {
             }
             db.bump().map(drop)
         })?;
-        self.want_erased();
         self.remove_doomed().map_err(|error| {
             operation_error(format!(
                 "The entries are deleted, but a content file could not be removed; this is tried again: {error}",
@@ -868,7 +860,7 @@ impl Database {
                 self.scalar("SELECT sequence FROM store_meta WHERE id=1", ())?
             ],
         )?;
-        drop(engine.close()?);
+        engine.close()?;
         let replaced = replacement::decide(&self.path).and_then(|()| {
             self.engine = None;
             replacement::finish(&self.path)
@@ -880,7 +872,6 @@ impl Database {
             ));
         }
         self.held = Held::default();
-        self.nothing_to_erase();
         self.current = None;
         self.doomed.clear();
         let swept = self.contents.sweep(&HashSet::new()).map(drop);
@@ -1040,7 +1031,6 @@ impl Database {
             ));
         }
         self.open_again()?;
-        self.erase_rest();
         self.write("UPDATE effective_policy SET admission=0 WHERE id=1", ())?;
         self.engine()?.checkpoint()?;
         protect_sidecars(&self.path)

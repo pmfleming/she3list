@@ -571,22 +571,6 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
         }
     }
-    /// Keeps the storage thread busy until it is dropped.
-    fn hold(store: &HistoryStore) -> std::sync::mpsc::Sender<()> {
-        let (release, wait) = std::sync::mpsc::channel::<()>();
-        let (entered, begun) = std::sync::mpsc::channel();
-        let store = store.clone();
-        thread::spawn(move || {
-            let _ = store.call(move |_| {
-                entered.send(()).unwrap();
-                let _ = wait.recv();
-                Ok(())
-            });
-        });
-        begun.recv().unwrap();
-        release
-    }
-
     /// Every search says what looking at all contents would say, also while the history
     /// changes between them and with what the searches before found out.
     #[test]
@@ -695,7 +679,7 @@ mod tests {
             store.forget_searches();
             let search = store.search("made", false).unwrap();
             block_on(search.found(1));
-            let busy = hold(&store);
+            let busy = store.hold();
             looked_through = search.shared.progress.borrow().searched;
             drop(search);
             drop(busy);
@@ -727,7 +711,7 @@ mod tests {
             store.forget_searches();
             let running = store.search("made", false).unwrap();
             block_on(running.found(1));
-            let busy = hold(&store);
+            let busy = store.hold();
             let revision = running.shared.progress.borrow().revision;
             let joined = store.begin("made", false, revision + 1).unwrap();
             let woken = block_on(futures_lite::future::poll_once(joined.found(1))).is_some();
@@ -753,7 +737,7 @@ mod tests {
         let (_directory, store) = store();
         store.insert("text/plain", b"made-up").unwrap();
         let revision = store.revision().unwrap();
-        let busy = hold(&store);
+        let busy = store.hold();
         let begin = |n: usize| store.begin(&format!("made-up {n}"), false, revision);
         let mut running: Vec<_> = (0..MOST).map(|n| begin(n).unwrap()).collect();
         let refused = begin(MOST).err().expect("there is no end of threads");
@@ -796,7 +780,7 @@ mod tests {
             store.forget_searches();
             let search = store.search("made-up", false).unwrap();
             block_on(search.found(1));
-            let busy = hold(store);
+            let busy = store.hold();
             if search.shared.progress.borrow().searched < 2 * LISTED {
                 caught = Some((search, busy));
             }
@@ -853,7 +837,7 @@ mod tests {
         store.insert("text/plain", b"made-up").unwrap();
         assert_eq!(page(&store, "made").0, 1);
         let revision = store.revision().unwrap();
-        let release = hold(&store);
+        let release = store.hold();
         let wiping = store.clone();
         let wipe = thread::spawn(move || wiping.wipe());
         until("the wipe has begun", || store.recent().0.is_empty());
