@@ -1439,6 +1439,28 @@ fn a_long_text_is_cut_between_letters() {
     }
 }
 
+/// A number that cannot be says its rule while it is typed, and not only that it is wrong.
+#[test]
+fn what_cannot_be_says_its_rule() {
+    let mut desk = Desk::with("limits=70-80");
+    desk.keys("f7");
+    for (field, number, rule) in [
+        (LIMITS, "6 0", "Resume stays below stop"),
+        (LIMITS, "1 2 0", "Stop takes 1 to 100%"),
+        (LOW, "5", "Critical is at 10%"),
+        (CRITICAL, "3 0", "Low is at 20%"),
+        (RESERVE_AT, "3 0", "Takes 1 to 20%"),
+    ] {
+        desk.mark(field).keys("enter").keys(number);
+        assert_eq!(desk.says(), rule);
+        desk.keys("enter");
+        assert_eq!(desk.says(), rule);
+        assert_eq!((desk.asked(), desk.edits()), (vec![], Some(field)));
+        desk.keys("escape");
+        assert_eq!(desk.edits(), None);
+    }
+}
+
 /// What is not known is no mistake of the owner.
 #[test]
 fn a_level_that_is_not_known_is_not_wrong() {

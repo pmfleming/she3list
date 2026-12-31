@@ -213,10 +213,11 @@ pub struct Battery {
     /// The word that is looked for.
     looks_for: String,
     ms: u64,
-    /// Three labels for sentences that are made when they are drawn: at rest, about what
-    /// is in the hand, and about a picture that is only read.
+    /// Labels for sentences that are made when they are drawn: at rest, about what is in the
+    /// hand, why that cannot be, and about a picture that is only read.
     rest: Label,
     help: Label,
+    wrong: Label,
     reads: Label,
 }
 
@@ -228,6 +229,9 @@ impl Texts for Battery {
             let away = self.is_let_go();
             let away = away.then(|| self.words.say("Let go here: nothing changes"));
             away.or_else(|| self.voice().draft()).unwrap_or_default()
+        } else if label == self.wrong {
+            let rule = self.model.rule();
+            rule.map_or_else(String::new, |it| self.voice().rule(it))
         } else if label == self.reads {
             // The engine keeps this label on a picture that is opened.
             let hand = match self.model.draft {
@@ -318,6 +322,7 @@ impl Battery {
         let mut words = Words::new(instead);
         let rest = words.keep("the sentence at rest".into());
         let help = words.keep("the help of what is in the hand".into());
+        let wrong = words.keep("why what is in the hand cannot be".into());
         let reads = words.keep("the help of a picture".into());
         words.forget();
         let first = (Range::Hours, Period::Week);
@@ -344,6 +349,7 @@ impl Battery {
             ms: 0,
             rest,
             help,
+            wrong,
             reads,
         }
     }
@@ -880,12 +886,11 @@ impl Battery {
             left_right: turns,
             said: None,
         };
-        let rule = self.model.rule().filter(|_| self.open == Some(id));
-        let rule = rule.map(|it| self.voice().rule(it));
-        let rule = rule.map(|it| self.words.keep(it));
         let mut it = field(&mut self.words, id, name, Zone::Tab(on), control);
         it.help = Some(help);
-        it.rule = rule;
+        // The engine keeps the field as it was when it was opened, and shows this only while
+        // it is wrong.
+        it.rule = Some(self.wrong);
         it.acts = true;
         it
     }
