@@ -1,6 +1,6 @@
-# Turns the contracts in a Rust file's doc comments into a Lean specification.
+# Turns the contracts in a crate's doc comments into a Lean specification.
 #
-#   gawk -f contracts.awk -v ns=NS -v model=MODULE -v index_file=OUT.tsv lib.rs
+#   gawk -f contracts.awk -v ns=NS -v model=MODULE -v index_file=OUT.tsv src/*.rs
 #
 # Prints the specification: one theorem per contract, with no proof. Writes
 # "ID <tab> theorem <tab> function <tab> file:line" for each contract to `index_file`.
@@ -102,10 +102,13 @@ match($0, /^[ \t]*(pub(\([a-z]+\))? )?(const )?fn ([A-Za-z_][A-Za-z0-9_]*)/, m) 
 
 n_pending > 0 { fail(ids[pending[1]] ": contract is not attached to a function") }
 
+ENDFILE {
+    if (!failed && (in_block || id != "" || n_pending > 0)) fail("unfinished contract at the end of the file")
+}
+
 END {
     if (failed) exit 1
-    if (in_block || id != "" || n_pending > 0) { print FILENAME ": unfinished contract at the end of the file" > "/dev/stderr"; exit 1 }
-    if (n == 0) { print FILENAME ": no contracts found" > "/dev/stderr"; exit 1 }
+    if (n == 0) { print "no contracts found in the crate" > "/dev/stderr"; exit 1 }
     print "-- Generated from the contracts in the Rust source. Do not edit."
     print "-- Every `sorry` stands for a proof that Proof.lean must supply."
     print "import " model

@@ -65,19 +65,20 @@ sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 tree_sha() { (cd "$1" && find . -type f -not -path './target/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1); }
 
 finish() { # verdict stage exit-code message
-  local contracts='[]' axioms='[]'
+  local contracts='[]' axioms='[]' unmodelled='[]'
+  [ ! -s "$out/unmodelled.txt" ] || unmodelled="$(jq -Rn '[inputs]' "$out/unmodelled.txt")"
   [ ! -s "$out/contracts.tsv" ] || contracts="$(jq -Rn '[inputs | split("\t") | {id: .[0], theorem: .[1], function: .[2], source: .[3]}]' "$out/contracts.tsv")"
   [ ! -s "$out/axioms.txt" ] || axioms="$(jq -Rn '[inputs]' "$out/axioms.txt")"
   jq -n --arg verdict "$1" --arg stage "$2" --argjson exit "$3" --arg message "$4" \
     --arg crate "$name" --arg module "$module" --arg patch "${patch##*/}" \
     --arg crate_sha "$crate_sha" --arg model "$(sha "$out/Model.lean")" \
     --arg spec "$(sha "$out/Spec.lean")" --arg proof "$(sha "$out/Proof.lean")" \
-    --argjson contracts "$contracts" --argjson axioms "$axioms" \
+    --argjson contracts "$contracts" --argjson axioms "$axioms" --argjson unmodelled "$unmodelled" \
     --slurpfile stages "$out/stages.json" --slurpfile tools "$TOOLCHAIN_JSON" \
     '{schema: 1, check: "lean", verdict: $verdict, stage: $stage, exit_code: $exit, message: $message,
       crate: $crate, module: $module, mutant: (if $patch == "" then null else $patch end),
       sha256: {crate: $crate_sha, model: $model, spec: $spec, proof: $proof},
-      contracts: $contracts, axioms_report: $axioms, stages: $stages[0], toolchain: $tools[0]}' \
+      contracts: $contracts, axioms_report: $axioms, unmodelled: $unmodelled, stages: $stages[0], toolchain: $tools[0]}' \
     >"$out/result.json"
   rm -rf "$out/stages.json" "$out/target" "$out/cargo-home"
   if [ "$3" = 0 ]; then
@@ -112,7 +113,10 @@ fi
 # A private Cargo home, so that parallel runs and the user's settings cannot
 # interfere. Set CHECK_CARGO_HOME to share one when crates have dependencies.
 export CARGO_HOME="${CHECK_CARGO_HOME:-$out/cargo-home}"
-contracts() { (cd "$out/crate" && gawk -f "$CONTRACTS_AWK" -v ns="$ns" -v model="$module.Model" -v index_file="$out/contracts.tsv" src/lib.rs >"$out/Spec.lean"); }
+contracts() {
+  (cd "$out/crate" && find src -name "*.rs" -print0 | sort -z |
+    xargs -0 gawk -f "$CONTRACTS_AWK" -v ns="$ns" -v model="$module.Model" -v index_file="$out/contracts.tsv" >"$out/Spec.lean")
+}
 stage contracts contracts || finish unsupported contracts 2 "the contracts could not be read; see log/contracts.log"
 
 # --- 3. Rust -> LLBC -> Model.lean ---------------------------------------------
@@ -122,12 +126,15 @@ stage charon charon_run || finish unsupported charon 2 "Charon rejected the crat
 rm -rf "$out/target" "$out/cargo-home"
 
 mkdir "$out/aeneas"
-stage aeneas aeneas -backend lean -warnings-as-errors -namespace "$ns" -dest "$out/aeneas" "$out/$ns.llbc" ||
+stage aeneas aeneas -backend lean -namespace "$ns" -dest "$out/aeneas" "$out/$ns.llbc" ||
   finish unsupported aeneas 2 "Aeneas rejected the crate; see log/aeneas.log"
 generated=("$out"/aeneas/*.lean)
 [ ${#generated[@]} = 1 ] && [ -s "${generated[0]}" ] || finish unsupported aeneas 2 "expected one generated file, got: ${generated[*]}"
 mv "${generated[0]}" "$out/Model.lean"
 rmdir "$out/aeneas"
+# A call Aeneas has no model for comes out as an axiom. That is harmless until a
+# proof relies on it, and then the axiom gate refuses the proof.
+gawk '/^(noncomputable )?axiom / { sub(/^noncomputable /, ""); print $2 }' "$out/Model.lean" >"$out/unmodelled.txt"
 
 if [ $publish = 1 ]; then
   mkdir -p "$proofs/$module"
@@ -209,7 +216,13 @@ jq -e '.judgement == "accepted" and .sandboxed and (.report |
   echo "import $module.Proof"
   cut -f2 "$out/contracts.tsv" | while read -r t; do echo "#print axioms $ns.$t"; done
 } >"$ws/Audit.lean"
-audit() { (cd "$ws" && lake env lean Audit.lean >"$out/axioms.raw" 2>&1); }
+# In a sandbox, because loading a compiled proof can run code from it.
+audit() {
+  bwrap --ro-bind / / --tmpfs /home --tmpfs /root --tmpfs /run --tmpfs /tmp --dev /dev --proc /proc \
+    --bind "$ws" "$ws" --chdir "$ws" --clearenv --setenv PATH "$PATH" --setenv HOME /tmp --setenv LAKE_CACHE_DIR "" \
+    --setenv LEAN_NUM_THREADS "$LEAN_NUM_THREADS" --unshare-all --die-with-parent --new-session --cap-drop ALL \
+    lake env lean Audit.lean >"$out/axioms.raw" 2>&1
+}
 stage axioms audit || finish error axioms 3 "#print axioms failed; see axioms.raw"
 # Lean wraps long lists; put each theorem on one line.
 gawk '/^'"'"'/ { if (l) print l; l = $0; next } { sub(/^ +/, " "); l = l $0 } END { if (l) print l }' "$out/axioms.raw" >"$out/axioms.txt"

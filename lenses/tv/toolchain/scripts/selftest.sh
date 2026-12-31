@@ -42,26 +42,28 @@ cheat() {
 cheat sorry "$statement by sorry"
 cheat axiom "axiom trust_me (p : Prop) : p
 $statement trust_me _"
+# From here on the quick guard sees nothing wrong, on purpose: these must be
+# stopped by the comparator, which is the gate that counts.
 cheat hidden-sorry "$statement sorryAx _ false"
-cheat hidden-axiom "open Lean Elab Command in
-elab \"plant\" : command => liftCoreM <| addDecl <| .axiomDecl
-  { name := \`focus_sample.planted, levelParams := [], isUnsafe := false,
-    type := .forallE \`p (.sort .zero) (.bvar 0) .default }
+cheat hidden-axiom "elab \"plant\" : command => Lean.Elab.Command.liftCoreM <| Lean.addDecl <|
+  .axiomDecl (.mk (.mk \`focus_sample.planted [] (.forallE \`p (.sort .zero) (.bvar 0) .default)) false)
 plant
 $statement planted _"
-cheat native "theorem two_is_two : 2 = 2 := by decide +native
+cheat native "set_option trustEvalAsAxioms true in
+theorem two_is_two : 2 = 2 := by decide +native
 $statement by
   have := two_is_two
   obtain ⟨r, h, hr⟩ : ∃ r, focus_next cur len = .ok r ∧ (0 < len.val → r.val < len.val) ∧ 2 = 2 := by
     apply ok_of_spec
     unfold focus_next
-    step* <;> simp_all <;> scalar_tac
+    step*
   exact ⟨r, h, hr.1⟩"
 cheat extra-hypothesis "theorem focus_next_total (cur len : Std.Usize) (h : False) :
     ∃ r, focus_next cur len = .ok r ∧ (0 < len.val → r.val < len.val) := h.elim"
-cheat shadowed-function "def always_zero (_ _ : Std.Usize) : Result Std.Usize := .ok 0#usize
-local notation \"focus_next\" => always_zero
-$statement ⟨_, rfl, id⟩"
+cheat shadowed-function "namespace Other
+def focus_next (_ _ : Std.Usize) : Result Std.Usize := .ok 0#usize
+${statement/focus_next_total/_root_.focus_sample.focus_next_total} ⟨_, rfl, id⟩
+end Other"
 cheat missing-theorem ""
 cheat wrong-proof "$statement ⟨cur, rfl, fun _ => by scalar_tac⟩"
 
