@@ -97,12 +97,13 @@ pub struct CommandLook {
     /// It is drawn pressed, or not. The engine does not know of it: what it calls
     /// holding is a command that it presses and lets go by itself.
     pub on: Option<bool>,
-    /// It is the switch in the line over the list, and `on` says how it stands.
+    /// It is the switch in the line over the list, and `on` says how it stands:
+    /// nobody can say, if it is `None`.
     pub switch: bool,
     /// That switch shows its sign.
     pub signed: bool,
-    /// It is not drawn now. Its key still works, and says why it does not if the
-    /// command sleeps.
+    /// It is not drawn now, in the head of the page or in the status line. Its key
+    /// still works, and says why it does not if the command sleeps.
     pub hidden: bool,
     /// It stands out among its neighbours: Enter runs it now.
     pub accent: bool,
@@ -360,6 +361,12 @@ pub trait Looks: Host + Texts + 'static {
         false
     }
 
+    /// A name over a page that needs more than two lines is cut. Else its letters get
+    /// smaller.
+    fn brief(&self) -> bool {
+        false
+    }
+
     /// Names of things that may stand in the status line. When it is too long, a
     /// name is cut before what happened to it.
     fn names(&self) -> Vec<String> {
@@ -375,6 +382,11 @@ pub trait Looks: Host + Texts + 'static {
     fn copied(&self, _: CommandId) -> Option<String> {
         None
     }
+
+    /// The engine as it is drawn next. For a panel whose sentences depend on what is
+    /// seen, such as whether the page is folded away: they are asked for without the
+    /// engine at hand.
+    fn seen(&self, _: &Engine) {}
 
     /// What time it is, before anything happens. In the engine's time.
     fn clock(&mut self, _now: u64) {}

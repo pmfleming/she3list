@@ -220,7 +220,12 @@ impl RenderOnce for FieldRow {
             .flex_none()
             .w_full()
             .gap(space::GAP)
-            .opacity(if trouble == Trouble::Absent { 0.45 } else { 1. })
+            // One that is a picture as wide as the card says so in its own way.
+            .opacity(match (trouble, shape) {
+                (_, FieldShape::Wide(_)) => 1.,
+                (Trouble::Absent, _) => 0.45,
+                _ => 1.,
+            })
             .children((marker == Marker::On).then(|| {
                 div()
                     .debug_selector(|| format!("marker-{id}"))

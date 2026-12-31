@@ -466,12 +466,10 @@ impl Model {
             Stand::Starting
         } else if self.is_pausing(p.id) {
             Stand::Pausing
-        } else if self.is_silent() {
-            if p.plays {
-                Stand::Played
-            } else {
-                Stand::WasPaused
-            }
+        } else if self.is_silent() && p.plays {
+            Stand::Played
+        } else if self.is_silent() && !self.is_at_end(p) {
+            Stand::WasPaused
         } else if p.plays {
             Stand::Plays
         } else if self.is_at_end(p) {

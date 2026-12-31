@@ -2,7 +2,8 @@
 
 use gpui::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, Rgba, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    RenderOnce, Rgba, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::button::{Button, ButtonData, Place};
@@ -13,6 +14,7 @@ use crate::status::Tone;
 use crate::switch::{Switch, SwitchData};
 use crate::text_field::TextField;
 use crate::theme::{TextStyled as _, measure, mix, palette};
+use crate::tip::Tip;
 use crate::tokens::{self, Hue, TextSpec, radius, size, space, text};
 
 /// The line over the list: search, the switch of the panel, the settings.
@@ -114,6 +116,9 @@ pub struct PageHead {
     pub enter: bool,
     /// The others.
     pub seats: Vec<ButtonData>,
+    /// Whether a name that needs more than two lines of the usual size is cut and
+    /// stands whole in a tip. Else its letters get smaller.
+    pub brief: bool,
     /// Lights the keys.
     pub lit: bool,
     /// Who hears of presses.
@@ -122,8 +127,14 @@ pub struct PageHead {
 
 /// The size, the width of the letters and the number of lines in which a name
 /// stands whole in `room`: in one line if it can, then in two. The last way is
-/// taken for a name that is longer still, and cut.
-fn name_fits(name: &str, room: Pixels, window: &Window) -> (TextSpec, u32, usize) {
+/// taken for a name that is longer still, and cut. The bool says that it is cut.
+/// `brief` allows only the first two ways.
+fn name_fits(
+    name: &str,
+    room: Pixels,
+    brief: bool,
+    window: &Window,
+) -> (TextSpec, u32, usize, bool) {
     let spec = |size: f32, line: f32| TextSpec {
         size: px(size),
         line: px(line),
@@ -142,8 +153,14 @@ fn name_fits(name: &str, room: Pixels, window: &Window) -> (TextSpec, u32, usize
         let share = if *lines == 1 { 1. } else { 1.8 };
         measure(name, *spec, *stretch, window) <= room * share
     };
-    let found = ways.into_iter().find(fits);
-    found.unwrap_or((spec(12., 13.), 70, 3))
+    let allowed = if brief { 2 } else { ways.len() };
+    let found = ways.into_iter().take(allowed).find(fits);
+    let (last, cut) = match brief {
+        true => (ways[1], true),
+        false => ((spec(12., 13.), 70, 3), false),
+    };
+    let (spec, stretch, lines) = found.unwrap_or(last);
+    (spec, stretch, lines, cut && found.is_none())
 }
 
 impl RenderOnce for PageHead {
@@ -170,15 +187,21 @@ impl RenderOnce for PageHead {
             window.viewport_size().width - size::LIST_WIDTH
         };
         let room = whole - sides - main;
-        let (spec, stretch, lines) = name_fits(&self.name, room, window);
+        let (spec, stretch, lines, cut) = name_fits(&self.name, room, self.brief, window);
+        let tip = Tip {
+            text: self.name.clone(),
+            key: None,
+        };
         let words = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
-            .mt(px(7.))
+            .mt(if lines == 1 { px(7.) } else { px(1.) })
             .child(
                 div()
+                    .id("page-name")
+                    .when(cut, |name| name.tooltip(tip.build()))
                     .text(spec)
                     .stretch(stretch)
                     .debug_selector(|| "page-name".into())

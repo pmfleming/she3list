@@ -157,7 +157,7 @@ impl<P: Looks> PanelView<P> {
                     head.switch = Some(SwitchData {
                         part: Part::Command(command.id.0),
                         name: data.name,
-                        position: position(data.on.unwrap_or(false)),
+                        position: data.on.map_or(Position::Unknown, position),
                         asleep: command.asleep,
                         letter: data.key,
                         sign: self.panel.command(command.id).signed.then_some(data.sign),
@@ -239,6 +239,7 @@ impl<P: Looks> PanelView<P> {
         let on_page = |command: &&Command| {
             command.place == Place::Page
                 && !claimed.contains(&command.id.0)
+                && !self.panel.command(command.id).hidden
                 && !matches!(command.role, Role::Reveal(_))
         };
         let (main, seats): (Vec<&Command>, Vec<&Command>) =
@@ -250,6 +251,7 @@ impl<P: Looks> PanelView<P> {
             main: main.first().map(|main| self.button(main)),
             enter: self.enter().is_some(),
             seats: seats.into_iter().map(|seat| self.button(seat)).collect(),
+            brief: self.panel.brief(),
             lit,
             reporter: reporter.clone(),
         });
@@ -927,6 +929,7 @@ fn share(stops: &[ruler::Stop], value: i64, min: i64, max: i64) -> f32 {
 impl<P: Looks> Render for PanelView<P> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_in(window, cx);
+        self.panel.seen(&self.engine);
         let this = cx.entity();
         let listener = this.clone();
         let reporter = Reporter::new(move |event, _, cx| {

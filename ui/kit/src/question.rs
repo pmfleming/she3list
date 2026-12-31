@@ -20,6 +20,8 @@ pub enum Piece {
     Plain(Icon),
     /// A picture on a tile in its hue.
     Tile(Icon, Hue),
+    /// The same with a sign that nearly fills it, for the middle of an empty page.
+    Large(Sign, Hue),
     /// The same in grey, for what does not answer.
     Dead(Icon),
     /// Only the outline of a tile, with a sign.
@@ -73,6 +75,9 @@ impl RenderOnce for Picture {
                     .child(icon.draw(inner, colours.ink))
                     .into_any_element()
             }
+            Piece::Large(name, hue) => tile(mix(hue.rgba(), tokens::mix::HUE_HEAD, colours.view))
+                .child(sign(name, px(52.), colours.ink))
+                .into_any_element(),
             Piece::Dead(icon) => tile(colours.control)
                 .opacity(0.6)
                 .child(icon.draw_grey(px(inner), colours.ink_faint))

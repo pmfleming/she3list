@@ -514,6 +514,7 @@ fn question(_: &mut Window, cx: &mut App) -> AnyElement {
         }),
         enter: false,
         seats: demo::seats(),
+        brief: false,
         lit: false,
         reporter: none.clone(),
     };

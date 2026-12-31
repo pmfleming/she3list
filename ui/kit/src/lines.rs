@@ -258,7 +258,6 @@ impl RenderOnce for ClockLine {
                     .h_full()
                     .flex()
                     .items_end()
-                    .pb(px(4.))
                     .text(text::TEXT)
                     .text_color(colours.ink_soft)
                     .child(self.note),

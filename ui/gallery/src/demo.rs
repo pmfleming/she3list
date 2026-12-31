@@ -342,6 +342,7 @@ impl Render for Demo {
                     main: Some(ButtonData::new(10, Sign::Bt, "Connect").key("C")),
                     enter: true,
                     seats: seats(),
+                    brief: false,
                     lit: self.lit,
                     reporter: reporter.clone(),
                 };

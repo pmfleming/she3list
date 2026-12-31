@@ -153,8 +153,8 @@ impl RenderOnce for Seek {
                 };
                 let now = now.map(place);
                 if let Some(now) = now.filter(|now| *now > from + px(0.5)) {
-                    // The dot in its place needs room.
-                    let end = if goal.is_some() { now - px(6.) } else { now };
+                    // Its round end reaches just as far as the place.
+                    let end = now - LINE / 2.;
                     let ink = if lit {
                         colours.accent
                     } else {

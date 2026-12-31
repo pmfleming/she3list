@@ -119,6 +119,7 @@ impl RenderOnce for Tiles {
             .aria_label(self.name)
             .flex()
             .w_full()
+            .my(px(5.))
             .gap(space::ITEM)
             .children(tiles)
     }
