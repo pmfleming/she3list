@@ -166,12 +166,23 @@ pub struct Report {
     mutant: Option<String>,
     sha256: BTreeMap<String, String>,
     toolchain: Value,
+    /// The theorems that passed every gate. A run that is refused because other
+    /// contracts have no theorem names here those that are proved all the same.
+    #[serde(default)]
+    pub proved: Vec<String>,
     #[serde(default)]
     pub axioms_report: Vec<String>,
     #[serde(default)]
     pub rests_on: Vec<RestsOn>,
     #[serde(default)]
     pub harnesses: Vec<HarnessReport>,
+}
+
+impl Report {
+    /// Whether the report calls anything proved or verified.
+    fn says_yes(&self) -> bool {
+        self.exit_code == 0 || !self.proved.is_empty()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -346,7 +357,7 @@ fn is_about(
     if !manifest.spec_sha256.is_empty() {
         expected.push(("spec", manifest.spec_sha256.clone()));
     }
-    if let (Some(proof), 0) = (proof, report.exit_code) {
+    if let (Some(proof), true) = (proof, report.says_yes()) {
         expected.push(("proof", hash(proof)));
     }
     for (name, wanted) in expected {
@@ -365,7 +376,7 @@ fn is_about(
 /// Whether the documents that a finished check left are the ones it reports about.
 /// They go into the ledger next to its verdict.
 fn left_behind(report: &Report, out: &Path) -> Result<()> {
-    if report.exit_code != 0 {
+    if !report.says_yes() {
         return Ok(());
     }
     for (name, file) in [

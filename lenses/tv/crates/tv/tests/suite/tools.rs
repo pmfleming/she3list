@@ -206,3 +206,37 @@ fn a_model_counts_only_with_a_signature_on_its_current_text() {
         fixture.tv(&["scan"]).fails_with(reason);
     }
 }
+
+/// Some contracts have no theorem yet. Those that have one are proved, and only
+/// a report that names a theorem as proved says so.
+#[test]
+fn a_missing_theorem_fails_only_its_own_contract() {
+    let fixture = Fixture::with(LIB);
+    let report = |proved: &str| {
+        let text = REPORT
+            .replace("$EXIT", "1")
+            .replace("\"stage\": \"stage\"", "\"stage\": \"theorem-missing\"")
+            .replace(
+                "\"mutant\": null",
+                &format!("\"mutant\": null, \"proved\": [{proved}]"),
+            );
+        format!("{text}exit 1")
+    };
+    let mine = check(&fixture, &report("\"demo.contract_demo_one\""));
+    assert!(matches!(mine, RerunResult::Passed { .. }), "{mine:?}");
+    let others = check(&fixture, &report("\"demo.contract_demo_two\""));
+    assert!(
+        matches!(&others, RerunResult::Failed(r) if r.contains("no theorem")),
+        "{others:?}"
+    );
+    let none = check(&fixture, &report(""));
+    assert!(matches!(none, RerunResult::Failed(_)), "{none:?}");
+    // Refused at any other gate, the list means nothing.
+    let refused = report("\"demo.contract_demo_one\"").replace("theorem-missing", "kernel");
+    let refused = check(&fixture, &refused);
+    assert!(matches!(refused, RerunResult::Failed(_)), "{refused:?}");
+    // The report must still be about this proof.
+    let other = report("\"demo.contract_demo_one\"").replace("$(sha \"$6\")", "0");
+    let other = check(&fixture, &other);
+    assert!(matches!(other, RerunResult::ToolBroken(_)), "{other:?}");
+}

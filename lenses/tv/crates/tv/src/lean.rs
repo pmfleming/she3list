@@ -8,7 +8,7 @@ use tv_policy::{Evidence, Hashes, RerunResult, TrustedModel, Verdict};
 
 use crate::checker::{Checker, Outcome, Request, Run};
 use crate::scan::{Scan, SpecNow};
-use crate::tools::{self, Program, Session, Tools};
+use crate::tools::{self, Program, Report, Session, Tools};
 use crate::workspace::{Package, Workspace};
 
 pub const PROGRAM: &str = "lean-check";
@@ -52,12 +52,31 @@ pub fn outcome(session: &Session, scan: &Scan, now: &SpecNow, hashes: Hashes) ->
     match session.verdict {
         Verdict::Good => passed(session, scan, now, hashes)
             .unwrap_or_else(|error| RerunResult::ToolBroken(format!("{error:#}"))),
+        Verdict::Refused if missing_only(session) => {
+            let theorem = session.manifest.theorem(&now.spec.id);
+            let proved = |r: &Report| r.proved.contains(&theorem);
+            if session.report.as_ref().is_some_and(proved) {
+                passed(session, scan, now, hashes)
+                    .unwrap_or_else(|error| RerunResult::ToolBroken(format!("{error:#}")))
+            } else {
+                RerunResult::Failed("the proof file has no theorem for it".to_owned())
+            }
+        }
         Verdict::Refused => RerunResult::Failed(reason),
         Verdict::Unsupported => {
             RerunResult::NotChecked(format!("Lean cannot be given this code: {reason}"))
         }
         Verdict::Broken => RerunResult::ToolBroken(reason),
     }
+}
+
+/// Whether the run was refused for one reason only: some contracts have no
+/// theorem. All others have passed every gate then.
+fn missing_only(session: &Session) -> bool {
+    session
+        .report
+        .as_ref()
+        .is_some_and(|r| r.stage == "theorem-missing" && !r.proved.is_empty())
 }
 
 fn passed(session: &Session, scan: &Scan, now: &SpecNow, hashes: Hashes) -> Result<RerunResult> {

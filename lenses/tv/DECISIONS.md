@@ -193,9 +193,11 @@ ones marked **decided by the owner** are settled.
 49. **The proof in force is the last one recorded** for the same three hashes. A failed
     attempt therefore counts against an item until a good proof is recorded again.
     The gate takes the proof from the ledger and has the kernel check it again.
-50. **One run for all contracts of a crate, so one bad theorem marks them all as
-    failed.** They share a proof file, and a file that does not compile proves
-    nothing. `tv prove <id>` checks one contract alone.
+50. **One run for all contracts of a crate.** They share a proof file, and a file that
+    does not compile, or that states one theorem differently, proves nothing: then all
+    of them fail. A contract that has *no* theorem yet fails alone. The rest are
+    checked without it, and the checker names those that it proved. Otherwise a crate
+    could record its first proof only together with its last.
 51. **A hand-written model is a definition, never an axiom.** It is a file
     `verification/models/<Lean name>.lean` in the workspace. The checker puts it in the
     place of the axiom that Aeneas wrote, as `def name : <Aeneas's type> := @model`, so
