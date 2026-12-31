@@ -1,18 +1,20 @@
 //! No refusal repeats a secret, whatever was sent in its place. See `src/quiet.rs`.
 use nm_api::{
-    API, WireError, events,
     fixtures::frozen,
-    methods::{self, Request},
-    model::EnterpriseAuth,
+    methods::Request,
+    model::{
+        EnterpriseAuth, HotspotShare, HotspotStartResult, WifiProfileSecret, WifiSharePayload,
+    },
     params::{
         ConnectTargetParams, HotspotStartParams, QrConnectParams, QrPayloadParams,
         SecretProvideParams,
     },
-    read_result,
+    replies::QrImage,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use shelllist_daemon_core::CallError;
+use std::fmt::Debug;
 
 /// Something of every kind that JSON has. `null` is the one whose text may be said.
 fn values() -> [Value; 9] {
@@ -209,44 +211,54 @@ fn a_refusal_names_the_field_and_the_line() {
     );
 }
 
-/// Makes a list of every text with the made-up passphrase of the frozen messages.
-fn enlist(value: &mut Value) {
-    match value {
-        Value::Object(map) => map.values_mut().for_each(enlist),
-        Value::Array(list) => list.iter_mut().for_each(enlist),
-        Value::String(text) if text.contains("ex4mple7pa5s") => *value = json!([text]),
-        _ => {}
+/// Reads the object at this place of a frozen message as its type, with each of [`values`] in
+/// the place of the object and of each of its fields.
+fn unreadable<T: DeserializeOwned + Debug>(name: &str, place: &str) {
+    let (_, text) = frozen().find(|(it, _)| *it == name).expect(name);
+    let message: Value = serde_json::from_str(text).unwrap();
+    let object = message.pointer(place).expect(place);
+    let read = |object: &Value| serde_json::from_str::<T>(&object.to_string());
+    read(object).expect("a message that can be read");
+
+    let mut places = vec![(String::new(), "")];
+    let fields = object.as_object().unwrap().keys();
+    places.extend(fields.map(|field| (format!("/{field}"), field.as_str())));
+    for (place, field) in places {
+        let mut refused = 0;
+        for value in values() {
+            let mut object = object.clone();
+            *object.pointer_mut(&place).unwrap() = value.clone();
+            match read(&object) {
+                Ok(read) => silent(&format!("{read:?}"), &format!("{name} {place} {value}")),
+                Err(error) => {
+                    refused += 1;
+                    let error = error.to_string();
+                    silent(&error, &format!("{name} {place} {value}"));
+                    // An object with other fields is of the right kind.
+                    let named = field.is_empty()
+                        || error.contains(&format!("`{field}`"))
+                        || error.starts_with("missing field ");
+                    assert!(named, "{name} {place} {value}: {error}");
+                }
+            }
+        }
+        assert!(refused >= 4, "{name} {place}: only {refused} refused");
     }
 }
 
 /// A caller that cannot read a reply says why, perhaps in a log. The reply has the secret.
+/// Each type is read by itself: of what `ProfileReply` reads, no error says anything.
 #[test]
 fn nor_does_a_caller_repeat_one_that_it_cannot_read() {
-    let mut seen = 0;
-    for (name, text) in frozen() {
-        if !text.contains("ex4mple7pa5s") {
-            continue;
-        }
-        let mut reply: Value = serde_json::from_str(text).unwrap();
-        enlist(&mut reply);
-        let text = reply.to_string();
-        let method = name.split(' ').nth(1).unwrap();
-        let read = match method {
-            _ if name.starts_with("event ") => events::Event::parse(&text).map(drop),
-            "hotspot.status" => read_result::<methods::HotspotStatus>(API, &text).map(drop),
-            "wifi.qr.render" => read_result::<methods::WifiQrRender>(API, &text).map(drop),
-            "wifi.profile.operation" => {
-                read_result::<methods::WifiProfileOperation>(API, &text).map(drop)
-            }
-            _ => panic!("{name}"),
-        };
-        let error = read.expect_err(name);
-        assert!(matches!(error, WireError::Json(_)), "{name}: {error:?}");
-        assert!(
-            !error.to_string().contains("ex4mple7pa5s"),
-            "{name}: {error}"
-        );
-        seen += 1;
-    }
-    assert!(seen > 0);
+    let hotspot = "event hotspot succeeded fixture hotspot.stream";
+    unreadable::<HotspotStartResult>(hotspot, "/data/result");
+    unreadable::<HotspotShare>(hotspot, "/data/result/hotspot/share");
+    unreadable::<QrImage>(
+        "reply wifi.qr.render fixture wifi-qr.render",
+        "/data/result",
+    );
+    let share = "reply wifi.profile.operation fixture wifi-profile.share";
+    unreadable::<WifiSharePayload>(share, "/data/result");
+    let reveal = "reply wifi.profile.operation fixture wifi-profile.reveal-secret";
+    unreadable::<WifiProfileSecret>(reveal, "/data/result");
 }
