@@ -231,7 +231,7 @@ fn the_real_daemon_comes_goes_and_comes_back() {
     // The shell is there before the daemon.
     // Its daemons live for seconds only, and the pauses would grow with each.
     let limits = Limits {
-        steady: 500,
+        longest_pause: 500,
         ..Limits::default()
     };
     let (client, work) = Client::new(Options::new(API, session.socket()).limits(limits));
