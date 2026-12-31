@@ -74,7 +74,8 @@ The bytes on the socket must not change. So:
    same with live replies.
 6. Split library and binary, and add the test that starts it in-process.
 
-For Nix: add `api/<name>` to `members` and `files` in `daemons/<name>/default.nix`.
+For Nix: add `api/<name>` to `members` and `files` in `daemons/<name>/default.nix`, and in
+`ui/default.nix` once the user interface uses the crate.
 
 ## The order of the keys
 
@@ -116,7 +117,7 @@ Read from the code, not tried. In the order in which to do them:
 | `bt` | 18 methods in a table with examples as text; the schemas are **guessed from the examples**, some limits added by hand. Snapshot typed, parameters read from `Value` | yes; `run(backend, pairing)` | The parameters have no types at all and the guessed schemas must stay the same. The snapshot contains the types of stored settings. A second program, the RSSI helper, has a protocol of its own |
 | `update` | Two protocols: 8 methods `updates.*` that call themselves `bar-api`, on D-Bus only; and three system sockets with typed records in `shelllist-update-status` | five crates with libraries; the worker is a program that ends, not a daemon | It is not one daemon. Which protocol is meant has to be decided first. `src/encoding.rs` makes fingerprints from sorted keys and **depends on `preserve_order` being off**: never build it with the user interface. System sockets run with more rights |
 | `nm` | 38 methods in a typed table; many typed results, parameters by hand; events and states with `json!`. The contract is compared as exact text, the best of all | the library is one function, `run()`; everything else is private | The model contains D-Bus paths of `zbus`, which must not come into an api crate. It is a command-line program and three other binaries as well. 1,700 lines of fixtures use private types. Secrets are in some messages: no `Debug` for those types. Tests run one at a time |
-| `bar` | 99 methods. Parameters and results mostly typed in `*_wire.rs`; `audio` already uses the macro; but the rest is dispatched by hand | yes, 14 crates | **Five daemons share one protocol** and one crate, `bar-daemon-core`: one `bar-api` with a module for each, or five crates,, is a decision. Each stream belongs to one of the five. The largest by far; best done one module at a time, `audio` first |
+| `bar` | 99 methods. Parameters and results mostly typed in `*_wire.rs`; `audio` already uses the macro; but the rest is dispatched by hand | yes, 14 crates | **Five daemons share one protocol** and one crate, `bar-daemon-core`: one `bar-api` with a module for each, or five crates, is a decision. Each stream belongs to one of the five. The largest by far; best done one module at a time, `audio` first |
 
 Rough size, with `app` as 1: `storage` ½, `clip` 1½, `bt` 1½, `update` 1 to 2 depending on
 the decision, `nm` 3, `bar` 4 to 5.
