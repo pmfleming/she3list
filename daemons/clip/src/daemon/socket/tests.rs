@@ -24,7 +24,10 @@ mod native;
 mod payload;
 mod process;
 
-const DEADLINE: Duration = Duration::from_secs(5);
+/// Ends a hung test. Every wait below is for an event, not for this time, so it
+/// only has to be longer than the server's own limits: closing a listener may
+/// take the ten seconds of `JsonlSocketConfig::disconnect_timeout`.
+const DEADLINE: Duration = Duration::from_secs(60);
 type Peer = BufReader<UnixStream>;
 struct Fixture {
     _bus: Bus,
