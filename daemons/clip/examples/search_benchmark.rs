@@ -258,10 +258,13 @@ fn run(made: &Path) -> Result<()> {
         // Someone else asks for something all the time. The one that comes in the middle of
         // the erasing waits for its end.
         let mut longest = Duration::ZERO;
-        while store.erasures()?.waiting {
+        loop {
             let asked = Instant::now();
-            store.revision()?;
+            let waiting = store.erasures()?.waiting;
             longest = longest.max(asked.elapsed());
+            if !waiting {
+                break;
+            }
             std::thread::sleep(Duration::from_micros(200));
         }
         waits.push(start.elapsed());
