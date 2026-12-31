@@ -1,11 +1,14 @@
 //! The daemon's database as somebody on the socket meets it: the real process, killed,
 //! started again, and with a file that is broken.
-use super::{socket::Peer, support::Session};
+use super::{
+    socket::Peer,
+    support::{DEADLINE, Session},
+};
 use anyhow::{Context, Result, ensure};
 use app_api::stream;
 use serde_json::{Value, json};
 use std::{fs, time::Duration};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 const METHOD: &str = "applications.persistence";
 
@@ -120,31 +123,31 @@ async fn a_damaged_database_is_asked_about_and_answered_over_the_socket() -> Res
     session.shutdown().await
 }
 
-/// A thousand programs appear, and the daemon is killed at some moment while it stores
-/// the large catalog. What was acknowledged before is there afterwards.
+/// The daemon is killed while a change of a preference is under way. What it confirmed
+/// before is there afterwards, and of the change without an answer all or nothing.
 #[tokio::test]
-async fn a_daemon_killed_during_a_large_write_loses_nothing_it_confirmed() -> Result<()> {
-    const PROGRAMS: usize = 3000;
+async fn a_daemon_killed_during_a_write_loses_nothing_it_confirmed() -> Result<()> {
+    const CATEGORIES: [&str; 4] = ["media", "text", "browser", "code"];
     let mut session = Session::start(true).await?;
-    let entries = session.root.path().join("data/applications");
-    let long = "x".repeat(700);
-    for (round, wait) in [0_u64, 15, 40, 90].into_iter().enumerate() {
-        let chosen = ["media", "text", "browser", "code"][round];
+    for wait in [0_u64, 1, 2, 3, 5, 8, 13] {
         let mut peer = Peer::open(&session).await?;
-        let stored = set_category(&mut peer, "ok.desktop", chosen).await?;
+        // One change after the other without a pause, until there is no answer.
+        let stored = set_category(&mut peer, "ok.desktop", CATEGORIES[0]).await?;
         ensure!(stored["ok"] == true, "{stored}");
-        for index in 0..PROGRAMS {
-            fs::write(
-                entries.join(format!("many-{index}.desktop")),
-                format!(
-                    "[Desktop Entry]\nType=Application\nName={round} {index} {long}\nExec=true\n"
-                ),
-            )?;
-        }
-        let refresh = json!({"query": "ok", "limit": 1});
-        let reply = peer.call("applications.refresh", refresh).await?;
-        ensure!(reply["ok"] == true, "{reply}");
-        sleep(Duration::from_millis(wait)).await;
+        let mut confirmed = 0;
+        let changes = async {
+            while let Ok(reply) =
+                set_category(&mut peer, "ok.desktop", CATEGORIES[(confirmed + 1) % 4]).await
+            {
+                assert_eq!(reply["ok"], true, "{reply}");
+                confirmed += 1;
+            }
+        };
+        let ((), killed) = tokio::join!(changes, async {
+            sleep(Duration::from_millis(20 + wait)).await;
+            session.crash()
+        });
+        killed?;
         session.crash_restart().await?;
         let mut peer = Peer::open(&session).await?;
         subscribe(&mut peer, json!([stream::PERSISTENCE])).await?;
@@ -157,10 +160,35 @@ async fn a_daemon_killed_during_a_large_write_loses_nothing_it_confirmed() -> Re
             }
         }
         // The preferences may arrive after the first query.
-        while category(&mut peer, "ok.desktop").await? != chosen {
-            sleep(Duration::from_millis(20)).await;
-        }
+        let found = timeout(DEADLINE, async {
+            loop {
+                let category = category(&mut peer, "ok.desktop").await?;
+                if category != "shell" {
+                    return Result::<_>::Ok(category);
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let found = found.await??;
+        let expected = [CATEGORIES[confirmed % 4], CATEGORIES[(confirmed + 1) % 4]];
+        ensure!(
+            expected.contains(&found.as_str()),
+            "{found} after {confirmed} changes, not one of {expected:?}"
+        );
     }
+    session.shutdown().await
+}
+
+/// It cannot have the socket, so it ends, and the first one keeps its database.
+#[tokio::test]
+async fn a_second_daemon_ends_and_the_first_one_goes_on() -> Result<()> {
+    let mut session = Session::start(true).await?;
+    let mut second = session.another_daemon()?;
+    let status = timeout(DEADLINE, second.wait()).await??;
+    ensure!(!status.success(), "two daemons run on the same files");
+    let mut peer = Peer::open(&session).await?;
+    let stored = set_category(&mut peer, "ok.desktop", "media").await?;
+    ensure!(stored["ok"] == true, "{stored}");
     session.shutdown().await
 }
 

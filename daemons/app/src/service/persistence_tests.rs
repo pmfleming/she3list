@@ -505,7 +505,7 @@ async fn an_answer_that_comes_too_late_does_nothing() {
 }
 
 /// Both are in this process, so this is about the file only. That a second daemon ends
-/// because the first one has the name is in `tests/session/ownership.rs`.
+/// because the first one has the socket is in `tests/session/persistence.rs`.
 #[tokio::test]
 async fn a_second_service_is_told_who_owns_the_file_and_takes_it_over() {
     let first = Daemon::start_on(used(false).await, Faults::default()).await;

@@ -181,7 +181,7 @@ the history has a gap there.
 | Age limits, plans of the queries | `…::retention_deletes_resource_and_energy_rows_that_are_too_old`, `…::range_queries_use_indexes` |
 | A catalog above 1 MB | `software::store::tests::a_catalog_above_one_megabyte_is_stored_in_parts_and_then_only_what_changed`, `…::a_catalog_that_was_stored_half_is_completed` |
 | Stopping saves last | `service::shutdown_tests` |
-| The same with the real process and the socket | `tests/session/persistence.rs`: `a_damaged_database_is_asked_about_and_answered_over_the_socket`, `a_daemon_killed_during_a_large_write_loses_nothing_it_confirmed`, `the_files_of_the_earlier_version_are_left_alone` |
+| The same with the real process and the socket | `tests/session/persistence.rs`: `a_damaged_database_is_asked_about_and_answered_over_the_socket`, `a_daemon_killed_during_a_write_loses_nothing_it_confirmed`, `a_second_daemon_ends_and_the_first_one_goes_on`, `the_files_of_the_earlier_version_are_left_alone` |
 
 ## Decided by the owner (31 December 2026)
 

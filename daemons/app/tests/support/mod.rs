@@ -138,6 +138,16 @@ impl Session {
         self.start_again().await
     }
 
+    /// Kill the daemon without a warning.
+    pub fn crash(&self) -> Result<()> {
+        Ok(kill_process(self.daemon_pid()?, Signal::KILL)?)
+    }
+
+    /// One more daemon with the same files, the same bus and the same compositor.
+    pub fn another_daemon(&mut self) -> Result<Child> {
+        Ok(self.daemon_command.spawn()?)
+    }
+
     pub async fn crash_restart(&mut self) -> Result<()> {
         // SIGKILL the private OS process: no graceful owner cleanup or unlink.
         self.daemon.kill().await?;
