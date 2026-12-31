@@ -23,6 +23,7 @@ use tokio::{
 mod native;
 mod payload;
 mod process;
+mod wire_text;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 type Peer = BufReader<UnixStream>;
@@ -37,12 +38,15 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(backend: Arc<dyn ClipboardBackend>) -> Self {
+        Self::with_settings(backend, crate::settings::SettingsManager::isolated()).await
+    }
+    async fn with_settings(
+        backend: Arc<dyn ClipboardBackend>,
+        settings: crate::settings::SettingsManager,
+    ) -> Self {
         let bus = Bus::new();
         let server = bus.connect().await;
-        let api = Arc::new(ApiService::with_settings(
-            backend,
-            crate::settings::SettingsManager::isolated(),
-        ));
+        let api = Arc::new(ApiService::with_settings(backend, settings));
         let tasks = shelllist_daemon_tokio::TaskGroup::default();
         let (owners, subscriptions) = export(&server, api.clone(), &tasks).await.unwrap();
         let directory = tempfile::tempdir().unwrap();
