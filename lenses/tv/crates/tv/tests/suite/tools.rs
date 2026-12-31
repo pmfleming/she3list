@@ -2,7 +2,6 @@
 //! `lean-check`; only this test program can supply them.
 
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
 
 use tv::checker::{Checker, Request};
@@ -41,9 +40,7 @@ fn check(fixture: &Fixture, script: &str) -> RerunResult {
         "#!/bin/sh\ntoolchain='{{\"flake_lock_sha256\": \"1\", \"program\": \"p\"}}'\n\
          if [ \"$1\" = --toolchain ]; then echo \"$toolchain\"; exit 0; fi\n{script}"
     );
-    fixture.write("lean-check", &script);
-    let path = fixture.path("lean-check");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let path = fixture.program("lean-check", &script);
     let tools = Tools::fixed(HashMap::from([("lean-check", path)])).expect("tools");
     let checker = LeanKernel {
         tools: Rc::new(tools),

@@ -173,6 +173,22 @@ impl Fixture {
         std::fs::write(path, text).expect(name);
     }
 
+    /// A script to run. Another process writes it: a program that is open for
+    /// writing cannot start ("Text file busy"), and one written here would be open
+    /// in every child that another test starts at the same moment.
+    pub fn program(&self, name: &str, script: &str) -> PathBuf {
+        let source = format!("{name}.source");
+        self.write(&source, script);
+        let path = self.path(name);
+        let output = Command::new("install")
+            .args(["-m", "755"])
+            .args([&self.path(&source), &path])
+            .output()
+            .expect("install");
+        assert!(output.status.success(), "{output:?}");
+        path
+    }
+
     /// Replaces text that must occur exactly once in the library.
     pub fn edit(&self, from: &str, to: &str) {
         self.edit_file("src/lib.rs", from, to);
