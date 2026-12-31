@@ -13,6 +13,7 @@ the tools that check them. One Cargo workspace, one lock file, one Nix flake. MI
 | `design/` | Colours, sizes, icons and the font that `ui/kit` is made from. | [design/README.md](design/README.md) |
 | `lenses/tv/` | `tv`, the verification lens: contracts in the code, proofs, and a gate. | [lenses/tv/README.md](lenses/tv/README.md) |
 | `proofs/` | The Lean proofs of the contracts, and the owner's signed approvals. | [proofs/README.md](proofs/README.md) |
+| `docs/` | What the owner decided, and when. It outranks the other documents. | [docs/decisions.md](docs/decisions.md) |
 
 ## Two rules
 

@@ -161,14 +161,8 @@ ones of that checkout, so every branch and every worktree is checked against its
 
 ### Approvals
 
-An approval is an SSH signature over the statement hash. **Only the owner approves or
-retires a contract.** For every agent that is a rule and not a lock: the key, which is
-not made yet, will be one SSH key whose passphrase is an item in the owner's login
-keyring, and a program that runs as the owner could use it. An agent never runs
-`tv approve`, with or without `--retire` or `--model`, and never makes a key. Stronger
-protection is put off (decided on 31 December 2026).
-
-To set it up:
+An approval is an SSH signature over the statement hash. Only the owner gives one; see
+"What the owner decided" below. To set it up:
 
 1. Make a key with a passphrase. One that agents cannot use at all, on a security
    token or with a passphrase that is stored nowhere, protects more.
@@ -222,6 +216,24 @@ git diff --exit-code -- proofs          # the generated files are the ones commi
 
 The import fails while `proofs/approvals` holds no approval, and so does the gate then.
 A change that deletes a file there needs the same look as one that deletes a contract.
+
+### What the owner decided (31 December 2026)
+
+- **The proofs are in this repository,** in the folder `proofs`, and the exported
+  approvals are kept there too. CI will read both from the repository and build its own
+  ledger.
+- **Only the owner approves or retires.** No tool and no agent runs `tv approve`, with
+  or without `--retire` or `--model`, and none makes a signing key.
+- **For now the signing key is unlocked by the desktop keyring as it is.** The key is not
+  made yet. It will be one SSH key whose passphrase is an item in the owner's login
+  keyring. The keyring is open while the owner is logged in, so this does not stop a
+  program running as the owner from signing: the rule above is a rule, not a lock. Step
+  1 above describes the stronger arrangement, which follows if the project matures. `tv approve` should say
+  this plainly where it warns today about a key without a passphrase.
+- **A higher tier needs no lower one.** An item proved in Lean needs no bounded check
+  and no test beside it.
+- **After an update of the proof tools a new proof is enough.** The statements are not
+  signed again.
 
 ## What the hashes cover
 

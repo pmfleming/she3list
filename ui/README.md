@@ -377,11 +377,29 @@ These have no test, so look at them when GPUI moves:
 - A tooltip stands at the pointer. The design has it under the button.
 - GPUI hands over Tab as text when nobody used the key; the field ignores it.
 
+## Decided for every panel
+
+The owner decided these on 31 December 2026. They are not built unless a line says so.
+The full list is in `docs/decisions.md`.
+
+- **A daemon that goes away:** the panel keeps its last data for about a second and
+  only then says that the data is not available, so a quick restart is not seen.
+- **Escape** in a panel's list closes the panel.
+- **A warning** has an amber ground and words in their normal colour.
+- **A long title** is cut after two lines; a tip shows it whole.
+- **A low screen:** a panel's picture gets smaller so that its controls stay in sight.
+  Time and weather does this; Media has to.
+- **Dark only** for version 1. A light set of colours can follow; the colours are tokens.
+- **Shortcuts:** Super I opens the Tray, Super O Audio, Super F1 Messages, Super comma
+  goes to a pop-up.
+- **A database that cannot be opened:** the shell tells the person and offers to restore
+  the last snapshot, to start empty, or to wait.
+
 ## Gaps still open
 
 | Gap | What it needs |
 |---|---|
-| Closing with Escape from the list | A question for the owner. In the list the engine keeps Escape: it folds the page, and after that does nothing. Only an empty search, or a panel without rows, passes it on to the shell. `shell.sh` has it as a canary. |
+| Closing with Escape from the list | Decided: Escape in the list closes the panel. Not built: in the list the engine keeps Escape, folds the page, and after that does nothing. Only an empty search, or a panel without rows, passes it on to the shell. `shell.sh` has it as a canary. |
 | Multi-line editor | A note is shown in lines, and written on one line with `¶` for the ends. The buffer handles one line. Needs wrapped layout, moving by line, and scrolling to the caret. Several times the work of the single-line field. |
 | The fans' curve | `ui/sample/src/vents.rs` still draws it by itself. It could be made with `kit::chart`. |
 | The Media panel's daemon | It has a made-up one. `ui/panels/media/SPECS.md` says which message becomes what, and what `bar-daemon` lacks. |
@@ -389,9 +407,9 @@ These have no test, so look at them when GPUI moves:
 | Settings of panels | Nobody keeps them. Media forgets "Show short sounds" when the shell ends. |
 | Toasts on the screen | The kit draws one (`kit/src/toast.rs`). No window shows it yet. |
 | The log of all panels | A panel asks for it with `FrameEvent::OpenLog`; the shell only writes that down. |
-| Telling that a draft was lost | `FrameEvent::DraftLost` reaches the shell, which only writes it down. See question 1 in `ui/kit-core/ENGINE.md`. |
+| Telling that a draft was lost | `FrameEvent::DraftLost` reaches the shell, which only writes it down. See question 1 in `ui/kit-core/ENGINE.md`; that question is still with the owner. |
 | Dragging the scrollbar | The design has an indicator only. |
-| Light colours | The design has none. |
+| Light colours | The design has none. Decided: dark only for version 1. |
 | Input methods that read or delete the text around the caret | GPUI does not pass it on (`input_methods_cannot_see_the_text_around`). |
 | Wiping secrets from memory | The field keeps them in ordinary strings, and so does GPUI on the way to it. |
 | A screen reader | Roles and labels are set. Nobody has tried it. |

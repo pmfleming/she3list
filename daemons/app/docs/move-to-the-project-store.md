@@ -139,3 +139,12 @@ The session tests open the history file after every shutdown
 Not covered yet, to be written before the move: a gap of several hours, a catalog above
 1 MB, a store that comes back while the daemon runs, and preferences that arrive after
 the first query.
+
+## Decided by the owner (31 December 2026)
+
+- **Nothing is carried over** from the old files: no history, and also not the
+  categories and workspaces the person chose. The new store starts empty.
+- **A file of its own.** Every daemon has its own database file, so the resource
+  history lives in the app daemon's file and holds up nobody else.
+- **A cache of 64 MiB for the writing connection,** for the large rewrites of the
+  catalogue and of the history after a stall.
