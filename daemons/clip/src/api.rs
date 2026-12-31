@@ -775,12 +775,23 @@ impl Handler for ApiService {
         }
         let capture = self.settings.quiesce().await.map_err(settings_error)?;
         self.actions.clear().await;
-        let mut result = self.actions.wipe().await?;
-        if let Err(error) = capture.resume().await {
+        let wiped = self.actions.wipe().await;
+        // Also if the wipe did not happen, or left something: the person has switched recording
+        // on, and what is copied from now on is not what they wanted gone.
+        let resumed = capture.resume().await;
+        let mut result = wiped.map_err(|mut error| {
+            if let Err(stopped) = &resumed {
+                error.message += &format!(". Capture remains stopped: {stopped}");
+            }
+            error
+        })?;
+        if let Err(error) = resumed {
             // Wipe has committed. Report failed capture recovery separately.
-            result.warning = Some(format!(
-                "History was wiped; capture remains stopped: {error}"
-            ));
+            let stopped = format!("History was wiped; capture remains stopped: {error}");
+            result.warning = Some(match result.warning {
+                Some(left) => format!("{left}. {stopped}"),
+                None => stopped,
+            });
         }
         self.settle(result, owner.as_deref(), None)
     }

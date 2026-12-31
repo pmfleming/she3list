@@ -68,6 +68,8 @@ struct SettingsState {
     load_error: Option<String>,
     capture_verified: bool,
     capture_error: Option<String>,
+    /// Why recording does not run although it is switched on, from the last attempt.
+    stopped: Option<String>,
 }
 
 impl SettingsManager {
@@ -82,6 +84,7 @@ impl SettingsManager {
                 load_error,
                 capture_verified: false,
                 capture_error: Some("Capture state has not been verified".into()),
+                stopped: None,
             }),
             path,
             transaction: AsyncMutex::new(()),
@@ -120,6 +123,7 @@ impl SettingsManager {
                 load_error: None,
                 capture_verified: false,
                 capture_error: None,
+                stopped: None,
             }),
             path: None,
             transaction: AsyncMutex::new(()),
@@ -386,6 +390,7 @@ impl SettingsManager {
             self.verify_capture(updated.capture_paused).await
         }
         .await;
+        self.lock_state("Capture state is unavailable")?.stopped = result.as_ref().err().cloned();
         self.record_capture(result)
     }
 
@@ -404,10 +409,17 @@ impl SettingsManager {
 
     pub async fn refresh_capture(&self) -> Result<(), String> {
         let _transaction = self.transaction.lock().await;
-        self.record_capture(
-            self.verify_capture(self.preferences()?.capture_paused)
-                .await,
-        )
+        let verified = self
+            .verify_capture(self.preferences()?.capture_paused)
+            .await;
+        let stopped = self
+            .lock_state("Capture state is unavailable")?
+            .stopped
+            .clone();
+        self.record_capture(verified.map_err(|error| match stopped {
+            Some(why) => format!("{why}. Pause and resume recording to try again"),
+            None => error,
+        }))
     }
 }
 
@@ -506,6 +518,7 @@ mod tests {
                 load_error: None,
                 capture_verified: false,
                 capture_error: None,
+                stopped: None,
             }),
             path,
             transaction: Default::default(),
@@ -766,6 +779,7 @@ mod tests {
             load_error: Some(error),
             capture_verified: false,
             capture_error: None,
+            stopped: None,
         };
         *services.policy.lock().unwrap() = super::StorePolicy {
             max_entries: 5000,
