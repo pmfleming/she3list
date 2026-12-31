@@ -293,7 +293,7 @@ fn who(
     if voice.model.blocks(Rest::Suspend) == Some(Why::Awake) {
         marks.push(Mark::Sign(Sign::Cup, (29., middle - 11.), 22., sand));
     } else {
-        let first = first(&app).to_uppercase();
+        let first = first(app).to_uppercase();
         let letters = Letters::new(18., 620.);
         marks.push(words(
             (40., middle + 6.5),

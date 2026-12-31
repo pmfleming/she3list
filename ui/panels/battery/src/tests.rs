@@ -1841,8 +1841,8 @@ fn choose(chance: &mut Chance, desk: &mut Desk) {
     }
     let mut id = *chance.of(&fields);
     // What these show can become another value while they are open.
-    let values = [LID, WARN, LOW_DOES].into_iter();
-    let value = values.filter(|it| fields.contains(it)).next_back();
+    let mut values = [LID, WARN, LOW_DOES].into_iter();
+    let value = values.rfind(|it| fields.contains(it));
     let value = value.filter(|_| chance.below(3) == 0);
     id = value.unwrap_or(id);
     println!("  opens {id:?}");
