@@ -76,12 +76,14 @@ pub fn scaled(marks: Vec<Mark>, by: f32) -> Vec<Mark> {
     marks.collect()
 }
 
+type Draw = Box<dyn FnOnce(f32, &mut Window, &mut App) -> AnyElement>;
+
 /// Shows something of a size in the middle of the room there is, smaller if it has to
 /// be. It is told by how much, see [`fit`], and has to be of that size then.
 #[derive(IntoElement)]
 pub struct Fitted {
     natural: (f32, f32),
-    draw: Box<dyn FnOnce(f32, &mut Window, &mut App) -> AnyElement>,
+    draw: Draw,
 }
 
 impl Fitted {
