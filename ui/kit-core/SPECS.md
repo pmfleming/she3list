@@ -4,6 +4,8 @@ The contracts are in the code. Each stands as `#[contract(…)]` on the function
 
 This file only adds what does not fit there: which tests try the same promise, how to read the statements, what is not true yet, and what is deliberately not promised. `tests/contracts.rs` checks that the table below names exactly the contracts in the code.
 
+`review-cards.txt` says for every proof and every test, in plain words, what it covers; `review-cards.sh` puts these cards into the ledger.
+
 The rules behind the promises, with their sources in the design, are in `ENGINE.md`.
 
 ## How to read the statements
