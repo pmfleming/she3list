@@ -373,12 +373,21 @@ impl LogStore {
         self.protect_sidecars()
     }
 
+    /// The first id in this order, found by the key and not by a look at every row; 0 for
+    /// an empty log.
+    async fn end(&self, order: &str) -> Result<i64> {
+        let sql = format!("SELECT id FROM logs ORDER BY id {order} LIMIT 1");
+        let mut rows = self.connection.query(sql, ()).await?;
+        Ok(match rows.next().await? {
+            Some(row) => row.get(0)?,
+            None => 0,
+        })
+    }
+
     /// Looks at the next [`STEP`] ids for the page, matching or not, so that a filter
     /// without a match does not keep the writer from its work.
     pub(crate) async fn read_on(&self, reading: &mut Reading) -> Result<()> {
-        // Two queries, because the engine finds only a single MIN or MAX by the key.
-        let first = integer(&self.connection, "SELECT COALESCE(MIN(id),0) FROM logs").await?;
-        let last = integer(&self.connection, "SELECT COALESCE(MAX(id),0) FROM logs").await?;
+        let (first, last) = (self.end("ASC").await?, self.end("DESC").await?);
         let query = &reading.query;
         let (lowest, highest, order) = match query.from {
             From::After(row) => {
@@ -591,7 +600,7 @@ pub(crate) mod tests {
             assert_eq!((page.newest, steps), (MAX_ROWS, 1));
         }
         println!("all rows: {searched:?}, what is new: {again:?}");
-        assert!(again < searched / 4, "{again:?} of {searched:?}");
+        assert!(again < searched / 20, "{again:?} of {searched:?}");
 
         store
             .append(&[record(2, 3, "a rare one"), record(3, 3, "filler")], 3)
