@@ -908,7 +908,8 @@ impl Truth {
         }
     }
 
-    /// Whether a word calls a microphone shut that is open.
+    /// Whether a word calls a microphone shut that is open, or says that none was opened
+    /// before that is known.
     fn is_wrong(&self, word: &Word) -> bool {
         let open = self.open();
         let one = |name: &audio_core::text::Text| {
@@ -918,6 +919,8 @@ impl Truth {
         match word {
             Word::Shut(..) | Word::MusicBack(false) => open != [false; 2],
             Word::GateIs(name, false) | Word::ShutElsewhere(name) => one(name),
+            // It may still open one.
+            Word::NothingOpened => self.asked.iter().any(|it| it.0.want == Want::Open),
             Word::ListensWith {
                 name, open: false, ..
             } => one(name),
