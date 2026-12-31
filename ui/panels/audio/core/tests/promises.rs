@@ -234,6 +234,38 @@ fn a_leap_that_is_pulled_back_leaves_the_mute() {
     }
 }
 
+/// `audio.level.leap`: what was asked and done, and is told quieter since, was changed by
+/// somebody else. The 30% count from there.
+#[test]
+fn a_leap_is_counted_from_what_is_told_after_the_answer() {
+    let to = |level| with(room(), "Box", |it| it.level = Some(level));
+    let lowered = || {
+        let mut m = panel_of(to(85));
+        m.take(at(0));
+        let turn = key(&mut m, down());
+        done(&mut m, 1, &turn);
+        tell(&mut m, 2, to(20));
+        m
+    };
+    let mut m = lowered();
+    assert_eq!(said(&key(&mut m, up())), Some(&Word::Why(Why::Ahead)));
+    assert_eq!(m.wait(id_of(&m, "Box")).unwrap().level, 80);
+    let mut m = lowered();
+    assert_eq!(key(&mut m, LevelKey::Most).asks, vec![]);
+    assert!(m.is_leap());
+    let mut m = lowered();
+    m.grab(at(3), on(70));
+    assert!(m.is_leap());
+    // Before the answer it may be older than what was asked.
+    let mut m = panel_of(to(10));
+    m.take(at(0));
+    m.grab(at(1), on(10));
+    let turn = m.drag(at(2), on(40));
+    tell(&mut m, 3, to(15));
+    m.drag(at(4), on(70));
+    assert_eq!(level_of(&done(&mut m, 5, &turn)), 70);
+}
+
 /// `audio.level.leap`: a key that is held does not run away from a slow daemon.
 #[test]
 fn steps_wait_for_the_daemon() {
