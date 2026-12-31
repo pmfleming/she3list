@@ -159,7 +159,8 @@ impl Session {
         self.until_started().await
     }
 
-    /// The daemon has its name and answers, and its database is open or will not be soon.
+    /// The daemon has its name and answers, and both its databases are open or will not be
+    /// soon.
     async fn until_started(&self) -> Result<()> {
         let bus = zbus::fdo::DBusProxy::new(&self.connection).await?;
         timeout(DEADLINE, async {
@@ -178,7 +179,8 @@ impl Session {
             loop {
                 let now = call(&proxy, "applications.persistence", json!({})).await?;
                 let now = &now["data"]["persistence"];
-                if now["detail"] != "the database is being opened" {
+                let parts = now["parts"].as_array().into_iter().flatten();
+                if !parts.chain([now]).any(|it| opening(&it["detail"])) {
                     return Ok(());
                 }
                 sleep(Duration::from_millis(10)).await;
@@ -286,6 +288,10 @@ impl Session {
     pub async fn start_after_shutdown(&mut self) -> Result<()> {
         self.start_again().await
     }
+}
+
+fn opening(detail: &Value) -> bool {
+    detail == "the database is being opened" || detail == "the namespace is being prepared"
 }
 
 /// The folders that [`environment`] points to.
