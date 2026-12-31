@@ -1,0 +1,11 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -61,7 +61,7 @@
+         _ => return None,
+     };
+     let body_len = u16::from_be_bytes([buf[2], buf[3]]);
+-    if body_len > MAX_BODY {
++    if body_len > MAX_BODY + 1 {
+         return None;
+     }
+     Some(Header { kind, body_len })
