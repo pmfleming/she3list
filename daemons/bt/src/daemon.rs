@@ -296,7 +296,7 @@ async fn serve(
 /// the daemon runs any more, with two exceptions, neither of which holds anything that
 /// another daemon needs. A change of an adapter that BlueZ has not answered yet is not
 /// cut off in the middle. And the library `bluer` keeps a connection to the system bus,
-/// with two idle tasks, for every session with BlueZ that it had; it does so while the
+/// with a few idle tasks, for every session with BlueZ that it had; it does so while the
 /// daemon runs too, each time that BlueZ is restarted.
 pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     let backend = RecoveringBackend::load(&config)?;
