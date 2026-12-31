@@ -1,19 +1,9 @@
 //! Observation-based docking completion; independent of request acknowledgement.
-use super::DisplayPolicyState;
+use super::{DisplayPolicyState, DockingState};
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
 const APPLY_TIMEOUT: Duration = Duration::from_secs(20);
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum DockingState {
-    Applying,
-    #[default]
-    Settled,
-    Failed,
-}
 
 #[derive(Default)]
 pub(super) struct Transition {

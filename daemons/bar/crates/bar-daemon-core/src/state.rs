@@ -120,7 +120,7 @@ impl Default for StateStore {
             snapshot: Arc::new(RwLock::new(BarSnapshot {
                 publications: crate::protocol::STREAMS
                     .iter()
-                    .map(|s| ((*s).into(), publication::Publication::new()))
+                    .map(|s| ((*s).into(), publication::first()))
                     .collect(),
                 ..Default::default()
             })),
@@ -163,19 +163,6 @@ impl StateStore {
     }
     pub(crate) fn owns_method(&self, method: &str) -> bool {
         self.component.is_none_or(|c| c.owns_method(method))
-    }
-    pub(crate) fn owned_streams(&self) -> Vec<&'static str> {
-        self.component
-            .map(|c| c.streams())
-            .unwrap_or_else(|| crate::protocol::STREAMS.to_vec())
-    }
-
-    pub(crate) fn stream_semantics(stream: &str) -> &'static str {
-        if events::ordered(stream) {
-            "ordered-state"
-        } else {
-            "replaceable-state"
-        }
     }
 
     /// Read a projection under the snapshot lock without cloning unrelated domains.
@@ -249,15 +236,15 @@ impl StateStore {
             return response;
         }
         if let Some(data) = response.get_mut("data") {
-            for spec in crate::protocol::read_wire::STREAM_SPECS {
-                if let Some(value) = data.get_mut(spec.snapshot_key) {
-                    self.unhealthy(spec.name, value);
+            for stream in bar_api::stream::all() {
+                if let Some(value) = data.get_mut(stream.snapshot_key) {
+                    self.unhealthy(stream.name, value);
                 }
                 if let Some(value) = data
                     .get_mut("snapshot")
-                    .and_then(|snapshot| snapshot.get_mut(spec.snapshot_key))
+                    .and_then(|snapshot| snapshot.get_mut(stream.snapshot_key))
                 {
-                    self.unhealthy(spec.name, value);
+                    self.unhealthy(stream.name, value);
                 }
             }
         }
@@ -269,8 +256,8 @@ impl StateStore {
             return snapshot.clone();
         }
         let mut value = to_value(snapshot).expect("snapshot serialization");
-        for spec in crate::protocol::read_wire::STREAM_SPECS {
-            self.unhealthy(spec.name, &mut value[spec.snapshot_key]);
+        for stream in bar_api::stream::all() {
+            self.unhealthy(stream.name, &mut value[stream.snapshot_key]);
         }
         let mut healthy: BarSnapshot =
             serde_json::from_value(value).expect("availability overlay preserves snapshot types");
@@ -350,7 +337,7 @@ impl StateStore {
             .await;
     }
 
-    pub(crate) async fn update_lid(&self, lid: crate::sleep_policy::lid::LidState) {
+    pub(crate) async fn update_lid(&self, lid: bar_api::power::sleep::LidState) {
         self.update_policy_part(lid, |s| &mut s.lid).await;
     }
 
@@ -524,11 +511,8 @@ impl StateStore {
     // The projection is taken here; its text is encoded later, once, by the
     // first subscriber that writes it.
     fn publish(&self, snapshot: &mut BarSnapshot, stream: &str) {
-        snapshot
-            .publications
-            .get_mut(stream)
-            .expect("registered publication")
-            .advance();
+        let publication = snapshot.publications.get_mut(stream);
+        publication::advance(publication.expect("registered publication"));
         let source = &self.events[stream];
         // With no receiver (subscriptions register under this lock) nobody
         // can observe the data, so it is not even projected.
@@ -558,7 +542,7 @@ mod tests {
     async fn sleep_policy_refresh_cannot_overwrite_independent_lid_ownership() {
         let store = StateStore::default();
         let stale = store.snapshot().await.sleep_policy;
-        let lid = crate::sleep_policy::lid::LidState {
+        let lid = bar_api::power::sleep::LidState {
             closed: Some(false),
             available: true,
             managed: false,

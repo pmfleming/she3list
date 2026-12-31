@@ -1,17 +1,10 @@
 //! Conservative local extraction. Targets never come back from the UI and never
 //! pass through a shell; sender-defined actions retain their original semantics.
 use anyhow::{Context, Result, ensure};
+pub(super) use bar_api::notifications::active::ContextAction;
 use regex::Regex;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::LazyLock, time::Duration};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ContextAction {
-    pub key: String,
-    pub label: String,
-    pub icon: String,
-}
 
 pub(super) enum Target {
     Code(String),

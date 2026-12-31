@@ -185,10 +185,8 @@ mod tests {
         let fixture = crate::protocol::battery_contract_fixture().await;
         let expected = &fixture["cases"]["battery.setThresholds"]["success"];
         let state = serde_json::from_value(expected["data"]["battery"].clone()).unwrap();
-        assert_eq!(
-            crate::protocol::battery_wire::response(Ok(state), Some(("BAT0", result))),
-            *expected
-        );
+        let changed = crate::protocol::battery_wire::changed(Ok(state), Some(("BAT0", result)));
+        assert_eq!(crate::protocol::answer(changed), *expected);
         assert_eq!(writer.get_thresholds("BAT0").unwrap(), (60, 80));
     }
 }

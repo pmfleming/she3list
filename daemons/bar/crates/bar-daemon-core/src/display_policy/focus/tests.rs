@@ -1,4 +1,5 @@
 use super::*;
+use bar_api::displays::focus::{Empty, Patch};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
 
@@ -74,7 +75,7 @@ fn closed_schema_rejects_unknown_keys_commands_types_and_ranges() {
             Int(max) => json!(max),
             Float(max) => json!(max),
         };
-        assert!(command(&BTreeMap::from([((*key).into(), value)])).is_ok());
+        assert!(command(&Values::from([((*key).into(), value)])).is_ok());
     }
     assert_eq!(
         command(&values(json!({"cursor:no_warps": true}))).unwrap(),

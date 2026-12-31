@@ -1,15 +1,8 @@
 //! Publication identity belongs to the snapshot commit lock, never a writer.
-use serde::{Deserialize, Serialize};
-pub(crate) const MAX_REVISION: u64 = (1_u64 << 53) - 1;
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-pub(crate) struct Publication {
-    pub epoch: String,
-    #[schemars(range(min = 1, max = 9007199254740991_u64))]
-    pub revision: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub previous_epoch: Option<String>,
-}
-fn epoch() -> String {
+use bar_api::publication::{MAX_REVISION, Publication};
+
+/// A random name that no other start of a daemon has.
+pub(crate) fn epoch() -> String {
     let mut bytes = [0_u8; 32];
     let mut remaining = bytes.as_mut_slice();
     while !remaining.is_empty() {
@@ -22,21 +15,21 @@ fn epoch() -> String {
     }
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
-impl Publication {
-    pub(crate) fn new() -> Self {
-        Self {
-            epoch: epoch(),
-            revision: 1,
-            previous_epoch: None,
-        }
+
+pub(crate) fn first() -> Publication {
+    Publication {
+        epoch: epoch(),
+        revision: 1,
+        previous_epoch: None,
     }
-    pub(crate) fn advance(&mut self) {
-        if self.revision == MAX_REVISION {
-            self.previous_epoch = Some(std::mem::replace(&mut self.epoch, epoch()));
-            self.revision = 1;
-        } else {
-            self.revision += 1;
-        }
+}
+
+pub(crate) fn advance(publication: &mut Publication) {
+    if publication.revision == MAX_REVISION {
+        publication.previous_epoch = Some(std::mem::replace(&mut publication.epoch, epoch()));
+        publication.revision = 1;
+    } else {
+        publication.revision += 1;
     }
 }
 

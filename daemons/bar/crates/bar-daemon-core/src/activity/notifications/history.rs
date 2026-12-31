@@ -6,39 +6,22 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::model::ActiveNotification;
+pub(crate) use bar_api::notifications::history::{
+    CatalogRecord, HistoryPage, HistoryQuery, Position,
+};
+use bar_api::replies::ErrorCode;
 
 pub(crate) const SCOPE_LIMIT: usize = 5_000;
 pub(crate) const MAX_PAGE: usize = 100;
 pub(crate) const PAGE_BYTES: usize = 512 * 1024;
 const CURSOR_TTL_MS: u64 = 120_000;
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct HistoryQuery {
-    #[serde(default)]
-    pub query: String,
-    pub cursor: Option<String>,
-    /// Oldest visible result to preserve across an authoritative refresh.
-    pub anchor: Option<Position>,
-    #[serde(default = "default_limit")]
-    pub limit: usize,
-}
-const fn default_limit() -> usize {
-    50
+pub(super) fn invalid(position: Position) -> bool {
+    position.id == 0 || position.created > i64::MAX as u64
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub(crate) struct Position {
-    pub created: u64,
-    pub id: u32,
-}
-impl Position {
-    pub fn invalid(self) -> bool {
-        self.id == 0 || self.created > i64::MAX as u64
-    }
-    pub fn contains(self, notification: &ActiveNotification) -> bool {
-        (notification.created_unix_ms, notification.id) < (self.created, self.id)
-    }
+fn older(position: Position, notification: &ActiveNotification) -> bool {
+    (notification.created_unix_ms, notification.id) < (position.created, position.id)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -49,38 +32,6 @@ struct Cursor {
     query: String,
     before: Position,
     expires: u64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(test, derive(serde::Deserialize))]
-pub(crate) struct CatalogRecord {
-    pub history_id: Option<i64>,
-    pub notification: ActiveNotification,
-    pub closed_unix_ms: Option<u64>,
-    pub close_reason: Option<u32>,
-}
-impl From<ActiveNotification> for CatalogRecord {
-    fn from(notification: ActiveNotification) -> Self {
-        Self {
-            history_id: None,
-            notification,
-            closed_unix_ms: None,
-            close_reason: None,
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(serde::Deserialize))]
-pub(crate) struct HistoryPage {
-    pub epoch: String,
-    // Strings preserve exact u64 revisions in JavaScript clients.
-    pub revision: String,
-    pub query: String,
-    pub records: Vec<CatalogRecord>,
-    pub next_cursor: Option<String>,
-    pub scope_limit: usize,
-    pub anchor_reached: bool,
 }
 
 #[derive(Debug)]
@@ -97,12 +48,12 @@ impl std::fmt::Display for HistoryError {
 }
 impl std::error::Error for HistoryError {}
 impl HistoryError {
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ErrorCode {
         match self {
-            Self::Invalid => "history-query-invalid",
-            Self::Stale => "history-cursor-stale",
-            Self::Busy => "history-busy",
-            Self::Unavailable(_) => "history-unavailable",
+            Self::Invalid => ErrorCode::HistoryQueryInvalid,
+            Self::Stale => ErrorCode::HistoryCursorStale,
+            Self::Busy => ErrorCode::HistoryBusy,
+            Self::Unavailable(_) => ErrorCode::HistoryUnavailable,
         }
     }
     pub fn message(&self) -> String {
@@ -125,14 +76,24 @@ pub(crate) fn new_epoch() -> Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-impl HistoryQuery {
-    pub fn normalize(&mut self) -> Result<(), HistoryError> {
-        if !(1..=MAX_PAGE).contains(&self.limit) || self.anchor.is_some_and(Position::invalid) {
+pub(crate) trait HistoryRules {
+    fn normalize(&mut self) -> Result<(), HistoryError>;
+    fn position(
+        &self,
+        epoch: &str,
+        revision: u64,
+        now: u64,
+    ) -> Result<Option<Position>, HistoryError>;
+}
+
+impl HistoryRules for HistoryQuery {
+    fn normalize(&mut self) -> Result<(), HistoryError> {
+        if !(1..=MAX_PAGE).contains(&self.limit) || self.anchor.is_some_and(invalid) {
             return Err(HistoryError::Invalid);
         }
         normalize_search(&mut self.query)
     }
-    pub fn position(
+    fn position(
         &self,
         epoch: &str,
         revision: u64,
@@ -154,7 +115,7 @@ impl HistoryQuery {
         {
             return Err(HistoryError::Stale);
         }
-        if cursor.before.invalid() {
+        if invalid(cursor.before) {
             return Err(HistoryError::Invalid);
         }
         Ok(Some(cursor.before))
@@ -195,7 +156,7 @@ pub(crate) fn page(
         active
             .into_iter()
             .filter(|item| {
-                before.is_none_or(|position| position.contains(item))
+                before.is_none_or(|position| older(position, item))
                     && search_text(item).contains(&query.query)
             })
             .map(CatalogRecord::from),

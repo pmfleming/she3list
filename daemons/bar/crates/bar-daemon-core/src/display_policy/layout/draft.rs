@@ -1,97 +1,7 @@
-//! Decode frontend drafts at the protocol boundary, never coerce empty or
-//! malformed editor buffers to zero. Snapshot presentation metadata is ignored;
-//! the daemon's own output catalogue remains authoritative.
+//! Whether a layout from a form is possible. Reading it is `bar_api::displays::layout::Preview`.
 use super::{Layout, Setting, mode};
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Deserializer};
-use serde_json::Value;
 
-pub(super) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Setting>, D::Error> {
-    let values = Vec::<Value>::deserialize(deserializer)?;
-    ensure_size(&values)
-        .and_then(|()| values.into_iter().map(setting).collect())
-        .map_err(serde::de::Error::custom)
-}
-fn ensure_size(values: &[Value]) -> Result<()> {
-    ensure!(
-        (1..=16).contains(&values.len()),
-        "Choose between one and sixteen outputs"
-    );
-    Ok(())
-}
-fn number(value: &Value) -> Result<f64> {
-    let number = if let Some(text) = value.as_str() {
-        ensure!(!text.trim().is_empty(), "Display numeric field is empty");
-        text.trim().parse().context("Invalid display number")?
-    } else {
-        value.as_f64().context("Invalid display number")?
-    };
-    ensure!(number.is_finite(), "Display number must be finite");
-    Ok(number)
-}
-fn integer(value: &Value, min: f64, max: f64) -> Result<i32> {
-    let value = number(value)?;
-    ensure!(
-        value.fract() == 0.0 && (min..=max).contains(&value),
-        "Display integer is out of bounds"
-    );
-    Ok(value as i32)
-}
-fn setting(value: Value) -> Result<Setting> {
-    let object = value.as_object().context("Invalid display draft")?;
-    ensure!(
-        object.keys().all(|k| [
-            "name",
-            "mode",
-            "x",
-            "y",
-            "scale",
-            "transform",
-            "enabled",
-            "mirror_of",
-            "modes",
-            "internal",
-            "width",
-            "height",
-            "relative",
-            "advanced",
-            "match_connector"
-        ]
-        .contains(&k.as_str())),
-        "Unknown display draft field"
-    );
-    Ok(Setting {
-        advanced: value
-            .get("advanced")
-            .map(|v| serde_json::from_value(v.clone()))
-            .transpose()?
-            .unwrap_or_default(),
-        identity: None,
-        match_connector: value
-            .get("match_connector")
-            .map(|v| v.as_bool().context("Invalid display matching choice"))
-            .transpose()?
-            .unwrap_or(false),
-        relative: value
-            .get("relative")
-            .filter(|v| !v.is_null())
-            .map(|v| serde_json::from_value(v.clone()))
-            .transpose()?,
-        name: value["name"].as_str().context("Missing connector")?.into(),
-        mode: value["mode"].as_str().context("Missing mode")?.into(),
-        x: integer(&value["x"], -32768.0, 32768.0)?,
-        y: integer(&value["y"], -32768.0, 32768.0)?,
-        scale: number(&value["scale"])?,
-        transform: integer(&value["transform"], 0.0, 7.0)? as u8,
-        enabled: value["enabled"]
-            .as_bool()
-            .context("Invalid display enabled value")?,
-        mirror_of: match value.get("mirror_of") {
-            None => String::new(),
-            Some(v) => v.as_str().context("Invalid mirror source")?.into(),
-        },
-    })
-}
 fn rect(setting: &Setting) -> Result<(i64, i64, i64, i64)> {
     let (w, h, _) = mode(&setting.mode).context("Invalid display mode")?;
     let (w, h) = if setting.transform % 2 == 1 {
@@ -140,7 +50,14 @@ pub(super) fn validate_arrangement(next: &Layout, previous: &Layout) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use bar_api::displays::layout::Preview;
+    use serde_json::{Value, json};
+
+    fn setting(value: Value) -> serde_json::Result<Setting> {
+        let preview = json!({"baseline": "", "outputs": [value]});
+        serde_json::from_value(preview).map(|mut it: Preview| it.outputs.remove(0))
+    }
+
     #[test]
     fn raw_drafts_preserve_numbers_and_reject_truncation_or_unknown_fields() {
         let base = json!({"name":"eDP-1","mode":"1920x1080@60","x":"-12","y":0,"scale":"1.25","transform":0,"enabled":true,"modes":[{"id":"untrusted"}],"width":999});

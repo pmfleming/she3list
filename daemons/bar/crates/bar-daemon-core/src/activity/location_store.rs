@@ -533,12 +533,12 @@ impl Database {
         let mut rows = Vec::new();
         for mut forecast in forecasts {
             // Presentation is recomputed on load; only the reading is kept.
-            forecast.display = serde_json::Value::Null;
+            forecast.display = None;
             for hour in &mut forecast.hourly {
-                hour.display = serde_json::Value::Null;
+                hour.display = None;
             }
             for day in &mut forecast.daily {
-                day.display = serde_json::Value::Null;
+                day.display = None;
             }
             rows.push((
                 forecast.id.clone(),

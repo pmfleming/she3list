@@ -1,22 +1,26 @@
 use std::sync::Arc;
 
-use super::{decode_request, success};
 use crate::activity::notifications::{engine::NotificationEngine, service::NotificationService};
-use crate::protocol::notification_wire::{
-    ActionRequest, DeleteRequest, DeleteScope, DndRequest, ErrorCode, GroupRequest,
-    NotificationRequest, Operation, PolicyRequest, Reply, ReplyRequest, SnoozeRequest,
-    delete_error, not_found, operation_error, positive_id,
+use crate::protocol::{
+    self, Refusal,
+    notification_wire::{
+        bounded_limit, failed, native_required, no_action, not_found, not_snoozed, positive_id,
+        unread,
+    },
 };
-use crate::protocol::query_wire::{self, HistoryRequest};
+use bar_api::{
+    NoParams,
+    notifications::{
+        self, ActionRequest, ContextActionRequest, DeleteConfirmation, DeleteRequest, DeleteScope,
+        Deletion, DndRequest, GroupRequest, Method, NotificationRequest, Operation, PolicyRequest,
+        ReadingRequest, ReplyRequest, SharingRequest, SnoozeRequest,
+        center::{CenterPage, CenterQuery},
+        history::{HistoryNotification, HistoryPage, HistoryQuery, HistoryRequest},
+        settings::{NotificationState, SettingsPatch},
+    },
+    replies::ErrorCode,
+};
 use serde_json::Value;
-
-type Response = Result<Value, Value>;
-
-fn state_reply(
-    notifications: &crate::activity::notifications::model::NotificationState,
-) -> Response {
-    Ok(Reply::Notifications { notifications }.body())
-}
 
 pub(super) struct NotificationApi {
     notifications: Arc<NotificationService>,
@@ -28,245 +32,245 @@ impl NotificationApi {
     }
 
     pub(super) async fn dispatch(&self, method: &str, params: Value) -> Value {
-        let result = match method {
-            "notifications.togglePanel" => self.action(false).await,
-            "notifications.toggleDnd" => self.action(true).await,
-            "notifications.setDnd" => self.set_dnd(params).await,
-            "notifications.setReading" => self.set_reading(params).await,
-            "notifications.setSettings" => self.set_settings(params).await,
-            "notifications.contextAction" => self.context_action(params).await,
-            "notifications.snoozeSharing" => self.snooze_sharing(params).await,
-            "notifications.setAppPolicy" => self.set_app_policy(params).await,
-            "notifications.prepareDelete" => self.prepare_delete(params).await,
-            "notifications.delete" => self.delete(params).await,
-            "notifications.list" => self.list(params).await,
-            "notifications.queryCenter" => self.query_center(params).await,
-            "notifications.queryHistory" => self.query_history(params).await,
-            "notifications.dismiss" => self.dismiss(params).await,
-            "notifications.clear" => self.clear().await,
-            "notifications.clearGroup" => self.clear_group(params).await,
-            "notifications.snooze" => self.snooze(params).await,
-            "notifications.invokeAction" => self.invoke_action(params).await,
-            "notifications.reply" => self.reply(params).await,
-            _ => Err(super::unsupported_method(method)),
-        };
-        result.map_or_else(std::convert::identity, success)
+        // The reads say that there is nothing to read before they look at the parameters.
+        if let Some(Method::List | Method::QueryCenter | Method::QueryHistory) =
+            Method::parse(method)
+            && let Err(refusal) = self.engine()
+        {
+            return refusal.reply();
+        }
+        answer!(notifications, self, method, params)
     }
 
-    fn engine(&self) -> Result<&Arc<NotificationEngine>, Value> {
+    fn engine(&self) -> Result<&Arc<NotificationEngine>, Refusal> {
         self.notifications
             .native_engine()
-            .ok_or_else(|| ErrorCode::NativeRequired.reply("native notifications are disabled"))
+            .ok_or_else(native_required)
+    }
+}
+
+const FAILED: ErrorCode = ErrorCode::NotificationOperationFailed;
+
+impl notifications::Handler for NotificationApi {
+    type Error = Refusal;
+
+    async fn toggle_panel(&self, _: NoParams, _: Option<String>) -> Result<Operation, Refusal> {
+        self.notifications
+            .toggle_panel()
+            .await
+            .map_err(failed(FAILED))?;
+        Ok(Operation::TogglePanel)
     }
 
-    async fn action(&self, dnd: bool) -> Response {
-        if dnd {
-            let enabled = self
-                .notifications
-                .toggle_dnd()
-                .await
-                .map_err(operation_error)?;
-            Ok(Reply::Operation(Operation::ToggleDnd { enabled }).body())
-        } else {
-            self.notifications
-                .toggle_panel()
-                .await
-                .map_err(operation_error)?;
-            Ok(Reply::Operation(Operation::TogglePanel).body())
-        }
+    async fn toggle_dnd(&self, _: NoParams, _: Option<String>) -> Result<Operation, Refusal> {
+        let enabled = self
+            .notifications
+            .toggle_dnd()
+            .await
+            .map_err(failed(FAILED))?;
+        Ok(Operation::ToggleDnd { enabled })
     }
-    async fn set_app_policy(&self, params: Value) -> Response {
-        let request: PolicyRequest = decode_request(params, "notifications.setAppPolicy")?;
-        let state = self
-            .engine()?
+
+    async fn set_dnd(
+        &self,
+        request: DndRequest,
+        _: Option<String>,
+    ) -> Result<NotificationState, Refusal> {
+        self.engine()?
+            .set_dnd(request.enabled, request.until_unix_ms)
+            .await
+            .map_err(failed(FAILED))
+    }
+
+    async fn set_app_policy(
+        &self,
+        request: PolicyRequest,
+        _: Option<String>,
+    ) -> Result<NotificationState, Refusal> {
+        self.engine()?
             .set_app_policy(request.app_key, request.policy)
             .await
-            .map_err(|e| ErrorCode::PolicyFailed.reply(e.to_string()))?;
-        state_reply(&state)
+            .map_err(failed(ErrorCode::NotificationPolicyFailed))
     }
-    async fn prepare_delete(&self, params: Value) -> Response {
-        let request: DeleteScope = decode_request(params, "notifications.prepareDelete")?;
-        let challenge = self
-            .engine()?
+
+    async fn prepare_delete(
+        &self,
+        request: DeleteScope,
+        _: Option<String>,
+    ) -> Result<DeleteConfirmation, Refusal> {
+        self.engine()?
             .prepare_delete(request.app_key, request.selected)
             .await
-            .map_err(delete_error)?;
-        Ok(Reply::DeleteConfirmation {
-            delete_confirmation: &challenge,
-        }
-        .body())
+            .map_err(failed(ErrorCode::NotificationDeleteFailed))
     }
-    async fn delete(&self, params: Value) -> Response {
-        let request: DeleteRequest = decode_request(params, "notifications.delete")?;
+
+    async fn delete(&self, request: DeleteRequest, _: Option<String>) -> Result<Deletion, Refusal> {
         let engine = self.engine()?;
         if request.cancel {
             engine.cancel_delete(&request.token).await;
-            return Ok(Reply::Cancelled { cancelled: true }.body());
+            return Ok(Deletion::Cancelled { cancelled: true });
         }
-        let count = engine
+        let deleted = engine
             .delete_confirmed(request.token)
             .await
-            .map_err(delete_error)?;
-        Ok(Reply::Deleted { deleted: count }.body())
-    }
-    async fn snooze_sharing(&self, params: Value) -> Response {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Request {
-            generation: u64,
-            minutes: u16,
-        }
-        let r: Request = decode_request(params, "notifications.snoozeSharing")?;
-        let state = self
-            .engine()?
-            .snooze_sharing(r.generation, r.minutes)
-            .await
-            .map_err(operation_error)?;
-        state_reply(&state)
+            .map_err(failed(ErrorCode::NotificationDeleteFailed))?;
+        Ok(Deletion::Deleted { deleted })
     }
 
-    async fn context_action(&self, params: Value) -> Response {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Request {
-            id: u32,
-            created_unix_ms: u64,
-            updated_unix_ms: u64,
-            key: String,
-        }
-        let r: Request = decode_request(params, "notifications.contextAction")?;
-        let copied = self
-            .engine()?
-            .context_action(r.id, r.created_unix_ms, r.updated_unix_ms, &r.key)
+    async fn list(
+        &self,
+        request: HistoryRequest,
+        _: Option<String>,
+    ) -> Result<Vec<HistoryNotification>, Refusal> {
+        let limit = bounded_limit(&request)?;
+        self.engine()?
+            .history(request.before_history_id, limit)
             .await
-            .map_err(operation_error)?;
-        Ok(serde_json::json!({"copied": copied}))
+            .map_err(failed(ErrorCode::NotificationHistoryFailed))
     }
 
-    async fn set_settings(&self, params: Value) -> Response {
-        let request = decode_request(params, "notifications.setSettings")?;
-        let state = self
-            .engine()?
-            .set_settings(request)
-            .await
-            .map_err(operation_error)?;
-        state_reply(&state)
+    async fn query_center(
+        &self,
+        query: CenterQuery,
+        _: Option<String>,
+    ) -> Result<CenterPage, Refusal> {
+        self.engine()?.query_center(query).await.map_err(unread)
     }
 
-    async fn set_reading(&self, params: Value) -> Response {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Request {
-            monitor: String,
-            reading: bool,
-        }
-        let request: Request = decode_request(params, "notifications.setReading")?;
+    async fn query_history(
+        &self,
+        query: HistoryQuery,
+        _: Option<String>,
+    ) -> Result<HistoryPage, Refusal> {
+        self.engine()?.query_history(query).await.map_err(unread)
+    }
+
+    async fn dismiss(
+        &self,
+        request: NotificationRequest,
+        _: Option<String>,
+    ) -> Result<Operation, Refusal> {
+        let id = positive_id(request.id)?;
+        let dismissed = self.engine()?.dismiss(id).await.map_err(failed(FAILED))?;
+        dismissed
+            .then_some(Operation::Dismiss { id })
+            .ok_or_else(|| not_found(id))
+    }
+
+    async fn snooze_sharing(
+        &self,
+        request: SharingRequest,
+        _: Option<String>,
+    ) -> Result<NotificationState, Refusal> {
+        self.engine()?
+            .snooze_sharing(request.generation, request.minutes)
+            .await
+            .map_err(failed(FAILED))
+    }
+
+    async fn context_action(
+        &self,
+        request: ContextActionRequest,
+        _: Option<String>,
+    ) -> Result<bool, Refusal> {
+        self.engine()?
+            .context_action(
+                request.id,
+                request.created_unix_ms,
+                request.updated_unix_ms,
+                &request.key,
+            )
+            .await
+            .map_err(failed(FAILED))
+    }
+
+    async fn set_settings(
+        &self,
+        patch: SettingsPatch,
+        _: Option<String>,
+    ) -> Result<NotificationState, Refusal> {
+        self.engine()?
+            .set_settings(patch)
+            .await
+            .map_err(failed(FAILED))
+    }
+
+    async fn set_reading(
+        &self,
+        request: ReadingRequest,
+        _: Option<String>,
+    ) -> Result<bool, Refusal> {
         self.engine()?
             .set_reading(request.monitor, request.reading)
             .await
-            .map_err(operation_error)?;
-        Ok(serde_json::json!({"reading": request.reading}))
+            .map_err(failed(FAILED))?;
+        Ok(request.reading)
     }
 
-    async fn set_dnd(&self, params: Value) -> Response {
-        let request: DndRequest = decode_request(params, "notifications.setDnd")?;
-        let state = self
-            .engine()?
-            .set_dnd(request.enabled, request.until_unix_ms)
-            .await
-            .map_err(operation_error)?;
-        state_reply(&state)
+    async fn clear(&self, _: NoParams, _: Option<String>) -> Result<Operation, Refusal> {
+        let closed = self.engine()?.clear().await.map_err(failed(FAILED))?;
+        Ok(Operation::Clear { closed })
     }
-    async fn query_center(&self, params: Value) -> Response {
-        let engine = self.engine()?;
-        let request = decode_request(params, "notifications.queryCenter")?;
-        query_wire::center(engine.query_center(request).await)
-    }
-    async fn query_history(&self, params: Value) -> Response {
-        let engine = self.engine()?;
-        let request = decode_request(params, "notifications.queryHistory")?;
-        query_wire::page(engine.query_history(request).await)
-    }
-    async fn list(&self, params: Value) -> Response {
-        let engine = self.engine()?;
-        let request: HistoryRequest = decode_request(params, "notifications.list")?;
-        let limit = request.bounded_limit()?;
-        query_wire::list(engine.history(request.before_history_id, limit).await)
-    }
-    async fn dismiss(&self, params: Value) -> Response {
-        let request: NotificationRequest = decode_request(params, "notifications.dismiss")?;
-        let id = positive_id(request.id)?;
-        if self.engine()?.dismiss(id).await.map_err(operation_error)? {
-            Ok(Reply::Operation(Operation::Dismiss { id }).body())
-        } else {
-            Err(not_found(id))
-        }
-    }
-    async fn clear(&self) -> Response {
-        let closed = self.engine()?.clear().await.map_err(operation_error)?;
-        Ok(Reply::Operation(Operation::Clear { closed }).body())
-    }
-    async fn clear_group(&self, params: Value) -> Response {
-        let request: GroupRequest = decode_request(params, "notifications.clearGroup")?;
-        if request.group_key.trim().is_empty() {
-            return Err(ErrorCode::Validation.reply("group_key must not be empty"));
+
+    async fn clear_group(
+        &self,
+        request: GroupRequest,
+        _: Option<String>,
+    ) -> Result<Operation, Refusal> {
+        let group_key = request.group_key;
+        if group_key.trim().is_empty() {
+            return Err(Refusal::new(
+                ErrorCode::ValidationError,
+                "group_key must not be empty",
+            ));
         }
         let closed = self
             .engine()?
-            .clear_group(&request.group_key)
+            .clear_group(&group_key)
             .await
-            .map_err(operation_error)?;
-        Ok(Reply::Operation(Operation::ClearGroup {
-            group_key: request.group_key,
-            closed,
-        })
-        .body())
+            .map_err(failed(FAILED))?;
+        Ok(Operation::ClearGroup { group_key, closed })
     }
-    async fn snooze(&self, params: Value) -> Response {
-        let request: SnoozeRequest = decode_request(params, "notifications.snooze")?;
-        let id = positive_id(request.id)?;
-        if self
+
+    async fn snooze(
+        &self,
+        request: SnoozeRequest,
+        _: Option<String>,
+    ) -> Result<Operation, Refusal> {
+        let SnoozeRequest { id, until_unix_ms } = request;
+        let id = positive_id(id)?;
+        let snoozed = self
             .engine()?
-            .snooze(id, request.until_unix_ms)
+            .snooze(id, until_unix_ms)
             .await
-            .map_err(operation_error)?
-        {
-            Ok(Reply::Operation(Operation::Snooze {
-                id,
-                until_unix_ms: request.until_unix_ms,
-            })
-            .body())
-        } else {
-            Err(ErrorCode::SnoozeFailed
-                .reply("notification is unavailable or duration has elapsed"))
-        }
+            .map_err(failed(FAILED))?;
+        snoozed
+            .then_some(Operation::Snooze { id, until_unix_ms })
+            .ok_or_else(not_snoozed)
     }
-    async fn invoke_action(&self, params: Value) -> Response {
-        let request: ActionRequest = decode_request(params, "notifications.invokeAction")?;
+
+    async fn invoke_action(
+        &self,
+        request: ActionRequest,
+        _: Option<String>,
+    ) -> Result<Operation, Refusal> {
         let id = positive_id(request.id)?;
-        if self
+        let action_key = request.action_key;
+        let invoked = self
             .engine()?
-            .invoke_action(id, &request.action_key, request.activation_token)
+            .invoke_action(id, &action_key, request.activation_token)
             .await
-            .map_err(operation_error)?
-        {
-            Ok(Reply::Operation(Operation::InvokeAction {
-                id,
-                action_key: request.action_key,
-            })
-            .body())
-        } else {
-            Err(ErrorCode::ActionNotFound.reply("notification or action is unavailable"))
-        }
+            .map_err(failed(FAILED))?;
+        invoked
+            .then_some(Operation::InvokeAction { id, action_key })
+            .ok_or_else(no_action)
     }
-    async fn reply(&self, params: Value) -> Response {
-        let request: ReplyRequest = decode_request(params, "notifications.reply")?;
+
+    async fn reply(&self, request: ReplyRequest, _: Option<String>) -> Result<Operation, Refusal> {
         let id = positive_id(request.id)?;
-        if self.engine()?.reply(id, &request.text).await {
-            Ok(Reply::Operation(Operation::Reply { id }).body())
-        } else {
-            Err(not_found(id))
-        }
+        let sent = self.engine()?.reply(id, &request.text).await;
+        sent.then_some(Operation::Reply { id })
+            .ok_or_else(|| not_found(id))
     }
 }
 
@@ -274,6 +278,23 @@ impl NotificationApi {
 mod tests {
     use super::{NotificationApi, NotificationEngine, NotificationService};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn without_native_notifications_the_reads_do_not_look_at_their_parameters() {
+        let api = NotificationApi::new(NotificationService::remote());
+        for (method, code) in [
+            ("notifications.list", "native-notifications-required"),
+            ("notifications.queryCenter", "native-notifications-required"),
+            (
+                "notifications.queryHistory",
+                "native-notifications-required",
+            ),
+            ("notifications.dismiss", "validation-error"),
+        ] {
+            let reply = api.dispatch(method, serde_json::Value::Null).await;
+            assert_eq!(reply["error"]["code"], code, "{method}");
+        }
+    }
 
     #[tokio::test]
     async fn live_queries_match_projected_pages_without_mutating_notifications() {

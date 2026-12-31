@@ -1,5 +1,5 @@
-use super::super::advanced::{Advanced, Hardware};
 use super::*;
+use bar_api::displays::{layout::Advanced, output::Hardware};
 
 fn available(f: &Fixture) {
     let mut outputs = f.backend.outputs.borrow_mut();

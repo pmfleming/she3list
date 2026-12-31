@@ -90,13 +90,17 @@ impl ServiceBoundary {
     }
 
     /// The policy comes from the server declaration, never caller JSON or route metadata.
+    /// Without one, this is [`Self::call`].
     pub fn call_policy(
         &self,
         owner: Option<&str>,
         method: &str,
         params: &str,
-        policy: MethodPolicy,
+        policy: impl Into<Option<MethodPolicy>>,
     ) -> Result<Admitted, String> {
+        let Some(policy) = policy.into() else {
+            return self.call(owner, method, params);
+        };
         if params.len() > policy.request_bytes {
             return Err(self.reject(
                 "request-too-large",

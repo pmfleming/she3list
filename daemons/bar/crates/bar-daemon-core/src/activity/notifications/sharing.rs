@@ -1,26 +1,24 @@
 //! Presentation privacy is separate from user DND. Detection never changes DND
 //! preferences and unknown observation never means a previously active share ended.
 use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
+pub(super) use bar_api::notifications::settings::Sharing;
 use std::sync::Arc;
 use tokio::sync::watch;
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Sharing {
-    pub available: bool,
-    pub active: bool,
-    pub prompt: bool,
-    pub generation: u64,
-    pub until_unix_ms: Option<u64>,
-    pub until_sharing_ends: bool,
+pub(super) trait SharingRules {
+    fn suppressed(&self, now: u64) -> bool;
+    fn observe(&mut self, observed: Option<bool>);
+    fn snooze(&mut self, generation: u64, minutes: u16, now: u64) -> Result<()>;
+    fn expire(&mut self, now: u64);
 }
-impl Sharing {
-    pub(super) fn suppressed(&self, now: u64) -> bool {
+
+impl SharingRules for Sharing {
+    fn suppressed(&self, now: u64) -> bool {
         self.prompt
             || self.active && self.until_sharing_ends
             || self.until_unix_ms.is_some_and(|until| until > now)
     }
-    pub(super) fn observe(&mut self, observed: Option<bool>) {
+    fn observe(&mut self, observed: Option<bool>) {
         self.available = observed.is_some();
         let Some(active) = observed else {
             return;
@@ -35,7 +33,7 @@ impl Sharing {
         }
         self.active = active;
     }
-    pub(super) fn snooze(&mut self, generation: u64, minutes: u16, now: u64) -> Result<()> {
+    fn snooze(&mut self, generation: u64, minutes: u16, now: u64) -> Result<()> {
         ensure!(
             self.active && self.generation == generation,
             "Screen-sharing session changed"
@@ -49,7 +47,7 @@ impl Sharing {
         self.until_unix_ms = (minutes > 0).then(|| now.saturating_add(u64::from(minutes) * 60_000));
         Ok(())
     }
-    pub(super) fn expire(&mut self, now: u64) {
+    fn expire(&mut self, now: u64) {
         super::model::take_due(&mut self.until_unix_ms, now);
     }
 }

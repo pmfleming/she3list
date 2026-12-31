@@ -233,7 +233,7 @@ those logs casually or treat them as public status.
 ## Validation
 
 ```sh
-../daemon-framework/tools/local-build develop . --command cargo test --bin bar-location-daemon --locked
+nix develop -c cargo test --locked -p bar-location-daemon
 ../daemon-framework/tools/local-build build --attr locationGeoclue . --no-link
 ../daemon-framework/tools/local-build check .
 ```
@@ -251,7 +251,7 @@ Shelllist's Qt clock regression checks live offset changes and date rollover.
 The Nix package check includes the packaged-agent re-registration fixture and
 sets `LOCATION_GEOCLUE_AGENT` to the patched, agent-enabled package's
 `libexec/geoclue-2.0/demos/agent`. The development shell sets the same variable;
-run `cargo test --bin bar-location-daemon packaged_service_agent -- --ignored`
+run `cargo test --locked -p bar-location-daemon packaged_service_agent -- --ignored`
 to exercise it separately. Outside that shell, set `LOCATION_GEOCLUE_AGENT`
 explicitly. Both its system and session D-Bus addresses point at a private fixture
 bus; no desktop agent is used.

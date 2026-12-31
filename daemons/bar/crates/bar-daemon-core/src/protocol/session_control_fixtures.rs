@@ -1,12 +1,12 @@
 //! Offline session-control contracts. Preference examples use real in-memory selection.
 use super::{
     read_wire,
-    session_controls::{self, ErrorCode, MediaRequest, WorkspaceRequest},
+    session_controls::{self, ErrorCode, WorkspaceRequest},
 };
-use crate::{
-    media::MediaService,
-    model::{MediaControlMode, MediaPlayer, MediaState, UpdateState},
-    state::StateStore,
+use crate::{media::MediaService, model::UpdateState, state::StateStore};
+use bar_api::status::{
+    self,
+    media::{MediaControlMode, MediaPlayer, MediaRequest, MediaState},
 };
 use serde_json::{Map, Value, json};
 
@@ -80,14 +80,18 @@ pub(super) async fn fixture() -> Value {
                 }
             };
             session_controls::preference(operation, result)
-        } else if operation == "seek" {
-            session_controls::seek(operation, 10, Ok(players[0].id.clone()))
         } else {
-            session_controls::playback(operation, Ok(players[0].id.clone()))
+            session_controls::playback(operation, params.offset_seconds, Ok(players[0].id.clone()))
         };
-        cases.insert(operation.into(), json!({"method":"media.operation", "params":params, "success":success,
-            "failed":ErrorCode::Media.reply("Player disappeared; command outcome unknown"),
-            "rejected":super::decode_request::<MediaRequest>(Value::Null, "media.operation").err().unwrap()}));
+        let lost = anyhow::anyhow!("Player disappeared; command outcome unknown");
+        let failed = session_controls::playback(operation, None, Err(lost));
+        let rejected = status::Request::decode("media.operation", Value::Null).unwrap_err();
+        cases.insert(
+            operation.into(),
+            json!({"method":"media.operation", "params":params,
+            "success":super::answer(success), "failed":super::answer(failed),
+            "rejected":super::refuse("media.operation", rejected)}),
+        );
     }
     let request = WorkspaceRequest {
         workspace_id: 2,

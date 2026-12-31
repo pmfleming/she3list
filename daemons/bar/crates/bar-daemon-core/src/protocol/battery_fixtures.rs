@@ -1,30 +1,49 @@
 //! Pure policy/runtime transitions and production serializers; never battery helper calls.
-use super::{
-    battery_wire::{
-        self, AlertPolicyRequest, BatteryRequest, ErrorCode, InhibitionRequest, ProtectionRequest,
-        ThresholdRequest, error,
-    },
-    read_wire,
-};
+use super::{Refusal, answer, battery_wire, read_wire};
 use crate::{
+    api::apply_policy,
     battery::{
         self,
         config::{BatteryConfig, BatteryRuntimeState, OperationPhase},
         helper::ThresholdWriteResult,
     },
+    daemon::battery_operations::{started, status},
     model::{BatteryProfileAction, BatteryState},
     state::StateStore,
+};
+use bar_api::{
+    power::{
+        battery::{
+            self as wire, AlertPolicyRequest, BatteryRequest, HistoryView, InhibitionRequest,
+            ProtectionRequest, ThresholdRequest,
+        },
+        operations::{self, Operation},
+    },
+    replies::ErrorCode,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-fn params<T: Serialize + serde::de::DeserializeOwned>(request: T, method: &str) -> (Value, Value) {
-    (
-        serde_json::to_value(request).unwrap(),
-        super::decode_request::<T>(Value::Null, method)
-            .err()
-            .unwrap(),
-    )
+fn error(code: ErrorCode, message: impl Into<String>) -> Value {
+    answer(Err::<(), _>(Refusal::new(code, message)))
+}
+fn response(
+    state: anyhow::Result<BatteryState>,
+    operation: Option<(&str, ThresholdWriteResult)>,
+) -> Value {
+    answer(battery_wire::changed(state, operation).map(wire::SetThresholds::reply))
+}
+fn history(view: HistoryView) -> Value {
+    answer(Ok(wire::BatteryHistory::reply(view)))
+}
+fn operation(value: Operation) -> Value {
+    answer(Ok(operations::Status::reply(value)))
+}
+fn params(request: impl Serialize, method: &str) -> (Value, Value) {
+    (serde_json::to_value(request).unwrap(), {
+        let error = wire::Request::decode(method, Value::Null).expect_err("invalid example");
+        super::refuse(method, error)
+    })
 }
 fn observed(
     mut base: BatteryState,
@@ -170,7 +189,7 @@ pub(super) async fn fixture() -> Value {
                 };
                 let result = params(request, method);
                 let decoded: AlertPolicyRequest = serde_json::from_value(result.0.clone()).unwrap();
-                decoded.apply_to(&mut policy).unwrap();
+                apply_policy(decoded, &mut policy).unwrap();
                 result
             }
         };
@@ -184,7 +203,7 @@ pub(super) async fn fixture() -> Value {
                 },
             ))
         };
-        let success = battery_wire::response(
+        let success = response(
             Ok(observed(
                 base.clone(),
                 &policy,
@@ -195,18 +214,18 @@ pub(super) async fn fixture() -> Value {
             readback(actual.0, actual.1, true),
         );
         let limited = has_readback.then(|| {
-            battery_wire::response(
+            response(
                 Ok(observed(base.clone(), &policy, &runtime, 0, 80)),
                 readback(0, 80, false),
             )
         });
         cases.insert(method.into(), json!({"params":params, "success":success, "limited":limited, "rejected":rejected,
             "failed":if method == "battery.setAlertPolicy" {
-                    error(ErrorCode::ConfigFailed, "Battery settings could not be saved")
+                    error(ErrorCode::BatteryConfigFailed, "Battery settings could not be saved")
                 } else {
-                    error(ErrorCode::OperationFailed, "Battery helper rejected the operation")
+                    error(ErrorCode::BatteryOperationFailed, "Battery helper rejected the operation")
                 },
-            "readbackFailed":battery_wire::response(Err(anyhow::anyhow!("Battery readback unavailable; operation may have completed")), None)}));
+            "readbackFailed":response(Err(anyhow::anyhow!("Battery readback unavailable; operation may have completed")), None)}));
     }
     let mut runtime =
         BatteryRuntimeState::start_calibration(1_700_000_000_000, "BAT0".into(), 75, 80);
@@ -229,7 +248,7 @@ pub(super) async fn fixture() -> Value {
     let failed = runtime
         .complete_calibration_restoration(0, 100, false)
         .unwrap_err();
-    let restoration_failed = error(ErrorCode::OperationFailed, failed.to_string());
+    let restoration_failed = error(ErrorCode::BatteryOperationFailed, failed.to_string());
     runtime
         .complete_calibration_restoration(75, 80, true)
         .unwrap();
@@ -247,15 +266,15 @@ pub(super) async fn fixture() -> Value {
         .map(|hours| {
             (
                 hours.to_string(),
-                battery_wire::history_window(base.history.clone(), hours),
+                history(battery_wire::history_window(base.history.clone(), hours)),
             )
         })
         .collect();
-    json!({"snapshot":snapshot, "cases":cases, "windows":windows, "history":battery_wire::history(base.history), "events":events, "restorationFailed":restoration_failed,
-        "operationStarted": crate::daemon::battery_operations::started("battery-operation-example"),
-        "operationCancelled": crate::daemon::battery_operations::status("battery-operation-example", None, true),
-        "operationRestorationFailed": crate::daemon::battery_operations::status("battery-operation-example", Some(restoration_failed.clone()), false),
-        "operationFinished": cases.iter().map(|(method, case)| (method.clone(), Value::Object(case.as_object().unwrap().iter().filter(|(_, response)| response.get("ok").is_some()).map(|(outcome, response)| (outcome.clone(), crate::daemon::battery_operations::status("battery-operation-example", Some(response.clone()), false))).collect()))).collect::<Map<_, _>>(),
-        "operationUnknown": crate::daemon::battery_operations::status("battery-operation-example", Some(super::error("outcome-unknown", "Battery write outcome unknown; reconcile state")), false)
+    json!({"snapshot":snapshot, "cases":cases, "windows":windows, "history":history(battery_wire::history_window(base.history, 6)), "events":events, "restorationFailed":restoration_failed,
+        "operationStarted": operation(started("battery-operation-example")),
+        "operationCancelled": operation(status("battery-operation-example", None, true)),
+        "operationRestorationFailed": operation(status("battery-operation-example", Some(restoration_failed.clone()), false)),
+        "operationFinished": cases.iter().map(|(method, case)| (method.clone(), Value::Object(case.as_object().unwrap().iter().filter(|(_, response)| response.get("ok").is_some()).map(|(outcome, response)| (outcome.clone(), operation(status("battery-operation-example", Some(response.clone()), false)))).collect()))).collect::<Map<_, _>>(),
+        "operationUnknown": operation(status("battery-operation-example", Some(error(ErrorCode::OutcomeUnknown, "Battery write outcome unknown; reconcile state")), false))
     })
 }
