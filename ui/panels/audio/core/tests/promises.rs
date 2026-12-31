@@ -976,9 +976,13 @@ fn an_opening_waits_for_a_microphone_that_went() {
             ..gone()
         },
     );
-    m.wish(at(3), Wish::Gate);
-    tell(&mut m, 4, without(gone(), &["Buds", "Buds ear"]));
-    tell(&mut m, 5, room());
+    // Before that a key does nothing: another one is in use by now.
+    let ms = 2 + GUARD_MS;
+    let second = m.wish(at(ms), Wish::Gate);
+    assert_eq!(string(&only(&second).key), "key Buds ear");
+    tell(&mut m, ms, without(gone(), &["Buds", "Buds ear"]));
+    assert_eq!(m.adrift.len(), 2);
+    tell(&mut m, ms, room());
     assert_eq!(m.gate(id_of(&m, "Desk")), Gate::Unsure);
 
     // Today's daemon opens the one that is in use instead.
