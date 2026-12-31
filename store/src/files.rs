@@ -321,7 +321,7 @@ fn set_aside(main: &Path, stamp: i64) -> io::Result<Vec<PathBuf>> {
 /// an earlier move was interrupted, its name is used again for the rest.
 fn begin_move(main: &Path) -> io::Result<i64> {
     let record = beside(main, MOVING);
-    let begun = read_record(&record)
+    let begun = read_record(&record)?
         .into_iter()
         .find_map(|(name, value)| (name == "stamp").then(|| value.parse::<i64>().ok())?);
     if let Some(stamp) = begun
@@ -590,13 +590,22 @@ fn write_lines(path: &Path, lines: &[(&str, String)]) -> io::Result<()> {
     file.sync_all()
 }
 
-pub(crate) fn read_record(path: &Path) -> Vec<(String, String)> {
-    fs::read_to_string(path)
-        .unwrap_or_default()
+/// A record that is not there is an empty one, and what cannot be understood is
+/// left out. Any other error may pass, and nobody may take it for either.
+pub(crate) fn read_record(path: &Path) -> io::Result<Vec<(String, String)>> {
+    let text = match fs::read(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            let detail = format!("{} cannot be read: {error}", path.display());
+            return Err(io::Error::new(error.kind(), detail));
+        }
+        Ok(text) => text,
+    };
+    Ok(String::from_utf8_lossy(&text)
         .lines()
         .filter_map(|line| line.split_once('='))
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect()
+        .collect())
 }
 
 impl From<io::Error> for EngineError {
@@ -775,7 +784,7 @@ mod tests {
                 .collect();
             for _ in 0..200 {
                 write_record(&path, &lines)?;
-                let found = read_record(&path);
+                let found = read_record(&path)?;
                 let first = found.first().map_or("", |(_, value)| value.as_str());
                 let thread: usize = first.parse().expect("a whole line");
                 assert_eq!(found.len(), 20 * (thread + 1));

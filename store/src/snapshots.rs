@@ -279,7 +279,7 @@ fn write(layout: &Layout, record: &SnapshotRecord) {
 pub(crate) fn last(layout: &Layout) -> Option<SnapshotRecord> {
     let mut attempted_ms = None;
     let mut result = None;
-    for (name, value) in files::read_record(&layout.last_snapshot()) {
+    for (name, value) in files::read_record(&layout.last_snapshot()).ok()? {
         match name.as_str() {
             "attempted_ms" => attempted_ms = value.parse().ok(),
             "snapshot" => result = Some(Ok(PathBuf::from(value))),
