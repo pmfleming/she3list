@@ -10,7 +10,7 @@ publish.workspace = true
 # Attributes that `tv` reads. They are gone after compiling: nothing of this is
 # in the library, and it stays free of run-time dependencies.
 [dependencies]
-tv-contract = { path = "../../lenses/tv/crates/tv-contract" }
+tv-contract.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

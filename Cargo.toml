@@ -80,14 +80,8 @@ tv-contract-syntax = { path = "lenses/tv/crates/tv-contract-syntax" }
 tv-ledger = { path = "lenses/tv/crates/tv-ledger" }
 tv-policy = { path = "lenses/tv/crates/tv-policy" }
 
-# For the crates under ui/. Daemons, store and lens state their own.
-[workspace.lints.rust]
-missing_docs = "warn"
-unsafe_op_in_unsafe_fn = "deny"
-
-[workspace.lints.clippy]
-all = "warn"
-undocumented_unsafe_blocks = "deny"
+# No [workspace.lints]: Cargo would ask every daemon to inherit them. Each crate
+# states its own; the crates under ui/ all have the same ones.
 
 # Profiles hold for the whole workspace, and the daemons are built with Cargo's own
 # defaults, in every profile. So a setting here names one package that no daemon

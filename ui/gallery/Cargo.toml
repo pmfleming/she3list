@@ -32,5 +32,10 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 xkbcommon = "0.8.0"
 zbus.workspace = true
 
-[lints]
-workspace = true
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = "warn"
+undocumented_unsafe_blocks = "deny"

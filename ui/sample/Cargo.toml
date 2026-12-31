@@ -14,5 +14,10 @@ gpui.workspace = true
 kit = { path = "../kit" }
 kit-core = { path = "../kit-core" }
 
-[lints]
-workspace = true
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = "warn"
+undocumented_unsafe_blocks = "deny"

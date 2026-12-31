@@ -20,5 +20,10 @@ unicode-normalization = "0.1"
 gpui = { workspace = true, features = ["test-support"] }
 proptest = "1"
 
-[lints]
-workspace = true
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = "warn"
+undocumented_unsafe_blocks = "deny"

@@ -29,5 +29,10 @@ sample = { path = "../sample" }
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 
-[lints]
-workspace = true
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = "warn"
+undocumented_unsafe_blocks = "deny"
