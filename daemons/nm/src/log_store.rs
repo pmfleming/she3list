@@ -53,6 +53,21 @@ pub(crate) struct Query {
     limit: u32,
 }
 
+impl Query {
+    fn matches(&self, record: &Record) -> bool {
+        if self.contains.is_empty() {
+            return true;
+        }
+        let Record {
+            target,
+            message,
+            fields,
+            ..
+        } = record;
+        fold(&format!("{target} {message} {fields}")).contains(&self.contains)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum From {
     /// The newest before this row.
@@ -130,11 +145,17 @@ impl TryFrom<LogsParams> for Query {
         Ok(Self {
             since_ms: params.since_ms.unwrap_or(0),
             max_level: number(params.level),
-            contains: params.contains.unwrap_or_default().to_lowercase(),
+            contains: fold(&params.contains.unwrap_or_default()),
             from,
             limit: params.limit,
         })
     }
+}
+
+/// For a comparison that ignores case, in every alphabet: `lower()` of the engine knows
+/// ASCII only. Character by character, so that a text folds the same inside a longer one.
+fn fold(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).collect()
 }
 
 /// As the database keeps it.
@@ -371,14 +392,12 @@ impl LogStore {
                 (lowest, row.saturating_sub(1), "DESC")
             }
         };
-        // instr() takes the text literally: no wildcard surprises.
         let mut rows = self
             .connection
             .query(
                 format!(
                     "SELECT id,{COLUMNS} FROM logs \
                      WHERE id BETWEEN ?1 AND ?2 AND timestamp_ms >= ?3 AND level <= ?4 \
-                       AND (?5 = '' OR instr(lower(target || ' ' || message || ' ' || fields), ?5) > 0) \
                      ORDER BY id {order}"
                 ),
                 params_from_iter([
@@ -386,7 +405,6 @@ impl LogStore {
                     Value::Integer(highest),
                     Value::Integer(query.since_ms),
                     Value::Integer(query.max_level),
-                    Value::Text(query.contains.clone()),
                 ]),
             )
             .await?;
@@ -400,6 +418,9 @@ impl LogStore {
                 message: row.get(5)?,
                 fields: row.get(6)?,
             };
+            if !reading.query.matches(&record) {
+                continue;
+            }
             let (record, bytes) = for_page(row.get(0)?, record)?;
             if !reading.add(record, bytes) {
                 full = true;
@@ -694,6 +715,35 @@ pub(crate) mod tests {
         ] {
             let mode = std::fs::metadata(&file).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "{}", file.display());
+        }
+    }
+
+    #[tokio::test]
+    async fn case_is_ignored_in_every_alphabet() {
+        let directory = Directory::new();
+        let mut store = LogStore::open(&directory.database()).await.unwrap();
+        let written = [
+            record(1, 3, "CAFÉ"),
+            record(2, 3, "café"),
+            Record {
+                fields: serde_json::json!({ "ssid": "Straße ΟΔΟΣ" }).to_string(),
+                ..record(3, 3, "in a field")
+            },
+        ];
+        store.append(&written, 1).await.unwrap();
+        for (text, expected) in [
+            ("CAFÉ", &["CAFÉ", "café"][..]),
+            ("café", &["CAFÉ", "café"]),
+            ("É", &["CAFÉ", "café"]),
+            ("STRAßE", &["in a field"]),
+            ("ΟΔΟΣ", &["in a field"]),
+            ("οδο", &["in a field"]),
+            // Another letter, not another case.
+            ("cafe", &[]),
+        ] {
+            let mut params = everything();
+            params.contains = Some(text.into());
+            assert_eq!(messages(&store, params).await, expected, "{text}");
         }
     }
 
