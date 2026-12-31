@@ -71,7 +71,7 @@ physical-device power-loss or real-login test.
 Unknown schemas, foreign files, unsafe paths and corruption fail closed. There is
 no automatic destructive reset and no lossless rollback path. A store of schema 1 is
 migrated to 2 when it is opened. `export-history` and `import-history` carry content,
-MIME type and favorites over, not ids or the order of use. Newly committed history must
+MIME type and favorites over, but not ids. Newly committed history must
 still survive ordinary restarts.
 
 ## Search and API
