@@ -93,7 +93,7 @@ impl TimeWeather {
             keep: true,
             ..HeadingLook::default()
         };
-        if find.words.len() < LETTERS {
+        if find.words.len() < LETTERS || self.model.is_down() {
             look.keep = false;
             return look;
         }
@@ -550,7 +550,7 @@ impl Looks for TimeWeather {
         }
         look.hidden = match id {
             MOVE | SAVE | WHERE | RESUME => true,
-            AGAIN => true,
+            AGAIN | CommandId(ADD..) => true,
             SAVE_HINT => bare || !seen.narrow || saved || self.model.errand.is_some(),
             NOW_HINT => bare || seen.narrow || self.model.shift.is_now(),
             _ => false,

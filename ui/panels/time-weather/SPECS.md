@@ -155,7 +155,7 @@ hours ahead, but never past a change of the city's clock.
 
 | Key | On the Time tab | On the Weather tab |
 |---|---|---|
-| ← → | a quarter of an hour; with Shift an hour | an hour; with Shift three |
+| ← → | to the next quarter of an hour; with Shift to the next whole hour | an hour; with Shift three |
 | ↑ ↓ | an hour on, an hour back | ↓ goes to the days, ↑ back to the hours |
 | Home, End | now, the last moment | the same; on a day the first, the last |
 | 0 to 9, `:` | a time: `1500` or `15:00`. The next time that it is so late there. | the same |

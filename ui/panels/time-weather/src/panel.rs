@@ -122,7 +122,8 @@ impl Texts for TimeWeather {
         if label == self.rest {
             self.at_rest()
         } else if label == self.help {
-            self.voice().picture(self.open.is_some())
+            let pointed = self.pointed_city();
+            pointed.unwrap_or_else(|| self.voice().picture(self.open.is_some()))
         } else {
             self.words.text(label)
         }
@@ -222,10 +223,16 @@ impl TimeWeather {
         }
     }
 
+    /// What there is to say of the city under the pointer.
+    fn pointed_city(&self) -> Option<String> {
+        let city = self.model.city(self.pointed?)?;
+        Some(self.voice().about(city, self.model.moment()))
+    }
+
     /// The sentence while there is nothing else to say.
     fn at_rest(&self) -> String {
-        if let Some(city) = self.pointed.and_then(|id| self.model.city(id)) {
-            return self.voice().about(city, self.model.moment());
+        if let Some(says) = self.pointed_city() {
+            return says;
         }
         let seen = self.seen.get();
         let all = if self.state == NOTHING { 0 } else { seen.all };
@@ -686,7 +693,8 @@ impl TimeWeather {
         let found: Vec<_> = found.map(|it| (it.id.0, self.voice().name(it))).collect();
         for (id, name) in found {
             let label = self.words.sentence("Save {}", &[&name]);
-            let place = Place::Row(RowId(id));
+            // Not a command of the row: the engine knows those of the chosen row only.
+            let place = Place::Bar;
             let id = CommandId(ADD.saturating_add(id));
             view.commands.push(named(id, Chord::None, place, label));
         }
@@ -924,8 +932,15 @@ impl TimeWeather {
 
     /// Does what the owner wants, or says why not.
     pub(crate) fn wish(&mut self, wish: Wish) -> Vec<Act> {
+        let was = self.model.errand.as_ref().map(|it| it.ask);
         let turn = self.model.wish(self.now(), wish);
-        self.after(vec![turn])
+        let mut acts = self.after(vec![turn]);
+        let is = self.model.errand.as_ref().map(|it| it.ask);
+        if is.is_some() && is != was {
+            // Whatever was said last is over: the line says what is under way.
+            acts.push(Act::Say(Said::Own(self.rest), Tone::Busy, Some(1)));
+        }
+        acts
     }
 
     /// The daemon has told something.
@@ -1231,6 +1246,18 @@ impl Host for TimeWeather {
                 return self.redrawn();
             }
             Effect::Sifted(_) => return self.sifted(engine),
+            // The settings were left another way than back: what waited behind them is over.
+            Effect::IsShown { now, .. }
+                if self.model.before.is_some()
+                    && ![PREFS, REMOVE].contains(now)
+                    && engine.edit().is_none() =>
+            {
+                (self.open, self.held) = (None, None);
+                self.model.give_back();
+                let mut acts = vec![Act::Forget];
+                acts.extend(self.redrawn());
+                return acts;
+            }
             // Words that were typed while there were no rows are only told now.
             Effect::IsShown {
                 now: MAIN | NOTHING,
