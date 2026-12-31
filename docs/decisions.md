@@ -35,8 +35,9 @@ does. All others need work that is not done unless a document says so.
 
 ## The store
 
-The store's own part of all of these is built, and no daemon uses it yet
-([store/DECISIONS.md](../store/DECISIONS.md)). What is left is said in each row.
+The store's own part of all of these is built
+([store/DECISIONS.md](../store/DECISIONS.md)), and `app` is the first daemon that uses it
+([how](../daemons/app/docs/move-to-the-project-store.md)). What is left is said in each row.
 
 | Decided | Date |
 |---|---|
@@ -44,7 +45,8 @@ The store's own part of all of these is built, and no daemon uses it yet
 | Nobody reads a database beside its writer. `nm-daemon debug logs` always asks the daemon; with the daemon stopped there are no logs. The store refuses such a read; `nm` has to change. | 31 Dec 2026 |
 | `update`: the observations server does all the writing, and the short-lived commands send to it. To be done in `update`. | 31 Dec 2026 |
 | The writing connection gets a cache of 64 MiB where a daemon writes large batches. Readers keep 1 MiB. | 31 Dec 2026 |
-| When a database cannot be opened, nothing is replaced on its own. The shell tells the person and offers three choices: restore the last snapshot, start with an empty database, or wait. The store asks and obeys; the daemons and the shell have to pass it on. | 31 Dec 2026 |
+| When a database cannot be opened, nothing is replaced on its own. The shell tells the person and offers three choices: restore the last snapshot, start with an empty database, or wait. The store asks and obeys; `app` passes it on over its socket, the other daemons and the shell have to follow. | 31 Dec 2026 |
+| `app`: nothing is carried over from the old files, not even the categories and workspaces the person chose. The old files stay and are not touched. | 31 Dec 2026 |
 | A namespace can do without snapshots; damaged, it then starts empty without a question. | 31 Dec 2026 |
 
 ## The clipboard

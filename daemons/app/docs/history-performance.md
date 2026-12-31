@@ -2,8 +2,8 @@
 
 The measurements below describe the **retired JSON implementation**. Current
 history uses [Turso storage](history-storage.md), not snapshots or whole-file
-saves. The isolated replacement probe is `cargo test --release --locked
-profile_turso_history -- --ignored --nocapture`.
+saves. The [move to the store](move-to-the-project-store.md#large-writes) has the
+current figures.
 
 ## Compact availability (2026-10-22)
 
