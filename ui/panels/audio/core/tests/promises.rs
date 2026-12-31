@@ -633,6 +633,26 @@ fn an_opening_stays_in_doubt_when_the_daemon_comes_back() {
     assert_eq!(m.gate(id_of(&m, "Desk")), Gate::Shut);
 }
 
+/// `audio.mic.known`: two answers to one request that say the opposite prove nothing.
+#[test]
+fn a_refusal_after_it_was_done_does_not_make_a_microphone_shut() {
+    let mut m = panel();
+    let id = id_of(&m, "Desk");
+    let open = m.wish(at(10), Wish::Gate);
+    done(&mut m, 20, &open);
+    let turn = m.hear(at(30), &answer(only(&open).number, Reply::Refused));
+    assert_eq!((m.gate(id), m.is_open()), (Gate::Unsure, None));
+    assert_eq!(said(&turn), Some(&Word::GateUnsure(text("Desk"), true)));
+    // Nor when it was shut.
+    let open = with(room(), "Desk", |it| it.muted = Some(false));
+    let mut m = panel_of(open);
+    let shut = m.wish(at(10), Wish::Gate);
+    done(&mut m, 20, &shut);
+    let turn = m.hear(at(30), &answer(only(&shut).number, Reply::Refused));
+    assert_eq!(said(&turn), Some(&Word::GateUnsure(text("Desk"), false)));
+    assert_ne!(m.gate(id_of(&m, "Desk")), Gate::Shut);
+}
+
 /// `audio.mic.known`: from the request on it may be open.
 #[test]
 fn a_microphone_that_is_being_opened_is_not_called_shut() {

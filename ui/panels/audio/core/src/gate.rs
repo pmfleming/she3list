@@ -427,6 +427,8 @@ impl Model {
                 self.hear_late(turning.ask, reply);
                 self.look_at_gate(turn);
             }
+            // It was said to be done before. Nobody knows which of the two is true.
+            Reply::Refused if turning.said => self.doubt_gate(turn),
             Reply::Refused => {
                 self.turning = None;
                 self.hear_late(turning.ask, reply);
