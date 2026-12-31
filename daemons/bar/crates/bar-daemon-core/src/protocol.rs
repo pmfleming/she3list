@@ -286,7 +286,7 @@ pub(crate) fn method_policy(name: &str) -> Option<shelllist_daemon_core::MethodP
         return Some(policy);
     }
     if let Some(method) = audio_wire::Method::parse(name) {
-        return Some(method.policy());
+        return method.policy();
     }
     match name {
         "workspace.context"

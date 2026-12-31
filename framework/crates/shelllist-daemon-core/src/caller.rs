@@ -203,11 +203,14 @@ pub fn read_body<T: DeserializeOwned>(api: ApiIdentity, reply: &str) -> Result<T
     Ok(serde_json::from_str(data.get())?)
 }
 
-/// What the method `C` gave.
+/// What the method `C` gave. With an empty `RESPONSE_KEY` that is the whole of `data`.
 pub fn read_result<C: Call>(api: ApiIdentity, reply: &str) -> Result<C::Result, WireError>
 where
     C::Result: DeserializeOwned,
 {
+    if C::RESPONSE_KEY.is_empty() {
+        return read_body(api, reply);
+    }
     let mut body: HashMap<String, Box<RawValue>> = read_body(api, reply)?;
     let result = body
         .remove(C::RESPONSE_KEY)
