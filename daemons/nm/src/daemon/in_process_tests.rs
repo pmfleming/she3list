@@ -230,7 +230,7 @@ async fn printed(config: &Config, options: LogsOptions) -> Result<Vec<String>> {
         crate::logs_command::print(&config, &options, &mut output, &mut std::io::sink())
     })
     .await??;
-    Ok(lines.await?.context("read the output")?)
+    lines.await?.context("read the output")
 }
 
 /// `debug logs --follow` goes on with the next daemon on the same log.
