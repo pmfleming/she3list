@@ -227,7 +227,13 @@ pub const SCENES: [&str; 53] = {
     names
 };
 
-/// Opens one of [`SCENES`].
+/// What the design does not have.
+const OTHERS: [Scene; 1] = [("pastunknown", BATTERY, Sheet::First, "no-history")];
+
+/// The names of those.
+pub const MORE: [&str; 1] = [OTHERS[0].0];
+
+/// Opens one of [`SCENES`] or of [`MORE`].
 ///
 /// # Panics
 ///
@@ -236,10 +242,15 @@ pub fn open(scene: &str, instead: Instead, cx: &mut App) -> Entity<View> {
     cx.new(|cx| build(scene, instead, cx))
 }
 
+fn found(scene: &str) -> Scene {
+    let mut all = ALL.into_iter().chain(OTHERS);
+    let found = all.find(|it| it.0 == scene);
+    found.unwrap_or_else(|| panic!("no state {scene}"))
+}
+
 /// The computer of a scene. `instead` can have others for it, as `scene main`.
 fn daemon(scene: &str, instead: &Instead) -> Pretend {
-    let found = ALL.iter().find(|it| it.0 == scene);
-    let (_, _, _, own) = found.unwrap_or_else(|| panic!("no state {scene}"));
+    let (_, _, _, own) = found(scene);
     let words = Words::new(instead.clone());
     let mut all = Pretend::afternoon();
     let other = instead.get(&format!("scene {scene}"));
@@ -269,7 +280,7 @@ fn build(scene: &str, instead: Instead, cx: &mut Context<View>) -> View {
         return view;
     }
     view.act(Act::Fold(false), cx);
-    let (_, row, page, _) = ALL[SCENES.iter().position(|it| *it == scene).unwrap_or(0)];
+    let (_, row, page, _) = found(scene);
     if view.panel().model.row != row {
         view.choose(row_id(row), cx);
     }
@@ -286,7 +297,7 @@ fn give(view: &mut View, news: Vec<News>, cx: &mut Context<View>) {
     for news in news {
         let model = &view.panel().model;
         let kind = match &news {
-            News::Past { .. } => battery_core::model::Kind::Past,
+            News::Past { .. } | News::Answer { .. } => battery_core::model::Kind::Past,
             _ => battery_core::model::Kind::Used,
         };
         let Some(errand) = model.errand(kind) else {
@@ -296,6 +307,7 @@ fn give(view: &mut View, news: Vec<News>, cx: &mut Context<View>) {
         let news = match news {
             News::Past { points, .. } => News::Past { ask, points },
             News::Used { used, .. } => News::Used { ask, used },
+            News::Answer { reply, .. } => News::Answer { ask, reply },
             other => other,
         };
         crate::tell(view, news, cx);

@@ -59,6 +59,8 @@ enum Work {
 pub struct Pretend {
     pub(crate) told: Told,
     pub(crate) points: Vec<Point>,
+    /// It cannot read its history.
+    pub(crate) forgets: bool,
     pub(crate) used: [Used; 2],
     works: Vec<(u64, Work)>,
     /// It takes requests and never answers.
@@ -230,6 +232,7 @@ impl Pretend {
                 }),
                 dozes: true,
             },
+            forgets: false,
             points: told_points(&walked(&past, 52_300), BEGINS),
             used: [
                 used(12_140, Sure::Medium, &charge),
@@ -258,6 +261,10 @@ impl Pretend {
 
     /// The history that the panel would get.
     pub(crate) fn past(&self, ask: u32) -> News {
+        if self.forgets {
+            let reply = Reply::Unknown;
+            return News::Answer { ask, reply };
+        }
         News::Past {
             ask,
             points: self.points.clone(),
@@ -812,6 +819,7 @@ impl Pretend {
                 }
             }
             ("adding", _) => self.used = [Used::Adding, Used::Adding],
+            ("no-history", _) => self.forgets = true,
             ("no-energy", _) => self.used = [Used::Failed, Used::Failed],
             // The sum, how sure it is, and what each application has, of seven days.
             ("week", _) => {

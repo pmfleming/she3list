@@ -18,6 +18,8 @@ pub const SHOW_MS: u64 = 5_000;
 pub const GONE_MS: u64 = 1_000;
 /// Energy that was added up is good for so long.
 pub const USED_MS: u64 = 60_000;
+/// So long after a request for the history that came to nothing it is asked for again.
+pub const PAST_MS: u64 = 60_000;
 
 /// How the daemon stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -166,6 +168,9 @@ pub struct Model {
     pub past: Option<Vec<Point>>,
     /// The time of the last point when they were asked for.
     pub past_of: Option<i64>,
+    /// The last request for them came to nothing, at this time. Another one is not sent at
+    /// once, see [`Model::past_at`].
+    pub past_failed: Option<u64>,
     /// How much of the history is shown.
     pub range: Range,
     /// Since when energy is added up.
@@ -208,6 +213,7 @@ impl Model {
             trouble: None,
             past: None,
             past_of: None,
+            past_failed: None,
             range,
             period,
             used: None,
@@ -484,6 +490,9 @@ impl Model {
             }
         }
         if let Some(at) = self.sums_at() {
+            due = sooner(due, at);
+        }
+        if let Some(at) = self.past_at() {
             due = sooner(due, at);
         }
         match due {

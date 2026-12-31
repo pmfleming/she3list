@@ -6,8 +6,9 @@
 use crate::charge::{Ahead, OLD};
 use crate::clock::{DAY, HOUR, MINUTE, day_of, local, share, within};
 use crate::draft::Key;
-use crate::model::Model;
-use crate::seam::Point;
+use crate::model::{Kind, Model, PAST_MS, Service};
+use crate::news::Turn;
+use crate::seam::{Point, Want};
 
 /// Now stands no farther behind the last point than this.
 pub const GAP: i64 = 1_200_000;
@@ -120,6 +121,20 @@ pub fn ago_of(spot: &Spot) -> i64 {
     }
 }
 
+/// What there is of a history.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub enum Recorded {
+    /// It is there.
+    Known,
+    /// It was told, and is empty.
+    Nothing,
+    /// It is asked for the first time.
+    Reading,
+    /// It did not come.
+    NotKnown,
+}
+
 impl Model {
     /// Shows another range.
     pub fn look_back(&mut self, range: Range) {
@@ -198,9 +213,39 @@ impl Model {
         }
     }
 
-    /// Was nothing recorded, as far as is known?
-    pub fn is_bare(&self) -> bool {
-        self.readings().is_empty()
+    /// What is known of the past.
+    pub fn recorded(&self) -> Recorded {
+        if !self.readings().is_empty() {
+            Recorded::Known
+        } else if self.past.is_some() {
+            Recorded::Nothing
+        } else if self.past_failed.is_some() {
+            Recorded::NotKnown
+        } else {
+            Recorded::Reading
+        }
+    }
+
+    /// When a history that did not come has to be asked for again. `None` if it came, if it
+    /// is being asked for, or if nobody looks.
+    pub fn past_at(&self) -> Option<u64> {
+        let looks = self.open && self.service == Service::Well && self.gone.is_none();
+        if !looks || self.battery.is_none() || self.is_busy(Kind::Past) {
+            return None;
+        }
+        match self.past_failed {
+            Some(at) => Some(at.saturating_add(PAST_MS)),
+            None => None,
+        }
+    }
+
+    /// Asks for the history again if it is time for that.
+    pub(crate) fn look_at_past(&mut self, turn: &mut Turn) {
+        if let Some(at) = self.past_at() {
+            if self.now.ms >= at {
+                self.fetch(Want::Past, turn);
+            }
+        }
     }
 
     /// The places of the past, the oldest first. The last one is now, or the old reading.

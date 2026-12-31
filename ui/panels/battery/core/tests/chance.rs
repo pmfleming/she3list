@@ -897,6 +897,9 @@ fn is_consistent(m: &Model) -> Result<(), TestCaseError> {
     if let (Some(Draft::App(place)), Sums::Known(sum)) = (m.draft, m.sums()) {
         prop_assert!(place < sum.lines.len());
     }
+    // battery.known.none: a history that is not there is on its way, or asked for again.
+    let lacks = m.battery.is_some() && m.past.is_none() && !m.is_down() && m.gone.is_none();
+    prop_assert!(!lacks || m.is_busy(Kind::Past) || m.past_failed.is_some());
     // battery.ask.offered: what cannot be set is not in the hand.
     if let Some(Draft::Level(draft)) = m.draft
         && draft.line == Line::Hibernate
@@ -1032,7 +1035,7 @@ proptest! {
                 // It was still waited for.
                 let mut then = before.clone();
                 then.pass(now);
-                if then.is_busy(Kind::Past) {
+                if before.is_busy(Kind::Past) && before.errand(Kind::Past) == then.errand(Kind::Past) {
                     past_is_true(&m, points)?;
                 }
             }

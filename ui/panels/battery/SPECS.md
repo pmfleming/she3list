@@ -330,6 +330,8 @@ clock is from UTC where the owner is.
 - **The countdown** ends at a `ms`. A message moves the end only if it says something more
   than a second and a half away from what the panel counts, so that it never jumps back.
   When it ends, the panel does not hibernate: the daemon does.
+- **A history that did not come** is asked for again after a minute (`PAST_MS`), as long as
+  somebody looks. What came before stays; if nothing did, the chart says that it is not known.
 - The panel wakes when a shown minute changes, when the reading gets old, when a wait ends,
   and each second of a countdown (`Model::due`).
 
@@ -356,7 +358,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 
 | Name | Promise | |
 |---|---|---|
-| `battery.known.none` | What was not told is shown as not known, never as 0. | P |
+| `battery.known.none` | What was not told is shown as not known, never as 0. A history that did not come is not an empty one, and is asked for again. | P |
 | `battery.known.absurd` | A reading that cannot be is taken as not told. | P |
 | `battery.end.stands` | Between two readings the moment of the end does not move. | P |
 | `battery.end.levels` | The levels ahead are passed in the order of their charge, after now and not after the end. | P |

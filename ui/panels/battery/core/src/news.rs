@@ -170,6 +170,7 @@ impl Model {
             }
         }
         self.look_at_sums(&mut turn);
+        self.look_at_past(&mut turn);
         self.settle_draft();
         if let Some(gone) = self.gone {
             if self.now.ms >= gone {
@@ -200,7 +201,7 @@ impl Model {
         let want = errand.ask.want;
         match want {
             Want::Read => turn.says = Some(Word::NotRead),
-            Want::Past => {}
+            Want::Past => self.past_failed = Some(self.now.ms),
             Want::Used(period) => {
                 self.used = Some((period, Used::Failed));
                 self.used_at = Some(self.now.ms);
@@ -249,6 +250,7 @@ impl Model {
             News::Past { ask, points } => {
                 if self.take_answer(ask, Kind::Past).is_some() {
                     self.past = Some(believe_past(&points, self.now.utc));
+                    self.past_failed = None;
                 }
             }
             News::Used { ask, used } => {
@@ -392,6 +394,7 @@ impl Model {
                 self.fetch(Want::Past, turn);
             }
         }
+        self.look_at_past(turn);
         self.look_at_sums(turn);
     }
 
@@ -455,12 +458,13 @@ impl Model {
                 turn.says = Some(Word::Read);
                 self.used_at = None;
                 self.look_at_sums(turn);
-                if self.service == Service::Well && self.past.is_none() && self.battery.is_some() {
+                let lacks = self.past.is_none() || self.past_failed.is_some();
+                if self.service == Service::Well && lacks && self.battery.is_some() {
                     self.fetch(Want::Past, turn);
                 }
             }
             (Want::Read, _) => turn.says = Some(Word::NotRead),
-            (Want::Past, _) => {}
+            (Want::Past, _) => self.past_failed = Some(self.now.ms),
             (Want::Used(period), _) => {
                 self.used = Some((period, Used::Failed));
                 self.used_at = Some(self.now.ms);

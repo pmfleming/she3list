@@ -33,7 +33,7 @@ pub use frame::words::Instead;
 pub use ids::*;
 pub use panel::Battery;
 pub use pretend::Pretend;
-pub use scenes::{SCENES, open};
+pub use scenes::{MORE, SCENES, open};
 pub use source::Source;
 
 /// The panel, as a list. It says that it is asking for the battery until it is told of

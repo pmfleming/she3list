@@ -4,7 +4,7 @@
 use battery_core::charge::{Ahead as Coming, Mile as Which, STILL};
 use battery_core::clock::HOUR;
 use battery_core::model::Model;
-use battery_core::past::{Spot as Moment, Tick};
+use battery_core::past::{Recorded, Spot as Moment, Tick};
 use gpui::{Rgba, SharedString};
 use kit::Sign;
 use kit::chart::{
@@ -339,8 +339,15 @@ pub fn ground(
     let by = (room / wide(&text, FLOW)).min(1.);
     let letters = Letters::new(FLOW.size * by, FLOW.weight);
     marks.push(words((x, 39.), From::Start, text, letters, ink));
-    if model.is_bare() {
-        let says = voice.say("Nothing recorded yet");
+    // What nobody has told is not nothing.
+    let says = match model.recorded() {
+        Recorded::Known => None,
+        Recorded::Nothing => Some("Nothing recorded yet"),
+        Recorded::Reading => Some("Reading the history"),
+        Recorded::NotKnown => Some("The history is not known"),
+    };
+    if let Some(says) = says {
+        let says = voice.say(says);
         let at = (CHART.0 + 210., CHART.1 + size(voice).1 / 4.);
         let letters = Letters::new(12., 500.);
         marks.push(words(at, From::Middle, says, letters, colours.ink_soft));

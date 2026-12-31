@@ -1137,6 +1137,31 @@ fn a_refused_time_is_red_where_it_was_set() {
     }
 }
 
+/// The page tells a history that did not come from one that is empty.
+#[test]
+fn a_history_that_did_not_come_is_not_an_empty_one() {
+    let says = |desk: &Desk| {
+        let marks =
+            desk.look(|it| history::ground(it.panel().voice(), None, false, &DARK, &|_, _| 1.));
+        let texts = marks.iter().filter_map(|mark| match mark {
+            kit::chart::Mark::Words { text, .. } => Some(text.to_string()),
+            _ => None,
+        });
+        texts.last().unwrap_or_default()
+    };
+    let mut desk = Desk::with("no-history");
+    assert_eq!(says(&desk), "The history is not known");
+    desk.daemon.borrow_mut().forgets = false;
+    desk.wait(battery_core::model::PAST_MS + 1_000);
+    assert!(!says(&desk).contains("history"));
+    let mut desk = Desk::open();
+    desk.daemon.borrow_mut().points.clear();
+    desk.keys("f5")
+        .change(|it| it.battery().newest += 1)
+        .wait(400);
+    assert_eq!(says(&desk), "Nothing recorded yet");
+}
+
 /// A battery whose parts nobody has told is not one without anything to say.
 #[test]
 fn a_battery_without_packs_is_not_known_but_there() {

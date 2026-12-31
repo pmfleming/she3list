@@ -15,8 +15,8 @@ use battery_core::clock::{HOUR, MINUTE};
 use battery_core::draft::{Draft, Key};
 use battery_core::idle::{Hand, Pair, Step, moved, stepped, total};
 use battery_core::levels::{Line, Rule, stop_within};
-use battery_core::model::{ANSWER_MS, GONE_MS, Kind, Model, Page, Row, SHOW_MS, WORK_MS};
-use battery_core::past::{Range, Spot, ago_of};
+use battery_core::model::{ANSWER_MS, GONE_MS, Kind, Model, PAST_MS, Page, Row, SHOW_MS, WORK_MS};
+use battery_core::past::{Range, Recorded, Spot, ago_of};
 use battery_core::seam::*;
 use battery_core::show::{BatteryEnd, Bottom, ByCharge, ModeEnd, RestEnd, Why, Wish, Word, health};
 use battery_core::used::{Sums, Who, percent_of, sum};
@@ -220,7 +220,7 @@ fn the_window_holds_what_is_inside_it() {
     past(&mut m, vec![point(10, 50, 0)]);
     assert_eq!(m.width(), HOUR, "but at least an hour");
     past(&mut m, Vec::new());
-    assert!(m.is_bare() && m.bars().is_empty() && m.ticks().is_empty());
+    assert!(m.recorded() == Recorded::Nothing && m.bars().is_empty() && m.ticks().is_empty());
 }
 
 /// `battery.past.off`
@@ -832,7 +832,7 @@ fn a_clock_that_is_set_breaks_nothing() {
     m.pass(now);
     assert_eq!((m.now.ms, m.age()), (start().ms, 0));
     assert!(m.left().unwrap() > 0);
-    assert!(!m.line().is_empty() || m.is_bare());
+    assert!(!m.line().is_empty() || m.recorded() != Recorded::Known);
     now.utc += 9_000 * HOUR;
     m.pass(now);
     assert!(m.is_old() && m.end().is_none());
@@ -1320,4 +1320,47 @@ fn the_marker_is_on_the_way_ahead_when_that_gets_shorter() {
         panic!("a place")
     };
     assert_eq!(place, m.places() - 1);
+}
+
+/// `battery.known.none`: a history that nobody has told is not an empty one, and it is
+/// asked for again.
+#[test]
+fn a_history_that_did_not_come_is_asked_for_again() {
+    let bare = Model::new(Range::Hours, Period::Week);
+    for reply in [Some(Reply::Unknown), Some(Reply::Refused), None] {
+        let mut m = bare.clone();
+        m.open(start());
+        let ask = number(&m.hear(start(), News::Told(told())));
+        assert_eq!(m.recorded(), Recorded::Reading);
+        let wait = match reply {
+            Some(reply) => {
+                m.hear(after(10), answer(ask, reply));
+                10
+            }
+            None => ANSWER_MS,
+        };
+        m.pass(after(wait));
+        assert_eq!(m.recorded(), Recorded::NotKnown);
+        // Not at once, and not by the way of another message either.
+        let turn = m.hear(after(wait + 10), News::Told(told()));
+        assert_eq!(turn.asks, []);
+        let due = after(wait + PAST_MS);
+        assert!(m.due().is_some_and(|it| it <= due.ms));
+        let turn = m.pass(due);
+        assert_eq!(want(&turn), Want::Past);
+        // Until that is answered it is still not known.
+        assert_eq!(m.recorded(), Recorded::NotKnown);
+        let (ask, points) = (number(&turn), Vec::new());
+        m.hear(after(wait + PAST_MS + 10), News::Past { ask, points });
+        assert_eq!(m.recorded(), Recorded::Nothing);
+        assert_eq!(m.pass(after(wait + PAST_MS * 3)).asks, []);
+        // Nobody looks: then it waits until somebody does.
+        let mut m = bare.clone();
+        m.open(start());
+        let ask = number(&m.hear(start(), News::Told(told())));
+        m.hear(after(10), answer(ask, Reply::Unknown));
+        m.shut();
+        assert_eq!(m.pass(after(PAST_MS * 5)).asks, []);
+        assert_eq!(want(&m.open(after(PAST_MS * 6))), Want::Past);
+    }
 }

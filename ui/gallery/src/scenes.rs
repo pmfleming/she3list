@@ -129,6 +129,7 @@ pub fn scenes() -> Vec<Scene> {
         .map(|name| time_state(name, Instead::new()));
     let battery = battery::SCENES
         .into_iter()
+        .chain(battery::MORE)
         .map(|name| battery_state(name, Instead::new()));
     let low = ["main", "care", "energy", "blocked", "twohealth", "critical"].map(battery_low);
     let battery = battery.chain(low);
