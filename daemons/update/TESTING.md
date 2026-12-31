@@ -34,13 +34,16 @@ separate packaging checks, unchanged by this count.
 ## Reproduction
 
 ```sh
-cargo test --workspace --all-targets --locked -- --list
-cargo test --workspace --all-targets --locked
-cargo test --workspace --locked --doc
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo fmt --all --check
-python3 -B -m unittest discover -s scripts -p 'test_*.py' -v
+cargo test --locked -p update-worker -p shelllist-update-session \
+    -p shelllist-update-status -p shelllist-update-store
+cargo clippy --locked --all-targets -p update-worker -p shelllist-update-session \
+    -p shelllist-update-status -p shelllist-update-store -- -D warnings
+cargo fmt --check -p update-worker -p shelllist-update-session \
+    -p shelllist-update-status -p shelllist-update-store
 ```
+
+Name the packages: `--workspace` would merge the features of every crate in the
+repository. Add `-- --list` to the first call to see the tests without running them.
 
 Default Rust tests need Rust/Cargo, Git and util-linux. They use temporary
 checkouts, real local Git, an independent Rust subprocess fixture and offline
