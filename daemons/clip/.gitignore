@@ -1,7 +1,8 @@
 /target
 /result
 # Working notes stay local, including ones that were tracked before.
-/docs/
+/docs/*
+!/docs/move-to-the-project-store.md
 /.direnv
 *.log
 __pycache__/
