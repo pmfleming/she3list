@@ -148,7 +148,9 @@ match namespace.recover(found_ms, request).await {
   happens meanwhile is in memory only and lost with the process. The store looks again by
   itself in two cases: the file has changed, or it is `Unclear` and may work the next
   time, with pauses that grow to 32 times `retry`, about a minute.
-- **`TryAgain` never replaces anything.** It is the button for "I have put the file back".
+- **`TryAgain` never replaces anything**, also not in a namespace whose damage otherwise
+  starts empty. It is the button for "I have put the file back". Only a replacement that was
+  already begun is finished.
 - **A sound database is never replaced**, whatever was asked: it is checked once more
   first, and opened if nothing is wrong with it.
 - `Ok` means that the namespace can be used. `Unavailable` can also come after the database

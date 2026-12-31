@@ -486,12 +486,12 @@ pub(crate) fn open(
     } else {
         None
     };
-    // A replacement that was begun is finished, unless the person has chosen
-    // something else since.
-    let unfinished = begun.as_ref().and_then(|begun| begun.chosen);
-    let mut chosen = match (wish.chosen, unfinished) {
+    // A replacement that was begun is finished, also if somebody asks to try
+    // again, unless he has chosen another one since.
+    let mut chosen = match (wish.chosen, &begun) {
         (Chosen::Restore | Chosen::Empty, _) if wish.about == Mark::of(&main) => wish.chosen,
-        (_, Some(request)) => chosen_by(request),
+        (_, Some(begun)) => begun.chosen.map_or(Chosen::Nothing, chosen_by),
+        (Chosen::Keep, None) => Chosen::Keep,
         (_, None) => Chosen::Nothing,
     };
     let mut distrusted = wish.distrusted;

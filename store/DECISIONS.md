@@ -175,7 +175,8 @@ answer. The README has the types and an example. How it was decided:
 
 - **To wait is to do nothing.** The service runs on without persistence, across restarts
   too. There is no request for it and no deadline. `TryAgain` is for the person who has put
-  the file back; it replaces nothing.
+  the file back; it replaces nothing, whatever was laid down for damage. Such a database is
+  replaced without a question only when nobody was asked about it.
 - **Four problems, told apart**: `Missing`; `Damaged`, found twice by a complete check;
   `Unclear`, where the engine fails every time and the file may be perfectly sound; and
   `OtherEngine`, where another version wrote it and going back may help. All of them offer
@@ -580,8 +581,8 @@ log is emptied.
 
 - **What is proved is `logic/` alone**, by contracts on its functions that hold for every
   input, in the Lean model that Charon and Aeneas make of the code. The locks, the engine
-  and the code around `logic/` are tested. Of 35 contracts, 25 were proved and say the same
-  as before; 4 were proved and now say something else; 6 are new. The last ten **are not
+  and the code around `logic/` are tested. Of 36 contracts, 25 were proved and say the same
+  as before; 4 were proved and now say something else; 7 are new. The last eleven **are not
   proved**, and some of the 25 have to be checked again because the code under them changed.
   [SPECS.md](SPECS.md) has the list.
 - **The contracts are attributes on the functions.** `tv-contract` is a macro crate

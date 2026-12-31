@@ -33,6 +33,7 @@ tv explain <id>      one contract, its evidence and its history
 | `store.recovery.first_opens_checked` | `recovery::open_action` | STORE-RECOVERY-4, changed, **not proved yet** |
 | `store.recovery.asks_if_there_are_copies` | `recovery::on_damage` | new, **not proved yet** |
 | `store.recovery.only_the_open_question` | `recovery::consider` | new, **not proved yet** |
+| `store.recovery.trying_again_replaces_nothing` | `recovery::chosen_by`, `open_action` | new, **not proved yet** |
 | `store.recovery.alarms_are_bounded` | `recovery::suspect` | STORE-RECOVERY-5 |
 | `store.engine.same_or_out` | `recovery::engine_rule` | STORE-ENGINE-1 |
 | `store.engine.copy_before_upgrade` | `recovery::engine_rule` | STORE-ENGINE-2 |
@@ -79,6 +80,9 @@ arguments, what was `Chosen` and what the owner of the data laid down for `Damag
 - **New**: `nothing_replaced_unasked` is the owner's decision itself, `done_as_chosen` that a
   choice is not mistaken for another one, `only_the_open_question` that an answer counts only
   for the question it was given to, and `asks_if_there_are_copies` who is not asked.
+- **New, and later on the same day**: `trying_again_replaces_nothing`. To try again was the same
+  as to choose nothing, and in a namespace without snapshots that means to start empty. It is a
+  choice of its own now, `Chosen::Keep`. The statements above did not change with it.
 - **`store.snapshot.empty_only_when_all_bad`** has the same statement and other words: the
   database no longer starts empty because of that answer.
 
@@ -87,7 +91,7 @@ What has to be proved or checked again:
 | Changed | In | Contracts on it |
 |---|---|---|
 | `open_action`, `replaces_file`; the types `MainFile` (`Gone`), `Check` (`Unclear`), `Action` | `recovery.rs` | the six on `open_action` |
-| `replacement`, `on_damage`, `consider`, `chosen_by`; the types `Chosen`, `Damage`, `Copies`, `Request`, `Answer` | `recovery.rs`, new | `asks_if_there_are_copies`, `only_the_open_question` |
+| `replacement`, `on_damage`, `consider`, `chosen_by`; the types `Chosen`, `Damage`, `Copies`, `Request`, `Answer` | `recovery.rs`, new | `asks_if_there_are_copies`, `only_the_open_question`, `trying_again_replaces_nothing` |
 | `engine_rule`: one more case for `MainFile` | `recovery.rs` | `store.engine.same_or_out`, `store.engine.copy_before_upgrade`, same statements |
 | the type `Waiting` (`Choice`) | `lifecycle.rs` | the five `store.life` contracts, same statements and functions |
 

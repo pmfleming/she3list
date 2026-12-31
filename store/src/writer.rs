@@ -403,17 +403,18 @@ impl Writer {
             None => session::enter(config, &shared.layout)?,
             Some(name) => self.own_file(name)?,
         }
-        let wish = match (&self.question, shared.take_up()) {
-            (Some(question), Some(request)) => Wish {
-                chosen: chosen_by(request),
-                about: question.file,
-                distrusted,
-            },
-            _ => Wish {
-                chosen: Chosen::Nothing,
-                about: None,
-                distrusted,
-            },
+        let (chosen, about) = match (&self.question, shared.take_up()) {
+            (Some(question), Some(request)) => (chosen_by(request), question.file),
+            // The file was opened for him, and closed again before his namespace
+            // could be used. Whatever is wrong with it now, he has seen nothing
+            // of it. To look again is still what he wants.
+            (None, Some(Request::TryAgain)) => (Chosen::Keep, None),
+            _ => (Chosen::Nothing, None),
+        };
+        let wish = Wish {
+            chosen,
+            about,
+            distrusted,
         };
         let opened = session::open(config, &shared.layout, wish, || shared.stopping());
         if opened.as_ref().is_err_and(|refused| refused.alarmed) {
