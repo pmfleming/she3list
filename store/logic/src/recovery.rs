@@ -44,7 +44,10 @@ pub enum Check {
 /// What a person has chosen for a database that cannot be opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chosen {
+    /// Nobody has been asked yet, or nobody has answered.
     Nothing,
+    /// To look again and to leave everything where it is.
+    Keep,
     Restore,
     Empty,
 }
@@ -117,6 +120,7 @@ fn replacement(chosen: Chosen, damage: Damage) -> Action {
     match (chosen, damage) {
         (Chosen::Restore, _) => Action::Restore,
         (Chosen::Empty, _) => Action::StartEmpty,
+        (Chosen::Keep, _) => Action::AwaitChoice,
         (Chosen::Nothing, Damage::StartEmpty) => Action::StartEmpty,
         (Chosen::Nothing, Damage::Ask) => Action::AwaitChoice,
     }
@@ -238,7 +242,8 @@ pub enum Request {
     RestoreSnapshot,
     /// Begin with an empty database.
     StartEmpty,
-    /// Look at the database again. Nothing is replaced.
+    /// Look at the database again. Nothing is replaced, also if it is damaged and
+    /// the namespace takes no snapshots. What was begun is still finished.
     TryAgain,
 }
 
@@ -299,11 +304,23 @@ pub fn consider(
 }
 
 /// What a request means for the file.
+#[contract(
+    id = "store.recovery.trying_again_replaces_nothing",
+    promise = "Whoever asks to try again gets nothing replaced, whatever is found and whatever the owner has laid down for damage. Only where there never was a database, one is made.",
+    statement = r#"
+        ∃ w, recovery.chosen_by .TryAgain = .ok w ∧
+          ∀ (s : recovery.Session) (m : Bool) (f : recovery.MainFile) (c : recovery.Check)
+              (d : recovery.Damage) (a : recovery.Action),
+            recovery.open_action s m f c w d = .ok a → recovery.replaces_file a = .ok true →
+              a = .Create ∧ f = .Absent
+    "#,
+    tier = T4,
+)]
 pub fn chosen_by(request: Request) -> Chosen {
     match request {
         Request::RestoreSnapshot => Chosen::Restore,
         Request::StartEmpty => Chosen::Empty,
-        Request::TryAgain => Chosen::Nothing,
+        Request::TryAgain => Chosen::Keep,
     }
 }
 
@@ -399,7 +416,12 @@ mod tests {
         Check::Unclear,
         Check::Newer,
     ];
-    const CHOICES: [Chosen; 3] = [Chosen::Nothing, Chosen::Restore, Chosen::Empty];
+    const CHOICES: [Chosen; 4] = [
+        Chosen::Nothing,
+        Chosen::Keep,
+        Chosen::Restore,
+        Chosen::Empty,
+    ];
 
     /// Every case: session, marker, file, check, choice, rule and the action.
     type Case = (Session, bool, MainFile, Check, Chosen, Damage, Action);
@@ -426,13 +448,16 @@ mod tests {
 
     #[test]
     fn only_an_exclusive_session_replaces_the_file() {
-        assert_eq!(cases().len(), 480);
+        assert_eq!(cases().len(), 640);
         for (session, marker, file, check, chosen, _, action) in cases() {
             if replaces_file(action) {
                 assert_eq!(session, Session::Exclusive);
                 if file == MainFile::Present {
                     assert!(matches!(check, Check::Unreadable | Check::Unclear));
                     assert!(check == Check::Unreadable || chosen != Chosen::Nothing);
+                }
+                if chosen == chosen_by(Request::TryAgain) {
+                    assert_eq!((action, file), (Action::Create, MainFile::Absent));
                 }
             }
             // A marked file is opened only after a check proved it.
@@ -466,7 +491,7 @@ mod tests {
                 Chosen::Restore => Action::Restore,
                 Chosen::Empty => Action::StartEmpty,
                 Chosen::Nothing if damage == Damage::StartEmpty && proved => Action::StartEmpty,
-                Chosen::Nothing => Action::AwaitChoice,
+                Chosen::Nothing | Chosen::Keep => Action::AwaitChoice,
             };
             assert_eq!(action, expected, "{file:?} {check:?} {chosen:?} {damage:?}");
         }
@@ -493,7 +518,7 @@ mod tests {
             let without = consider(Some(7), 7, false, false, request);
             assert_eq!(without == Answer::NoSnapshot, request == RestoreSnapshot);
         }
-        assert_eq!(chosen_by(TryAgain), Chosen::Nothing);
+        assert_eq!(chosen_by(TryAgain), Chosen::Keep);
         assert_eq!(chosen_by(RestoreSnapshot), Chosen::Restore);
         assert_eq!(chosen_by(StartEmpty), Chosen::Empty);
     }

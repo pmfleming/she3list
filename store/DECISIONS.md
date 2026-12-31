@@ -175,7 +175,8 @@ answer. The README has the types and an example. How it was decided:
 
 - **To wait is to do nothing.** The service runs on without persistence, across restarts
   too. There is no request for it and no deadline. `TryAgain` is for the person who has put
-  the file back; it replaces nothing.
+  the file back; it replaces nothing, whatever was laid down for damage. Such a database is
+  replaced without a question only when nobody was asked about it.
 - **Four problems, told apart**: `Missing`; `Damaged`, found twice by a complete check;
   `Unclear`, where the engine fails every time and the file may be perfectly sound; and
   `OtherEngine`, where another version wrote it and going back may help. All of them offer
@@ -405,6 +406,26 @@ in Turso"), when the computer was busier; expect both. A write of 31 MiB needs a
 210 MiB of memory at its peak with either cache, because uncommitted pages stay in
 memory anyway.
 
+**The store leaves the memory allocator to the program.** Until 31 December 2026 it turned
+on the feature `mimalloc` of `turso`, which replaces the allocator of the whole process, and
+the tables above were measured with it. In a first measurement of the `app` daemon it had 60
+MB of memory after the start with that feature and 39 MB without; and a program that has an
+allocator of its own did not compile (`tests/allocator.rs`). Both side by side, on a RAM disk
+and a busy computer, the medians of two writes in rows of 1,000 bytes in both layouts, in
+milliseconds:
+
+| Transaction | 1 MiB cache, `mimalloc` | 1 MiB cache, without | 64 MiB cache, `mimalloc` | 64 MiB cache, without |
+|---|---|---|---|---|
+| 1 MiB | 71 to 86 | 65 to 76 | 69 to 75 | 67 to 72 |
+| 4 MiB | 360 to 370 | 389 to 411 | 251 to 287 | 259 to 296 |
+| 8 MiB | 751 to 855 | 978 to 1,015 | 533 to 582 | 477 to 739 |
+| 16 MiB | 2,357 to 2,753 | 4,333 to 4,567 | 1,035 to 1,135 | 1,035 to 1,099 |
+
+So it helps only where a large write meets the small cache, which is what
+`Registration::large_writes()` is for. The stress runs and the store's own tests take as
+long without it, and their processes need less memory at the peak. A program that wants it
+all the same names it itself.
+
 **What to set**, in either layout (decided by the owner on 31 December 2026):
 
 - For services with large writes (`clip`, `bar`'s agenda, `app`, `update`):
@@ -580,8 +601,8 @@ log is emptied.
 
 - **What is proved is `logic/` alone**, by contracts on its functions that hold for every
   input, in the Lean model that Charon and Aeneas make of the code. The locks, the engine
-  and the code around `logic/` are tested. Of 35 contracts, 25 were proved and say the same
-  as before; 4 were proved and now say something else; 6 are new. The last ten **are not
+  and the code around `logic/` are tested. Of 36 contracts, 25 were proved and say the same
+  as before; 4 were proved and now say something else; 7 are new. The last eleven **are not
   proved**, and some of the 25 have to be checked again because the code under them changed.
   [SPECS.md](SPECS.md) has the list.
 - **The contracts are attributes on the functions.** `tv-contract` is a macro crate

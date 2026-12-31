@@ -7,7 +7,7 @@
 //! its transaction and nothing else.
 use crate::{
     choice::{Broken, NotDone},
-    config::Registration,
+    config::{Registration, TableLimit},
     engine::{self, Connection, Output},
     error::{EngineError, Unavailable, Why, WriteError},
     faults::{Fault, Faults},
@@ -403,17 +403,18 @@ impl Writer {
             None => session::enter(config, &shared.layout)?,
             Some(name) => self.own_file(name)?,
         }
-        let wish = match (&self.question, shared.take_up()) {
-            (Some(question), Some(request)) => Wish {
-                chosen: chosen_by(request),
-                about: question.file,
-                distrusted,
-            },
-            _ => Wish {
-                chosen: Chosen::Nothing,
-                about: None,
-                distrusted,
-            },
+        let (chosen, about) = match (&self.question, shared.take_up()) {
+            (Some(question), Some(request)) => (chosen_by(request), question.file),
+            // The file was opened for him, and closed again before his namespace
+            // could be used. Whatever is wrong with it now, he has seen nothing
+            // of it. To look again is still what he wants.
+            (None, Some(Request::TryAgain)) => (Chosen::Keep, None),
+            _ => (Chosen::Nothing, None),
+        };
+        let wish = Wish {
+            chosen,
+            about,
+            distrusted,
         };
         let opened = session::open(config, &shared.layout, wish, || shared.stopping());
         if opened.as_ref().is_err_and(|refused| refused.alarmed) {
@@ -462,19 +463,12 @@ impl Writer {
         let _ = live.writer.set(connection.clone());
         let live = Arc::new(live);
         shared.set_live(Some(Arc::clone(&live)));
-        let mut asked = None;
         shared.attend(|inner| {
             inner.open = true;
             inner.broken = None;
             inner.damage = None;
             inner.detail.clear();
-            asked = inner.asked.as_ref().map(|asked| asked.index);
         });
-        if let Some(index) = asked {
-            // Not before: a request that fails brings nothing back.
-            let detail = "the service asked for a recovery";
-            shared.event(index, Event::ReopenRequested, detail);
-        }
         let leave = self.serve(&connection, &live);
         self.announce(Some(&leave));
         shared.set_live(None);
@@ -517,9 +511,6 @@ impl Writer {
                 Next::Tick => {
                     let leave = self.tick(connection, live);
                     next_tick = Instant::now() + self.shared.config.poll;
-                    if leave.is_none() {
-                        self.shared.settle_opened();
-                    }
                     leave
                 }
             };
@@ -588,8 +579,11 @@ impl Writer {
         }
         for index in 0..self.upkeep.len() {
             let (registration, core) = self.registration(index);
-            if lifecycle::wants_preparing(core)
-                && let Some(leave) = self.prepare(connection, index, &registration)
+            // Whoever has answered a question about the file wants his namespace
+            // back, also one that was disabled or fenced before.
+            let asked = self.shared.asked_through(index);
+            if (asked || lifecycle::wants_preparing(core))
+                && let Some(leave) = self.prepare(connection, index, &registration, asked)
             {
                 return Some(leave);
             }
@@ -604,17 +598,44 @@ impl Writer {
         self.tidy(connection)
     }
 
+    /// Make a namespace usable, or say why it is not. With `asked`, somebody
+    /// waits to hear that, and only once it is settled is he told and is the
+    /// namespace brought back: a request that fails brings nothing back.
     fn prepare(
         &mut self,
         connection: &Connection,
         index: usize,
         registration: &Registration,
+        asked: bool,
     ) -> Option<Leave> {
         let shared = Arc::clone(&self.shared);
+        let failed = |waiting: Waiting, detail: String| {
+            let why = Why::Waiting(waiting);
+            shared.settle(Err(Unavailable { why, detail }.into()));
+        };
+        let settled = |event: Event, detail: &str| {
+            if asked {
+                let because = "the service asked for a recovery";
+                shared.event(index, Event::ReopenRequested, because);
+                shared.event(index, Event::OwnershipTaken, because);
+            }
+            shared.event(index, event, detail);
+            if asked {
+                let result = {
+                    let inner = shared.inner();
+                    let slot = &inner.slots[index];
+                    if lifecycle::usable(slot.core) {
+                        Ok(())
+                    } else {
+                        Err(slot.unavailable().into())
+                    }
+                };
+                shared.settle(result);
+            }
+        };
         let fault = shared.inner().slots[index].fault.clone();
         if let Some(fault) = fault {
-            let event = Event::Rejected(Refusal::RegistrationInvalid);
-            shared.event(index, event, &fault);
+            settled(Event::Rejected(Refusal::RegistrationInvalid), &fault);
             return None;
         }
         if self.upkeep[index].ownership.is_none() {
@@ -623,14 +644,17 @@ impl Writer {
                 Ok(None) => {
                     let detail = "another process writes this namespace";
                     shared.event(index, Event::OwnershipRefused, detail);
+                    if asked {
+                        failed(Waiting::OwnedElsewhere, detail.into());
+                    }
                     return None;
                 }
                 Err(error) => {
-                    shared.event(
-                        index,
-                        Event::FileClosed(Waiting::Unavailable),
-                        &error.to_string(),
-                    );
+                    let detail = error.to_string();
+                    shared.event(index, Event::FileClosed(Waiting::Unavailable), &detail);
+                    if asked && shared.overdue() {
+                        failed(Waiting::Unavailable, detail);
+                    }
                     return None;
                 }
             }
@@ -641,15 +665,23 @@ impl Writer {
             "the namespace is being prepared",
         );
         let deadline = Instant::now() + shared.config.migration_limit;
-        match namespaces::prepare(
-            connection,
-            registration,
-            (&shared.layout, shared.config.busy_wait),
-            deadline,
-        ) {
-            Ok(()) => shared.event(index, Event::Prepared, ""),
+        let faults = &shared.config.faults;
+        let prepared = faults
+            .fail(Fault::PrepareBusy)
+            .and_then(|()| faults.fail(Fault::PrepareErrs))
+            .map_err(NotPrepared::Later)
+            .and_then(|()| {
+                namespaces::prepare(
+                    connection,
+                    registration,
+                    (&shared.layout, shared.config.busy_wait),
+                    deadline,
+                )
+            });
+        match prepared {
+            Ok(()) => settled(Event::Prepared, ""),
             Err(NotPrepared::Rejected(refusal, detail)) => {
-                shared.event(index, Event::Rejected(refusal), &detail);
+                settled(Event::Rejected(refusal), &detail);
             }
             Err(NotPrepared::Later(error)) => {
                 if let Some(reason) = error.alarm() {
@@ -659,6 +691,9 @@ impl Writer {
                 // could not be closed needs a new connection.
                 let detail = error.to_string();
                 shared.event(index, Event::FileClosed(Waiting::Unavailable), &detail);
+                if asked && shared.overdue() {
+                    failed(Waiting::Unavailable, detail.clone());
+                }
                 if engine::in_transaction(connection) || error != EngineError::Busy {
                     return Some(Leave::Reopen(detail));
                 }
@@ -1008,17 +1043,19 @@ impl Writer {
         let now = files::now_ms();
         let interval =
             i64::try_from(self.shared.config.sweep_interval.as_millis()).unwrap_or(i64::MAX);
-        let smallest = registration
-            .limits
-            .iter()
-            .map(|limit| limit.max_rows())
-            .min();
+        // Without a table that loses its old rows there is nothing to do.
+        let smallest = registration.limits.iter().filter_map(TableLimit::kept);
+        let smallest = smallest.min()?;
         let upkeep = &mut self.upkeep[index];
         let due = store_logic::due(upkeep.last_sweep_ms, now, interval);
-        let slack = retention::slack(smallest.unwrap_or(0));
+        let slack = retention::slack(smallest);
         if !upkeep.pending && !retention::sweep_now(upkeep.changed_since_sweep, slack, due) {
             return None;
         }
+        #[cfg(test)]
+        self.shared
+            .sweeps
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Always more than the last write brought in, so a sweep catches up.
         let most = SWEEP_ROWS.max(upkeep.last_change.saturating_mul(2));
         // A fault that a test arms is meant for a service's write. This can run
@@ -1150,5 +1187,54 @@ fn take_snapshot(
     }
     if damage.is_some() {
         shared.attend(|inner| inner.damage = damage);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Files, Overflow, Registration, Statement, Store, TableLimit, testing};
+    use std::{
+        sync::{Arc, atomic::Ordering},
+        time::Duration,
+    };
+
+    /// A small table that refuses rows has none to delete, so it does not make
+    /// the store look for old rows more often in the others.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_table_that_loses_rows_is_swept() {
+        let keep = TableLimit::KeepNewest {
+            table: "alpha__log",
+            order_by: "id",
+            max_rows: 1000,
+            max_age: None,
+        };
+        let refuse = |table, max_rows| TableLimit::RefuseBeyond { table, max_rows };
+        for files in [Files::PerNamespace, Files::Shared] {
+            // One sweep when the namespace is ready, and none for twenty rows.
+            for (limit, sweeps) in [(keep.clone(), 1), (refuse("alpha__log", 1000), 0)] {
+                let root = tempfile::tempdir().expect("directory");
+                let mut config = testing::quick_config(root.path());
+                config.files = files;
+                let own = Registration::new("alpha", "alpha", Overflow::Refuse)
+                    .migration(
+                        "CREATE TABLE alpha__one(id INTEGER PRIMARY KEY) STRICT;
+                         CREATE TABLE alpha__log(id INTEGER PRIMARY KEY) STRICT;",
+                    )
+                    .limit(refuse("alpha__one", 1))
+                    .limit(limit);
+                let store = Store::start(config, vec![own]);
+                let namespace = store.namespace("alpha");
+                let ready = namespace.ready_within(Duration::from_secs(20)).await;
+                let ready = ready.expect("ready");
+                for _ in 0..20 {
+                    let row = Statement::new("INSERT INTO alpha__log DEFAULT VALUES", vec![]);
+                    ready.write(vec![row]).await.expect("written");
+                }
+                let shared = Arc::clone(&store.parts[0]);
+                assert!(store.shutdown(Duration::from_secs(20)).await);
+                let counted = shared.sweeps.load(Ordering::Relaxed);
+                assert_eq!(counted, sweeps, "{files:?}");
+            }
+        }
     }
 }

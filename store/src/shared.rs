@@ -154,6 +154,9 @@ pub(crate) struct Shared {
     live: Mutex<Option<Arc<Live>>>,
     /// Bumped at every change of state, for those who wait for one.
     pub(crate) changes: watch::Sender<u64>,
+    /// How often old rows were looked for. Nobody but a test needs to know.
+    #[cfg(test)]
+    pub(crate) sweeps: std::sync::atomic::AtomicU32,
 }
 
 /// The files that this process uses, and which of its namespaces are in each.
@@ -234,6 +237,8 @@ impl Shared {
             wake: Condvar::new(),
             live: Mutex::default(),
             changes: watch::Sender::new(0),
+            #[cfg(test)]
+            sweeps: std::sync::atomic::AtomicU32::new(0),
         }
     }
 
@@ -400,26 +405,13 @@ impl Shared {
         }
     }
 
-    /// The database is open, and every namespace in it that could be prepared is.
-    /// That is what somebody has asked for, if his own is one of them. If it may
-    /// become one at the next tick, he hears then.
-    pub(crate) fn settle_opened(&self) {
-        let result = {
-            let inner = self.inner();
-            let Some(asked) = &inner.asked else { return };
-            let slot = &inner.slots[asked.index];
-            match slot.core.state {
-                _ if lifecycle::usable(slot.core) => Ok(()),
-                State::Waiting(waiting)
-                    if waiting != Waiting::OwnedElsewhere
-                        && asked.since.elapsed() <= self.config.open_wait =>
-                {
-                    return;
-                }
-                _ => Err(slot.unavailable().into()),
-            }
-        };
-        self.settle(result);
+    /// Whether a request that came through this namespace is not settled yet.
+    pub(crate) fn asked_through(&self, index: usize) -> bool {
+        let inner = self.inner();
+        inner
+            .asked
+            .as_ref()
+            .is_some_and(|asked| asked.index == index)
     }
 
     /// Tell whoever has asked for something how it ended.

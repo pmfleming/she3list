@@ -360,9 +360,9 @@ fn move_one(main: &Path, stamp: i64, suffix: &str) -> io::Result<bool> {
     Ok(there)
 }
 
-/// Databases in this directory whose names begin with `prefix` and that were
-/// moved aside by a process that was killed before it had said so.
-pub(crate) fn interrupted_moves(directory: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
+/// Databases in this directory whose names begin with `prefix` and whose move
+/// has begun and was not finished. It may not even have moved the first file.
+fn begun_moves(directory: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
     let entries = match fs::read_dir(directory) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
@@ -372,10 +372,19 @@ pub(crate) fn interrupted_moves(directory: &Path, prefix: &str) -> io::Result<Ve
         let name = entry?.file_name();
         let name = name.to_str().and_then(|name| name.strip_suffix(MOVING));
         if let Some(name) = name.filter(|name| name.starts_with(prefix)) {
-            let path = directory.join(name);
-            if !present(&path)? {
-                found.push(path);
-            }
+            found.push(directory.join(name));
+        }
+    }
+    Ok(found)
+}
+
+/// Those that were moved aside by a process that was killed before it had said
+/// so.
+pub(crate) fn interrupted_moves(directory: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for path in begun_moves(directory, prefix)? {
+        if !present(&path)? {
+            found.push(path);
         }
     }
     Ok(found)
@@ -478,6 +487,14 @@ pub(crate) fn all_set_aside(layout: &Layout) -> Vec<PathBuf> {
 /// comes later must not get the name of that set.
 pub(crate) fn forget_move(main: &Path) -> io::Result<()> {
     remove(&beside(main, MOVING))
+}
+
+/// The same for all of them in this directory.
+pub(crate) fn forget_moves(directory: &Path, prefix: &str) -> io::Result<()> {
+    for path in begun_moves(directory, prefix)? {
+        forget_move(&path)?;
+    }
+    Ok(())
 }
 
 /// An advisory lock on a file, let go when dropped.

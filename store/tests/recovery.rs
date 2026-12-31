@@ -589,3 +589,36 @@ async fn a_snapshot_that_was_moved_is_in_the_report() {
         assert!(!marker.exists());
     }
 }
+
+/// The same, but then the sound file is put back, so the recovery ends without
+/// an entry in its report. The next one, much later, has nothing to do with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_that_is_over_is_not_in_a_later_report() {
+    let root = tempfile::tempdir().unwrap();
+    let store = start(root.path(), alpha());
+    let handle = ready(&store, "alpha").await;
+    add(&handle, "alpha", "one").await.unwrap();
+    for _ in 0..2 {
+        store.snapshot().await.result.unwrap();
+    }
+    assert!(store.shutdown(SOON).await);
+    let newest = snapshots(root.path(), "alpha").into_iter().max().unwrap();
+    let beside = |end: &str| PathBuf::from(format!("{}{end}", newest.display()));
+    std::fs::write(beside(".moving"), "stamp=5\n").unwrap();
+    std::fs::rename(&newest, beside(".unreadable-5")).unwrap();
+    let begun = root.path().join(format!("{}.recovering", stem("alpha")));
+    std::fs::write(&begun, "at_ms=5\nreason=damaged\nchosen=restore\n").unwrap();
+
+    let store = start(root.path(), alpha());
+    let handle = ready(&store, "alpha").await;
+    assert_eq!(bodies(&handle, "alpha").await, ["one"]);
+    assert!(!begun.exists() && store.health().last_recovery.is_none());
+    assert!(store.shutdown(SOON).await);
+
+    std::fs::write(main_file(root.path()), "no database".repeat(1000)).unwrap();
+    let store = start(root.path(), alpha());
+    choose(&store, "alpha", Request::RestoreSnapshot).await;
+    let record = store.health().last_recovery.unwrap();
+    assert_eq!(record.bad_snapshots, [] as [PathBuf; 0]);
+    assert!(beside(".unreadable-5").exists() && !beside(".moving").exists());
+}

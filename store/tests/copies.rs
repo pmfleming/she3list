@@ -195,6 +195,91 @@ async fn an_unclear_file_is_not_given_up() {
     }
 }
 
+/// To try again is to look, and not to agree to an empty start, although such a
+/// file starts empty without a question if nobody is there to be asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_replaces_nothing() {
+    for copies in WITHOUT {
+        for wrong in ["the check fails", "a bad page", "missing"] {
+            let case = format!("{copies:?}, {wrong}");
+            let root = tempfile::tempdir().unwrap();
+            with_secret(root.path(), copies).await;
+            let main = main_file(root.path());
+            let faults = Faults::default();
+            (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+            let mut config = config(root.path()).with_faults(&faults);
+            // Nothing but the request makes the store look again.
+            (config.retry, config.poll) = (Duration::from_secs(60), Duration::from_secs(60));
+            let store = Store::start(config, alpha(copies));
+            let found = broken(&store, "alpha").await;
+            assert_eq!(found.problem, Problem::Unclear);
+            match wrong {
+                "the check fails" => faults.always(Fault::CheckErrs),
+                "a bad page" => damage_file(&main).unwrap(),
+                _ => std::fs::rename(&main, root.path().join("elsewhere")).unwrap(),
+            }
+            let before = std::fs::read(&main).ok();
+            let again = answer(&store, "alpha", found.found_ms, Request::TryAgain).await;
+            let Err(NotDone::StillBroken(found)) = again else {
+                panic!("{case}: {again:?}");
+            };
+            let expected = if wrong == "missing" {
+                Problem::Missing
+            } else {
+                Problem::Damaged
+            };
+            assert_eq!(found.problem, expected, "{case}");
+            assert!(std::fs::read(&main).ok() == before, "{case}");
+            assert!(store.health().last_recovery.is_none(), "{case}");
+
+            // What the person does or chooses now is done.
+            faults.clear();
+            let (request, left) = match wrong {
+                "a bad page" => (Request::StartEmpty, 0),
+                "missing" => {
+                    std::fs::rename(root.path().join("elsewhere"), &main).unwrap();
+                    (Request::TryAgain, 300)
+                }
+                _ => (Request::TryAgain, 300),
+            };
+            let done = answer(&store, "alpha", found.found_ms, request).await;
+            assert_eq!(done, Ok(()), "{case}");
+            let handle = ready(&store, "alpha").await;
+            assert_eq!(bodies(&handle, "alpha").await.len(), left, "{case}");
+        }
+    }
+}
+
+/// The file can be opened again, but is closed before the namespace is ready,
+/// and the next check fails. The request is still the one to try again.
+#[tokio::test(flavor = "multi_thread")]
+async fn trying_again_replaces_nothing_at_the_second_look_either() {
+    for copies in WITHOUT {
+        let root = tempfile::tempdir().unwrap();
+        with_secret(root.path(), copies).await;
+        let faults = Faults::default();
+        (0..3).for_each(|_| faults.once(Fault::CheckPanics));
+        let mut config = config(root.path()).with_faults(&faults);
+        config.retry = Duration::from_secs(60);
+        let store = Store::start(config, alpha(copies));
+        let found = broken(&store, "alpha").await;
+        faults.always(Fault::PrepareErrs);
+        let namespace = store.namespace("alpha");
+        let (again, ()) = tokio::join!(
+            namespace.recover(found.found_ms, Request::TryAgain),
+            async {
+                until("it has been opened", || namespace.broken().is_none()).await;
+                faults.always(Fault::CheckErrs);
+            }
+        );
+        assert!(matches!(again, Err(NotDone::StillBroken(_))), "{again:?}");
+        assert!(store.health().last_recovery.is_none(), "{copies:?}");
+        faults.clear();
+        let handle = choose(&store, "alpha", Request::TryAgain).await;
+        assert_eq!(bodies(&handle, "alpha").await.len(), 300);
+    }
+}
+
 /// The service took snapshots until yesterday, and has set aside a damaged file.
 /// From now on it may not have them, so they go, but only once the database is
 /// known to be sound. Those of others stay.
