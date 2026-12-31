@@ -480,7 +480,17 @@ fn some_story() -> impl Strategy<Value = Vec<Event>> {
             let keys = keys.map(|key| Event::Key(key, true));
             [Event::Line(line)].into_iter().chain(keys).collect()
         });
-    prop_oneof![rest, typed]
+    // A limit of the second pack is in the hand, and other packs are told.
+    let packs = some_told().prop_map(|told| {
+        let hold = [
+            Event::Pack(7),
+            Event::Line(Line::Stop),
+            Event::Key(Key::Up, false),
+        ];
+        let told = Event::News(News::Told(told));
+        hold.into_iter().chain([told]).collect()
+    });
+    prop_oneof![rest, typed, packs]
 }
 
 fn events() -> impl Strategy<Value = Vec<(u64, Event)>> {
@@ -1110,6 +1120,10 @@ proptest! {
                 is_in_reach(&m)?;
             }
             // battery.limits.pack
+            if let (Event::News(_), Some(Draft::Limits(_)), Some(Draft::Limits(_))) =
+                (event, &before.draft, &m.draft) {
+                prop_assert_eq!(before.pack, m.pack, "what is in the hand is for another one");
+            }
             for ask in &turn.asks {
                 if let Want::Protect(id, _) | Want::Limits(id, ..) | Want::Once(id)
                     | Want::Pause(id, _) | Want::Calibrate(id, true) = ask.want {

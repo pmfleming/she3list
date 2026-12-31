@@ -390,6 +390,33 @@ fn a_limit_is_for_the_pack_that_is_shown() {
     assert_eq!(m.pack, PackId(0));
 }
 
+/// `battery.limits.pack`: what is in the hand is for one pack and goes with it.
+#[test]
+fn a_limit_in_the_hand_is_not_for_another_pack() {
+    let with = |ids: &[u32]| told_with(|b| b.packs = ids.iter().map(|id| pack(*id)).collect());
+    // One is taken out; or of three another one is told second.
+    for (was, is) in [(&[0, 1][..], &[0][..]), (&[0, 1, 2], &[0, 2, 1])] {
+        let mut m = panel_of(with(was));
+        m.show_pack(PackId(1));
+        m.hold_limits(true);
+        m.key(Key::Up, false);
+        assert!(m.draft_want().is_some());
+        m.hear(after(10), News::Told(with(is)));
+        assert_eq!(
+            (m.pack, m.draft_want(), m.draft),
+            (PackId(0), None, None),
+            "{is:?}"
+        );
+    }
+    // It stays if only their order is another.
+    let mut m = panel_of(with(&[0, 1]));
+    m.show_pack(PackId(1));
+    m.hold_limits(true);
+    m.key(Key::Up, false);
+    m.hear(after(10), News::Told(with(&[1, 0])));
+    assert_eq!(m.draft_want(), Some(Want::Limits(PackId(1), 70, 81)));
+}
+
 // ---- Levels ----
 
 /// `battery.levels.valid`

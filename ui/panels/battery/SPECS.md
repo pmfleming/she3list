@@ -409,7 +409,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.past.mean` | A bar is never higher than the strongest flow in it, what went in never hides what went out, and every flow on the axis is in a bar. | P |
 | `battery.limits.valid` | No limits are asked for but 0 ≤ resume < stop ≤ 100. | P |
 | `battery.limits.holds` | Until the battery has taken new limits, the old ones are told as those that hold. | |
-| `battery.limits.pack` | With two packs a limit is only asked for the one that is shown. | P |
+| `battery.limits.pack` | With several packs a limit is only asked for the one that is shown. What is in the hand belongs to its pack and goes with it, and the line says so. | P |
 | `battery.levels.valid` | No levels are asked for but critical ≤ low ≤ 100, and hibernating between 1 and 20%. | P |
 | `battery.levels.off` | A level that is off switches nothing and tells nothing. | P |
 | `battery.idle.valid` | Hibernating never comes before suspending, and neither is asked for after more than seven days from the last key. What the daemon has already is shown and may stay: it takes each of the two times by itself, so together they can be twice as long. | P |

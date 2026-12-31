@@ -1509,6 +1509,7 @@ impl Battery {
         let why = field.filter(|it| it.off).and_then(|it| it.why);
         let why = match why {
             Some(why) => self.words.text(why),
+            None if id == LIMITS && field.is_some() => self.voice().say("Another battery is shown"),
             None => self.is_over(),
         };
         let sentence = match id {

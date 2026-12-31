@@ -2,6 +2,7 @@
 
 use crate::charge::Zone;
 use crate::clock::between;
+use crate::draft::Draft;
 use crate::idle::can_be;
 use crate::levels::reserve_fits;
 use crate::model::{
@@ -425,6 +426,10 @@ impl Model {
             if self.this().is_none() {
                 if let Some(pack) = battery.packs.first() {
                     self.pack = pack.id;
+                    // A limit in the hand was one of the pack that is gone.
+                    if let Some(Draft::Limits(_)) = &self.draft {
+                        self.draft = None;
+                    }
                 }
             }
         } else {

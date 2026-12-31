@@ -1335,6 +1335,19 @@ fn a_number_that_is_refused_stays_in_the_hand() {
     assert_eq!((desk.edits(), desk.asked()), (None, vec![]));
 }
 
+/// The pack whose limit is in the hand is taken out: the limit goes with it.
+#[test]
+fn a_limit_goes_with_its_pack() {
+    let mut desk = Desk::with("charge=74 plugged flow=0 two=24100/26000/19800/26000");
+    desk.keys("f7").mark(PACK).keys("enter right enter");
+    desk.mark(LIMITS).keys("enter up");
+    assert_eq!((desk.edits(), desk.asked()), (Some(LIMITS), vec![]));
+    desk.change(|it| it.battery().packs.truncate(1));
+    assert_eq!(desk.says(), "Another battery is shown · nothing saved");
+    desk.keys("enter");
+    assert_eq!(desk.asked(), []);
+}
+
 /// `battery.key.meant`: an open field goes, and the marker with it to the list, where Enter would press the
 /// large button of the row.
 #[test]
