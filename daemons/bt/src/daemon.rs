@@ -354,7 +354,9 @@ async fn serve(
         stopping.stop().await;
     })
     .await;
-    // It holds the connection that it is exported on, through the watch over subscribers.
+    // It holds the connection that it is exported on, through the watch over subscribers:
+    // `OwnedTaskRegistry` of the framework keeps that after its own shutdown. This can go
+    // when the registry lets go of it there.
     let exported = connection.object_server();
     let removed = exported.remove::<BluetoothDaemon, _>(OBJECT_PATH);
     let _ = within(QUICK, "the object on the bus", removed).await;
