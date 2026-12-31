@@ -60,7 +60,7 @@ impl Engine {
         if let Some((at, i)) = first_done(&self.memory.busy) {
             best = Some((at, Due::Done(i)));
         }
-        if let Some(at) = first_begun(&self.memory.busy, self.now) {
+        if let Some(at) = first_begun(&self.memory.busy) {
             best = earlier(best, at, Due::Begun);
         }
         if let Some(w) = &self.word {
@@ -204,10 +204,14 @@ impl Engine {
         }
     }
 
-    /// Whose save this is, if its turn has come.
-    fn whose_turn(&self, i: usize) -> Option<(super::Owner, super::FieldId)> {
-        match self.memory.busy.get(i) {
-            Some(b) if b.queued_until <= self.now => Some((b.owner, b.field)),
+    /// Whose save this is, if its turn has come just now.
+    fn whose_turn(&mut self, i: usize) -> Option<(super::Owner, super::FieldId)> {
+        let now = self.now;
+        match self.memory.busy.get_mut(i) {
+            Some(b) if !b.begun && b.queued_until <= now => {
+                b.begun = true;
+                Some((b.owner, b.field))
+            }
             _ => None,
         }
     }
@@ -263,8 +267,8 @@ fn first_done(busy: &[OnItsWay]) -> Option<(u64, usize)> {
     best
 }
 
-/// When the next queued save begins.
-fn first_begun(busy: &[OnItsWay], now: u64) -> Option<u64> {
+/// When the next save that is still queued begins.
+fn first_begun(busy: &[OnItsWay]) -> Option<u64> {
     let mut best: Option<u64> = None;
     let mut i = 0;
     while i < busy.len() {
@@ -273,7 +277,7 @@ fn first_begun(busy: &[OnItsWay], now: u64) -> Option<u64> {
                 Some(at) => b.queued_until < at,
                 None => true,
             };
-            if b.queued_until > now && first {
+            if !b.begun && first {
                 best = Some(b.queued_until);
             }
         }

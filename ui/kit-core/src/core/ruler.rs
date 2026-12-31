@@ -122,7 +122,8 @@ fn small(n: i128, most: i64) -> i64 {
 }
 
 /// The value nearest to a point on an uneven ruler, among `min`, `min + step`
-/// and so on up to `max`. Of two equally near ones the smaller is taken.
+/// and so on up to `max`. Distances are taken in millionths of a percent; of two
+/// equally near values the smaller is taken.
 pub fn nearest(stops: &[Stop], point: Point, min: i64, max: i64, step: i64) -> i64 {
     let step = if step < 1 { 1 } else { step };
     let target = point.percent();

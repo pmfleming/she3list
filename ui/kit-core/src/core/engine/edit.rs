@@ -294,6 +294,7 @@ impl Engine {
             says,
             until,
             queued_until,
+            begun: queued == 0,
             number: self.memory.saves,
         };
         match self.memory.busy_place(owner, id) {

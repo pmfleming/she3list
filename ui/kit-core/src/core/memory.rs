@@ -86,6 +86,8 @@ pub struct OnItsWay {
     pub until: u64,
     /// Until then it is queued behind another.
     pub queued_until: u64,
+    /// Its turn has come.
+    pub begun: bool,
     /// Counts the saves, so that two that are done together keep their order.
     pub number: u64,
 }
@@ -100,6 +102,7 @@ impl OnItsWay {
             says: Say::Copied,
             until: 0,
             queued_until: 0,
+            begun: true,
             number: 0,
         }
     }

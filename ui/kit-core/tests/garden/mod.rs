@@ -730,6 +730,11 @@ pub struct Desk {
 impl Desk {
     /// A panel that has just been opened in this state.
     pub fn open(name: &str) -> Desk {
+        Desk::with(name, false)
+    }
+
+    /// The same; the service of a `single` panel takes one save after another.
+    pub fn with(name: &str, single: bool) -> Desk {
         let mut garden = Garden::new(matches!(name, "solo" | "log"));
         garden.broken = name == "broken";
         garden.off = name == "off";
@@ -738,7 +743,9 @@ impl Desk {
         if name == "many" {
             garden.picks = vec![0, 1, 2];
         }
-        let mut engine = Engine::new(garden.panel());
+        let mut panel = garden.panel();
+        panel.single = single;
+        let mut engine = Engine::new(panel);
         begin(&mut engine, &mut garden, 0);
         let mut desk = Desk {
             engine,

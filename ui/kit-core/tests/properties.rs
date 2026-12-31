@@ -261,7 +261,8 @@ fn step(desk: &mut Desk, s: &mut u64) -> bool {
 
 fn panel_for(s: &mut u64) -> Desk {
     let names = &STATES[..17];
-    let mut desk = Desk::open(of(s, names));
+    let name = of(s, names);
+    let mut desk = Desk::with(name, one_in(s, 2));
     desk.garden.seed = next(s);
     if one_in(s, 2) {
         desk.garden.spoil = Some(odd);
@@ -522,6 +523,41 @@ fn time_can_be_cut_anywhere() {
         assert_eq!(once.engine.memory(), twice.engine.memory(), "run {run}");
         assert_eq!(once.garden.heard, twice.garden.heard, "run {run}");
     }
+}
+
+/// A field waits only while it is saved, and in the end every save is done.
+#[test]
+fn every_save_comes_to_an_end() {
+    let count = |e: &Engine, what: fn(&Field) -> bool| {
+        let fields = e.view().fields.iter();
+        fields.filter(|f| what(f)).count()
+    };
+    let mut queued = 0;
+    let mut stale = false;
+    walk(1500, 40, |_, desk, _| {
+        // The saves are forgotten, or the fields belong to something else now;
+        // the next drawing shows it.
+        let heard = &desk.garden.heard;
+        if heard.iter().any(|e| matches!(e, Effect::IsShown { .. })) {
+            stale = false;
+        }
+        stale |= matches!(desk.last, Some(Input::Act(Act::Reset | Act::Context(_))));
+        // The odd panel draws fields that are being saved all by itself.
+        if stale || desk.garden.spoil.is_some() {
+            return Ok(());
+        }
+        let waits = count(&desk.engine, |f| f.waits);
+        queued += waits;
+        so(
+            count(&desk.engine, |f| f.waits && !f.saving) == 0,
+            "a field waits without a save",
+        )?;
+        let mut desk = desk.clone();
+        desk.now += 1_000_000;
+        desk.input(Input::Tick);
+        so(count(&desk.engine, |f| f.saving) == 0, "a save never ends")
+    });
+    assert!(queued > 20, "only {queued} saves had to wait");
 }
 
 /// A host that keeps to nothing: any input at any time, and drawings that are
