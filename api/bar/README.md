@@ -41,7 +41,8 @@ new message.
 ### What is left
 
 A method or stream without a type still works as before; `methods()` and `State::STREAMS`
-do not have it, and `LATER_STREAMS` in `tests/wire.rs` names the streams. In this order:
+do not have it, and `LATER_METHODS` and `LATER_STREAMS` in `tests/wire.rs` name what is
+left. In this order:
 
 **10. Workspaces**, for the bar itself. The parameters are in `workspace_wire` of
 `shelllist-daemon-core`, because `app-daemon` sends them too. Move them here and let

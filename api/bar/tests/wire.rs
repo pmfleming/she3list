@@ -240,6 +240,7 @@ fn typed(name: &str) -> Option<&'static Method> {
 }
 
 /// What has no type yet. The plan in `README.md` says when it gets one.
+const LATER_METHODS: &[&str] = &["search.", "updates.", "workspace."];
 const LATER_STREAMS: &[&str] = &[
     stream::WORKSPACES,
     stream::WORKAREA,
@@ -250,6 +251,13 @@ const LATER_STREAMS: &[&str] = &[
 #[test]
 fn everything_is_typed_or_planned() {
     assert!(TYPED.iter().map(|it| it.name).eq(methods()));
+    // The contract has every method of the daemons. So this finds a table that is missing
+    // in `modules!`, which is missing in `methods()` too.
+    for it in frozen().filter(|it| it.kind == "registry" && it.of == "method") {
+        let name = it.name.rsplit(' ').next().unwrap();
+        let later = LATER_METHODS.iter().any(|family| name.starts_with(family));
+        assert_ne!(methods().any(|it| it == name), later, "{name}");
+    }
     for name in bar_api::STREAMS {
         assert_ne!(
             State::STREAMS.contains(name),
