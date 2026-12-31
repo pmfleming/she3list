@@ -46,8 +46,31 @@ fn compare(picture: &RgbaImage, wanted: &Path) -> Option<String> {
     (differing as f64 > allowed).then(|| format!("{differing} pixels differ"))
 }
 
+/// The scenes are drawn in four tests, which run side by side.
+const PARTS: usize = 4;
+
 #[test]
-fn scenes_look_as_they_did() {
+fn scenes_look_as_they_did_1() {
+    look_as_they_did(0);
+}
+
+#[test]
+fn scenes_look_as_they_did_2() {
+    look_as_they_did(1);
+}
+
+#[test]
+fn scenes_look_as_they_did_3() {
+    look_as_they_did(2);
+}
+
+#[test]
+fn scenes_look_as_they_did_4() {
+    look_as_they_did(3);
+}
+
+/// Every fourth scene, from this one on.
+fn look_as_they_did(part: usize) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let pictures = root.join("pictures");
     let keep = std::env::var_os("GALLERY_KEEP").is_some();
@@ -56,7 +79,7 @@ fn scenes_look_as_they_did() {
     std::fs::create_dir_all(&pictures).unwrap();
 
     let mut wrong = Vec::new();
-    for scene in scenes() {
+    for scene in scenes().into_iter().skip(part).step_by(PARTS) {
         let picture = headless::draw(&scene);
         let file = format!("{}.png", scene.name);
         if keep {

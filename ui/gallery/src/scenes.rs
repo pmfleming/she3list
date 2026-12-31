@@ -24,6 +24,7 @@ use kit::{Art, Sign, art, sign};
 
 use sample::Instead;
 
+use crate::charts;
 use crate::demo::{self, Demo};
 use crate::parts::{choices, lines, numbers, questions, stand_ins, toasts};
 use crate::playing;
@@ -87,6 +88,9 @@ pub fn scenes() -> Vec<Scene> {
         scene("seeks", 590., 770., |_, cx| view(cx, playing::seeks)),
         scene("clocks", 590., 790., |_, cx| view(cx, playing::clocks)),
         scene("players", 453., 500., |_, cx| view(cx, playing::players)),
+        scene("charts", 620., 700., |_, cx| view(cx, charts::charts)),
+        scene("marks", 500., 390., |_, cx| view(cx, charts::marks)),
+        scene("picker", 453., 720., |_, cx| view(cx, charts::picker)),
         scene("questions", 900., 470., |_, cx| view(cx, questions)),
         scene("toasts", 430., 420., |_, cx| view(cx, toasts)),
         scene("stand-ins", 1040., 815., |_, cx| view(cx, stand_ins)),
@@ -106,7 +110,7 @@ pub fn scenes() -> Vec<Scene> {
             texts(window, cx, Some(4))
         }),
         scene("scroll", 300., 240., |_, cx| scroll(cx)),
-        scene("signs", 720., 480., |_, cx| view(cx, signs)),
+        scene("signs", 720., 560., |_, cx| view(cx, signs)),
         scene("colours", 720., 420., |_, cx| view(cx, colours)),
         scene("type", 560., 560., |_, cx| view(cx, type_scale)),
     ];

@@ -4,6 +4,7 @@
 //! compare. Nothing here is taken from a real device, network or person, and
 //! nothing may be: the pictures are part of the public repository.
 
+mod charts;
 pub mod demo;
 mod parts;
 mod playing;

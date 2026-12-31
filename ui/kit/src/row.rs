@@ -3,16 +3,17 @@
 use gpui::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, RenderOnce, Rgba,
     Role, SharedString, StatefulInteractiveElement as _, Styled as _, Toggled, Window, canvas, div,
-    point, px, relative,
+    point, prelude::FluentBuilder as _, px, relative,
 };
 
 use crate::button::{Button, ButtonData, Place};
+use crate::chart::{Mark, Pen, paint};
 use crate::chip::Badge;
-use crate::icons::{Icon, Sign, sign};
+use crate::icons::{Art, Icon, Sign, art, sign};
 use crate::seam::{Id, Part, Reporter};
 use crate::status::Tone;
 use crate::theme::{TextStyled as _, mix, palette};
-use crate::tokens::{self, Hue, Palette, radius, size, space, text};
+use crate::tokens::{self, Hue, Palette, TextSpec, radius, size, space, text};
 
 /// What stands at the right end of a row.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -30,6 +31,21 @@ pub enum Fact {
     Sign(Sign, Tone),
     /// A sign and a few words, in the colour of their tone. Heavier unless plain.
     Told(Sign, SharedString, Tone),
+    /// What time it is there, and what the weather is like.
+    There(There),
+}
+
+/// A place in a list of places. The columns stand under each other in all rows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct There {
+    /// The sky and how warm it is. `None` for a place that has none.
+    pub air: Option<(Art, SharedString)>,
+    /// The colour of the number, if it says something.
+    pub ink: Option<Rgba>,
+    /// The time.
+    pub time: SharedString,
+    /// How many days it is ahead or behind, such as "+1".
+    pub day: SharedString,
 }
 
 /// What a row does right now.
@@ -75,6 +91,14 @@ pub struct RowData {
     pub work: Option<Work>,
     /// What can be done on the row itself; seen on the chosen row only.
     pub actions: Vec<ButtonData>,
+    /// A few quiet words after its name that tell it from another one.
+    pub note: SharedString,
+    /// A dashed ring in its tile: something about it is not settled. The sign of a
+    /// warning takes the colour too.
+    pub ring: Option<Tone>,
+    /// It is not in the list yet. Its tile is hollow, and a press on it is this command,
+    /// which adds it.
+    pub adds: Option<Id>,
 }
 
 impl RowData {
@@ -95,6 +119,9 @@ impl RowData {
             fact: Fact::None,
             work: None,
             actions: Vec::new(),
+            note: SharedString::default(),
+            ring: None,
+            adds: None,
         }
     }
 }
@@ -194,6 +221,11 @@ impl RenderOnce for Row {
         } else {
             (tokens::mix::HUE_ROW, ground)
         };
+        // Signs beside a time are finer than the pictures of things.
+        let side = match (&data.fact, data.icon) {
+            (Fact::There(_), Icon::Sign(_)) => px(24.),
+            _ => size::ROW_TILE_ART,
+        };
         let tile = div()
             .relative()
             .flex()
@@ -203,7 +235,27 @@ impl RenderOnce for Row {
             .mx(px(-4.))
             .size(size::ROW_TILE)
             .rounded_full()
-            .bg(mix(data.hue.rgba(), share, under))
+            .map(|tile| match data.adds {
+                None => tile.bg(mix(data.hue.rgba(), share, under)),
+                Some(_) => tile.border(px(1.5)).border_color(if filled {
+                    colours.accent_over
+                } else {
+                    colours.outline
+                }),
+            })
+            .children(data.ring.map(|tone| {
+                let ink = ring_colour(tone, colours);
+                let ring = canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, cx| {
+                        let half = f32::from(bounds.size.width) / 2.;
+                        let pen = Pen::dashes(2., (4., 4.), ink);
+                        let ring = Mark::Circle((half, half), half - 1., pen);
+                        paint(&[ring], bounds.origin, window, cx);
+                    },
+                );
+                ring.absolute().size_full()
+            }))
             .child(
                 div()
                     .opacity(match (data.blocked, data.gone, data.quiet) {
@@ -212,7 +264,11 @@ impl RenderOnce for Row {
                         (_, _, true) => 0.62,
                         _ => 1.,
                     })
-                    .child(data.icon.draw(size::ROW_TILE_ART, colours.ink)),
+                    .child(match (data.adds, data.ring) {
+                        (Some(_), _) => data.icon.draw(side, colours.ink_strong),
+                        (_, Some(Tone::Warn)) => data.icon.draw(side, colours.warn),
+                        _ => data.icon.draw(side, colours.ink),
+                    }),
             )
             .children(data.gone.then(|| {
                 div()
@@ -263,6 +319,18 @@ impl RenderOnce for Row {
                     .children(picked.then(|| sign(Sign::Check, px(14.), colours.on_accent)));
                 reporter.attach(shape, Part::Tick(id))
             }));
+        let tile = match data.adds {
+            Some(adds) => {
+                let tile = tile
+                    .id(("adds", id))
+                    .debug_selector(|| format!("adds-{id}"))
+                    .role(Role::Button);
+                reporter
+                    .attach(tile, Part::Command(adds))
+                    .into_any_element()
+            }
+            None => tile.into_any_element(),
+        };
 
         let ink = |tone| match tone {
             Tone::Plain if filled => colours.on_chosen,
@@ -275,7 +343,12 @@ impl RenderOnce for Row {
                 .text_color(ink(tone))
                 .child(words)
         };
+        let gap = match data.fact {
+            Fact::There(_) => space::GAP,
+            _ => space::ROW_GAP,
+        };
         let fact = match data.fact {
+            Fact::There(there) => Some(there.draw(colours).into_any_element()),
             _ if filled && !data.actions.is_empty() => None,
             Fact::None => None,
             // That it is gone is why it looks as it does.
@@ -341,7 +414,7 @@ impl RenderOnce for Row {
             .h(size::ROW)
             .pl(space::ROW_GAP)
             .pr(px(36.))
-            .gap(space::ROW_GAP)
+            .gap(gap)
             .rounded(radius::CORNER)
             .children((!filled).then(|| {
                 let picked = mix(colours.chosen, tokens::mix::PICKED, colours.row);
@@ -385,7 +458,24 @@ impl RenderOnce for Row {
                     } else {
                         colours.ink
                     })
-                    .child(data.name),
+                    .map(|line| {
+                        if data.note.is_empty() {
+                            return line.child(data.name);
+                        }
+                        let ink = if filled {
+                            colours.on_chosen
+                        } else {
+                            colours.ink_soft
+                        };
+                        // The name goes first; what is left is for the note.
+                        let name = div().flex_none().max_w_full().truncate();
+                        let note = div().min_w_0().truncate().text(text::FACT);
+                        line.flex()
+                            .items_baseline()
+                            .gap(space::ITEM)
+                            .child(name.child(data.name))
+                            .child(note.text_color(ink).child(data.note))
+                    }),
             )
             .children((!data.marks.is_empty()).then(|| {
                 let marks = data.marks.into_iter();
@@ -436,6 +526,53 @@ impl RenderOnce for Row {
             return shape.opacity(0.4);
         }
         reporter.attach(shape, Part::Row(id))
+    }
+}
+
+impl There {
+    fn draw(self, colours: &Palette) -> impl IntoElement + use<> {
+        let column = |width: f32| div().flex_none().w(px(width)).flex().justify_end();
+        let warm = self.ink.unwrap_or(colours.ink);
+        let air = self.air.map(|(sky, degrees)| {
+            [
+                column(26.).child(art(sky, px(26.))),
+                column(40.).text_color(warm).child(degrees),
+            ]
+        });
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .text(TextSpec {
+                size: px(15.),
+                ..text::ROW
+            })
+            .font_weight(gpui::FontWeight(400.))
+            .text_color(colours.ink)
+            .children(air.into_iter().flatten())
+            .child(column(54.).text(text::ROW_LIVE).child(self.time))
+            .child(
+                div()
+                    .flex_none()
+                    .self_start()
+                    .w(px(15.))
+                    .pl(px(2.))
+                    .text(TextSpec {
+                        size: px(11.),
+                        line: px(14.),
+                        weight: 600.,
+                    })
+                    .text_color(colours.accent_over)
+                    .child(self.day),
+            )
+    }
+}
+
+/// The colour of a dashed ring.
+fn ring_colour(tone: Tone, colours: &Palette) -> Rgba {
+    match tone {
+        Tone::Plain | Tone::Why => colours.ink_faint,
+        tone => tone_colour(tone, colours),
     }
 }
 
@@ -524,6 +661,8 @@ pub struct Heading {
     pub name: SharedString,
     /// How many are in it.
     pub count: Option<SharedString>,
+    /// More of them are being looked for.
+    pub busy: bool,
 }
 
 impl RenderOnce for Heading {
@@ -541,9 +680,39 @@ impl RenderOnce for Heading {
             .pr(space::GAP)
             .gap(space::ITEM)
             .text(text::HEADING)
-            .text_color(colours.ink_soft)
+            .text_color(if self.busy {
+                colours.accent_over
+            } else {
+                colours.ink_soft
+            })
             .child(self.name)
             .child(div().flex_1().h(px(1.)).bg(colours.hairline))
             .children(self.count)
     }
+}
+
+/// The shape of a row that may come. The first ones are the clearest.
+pub(crate) fn bones(at: u8, colours: &Palette) -> impl IntoElement + use<> {
+    let bone = || {
+        div()
+            .flex_none()
+            .h(px(12.))
+            .rounded_full()
+            .bg(colours.control)
+    };
+    let share = [0.46, 0.34, 0.52][usize::from(at) % 3];
+    div()
+        .flex()
+        .items_center()
+        .w_full()
+        .h(size::ROW)
+        .pl(space::ROW_GAP)
+        .pr(px(36.))
+        .gap(space::GAP)
+        .rounded(radius::CORNER)
+        .bg(colours.row)
+        .opacity((1. - f32::from(at) * 0.28).max(0.16))
+        .child(bone().size(size::ROW_ART))
+        .child(div().flex_1().child(bone().w(relative(share))))
+        .child(bone().w(px(44.)))
 }

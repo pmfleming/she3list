@@ -9,7 +9,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
-use crate::row::{Chosen, Heading, Row, RowData};
+use crate::row::{Chosen, Heading, Row, RowData, bones};
 use crate::scroll::{ScrollArea, reveal};
 use crate::seam::{Id, Reporter};
 use crate::theme::palette;
@@ -23,6 +23,10 @@ const BEYOND: Pixels = px(200.);
 pub enum Item {
     /// A heading: its name and how many follow.
     Heading(SharedString, Option<SharedString>),
+    /// A heading of rows that are being looked for.
+    Looking(SharedString),
+    /// The shape of a row that may come, counted from 0: a later one is fainter.
+    Bones(u8),
     /// A row.
     Row(RowData),
 }
@@ -30,8 +34,8 @@ pub enum Item {
 impl Item {
     fn height(&self) -> Pixels {
         match self {
-            Self::Heading(..) => size::HEADING,
-            Self::Row(_) => size::ROW + size::ROW_GAP,
+            Self::Heading(..) | Self::Looking(_) => size::HEADING,
+            Self::Row(_) | Self::Bones(_) => size::ROW + size::ROW_GAP,
         }
     }
 }
@@ -71,7 +75,7 @@ pub fn show_row(handle: &ScrollHandle, items: &[Item], id: Id) {
         return;
     }
     // The first row of a group brings its heading along.
-    let headed = at > 0 && matches!(items[at - 1], Item::Heading(..));
+    let headed = at > 0 && matches!(items[at - 1], Item::Heading(..) | Item::Looking(_));
     let top = if headed { tops[at - 1] } else { tops[at] };
     let mut offset = handle.offset();
     offset.y = -reveal(top, tops[at + 1], seen, -offset.y);
@@ -163,7 +167,7 @@ impl RenderOnce for List {
 
         let row_of = |item: &Item| match item {
             Item::Row(row) => Some(row.id),
-            Item::Heading(..) => None,
+            _ => None,
         };
         let chosen = self.chosen;
         let chosen_top = (self.items.iter())
@@ -200,7 +204,17 @@ impl RenderOnce for List {
         let entries = shown.map(|(at, item)| {
             let place = div().absolute().left_0().right_0().top(tops[at]);
             match item {
-                Item::Heading(name, count) => place.child(Heading { name, count }),
+                Item::Heading(name, count) => place.child(Heading {
+                    name,
+                    count,
+                    busy: false,
+                }),
+                Item::Looking(name) => place.child(Heading {
+                    name,
+                    count: None,
+                    busy: true,
+                }),
+                Item::Bones(at) => place.child(bones(at, colours)),
                 Item::Row(row) => {
                     let state = match (chosen == Some(row.id), page_open) {
                         (false, _) => Chosen::No,
