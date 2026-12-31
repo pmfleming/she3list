@@ -59,7 +59,7 @@ impl ApiError {
                 .map(|flag| ("retryable".into(), Value::Bool(flag))),
         );
         value.extend(self.details.map(|details| ("details".into(), details)));
-        Value::Object(value)
+        sorted(Value::Object(value))
     }
 }
 
@@ -89,17 +89,26 @@ impl Correlation<'_> {
     }
 }
 
+/// The text of an envelope has its keys in sorted order: clients got it that way from
+/// the start. GPUI turns on `preserve_order` of `serde_json`, which keeps the order of
+/// insertion instead, and Cargo gives a feature to every package in one call. Without
+/// it this does nothing and costs nothing.
+pub(crate) fn sorted(mut value: Value) -> Value {
+    value.sort_all_objects();
+    value
+}
+
 #[must_use]
 pub fn success(api: ApiIdentity, data: Value) -> Value {
     let mut response = json!({ "protocol": api.protocol, "version": api.version, "ok": true });
     // json! serializes Value by reference; insert it directly to retain its storage.
     response["data"] = data;
-    response
+    sorted(response)
 }
 
 #[must_use]
 pub fn error(api: ApiIdentity, error: ApiError) -> Value {
     let mut response = json!({ "protocol": api.protocol, "version": api.version, "ok": false });
     response["error"] = error.into_value();
-    response
+    sorted(response)
 }

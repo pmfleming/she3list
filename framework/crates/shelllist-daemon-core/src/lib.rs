@@ -1,8 +1,14 @@
 //! Runtime-independent infrastructure shared by Shelllist daemons.
 
+mod caller;
 mod contract;
 mod decimal;
-pub use contract::{CONTRACT_VERSION, ExecutionMode, MethodPolicy, Sensitivity, method_schemas};
+pub use caller::{
+    ReceivedEvent, ServerMessage, TransportRefusal, WireError, read_body, read_result,
+};
+pub use contract::{
+    CONTRACT_VERSION, Call, CallError, ExecutionMode, MethodPolicy, Sensitivity, method_schemas,
+};
 pub use decimal::fixed_decimal;
 mod endpoint;
 mod envelope;
