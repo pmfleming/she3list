@@ -20,8 +20,7 @@ fn health(test: &TestStore, name: &str) -> store::NamespaceHealth {
 #[tokio::test(flavor = "multi_thread")]
 async fn snapshots_are_periodic_limited_and_verified() {
     let root = tempfile::tempdir().unwrap();
-    let faults = Faults::default();
-    let mut config = quick_config(root.path()).with_faults(&faults);
+    let mut config = quick_config(root.path());
     config.snapshot_interval = Some(Duration::from_millis(200));
     config.snapshots_kept = 2;
     // Two processes' worth of stores: together they keep the interval.
@@ -61,8 +60,20 @@ async fn snapshots_are_periodic_limited_and_verified() {
         "{stamps:?}"
     );
 
-    // A snapshot that fails its check never gets a name, and is reported.
-    faults.always(Fault::DamageSnapshot);
+    // A snapshot that fails its check never gets a name, and is reported. Once,
+    // and none in between: a process that raises several false alarms gives up.
+    for store in stores {
+        assert!(store.shutdown(SOON).await);
+    }
+    let faults = Faults::default();
+    let config = quick_config(root.path()).with_faults(&faults);
+    let stores = [
+        Store::start(config.clone(), alpha()),
+        Store::start(config, vec![notes("beta", Overflow::Refuse)]),
+    ];
+    ready(&stores[0], "alpha").await;
+    ready(&stores[1], "beta").await;
+    faults.once(Fault::DamageSnapshot);
     let record = stores[0].snapshot().await;
     assert!(record.result.is_err(), "{record:?}");
     until("the failure is visible to every process", || {
@@ -72,9 +83,10 @@ async fn snapshots_are_periodic_limited_and_verified() {
             .is_some_and(|last| last.result.is_err())
     })
     .await;
-    faults.clear();
     let record = stores[1].snapshot().await;
-    let path = record.result.unwrap();
+    let path = record
+        .result
+        .unwrap_or_else(|error| panic!("{error}: {:?}", stores[1].health()));
     assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
 }
 
