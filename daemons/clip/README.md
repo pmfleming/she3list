@@ -7,7 +7,9 @@ policy IPC, fallback backend or Rust bootstrap exception remains.**
 
 This release deliberately starts a new history at
 `${XDG_DATA_HOME:-$HOME/.local/share}/clip-daemon/history/history.db`.
-Old history and favorites are not imported. Production activation is separate:
+The histories of Ringboard and of the QML shell are not imported, but a history that an earlier
+version of this daemon made is taken over at the first start; see
+[the store](src/history_store/README.md#an-older-history). Production activation is separate:
 see the installation and cutover notes in `docs/installation.md`. `docs/` holds
 local working notes that are not tracked in git, except
 [what a move to the project store takes](docs/move-to-the-project-store.md).
@@ -29,6 +31,7 @@ just check
 just storage-contract
 just backend-regressions
 just benchmark-history
+just benchmark-search
 just live-acceptance
 ```
 
@@ -48,6 +51,8 @@ physical-device power-loss or real-login test.
 
 - One exclusively locked storage-owner thread, 32 queued commands and a 128 MiB
   admitted-input budget. Reads select bounded metadata pages, not full payload catalogs.
+- Contents above 64 KiB are files of their own in `history.db-contents`, beside the
+  database. They are private, and their names say nothing about what is in them.
 - STRICT tables, foreign keys, indexed lookup/order, exact-byte deduplication,
   revision predicates and atomic retention/edit/favorite/delete/wipe transactions.
 - FULL synchronous commits; acknowledgements follow COMMIT. Ambiguous commits or
@@ -68,22 +73,46 @@ physical-device power-loss or real-login test.
 - Sensitive publication advertises exclusion markers and never writes history.
   Capture rejects entire sensitive offers, including markers after MIME overflow.
 
+### What is left after deleting
+
+- **A wipe** makes a new, empty database, and removes the old one with its log, all content
+  files, thumbnails, staged pictures and generated images. When it has answered, nothing of
+  the history is in a file of the daemon. If something could not be removed, it answers
+  with an error and tries again at the next start.
+- **Deleting an entry** removes its row and its content file before the answer. Its bytes in
+  the database file are overwritten with zeros afterwards: a second after the last of
+  several deletions, five seconds after the first at the latest. If the daemon is killed
+  before that, it does so at the next start. The same goes for the old text of an edited
+  entry. What the limits push out is overwritten with the next deletion or when the daemon
+  stops.
+- The overwriting can be turned off with `CLIP_DAEMON_LEAVE_DELETED_BYTES=1`. Then the text
+  of a deleted entry stays in the file until something else is written there, or a wipe.
+- **This clears the daemon's files, not the disk underneath.** The blocks of a removed file
+  or of a shortened log are free, not overwritten, and an SSD keeps old blocks as it
+  likes; so do snapshots and backups of the file system. Against that only an encrypted
+  disk helps. Archives of `export-history` and stores that `reset-store` moved aside are
+  the person's own copies, and no wipe touches them.
+
 Unknown schemas, foreign files, unsafe paths and corruption fail closed. There is
-no automatic destructive reset and no lossless rollback path. A store of schema 1 is
-migrated to 2 when it is opened. `export-history` and `import-history` carry content,
+no automatic destructive reset and no lossless rollback path. A store of schema 1 or 2 is
+copied into a new one of schema 3 when it is opened, and then removed. `export-history` and `import-history` carry content,
 MIME type and favorites over, but not ids. Newly committed history must
 still survive ordinary restarts.
 
 ## Search and API
 
-Search is a **Unicode-lowercased literal substring**, not fuzzy matching or a query
-language. SQL verifies matches against separate full-text content; native FTS
-trigrams narrow eligible candidates. Short/punctuation-only queries and oversized
-unindexed text fall back to SQL verification, not application-side payload scans.
+Search is a **literal piece of text** in either case, not fuzzy matching or a query
+language. There is no index: the texts are read, newest first, on a thread of their own,
+and a search of a full history of 100,000 entries shows its first page after 10 to 60 ms and
+is done after a second. A newer search of the same caller ends the one before.
 Pinned entries come first, then ordinary history; each group is ordered by
 recency. This ordering applies before pagination to both browsing and matching
 search results. Quotes, wildcards and punctuation are literal input.
 There is no accent stripping or canonical Unicode normalization.
+
+`clipboard.history.search` answers while the search runs: with what it has found so far, how
+much it has looked at, and whether it is complete. Asking again with the same text goes on
+with the same search. `clipboard.history.query` always waits for the exact total.
 
 `clipboard.history.query` accepts `cursor_mode: true` for owner/query/generation/
 revision-bound cursors (120-second expiry), or offsets for simple queries. Cursors
