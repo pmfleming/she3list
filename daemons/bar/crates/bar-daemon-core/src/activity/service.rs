@@ -58,7 +58,7 @@ impl ActivityData {
             .context("Agenda store unavailable; no accepted snapshot")
     }
 
-    fn source_diagnostics(&self) -> super::agenda::SourceDiagnostics {
+    fn source_diagnostics(&self) -> bar_api::activity::agenda::SourceDiagnostics {
         super::agenda::source_diagnostics(self.config.calendar_sources.iter().filter_map(
             |source| {
                 let error = self.source_states.get(&source.id)?.error.as_deref()?;
@@ -1076,10 +1076,7 @@ mod tests {
                 .is_empty()
         );
         let receipt = service.agenda_receipt("unpublished".into()).await.unwrap();
-        assert_eq!(
-            receipt["receipt"],
-            serde_json::to_value(&committed).unwrap()
-        );
+        assert_eq!(receipt.as_ref(), Some(&committed));
         assert_eq!(
             service
                 .data
@@ -1139,10 +1136,7 @@ mod tests {
         );
         let accepted = service.data.read().await.agenda_snapshot.clone().unwrap();
         let historical = service.agenda_receipt("unpublished".into()).await.unwrap();
-        assert_eq!(
-            historical["receipt"],
-            serde_json::to_value(&committed).unwrap()
-        );
+        assert_eq!(historical.as_ref(), Some(&committed));
         let current = service.data.read().await.agenda_snapshot.clone().unwrap();
         assert_eq!(
             current.items, accepted.items,

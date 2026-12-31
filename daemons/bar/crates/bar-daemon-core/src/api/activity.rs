@@ -1,7 +1,15 @@
 use bar_api::{
-    NoParams,
+    CallError, NoParams,
     activity::{
         self, Refreshed,
+        agenda::{
+            Create, Delete, Get, Item, ListRequest, ListResult, MarkersRequest, MarkersResult,
+            MutationResult, Patch, Receipt, Request as TypedSchedule, Schedule,
+        },
+        calendar::{
+            ActivityRange, CompleteTodoRequest, CreateTodoRequest, RangeRequest, TodoItem,
+            TodoRequest,
+        },
         location::{Add, LocationControl, Place, Remove, Request as Control, Saved, Search},
     },
     replies::ErrorCode,
@@ -9,10 +17,10 @@ use bar_api::{
 
 use crate::{
     activity::ActivityService,
-    protocol::activity_wire::{
-        self, CompleteTodoRequest, CreateTodoRequest, Failure, RangeRequest, TodoRequest,
+    protocol::{
+        self, Refusal,
+        activity_wire::{self, failed},
     },
-    protocol::{self, Refusal},
     state::StateStore,
     timezone,
 };
@@ -39,31 +47,11 @@ impl ActivityApi {
         Self { state, activity }
     }
     pub(super) async fn dispatch(&self, method: &str, params: Value) -> Value {
-        match method {
-            method if activity::Method::parse(method).is_some() => {
-                self.declared(method, params).await
-            }
-            "agenda.list" | "agenda.get" | "agenda.create" | "agenda.patch" | "agenda.delete"
-            | "agenda.markers" | "agenda.receipt" | "agenda.schedule" => {
-                match self.agenda(method, params).await {
-                    Ok(data) => super::success(data),
-                    Err(error) => super::error("agenda-error", error.to_string()),
-                }
-            }
-            "activity.queryRange" => self.activity_query_range(params).await,
-            "todos.create" => self.todo_create(params).await,
-            "todos.complete" => self.todo_complete(params).await,
-            "todos.delete" => self.todo_delete(params).await,
-            _ => super::unsupported_method(method),
-        }
-    }
-
-    async fn declared(&self, method: &str, params: Value) -> Value {
         let request = activity::Request::decode(method, params);
         // These go to a service on the system bus. Without the bus that is the answer,
         // whatever the parameters are.
         if method.starts_with("location.")
-            && request.is_err()
+            && matches!(request, Err(CallError::Params(_)))
             && let Err(error) = zbus::Connection::system().await
         {
             return protocol::answer(Err::<(), _>(location_failed(error)));
@@ -77,111 +65,6 @@ impl ActivityApi {
     async fn saved(&self, id: String) -> Saved {
         let activity = self.state.read(|s| s.activity.clone()).await;
         Saved { id, activity }
-    }
-
-    async fn agenda(&self, method: &str, params: Value) -> anyhow::Result<Value> {
-        use crate::protocol::agenda_wire::*;
-        let activity = Arc::clone(&self.activity);
-        Ok(match method {
-            "agenda.schedule" => {
-                serde_json::json!({"schedule":crate::activity::agenda_schedule::parse(serde_json::from_value(params)?)?})
-            }
-            "agenda.list" => serde_json::to_value(
-                self.activity
-                    .agenda_list(serde_json::from_value(params)?)
-                    .await?,
-            )?,
-            "agenda.markers" => serde_json::to_value(
-                self.activity
-                    .agenda_markers(serde_json::from_value(params)?)
-                    .await?,
-            )?,
-            "agenda.get" => {
-                let request: Get = serde_json::from_value(params)?;
-                self.activity.agenda_get(&request.id).await?
-            }
-            "agenda.receipt" => {
-                let request: Receipt = serde_json::from_value(params)?;
-                self.activity.agenda_receipt(request.request_id).await?
-            }
-            "agenda.create" => {
-                let r: Create = serde_json::from_value(params)?;
-                serde_json::to_value(
-                    finish_mutation(
-                        async move { activity.agenda_create(r.request_id, r.item).await },
-                    )
-                    .await?,
-                )?
-            }
-            "agenda.patch" => {
-                let r: Patch = serde_json::from_value(params)?;
-                serde_json::to_value(
-                    finish_mutation(async move {
-                        activity
-                            .agenda_patch(r.request_id, r.id, r.expected_revision, r.patch)
-                            .await
-                    })
-                    .await?,
-                )?
-            }
-            "agenda.delete" => {
-                let r: Delete = serde_json::from_value(params)?;
-                serde_json::to_value(
-                    finish_mutation(async move {
-                        activity
-                            .agenda_delete(r.request_id, r.id, r.expected_revision)
-                            .await
-                    })
-                    .await?,
-                )?
-            }
-            _ => anyhow::bail!("unsupported agenda method"),
-        })
-    }
-
-    async fn activity_query_range(&self, params: Value) -> Value {
-        let request = request!(params, RangeRequest, "activity.queryRange");
-        activity_wire::range(
-            self.activity
-                .query_range(request.from_unix_ms, request.to_unix_ms)
-                .await,
-        )
-    }
-    async fn todo_create(&self, params: Value) -> Value {
-        let request = request!(params, CreateTodoRequest, "todos.create");
-        let activity = Arc::clone(&self.activity);
-        activity_wire::todo(
-            finish_mutation(async move {
-                activity
-                    .create_todo(
-                        request.title,
-                        request.due_unix_ms,
-                        request.due_date,
-                        request.priority,
-                    )
-                    .await
-            })
-            .await,
-            Failure::Create,
-        )
-    }
-    async fn todo_complete(&self, params: Value) -> Value {
-        let request = request!(params, CompleteTodoRequest, "todos.complete");
-        let activity = Arc::clone(&self.activity);
-        activity_wire::todo(
-            finish_mutation(
-                async move { activity.complete_todo(&request.id, request.completed).await },
-            )
-            .await,
-            Failure::Complete,
-        )
-    }
-    async fn todo_delete(&self, params: Value) -> Value {
-        let request = request!(params, TodoRequest, "todos.delete");
-        let activity = Arc::clone(&self.activity);
-        let id = request.id.clone();
-        let result = finish_mutation(async move { activity.delete_todo(&id).await }).await;
-        activity_wire::deleted(request.id, result)
     }
 }
 
@@ -224,6 +107,142 @@ impl activity::Handler for ActivityApi {
         _: Option<String>,
     ) -> Result<LocationControl, Refusal> {
         timezone::control_status().await.map_err(location_failed)
+    }
+
+    async fn query_range(
+        &self,
+        request: RangeRequest,
+        _: Option<String>,
+    ) -> Result<ActivityRange, Refusal> {
+        let range = (self.activity).query_range(request.from_unix_ms, request.to_unix_ms);
+        range.await.map_err(failed(ErrorCode::ActivityQueryFailed))
+    }
+
+    async fn create_todo(
+        &self,
+        request: CreateTodoRequest,
+        _: Option<String>,
+    ) -> Result<TodoItem, Refusal> {
+        let activity = Arc::clone(&self.activity);
+        let create = async move {
+            let due = (request.due_unix_ms, request.due_date);
+            activity
+                .create_todo(request.title, due.0, due.1, request.priority)
+                .await
+        };
+        let created = finish_mutation(create).await;
+        created.map_err(failed(ErrorCode::TodoCreateFailed))
+    }
+
+    async fn complete_todo(
+        &self,
+        request: CompleteTodoRequest,
+        _: Option<String>,
+    ) -> Result<TodoItem, Refusal> {
+        let activity = Arc::clone(&self.activity);
+        let complete = async move { activity.complete_todo(&request.id, request.completed).await };
+        let completed = finish_mutation(complete).await;
+        completed.map_err(failed(ErrorCode::TodoCompleteFailed))
+    }
+
+    async fn delete_todo(
+        &self,
+        request: TodoRequest,
+        _: Option<String>,
+    ) -> Result<String, Refusal> {
+        let activity = Arc::clone(&self.activity);
+        let delete = async move {
+            activity.delete_todo(&request.id).await?;
+            Ok(request.id)
+        };
+        let deleted = finish_mutation(delete).await;
+        deleted.map_err(failed(ErrorCode::TodoDeleteFailed))
+    }
+
+    async fn list_agenda(
+        &self,
+        request: ListRequest,
+        _: Option<String>,
+    ) -> Result<ListResult, Refusal> {
+        let list = self.activity.agenda_list(request).await;
+        list.map_err(failed(ErrorCode::AgendaError))
+    }
+
+    async fn get_item(&self, request: Get, _: Option<String>) -> Result<Item, Refusal> {
+        let item = self.activity.agenda_get(&request.id).await;
+        item.map_err(failed(ErrorCode::AgendaError))
+    }
+
+    async fn create_item(
+        &self,
+        request: Create,
+        _: Option<String>,
+    ) -> Result<MutationResult, Refusal> {
+        let activity = Arc::clone(&self.activity);
+        let create = async move {
+            activity
+                .agenda_create(request.request_id, request.item)
+                .await
+        };
+        let created = finish_mutation(create).await;
+        created.map_err(failed(ErrorCode::AgendaError))
+    }
+
+    async fn patch_item(
+        &self,
+        request: Patch,
+        _: Option<String>,
+    ) -> Result<MutationResult, Refusal> {
+        let activity = Arc::clone(&self.activity);
+        let patch = async move {
+            let expected = request.expected_revision;
+            activity
+                .agenda_patch(request.request_id, request.id, expected, request.patch)
+                .await
+        };
+        let patched = finish_mutation(patch).await;
+        patched.map_err(failed(ErrorCode::AgendaError))
+    }
+
+    async fn delete_item(
+        &self,
+        request: Delete,
+        _: Option<String>,
+    ) -> Result<MutationResult, Refusal> {
+        let activity = Arc::clone(&self.activity);
+        let delete = async move {
+            activity
+                .agenda_delete(request.request_id, request.id, request.expected_revision)
+                .await
+        };
+        let deleted = finish_mutation(delete).await;
+        deleted.map_err(failed(ErrorCode::AgendaError))
+    }
+
+    async fn mark_days(
+        &self,
+        request: MarkersRequest,
+        _: Option<String>,
+    ) -> Result<MarkersResult, Refusal> {
+        let markers = self.activity.agenda_markers(request).await;
+        markers.map_err(failed(ErrorCode::AgendaError))
+    }
+
+    async fn read_receipt(
+        &self,
+        request: Receipt,
+        _: Option<String>,
+    ) -> Result<Option<MutationResult>, Refusal> {
+        let receipt = self.activity.agenda_receipt(request.request_id).await;
+        receipt.map_err(failed(ErrorCode::AgendaError))
+    }
+
+    async fn read_schedule(
+        &self,
+        request: TypedSchedule,
+        _: Option<String>,
+    ) -> Result<Schedule, Refusal> {
+        crate::activity::agenda_schedule::parse(request).map_err(failed(ErrorCode::AgendaError))
     }
 
     async fn set_manual_location(
@@ -330,7 +349,9 @@ mod tests {
         let api = ActivityApi::new(state.clone(), service);
         let fixture = crate::protocol::activity_contract_fixture().await;
         let cases = &fixture["cases"];
-        let created = api.todo_create(cases["create"]["params"].clone()).await;
+        let created = api
+            .dispatch("todos.create", cases["create"]["params"].clone())
+            .await;
         let mut expected = cases["create"]["success"].clone();
         // IDs/timestamps are allocated by the live service, not fixture constants.
         let id = created["data"]["todo"]["id"].as_str().unwrap();
@@ -342,7 +363,7 @@ mod tests {
         assert_eq!(created, expected);
         for (key, completed) in [("complete", true), ("reopen", false)] {
             let reply = api
-                .todo_complete(json!({"id":id, "completed":completed}))
+                .dispatch("todos.complete", json!({"id":id, "completed":completed}))
                 .await;
             let mut expected = cases[key]["success"].clone();
             expected["data"]["todo"]["id"] = json!(id);
@@ -358,7 +379,7 @@ mod tests {
             assert_eq!(reply, expected);
         }
         let range = api
-            .activity_query_range(cases["range"]["params"].clone())
+            .dispatch("activity.queryRange", cases["range"]["params"].clone())
             .await;
         assert_eq!(range["data"]["activity_range"]["todos"], json!([]));
         let catalog = api.dispatch("agenda.list", json!({})).await;
@@ -371,7 +392,7 @@ mod tests {
         let persisted = api.activity.data_snapshot_for_test().await;
         assert_eq!(persisted.items.len(), 1);
         assert_eq!(
-            api.todo_delete(json!({"id":id})).await,
+            api.dispatch("todos.delete", json!({"id":id})).await,
             crate::api::success(json!({"deleted":id}))
         );
         assert_eq!(state.snapshot().await.activity.incomplete_todo_count, 0);

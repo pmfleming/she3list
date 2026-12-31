@@ -4,81 +4,39 @@ use super::{
     agenda_store::model::{ItemKind, Record},
 };
 use anyhow::{Result, ensure};
+use bar_api::activity::agenda::{
+    EventSummary, ListRequest, ListResult, Marker, MarkersRequest, MarkersResult,
+    SourceDiagnostics, Summary, TaskSummary,
+};
 use chrono::{NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct ListRequest {
-    pub query: String,
-    pub day: Option<String>,
-    pub cursor: Option<String>,
-    pub limit: Option<usize>,
-}
-#[derive(Serialize)]
-pub(crate) struct Summary {
-    pub summary: bool,
-    pub id: String,
-    pub kind: ItemKind,
-    pub source_id: String,
-    pub source_uid: Option<String>,
-    pub revision: u64,
-    pub title: String,
-    pub schedule: super::agenda_store::model::Schedule,
-    pub created_unix_ms: i64,
-    pub modified_unix_ms: i64,
-    pub capabilities: super::agenda_store::model::Capabilities,
-    pub event: Option<EventSummary>,
-    pub task: Option<TaskSummary>,
-}
-#[derive(Serialize)]
-pub(crate) struct EventSummary {
-    status: String,
-    location: String,
-}
-#[derive(Serialize)]
-pub(crate) struct TaskSummary {
-    priority: i64,
-    status: String,
-    completed: bool,
-    completed_unix_ms: Option<i64>,
-}
-impl From<&Record> for Summary {
-    fn from(item: &Record) -> Self {
-        Self {
-            summary: true,
-            id: item.id.clone(),
-            kind: item.kind,
-            source_id: item.source_id.clone(),
-            source_uid: item.source_uid.clone(),
-            revision: item.revision,
-            title: item.title.clone(),
-            schedule: item.schedule.clone(),
-            created_unix_ms: item.created_unix_ms,
-            modified_unix_ms: item.modified_unix_ms,
-            capabilities: item.capabilities.clone(),
-            event: item.event.as_ref().map(|e| EventSummary {
-                status: e.status.clone(),
-                location: e.location.clone(),
-            }),
-            task: item.task.as_ref().map(|t| TaskSummary {
-                priority: t.priority,
-                status: t.status.clone(),
-                completed: t.completed,
-                completed_unix_ms: t.completed_unix_ms,
-            }),
-        }
+fn summary(item: &Record) -> Summary {
+    Summary {
+        summary: true,
+        id: item.id.clone(),
+        kind: item.kind,
+        source_id: item.source_id.clone(),
+        source_uid: item.source_uid.clone(),
+        revision: item.revision,
+        title: item.title.clone(),
+        schedule: item.schedule.clone(),
+        created_unix_ms: item.created_unix_ms,
+        modified_unix_ms: item.modified_unix_ms,
+        capabilities: item.capabilities.clone(),
+        event: item.event.as_ref().map(|e| EventSummary {
+            status: e.status.clone(),
+            location: e.location.clone(),
+        }),
+        task: item.task.as_ref().map(|t| TaskSummary {
+            priority: t.priority,
+            status: t.status.clone(),
+            completed: t.completed,
+            completed_unix_ms: t.completed_unix_ms,
+        }),
     }
 }
-/// Nonfatal provider health travels with each successful read, not in the
-/// cached item catalog: a failed refresh can retain exactly the same records.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub(crate) struct SourceDiagnostics {
-    pub failing_source_count: usize,
-    pub source_error: Option<String>,
-}
-
 pub(crate) fn bounded_diagnostic(text: &str, max_bytes: usize) -> String {
     let mut output = String::new();
     for character in text.chars() {
@@ -286,37 +244,6 @@ pub(crate) fn store_unavailable(error: &anyhow::Error) -> String {
     )
 }
 
-#[derive(Serialize)]
-pub(crate) struct ListResult {
-    #[serde(flatten)]
-    pub diagnostics: SourceDiagnostics,
-    pub items: Vec<Summary>,
-    pub next_cursor: Option<String>,
-    pub catalog_revision: u64,
-    pub today: String,
-    pub timezone: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct MarkersRequest {
-    pub from_date: String,
-    pub to_date: String,
-}
-#[derive(Serialize)]
-pub(crate) struct Marker {
-    pub date: String,
-    pub event: bool,
-    pub task: bool,
-}
-#[derive(Serialize)]
-pub(crate) struct MarkersResult {
-    #[serde(flatten)]
-    pub diagnostics: SourceDiagnostics,
-    pub days: Vec<Marker>,
-    pub catalog_revision: u64,
-    pub today: String,
-    pub timezone: String,
-}
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 struct Fence {
     query: String,
@@ -483,7 +410,7 @@ pub(crate) fn list<T: TimeZone>(
     // Transport accepts at most 4 MiB. Reserve ample space for the envelope,
     // escaped query cursor and projection identity; list payload stays <2 MiB.
     for item in candidates.iter().skip(offset).take(limit) {
-        let summary = Summary::from(*item);
+        let summary = summary(item);
         let length = serde_json::to_vec(&summary)?.len() + 1;
         if bytes + length > 2 * 1024 * 1024 - 128 * 1024 {
             break;

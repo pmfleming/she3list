@@ -18,7 +18,7 @@ fn item() -> NewItem {
         event: None,
         task: Some(TaskDetails {
             priority: 9,
-            checklist: vec![ChecklistStep {
+            checklist: vec![bar_api::activity::agenda::ChecklistStep {
                 id: "step-1".into(),
                 text: "independent".into(),
                 checked: false,
@@ -1110,42 +1110,50 @@ async fn rollback_failure_never_publishes_uncommitted_reads() {
 #[test]
 fn model_date_and_payload_validation() {
     assert!(
-        Schedule {
-            start_date: Some("2026-02-30".into()),
-            ..Default::default()
-        }
-        .validate(false)
+        validate_schedule(
+            &Schedule {
+                start_date: Some("2026-02-30".into()),
+                ..Default::default()
+            },
+            false
+        )
         .is_err()
     );
     assert!(
-        Schedule {
-            mode: ScheduleMode::Timed,
-            start_unix_ms: Some(5),
-            end_unix_ms: Some(5),
-            timezone: Some("UTC".into()),
-            ..Default::default()
-        }
-        .validate(false)
+        validate_schedule(
+            &Schedule {
+                mode: ScheduleMode::Timed,
+                start_unix_ms: Some(5),
+                end_unix_ms: Some(5),
+                timezone: Some("UTC".into()),
+                ..Default::default()
+            },
+            false
+        )
         .is_err()
     );
     assert!(
-        Schedule {
-            mode: ScheduleMode::Timed,
-            start_unix_ms: Some(5),
-            end_unix_ms: Some(5),
-            timezone: Some("UTC".into()),
-            ..Default::default()
-        }
-        .validate(true)
+        validate_schedule(
+            &Schedule {
+                mode: ScheduleMode::Timed,
+                start_unix_ms: Some(5),
+                end_unix_ms: Some(5),
+                timezone: Some("UTC".into()),
+                ..Default::default()
+            },
+            true
+        )
         .is_ok()
     );
     assert!(
-        Schedule {
-            start_date: Some("2026-10-27".into()),
-            start_unix_ms: Some(5),
-            ..Default::default()
-        }
-        .validate(false)
+        validate_schedule(
+            &Schedule {
+                start_date: Some("2026-10-27".into()),
+                start_unix_ms: Some(5),
+                ..Default::default()
+            },
+            false
+        )
         .is_err()
     );
 }

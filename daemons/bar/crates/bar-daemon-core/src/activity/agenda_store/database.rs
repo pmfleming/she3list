@@ -371,7 +371,7 @@ impl Database {
     async fn decode_row(&self, row: &turso::Row) -> Result<Record> {
         let bytes: Vec<u8> = row.get(5)?;
         let record: Record = serde_json::from_slice(&bytes)?;
-        record.validate()?;
+        validate(&record)?;
         ensure!(
             record.id == row.get::<String>(0)?
                 && record.source_id == row.get::<String>(1)?
@@ -505,7 +505,7 @@ impl Database {
         }
     }
     pub(super) async fn insert_record(&self, record: &Record) -> Result<()> {
-        record.validate()?;
+        validate(&record)?;
         let mut caps = self.capabilities(&record.source_id).await?;
         if record.kind == ItemKind::Event {
             caps.complete = false;
@@ -528,8 +528,8 @@ impl Database {
         identifier(&request)?;
         // Reject oversized envelopes before allocating a serialized fingerprint.
         match &mutation {
-            Mutation::Create { item, .. } => item.validate_bounds()?,
-            Mutation::Patch { patch, .. } => patch.validate_bounds()?,
+            Mutation::Create { item, .. } => validate_new(item)?,
+            Mutation::Patch { patch, .. } => validate_patch(patch)?,
             Mutation::Delete { .. } => {}
         }
         let hash = fingerprint(&serde_json::to_vec(&mutation)?);

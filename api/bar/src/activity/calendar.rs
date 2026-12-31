@@ -49,3 +49,36 @@ pub struct ActivityDay {
     pub event_ids: Vec<String>,
     pub todo_ids: Vec<String>,
 }
+
+// Refusals name the types of the parameters, so they keep their names.
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RangeRequest {
+    pub from_unix_ms: i64,
+    pub to_unix_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateTodoRequest {
+    pub title: String,
+    pub due_unix_ms: Option<i64>,
+    pub due_date: Option<String>,
+    #[serde(default)]
+    pub priority: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompleteTodoRequest {
+    pub id: String,
+    #[serde(default = "default_true")]
+    pub completed: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoRequest {
+    pub id: String,
+}

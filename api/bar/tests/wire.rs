@@ -113,6 +113,18 @@ typed!(
     activity::ReturnToAutomaticLocation,
     activity::DetectLocation,
     activity::ResumeLocation,
+    activity::QueryRange,
+    activity::CreateTodo,
+    activity::CompleteTodo,
+    activity::DeleteTodo,
+    activity::ListAgenda,
+    activity::GetItem,
+    activity::CreateItem,
+    activity::PatchItem,
+    activity::DeleteItem,
+    activity::MarkDays,
+    activity::ReadReceipt,
+    activity::ReadSchedule,
 );
 
 fn typed(name: &str) -> Option<&'static Method> {
@@ -295,16 +307,26 @@ fn the_lines_of_the_socket_have_messages_inside() -> Result<(), WireError> {
 }
 
 const NEWER: &str = "from_a_newer_daemon";
-/// The keys of the first are data. The others are closed, see `activity::location::Place`.
-const MAPS: &[&str] = &["metadata_sources", "place", "effective_place", "places"];
+/// The keys in these are data.
+const MAPS: &[&str] = &["metadata_sources", "days"];
+/// These are closed, see `activity::location::Place` and `activity::agenda`.
+const CLOSED: &[&str] = &[
+    "place",
+    "effective_place",
+    "places",
+    "schedule",
+    "capabilities",
+    "item",
+];
 
 /// Adds a field to every object, as a newer daemon may.
 fn extend(value: &mut Value) {
     match value {
         Value::Object(map) => {
-            let known = map
-                .iter_mut()
-                .filter(|(key, _)| !MAPS.contains(&key.as_str()));
+            let known = map.iter_mut().filter(|(key, _)| {
+                let key = key.as_str();
+                !MAPS.contains(&key) && !CLOSED.contains(&key)
+            });
             known.for_each(|(_, value)| extend(value));
             map.insert(NEWER.into(), json!([{}]));
         }

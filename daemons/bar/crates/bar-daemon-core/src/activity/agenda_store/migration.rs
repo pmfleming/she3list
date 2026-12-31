@@ -66,7 +66,7 @@ impl Database {
                 title: todo.title,
                 notes: String::new(),
                 links: Vec::new(),
-                schedule: Schedule::legacy_due(todo.due_date, todo.due_unix_ms),
+                schedule: legacy_due(todo.due_date, todo.due_unix_ms),
                 created_unix_ms: todo.created_unix_ms,
                 modified_unix_ms: todo.completed_unix_ms.unwrap_or(todo.created_unix_ms),
                 capabilities: Capabilities::local(),
@@ -78,8 +78,7 @@ impl Database {
                     ..Default::default()
                 }),
             };
-            record
-                .validate()
+            validate(&record)
                 .context("invalid legacy todo; migration blocked without dropping data")?;
             records.push(record);
         }

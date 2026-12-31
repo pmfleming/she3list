@@ -2,7 +2,6 @@ use serde_json::{Value, json};
 
 mod activity_fixtures;
 pub(crate) mod activity_wire;
-pub(crate) mod agenda_wire;
 pub(crate) mod audio_wire;
 mod battery_fixtures;
 pub(crate) mod battery_wire;
@@ -104,6 +103,9 @@ pub(crate) fn refuse(method: &str, error: CallError) -> Value {
         CallError::UnknownMethod => unsupported_method(method),
         CallError::Params(error) if method.starts_with("location") => {
             bar_api::replies::error(ErrorCode::LocationError, error.to_string())
+        }
+        CallError::Params(error) if method.starts_with("agenda.") => {
+            bar_api::replies::error(ErrorCode::AgendaError, error.to_string())
         }
         CallError::Params(error) => bar_api::replies::error(
             ErrorCode::ValidationError,
@@ -311,16 +313,16 @@ pub fn registry() -> Value {
             control_wire::contract::<crate::theme::ThemeRequest, crate::theme::ThemeRoles>("theme.configure", "theme", json!({"seed":"#6750a4", "dark":false})),
             control_wire::contract::<crate::theme::ThemeRequest, crate::theme::ThemeRoles>("theme.resolve", "theme", json!({"seed":"#6750a4", "dark":false})),
             method_entry("bar.snapshot"),
-            { "name": "activity.queryRange", "params": { "from_unix_ms": 1767225600000_i64, "to_unix_ms": 1769904000000_i64 }, "result": "activity_range" },
+            method_entry("activity.queryRange"),
             method_entry("activity.refresh"),
-            { "name": "agenda.list", "params": {"query":"", "day":null, "cursor":null, "limit":100}, "result":"items,next_cursor,catalog_revision,today,timezone" },
-            { "name": "agenda.get", "params": {"id":"local-1"}, "result":"item,catalog_revision" },
-            { "name": "agenda.create", "params": {"request_id":"create-1", "item":{"kind":"event","title":"Plan release"}}, "result":"item,catalog_revision,request_id" },
-            { "name": "agenda.patch", "params": {"request_id":"patch-1", "id":"local-1", "expected_revision":1, "patch":{"title":"Release"}}, "result":"item,catalog_revision,request_id" },
-            { "name": "agenda.delete", "params": {"request_id":"delete-1", "id":"local-1", "expected_revision":1}, "result":"item,deleted_id,catalog_revision,request_id" },
-            { "name": "agenda.markers", "params": {"from_date":"2026-10-01","to_date":"2026-10-31"}, "result":"days,catalog_revision,today,timezone" },
-            { "name": "agenda.receipt", "params": {"request_id":"create-1"}, "result":"receipt" },
-            { "name": "agenda.schedule", "params": {"mode":"timed","start_text":"2026-10-27T10:00:00+01:00","end_text":"","timezone":"Europe/Berlin"}, "result":"schedule" },
+            method_entry("agenda.list"),
+            method_entry("agenda.get"),
+            method_entry("agenda.create"),
+            method_entry("agenda.patch"),
+            method_entry("agenda.delete"),
+            method_entry("agenda.markers"),
+            method_entry("agenda.receipt"),
+            method_entry("agenda.schedule"),
             method_entry("locations.search"),
             method_entry("locations.add"),
             method_entry("locations.remove"),
@@ -329,9 +331,9 @@ pub fn registry() -> Value {
             method_entry("location.returnToAutomatic"),
             method_entry("location.detect"),
             method_entry("location.resume"),
-            { "name": "todos.create", "params": { "title": "Plan release", "due_unix_ms": null, "due_date": "2026-01-20", "priority": 3 }, "result": "todo" },
-            { "name": "todos.complete", "params": { "id": "local-1", "completed": true }, "result": "todo" },
-            { "name": "todos.delete", "params": { "id": "local-1" }, "result": "deleted" },
+            method_entry("todos.create"),
+            method_entry("todos.complete"),
+            method_entry("todos.delete"),
             { "name": "workspace.focus", "params": { "workspace_id": 1, "on_current_monitor": false }, "result": "operation" },
             crate::workspace::contract::<Value>("workspace.context"),
             crate::workspace::contract::<crate::workspace::Command>("workspace.command"),

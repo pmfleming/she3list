@@ -37,6 +37,12 @@ codes! {
     MediaOperationFailed = "media-operation-failed",
     /// Of every method about places, also when its parameters are wrong.
     LocationError = "location-error",
+    /// Of every method `agenda.*`, also when its parameters are wrong.
+    AgendaError = "agenda-error",
+    ActivityQueryFailed = "activity-query-failed",
+    TodoCreateFailed = "todo-create-failed",
+    TodoCompleteFailed = "todo-complete-failed",
+    TodoDeleteFailed = "todo-delete-failed",
 }
 
 impl ErrorCode {
