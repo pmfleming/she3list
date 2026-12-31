@@ -58,6 +58,8 @@ enum Event {
     Take,
     Key(LevelKey),
     Grab(Option<Touch>),
+    /// So far beside the bright wave.
+    GrabBeside(i64),
     Drag(Option<Touch>),
     Keep,
     GiveBack,
@@ -149,7 +151,8 @@ fn a_state() -> impl Strategy<Value = State> {
 }
 
 fn a_touch() -> impl Strategy<Value = Option<Touch>> {
-    let touch = (0..=100u32, prop_oneof![3 => 0..8u32, 1 => 0..60u32]);
+    let level = prop_oneof![3 => 0..=100u32, 1 => prop_oneof![Just(0u32), Just(100)]];
+    let touch = (level, prop_oneof![3 => 0..8u32, 1 => 0..60u32]);
     proptest::option::weighted(0.9, touch.prop_map(|(level, off)| Touch { level, off }))
 }
 
@@ -189,7 +192,8 @@ fn an_event() -> impl Strategy<Value = Event> {
         4 => Just(Event::Take),
         8 => a_key().prop_map(Event::Key),
         2 => a_touch().prop_map(Event::Grab),
-        3 => a_touch().prop_map(Event::Drag),
+        3 => (-4..=4i64).prop_map(Event::GrabBeside),
+        4 => a_touch().prop_map(Event::Drag),
         2 => Just(Event::Keep),
         2 => Just(Event::GiveBack),
         3 => a_walk().prop_map(Event::Aim),
@@ -248,6 +252,12 @@ fn obey(told: &mut State, ask: &Ask) {
         (Want::Set(Setting::MuteUnplugged, on), _) => told.settings.mute_unplugged = Some(*on),
         _ => {}
     }
+}
+
+/// The hand on the fan, so far beside the bright wave.
+fn beside(m: &Model, by: i64) -> Option<Touch> {
+    let level = i64::from(level::settable(m.hand?.level));
+    on((level + by).clamp(0, 100) as u32)
 }
 
 fn run(m: &mut Model, now: Now, event: &Event, told: &mut State, last: &Option<Ask>) -> Turn {
@@ -899,6 +909,10 @@ proptest! {
             ms += wait;
             let now = at(ms);
             let before = m.clone();
+            let event = &match event {
+                Event::GrabBeside(by) => Event::Grab(beside(&m, *by)),
+                event => event.clone(),
+            };
             let turn = run(&mut m, now, event, &mut told, &last);
             is_consistent(&m, &told).map_err(|e| {
                 TestCaseError::fail(format!("after {event:?}: {e}"))
@@ -945,6 +959,11 @@ proptest! {
                 && let Want::Level { to, .. } = ask.want
             {
                 prop_assert!(then.level(id).is_some_and(|it| to > it), "louder made it quieter");
+            }
+            if let (Event::Drag(_), Some(old), Some(new)) = (event, then.hand, m.hand)
+                && level::settable(old.level) == level::settable(new.level)
+            {
+                prop_assert_eq!(&turn.asks, &vec![], "nothing has moved");
             }
             // fan.hand.reaches
             if let (Event::Drag(Some(touch)), Some(hand)) = (event, m.hand)
