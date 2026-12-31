@@ -9,8 +9,10 @@ use std::time::Duration;
 
 use battery_core::model::{GONE_MS, Kind, Page as Sheet, Row};
 use battery_core::seam::{
-    Ask, Block, Can, Does, Hold, Lid, Mode, News, PackId, Point, Reply, Rest, Span, Used, Want,
+    Ask, Block, Can, Does, Hold, Lid, Mode, News, PackId, Period, Point, Reply, Rest, Span, Sure,
+    Used, Want,
 };
+use battery_core::used::Sums;
 use frame::looks;
 use frame::{Looks as _, PanelView};
 use gpui::{
@@ -1029,6 +1031,30 @@ fn a_choice_behind_a_question_offers_nothing_that_is_gone() {
         .keys("enter right alt-c escape");
     let still = (Some(LOW_DOES), 3);
     assert_eq!((desk.edits(), desk.chosen(LOW_DOES)), still);
+}
+
+/// The sentence about a sum changes when it is read again. The choice goes on.
+#[test]
+fn an_open_choice_stays_when_only_its_words_change() {
+    let mut desk = Desk::open();
+    desk.keys("right f8").wait(400);
+    desk.mark(PERIOD).keys("enter left");
+    let sure = |desk: &Desk| {
+        desk.look(|it| match it.panel().model.sums() {
+            Sums::Known(sum) => sum.sure,
+            _ => panic!("no sums"),
+        })
+    };
+    assert_eq!(sure(&desk), Sure::High);
+    if let Used::Apps { sure, .. } = &mut desk.daemon.borrow_mut().used[1] {
+        *sure = Sure::Medium;
+    }
+    desk.wait(battery_core::model::USED_MS + 1_000);
+    assert_eq!(sure(&desk), Sure::Medium);
+    assert_eq!(desk.edits(), Some(PERIOD));
+    // It is saved as if nothing had been.
+    desk.keys("enter");
+    assert_eq!(desk.look(|it| it.panel().model.period), Period::Charge);
 }
 
 /// What a choice offers changes while it is open: it is drawn anew, and offers no more.

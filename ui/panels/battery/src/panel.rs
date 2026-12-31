@@ -96,12 +96,21 @@ pub enum Pointed {
 /// The value of a picture that was let go, until it is drawn again.
 const LET_GO: [u32; 1] = [0];
 
+#[derive(Clone, PartialEq)]
+struct DrawnField {
+    id: FieldId,
+    off: bool,
+    /// Its name and its help.
+    words: Vec<String>,
+    /// The options of a choice, with whether each one sleeps.
+    offers: Vec<(String, bool)>,
+}
+
 /// What only a new drawing can change: `Act::Follow` leaves tabs as they are, and the
 /// field with the marker too, and cannot add a field.
 #[derive(Clone, PartialEq, Default)]
 struct Drawn {
-    /// With whether it is off, and its words.
-    fields: Vec<(FieldId, bool, String)>,
+    fields: Vec<DrawnField>,
     /// With what each is called, whether it sleeps, and its mark.
     tabs: Vec<(TabId, Label, bool, bool)>,
     /// The words of an open question and of its buttons.
@@ -111,18 +120,24 @@ struct Drawn {
 impl Drawn {
     fn of(view: &View, words: &Words) -> Self {
         let tabs = view.tabs.iter();
-        let said = |it: &Field| {
-            let mut all = vec![words.text(it.name)];
-            all.extend(it.help.map(|it| words.text(it)));
-            if let Control::Pick { options, .. } = &it.control {
-                let options = options.iter();
-                all.extend(options.map(|it| format!("{} {}", words.text(it.name), it.asleep)));
-            }
-            all.join("\n")
-        };
-        let fields = view.fields.iter();
+        let fields = view.fields.iter().map(|it| DrawnField {
+            id: it.id,
+            off: it.off,
+            words: [Some(it.name), it.help]
+                .into_iter()
+                .flatten()
+                .map(|it| words.text(it))
+                .collect(),
+            offers: match &it.control {
+                Control::Pick { options, .. } => options
+                    .iter()
+                    .map(|it| (words.text(it.name), it.asleep))
+                    .collect(),
+                _ => Vec::new(),
+            },
+        });
         Self {
-            fields: fields.map(|it| (it.id, it.off, said(it))).collect(),
+            fields: fields.collect(),
             tabs: tabs
                 .map(|it| (it.id, it.name, it.asleep.is_some(), it.marked))
                 .collect(),
@@ -143,16 +158,20 @@ impl Drawn {
             .join("\n")
     }
 
-    /// Is this field the same in both, but for its value?
+    fn field(&self, id: FieldId) -> Option<&DrawnField> {
+        self.fields.iter().find(|it| it.id == id)
+    }
+
+    /// Does this field offer the same in both? Its words may be others.
     fn is_same(&self, other: &Self, id: FieldId) -> bool {
-        let of = |all: &Self| all.fields.iter().find(|it| it.0 == id).cloned();
+        let of = |all: &Self| all.field(id).map(|it| (it.off, it.offers.clone()));
         of(self) == of(other)
     }
 
     /// Is there anything else in the other one, or was the marked field changed?
     fn is_other(&self, other: &Self, marked: Option<FieldId>) -> bool {
-        let ids = |all: &Self| all.fields.iter().map(|it| it.0).collect::<Vec<_>>();
-        let of = |all: &Self| all.fields.iter().find(|it| Some(it.0) == marked).cloned();
+        let ids = |all: &Self| all.fields.iter().map(|it| it.id).collect::<Vec<_>>();
+        let of = |all: &Self| marked.and_then(|id| all.field(id).cloned());
         self.tabs != other.tabs
             || self.asks != other.asks
             || ids(self) != ids(other)
@@ -1304,8 +1323,10 @@ impl Battery {
         // The field with the marker stays as it was drawn.
         let was = std::mem::replace(&mut self.drawn, drawn);
         for field in &mut self.drawn.fields {
-            let old = was.fields.iter().find(|it| it.0 == field.0);
-            if let Some(old) = old.filter(|_| seen.marked == Some(field.0)) {
+            if let Some(old) = was
+                .field(field.id)
+                .filter(|_| seen.marked == Some(field.id))
+            {
                 field.clone_from(old);
             }
         }
