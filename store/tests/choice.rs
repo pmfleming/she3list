@@ -465,3 +465,97 @@ async fn a_database_is_broken_on_demand() {
         assert_eq!(bodies(&handle, "alpha").await, ["old"], "{round}");
     }
 }
+
+/// Somebody writes something else into the same file, or the snapshot that was
+/// offered goes away. Both make it another question.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_is_about_the_contents_it_was_asked_for() {
+    for quick in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        break_it(root.path(), "no database", Copies::One).await;
+        let main = main_file(root.path());
+        let mut config = config(root.path());
+        if quick {
+            config.poll = Duration::from_secs(60); // The answer is there first.
+        }
+        let store = Store::start(config, alpha());
+        let namespace = store.namespace("alpha");
+        let first = broken(&store, "alpha").await;
+        let left = "written into the same file".repeat(1000);
+        std::fs::write(&main, &left).unwrap();
+        if !quick {
+            until("it is looked at", || {
+                namespace.broken().is_some_and(|now| now != first)
+            })
+            .await;
+        }
+        let old = namespace.recover(first.found_ms, Request::StartEmpty).await;
+        match old {
+            Err(NotDone::Outdated) if !quick => {}
+            Err(NotDone::StillBroken(now)) if quick => assert_ne!(now.found_ms, first.found_ms),
+            other => panic!("{quick}: {other:?}"),
+        }
+        assert_eq!(std::fs::read(&main).unwrap(), left.as_bytes(), "{quick}");
+        let second = broken(&store, "alpha").await;
+        assert_ne!(second.found_ms, first.found_ms);
+
+        // Another look at the same contents is the same question.
+        let again = namespace.recover(second.found_ms, Request::TryAgain).await;
+        assert_eq!(again, Err(NotDone::StillBroken(second.clone())));
+
+        std::fs::remove_file(&snapshots(root.path(), "alpha")[0]).unwrap();
+        let gone = namespace
+            .recover(second.found_ms, Request::RestoreSnapshot)
+            .await;
+        assert_eq!(gone, Err(NotDone::NoSnapshot));
+        let third = broken(&store, "alpha").await;
+        assert!(third.found_ms != second.found_ms && third.snapshot_ms.is_none());
+        let late = namespace
+            .recover(second.found_ms, Request::StartEmpty)
+            .await;
+        assert_eq!(late, Err(NotDone::Outdated));
+
+        // And if the file goes, it is another problem.
+        std::fs::remove_file(&main).unwrap();
+        let answer = namespace.recover(third.found_ms, Request::TryAgain).await;
+        assert!(matches!(
+            answer,
+            Err(NotDone::StillBroken(_) | NotDone::Outdated)
+        ));
+        let fourth = broken(&store, "alpha").await;
+        assert_eq!(fourth.problem, Problem::Missing);
+        assert_ne!(fourth.found_ms, third.found_ms);
+    }
+}
+
+/// The store's own looks at a damaged file leave no trace, also if there is
+/// something in the log. Otherwise every look would make it another question.
+#[tokio::test(flavor = "multi_thread")]
+async fn looking_does_not_change_the_question() {
+    let root = tempfile::tempdir().unwrap();
+    for part in ["in the file", "in the log"] {
+        // Opening the database empties the log of the last time into the file.
+        let store = start(root.path(), alpha());
+        let handle = ready(&store, "alpha").await;
+        let rows = (0..200).map(|index| {
+            let text = format!("{part} {index} {}", "x".repeat(300));
+            store::sql!("INSERT INTO alpha__notes(body) VALUES (?1)", text)
+        });
+        handle.write(rows.collect()).await.unwrap();
+        assert!(store.shutdown(SOON).await);
+    }
+    let main = main_file(root.path());
+    let log = PathBuf::from(format!("{}-wal", main.display()));
+    damage_file(&main).unwrap();
+    let looks = || [&main, &log].map(|path| std::fs::metadata(path).unwrap().modified().unwrap());
+    let before = (looks(), std::fs::read(&main).unwrap());
+    assert!(std::fs::metadata(&log).unwrap().len() > 0);
+    let store = start(root.path(), alpha());
+    let found = broken(&store, "alpha").await;
+    assert_eq!(found.problem, Problem::Damaged);
+    for _ in 0..3 {
+        let again = answer(&store, "alpha", found.found_ms, Request::TryAgain).await;
+        assert_eq!(again, Err(NotDone::StillBroken(found.clone())));
+    }
+    assert!(before == (looks(), std::fs::read(&main).unwrap()));
+}

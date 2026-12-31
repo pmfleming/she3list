@@ -128,8 +128,8 @@ struct Offer {
 
 /// The question that is open.
 struct Question {
-    /// The file that it is about, if there is one.
-    file: Option<(u64, u64)>,
+    /// The file that it is about, if there is one, and how that looked.
+    file: Option<Mark>,
     broken: Broken,
 }
 
@@ -232,7 +232,7 @@ impl Writer {
             self.offer = None;
         }
         let (snapshot_ms, bad_snapshots) = self.look_at_snapshots();
-        let file = finding.mark.map(|mark| mark.identity);
+        let file = finding.mark;
         let same = self.question.take().filter(|open| {
             open.file == file
                 && open.broken.problem == finding.problem

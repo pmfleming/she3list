@@ -259,8 +259,9 @@ pub(crate) struct Finding {
 #[derive(Clone, Copy)]
 pub(crate) struct Wish {
     pub(crate) chosen: Chosen,
-    /// The file that the person was asked about. For another one it is void.
-    pub(crate) about: Option<(u64, u64)>,
+    /// The file that the person was asked about, as it was. For another one, or
+    /// for other contents, it is void.
+    pub(crate) about: Option<Mark>,
     /// Its owner keeps finding damage in this file that no check confirms.
     pub(crate) distrusted: bool,
 }
@@ -489,11 +490,7 @@ pub(crate) fn open(
     // something else since.
     let unfinished = begun.as_ref().and_then(|begun| begun.chosen);
     let mut chosen = match (wish.chosen, unfinished) {
-        (Chosen::Restore | Chosen::Empty, _)
-            if wish.about == Mark::of(&main).map(|mark| mark.identity) =>
-        {
-            wish.chosen
-        }
+        (Chosen::Restore | Chosen::Empty, _) if wish.about == Mark::of(&main) => wish.chosen,
         (_, Some(request)) => chosen_by(request),
         (_, None) => Chosen::Nothing,
     };
