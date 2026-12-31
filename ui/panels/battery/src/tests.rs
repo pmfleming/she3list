@@ -1099,7 +1099,7 @@ fn a_level_that_is_not_known_is_not_offered() {
     let warns = desk.look(|it| {
         let view = it.engine().view();
         let field = &view.fields[view.any_field(WARN).unwrap()];
-        matches!(field.control, Control::Number { value: None, .. }) && field.off
+        matches!(field.control, Control::Number { value: Some(0), .. }) && field.off
     });
     assert!(warns);
     assert!(desk.bounds(&grip(RESERVE_AT, 0)).is_none());
@@ -1333,6 +1333,22 @@ fn a_number_that_is_refused_stays_in_the_hand() {
     desk.wait(400).keys("enter 4 enter escape");
     assert_eq!(desk.look(|it| it.panel().model.reserve()), Some(reserve));
     assert_eq!((desk.edits(), desk.asked()), (None, vec![]));
+}
+
+/// What is not known is no mistake of the owner.
+#[test]
+fn a_level_that_is_not_known_is_not_wrong() {
+    for change in [
+        "no-reserve",
+        "no-hibernating",
+        "no-times",
+        "no-packs",
+        "nothing",
+    ] {
+        let desk = Desk::with(if change == "nothing" { "" } else { change });
+        let marked = desk.look(|it| [LEVELS, FIRST].map(|tab| it.engine().tab_is_marked(tab)));
+        assert_eq!(marked, [false, false], "{change}");
+    }
 }
 
 /// `battery.page.same`: a field that is open and not changed follows what the daemon tells;

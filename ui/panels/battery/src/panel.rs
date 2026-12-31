@@ -1122,16 +1122,19 @@ impl Battery {
         all.push(it);
         let off = (!is_on).then(|| w.label("Hibernating at a level is off"));
         let (low, high) = (i64::from(WARN_LOW), i64::from(WARN_HIGH));
+        // The engine takes a number without a value for a wrong one. No warning is 0 seconds
+        // long, so that stands for one that nobody has told, and is written as "–".
         let warn = Control::Number {
-            value: reserve.map(|it| i64::from(it.warn)),
-            min: low,
+            value: Some(reserve.map_or(0, |it| i64::from(it.warn))),
+            min: if reserve.is_some() { low } else { 0 },
             max: high,
             step: 10,
         };
-        let it = field(w, WARN, "Warns before", on, warn)
+        let mut it = field(w, WARN, "Warns before", on, warn)
             .unit(w, " s")
             .help(w, "Time to cancel it · 30 to 300 s")
             .rule(w, "Takes 30 to 300 seconds");
+        it.wording.zero = Some(w.label("–"));
         all.push(it.off(cannot.or(off)));
     }
 
