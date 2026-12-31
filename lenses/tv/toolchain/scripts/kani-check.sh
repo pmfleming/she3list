@@ -1,61 +1,45 @@
 # kani-check: run every Kani harness of a crate and refuse vacuous results.
 #
-# usage: kani-check CRATE_DIR --out OUT_DIR [--patch FILE] [--timeout SECONDS]
+# usage: kani-check --request DIR --out OUT_DIR [--patch FILE] [--timeout SECONDS]
+#        kani-check --toolchain
+#
+# --request is the folder that `tv request` wrote; --toolchain prints what a
+# toolchain hash covers, and checks nothing.
 #
 # Exit codes: 0 every harness verified and every cover satisfied. 1 a harness or
 # a cover failed, or there are no harnesses. 2 the crate does not compile under
 # Kani, or it reached something Kani does not support. 3 bad usage or a broken
 # tool. OUT_DIR/result.json says which, except on exit 3 before the run starts.
 
-usage() {
-  echo "kani-check: $1" >&2
-  echo "usage: kani-check CRATE_DIR --out OUT_DIR [--patch FILE] [--timeout SECONDS]" >&2
-  exit 3
-}
-
-crate="" out="" patch="" timeout=600
+CHECK=kani
+USAGE="usage: kani-check --request DIR --out OUT_DIR [--patch FILE] [--timeout SECONDS] | --toolchain"
+timeout=600
 while [ $# -gt 0 ]; do
   case "$1" in
-    --out | --patch | --timeout)
+    --toolchain) print_toolchain; exit 0 ;;
+    --request | --out | --patch | --timeout)
       [ $# -ge 2 ] || usage "$1 needs a value"
       case "$1" in
+        --request) request="$2" ;;
         --out) out="$2" ;;
         --patch) patch="$(realpath -- "$2")" || usage "no such patch: $2" ;;
         --timeout) timeout="$2" ;;
       esac
       shift 2
       ;;
-    -*) usage "unknown option $1" ;;
-    *) [ -z "$crate" ] || usage "more than one crate"; crate="$1"; shift ;;
+    *) usage "unknown option $1" ;;
   esac
 done
-[ -f "$crate/Cargo.toml" ] || usage "'$crate' has no Cargo.toml"
-[ -n "$out" ] || usage "--out is required"
-mkdir -p "$out"
-[ -z "$(ls -A "$out")" ] || usage "'$out' is not empty"
-crate="$(realpath "$crate")" out="$(realpath "$out")"
-name="$(sed -n 's/^name *= *"\([^"]*\)".*/\1/p' "$crate/Cargo.toml" | head -n 1)"
-tree_sha() { (cd "$1" && find . -type f -not -path './target/*' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1); }
-
-cp -r "$crate" "$out/crate"
-chmod -R u+w "$out/crate"
-rm -rf "$out/crate/target"
-mkdir "$out/log"
-crate_sha="$(tree_sha "$out/crate")"
+take_places
 
 finish() { # verdict stage exit-code message
   local harnesses='[]' summary='null'
   if [ -s "$out/kani.json" ]; then
-    harnesses="$(jq '[.harnesses[] | {name, file, line, outcome, properties: .n_properties, failed: [.failed_properties[]? | .description],
-      covers: {total: .covers.total, satisfied: (.covers.satisfied | length)}, seconds: .resources.verification_time_s}]' "$out/kani.json")"
-    summary="$(jq '.summary' "$out/kani.json")"
+    harnesses="$(jq '[.harnesses[]? | {name, file, line, outcome, properties: .n_properties, failed: [.failed_properties[]? | .description],
+      covers: {total: .covers.total, satisfied: (.covers.satisfied | length)}, seconds: .resources.verification_time_s}]' "$out/kani.json")" || harnesses='[]'
+    summary="$(jq '.summary' "$out/kani.json")" || summary=null
   fi
-  jq -n --arg verdict "$1" --arg stage "$2" --argjson exit "$3" --arg message "$4" --arg crate "$name" \
-    --arg patch "${patch##*/}" --arg crate_sha "$crate_sha" --argjson ms "${ms:-0}" \
-    --argjson harnesses "$harnesses" --argjson summary "$summary" --slurpfile tools "$TOOLCHAIN_JSON" \
-    '{schema: 1, check: "kani", verdict: $verdict, stage: $stage, exit_code: $exit, message: $message, crate: $crate,
-      mutant: (if $patch == "" then null else $patch end), sha256: {crate: $crate_sha}, ms: $ms,
-      summary: $summary, harnesses: $harnesses, toolchain: $tools[0]}' >"$out/result.json"
+  result "$@" "$(jq -n --argjson harnesses "$harnesses" --argjson summary "$summary" '{harnesses: $harnesses, summary: $summary}')"
   if [ "$3" = 0 ]; then
     echo "VERIFIED $name: $(jq '.harnesses | length' "$out/result.json") harnesses ($out/result.json)"
   else
@@ -64,19 +48,11 @@ finish() { # verdict stage exit-code message
   exit "$3"
 }
 
-if [ -n "$patch" ]; then
-  patch -d "$out/crate" -p1 --no-backup-if-mismatch -i "$patch" >"$out/log/patch.log" 2>&1 || finish error patch 3 "the patch does not apply"
-  crate_sha="$(tree_sha "$out/crate")"
-fi
-
-# A private Cargo home, so that parallel runs and the user's settings cannot
-# interfere. Set CHECK_CARGO_HOME to share one when crates have dependencies.
-export CARGO_HOME="${CHECK_CARGO_HOME:-$out/cargo-home}"
-t0=$(date +%s%3N)
+take_source
+take_cargo_home
+kani_run() { (cd "$crate" && CARGO_TARGET_DIR="$out/target" timeout "$timeout" cargo-kani kani -Z export-json --export-json "$out/kani.json"); }
 rc=0
-(cd "$out/crate" && CARGO_TARGET_DIR="$out/target" timeout "$timeout" cargo-kani kani -Z export-json --export-json "$out/kani.json") \
-  >"$out/log/kani.log" 2>&1 || rc=$?
-ms=$(($(date +%s%3N) - t0))
+stage kani kani_run || rc=$?
 rm -rf "$out/target" "$out/cargo-home"
 [ $rc != 124 ] || finish rejected timeout 1 "Kani did not finish within $timeout seconds"
 jq -e '.schema_version and .run_state' "$out/kani.json" >/dev/null 2>&1 || finish unsupported compile 2 "Kani produced no report; see log/kani.log"

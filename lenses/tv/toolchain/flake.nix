@@ -6,7 +6,8 @@
     # commit, and its Lean library names the Lean release. Move them together.
     aeneas.url = "github:AeneasVerif/aeneas/f06cd91e15348b9f52dd41a932ba96f5c3cfbb95";
     nixpkgs.follows = "aeneas/nixpkgs";
-    # Only for the Rust beta that Kani's release bundle was built with.
+    # For the Rust beta that Kani's release bundle was built with, and for the
+    # stable Rust that builds `tv`.
     rust-overlay = {
       url = "github:oxalica/rust-overlay/dc0ed2f6afc305ab037ef68366c83e51af2ad3bf";
       inputs.nixpkgs.follows = "aeneas/nixpkgs";
@@ -67,11 +68,24 @@
       };
       aeneasPkgs = aeneas.packages.${system};
 
+      tv = pkgs.callPackage ./nix/tv.nix {
+        rustPlatform = pkgs.makeRustPlatform (
+          let
+            rust = pkgs.rust-bin.stable."1.95.0".minimal;
+          in
+          {
+            cargo = rust;
+            rustc = rust;
+          }
+        );
+      };
+
       scripts = pkgs.callPackage ./nix/scripts.nix {
-        inherit lean kani;
+        inherit lean kani tv;
         inherit (aeneasPkgs) aeneas charon;
         aeneas-lean = aeneasLean;
         workspace = pkgs.callPackage ./nix/workspace.nix { aeneas-lean = aeneasLean; };
+        flakeLock = ./flake.lock;
         versions = {
           lean = "4.38.0-rc2";
           aeneas = aeneas.rev;
@@ -83,7 +97,7 @@
     in
     {
       packages.${system} = {
-        inherit lean kani;
+        inherit lean kani tv;
         inherit (aeneasPkgs) aeneas charon;
         aeneas-lean = aeneasLean;
         inherit (scripts) lean-check kani-check selftest probe;
