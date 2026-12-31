@@ -20,7 +20,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{UnixListener, UnixStream},
     sync::{mpsc, oneshot, watch},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
     time::{sleep, timeout},
 };
 use zbus::{OwnedObjectPath, fdo};
@@ -30,6 +30,7 @@ use super::{bluez, obexd, profiles::Profiles, test_bus};
 const INSIDE: &str = "BT_DAEMON_TEST_IN_PROCESS";
 /// Nobody answers there, unless a test does.
 const PIPEWIRE: &str = "pipewire";
+const DOOR: &str = "door";
 /// Ends a hung test; nothing waits for this long.
 pub const DEADLINE: Duration = Duration::from_secs(60);
 /// Longer than any answer needs, shorter than the minute that a person has for one.
@@ -37,6 +38,15 @@ pub const SOON: Duration = Duration::from_secs(10);
 
 /// Runs `test` in a child. What is made up runs there too, on threads of its own.
 pub fn alone<F: Future<Output = ()>>(name: &str, test: impl FnOnce(World) -> F) {
+    child(name, None, test);
+}
+
+/// The same, but the daemon, and nobody else, finds the session bus behind a [`Door`].
+pub fn alone_behind_a_door<F: Future<Output = ()>>(name: &str, test: impl FnOnce(World) -> F) {
+    child(name, Some(DOOR), test);
+}
+
+fn child<F: Future<Output = ()>>(name: &str, door: Option<&str>, test: impl FnOnce(World) -> F) {
     if std::env::var_os(INSIDE).is_some() {
         assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
         let runtime = |name| {
@@ -58,11 +68,14 @@ pub fn alone<F: Future<Output = ()>>(name: &str, test: impl FnOnce(World) -> F) 
     std::fs::set_permissions(files.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let home = files.path().canonicalize().unwrap();
     let bus = test_bus::Bus::new();
+    let session = door.map_or(bus.address.clone(), |door| {
+        format!("unix:path={}", home.join(door).display())
+    });
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env_clear()
         .env(INSIDE, &bus.address)
-        .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+        .env("DBUS_SESSION_BUS_ADDRESS", session)
         .env("DBUS_SYSTEM_BUS_ADDRESS", &bus.address)
         .env("PIPEWIRE_REMOTE", home.join(PIPEWIRE))
         .env("HOME", &home)
@@ -352,6 +365,41 @@ impl World {
     /// The files that came or are to come.
     pub fn downloads(&self) -> usize {
         std::fs::read_dir(self.home.join("Downloads")).map_or(0, Iterator::count)
+    }
+}
+
+/// What the daemon takes for the session bus. Behind it is the bus, or nobody.
+pub struct Door {
+    visitors: watch::Receiver<usize>,
+}
+
+impl Door {
+    pub fn new(world: &World, leads_to_the_bus: bool) -> Self {
+        let listener = UnixListener::bind(world.home.join(DOOR)).unwrap();
+        let (count, visitors) = watch::channel(0);
+        let address = std::env::var(INSIDE).unwrap();
+        let start = address.strip_prefix("unix:path=").unwrap();
+        let bus = start.split(',').next().unwrap().to_owned();
+        tokio::spawn(async move {
+            // They go with it.
+            let mut inside = JoinSet::new();
+            while let Ok((mut visitor, _)) = listener.accept().await {
+                count.send_modify(|count| *count += 1);
+                let bus = bus.clone();
+                inside.spawn(async move {
+                    if !leads_to_the_bus {
+                        std::future::pending::<()>().await;
+                    }
+                    let mut bus = UnixStream::connect(bus).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut visitor, &mut bus).await;
+                });
+            }
+        });
+        Self { visitors }
+    }
+
+    pub async fn is_knocked_at(&mut self) {
+        self.visitors.wait_for(|count| *count > 0).await.unwrap();
     }
 }
 

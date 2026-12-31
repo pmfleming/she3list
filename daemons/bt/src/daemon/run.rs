@@ -1,5 +1,5 @@
 //! The whole daemon, on threads of its own.
-use std::{future::pending, time::Duration};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::{
@@ -22,27 +22,18 @@ const LEFT_BY_BLUER: usize = 2;
 
 /// The whole daemon, from its files to its socket, until `stop` ends.
 ///
-/// `stop` is first looked at when the daemon has started. The daemon runs on threads of its
-/// own, and they end with it: when this returns, no task, thread, socket or bus connection
-/// of the daemon is left. What BlueZ or obexd has not answered a few seconds after the stop
-/// is broken off then, as when a process ends; a question to PipeWire is waited for. Whoever
-/// drops this instead of waiting for it ends the daemon as well, but without the usual
-/// clean-up.
+/// `stop` also ends a start that still waits for the bus or for obexd. The daemon runs on
+/// threads of its own, and they end with it: when this returns, no task, thread, socket or
+/// bus connection of the daemon is left. What BlueZ or obexd has not answered a few seconds
+/// after the stop is broken off then, as when a process ends; a question to PipeWire is
+/// waited for. Whoever drops this instead of waiting for it ends the daemon as well, but
+/// without the usual clean-up.
 pub async fn run(config: Config, stop: impl Future<Output = ()>) -> Result<()> {
     let threads = Threads::start()?;
-    let (started, has_started) = oneshot::channel();
     let (ask, asked) = oneshot::channel::<()>();
     let mut daemon = threads.runtime().spawn(whole(config, async move {
-        let _ = started.send(());
         let _ = asked.await;
     }));
-    let stop = async move {
-        if has_started.await.is_err() {
-            // It ends by itself.
-            pending::<()>().await;
-        }
-        stop.await;
-    };
     let ended = tokio::select! {
         ended = &mut daemon => ended,
         () = stop => {

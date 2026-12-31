@@ -498,10 +498,7 @@ impl ObexAgent {
 
 /// Register the already-exported incoming agent with obexd.
 /// Call only when incoming transfers have been explicitly enabled by the operator.
-pub async fn register_agent(
-    connection: &zbus::Connection,
-    broker: &Arc<IncomingBroker>,
-) -> Result<()> {
+async fn register_agent(connection: &zbus::Connection, broker: &Arc<IncomingBroker>) -> Result<()> {
     let manager = zbus::Proxy::new(connection, BUS_NAME, OBJECT_PATH, AGENT_MANAGER_INTERFACE)
         .await
         .context("create OBEX agent-manager proxy")?;
@@ -515,10 +512,20 @@ pub async fn register_agent(
     Ok(())
 }
 
-/// Monitor obexd ownership and restore an explicitly enabled agent after restarts.
-pub fn monitor_agent_owner(connection: zbus::Connection, broker: Arc<IncomingBroker>) {
+/// Register the agent with obexd, monitor who that is, and restore the agent after restarts.
+/// The result ends when obexd has answered for the first time. Not waiting for it does not
+/// end the call: obexd would have the agent, and refuse it from then on.
+pub fn monitor_agent_owner(
+    connection: zbus::Connection,
+    broker: Arc<IncomingBroker>,
+) -> impl Future<Output = ()> {
+    let (answer, answered) = oneshot::channel::<()>();
     let watched = Arc::clone(&broker);
     watched.tasks.spawn("obex-agent-owner", async move {
+        if let Err(error) = register_agent(&connection, &broker).await {
+            tracing::warn!(error = %error, error_chain = %format!("{error:#}"), "incoming OBEX authorization is unavailable");
+        }
+        drop(answer);
         loop {
             let result = watch_agent_owner(&connection, &broker).await;
             broker.available.store(false, Ordering::Relaxed);
@@ -531,6 +538,9 @@ pub fn monitor_agent_owner(connection: zbus::Connection, broker: Arc<IncomingBro
             }
         }
     });
+    async {
+        let _ = answered.await;
+    }
 }
 
 async fn watch_agent_owner(

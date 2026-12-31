@@ -19,17 +19,25 @@ pub(crate) struct Stopping(Arc<watch::Sender<bool>>);
 impl Stopping {
     /// Does `work`, or as much of it as is done when the daemon stops.
     pub(crate) async fn unless<T>(&self, work: impl Future<Output = T>) -> Option<T> {
-        let mut stopping = self.0.subscribe();
         tokio::select! {
             biased;
-            _ = stopping.wait_for(|stopping| *stopping) => None,
+            () = self.begun() => None,
             done = work => Some(done),
         }
     }
 
+    pub(crate) fn begin(&self) {
+        self.0.send_replace(true);
+    }
+
+    /// Returns when the stop begins.
+    pub(crate) async fn begun(&self) {
+        let _ = self.0.subscribe().wait_for(|stopping| *stopping).await;
+    }
+
     /// Returns when all work has ended. More of it does not begin.
     pub(crate) async fn stop(&self) {
-        self.0.send_replace(true);
+        self.begin();
         self.0.closed().await;
     }
 }

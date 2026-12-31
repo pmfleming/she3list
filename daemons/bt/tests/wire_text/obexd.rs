@@ -54,11 +54,13 @@ impl Obexd {
     }
 }
 
-struct AgentManager;
+struct AgentManager(Desk);
 
 #[zbus::interface(name = "org.bluez.obex.AgentManager1")]
 impl AgentManager {
-    fn register_agent(&self, _path: OwnedObjectPath) {}
+    async fn register_agent(&self, _path: OwnedObjectPath) {
+        self.0.held.pass("RegisterAgent").await;
+    }
 }
 
 struct Session;
@@ -191,7 +193,7 @@ pub async fn serve(bus: zbus::connection::Builder<'_>, desk: &Desk) -> Connectio
         desk: desk.clone(),
     };
     bus.serve_at(ROOT, obexd)
-        .serve_at(ROOT, AgentManager)
+        .serve_at(ROOT, AgentManager(desk.clone()))
         .serve_at(SESSION, Session)
         .serve_at(SESSION, Push(desk.clone()))
         .serve_at(transfer(101), Transfer::new(2048, desk))

@@ -39,7 +39,8 @@ Rust Bluetooth policy and API daemon for Shelllist.
 
 Everything said on the socket and on D-Bus is a type in [`api/bt`](../../api/bt/src/lib.rs),
 which also says what a caller sees of a pairing, which events only D-Bus has, and how a message
-may change. `bt_daemon::run(config, stop)` is the whole daemon; `src/main.rs` is the program
+may change. `bt_daemon::run(config, stop)` is the whole daemon, and `stop` ends it at any time,
+also while it waits for the bus or for obexd to start; `src/main.rs` is the program
 around it, and `src/config.rs` says which folders it uses. Bugs that callers can see and that
 are left for now have a test each, whose name begins with `bug_`: `grep -rn "fn bug_"`.
 

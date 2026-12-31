@@ -22,6 +22,8 @@ use crate::{
     task::{Finishing, Stopping},
 };
 
+/// How long the start of the daemon waits for obexd to answer.
+const START_LIMIT: Duration = Duration::from_secs(5);
 /// How long the end of the daemon waits for obexd to end the transfers that still run.
 const STOP_LIMIT: Duration = Duration::from_secs(1);
 
@@ -77,10 +79,10 @@ impl ObexCoordinator {
             return;
         }
         self.incoming.set_connection(connection.clone());
-        if let Err(error) = obex::register_agent(&connection, &self.incoming).await {
-            tracing::warn!(error = %error, error_chain = %format!("{error:#}"), "incoming OBEX authorization is unavailable");
+        let answered = obex::monitor_agent_owner(connection, Arc::clone(&self.incoming));
+        if tokio::time::timeout(START_LIMIT, answered).await.is_err() {
+            tracing::warn!("obexd is slow to take the incoming OBEX agent; starting without it");
         }
-        obex::monitor_agent_owner(connection, Arc::clone(&self.incoming));
     }
 
     pub(super) async fn snapshot(&self) -> ObexCapabilities {

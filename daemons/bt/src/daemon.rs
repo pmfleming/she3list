@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
 use bt_api::{
@@ -33,6 +33,8 @@ use self::{
     subscription::{SharedAudio, SharedSnapshot},
 };
 
+/// How long the session bus may take to let the daemon in.
+const BUS_LIMIT: Duration = Duration::from_secs(10);
 /// The owner of the scans of a caller without a name. Both the bus and the socket give one.
 const NAMELESS: &str = "internal";
 
@@ -194,7 +196,23 @@ fn nameless() -> Refusal {
     )
 }
 
-/// Export the session service and run until `stop`.
+/// Claims the name, and with it the object that answers there.
+async fn connect(daemon: BluetoothDaemon) -> Result<zbus::Connection> {
+    let agent = daemon.obex.agent();
+    let connection = connection::Builder::session()
+        .name(BUS_NAME)
+        .serve_at(OBJECT_PATH, daemon)
+        .serve_at(obex::AGENT_PATH, agent)
+        .build();
+    tokio::time::timeout(BUS_LIMIT, connection)
+        .await
+        .context("the session bus does not answer")
+        .and_then(|connection| Ok(connection?))
+        .context("start bt-daemon D-Bus service")
+}
+
+/// Export the session service and run until `stop`, which also ends a start that still
+/// waits for others.
 /// Returns an error if service registration or monitor startup fails.
 async fn serve(
     backend: Arc<dyn BluetoothBackend>,
@@ -215,78 +233,77 @@ async fn serve(
     let (audio_snapshots, _) = watch::channel(Published::new(subscription::audio_loading()));
     let subscriptions = Arc::new(OwnedTaskRegistry::default());
     let tasks = Arc::new(shelllist_daemon_tokio::TaskGroup::default());
-    let connection = connection::Builder::session()
-        .name(BUS_NAME)
-        .serve_at(
-            OBJECT_PATH,
-            BluetoothDaemon {
-                boundary: shelllist_daemon_tokio::ServiceBoundary::new(API),
-                backend: Arc::clone(&backend),
-                pairing: Arc::clone(&pairing),
-                subscriptions: Arc::clone(&subscriptions),
-                scan_owner_watches: Arc::new(Mutex::new(HashSet::new())),
-                tasks: Arc::clone(&tasks),
-                operations: Arc::clone(&operations),
-                scans: scans.clone(),
-                snapshots: snapshots.clone(),
-                audio_snapshots: audio_snapshots.clone(),
-                obex: Arc::clone(&obex),
-                stopping: stopping.clone(),
-            },
-        )
-        .serve_at(obex::AGENT_PATH, obex.agent())
-        .build()
-        .await
-        .context("start bt-daemon D-Bus service")?;
+    let daemon = BluetoothDaemon {
+        boundary: shelllist_daemon_tokio::ServiceBoundary::new(API),
+        backend: Arc::clone(&backend),
+        pairing: Arc::clone(&pairing),
+        subscriptions: Arc::clone(&subscriptions),
+        scan_owner_watches: Arc::new(Mutex::new(HashSet::new())),
+        tasks: Arc::clone(&tasks),
+        operations: Arc::clone(&operations),
+        scans: scans.clone(),
+        snapshots: snapshots.clone(),
+        audio_snapshots: audio_snapshots.clone(),
+        obex: Arc::clone(&obex),
+        stopping: stopping.clone(),
+    };
+    let mut stop = std::pin::pin!(stop);
+    let connection = tokio::select! {
+        biased;
+        () = &mut stop => return Ok(()),
+        connection = connect(daemon) => connection?,
+    };
     // Only now, so that a start that fails does not leave its thread behind.
     let audio_monitor = audio::Monitor::start(audio_events)?;
-    // The daemon owns this connection even when the optional OBEX agent is disabled.
-    // Moving its last handle into activate() releases our bus name on that path.
-    obex.activate(connection.clone()).await;
 
-    // Claim the service name before probing BlueZ or PipeWire. Clients can
-    // connect immediately and observe a typed loading state while snapshots
-    // are populated in the background.
-    tasks.spawn("bluetooth-snapshots", async move {
-        Published::update(&snapshots, backend.snapshot().await.into());
-        while crate::task::next_change(&mut changes, std::time::Duration::from_millis(80)).await {
+    let ending = Stopping::default();
+    let mut works = std::pin::pin!(async {
+        // The daemon owns this connection even when the optional OBEX agent is disabled.
+        // Moving its last handle into activate() releases our bus name on that path.
+        let active = obex.activate(connection.clone());
+        if ending.unless(active).await.is_none() {
+            return Ok(());
+        }
+        // Claim the service name before probing BlueZ or PipeWire. Clients can
+        // connect immediately and observe a typed loading state while snapshots
+        // are populated in the background.
+        tasks.spawn("bluetooth-snapshots", async move {
             Published::update(&snapshots, backend.snapshot().await.into());
-        }
-    });
-    tasks.spawn("bluetooth-audio-snapshots", async move {
-        Published::update(&audio_snapshots, audio::snapshot(&pairing).await);
-        while crate::task::next_change(&mut audio_changes, std::time::Duration::from_millis(150))
-            .await
-        {
+            while crate::task::next_change(&mut changes, Duration::from_millis(80)).await {
+                Published::update(&snapshots, backend.snapshot().await.into());
+            }
+        });
+        tasks.spawn("bluetooth-audio-snapshots", async move {
             Published::update(&audio_snapshots, audio::snapshot(&pairing).await);
-        }
-    });
-    tracing::info!(
-        bus_name = BUS_NAME,
-        object_path = OBJECT_PATH,
-        "bt-daemon started"
-    );
-    let (socket_stop, stopped) = tokio::sync::oneshot::channel();
-    let mut socket_task = tokio::spawn(socket::listen(
-        connection.clone(),
-        config.runtime_dir.clone(),
-        async {
-            let _ = stopped.await;
-        },
-    ));
-    let (mut result, joined) = tokio::select! {
-        () = stop => (Ok(()), false),
-        result = &mut socket_task => (result.context("join Bluetooth socket listener").and_then(|result| result), true),
-    };
-    let _ = socket_stop.send(());
-    if !joined {
-        result = result.and(
-            socket_task
-                .await
-                .context("join Bluetooth socket shutdown")
-                .and_then(|result| result),
+            while crate::task::next_change(&mut audio_changes, Duration::from_millis(150)).await {
+                Published::update(&audio_snapshots, audio::snapshot(&pairing).await);
+            }
+        });
+        tracing::info!(
+            bus_name = BUS_NAME,
+            object_path = OBJECT_PATH,
+            "bt-daemon started"
         );
-    }
+        let runtime_dir = config.runtime_dir.clone();
+        tokio::spawn(socket::listen(
+            connection.clone(),
+            runtime_dir,
+            ending.clone(),
+        ))
+        .await
+        .context("join Bluetooth socket listener")
+        .and_then(|result| result)
+    });
+    let ended = tokio::select! {
+        biased;
+        () = stop => None,
+        ended = &mut works => Some(ended),
+    };
+    ending.begin();
+    let result = match ended {
+        Some(result) => result,
+        None => works.await,
+    };
     // First nobody can ask for more, and the calls that are still being answered end. They
     // get no answer, as when the process ends. Only then the rest: a call must not find one
     // half of the daemon without the other.

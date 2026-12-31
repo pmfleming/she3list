@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bt_api::{
     BUS_NAME, ClientMessage,
-    methods::{GetRequests, OperateDevice, Power, Scan, SendFile, UpdateAdapter},
+    methods::{GetObex, GetRequests, OperateDevice, Power, Scan, SendFile, UpdateAdapter},
     params::{
         AdapterChanges, AdapterUpdate, DeviceOperation, DeviceOperationParams, Param, ScanParams,
         SetPowered,
@@ -14,7 +14,10 @@ use bt_api::{
 };
 use bt_daemon::RadioSwitch;
 use serde_json::json;
-use tokio::time::{sleep, timeout};
+use tokio::{
+    sync::oneshot,
+    time::{sleep, timeout},
+};
 use zbus::fdo::RequestNameFlags;
 
 #[allow(dead_code)]
@@ -31,7 +34,7 @@ mod known_bugs;
 mod profiles;
 mod world;
 
-use world::{Daemon, SOON, alone, ask, end_of, run, tell, until};
+use world::{Daemon, Door, SOON, alone, alone_behind_a_door, ask, end_of, run, tell, until};
 
 #[test]
 fn the_library_runs_and_stops_without_the_binary() {
@@ -54,7 +57,7 @@ fn the_library_runs_and_stops_without_the_binary() {
                 world.nothing_is_left(&baseline).await;
                 assert!(world.holders().is_empty());
             }
-            // A stop from before the start is not lost.
+            // A stop from before the start is not lost, and there is no start then.
             let stopped = run(world.config.clone(), std::future::ready(()));
             end_of(stopped).await.unwrap();
             world.nothing_is_left(&baseline).await;
@@ -108,6 +111,77 @@ fn a_start_that_fails_leaves_nothing() {
         world.stranger.release_name(BUS_NAME).await.unwrap();
         Daemon::start(&world).await.stop().await;
         world.nothing_is_left(&baseline).await;
+    });
+}
+
+/// The session bus says nothing when the daemon stops.
+#[test]
+fn a_silent_bus_does_not_hold_up_a_stop() {
+    alone_behind_a_door("a_silent_bus_does_not_hold_up_a_stop", async |world| {
+        let baseline = world.baseline().await;
+        let mut door = Door::new(&world, false);
+        let (stop, stopped) = oneshot::channel::<()>();
+        let run = run(world.config.clone(), async {
+            let _ = stopped.await;
+        });
+        door.is_knocked_at().await;
+        stop.send(()).unwrap();
+        end_of(run).await.unwrap();
+        world.nothing_is_left(&baseline).await;
+    });
+}
+
+/// Nor does it keep the daemon waiting for ever.
+#[test]
+fn a_start_on_a_silent_bus_fails() {
+    alone_behind_a_door("a_start_on_a_silent_bus_fails", async |world| {
+        let baseline = world.baseline().await;
+        let _door = Door::new(&world, false);
+        let failed = run(world.config.clone(), std::future::pending());
+        let error = format!("{:#}", end_of(failed).await.unwrap_err());
+        assert!(error.contains("start bt-daemon D-Bus service"), "{error}");
+        world.nothing_is_left(&baseline).await;
+    });
+}
+
+/// The daemon offers to receive files, and obexd does not answer that when it stops.
+#[test]
+fn a_silent_obexd_does_not_hold_up_a_stop() {
+    alone("a_silent_obexd_does_not_hold_up_a_stop", async |world| {
+        let baseline = world.baseline().await;
+        world.desk.held.hold("RegisterAgent");
+        let (stop, stopped) = oneshot::channel::<()>();
+        let run = run(world.config.clone(), async {
+            let _ = stopped.await;
+        });
+        world.is_held("RegisterAgent").await;
+        stop.send(()).unwrap();
+        end_of(run).await.unwrap();
+        world.nothing_is_left(&baseline).await;
+    });
+}
+
+/// Nor does it keep everybody else waiting. It counts when it comes.
+#[test]
+fn a_silent_obexd_does_not_hold_up_the_start() {
+    alone("a_silent_obexd_does_not_hold_up_the_start", async |world| {
+        world.desk.held.hold("RegisterAgent");
+        let mut daemon = Daemon::start(&world).await;
+        let receives = async |caller: &mut _| {
+            let snapshot = ask::<GetObex>(caller, &json!({})).await.unwrap();
+            snapshot.incoming_authorization
+        };
+        assert!(!receives(&mut daemon.caller).await);
+        world.desk.held.release();
+        until("the registration", async || {
+            receives(&mut daemon.caller).await
+        })
+        .await;
+        // It was asked once: a second time obexd refuses.
+        let answered = world.desk.held.answered.lock().unwrap().clone();
+        let registered = answered.iter().filter(|it| *it == "RegisterAgent");
+        assert_eq!(registered.count(), 1);
+        daemon.stop().await;
     });
 }
 
