@@ -54,15 +54,18 @@ itself, one that is away refuses only what needs it, and each counts its opening
   the start or while the daemon runs, the store deletes it with its log and begins an empty
   one at once. What is measured meanwhile waits in memory for that moment, or is not
   recorded if it takes longer. `parts` on the socket says afterwards that this happened.
-* **For the history the daemon answers itself.** In three cases the store asks a person even
-  about such a file, because nothing shows that it is damaged, or because the disk is: the
-  engine fails on it every time, another version of the engine wrote it, or the new file is
-  damaged at once as well. The person would be asked about graphs that are worthless a day
-  later. So the daemon takes it that "if that is damaged the graphs begin empty" covers
-  these too: it chooses the empty start, the old file is deleted, and the journal has a
-  warning that says why. **In the first two cases a file is given up that may be sound.** On
-  a broken disk this happens every ten minutes at most, and the history is away in between.
-  It never does this for the preferences.
+* **For the history the daemon answers itself, after ten minutes.** In three cases the store
+  asks a person even about such a file, because nothing shows that it is damaged, or because
+  the disk is: the engine fails on it every time, the new file is damaged at once as well, or
+  another version of the engine wrote it. In the first two the person would be asked about
+  graphs that are worthless a day later. So the daemon takes it that "if that is damaged the
+  graphs begin empty" covers these: it chooses the empty start, the old file is deleted, and
+  the journal has a warning that says why. It answers only if the same question was open for
+  ten minutes. The store goes on trying in that time, and looks once more before it deletes
+  the file, so an error that passes costs a gap and not the history. **After that a file is
+  given up that may be sound.** On a broken disk this happens every ten minutes at most, and
+  the history is away in between. A file of another engine is
+  [left alone](#waiting-for-the-owner). The daemon never answers for the preferences.
 * **No transaction is about both.** If the daemon is killed between a write to one and a
   write to the other, one has it and the other has not. Nothing is wrong then: no row of
   one refers to the other, and what the history loses is what it always loses, the
@@ -187,6 +190,8 @@ the history has a gap there.
 | A damaged history, at the start and while running | `…::a_damaged_history_begins_empty_and_refuses_no_preference` |
 | A history that cannot be opened | `…::a_history_that_cannot_be_opened_is_named_and_refuses_no_preference` |
 | A question about the history is answered by the daemon, one about the preferences never | `…::the_daemon_answers_a_question_about_the_history_itself`, `…::the_daemon_never_answers_for_the_preferences` |
+| An error that passes | `…::a_history_that_passing_errors_kept_away_is_not_given_up` |
+| A history that another version of the engine wrote | `…::a_history_of_another_engine_is_away_and_stays` |
 | A disk that damages every file | `…::a_history_that_is_damaged_every_time_is_not_replaced_all_the_time` |
 | The two rates: no gap, no second point, the same sums | `history::rate_tests` |
 | Watching ends with the connection | `tests/session/socket.rs`: `the_usage_is_read_often_only_while_a_watcher_is_connected` |
@@ -210,6 +215,17 @@ the history has a gap there.
 | Preferences: a restart, a failed write, a row that cannot be read | `settings::store::tests` |
 | Stopping saves last | `service::shutdown_tests` |
 | The same with the real process and the socket | `tests/session/persistence.rs`: `a_damaged_database_is_asked_about_and_answered_over_the_socket`, `a_daemon_killed_during_a_write_loses_nothing_it_confirmed`, `a_second_daemon_ends_and_the_first_one_goes_on`, `a_damaged_history_begins_empty_and_the_preferences_stay`, `the_files_of_the_earlier_version_are_left_alone` |
+
+## Waiting for the owner
+
+**A history that another version of the engine wrote, and this one cannot read.** It can
+happen after an update. Perhaps nothing is wrong with the file, and going back to the
+earlier version brings it back. Until it is decided the daemon does nothing: the file stays,
+no usage is stored, and `parts` on the socket gives the reason with `retrying: false`. The
+preferences and everything else work. The other possibility is to give the file up as after
+ten minutes of errors: that costs the graphs of a day and the energy of a week. Until then,
+whoever wants graphs again stops the daemon, deletes `she3list.apphistory.db` with the files beside it
+whose names begin the same, and starts it.
 
 ## Decided by the owner (31 December 2026)
 

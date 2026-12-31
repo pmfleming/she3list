@@ -127,7 +127,8 @@ several seconds, and questions about the past wait for it.
 
 The store deletes it and begins an empty one, at the start and while the daemon runs.
 Nobody is asked, and the preferences, which are in another file, are not affected. In a few
-cases the store would ask a person; there the daemon answers itself, see
+cases the store would ask a person; there the daemon answers itself after ten minutes, or
+leaves the file alone if another version of the engine wrote it, see
 [the move](move-to-the-project-store.md#two-files).
 `applications.persistence` says in `parts` that it happened. The owner decided so on 31
 December 2026: "Stored, not in backups."

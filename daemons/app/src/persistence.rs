@@ -19,8 +19,10 @@ use store::{
 use tokio::sync::watch;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-/// Between two empty databases that nobody was asked about.
-const EMPTY_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
+/// How long a question about the usage stays open before the daemon answers it: most of
+/// what keeps the engine from a sound file passes in that time. It is also the least time
+/// between two empty databases.
+const EMPTY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 600 });
 
 /// What the person chose. A released migration is never edited: add another.
 fn preferences() -> Registration {
@@ -70,16 +72,29 @@ impl Databases {
 
     fn apart(first: Option<StoreConfig>, second: Option<StoreConfig>) -> Self {
         Self {
-            preferences: Storage::start(first, preferences()),
-            history: Storage::start(second, history()),
+            preferences: Storage::start(first, preferences(), Answers::Person),
+            history: Storage::start(second, history(), Answers::Daemon),
         }
     }
 }
 
+/// Who answers when the store asks what to do about a file that cannot be opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answers {
+    Person,
+    /// Nobody is bothered, see [`Storage::begin_empty_unasked`].
+    Daemon,
+}
+
+/// Whether the daemon may answer. Another engine wrote the file: perhaps nothing is wrong
+/// with it, and going back to that version brings it back.
+fn given_up(broken: &Broken) -> bool {
+    broken.problem != store::Problem::OtherEngine
+}
+
 /// Access to one of them.
 pub(crate) struct Storage {
-    /// Whether a person is asked about a file that cannot be opened.
-    asks: bool,
+    answers: Answers,
     store: Option<Store>,
     namespace: Option<Namespace>,
     /// How long each write took, for the measurements.
@@ -91,13 +106,16 @@ pub(crate) struct Storage {
 }
 
 impl Storage {
-    fn start(config: Option<StoreConfig>, registration: Registration) -> Arc<Self> {
+    fn start(
+        config: Option<StoreConfig>,
+        registration: Registration,
+        answers: Answers,
+    ) -> Arc<Self> {
         let name = registration.name;
-        let asks = registration.copies == Copies::Snapshots;
         let store = config.map(|config| Store::start(config, vec![registration]));
         let namespace = store.as_ref().map(|store| store.namespace(name));
         Arc::new(Self {
-            asks,
+            answers,
             namespace,
             store,
             #[cfg(test)]
@@ -198,24 +216,24 @@ impl Storage {
         };
         let broken = self.namespace.as_ref().and_then(Namespace::broken);
         let broken = broken.filter(|_| error.why == Why::Waiting(Waiting::Choice));
+        let person = self.answers == Answers::Person;
         Persistence {
-            state: if self.asks && broken.is_some() {
+            state: if person && broken.is_some() {
                 State::Broken
             } else {
                 State::Without
             },
             detail: match &broken {
                 // The store's text ends with what can be chosen.
-                Some(broken) if !self.asks => broken.detail.clone(),
+                Some(broken) if !person => broken.detail.clone(),
                 _ => reason(&error),
             },
             retrying: match (&broken, error.why) {
-                // The daemon answers itself, see [`Self::begin_empty_unasked`].
-                (Some(_), _) if !self.asks => true,
+                (Some(broken), _) if !person => given_up(broken),
                 (Some(broken), _) => broken.problem == store::Problem::Unclear,
                 (None, why) => matches!(why, Why::Waiting(_) | Why::Fenced),
             },
-            question: broken.as_ref().filter(|_| self.asks).map(ask),
+            question: broken.as_ref().filter(|_| person).map(ask),
             last_recovery,
             parts: Vec::new(),
         }
@@ -264,33 +282,40 @@ impl Storage {
         namespace.recover(answer.question, request).await
     }
 
-    /// Answer for the person, for data that is worthless after a few days: whatever is
-    /// wrong with the file, it is deleted and the database begins empty. The store does the
-    /// same by itself for damage, but asks if the engine cannot read a file that may be
-    /// sound, and if the new file is damaged as well. Never returns while there is a store.
+    /// Answer for the person, for data that is worthless after a few days: the file is
+    /// deleted and the database begins empty. The store does the same by itself for damage,
+    /// but asks if the engine fails on a file that may be sound, and if the new file is
+    /// damaged as well. Never returns while there is a store.
+    ///
+    /// Only a question that was open for [`EMPTY_AFTER`] is answered. The store goes on
+    /// trying meanwhile, and looks once more before it deletes anything: a file that can be
+    /// read again is kept. A file of another engine is never given up.
     pub(crate) async fn begin_empty_unasked(self: Arc<Self>) {
         let (Some(namespace), Some(mut changes)) = (&self.namespace, self.changes()) else {
             return;
         };
-        if self.asks {
+        if self.answers == Answers::Person {
             return;
         }
         loop {
             changes.borrow_and_update();
-            let Some(broken) = namespace.broken() else {
+            let Some(broken) = namespace.broken().filter(given_up) else {
                 if changes.changed().await.is_err() {
                     return;
                 }
                 continue;
             };
+            tokio::time::sleep(EMPTY_AFTER).await;
+            let open = namespace.broken();
+            if open.is_none_or(|open| open.found_ms != broken.found_ms) {
+                continue;
+            }
             let why = &broken.detail;
             tracing::warn!(%why, "a database is given up without a question and begins empty");
             let begun = namespace.recover(broken.found_ms, Request::StartEmpty);
             if let Err(error) = begun.await {
                 tracing::warn!(%error, "the database did not begin empty");
             }
-            // On a broken disk the next one is no better.
-            tokio::time::sleep(EMPTY_AGAIN).await;
         }
     }
 
@@ -433,7 +458,7 @@ pub(crate) mod testing {
 
         /// The one of the preferences.
         pub(crate) async fn preferences(directory: Arc<tempfile::TempDir>) -> Self {
-            let fixture = Self::of(preferences(), directory, Faults::default());
+            let fixture = Self::of(preferences(), Answers::Person, directory, Faults::default());
             fixture.ready().await;
             fixture
         }
@@ -446,31 +471,39 @@ pub(crate) mod testing {
         }
 
         pub(crate) fn with(directory: Arc<tempfile::TempDir>, faults: Faults) -> Self {
-            Self::of(history(), directory, faults)
+            Self::of(history(), Answers::Daemon, directory, faults)
         }
 
         fn of(
             registration: Registration,
+            answers: Answers,
             directory: Arc<tempfile::TempDir>,
             faults: Faults,
         ) -> Self {
             let config = config(directory.path()).with_faults(&faults);
-            Self::configured(config, registration, directory, faults)
+            Self::configured(config, registration, answers, directory, faults)
         }
 
         /// The history with settings of its own.
         pub(crate) fn history(config: StoreConfig, directory: Arc<tempfile::TempDir>) -> Self {
-            Self::configured(config, history(), directory, Faults::default())
+            Self::configured(
+                config,
+                history(),
+                Answers::Daemon,
+                directory,
+                Faults::default(),
+            )
         }
 
         fn configured(
             config: StoreConfig,
             registration: Registration,
+            answers: Answers,
             directory: Arc<tempfile::TempDir>,
             faults: Faults,
         ) -> Self {
             Self {
-                storage: Storage::start(Some(config), registration),
+                storage: Storage::start(Some(config), registration, answers),
                 faults,
                 directory,
             }
@@ -518,7 +551,7 @@ pub(crate) mod testing {
         /// For a service that has this one and not the other.
         pub(crate) fn databases(&self) -> Databases {
             let mut databases = Databases::start(None);
-            if self.storage.asks {
+            if self.storage.answers == Answers::Person {
                 databases.preferences = Arc::clone(&self.storage);
             } else {
                 databases.history = Arc::clone(&self.storage);

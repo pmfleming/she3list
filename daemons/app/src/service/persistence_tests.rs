@@ -827,3 +827,46 @@ async fn the_daemon_never_answers_for_the_preferences() {
     assert_eq!(now.question.unwrap().id, question.id);
     daemon.stop().await;
 }
+
+/// The engine fails when the file is first looked at, and once more when it is looked at
+/// for an answer. That says nothing about the file: the usage in it is kept.
+#[tokio::test]
+async fn a_history_that_passing_errors_kept_away_is_not_given_up() {
+    let history = Faults::default();
+    let directory = used(true).await;
+    // It looks three times before it believes a failure.
+    (0..6).for_each(|_| history.once(Fault::CheckPanics));
+    let daemon = Daemon::start_apart(directory, Faults::default(), &history).await;
+    daemon.until(State::Ready).await;
+    assert_eq!(daemon.points().await, Ok(1));
+    assert_eq!(daemon.service.persistence(), Persistence::ready(None));
+    daemon.stop().await;
+}
+
+/// Going back to the engine that wrote the file may bring it back, so it is not deleted.
+#[tokio::test]
+async fn a_history_of_another_engine_is_away_and_stays() {
+    let directory = used(true).await;
+    let main = directory.path().join("she3list.apphistory.db");
+    break_history(directory.path());
+    let engine = directory.path().join("she3list.apphistory.engine");
+    std::fs::write(engine, "version=0.7.0\n").unwrap();
+    let before = std::fs::read(&main).unwrap();
+    let daemon = Daemon::start_apart(directory, Faults::default(), &Faults::default()).await;
+    let mut told = daemon.service.subscribe_persistence();
+    let away = |now: &Persistence| {
+        now.state == State::Ready && now.parts.first().is_some_and(|it| !it.retrying)
+    };
+    let now = within(told.wait_for(away)).await.unwrap().clone();
+    assert!(now.question.is_none());
+    assert!(
+        now.parts[0].detail.contains("going back to that version"),
+        "{now:?}"
+    );
+    // Longer than any other question stays open here.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(daemon.service.persistence().parts, now.parts);
+    daemon.runs_without_a_history().await;
+    assert_eq!(std::fs::read(&main).unwrap(), before);
+    daemon.stop().await;
+}
