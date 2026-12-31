@@ -57,10 +57,12 @@ impl Daemon {
 /// requests are let go, and nothing is told any more.
 pub struct Line<N: 'static>(Rc<Inner<N>>);
 
+type Tell<N> = Box<dyn Fn(N, &mut App)>;
+
 struct Inner<N> {
     client: Client,
     cx: AsyncApp,
-    tell: Box<dyn Fn(N, &mut App)>,
+    tell: Tell<N>,
     /// What is under way.
     tasks: RefCell<HashMap<u64, Task<()>>>,
     last: Cell<u64>,
