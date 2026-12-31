@@ -409,8 +409,10 @@ mod tests {
         assert!(params.validated_identity().is_err());
         params.target = None;
         assert_eq!(params.validated_identity()?.ssid_bytes, b"Example");
-        params.key = Some("ssid-hex:zz".into());
-        assert!(params.validated_identity().is_err());
+        for malformed in ["zz", "4", "457", "4é5"] {
+            params.key = Some(format!("ssid-hex:{malformed}"));
+            assert!(params.validated_identity().is_err(), "{malformed}");
+        }
         params.key = None;
         assert!(params.validated_identity().is_err());
         for invalid in [

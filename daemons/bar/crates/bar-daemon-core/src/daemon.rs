@@ -182,6 +182,7 @@ pub(crate) async fn run_component(
     native: bar_native_api::NativeProviders,
 ) -> Result<()> {
     use crate::component::Component;
+    let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
     let (build, api, spawn): (Build, ApiFactory, Spawn) = match component {
         Component::Bar => (basic_services, ApiService::new, MonitorTasks::bar),
         Component::Power => (
@@ -213,10 +214,15 @@ pub(crate) async fn run_component(
             spawn,
         },
         native,
+        shutdown,
     )
     .await
 }
-async fn run(assembly: Assembly, native: bar_native_api::NativeProviders) -> Result<()> {
+async fn run(
+    assembly: Assembly,
+    native: bar_native_api::NativeProviders,
+    shutdown: shelllist_daemon_tokio::Shutdown,
+) -> Result<()> {
     let component = assembly.component;
     let mut state = StateStore::for_component(component);
     state.native = native;
@@ -231,11 +237,98 @@ async fn run(assembly: Assembly, native: bar_native_api::NativeProviders) -> Res
         .context("start bar-daemon D-Bus connection")?;
     // A private reservation serializes store startup without advertising readiness.
     reserve_startup(&connection, component, native_notifications).await?;
-    let Services {
+    let services = (assembly.build)(state.clone()).await?;
+    let engine = services.notification_engine.clone();
+    let activity = services.activity.clone();
+    let served = serve(
+        assembly,
+        state,
+        services,
+        connection,
+        native_notifications,
+        shutdown,
+    )
+    .await;
+    close_stores(served, engine, activity).await
+}
+
+/// Close every open store, however serving ended. The first error is returned.
+async fn close_stores(
+    served: Result<()>,
+    engine: Option<Arc<notifications::engine::NotificationEngine>>,
+    activity: Option<Arc<ActivityService>>,
+) -> Result<()> {
+    let mut result = served;
+    if let Some(engine) = engine {
+        result = result.and(
+            engine
+                .shutdown()
+                .await
+                .context("drain notification store on shutdown"),
+        );
+    }
+    if let Some(activity) = activity {
+        result = result.and(
+            activity
+                .shutdown()
+                .await
+                .context("drain agenda store on shutdown"),
+        );
+    }
+    result
+}
+
+/// Export the interfaces and claim the names, which is the readiness boundary:
+/// the stores and every interface exist before a client can find them.
+async fn publish(
+    connection: &zbus::Connection,
+    component: crate::component::Component,
+    native_notifications: bool,
+    daemon: BarDaemon,
+    engine: Option<Arc<notifications::engine::NotificationEngine>>,
+    notifications: &Arc<notifications::service::NotificationService>,
+) -> Result<()> {
+    connection
+        .object_server()
+        .at(OBJECT_PATH, daemon)
+        .await
+        .context("export bar-daemon interface")?;
+    if let Some(engine) = engine {
+        connection
+            .object_server()
+            .at(
+                notifications::server::OBJECT_PATH,
+                notifications::server::NotificationServer::new(engine),
+            )
+            .await
+            .context("export notification server interface")?;
+    }
+    if component == crate::component::Component::Notifications {
+        connection
+            .object_server()
+            .at(
+                OBJECT_PATH,
+                notifications::service::InternalNotifications(Arc::clone(notifications)),
+            )
+            .await?;
+    }
+    claim_names(connection, component, native_notifications).await
+}
+
+/// Serve clients until a stop signal or a failure. The caller closes the stores.
+async fn serve(
+    assembly: Assembly,
+    state: StateStore,
+    Services {
         activity,
         notification_engine,
         notification_service,
-    } = (assembly.build)(state.clone()).await?;
+    }: Services,
+    connection: zbus::Connection,
+    native_notifications: bool,
+    shutdown: shelllist_daemon_tokio::Shutdown,
+) -> Result<()> {
+    let component = assembly.component;
     let media = MediaService::default();
     let brightness = crate::brightness::BrightnessService::new(state.clone());
     let api = (assembly.api)(
@@ -247,38 +340,17 @@ async fn run(assembly: Assembly, native: bar_native_api::NativeProviders) -> Res
     );
     let daemon = BarDaemon::new(api.serving(component), state.clone());
     let subscriptions = Arc::clone(&daemon.subscriptions);
-    connection
-        .object_server()
-        .at(OBJECT_PATH, daemon)
-        .await
-        .context("export bar-daemon interface")?;
-    if let Some(engine) = notification_engine.as_ref() {
-        connection
-            .object_server()
-            .at(
-                notifications::server::OBJECT_PATH,
-                notifications::server::NotificationServer::new(Arc::clone(engine)),
-            )
-            .await
-            .context("export notification server interface")?;
-    }
-    if component == crate::component::Component::Notifications {
-        connection
-            .object_server()
-            .at(
-                OBJECT_PATH,
-                notifications::service::InternalNotifications(Arc::clone(&notification_service)),
-            )
-            .await?;
-    }
-    // Public names are the readiness boundary: stores and every interface exist.
-    if let Err(error) = claim_names(&connection, component, native_notifications).await {
-        if let Some(engine) = &notification_engine {
-            let _ = engine.shutdown().await;
-        }
-        if let Some(activity) = &activity {
-            let _ = activity.shutdown().await;
-        }
+    if let Err(error) = publish(
+        &connection,
+        component,
+        native_notifications,
+        daemon,
+        notification_engine,
+        &notification_service,
+    )
+    .await
+    {
+        subscriptions.shutdown().await;
         return Err(error);
     }
     let tasks = (assembly.spawn)(tasks::Inputs {
@@ -300,7 +372,7 @@ async fn run(assembly: Assembly, native: bar_native_api::NativeProviders) -> Res
         let _ = stopped.await;
     }));
     let (mut result, joined) = tokio::select! {
-        result = shelllist_daemon_tokio::wait_for_shutdown() => (result, false),
+        () = shutdown.wait() => (Ok(()), false),
         error = tasks.failure() => (Err(error), false),
         error = state.compositor_failure(), if component.owns_stream(crate::protocol::stream::WORKSPACES) => (Err(error), false),
         result = &mut listener => (result.context("join bar socket listener").and_then(|r| r), true),
@@ -316,21 +388,54 @@ async fn run(assembly: Assembly, native: bar_native_api::NativeProviders) -> Res
     }
     subscriptions.shutdown().await;
     tasks.shutdown().await;
-    if let Some(engine) = notification_engine {
-        result = result.and(
-            engine
-                .shutdown()
-                .await
-                .context("drain notification store on shutdown"),
-        );
-    }
-    if let Some(activity) = activity {
-        result = result.and(
-            activity
-                .shutdown()
-                .await
-                .context("drain agenda store on shutdown"),
-        );
-    }
     result
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_start_and_a_failed_store_still_close_every_store() {
+        for engine_fails in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let history = root.path().join("history.db");
+            let todos = root.path().join("activity/todos.json");
+            let open_activity = || {
+                ActivityService::with_paths(
+                    StateStore::default(),
+                    root.path().join("config.json"),
+                    todos.clone(),
+                )
+            };
+            let open_engine = || {
+                notifications::engine::NotificationEngine::persistent(
+                    StateStore::default(),
+                    history.clone(),
+                )
+            };
+            let engine = open_engine().await.unwrap();
+            let activity = open_activity().await;
+            if engine_fails {
+                // Its worker has ended, so the next request to it fails.
+                engine.shutdown().await.unwrap();
+            }
+            let served = match engine_fails {
+                true => Ok(()),
+                false => Err(anyhow::anyhow!("export refused")),
+            };
+            let error = close_stores(served, Some(engine.clone()), Some(activity.clone()))
+                .await
+                .unwrap_err();
+            let expected = match engine_fails {
+                true => "drain notification store on shutdown",
+                false => "export refused",
+            };
+            assert_eq!(error.to_string(), expected);
+            // Both owner locks are free while the old handles still exist.
+            open_engine().await.unwrap().shutdown().await.unwrap();
+            let lock = std::fs::File::open(root.path().join("activity/agenda/agenda.db.lock"));
+            lock.unwrap().try_lock().unwrap();
+        }
+    }
 }

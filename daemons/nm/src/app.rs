@@ -21,12 +21,17 @@ async fn run_inner() -> Result<()> {
         direct,
         command,
     } = Cli::parse();
+    // Before the log database opens, which is the first start-up work.
+    let shutdown = matches!(command, Command::Daemon)
+        .then(shelllist_daemon_tokio::Shutdown::register)
+        .transpose()?;
     let _log_guard = logging::init(verbose, log_file, matches!(command, Command::Daemon))?;
 
-    match command {
-        Command::Client => return crate::client::run().await,
-        Command::Daemon => return crate::daemon::run_daemon().await,
-        _ => {}
+    if let Some(shutdown) = shutdown {
+        return crate::daemon::run_daemon(shutdown).await;
+    }
+    if matches!(command, Command::Client) {
+        return crate::client::run().await;
     }
 
     run_blocking(move || {

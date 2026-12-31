@@ -291,7 +291,11 @@ impl BluetoothDaemon {
 
 /// Export the session service and run until shutdown is requested.
 /// Returns an error if service registration or monitor startup fails.
-pub async fn run(backend: Arc<dyn BluetoothBackend>, pairing: Arc<PairingBroker>) -> Result<()> {
+pub async fn run(
+    backend: Arc<dyn BluetoothBackend>,
+    pairing: Arc<PairingBroker>,
+    shutdown: shelllist_daemon_tokio::Shutdown,
+) -> Result<()> {
     let mut changes = backend.subscribe_changes();
     let (snapshots, _) = watch::channel(Published::new(SharedSnapshot::Loading));
 
@@ -360,7 +364,7 @@ pub async fn run(backend: Arc<dyn BluetoothBackend>, pairing: Arc<PairingBroker>
         let _ = stopped.await;
     }));
     let (mut result, joined) = tokio::select! {
-        result = shelllist_daemon_tokio::wait_for_shutdown() => (result, false),
+        () = shutdown.wait() => (Ok(()), false),
         result = &mut socket_task => (result.context("join Bluetooth socket listener").and_then(|result| result), true),
     };
     let _ = socket_stop.send(());

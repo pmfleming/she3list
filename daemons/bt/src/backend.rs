@@ -146,10 +146,10 @@ macro_rules! operation_enum {
             }
         }
 
-        impl TryFrom<&str> for $name {
-            type Error = BackendError;
+        impl std::str::FromStr for $name {
+            type Err = BackendError;
 
-            fn try_from(value: &str) -> Result<Self, Self::Error> {
+            fn from_str(value: &str) -> Result<Self, Self::Err> {
                 match value {
                     $($value => Ok(Self::$variant),)+
                     _ => Err(BackendError::new(
@@ -157,6 +157,14 @@ macro_rules! operation_enum {
                         format!("unsupported Bluetooth {} operation: {value}", $target),
                     )),
                 }
+            }
+        }
+
+        impl TryFrom<&str> for $name {
+            type Error = BackendError;
+
+            fn try_from(value: &str) -> Result<Self, Self::Error> {
+                value.parse()
             }
         }
 
@@ -236,4 +244,29 @@ pub trait BluetoothBackend: Send + Sync {
         params: &Value,
         progress: OperationProgress,
     ) -> Result<Snapshot>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AdapterOperation, BackendErrorKind, DeviceOperation};
+
+    #[test]
+    fn operations_convert_the_same_way_by_parsing_and_by_try_from() {
+        for name in AdapterOperation::VALUES {
+            let operation = AdapterOperation::try_from(*name).unwrap();
+            assert_eq!(operation.as_str(), *name);
+            assert_eq!(name.parse::<AdapterOperation>().unwrap(), operation);
+        }
+        for name in DeviceOperation::VALUES {
+            let operation = DeviceOperation::try_from(*name).unwrap();
+            assert_eq!(operation.as_str(), *name);
+            assert_eq!(name.parse::<DeviceOperation>().unwrap(), operation);
+        }
+        let error = AdapterOperation::try_from("Set-Alias").unwrap_err();
+        assert_eq!(error.kind, BackendErrorKind::InvalidInput);
+        assert_eq!(
+            error.to_string(),
+            "unsupported Bluetooth adapter operation: Set-Alias"
+        );
+    }
 }

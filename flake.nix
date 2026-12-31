@@ -168,6 +168,7 @@
 
       devShells.${system} =
         let
+          basePkgs = pkgs;
           shell =
             {
               pkgs,
@@ -184,7 +185,6 @@
                     brightnessctl
                     cargo-audit
                     cargo-deny
-                    cargo-llvm-cov
                     cargo-machete
                     cargo-mutants
                     cargo-shear
@@ -192,7 +192,6 @@
                     dbus
                     gawk
                     git
-                    heaptrack
                     jq
                     just
                     llvmPackages.libclang
@@ -204,11 +203,17 @@
                     systemd
                     util-linux
                   ])
+                  ++ [
+                    (basePkgs.callPackage ./framework/nix/cargo-llvm-cov.nix { })
+                    # Its window links PipeWire through Qt. Built against the audio
+                    # stack of `bt`, it would compile all of Qt WebEngine.
+                    basePkgs.heaptrack
+                  ]
                   ++ extraPackages;
                 LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
                 BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.stdenv.cc.libc.dev}/include";
-                LLVM_COV = "${pkgs.llvmPackages.llvm}/bin/llvm-cov";
-                LLVM_PROFDATA = "${pkgs.llvmPackages.llvm}/bin/llvm-profdata";
+                LLVM_COV = "${(toolchainFor pkgs).coverageTools}/llvm-cov";
+                LLVM_PROFDATA = "${(toolchainFor pkgs).coverageTools}/llvm-profdata";
                 HYPRIDLE_TEST_BIN = lib.getExe' packages.bar-managedHypridle "hypridle";
                 LOCATION_GEOCLUE_AGENT = "${packages.bar-locationGeoclue}/libexec/geoclue-2.0/demos/agent";
                 RUST_BACKTRACE = "1";

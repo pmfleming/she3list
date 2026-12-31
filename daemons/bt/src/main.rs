@@ -66,12 +66,13 @@ async fn run() -> Result<()> {
     tracing::info!(command = ?cli.command, "bt-daemon command started");
     match cli.command {
         Command::Daemon => {
+            let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
             let recovering = RecoveringBackend::load_default()?;
             let identities = recovering.identity_registry();
             let pairing = PairingBroker::new(Arc::clone(&identities));
             recovering.start_recovery(Arc::clone(&pairing));
             let backend: Arc<dyn BluetoothBackend> = recovering;
-            let result = daemon::run(backend, pairing).await;
+            let result = daemon::run(backend, pairing, shutdown).await;
             identities.flush().await?;
             result
         }

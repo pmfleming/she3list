@@ -243,13 +243,14 @@ impl Helper {
 
 /// Run the system service. Deployment supplies its capabilities and bus policy.
 pub async fn run() -> anyhow::Result<()> {
+    let shutdown = shelllist_daemon_tokio::Shutdown::register()?;
     let connection = zbus::connection::Builder::system()
         .name(BUS)
         .serve_at(PATH, Helper::new(Arc::new(SystemBackend)))
         .build()
         .await?;
     tracing::info!("read-only Bluetooth RSSI helper ready");
-    shelllist_daemon_tokio::wait_for_shutdown().await?;
+    shutdown.wait().await;
     connection.close().await?;
     Ok(())
 }

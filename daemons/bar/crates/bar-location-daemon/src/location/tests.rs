@@ -725,9 +725,16 @@ async fn ip_failure_retries_and_persisted_cooldown_does_not_block_later_geoclue_
     assert!(a.schedule.ready(Instant::now() + Duration::from_secs(30)));
     assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
     backend.limited.store(true, Ordering::SeqCst);
+    // The cooldown is kept in wall time, which the paused clock does not hold
+    // still: compare with the times around the check, however long it took.
+    let (before, began) = (wall_time(), Instant::now());
     check(&mut a, &backend).await;
-    assert!(a.storage.load().unwrap().ip_not_before >= wall_time() + 7199.0);
-    assert!(!a.schedule.ready(Instant::now() + Duration::from_secs(7198)));
+    let cooldown = a.storage.load().unwrap().ip_not_before;
+    assert!((before + 7200.0..=wall_time() + 7200.0).contains(&cooldown));
+    // The retry waits for the rest of the cooldown, less what passed since.
+    let passed = Duration::from_secs_f64((wall_time() - before).max(0.0));
+    let retry = a.schedule.due.unwrap() - began;
+    assert!(retry >= Duration::from_secs(7200) - passed);
     let calls = backend.geo_calls.load(Ordering::SeqCst);
     run_for(&mut a, &backend, 600, Control::default()).await;
     assert_eq!(backend.geo_calls.load(Ordering::SeqCst), calls);

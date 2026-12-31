@@ -20,6 +20,7 @@ let
       ./test_support
       ./config
       ./data
+      ./tests/startup_signal.rs
     ];
     # Cargo reads .cargo/config.toml from the directory it is started in, which
     # here is the workspace root, so the serial test setting is repeated.

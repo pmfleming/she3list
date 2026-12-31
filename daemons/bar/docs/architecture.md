@@ -97,6 +97,8 @@ changes and device switches are not overwritten from a stale UI cache.
 A failed operation drops the connection. The next request reconnects, but the
 failed adjustment/toggle is never replayed because it may already have applied.
 The independent monitor remains responsible for changes originating elsewhere.
+When its server goes away it tries again every second, and publishes a fresh
+state as soon as it is connected.
 
 `cargo test --lib private_pipewire_control -- --ignored --nocapture` launches an
 isolated PipeWire server with virtual sink/source devices to check repeated

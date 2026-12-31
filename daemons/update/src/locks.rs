@@ -107,12 +107,17 @@ impl Lock {
 
 /// The last name in an attribute path before `marker`, e.g. `pkgs.tuigreet`.
 fn subject(source: &str, end: usize) -> Option<&str> {
-    let start = source[..end]
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || "_.'-".contains(c)))
-        .map_or(0, |i| i + 1);
-    let path = source[start..end].trim_end_matches('.');
+    let path = source[..end]
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || "_.'-".contains(c)))
+        .next()?
+        .trim_end_matches('.');
     let name = path.rsplit('.').next()?;
     (!name.is_empty() && name.chars().next()?.is_ascii_alphabetic()).then_some(name)
+}
+
+/// At most `max` bytes from the start, without cutting a character in two.
+fn capped(text: &str, max: usize) -> &str {
+    &text[..text.floor_char_boundary(max)]
 }
 
 fn line(source: &str, at: usize) -> usize {
@@ -131,8 +136,8 @@ pub fn scan_source(file: &str, source: &str) -> Vec<Lock> {
         let Some(name) = subject(source, at).filter(|_| !commented(source, at)) else {
             continue;
         };
-        let window = &source[at..(at + 600).min(source.len())];
-        let window = &window[..window.find("});").map_or(window.len(), |end| end)];
+        let window = capped(&source[at..], 600);
+        let window = &window[..window.find("});").unwrap_or(window.len())];
         let (kind, detail) = if window.contains("patches") {
             ("local-patch", "Patch applied on top of its package set")
         } else {
@@ -149,7 +154,7 @@ pub fn scan_source(file: &str, source: &str) -> Vec<Lock> {
             continue;
         }
         let rest = &source[at + "callPackage (".len()..];
-        let expression = &rest[..rest.find(')').unwrap_or(rest.len()).min(400)];
+        let expression = capped(&rest[..rest.find(')').unwrap_or(rest.len())], 400);
         let Some((set, path)) = expression.split_once('+') else {
             continue;
         };
@@ -253,7 +258,7 @@ pub fn report(config: &Config, policies: &[Policy], tools: &[ToolState]) -> Resu
             ..Lock::new(
                 &input.name,
                 "pinned-commit",
-                format!("{}, fixed in flake.nix", &revision[..7.min(revision.len())]),
+                format!("{}, fixed in flake.nix", capped(revision, 7)),
             )
         });
     }
@@ -308,6 +313,40 @@ pkgs.callPackage (nixpkgsDisplay + "/pkgs/development/libraries/mesa") {
                 ("mesa-libclc".into(), "custom-build".into(), 8),
             ]
         );
+    }
+
+    #[test]
+    fn scan_reads_names_after_separators_of_more_than_one_byte() {
+        for separator in ["\u{a0}", "»", "→", "🧊"] {
+            let source = format!("x ={separator}pkgs.tuigreet.overrideAttrs (o: {{ }});");
+            let found = scan_source("a.nix", &source);
+            assert_eq!(found.len(), 1, "{separator:?}");
+            assert_eq!(found[0].name, "tuigreet", "{separator:?}");
+        }
+    }
+
+    #[test]
+    fn scan_accepts_characters_that_straddle_its_size_caps() {
+        for wide in ["é", "→", "🧊"] {
+            // Every way the cap can fall on, inside or next to the character.
+            for start in 595..=601 {
+                let head = ".overrideAttrs (o: { patches = [ ]; # ";
+                let padding = "x".repeat(start - head.len());
+                let found = scan_source("a.nix", &format!("p.tuigreet{head}{padding}{wide}\n}});"));
+                assert_eq!(found.len(), 1, "{wide} at {start}");
+                assert_eq!(found[0].kind, "local-patch", "{wide} at {start}");
+            }
+            for start in 395..=401 {
+                let head = "set + \"/pkgs/";
+                let padding = "x".repeat(start - head.len());
+                let found = scan_source(
+                    "a.nix",
+                    &format!("callPackage ({head}{padding}{wide}\") {{ }}"),
+                );
+                assert_eq!(found.len(), 1, "{wide} at {start}");
+                assert_eq!(found[0].detail, "Recipe from set", "{wide} at {start}");
+            }
+        }
     }
 
     #[test]
