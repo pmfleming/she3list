@@ -41,6 +41,11 @@ use proc_macro::TokenStream;
 ///   crate's directory that holds it.
 /// - `tier`: `T0` baseline, `T1` tested, `T2` model-tested, `T3`
 ///   bounded-checked, `T4` proved, or `D` design.
+/// - `definitions`, optional: a Lean file below the crate's directory with
+///   definitions that the statement uses.
+///
+/// At T4 the statement is one Lean proposition about the function as Charon and
+/// Aeneas translate it.
 ///
 /// Stable Rust does not allow attribute macros on `mod name;`. For a module in
 /// its own file, use [`module_contract!`] inside that file.

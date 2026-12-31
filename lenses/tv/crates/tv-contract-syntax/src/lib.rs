@@ -9,7 +9,7 @@ use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{Error, Ident, LitStr, Token};
-use tv_policy::{Category, TestKind, Tier, fields};
+use tv_policy::{Category, TestKind, Tier, fields, lean};
 
 /// Where the formal statement is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +26,9 @@ pub struct Contract {
     pub promise: String,
     pub statement: StatementSource,
     pub tier: Tier,
+    /// A Lean file below the crate's directory with definitions that the
+    /// statement uses. Its content is part of what a person signs.
+    pub definitions: Option<String>,
 }
 
 /// The checked fields of a `#[verifies(...)]` mark on a test.
@@ -37,7 +40,7 @@ pub struct Verifies {
 }
 
 const CONTRACT_FIELDS: &str = "a contract has the fields `id`, `promise`, `statement` (or \
-     `statement_file`) and `tier`";
+     `statement_file`) and `tier`, and may have `definitions`";
 const TIERS: &str = "`tier` must be T0 (baseline), T1 (tested), T2 (model-tested), \
      T3 (bounded-checked), T4 (proved) or D (design)";
 
@@ -76,7 +79,8 @@ fn comma(input: ParseStream) -> syn::Result<()> {
 
 impl Parse for Contract {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let (mut id, mut promise, mut inline, mut file, mut tier) = (None, None, None, None, None);
+        let (mut id, mut promise, mut inline, mut file) = (None, None, None, None);
+        let (mut tier, mut definitions) = (None, None);
         while !input.is_empty() {
             let key = input.call(Ident::parse_any)?;
             input.parse::<Token![=]>()?;
@@ -85,6 +89,7 @@ impl Parse for Contract {
                 "promise" => set(&mut promise, &key, input.parse::<LitStr>()?)?,
                 "statement" => set(&mut inline, &key, input.parse::<LitStr>()?)?,
                 "statement_file" => set(&mut file, &key, input.parse::<LitStr>()?)?,
+                "definitions" => set(&mut definitions, &key, input.parse::<LitStr>()?)?,
                 "tier" => {
                     let value = input
                         .parse::<Ident>()
@@ -129,13 +134,21 @@ impl Parse for Contract {
             );
         }
         if let Some(path) = &file {
-            errors.check(path.span(), fields::check_statement_file(&path.value()));
+            errors.check(path.span(), fields::check_file(&path.value()));
             if inline.is_some() {
                 let message = "give either `statement` or `statement_file`, not both";
                 errors.push(Error::new(path.span(), message));
             }
         }
+        if let Some(path) = &definitions {
+            errors.check(path.span(), fields::check_file(&path.value()));
+        }
         let parsed_tier = tier.as_ref().and_then(|t| t.to_string().parse().ok());
+        if let (Some(statement), Some(Tier::T4)) = (&inline, parsed_tier)
+            && let Err(message) = lean::check_statement(&statement.value())
+        {
+            errors.push(Error::new(statement.span(), message));
+        }
         if let (Some(tier), None) = (&tier, parsed_tier) {
             errors.push(Error::new(tier.span(), TIERS));
         }
@@ -153,6 +166,7 @@ impl Parse for Contract {
                 promise: promise.value(),
                 statement,
                 tier,
+                definitions: definitions.map(|path| path.value()),
             }),
             _ => Err(Error::new(Span::call_site(), CONTRACT_FIELDS)),
         }
@@ -350,6 +364,16 @@ mod tests {
                 "not both",
             ),
             ("statement =", "statement_file =", "relative path"),
+            (
+                "tier = T4",
+                "tier = T4, definitions = \"../a.lean\"",
+                "relative path",
+            ),
+            (
+                "valid (next s)",
+                "valid (next s) := by simp",
+                "one proposition",
+            ),
         ] {
             let args = GOOD.replace(from, to);
             // An absolute path for the last case.
@@ -359,6 +383,16 @@ mod tests {
             assert!(message.contains(expected), "{args}\n{message}");
         }
         assert_eq!(error("").lines().count(), 4, "all four fields are reported");
+    }
+
+    #[test]
+    fn definitions_are_optional() {
+        let args = format!("{GOOD}, definitions = \"specs/focus.lean\"");
+        let contract: Contract = syn::parse2(tokens(&args)).expect("contract");
+        assert_eq!(contract.definitions.as_deref(), Some("specs/focus.lean"));
+        // Only a proof needs a statement in Lean.
+        let args = GOOD.replace("T4", "T1").replace("valid (next s)", "a := b");
+        assert!(syn::parse2::<Contract>(tokens(&args)).is_ok());
     }
 
     #[test]
