@@ -81,6 +81,8 @@ pub struct RowData {
     pub gone: bool,
     /// Signs before the right end that say what else it is.
     pub marks: Vec<Sign>,
+    /// A sign before those, in amber: it is not as it could be.
+    pub warns: Option<Sign>,
     /// A light at the corner of the tile.
     pub lamp: Option<Tone>,
     /// Whether it is picked, while several rows are being picked.
@@ -114,6 +116,7 @@ impl RowData {
             blocked: false,
             gone: false,
             marks: Vec::new(),
+            warns: None,
             lamp: None,
             tick: None,
             fact: Fact::None,
@@ -477,8 +480,9 @@ impl RenderOnce for Row {
                             .child(note.text_color(ink).child(data.note))
                     }),
             )
-            .children((!data.marks.is_empty()).then(|| {
+            .children((!data.marks.is_empty() || data.warns.is_some()).then(|| {
                 let marks = data.marks.into_iter();
+                let warns = data.warns.map(|name| sign(name, px(22.), colours.warn));
                 let ink = if filled {
                     colours.on_chosen
                 } else {
@@ -488,6 +492,7 @@ impl RenderOnce for Row {
                     .flex()
                     .flex_none()
                     .gap(space::SMALL)
+                    .children(warns)
                     .children(marks.map(|name| sign(name, px(22.), ink)))
             }))
             .children(fact)
