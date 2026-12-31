@@ -1,6 +1,6 @@
-# daemon-framework
+# The daemons' framework
 
-Shared Rust infrastructure for Shelllist's five domain daemons: `app-daemon`, `bar-daemon`, `bt-daemon`, `clip-daemon` and `nm-daemon`.
+Shared Rust infrastructure for the seven daemons in `daemons/`: `app`, `bar`, `bt`, `clip`, `nm`, `storage` and `update`.
 
 ## Workspace and boundaries
 
@@ -33,7 +33,7 @@ cargo test --locked -p shelllist-daemon-core -p shelllist-daemon-tokio \
 nix build .#checks.x86_64-linux.framework
 ```
 
-`framework/tools/local-build` still snapshots the graph of local flakes that a host configuration or the QML shell pulls in. It bootstraps through Cargo and requires Git and Nix; the packaged command needs neither Cargo nor Python. It captures tracked edits once, excludes ignored build products and resolves only a disposable lock. Register new files with `git add` or `git add -N`.
+`framework/tools/local-build` still snapshots the graph of local flakes that a host configuration or the QML shell pulls in. It bootstraps through Cargo and requires Git and Nix; the packaged command needs neither Cargo nor Python. It captures tracked edits once, excludes ignored build products and resolves only a disposable lock. Register new files with `git add` or `git add -N`. Here `../shelllist` is a checkout of the older QML shell beside this repository:
 
 ```sh
 framework/tools/local-build check ../shelllist --keep-going
@@ -53,7 +53,7 @@ Transport tests require `dbus-daemon`, supplied by the development and check env
 
 ## Nix outputs and caching
 
-The flake exposes `localBuild`, `protocolBindings`, workspace checks and development shells for `x86_64-linux` only, primarily modern Intel/AMD PCs. Binaries retain the portable x86-64 baseline; no host-native or vendor-specific CPU tuning is introduced. ARM is outside the product support/test matrix. Crane shares compiled dependencies across framework tools/tests. Filtered daemon sources exclude deployment tooling and the local-build crate. Packages expose `rebuildCache` for bounded deployment GC roots; `localBuild.unwrappedProgram` lets integration fixtures intercept Nix without changing production tool resolution.
+The root flake exposes `localBuild`, `protocolBindings`, workspace checks and development shells for `x86_64-linux` only, primarily modern Intel/AMD PCs. Binaries retain the portable x86-64 baseline; no host-native or vendor-specific CPU tuning is introduced. ARM is outside the product support/test matrix. Crane shares compiled dependencies across framework tools/tests. Filtered daemon sources exclude deployment tooling and the local-build crate. Packages expose `rebuildCache` for bounded deployment GC roots; `localBuild.unwrappedProgram` lets integration fixtures intercept Nix without changing production tool resolution.
 
 Pipe a daemon registry JSON document into:
 

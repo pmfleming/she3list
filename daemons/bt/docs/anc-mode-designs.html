@@ -28,7 +28,7 @@
 <div class="feedback" role="status" aria-live="polite" hidden></div>
 </div>
 </div></div>
-<div class="toolbar"><button id="toggle">Close tray</button><button id="compare" aria-pressed="false">Show unchanged screenshot</button><button id="reset">Reset demo</button><label>Response <select id="response"><option value="success">Success</option><option value="failure">Failure</option></select></label></div>
+<div class="toolbar"><button id="toggle">Close tray</button><button id="compare" aria-pressed="false">Hide the design</button><button id="reset">Reset demo</button><label>Response <select id="response"><option value="success">Success</option><option value="failure">Failure</option></select></label></div>
 <p class="caption">Shown open for review. Close it, then click the original Ambient icon or press Alt+C to reopen. Only the noise-control interactions are live.</p>
 </div><aside>
 <div class="delta"><h3>Mouse entry</h3><p>Click the existing noise-control image or label. The tray covers the battery images and current-mode artwork while you choose.</p></div>
@@ -51,11 +51,11 @@
 <li>On selection, close the tray and restore the battery row immediately. Keep the previous mode artwork until the provider confirms the change. Prevent duplicate requests while pending.</li>
 <li>On failure, preserve reported state and show an explanation. Reopen with the same icon or Alt+C for an explicit retry.</li>
 <li>On disconnect, device/tab change or loss of capability, close any unsubmitted chooser. Do not reopen it for a late response. Already submitted commands are not undone by dismissal.</li>
-<li>The prototype shows shortcut badges continuously because the supplied screenshot already shows D/R/F. Production uses Shelllist’s existing hint timing.</li>
+<li>The prototype shows shortcut badges continuously because the screenshot it was drawn over showed D/R/F. Production uses Shelllist’s existing hint timing.</li>
 </ul></section>
 </div>
 
-<footer><strong>Design prototype, not a QML implementation.</strong> The original screenshot remains a single unchanged background. All additions are absolutely positioned overlays. Assets are from Shelllist’s existing noise-control artwork. The overlay surface approximates the screenshot’s translucent palette. Responses are simulated; no Bluetooth access. Keep <code>anc-mode-designs-assets/</code> beside this file. If your browser intercepts Alt+C, click the C secondary button to try the identical route.</footer>
+<footer><strong>Design prototype, not a QML implementation.</strong> The screenshot it was drawn over is not kept; a plain ground stands in for it. All additions are absolutely positioned overlays. Assets are from Shelllist’s existing noise-control artwork. The overlay surface approximates that screenshot’s translucent palette. Responses are simulated; no Bluetooth access. Keep <code>anc-mode-designs-assets/</code> beside this file. If your browser intercepts Alt+C, click the C secondary button to try the identical route.</footer>
 <noscript><p>Enable JavaScript to populate the tray and try the interactions.</p></noscript>
 </main>
 <script>
@@ -75,7 +75,7 @@ function render(){
  const image=$('.mode-image'),mode=modes.find(m=>m.id===active);image.hidden=active==='transparent';image.querySelector('img').src=asset+mode.file;image.querySelector('.mode-label').textContent=mode.name;
  for(const b of options){const current=b.dataset.mode===active;b.classList.toggle('active',current);b.classList.toggle('candidate',open&&b.dataset.mode===candidate);b.setAttribute('aria-checked',String(current));b.querySelector('small').textContent=current?'✓ Active':'';}
  $('#toggle').textContent=open?'Close tray':'Open tray';$('#toggle').disabled=pending||comparing;
- $('#compare').textContent=comparing?'Return to design':'Show unchanged screenshot';$('#compare').setAttribute('aria-pressed',String(comparing));
+ $('#compare').textContent=comparing?'Return to design':'Hide the design';$('#compare').setAttribute('aria-pressed',String(comparing));
 }
 function focusCandidate(){options.find(b=>b.dataset.mode===candidate).focus({preventScroll:true});}
 function show(origin){
