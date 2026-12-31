@@ -84,25 +84,28 @@ async fn serve_agent(
     export_agent.await?;
     log_daemon_started();
     tokio::select! {
-        result = listen_until(connection, runtime.config(), stop) => result,
+        result = listen_until(connection, runtime, stop) => result,
         never = crate::daemon_secret::watch_network_manager(Arc::clone(runtime)) => match never {},
     }
 }
 
 async fn listen_until(
     connection: &zbus::Connection,
-    config: &Config,
+    runtime: &DaemonRuntime,
     stop: impl Future<Output = ()>,
 ) -> Result<()> {
-    let runtime_dir = config.runtime_dir.clone();
+    let runtime_dir = runtime.config().runtime_dir.clone();
+    let system = runtime.network_manager_connection();
     let (socket_stop, stopped) = tokio::sync::oneshot::channel();
     let mut socket_task = tokio::spawn(socket::listen(connection.clone(), runtime_dir, async {
         let _ = stopped.await;
     }));
     let ended = tokio::select! {
         () = stop => Ok(()),
-        // A connection does not come back by itself. The next start makes a new one.
+        // A connection does not come back by itself. The next start makes a new one; without
+        // that to the system bus this daemon would go on without a NetworkManager.
         () = connection.closed() => Err(anyhow!("the connection to the session bus is lost")),
+        () = system.inner().closed() => Err(anyhow!("the connection to the system bus is lost")),
         result = &mut socket_task => {
             return result.context("join NM socket listener").and_then(|result| result);
         }

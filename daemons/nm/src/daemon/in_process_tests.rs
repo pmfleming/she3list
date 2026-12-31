@@ -83,6 +83,7 @@ async fn start_ask_stop(config: Config) -> Result<()> {
 #[derive(Clone, Copy, Debug)]
 enum End {
     SessionBus,
+    SystemBus,
     Panic,
     Stop,
 }
@@ -97,6 +98,21 @@ fn nothing_of_one_run_is_left_for_the_next() -> Result<()> {
                 run_and_end(end).with_context(|| format!("{end:?}"))?;
             }
             Ok(())
+        },
+    )
+}
+
+/// It would go on without a NetworkManager, and nobody would start it again.
+#[test]
+fn the_daemon_ends_when_its_system_bus_is_lost() -> Result<()> {
+    isolated_with_buses(
+        concat!(
+            module_path!(),
+            "::the_daemon_ends_when_its_system_bus_is_lost"
+        ),
+        || {
+            run_and_end(End::SystemBus)?;
+            run_and_end(End::Stop)
         },
     )
 }
@@ -122,6 +138,10 @@ fn run_and_end(end: End) -> Result<()> {
         End::SessionBus => {
             drop(session);
             Some("the connection to the session bus is lost")
+        }
+        End::SystemBus => {
+            drop(system);
+            Some("the connection to the system bus is lost")
         }
         End::Panic | End::Stop => {
             stop.send(()).ok().context("the daemon does not listen")?;
