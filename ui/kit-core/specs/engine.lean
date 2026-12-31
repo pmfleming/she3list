@@ -111,6 +111,18 @@ def FoldsAway (e : core.engine.Engine) : Prop :=
   core.engine.focus.Engine.first_row e ≠ ok none ∧ e.view.has_page = true ∧ e.shut = false ∧
     (e.view.shape = .Open ∨ e.view.shape = .Narrow)
 
+/-- From `e` to `e'` nothing changed but what every key changes: the clock, what the pointer is on, a held
+Alt, the pause for a second Enter, and what the engine keeps only while it works. The two parts that change
+when a page is folded, `shut` and `memory`, are left out here: who uses this says what became of them. -/
+def OnlyAKey (e e' : core.engine.Engine) : Prop :=
+  e' = { e with
+    now := e'.now, pointed := e'.pointed, alt_since := e'.alt_since, calm_until := e'.calm_until,
+    just_left := e'.just_left, search_before := e'.search_before, todo := e'.todo, after := e'.after, out := e'.out,
+    shut := e'.shut, memory := e'.memory }
+
+/-- The same memory, but it says whether the page is folded away. -/
+def WithShut (m : core.memory.Memory) (shut : Bool) : core.memory.Memory := { m with shut := some shut }
+
 /-- `c` is an open edit that is kept behind something: a question, the settings or the log. -/
 def SetAside (e : core.engine.Engine) (c : core.memory.Carried) : Prop :=
   e.in_hand = some c ∨ (∃ b, e.behind = some b ∧ b.open = some c) ∨ e.memory.settings.open = some c ∨

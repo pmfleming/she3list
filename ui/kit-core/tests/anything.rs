@@ -921,7 +921,8 @@ fn the_user_keeps_the_marker_in_sight() {
 
 // ---- Escape ----
 
-/// Escape in the list folds an open page away, or else is the shell's.
+/// Escape in the list folds an open page away, or else is the shell's. What
+/// waits, the search and what the bar says stay as they are.
 #[test]
 fn escape_in_the_list_always_leads_out() {
     let tried = std::sync::atomic::AtomicU64::new(0);
@@ -947,7 +948,20 @@ fn escape_in_the_list_always_leads_out() {
                 "Escape was used for nothing",
             )?;
         }
-        so(handled.last() == Some(&Handled::ToShell), "Escape stays")
+        so(handled.last() == Some(&Handled::ToShell), "Escape stays")?;
+        let mut memory = before.memory().clone();
+        if handled.len() == 2 {
+            memory.shut = Some(true);
+        }
+        so(
+            *e.memory() == memory
+                && e.covered() == before.covered()
+                && e.carried() == before.carried()
+                && e.search() == before.search()
+                && e.message() == before.message()
+                && e.held_back() == before.held_back(),
+            "Escape changed a waiting draft, the search or the bar's message",
+        )
     });
     assert!(tried.into_inner() > 1000);
 }

@@ -238,14 +238,16 @@ module_contract! {
 
 module_contract! {
     id = "kit.focus.escape",
-    promise = "Escape in the list leads one step outwards: it folds an open page away, and if there is none to fold the shell gets it and closes the panel. Nothing else happens. This is for a list that no question, settings or log lies over, and where no command is marked for Escape.",
+    promise = "Escape in the list leads one step outwards: it folds an open page away, and if there is none to fold the shell gets it and closes the panel. Nothing else changes: the waiting drafts, the search and the bar's message stay as they are, and only what every key ends is over, such as the bar's words about what the pointer is on. This is for a list that no question, settings or log lies over, and where no command is marked for Escape.",
     statement = r#"
         ∀ (e e' : core.engine.Engine) (now : Std.U64) (press : core.input.Press) (o : core.engine.Outcome), Rest e →
           e.focus = .List → ¬ Covered e → (∀ c ∈ e.view.commands.val, c.on_esc = false) →
             press.key = .Escape → press.alt = false → press.ctrl = false →
               core.engine.Engine.handle e now (.Key press) = ok (o, e') →
                 o.effects.val = [] ∧ o.awaits = .Nothing ∧ e'.state = e.state ∧ e'.view = e.view ∧ e'.focus = .List ∧
-                  e'.selected = e.selected ∧ (FoldsAway e → o.handled = .Used ∧ e'.shut = true) ∧ (¬ FoldsAway e → o.handled = .ToShell ∧ e'.shut = e.shut)
+                  e'.selected = e.selected ∧ OnlyAKey e e' ∧
+                  (FoldsAway e → o.handled = .Used ∧ e'.shut = true ∧ e'.memory = WithShut e.memory true) ∧
+                  (¬ FoldsAway e → o.handled = .ToShell ∧ e'.shut = e.shut ∧ e'.memory = e.memory)
     "#,
     definitions = "specs/engine.lean",
     tier = T4,
