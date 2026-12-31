@@ -18,7 +18,7 @@ use battery_core::idle::{Hand, MOST, Pair, STEPS, moved, pair, span, total};
 use battery_core::levels::{Line, levels_fit, reserve_fits};
 use battery_core::model::{ANSWER_MS, GONE_MS, Kind, Model, Page, Row, SHOW_MS, WORK_MS, kind};
 use battery_core::news::Turn;
-use battery_core::past::{Range, Spot, ago_of, span_of};
+use battery_core::past::{GAP, Range, Spot, ago_of, span_of};
 use battery_core::seam::*;
 use battery_core::show::{Bottom, Failure, Wish, Word, health};
 use battery_core::used::{Sums, sum};
@@ -32,6 +32,8 @@ enum Event {
     /// The daemon does what one of the last requests asked, and tells it.
     Does(u32),
     Answer(u32, Reply),
+    /// It says that it is at the way of sleeping that was asked for, or at none.
+    At(bool),
     /// It answers the oldest thing that waits, as it should.
     Serves(Used),
     Past(u32, Vec<Point>),
@@ -104,19 +106,23 @@ fn some_pack(id: u32) -> impl Strategy<Value = Pack> {
         some(some_limits()),
         (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()),
         proptest::option::weighted(0.1, one(&[Phase::Draining, Phase::Charging])),
+        some(0..3_000u32),
     )
-        .prop_map(move |(energy, full, new, limits, flags, calibrates)| Pack {
-            energy,
-            full,
-            new,
-            limits,
-            once: flags.0 && flags.1,
-            paused: flags.0 && flags.2,
-            may_pause: flags.1 || flags.3,
-            may_calibrate: flags.2 || flags.3,
-            calibrates,
-            ..pack(id)
-        })
+        .prop_map(
+            move |(energy, full, new, limits, flags, calibrates, cycles)| Pack {
+                energy,
+                full,
+                new,
+                cycles,
+                limits,
+                once: flags.0 && flags.1,
+                paused: flags.0 && flags.2,
+                may_pause: flags.1 || flags.3,
+                may_calibrate: flags.2 || flags.3,
+                calibrates,
+                ..pack(id)
+            },
+        )
 }
 
 fn some_level() -> impl Strategy<Value = Level> {
@@ -176,14 +182,25 @@ fn some_battery() -> impl Strategy<Value = Battery> {
 }
 
 fn some_told() -> impl Strategy<Value = Told> {
+    let tune = || some(any::<bool>());
+    let tunes =
+        (tune(), tune(), tune(), tune()).prop_map(|(adaptive, trickle, screen, graphics)| Tunes {
+            adaptive,
+            trickle,
+            screen,
+            graphics,
+        });
+    let causes = one(&[Cause::Hot, Cause::Lap, Cause::Other]);
     let some_modes = (
         some_mode(),
         some_mode(),
         any::<bool>(),
         proptest::bool::weighted(0.2),
         proptest::option::weighted(0.2, some_mode()),
+        proptest::option::weighted(0.2, causes),
+        tunes,
     )
-        .prop_map(|(on, picked, follows, stuck, held)| Modes {
+        .prop_map(|(on, picked, follows, stuck, held, limited, tunes)| Modes {
             on,
             picked,
             follows,
@@ -192,7 +209,8 @@ fn some_told() -> impl Strategy<Value = Told> {
                 app: text("Lantern"),
                 mode,
             }),
-            ..modes()
+            limited,
+            tunes,
         });
     let can = || one(&[Can::Yes, Can::Yes, Can::Asks, Can::No]);
     let some_sleep = (
@@ -280,14 +298,25 @@ fn some_past() -> impl Strategy<Value = Vec<Point>> {
 }
 
 fn some_order() -> impl Strategy<Value = Vec<Point>> {
+    let flow = prop_oneof![
+        30 => -90_000..90_000i64,
+        1 => one(&[i64::MIN, -1_000_001, -1_000_000, 1_000_000, 1_000_001, i64::MAX]),
+    ];
     let point = (
         1..90i64,
         0..104u32,
-        some(-90_000..90_000i64),
+        some(flow),
         proptest::bool::weighted(0.85),
-        0..600i64,
+        prop_oneof![6 => 0..600i64, 1 => 0..15_000i64],
     );
-    (proptest::collection::vec(point, 0..60), 0..3_000i64).prop_map(|(points, end)| {
+    // One in four goes on for longer than the seven days, by its time in use.
+    let slow = prop_oneof![3 => Just(1i64), 1 => Just(10i64)];
+    let points = (proptest::collection::vec(point, 0..60), slow).prop_map(|(mut all, slow)| {
+        all.iter_mut().for_each(|it| it.0 *= slow);
+        all
+    });
+    let end = prop_oneof![4 => 0..3_000i64, 1 => 0..15_000i64];
+    (points, end).prop_map(|(points, end)| {
         let mut at = START - end * MINUTE;
         let mut used = 9_000 * HOUR;
         let mut all: Vec<Point> = Vec::new();
@@ -331,11 +360,12 @@ fn some_wish() -> impl Strategy<Value = Wish> {
         full: true,
     });
     let reserve = (any::<bool>(), 0..25u32, 0..400u32);
-    let idle = (some_span(), some_span(), some_lid()).prop_map(|(battery, plugged, lid)| Idle {
+    let idle = (any::<bool>(), some_span(), some_span(), some_lid());
+    let idle = idle.prop_map(|(same, battery, plugged, lid)| Idle {
+        same,
         battery,
         plugged,
         lid,
-        ..idle()
     });
     let tune = one(&[Tune::Adaptive, Tune::Trickle, Tune::Screen, Tune::Graphics]);
     let plain = one(&[
@@ -385,6 +415,7 @@ fn event() -> impl Strategy<Value = Event> {
         6 => (0..4u32).prop_map(Event::Does),
         1 => Just(Event::News(News::Down)),
         4 => (0..4u32, one(&replies)).prop_map(|(n, reply)| Event::Answer(n, reply)),
+        3 => any::<bool>().prop_map(Event::At),
         6 => some_used().prop_map(Event::Serves),
         3 => (0..4u32, some_past()).prop_map(|(n, points)| Event::Past(n, points)),
         2 => (0..4u32, some_used()).prop_map(|(n, used)| Event::Used(n, used)),
@@ -394,7 +425,8 @@ fn event() -> impl Strategy<Value = Event> {
         2 => (any::<bool>(), one(&hands)).prop_map(|(plugged, hand)| Event::Handle(plugged, hand)),
         2 => Just(Event::Moment),
         1 => Just(Event::App),
-        3 => (0..900u32).prop_map(Event::Drag),
+        2 => (0..900u32).prop_map(Event::Drag),
+        1 => (0..12_000u32).prop_map(Event::Drag),
         1 => (0..80usize).prop_map(Event::Point),
         1 => Just(Event::PutBack),
         1 => Just(Event::LetGo),
@@ -410,9 +442,51 @@ fn event() -> impl Strategy<Value = Event> {
     ]
 }
 
+/// Things that seldom come one after the other by themselves, close to each other.
+fn some_story() -> impl Strategy<Value = Vec<Event>> {
+    let down = || Event::News(News::Down);
+    let maybe = |event: Event| any::<bool>().prop_map(move |is| is.then(|| event.clone()));
+    // A way of sleeping is asked for, begun, answered and over, in this order or without
+    // one of them, and the daemon is away in between.
+    let rest = (
+        some_rest(),
+        maybe(Event::At(true)),
+        maybe(Event::Answer(0, Reply::Done)),
+        maybe(down()),
+        maybe(Event::At(true)),
+    );
+    let rest = rest.prop_map(|(rest, begins, answer, down, still)| {
+        let all = [
+            Some(Event::Wish(Wish::Rest(rest))),
+            begins,
+            answer,
+            down,
+            still,
+        ];
+        let all = all.into_iter().flatten();
+        all.chain([Event::At(false)]).collect()
+    });
+    // A number is typed for one line, and then another line, or the same, is moved.
+    let lines = [Line::Stop, Line::Resume, Line::Low, Line::Critical];
+    let digits = proptest::collection::vec((0..10u32).prop_map(Key::Digit), 1..4);
+    let moves = proptest::collection::vec(one(&[Key::Up, Key::Up, Key::Down]), 1..4);
+    let typed =
+        (one(&lines), digits, any::<bool>(), moves).prop_map(|(line, digits, other, moves)| {
+            let other = other.then_some(Key::Left);
+            let keys = digits.into_iter().chain(other).chain(moves);
+            let keys = keys.map(|key| Event::Key(key, true));
+            [Event::Line(line)].into_iter().chain(keys).collect()
+        });
+    prop_oneof![rest, typed]
+}
+
 fn events() -> impl Strategy<Value = Vec<(u64, Event)>> {
     let wait = prop_oneof![3 => 0..900u64, 2 => 900..70_000u64, 1 => Just(400_000u64)];
-    proptest::collection::vec((wait, event()), 1..60)
+    let one = (wait, event()).prop_map(|it| vec![it]);
+    let story = (0..300u64, some_story())
+        .prop_map(|(wait, all)| all.into_iter().map(|it| (wait, it)).collect());
+    let parts = prop_oneof![14 => one, 1 => story];
+    proptest::collection::vec(parts, 1..60).prop_map(|all| all.concat())
 }
 
 /// Everything that was told last, as a daemon would tell it again.
@@ -440,6 +514,15 @@ fn run(m: &mut Model, now: Now, event: &Event) -> Turn {
             if let Some(errand) = m.errands.iter().find(|e| e.ask.number == ask) {
                 done(&mut told, &errand.ask.want);
             }
+            return m.hear(now, News::Told(told));
+        }
+        Event::At(begins) => {
+            let mut told = as_told(m);
+            let rest = m.errand(Kind::Rest).map(|it| it.ask.want);
+            told.sleep.doing = match rest {
+                Some(Want::Rest(rest)) if *begins => Some(rest),
+                _ => None,
+            };
             return m.hear(now, News::Told(told));
         }
         Event::Answer(n, reply) => return m.hear(now, answer(back(m, *n), *reply)),
@@ -505,7 +588,7 @@ fn run(m: &mut Model, now: Now, event: &Event) -> Turn {
         }
         _ => {}
     }
-    let turn = m.pass(now);
+    let mut turn = m.pass(now);
     match event {
         Event::Key(key, big) => {
             m.key(*key, *big);
@@ -526,7 +609,12 @@ fn run(m: &mut Model, now: Now, event: &Event) -> Turn {
         Event::LetGo => m.let_go(),
         Event::Pack(id) => m.show_pack(PackId(*id)),
         Event::Range(range) => m.look_back(*range),
-        Event::Since(period) => m.since(*period),
+        Event::Since(period) => {
+            // This gives no turn itself.
+            m.since(*period);
+            let next = m.pass(now);
+            turn.asks.extend(next.asks);
+        }
         Event::Open(_) => m.shut(),
         _ => {}
     }
@@ -579,6 +667,7 @@ fn times_are_true(m: &Model) -> Result<(), TestCaseError> {
     }
     // battery.past.window, battery.past.off
     let spots = m.spots();
+    spots_are_all(m, &spots)?;
     let width = m.width();
     prop_assert!((HOUR..=span_of(m.range)).contains(&width));
     prop_assert!(
@@ -642,6 +731,31 @@ fn times_are_true(m: &Model) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// `battery.past.window`: of what is known, all that is inside is there, and nothing else.
+fn spots_are_all(m: &Model, spots: &[Spot]) -> Result<(), TestCaseError> {
+    let (Some(battery), Some(past)) = (&m.battery, &m.past) else {
+        prop_assert!(spots.is_empty());
+        return Ok(());
+    };
+    let present = if m.is_old() { battery.read } else { m.now.utc };
+    let Some(last) = past.iter().rfind(|it| it.at <= present) else {
+        prop_assert!(spots.is_empty());
+        return Ok(());
+    };
+    // The time in use goes on after the last point, but not for ever.
+    let on = |from: i64, to: i64| (to - from).clamp(0, GAP);
+    let used = last.used + on(last.at, present) + on(present, m.now.utc);
+    let inside = |it: &&Point| it.at < present && used - it.used <= span_of(m.range);
+    let wanted: Vec<i64> = past.iter().filter(inside).map(|it| it.at).collect();
+    let shown = spots.iter().filter_map(|spot| match spot {
+        Spot::Point { at, .. } => Some(*at),
+        _ => None,
+    });
+    let shown: Vec<i64> = shown.collect();
+    prop_assert_eq!(shown.split_last(), Some((&present, &wanted[..])));
+    Ok(())
+}
+
 /// What must be true when these points were told: `battery.past.window`.
 fn past_is_true(m: &Model, told: &[Point]) -> Result<(), TestCaseError> {
     let past = m.past.as_ref().unwrap();
@@ -657,12 +771,16 @@ fn past_is_true(m: &Model, told: &[Point]) -> Result<(), TestCaseError> {
             told.iter().filter(|it| it.at <= m.now.utc).count()
         );
     }
-    let known = |all: &[Point], at| all.iter().find(|it| it.at == at).and_then(|it| it.flow);
     for point in past {
-        // battery.known.none
-        prop_assert!(point.flow.is_none() || known(told, point.at) == point.flow);
+        // battery.known.none, battery.known.absurd
+        let told = told.iter().find(|it| it.at == point.at).unwrap();
+        prop_assert_eq!(point.flow, told.flow.filter(can_flow));
     }
     Ok(())
+}
+
+fn can_flow(flow: &i64) -> bool {
+    (-1_000_000..=1_000_000).contains(flow)
 }
 
 /// What must be true when this was told: `battery.known.none`, `battery.known.absurd`.
@@ -673,8 +791,8 @@ fn nothing_is_made_up(m: &Model, told: &Told) -> Result<(), TestCaseError> {
     prop_assert_eq!(&m.modes, &told.modes);
     prop_assert_eq!(m.mode_on().is_some(), told.modes.is_some());
     let reserve = told.sleep.reserve.filter(reserve_fits);
-    prop_assert!(busy(Kind::Reserve) || m.reserve() == reserve);
-    if reserve.is_none() && !busy(Kind::Reserve) {
+    prop_assert!(busy(Kind::Reserve) && reserve.is_some() || m.reserve() == reserve);
+    if reserve.is_none() {
         let cannot = told.sleep.hibernate == Can::No;
         prop_assert_eq!(
             m.reserve_guard(),
@@ -692,8 +810,7 @@ fn nothing_is_made_up(m: &Model, told: &Told) -> Result<(), TestCaseError> {
         prop_assert!(m.limits().is_none() && m.spots().is_empty() && m.bars().is_empty());
         return Ok(());
     };
-    let can = |flow: &i64| (-1_000_000..=1_000_000).contains(flow);
-    prop_assert_eq!(is.flow, was.flow.filter(can));
+    prop_assert_eq!(is.flow, was.flow.filter(can_flow));
     prop_assert!(is.read <= m.now.utc);
     if !matches!(was.outlook, Outlook::Ends { .. }) {
         prop_assert!(m.end().is_none() && m.left().is_none() && m.ahead().is_empty());
@@ -722,6 +839,10 @@ fn is_consistent(m: &Model) -> Result<(), TestCaseError> {
                 .iter()
                 .all(|b| kind(&a.ask.want) != kind(&b.ask.want))
         );
+        // battery.ask.truth: it was answered, so only that keeps it here.
+        if let (Want::Rest(rest), true, None) = (a.ask.want, a.said, m.gone) {
+            prop_assert_eq!(m.resting(), Some(rest));
+        }
         // battery.ask.end
         match a.until {
             Some(until) => {
@@ -776,14 +897,54 @@ fn is_consistent(m: &Model) -> Result<(), TestCaseError> {
     if let (Some(Draft::App(place)), Sums::Known(sum)) = (m.draft, m.sums()) {
         prop_assert!(place < sum.lines.len());
     }
-    // battery.clock.quiet
-    let mut later = m.clone();
-    let turn = later.pass(m.now);
-    prop_assert!(turn.says.is_none());
-    prop_assert!(later.due().is_none_or(|due| due > m.now.ms));
-    let mut again = later.clone();
+    // battery.ask.offered: what cannot be set is not in the hand.
+    if let Some(Draft::Level(draft)) = m.draft
+        && draft.line == Line::Hibernate
+    {
+        prop_assert!(m.reserve().is_some() && !m.cannot_hibernate());
+    }
+    is_quiet(m)
+}
+
+/// `battery.clock.quiet`: nothing is due at the time of the call, and nothing before the
+/// time that is named.
+fn is_quiet(m: &Model) -> Result<(), TestCaseError> {
+    let mut again = m.clone();
     let turn = again.pass(m.now);
-    prop_assert!(turn.asks.is_empty() && again == later);
+    prop_assert!(turn.says.is_none() && turn.asks.is_empty(), "due: {turn:?}");
+    prop_assert!(again == *m, "something was still to be done");
+    let Some(due) = m.due() else {
+        return Ok(());
+    };
+    let wait = due - 1 - m.now.ms;
+    let turn = again.pass(Now {
+        ms: due - 1,
+        utc: m.now.utc + wait as i64,
+        ..m.now
+    });
+    prop_assert!(
+        turn.says.is_none() && turn.asks.is_empty(),
+        "early: {turn:?}"
+    );
+    prop_assert!(again.errands == m.errands);
+    // The oldest point may leave the window meanwhile, which is seen with the next minute.
+    let same =
+        |a: &Draft, b: &Draft| a == b || matches!((a, b), (Draft::Moment(_), Draft::Moment(_)));
+    let drafts = (&again.draft, &m.draft);
+    prop_assert!(drafts.0 == drafts.1 || matches!(drafts, (Some(a), Some(b)) if same(a, b)));
+    prop_assert!(again.counts() == m.counts() && again.gone == m.gone);
+    Ok(())
+}
+
+/// What a step or a pull leads to can be, but for how the two limits stand to each other.
+fn is_in_reach(m: &Model) -> Result<(), TestCaseError> {
+    if let Some(Draft::Limits(draft)) = m.draft {
+        if draft.stops {
+            prop_assert!(draft.stop.is_some_and(|it| it <= 100), "{draft:?}");
+        } else {
+            prop_assert!(draft.resume.is_some_and(|it| it < 100), "{draft:?}");
+        }
+    }
     Ok(())
 }
 
@@ -857,6 +1018,7 @@ proptest! {
             let now = after(ms);
             let now = Now { ms: now.ms - begun, utc: now.utc + set, ..now };
             let mut before = m.clone();
+            let answered = m.errand(Kind::Rest).is_some_and(|it| it.said);
             let turn = run(&mut m, now, event);
             is_consistent(&m).map_err(|e| {
                 TestCaseError::fail(format!("after {event:?}: {e}"))
@@ -923,7 +1085,7 @@ proptest! {
             // battery.ask.truth
             if let Some(Word::Done(want)) = turn.says {
                 prop_assert!(matches!(event, Event::News(_) | Event::Does(_)
-                    | Event::Answer(..) | Event::Serves(_)));
+                    | Event::At(_) | Event::Answer(..) | Event::Serves(_)));
                 prop_assert!(!m.is_busy(kind(&want)));
                 // Of these no message tells what became of them.
                 let answered = matches!(event, Event::Answer(_, Reply::Done) | Event::Serves(_))
@@ -931,6 +1093,20 @@ proptest! {
                 if let Want::Rest(rest) = want {
                     let doing = m.sleep.as_ref().and_then(|it| it.doing);
                     prop_assert!(answered && doing != Some(rest));
+                }
+            }
+            if let Some(Word::Failed(Want::Rest(_), true)) = turn.says {
+                prop_assert!(!answered, "it had answered");
+            }
+            if matches!(event, Event::Key(Key::Up | Key::Down, _) | Event::Drag(_)) {
+                is_in_reach(&m)?;
+            }
+            // battery.limits.pack
+            for ask in &turn.asks {
+                if let Want::Protect(id, _) | Want::Limits(id, ..) | Want::Once(id)
+                    | Want::Pause(id, _) | Want::Calibrate(id, true) = ask.want {
+                    let again = matches!(event, Event::Wish(Wish::Again));
+                    prop_assert!(again || id == m.pack, "{id:?}, and {:?} is shown", m.pack);
                 }
             }
             // battery.draft.leaves

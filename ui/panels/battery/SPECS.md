@@ -387,7 +387,7 @@ in `ui/kit/src` without a window; those marked V in `src/tests.rs`, in one.
 | `battery.count.still` | The countdown never goes up. | P |
 | `battery.count.daemon` | The panel never hibernates because a countdown has ended. | P |
 | `battery.mode.wait` | While the levels wait, no page says that they switch the mode. | |
-| `battery.clock.quiet` | After any call nothing is due any more at that time. | P |
+| `battery.clock.quiet` | After any call that is told the time nothing is due any more at that time, and nothing before the time that the panel names. | P |
 | `battery.clock.back` | A clock that is set, back or forward, breaks nothing. | P |
 | `battery.down.moment` | A daemon that is back within a second was never missed: what it told stays, and nothing is asked in between. | P |
 | `battery.down.quiet` | While the daemon does not answer nothing is asked but to read again. | P |

@@ -423,6 +423,12 @@ impl Desk {
                 if panel.open != open {
                     wrong.push(format!("open is {open:?}, the panel has {:?}", panel.open));
                 }
+                let rests = panel
+                    .voice()
+                    .at_rest(Row::Rest(Rest::Hibernate), Sheet::First);
+                if rests.contains("low battery: not known") && model.battery.is_none() {
+                    wrong.push("a level is missed without a battery".into());
+                }
                 let edits = engine.edit().is_some()
                     && engine.focus() == Focus::Field
                     && engine.field_id().is_some_and(crate::panel::is_own);
@@ -1292,10 +1298,52 @@ const PULLS: &[&str] = &[
     "grip-11-0",
 ];
 
+/// A choice of the open page is opened, moved, and perhaps the daemon tells something that
+/// has to do with it.
+fn choose(chance: &mut Chance, desk: &mut Desk) {
+    let choices = desk.look(|it| {
+        let (engine, view) = (it.engine(), it.engine().view());
+        let picks = view.fields.iter().enumerate().filter(|(at, field)| {
+            let pick = matches!(field.control, Control::Pick { .. });
+            pick && !field.off && engine.field_seen(*at)
+        });
+        picks.map(|(_, field)| field.id).collect::<Vec<_>>()
+    });
+    if choices.is_empty() {
+        return;
+    }
+    let id = *chance.of(&choices);
+    println!("  choice {id:?}");
+    // The marker does not come out of a question, nor past something that is open.
+    desk.keys("escape");
+    for _ in 0..20 {
+        if desk.look(|it| it.engine().field_id()) == Some(id) {
+            break;
+        }
+        desk.keys("tab");
+    }
+    desk.keys("enter");
+    for _ in 0..chance.below(4) {
+        let key = *chance.of(&["left", "right"]);
+        println!("  {key}");
+        desk.keys(key);
+    }
+    let about = *chance.of(&[6, 8, 16, 18, 18, 21, 99]);
+    if about < 99 {
+        hear(about, chance, desk);
+    }
+    if about == 21 {
+        desk.wait(61_000);
+    }
+}
+
 /// Something the daemon tells at random.
 fn news(chance: &mut Chance, desk: &mut Desk) {
+    hear(chance.below(22), chance, desk);
+}
+
+fn hear(what: u64, chance: &mut Chance, desk: &mut Desk) {
     let afternoon = Pretend::afternoon();
-    let what = chance.below(21);
     println!("  news {what}");
     let number = chance.below(101) as u32;
     match what {
@@ -1326,6 +1374,10 @@ fn news(chance: &mut Chance, desk: &mut Desk) {
             it.told.battery = match it.told.battery {
                 Some(_) => None,
                 None => afternoon.told.battery,
+            };
+            // Without a battery there may be no level to hibernate at either.
+            if it.told.battery.is_none() && number % 2 == 0 {
+                it.told.sleep.reserve = None;
             }
         }
         6 => {
@@ -1352,6 +1404,13 @@ fn news(chance: &mut Chance, desk: &mut Desk) {
         }
         10 => it.used = [Used::Adding, Used::Failed],
         11 => it.used = afternoon.used,
+        21 => {
+            for used in &mut it.used {
+                if let Used::Apps { sure, .. } = used {
+                    *sure = [Sure::Low, Sure::Medium, Sure::High][number as usize % 3];
+                }
+            }
+        }
         12 => it.points.clear(),
         13 => it.points = afternoon.points,
         17 => {
@@ -1404,7 +1463,8 @@ fn play(quarter: u64) {
         let mut desk = Desk::open();
         println!("round {round}");
         for _ in 0..60 {
-            match chance.below(20) {
+            match chance.below(21) {
+                20 => choose(&mut chance, &mut desk),
                 0..=10 => {
                     let key = *chance.of(KEYS);
                     println!("  {key}");
