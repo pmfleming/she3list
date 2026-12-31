@@ -14,12 +14,12 @@ use battery_core::charge::{Ahead, Doing, Guard, Mile, OLD, Zone};
 use battery_core::clock::{HOUR, MINUTE};
 use battery_core::draft::{Draft, Key};
 use battery_core::idle::{Hand, Pair, Step, moved, stepped, total};
-use battery_core::levels::{Line, Rule};
+use battery_core::levels::{Line, Rule, stop_within};
 use battery_core::model::{ANSWER_MS, GONE_MS, Kind, Model, Page, Row, SHOW_MS, WORK_MS};
 use battery_core::past::{Range, Spot, ago_of};
 use battery_core::seam::*;
 use battery_core::show::{BatteryEnd, Bottom, ByCharge, ModeEnd, RestEnd, Why, Wish, Word, health};
-use battery_core::used::{Sums, Who, sum};
+use battery_core::used::{Sums, Who, percent_of, sum};
 use common::*;
 
 fn typed(m: &mut Model, digits: &str) {
@@ -886,4 +886,25 @@ fn a_daemon_that_is_away_is_not_asked() {
     assert_eq!(want(&m.wish(start(), Wish::Read)), Want::Read);
     let turn = m.hear(start(), News::Told(plugged()));
     assert_eq!(turn.says, Some(Word::Back));
+}
+
+/// Large numbers are numbers too, and no hand goes beyond the last one.
+#[test]
+fn no_sum_runs_over() {
+    let much = 10_i64.pow(17);
+    assert_eq!(percent_of(much, much), 100);
+    assert_eq!(percent_of(much / 2, much), 50);
+    assert_eq!(percent_of(i64::MAX, i64::MAX), 100);
+    assert_eq!((percent_of(2, 3), percent_of(-2, 3)), (67, -67));
+    assert_eq!(stop_within(50, 100), 100);
+    let mut m = panel();
+    m.hold_line(Line::Resume);
+    typed(&mut m, "100");
+    m.key(Key::Left, false);
+    m.drag_line(50);
+    assert!(m.rule().is_some());
+    let Some(Draft::Limits(draft)) = m.draft else {
+        panic!("limits")
+    };
+    assert_eq!((draft.resume, draft.stop), (Some(100), Some(100)));
 }

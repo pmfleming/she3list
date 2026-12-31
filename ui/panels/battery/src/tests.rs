@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use battery_core::model::{GONE_MS, Kind, Page as Sheet, Row};
-use battery_core::seam::{Ask, Block, Hold, Mode, News, PackId, Reply, Rest, Span, Used, Want};
+use battery_core::seam::{
+    Ask, Block, Hold, Mode, News, PackId, Point, Reply, Rest, Span, Used, Want,
+};
 use frame::PanelView;
 use gpui::{
     AnyWindowHandle, Bounds, Entity, Keystroke, Modifiers, MouseButton, Pixels, TestAppContext,
@@ -691,6 +693,34 @@ fn the_history_is_read_with_keys_and_with_the_pointer() {
     assert_eq!(desk.edits(), None);
     assert_eq!(desk.says(), "← the past · → what comes");
     assert_eq!(desk.asked(), []);
+}
+
+/// No time that a daemon tells is so odd that the panel falls over it.
+#[test]
+fn a_history_from_before_all_time_can_be_read() {
+    let mut desk = Desk::open();
+    desk.keys("right").change(|it| {
+        let last = *it.points.last().unwrap();
+        let first = Point {
+            at: i64::MIN,
+            used: last.used - 3_600_000,
+            ..last
+        };
+        let last = Point {
+            follows: false,
+            ..last
+        };
+        it.points = vec![first, last];
+        it.battery().newest += 1;
+    });
+    desk.wait(400);
+    assert_eq!(desk.look(|it| it.panel().model.spots().len()), 4);
+    desk.keys("tab");
+    if desk.look(|it| it.engine().field_id()) != Some(MOMENT) {
+        desk.keys("tab");
+    }
+    desk.keys("enter home right right left");
+    assert!(desk.says().starts_with("Off "), "{}", desk.says());
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! The energy by application: the largest, and what they are of the whole.
 
+use crate::clock::share;
 use crate::model::{Kind, Model, Page, Row, Service, USED_MS};
 use crate::seam::{App, Period, Sure, Used};
 use crate::text::{Text, copy};
@@ -65,11 +66,10 @@ pub fn percent_of(part: i64, whole: i64) -> i64 {
     if whole <= 0 {
         return 0;
     }
-    let half = whole.checked_div(2).unwrap_or(0);
-    part.saturating_mul(100)
-        .saturating_add(half)
-        .checked_div(whole)
-        .unwrap_or(0)
+    // Twice as fine, and then rounded, away from nothing. No amount is too large for it.
+    let halves = share(part, 200, whole);
+    let up = if halves < 0 { -1 } else { 1 };
+    halves.saturating_add(up).checked_div(2).unwrap_or(0)
 }
 
 /// The place of the application that used most among those that are not taken yet.

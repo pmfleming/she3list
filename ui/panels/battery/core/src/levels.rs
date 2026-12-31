@@ -100,9 +100,10 @@ pub fn resume_within(at: u32, stop: u32) -> u32 {
     between(at, 0, stop.saturating_sub(1))
 }
 
-/// The nearest number stop can have for this resume.
+/// The nearest number stop can have for this resume. For a resume of 100, which cannot be,
+/// there is none; it is 100 then, and the rule says why.
 pub fn stop_within(at: u32, resume: u32) -> u32 {
-    between(at, resume.saturating_add(1), 100)
+    between(at, between(resume.saturating_add(1), 0, 100), 100)
 }
 
 /// May these levels be asked for?

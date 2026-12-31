@@ -1085,7 +1085,7 @@ impl Voice<'_> {
         };
         let change = i64::from(is) - i64::from(was);
         Some(match change {
-            0 => self.fill("Off {}", &[&self.long(to - from)]),
+            0 => self.fill("Off {}", &[&self.long(to.saturating_sub(from))]),
             _ => {
                 let sign = if change > 0 { "+" } else { "−" };
                 let change = format!("{sign}{}", change.abs());
