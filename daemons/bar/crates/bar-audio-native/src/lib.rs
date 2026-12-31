@@ -25,6 +25,17 @@ pub(crate) mod controller;
 
 type RetainedObject = (Box<dyn ProxyT>, Box<dyn Listener>);
 type ChangeCallback = Arc<dyn Fn() + Send + Sync>;
+/// Opens a connection on the given loop. Tests pass one to their own server.
+type Connect = Arc<dyn Fn(&pw::main_loop::MainLoopRc) -> Result<pw::core::CoreRc> + Send + Sync>;
+
+/// Pause between two attempts to reach a PipeWire server that went away.
+const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+
+fn connect_session(main_loop: &pw::main_loop::MainLoopRc) -> Result<pw::core::CoreRc> {
+    let context =
+        pw::context::ContextRc::new(main_loop, None).context("create PipeWire context")?;
+    context.connect_rc(None).context("connect to PipeWire")
+}
 
 #[derive(Default)]
 struct Objects(HashMap<u32, RetainedObject>);
@@ -72,25 +83,59 @@ struct ProbeState {
     objects: Rc<RefCell<Objects>>,
 }
 
-pub(crate) async fn monitor(store: StateStore) {
-    let (changes_tx, mut changes_rx) = mpsc::channel::<()>(8);
-    if let Err(error) = std::thread::Builder::new()
-        .name("bar-pipewire-monitor".into())
-        .spawn(move || {
-            let callback: ChangeCallback = Arc::new(move || {
-                // A PipeWire transition emits several registry notifications.
-                // One queued wake-up is enough to rebuild the complete snapshot.
-                let _ = changes_tx.try_send(());
-            });
-            if let Err(error) = monitor_pipewire(callback) {
-                tracing::warn!(%error, "PipeWire monitor ended");
-            }
-        })
-    {
-        tracing::warn!(%error, "could not start PipeWire monitor thread; falling back to two-second polling");
-    }
+/// The thread that waits for PipeWire events. PipeWire objects are not `Send`, so
+/// they all stay on it. Dropping this value ends the thread and waits for it: it
+/// only ever sleeps in its loop, where the stop message wakes it.
+struct MonitorThread {
+    stop: pw::channel::Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
 
-    refresh(&store).await;
+impl MonitorThread {
+    fn start(connect: Connect, changes: mpsc::Sender<()>) -> std::io::Result<Self> {
+        let (stop, stopped) = pw::channel::channel();
+        let thread = std::thread::Builder::new()
+            .name("bar-pipewire-monitor".into())
+            .spawn(move || {
+                let callback: ChangeCallback = Arc::new(move || {
+                    // A PipeWire transition emits several registry notifications.
+                    // One queued wake-up is enough to rebuild the complete snapshot.
+                    let _ = changes.try_send(());
+                });
+                if let Err(error) = monitor_until(stopped, &connect, &callback) {
+                    tracing::warn!(%error, "PipeWire monitor ended; falling back to two-second polling");
+                }
+            })?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for MonitorThread {
+    fn drop(&mut self) {
+        if self.stop.send(()).is_ok()
+            && let Some(thread) = self.thread.take()
+        {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub(crate) async fn monitor(store: StateStore) {
+    monitor_server(store, Arc::new(connect_session)).await;
+}
+
+async fn monitor_server(store: StateStore, connect: Connect) {
+    let (changes_tx, mut changes_rx) = mpsc::channel::<()>(8);
+    // Lives as long as this future, which its owner drops to stop monitoring.
+    let _thread = MonitorThread::start(Arc::clone(&connect), changes_tx)
+        .inspect_err(|error| {
+            tracing::warn!(%error, "could not start PipeWire monitor thread; falling back to two-second polling");
+        });
+
+    refresh(&store, &connect).await;
     loop {
         tokio::select! {
             value = changes_rx.recv() => {
@@ -103,12 +148,13 @@ pub(crate) async fn monitor(store: StateStore) {
             },
             _ = sleep(Duration::from_secs(30)) => {}
         }
-        refresh(&store).await;
+        refresh(&store, &connect).await;
     }
 }
 
-async fn refresh(store: &StateStore) {
-    let result = tokio::task::spawn_blocking(probe)
+async fn refresh(store: &StateStore, connect: &Connect) {
+    let connect = Arc::clone(connect);
+    let result = tokio::task::spawn_blocking(move || AudioConnection::open(&connect)?.snapshot())
         .await
         .unwrap_or_else(|error| Err(error.into()));
     store
@@ -129,12 +175,14 @@ struct AudioConnection {
 
 impl AudioConnection {
     fn new() -> Result<Self> {
+        Self::open(&(Arc::new(connect_session) as Connect))
+    }
+
+    fn open(connect: &Connect) -> Result<Self> {
         initialize();
         let main_loop =
             pw::main_loop::MainLoopRc::new(None).context("create PipeWire control loop")?;
-        let context = pw::context::ContextRc::new(&main_loop, None)
-            .context("create PipeWire control context")?;
-        let core = context.connect_rc(None).context("connect to PipeWire")?;
+        let core = connect(&main_loop)?;
         // Warm the connection before the first key press.
         pipewire_roundtrip(&main_loop, &core)?;
         Ok(Self { core, main_loop })
@@ -191,14 +239,88 @@ fn initialize() {
     INITIALIZE.call_once(pw::init);
 }
 
-fn monitor_pipewire(on_change: ChangeCallback) -> Result<()> {
+/// Reports changes until the stop message, across restarts of the server.
+fn monitor_until(
+    stop: pw::channel::Receiver<()>,
+    connect: &Connect,
+    on_change: &ChangeCallback,
+) -> Result<()> {
     initialize();
     let main_loop = pw::main_loop::MainLoopRc::new(None).context("create PipeWire monitor loop")?;
-    let context =
-        pw::context::ContextRc::new(&main_loop, None).context("create PipeWire monitor context")?;
-    let core = context
-        .connect_rc(None)
-        .context("connect PipeWire monitor")?;
+    let stopped = Rc::new(Cell::new(false));
+    let _stop = stop.attach(main_loop.loop_(), {
+        let (stopped, main_loop) = (Rc::clone(&stopped), main_loop.clone());
+        move |()| {
+            stopped.set(true);
+            main_loop.quit();
+        }
+    });
+    let mut unreachable = false;
+    while !stopped.get() {
+        match monitor_connection(&main_loop, connect, &stopped, on_change) {
+            Ok(None) => break,
+            Ok(Some(reason)) => {
+                unreachable = false;
+                tracing::warn!(%reason, "PipeWire monitor lost its server; reconnecting");
+                // Nothing else announces that the published state is out of date.
+                on_change();
+            }
+            Err(error) => {
+                if !std::mem::replace(&mut unreachable, true) {
+                    tracing::warn!(%error, "PipeWire monitor has no server; retrying");
+                }
+            }
+        }
+        pause(&main_loop, &stopped, RECONNECT_DELAY)?;
+    }
+    Ok(())
+}
+
+/// Runs the loop for `delay`, or less if the stop message arrives.
+fn pause(
+    main_loop: &pw::main_loop::MainLoopRc,
+    stopped: &Cell<bool>,
+    delay: Duration,
+) -> Result<()> {
+    let expired = Rc::new(Cell::new(false));
+    let timer = main_loop.loop_().add_timer({
+        let (expired, main_loop) = (Rc::clone(&expired), main_loop.clone());
+        move |_| {
+            expired.set(true);
+            main_loop.quit();
+        }
+    });
+    timer.update_timer(Some(delay), None).into_result()?;
+    while !expired.get() && !stopped.get() {
+        main_loop.run();
+    }
+    Ok(())
+}
+
+/// Watches one connection. Returns why it was lost, or nothing after a stop.
+fn monitor_connection(
+    main_loop: &pw::main_loop::MainLoopRc,
+    connect: &Connect,
+    stopped: &Cell<bool>,
+    on_change: &ChangeCallback,
+) -> Result<Option<String>> {
+    let core = connect(main_loop)?;
+    // A lost connection is only reported here; it does not end the loop.
+    let lost = Rc::new(RefCell::new(None));
+    let _core_listener = core
+        .add_listener_local()
+        .error({
+            let (lost, main_loop) = (Rc::clone(&lost), main_loop.clone());
+            move |id, _, result, message| {
+                if id == pw::core::PW_ID_CORE {
+                    *lost.borrow_mut() = Some(format!("{message} ({result})"));
+                    main_loop.quit();
+                } else {
+                    tracing::debug!(id, result, message, "PipeWire monitor object error");
+                }
+            }
+        })
+        .register();
     let registry = core.get_registry_rc().context("open PipeWire registry")?;
     let registry_weak = registry.downgrade();
     let objects = Rc::new(RefCell::new(Objects::default()));
@@ -207,8 +329,8 @@ fn monitor_pipewire(on_change: ChangeCallback) -> Result<()> {
     let relevant = Rc::new(RefCell::new(Vec::<u32>::new()));
     let relevant_add = Rc::clone(&relevant);
     let relevant_remove = Rc::clone(&relevant);
-    let add_change = Arc::clone(&on_change);
-    let remove_change = Arc::clone(&on_change);
+    let add_change = Arc::clone(on_change);
+    let remove_change = Arc::clone(on_change);
     let _listener = registry
         .add_listener_local()
         .global(move |global| {
@@ -233,8 +355,10 @@ fn monitor_pipewire(on_change: ChangeCallback) -> Result<()> {
             }
         })
         .register();
-    main_loop.run();
-    bail!("PipeWire monitor loop ended")
+    while lost.borrow().is_none() && !stopped.get() {
+        main_loop.run();
+    }
+    Ok(lost.take())
 }
 
 fn remove_relevant_id(relevant: &RefCell<Vec<u32>>, id: u32) -> bool {
@@ -311,10 +435,6 @@ fn bind_monitor_object(
         _ => {}
     }
     Ok(())
-}
-
-fn probe() -> Result<AudioState> {
-    AudioConnection::new()?.snapshot()
 }
 
 fn audio_state(sink: SinkProbe, source: Option<SinkProbe>) -> AudioState {
@@ -843,10 +963,21 @@ impl bar_native_api::AudioProvider for Provider {
 
 #[cfg(test)]
 mod tests {
-
+    use super::{
+        AudioConnection, AudioPublisher, AudioState, Connect, MonitorThread, RECONNECT_DELAY,
+        RouteProbe, SinkProbe, apply_route,
+    };
     use pipewire as pw;
+    use std::{
+        os::unix::net::UnixStream,
+        path::Path,
+        process::{Child, Command, Stdio},
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
+    use tokio::sync::{mpsc, watch};
 
-    use super::{RouteProbe, SinkProbe, apply_route};
+    const SOCKET: &str = "pipewire-osd-test";
 
     #[test]
     fn applies_the_only_matching_hardware_route() {
@@ -873,64 +1004,159 @@ mod tests {
         assert_eq!(node.route.as_ref().map(|route| route.index), Some(1));
     }
 
+    struct Server(Child);
+    impl Server {
+        /// A private server in `root`, ready for clients.
+        fn start(root: &Path) -> Self {
+            let mut server = Self(
+                Command::new("pipewire")
+                    .args([
+                        "-c",
+                        concat!(
+                            env!("CARGO_MANIFEST_DIR"),
+                            "/../../test_support/pipewire-osd.conf"
+                        ),
+                    ])
+                    .env("PIPEWIRE_RUNTIME_DIR", root)
+                    .env("XDG_RUNTIME_DIR", root)
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            // A killed server leaves its socket behind, so the file proves nothing.
+            while UnixStream::connect(root.join(SOCKET)).is_err() {
+                assert!(
+                    server.0.try_wait().unwrap().is_none(),
+                    "private server exited"
+                );
+                assert!(
+                    Instant::now() < deadline,
+                    "private server did not become ready"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            server
+        }
+    }
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// An explicit fd prevents environment configuration from selecting the
+    /// user's live PipeWire socket, even when tests run in parallel.
+    fn connect_private(root: &Path) -> Connect {
+        let socket = root.join(SOCKET);
+        Arc::new(move |main_loop| {
+            let context = pw::context::ContextRc::new(main_loop, None)?;
+            let socket = UnixStream::connect(&socket)?;
+            Ok(context.connect_fd_rc(socket.into(), None)?)
+        })
+    }
+
+    struct Published(watch::Sender<AudioState>);
+    impl AudioPublisher for Published {
+        fn update_audio(&self, value: AudioState) -> bar_native_api::Work<'_> {
+            self.0.send_replace(value);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    /// Never connects to any server.
+    #[test]
+    fn monitor_retries_slowly_and_its_thread_ends_with_its_owner() {
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let connect: Connect = {
+            let attempts = Arc::clone(&attempts);
+            Arc::new(move |_| {
+                attempts.lock().unwrap().push(Instant::now());
+                anyhow::bail!("no server")
+            })
+        };
+        let (changes, _receiver) = mpsc::channel(1);
+        let thread = MonitorThread::start(connect, changes).unwrap();
+        // The thread alone holds the connector, and with it one of these.
+        assert_eq!(Arc::strong_count(&attempts), 2);
+        while attempts.lock().unwrap().len() < 3 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(thread);
+        assert_eq!(Arc::strong_count(&attempts), 1, "the thread has ended");
+        let attempts = attempts.lock().unwrap();
+        for pair in attempts.windows(2) {
+            assert!(pair[1] - pair[0] >= RECONNECT_DELAY.mul_f32(0.9));
+        }
+    }
+
+    /// Never connects to the user's server or changes physical audio devices.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires pipewire executable; uses an isolated null-audio server"]
+    async fn private_pipewire_monitor_hears_changes_after_a_server_restart() {
+        // Far below the monitor's 30-second poll, which must not be what helps.
+        const EVENT: Duration = Duration::from_secs(20);
+        async fn published(
+            state: &mut watch::Receiver<AudioState>,
+            what: &str,
+            wanted: impl Fn(&AudioState) -> bool,
+        ) {
+            let seen = tokio::time::timeout(EVENT, state.wait_for(|state| wanted(state))).await;
+            let seen = seen.map(|state| state.unwrap().clone());
+            assert!(seen.is_ok(), "{what}: {:?}", state.borrow());
+        }
+        async fn adjust(connect: &Connect, delta: i16) -> u8 {
+            let connect = Arc::clone(connect);
+            tokio::task::spawn_blocking(move || {
+                let state = AudioConnection::open(&connect).unwrap().adjust(delta);
+                state.unwrap().volume_percent
+            })
+            .await
+            .unwrap()
+        }
+        let root = tempfile::tempdir().unwrap();
+        let connect = connect_private(root.path());
+        let server = Server::start(root.path());
+        let (sender, mut state) = watch::channel(AudioState::default());
+        let monitor = tokio::spawn(super::monitor_server(
+            Arc::new(Published(sender)),
+            Arc::clone(&connect),
+        ));
+        published(&mut state, "start", |state| state.available).await;
+        let volume = adjust(&connect, -40).await;
+        published(&mut state, "change", |state| state.volume_percent == volume).await;
+
+        drop(server);
+        published(&mut state, "loss", |state| !state.available).await;
+        let server = Server::start(root.path());
+        published(&mut state, "restart", |state| state.available).await;
+        let volume = adjust(&connect, -70).await;
+        published(&mut state, "change after restart", |state| {
+            state.available && state.volume_percent == volume
+        })
+        .await;
+
+        // The owner goes away while the thread waits for events. The last probe
+        // may hold the connector a moment longer than the thread does.
+        monitor.abort();
+        assert!(monitor.await.unwrap_err().is_cancelled());
+        let ending = Instant::now();
+        while Arc::strong_count(&connect) > 1 {
+            assert!(ending.elapsed() < EVENT, "the thread outlived its owner");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        drop(server);
+    }
+
     /// Never connects to the user's server or changes physical audio devices.
     #[test]
     #[ignore = "requires pipewire executable; uses an isolated null-audio server"]
     fn private_pipewire_control_reuses_connection_and_reads_external_changes() {
-        use super::{AudioConnection, initialize, pipewire_roundtrip};
-        use std::{
-            os::unix::net::UnixStream,
-            process::{Child, Command, Stdio},
-            time::{Duration, Instant},
-        };
-
-        struct Server(Child);
-        impl Drop for Server {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
         let root = tempfile::tempdir().unwrap();
-        let mut server = Server(
-            Command::new("pipewire")
-                .args([
-                    "-c",
-                    concat!(
-                        env!("CARGO_MANIFEST_DIR"),
-                        "/../../test_support/pipewire-osd.conf"
-                    ),
-                ])
-                .env("PIPEWIRE_RUNTIME_DIR", root.path())
-                .env("XDG_RUNTIME_DIR", root.path())
-                .stdout(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let socket = root.path().join("pipewire-osd-test");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !socket.exists() {
-            assert!(
-                server.0.try_wait().unwrap().is_none(),
-                "private server exited"
-            );
-            assert!(
-                Instant::now() < deadline,
-                "private server did not become ready"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let connect = || {
-            initialize();
-            let main_loop = pw::main_loop::MainLoopRc::new(None).unwrap();
-            let context = pw::context::ContextRc::new(&main_loop, None).unwrap();
-            // An explicit fd prevents environment configuration from selecting
-            // the user's live PipeWire socket, even when tests run in parallel.
-            let socket = UnixStream::connect(&socket).unwrap();
-            let core = context.connect_fd_rc(socket.into(), None).unwrap();
-            pipewire_roundtrip(&main_loop, &core).unwrap();
-            AudioConnection { core, main_loop }
-        };
+        let mut server = Server::start(root.path());
+        let connect = connect_private(root.path());
+        let connect = || AudioConnection::open(&connect).unwrap();
         let connection = connect();
         let external = connect();
         // Both generic transaction targets must reject vanished objects rather
