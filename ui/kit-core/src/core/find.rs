@@ -1,0 +1,251 @@
+//! Finding rows: which are shown, in which order, and how many.
+
+use super::ids::{KindId, RowId, StateId};
+use super::text::{Text, index_of, is_space, same, stands_at};
+use super::view::Goto;
+
+/// One row of the list. All texts are in lower case already.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub struct Row {
+    /// Its name in the panel's record.
+    pub id: RowId,
+    /// The name that is ranked.
+    pub name: Text,
+    /// Everything a word may be found in.
+    pub text: Text,
+    /// Further words; these count only from their beginning.
+    pub words: Vec<Text>,
+    /// The kinds it belongs to.
+    pub kinds: Vec<KindId>,
+    /// It comes after all others in a ranking.
+    pub quiet: bool,
+    /// It does something (add, save) and is no thing: found, never counted.
+    pub helper: bool,
+    /// The panel's settings let it be seen.
+    pub allowed: bool,
+    /// The state that is drawn when it is chosen.
+    pub leads_to: Option<StateId>,
+    /// Where Enter leads, instead of the primary.
+    pub enter: Option<Goto>,
+    /// The heading it stands under, counted from 0.
+    pub heading: u32,
+    /// Its place in the panel's own order. The engine fills this in.
+    pub place: usize,
+    /// The search or a setting hides it. The engine decides this.
+    pub hidden: bool,
+}
+
+/// What the list is asked for.
+#[derive(Clone, Copy)]
+pub struct Ask<'a> {
+    /// The words of the search.
+    pub words: &'a [Text],
+    /// Only this kind.
+    pub only: Option<KindId>,
+    /// This row is shown in any case.
+    pub keep: Option<RowId>,
+}
+
+/// Does one word of a search find this row?
+pub fn word_finds(row: &Row, word: &[char]) -> bool {
+    if index_of(&row.text, word).is_some() {
+        return true;
+    }
+    let mut i = 0;
+    while i < row.words.len() {
+        if let Some(w) = row.words.get(i) {
+            if stands_at(w, word, 0) {
+                return true;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    false
+}
+
+/// Do all words of a search find this row?
+pub fn all_find(row: &Row, words: &[Text]) -> bool {
+    let mut i = 0;
+    while i < words.len() {
+        if let Some(w) = words.get(i) {
+            if !word_finds(row, w) {
+                return false;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    true
+}
+
+/// Is the row of this kind?
+pub fn is_of(row: &Row, kind: KindId) -> bool {
+    let mut i = 0;
+    while i < row.kinds.len() {
+        if let Some(k) = row.kinds.get(i) {
+            if *k == kind {
+                return true;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    false
+}
+
+/// Is the row shown?
+pub fn is_shown(row: &Row, ask: Ask) -> bool {
+    if ask.keep == Some(row.id) {
+        return true;
+    }
+    let kind = match ask.only {
+        Some(k) => is_of(row, k),
+        None => true,
+    };
+    kind && row.allowed && all_find(row, ask.words)
+}
+
+/// Hides and shows the rows. Returns how many are shown.
+pub fn sift(rows: &mut [Row], ask: Ask) -> usize {
+    let mut shown: usize = 0;
+    let mut i = 0;
+    while i < rows.len() {
+        if let Some(r) = rows.get_mut(i) {
+            let yes = is_shown(r, ask);
+            r.hidden = !yes;
+            if yes {
+                shown = shown.saturating_add(1);
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    shown
+}
+
+/// A character that is part of a word, for the beginning of a word in a name.
+fn in_word(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit()
+}
+
+/// How well a name matches: 0 is best, 4 is not at all. `whole` is the whole
+/// search, `word` its first word.
+pub fn score(name: &[char], whole: &[char], word: &[char]) -> u32 {
+    match index_of(name, word) {
+        Some(0) => {
+            if same(name, whole) {
+                0
+            } else {
+                1
+            }
+        }
+        Some(at) => match name.get(at.saturating_sub(1)) {
+            Some(c) if !in_word(*c) => 2,
+            _ => 3,
+        },
+        None => 4,
+    }
+}
+
+/// The rank of a row; lower comes first.
+fn rank_of(row: &Row, whole: &[char], word: &[char]) -> u32 {
+    let base = score(&row.name, whole, word);
+    if row.quiet {
+        base.saturating_add(9)
+    } else {
+        base
+    }
+}
+
+/// The rank of a row in a search; without one all are the same.
+fn rank_in(row: &Row, whole: &[char], words: &[Text]) -> u32 {
+    match words.first() {
+        Some(first) => rank_of(row, whole, first),
+        None => 0,
+    }
+}
+
+/// The search with one space between its words.
+pub fn whole_search(words: &[Text]) -> Text {
+    let mut out: Text = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        if let Some(w) = words.get(i) {
+            if i > 0 {
+                out.push(' ');
+            }
+            out = super::text::joined(out, w);
+        }
+        i = i.saturating_add(1);
+    }
+    out
+}
+
+/// Where a row goes in a list that is already in order: behind all that rank
+/// better, or as well and stood before it.
+fn slot(ranks: &[(u32, usize)], rank: (u32, usize)) -> usize {
+    let mut at = ranks.len();
+    while at > 0 {
+        match ranks.get(at.saturating_sub(1)) {
+            Some(r) if r.0 > rank.0 || (r.0 == rank.0 && r.1 > rank.1) => {
+                at = at.saturating_sub(1);
+            }
+            _ => return at,
+        }
+    }
+    at
+}
+
+/// The rows, best match first. Equal ones keep the panel's order. Without a
+/// search all of them stand in the panel's order.
+pub fn ranked(rows: &[Row], words: &[Text]) -> Vec<Row> {
+    let whole = whole_search(words);
+    let mut out: Vec<Row> = Vec::new();
+    let mut ranks: Vec<(u32, usize)> = Vec::new();
+    let mut i = 0;
+    while i < rows.len() {
+        if let Some(r) = rows.get(i) {
+            let how = rank_in(r, &whole, words);
+            let rank = (how, r.place);
+            let at = slot(&ranks, rank);
+            if at <= out.len() && at <= ranks.len() {
+                out.insert(at, r.clone());
+                ranks.insert(at, rank);
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    out
+}
+
+/// How many things and how many helper rows are shown under a heading.
+pub fn under(rows: &[Row], heading: u32) -> (usize, usize) {
+    let mut things: usize = 0;
+    let mut helpers: usize = 0;
+    let mut i = 0;
+    while i < rows.len() {
+        if let Some(r) = rows.get(i) {
+            if r.heading == heading && !r.hidden {
+                if r.helper {
+                    helpers = helpers.saturating_add(1);
+                } else {
+                    things = things.saturating_add(1);
+                }
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    (things, helpers)
+}
+
+/// Does the search hold anything but spaces?
+pub fn has_words(text: &[char]) -> bool {
+    let mut i = 0;
+    while i < text.len() {
+        if let Some(c) = text.get(i) {
+            if !is_space(*c) {
+                return true;
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    false
+}

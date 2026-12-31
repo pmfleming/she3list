@@ -1,0 +1,565 @@
+//! Running commands, by key, by Enter or by hand.
+
+use super::{Effect, Engine, Focus, Goto, Label, Left, Say, StateId, Then, Tone};
+use crate::core::field::{Control, Zone, wrong_part};
+use crate::core::ids::CommandId;
+use crate::core::view::{Chord, Place, Role};
+
+/// Something a key can reach.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hit {
+    /// A command, by place.
+    Command(usize),
+    /// A tab, by place.
+    Tab(usize),
+    /// Try the failed save again.
+    Retry,
+    /// Drop the failed save.
+    Drop,
+    /// F1 of the bar.
+    Log,
+    /// F5 of the bar.
+    Look,
+}
+
+/// The letter that drops a failed save.
+const DROP: char = 'z';
+
+impl Engine {
+    /// What wears this key and can be seen. During a question only the
+    /// question counts. Otherwise the order is: list, page, tabs, bar.
+    pub(super) fn find_key(&self, key: Chord) -> Option<Hit> {
+        if key == Chord::None {
+            return None;
+        }
+        let asks = self.asks();
+        if let Some(i) = self.find_command(key, false, asks) {
+            return Some(Hit::Command(i));
+        }
+        if asks {
+            return None;
+        }
+        if self.page_seen() {
+            if let Some(i) = self.find_tab(key) {
+                return Some(Hit::Tab(i));
+            }
+        }
+        if let Some(i) = self.find_command(key, true, false) {
+            return Some(Hit::Command(i));
+        }
+        match key {
+            Chord::F(1) => Some(Hit::Log),
+            Chord::F(5) => Some(Hit::Look),
+            Chord::Alt(c) if self.offers_retry() => {
+                if c == self.panel.retry {
+                    Some(Hit::Retry)
+                } else if c == DROP {
+                    Some(Hit::Drop)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The first command with this key: those in the bar, or those elsewhere.
+    fn find_command(&self, key: Chord, in_bar: bool, in_question: bool) -> Option<usize> {
+        let mut i = 0;
+        while i < self.view.commands.len() {
+            if let Some(c) = self.view.commands.get(i) {
+                if c.key == key
+                    && self.in_question(c) == in_question
+                    && (c.place == Place::Bar) == in_bar
+                    && self.command_seen(c, false)
+                {
+                    return Some(i);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        None
+    }
+
+    /// The first tab with this key.
+    fn find_tab(&self, key: Chord) -> Option<usize> {
+        let mut i = 0;
+        while i < self.view.tabs.len() {
+            if let Some(t) = self.view.tabs.get(i) {
+                if t.key == key {
+                    return Some(i);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        None
+    }
+
+    /// Does an open tab of the folded page wear this key?
+    pub(super) fn folded_tab(&self, key: Chord) -> bool {
+        match self.find_tab(key) {
+            Some(i) => match self.view.tabs.get(i) {
+                Some(t) => t.asleep.is_none(),
+                None => false,
+            },
+            None => false,
+        }
+    }
+
+    /// The command on the folded page that wears this key.
+    pub(super) fn find_folded(&self, key: Chord) -> Option<usize> {
+        let mut i = 0;
+        while i < self.view.commands.len() {
+            if let Some(c) = self.view.commands.get(i) {
+                let on_page = matches!(c.place, Place::Page | Place::Tab(_));
+                if c.key == key && on_page && self.command_seen(c, true) {
+                    return Some(i);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        None
+    }
+
+    /// Runs what a key has reached.
+    pub(super) fn run(&mut self, hit: Hit) {
+        match hit {
+            Hit::Command(i) => self.run_command(i),
+            Hit::Tab(i) => self.open_tab(i),
+            Hit::Retry => self.retry(),
+            Hit::Drop => self.drop_failed(),
+            Hit::Log => self.open_log(),
+            Hit::Look => self.look_again(None),
+        }
+    }
+
+    /// Runs a command by name, if it can be seen.
+    pub(super) fn run_by_id(&mut self, id: CommandId) {
+        if let Some(i) = self.view.command_place(id) {
+            self.run_command(i);
+        }
+    }
+
+    /// Runs the primary.
+    pub(super) fn run_primary(&mut self) {
+        if let Some(id) = self.primary() {
+            self.run_by_id(id);
+        }
+    }
+
+    /// Says why something sleeps.
+    fn say_why(&mut self, why: Option<Label>) {
+        if let Some(why) = why {
+            self.say(Say::Own(why), Tone::Why);
+        }
+    }
+
+    /// Runs the command at a place.
+    pub(super) fn run_command(&mut self, place: usize) {
+        let Some(c) = self.view.commands.get(place).copied() else {
+            return;
+        };
+        match c.role {
+            Role::Settings => {
+                self.settings(None);
+                return;
+            }
+            Role::Look => {
+                self.look_again(Some(c.id));
+                return;
+            }
+            _ => {}
+        }
+        if c.asleep {
+            self.say_why(c.why);
+            self.tell(Effect::Refused(c.id));
+            return;
+        }
+        match c.role {
+            Role::ClearSearch if !self.asks() => {
+                self.leave();
+                self.focus_search();
+                self.clear_search();
+                return;
+            }
+            Role::Reveal(field) => {
+                self.reveal(place, field);
+                return;
+            }
+            Role::Copy => self.say(Say::Copied, Tone::Ok),
+            _ => {}
+        }
+        if self.asks() && c.primary && self.refuse() {
+            return;
+        }
+        if c.key == Chord::F(5) {
+            self.f5(Some(c.id), c.goto, c.done);
+            return;
+        }
+        if c.key == Chord::F(1) && c.goto.is_none() {
+            self.open_log();
+            return;
+        }
+        match c.goto {
+            Some(goto) => self.lead(Effect::Command { id: c.id, on: None }, goto, c.done),
+            None => self.act_at_once(place),
+        }
+    }
+
+    /// A command that leads to another state. An open edit goes along if that
+    /// state is a question; otherwise it is dropped with a word.
+    fn lead(&mut self, effect: Effect, goto: Goto, done: Option<Label>) {
+        if self.asks() {
+            self.edit = None;
+        } else {
+            self.in_hand = self.grab();
+            self.leave();
+        }
+        let left = self.left_word();
+        self.todo.push(Then::CommandLeads {
+            state: self.state,
+            goto,
+            done,
+            left,
+        });
+        self.todo.push(Then::Answer);
+        self.tell(effect);
+    }
+
+    /// The panel has done its part; unless it went elsewhere, the command
+    /// leads on.
+    pub(super) fn command_leads(
+        &mut self,
+        state: StateId,
+        goto: Goto,
+        done: Option<Label>,
+        left: Option<Left>,
+    ) {
+        self.todo.push(Then::CommandLed { done, left });
+        if state == self.state {
+            self.go(goto);
+        }
+    }
+
+    /// The command has led on.
+    pub(super) fn command_led(&mut self, done: Option<Label>, left: Option<Left>) {
+        self.in_hand = None;
+        if let Some(done) = done {
+            self.say(Say::Own(done), Tone::Ok);
+            if let Some(l) = left {
+                if self.carried().is_none() {
+                    self.tell(Effect::DraftLost(l.field));
+                }
+            }
+        } else if let Some(l) = left {
+            if !self.asks() {
+                self.say(Say::Unchanged(l.name), Tone::Plain);
+            }
+        }
+    }
+
+    /// A command that does its work where it stands.
+    fn act_at_once(&mut self, place: usize) {
+        let owner = self.owner();
+        let Some(c) = self.view.commands.get_mut(place) else {
+            return;
+        };
+        let id = c.id;
+        let mut on = None;
+        let mut says = c.done;
+        if let Some(h) = &mut c.holding {
+            h.on = !h.on;
+            on = Some(h.on);
+            if !h.on {
+                says = c.done_off;
+            }
+        }
+        if let Some(on) = on {
+            self.memory.press(owner, id, on);
+        }
+        if let Some(says) = says {
+            self.say(Say::Own(says), Tone::Ok);
+        }
+        self.todo.push(Then::PointerOff);
+        self.todo.push(Then::Answer);
+        self.tell(Effect::Command { id, on });
+    }
+
+    /// Shows or hides a secret.
+    fn reveal(&mut self, place: usize, field: crate::core::ids::FieldId) {
+        let mut on = true;
+        if let Some(c) = self.view.commands.get_mut(place) {
+            if let Some(h) = &mut c.holding {
+                h.on = !h.on;
+                on = h.on;
+            }
+        }
+        if self.asks() && self.field_id() != Some(field) {
+            if let Some(f) = self.view.field_place(field, true) {
+                self.enter(f);
+            }
+        }
+        self.tell(Effect::Reveal(field, on));
+    }
+
+    /// F5, from the bar or from the search.
+    fn look_again(&mut self, from: Option<CommandId>) {
+        let look = self.view.bar.look;
+        if look.asleep {
+            match (look.why, from) {
+                (Some(why), _) => self.say(Say::Own(why), Tone::Why),
+                (None, Some(_)) => self.say(Say::StillLooking, Tone::Why),
+                (None, None) => {}
+            }
+            if let Some(id) = from {
+                self.tell(Effect::Refused(id));
+            }
+            return;
+        }
+        self.f5(None, look.goto, None);
+    }
+
+    /// F5 that is awake.
+    fn f5(&mut self, id: Option<CommandId>, goto: Option<Goto>, done: Option<Label>) {
+        let effect = match id {
+            Some(id) => Effect::Command { id, on: None },
+            None => Effect::LookAgain,
+        };
+        let Some(goto) = goto else {
+            let service = self.memory.service.is_some();
+            let bad = !service && matches!(self.view.bar.tone, Tone::Err | Tone::Warn);
+            let words = self.words;
+            self.memory.service = None;
+            if let Some(done) = done {
+                self.say(Say::Own(done), Tone::Ok);
+            }
+            self.todo.push(Then::Looked {
+                state: self.state,
+                drawing: self.drawing,
+                words,
+                service,
+                bad,
+            });
+            self.todo.push(Then::Answer);
+            self.tell(effect);
+            return;
+        };
+        if let (Goto::State(state), false) = (goto, self.asks()) {
+            if let Some(facts) = self.panel.facts(state) {
+                if let Some(service) = facts.laid_over {
+                    self.lay_over(state, service);
+                    return;
+                }
+            }
+        }
+        self.memory.service = None;
+        self.lead(effect, goto, done);
+    }
+
+    /// The panel has seen F5 and answers by itself. If it said and changed
+    /// nothing, the bar does.
+    pub(super) fn looked(
+        &mut self,
+        state: StateId,
+        drawing: u32,
+        words: u32,
+        service: bool,
+        bad: bool,
+    ) {
+        self.pointed = None;
+        if state != self.state
+            || drawing != self.drawing
+            || words != self.words
+            || self.memory.service.is_some()
+        {
+            return;
+        }
+        if service {
+            self.settle(Some(Say::UpToDate), None);
+        } else if bad {
+            self.say(Say::LookedAgain, Tone::Plain);
+        } else {
+            self.say(Say::UpToDate, Tone::Ok);
+        }
+    }
+
+    /// The first field with a failed save.
+    pub(super) fn failed_field(&self) -> Option<usize> {
+        let mut i = 0;
+        while i < self.view.fields.len() {
+            if let Some(f) = self.view.fields.get(i) {
+                if f.failed.is_some() {
+                    return Some(i);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        None
+    }
+
+    /// Tries a failed save again.
+    fn retry(&mut self) {
+        let Some(place) = self.failed_field() else {
+            return;
+        };
+        let wanted = match self.view.fields.get(place) {
+            Some(f) => match &f.failed {
+                Some(failed) => failed.wanted.clone(),
+                None => None,
+            },
+            None => None,
+        };
+        if let Some(v) = wanted {
+            self.put(place, v);
+        }
+        self.commit(place);
+    }
+
+    /// Drops a failed save, or keeps what somebody else has saved.
+    fn drop_failed(&mut self) {
+        let Some(place) = self.failed_field() else {
+            return;
+        };
+        let failed = match self.view.fields.get_mut(place) {
+            Some(f) => f.failed.take(),
+            None => None,
+        };
+        let theirs = match failed {
+            Some(f) => f.theirs,
+            None => None,
+        };
+        let kept = theirs.is_some();
+        if let Some(v) = theirs {
+            self.put(place, v);
+        }
+        let Some(f) = self.view.fields.get(place) else {
+            return;
+        };
+        let (id, name, zone, value) = (f.id, f.name, f.zone, f.control.value());
+        let owner = self.owner_of(zone);
+        self.memory.keep(owner, id, value);
+        let say = if kept {
+            Say::TheirsKept
+        } else {
+            Say::Unchanged(name)
+        };
+        self.todo.push(Then::SayNow(say, Tone::Ok));
+        self.todo.push(Then::Answer);
+        self.tell(if kept {
+            Effect::TheirsKept(id)
+        } else {
+            Effect::Dropped(id)
+        });
+    }
+
+    /// If a field of the question holds a wrong value, the act is refused and
+    /// the marker goes there.
+    pub(super) fn refuse(&mut self) -> bool {
+        let mut i = 0;
+        while i < self.view.fields.len() {
+            let wrong = match self.view.fields.get(i) {
+                Some(f) => f.zone == Zone::Question && f.wrong(),
+                None => false,
+            };
+            if wrong {
+                self.edit = None;
+                self.enter(i);
+                if let Some(f) = self.view.fields.get_mut(i) {
+                    if let Control::Address { parts, held, .. } = &mut f.control {
+                        if let Some(part) = wrong_part(parts) {
+                            *held = part;
+                        }
+                    }
+                }
+                return true;
+            }
+            i = i.saturating_add(1);
+        }
+        false
+    }
+
+    /// Opens a tab, or says why it sleeps.
+    pub(super) fn open_tab(&mut self, place: usize) {
+        let Some(t) = self.view.tabs.get(place).copied() else {
+            return;
+        };
+        if t.asleep.is_some() {
+            self.say_why(t.asleep);
+            return;
+        }
+        self.leave();
+        let left = self.left_word();
+        if let Some(state) = t.leads_to {
+            if let Some(l) = left {
+                self.tell(Effect::DraftLost(l.field));
+            }
+            self.go(Goto::State(state));
+            return;
+        }
+        let owner = self.owner();
+        self.memory.keep_tab(owner, t.id);
+        self.view.open_tab = Some(t.id);
+        if self.focus != Focus::Search {
+            if self.first_row().is_some() && !self.in_settings() {
+                self.focus_list();
+            } else {
+                self.focus_first_stop();
+            }
+        }
+        if let Some(l) = left {
+            self.todo
+                .push(Then::SayNow(Say::Unchanged(l.name), Tone::Plain));
+        }
+        self.todo.push(Then::Answer);
+        self.tell(Effect::Tab(t.id));
+    }
+
+    /// Ctrl+Tab: the next tab that is awake, or the one before.
+    pub(super) fn next_tab(&mut self, forward: bool) {
+        let seen = self.page_seen();
+        let mut awake: Vec<usize> = Vec::new();
+        let mut on: Option<usize> = None;
+        let mut why: Option<Label> = None;
+        let mut i = 0;
+        while i < self.view.tabs.len() {
+            if let Some(t) = self.view.tabs.get(i) {
+                if t.asleep.is_some() {
+                    if why.is_none() {
+                        why = t.asleep;
+                    }
+                } else if seen {
+                    if self.view.open_tab == Some(t.id) {
+                        on = Some(awake.len());
+                    }
+                    awake.push(i);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        let count = awake.len();
+        if count < 2 && why.is_some() {
+            self.say_why(why);
+            return;
+        }
+        if count == 0 {
+            return;
+        }
+        let last = count.saturating_sub(1);
+        let next = match (on, forward) {
+            (None, true) => 0,
+            (None, false) => last.saturating_sub(1),
+            (Some(n), true) => {
+                if n >= last {
+                    0
+                } else {
+                    n.saturating_add(1)
+                }
+            }
+            (Some(0), false) => last,
+            (Some(n), false) => n.saturating_sub(1),
+        };
+        if let Some(place) = awake.get(next).copied() {
+            self.open_tab(place);
+        }
+    }
+}
