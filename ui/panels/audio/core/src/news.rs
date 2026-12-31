@@ -1,0 +1,761 @@
+//! What happens to the record when something is told, or when time passes.
+
+use crate::gate::Gate;
+use crate::hand::Hand;
+use crate::level::known;
+use crate::model::{
+    Doing, Errand, GUARD_MS, Goes, HEARD_MS, Heard, Hush, LOST_MS, Model, SHOW_MS, Service, Thing,
+    Went, holds, is, place_in, with_key, with_some_key,
+};
+use crate::seam::{Ask, Kind, News, Now, Reply, State, ThingId, Told};
+use crate::show::Word;
+use crate::text::copy;
+
+/// What follows from something that happened.
+#[cfg_attr(feature = "desk", derive(Debug, Clone, PartialEq, Eq))]
+pub struct Turn {
+    /// What is asked of the daemon.
+    pub asks: Vec<Ask>,
+    /// What there is to say, the most important last.
+    pub says: Vec<Word>,
+}
+
+impl Turn {
+    /// Nothing follows.
+    pub fn nothing() -> Turn {
+        Turn {
+            asks: Vec::new(),
+            says: Vec::new(),
+        }
+    }
+
+    /// Says this too.
+    pub(crate) fn say(&mut self, word: Word) {
+        self.says.push(word);
+    }
+}
+
+/// A copy of a key that may not be there.
+fn copy_some(text: &Option<crate::text::Text>) -> Option<crate::text::Text> {
+    match text {
+        Some(text) => Some(copy(text)),
+        None => None,
+    }
+}
+
+/// A copy of what was told.
+fn copy_told(told: &Told) -> Told {
+    Told {
+        kind: told.kind,
+        key: copy(&told.key),
+        name: copy(&told.name),
+        full: copy(&told.full),
+        shape: told.shape,
+        link: told.link,
+        level: told.level,
+        muted: told.muted,
+        pair: copy_some(&told.pair),
+        call: told.call,
+        plays: told.plays,
+        paused: told.paused,
+        listens: told.listens,
+        at: copy_some(&told.at),
+        hears: copy_some(&told.hears),
+        goal: match &told.goal {
+            Some(goal) => Some(crate::seam::Goal {
+                key: copy(&goal.key),
+                name: copy(&goal.name),
+            }),
+            None => None,
+        },
+    }
+}
+
+/// What was there before the daemon told of now.
+struct Before {
+    things: Vec<Thing>,
+    output: Option<ThingId>,
+    microphone: Option<ThingId>,
+    /// Those that were open.
+    open: Vec<ThingId>,
+}
+
+impl Model {
+    /// Time has passed.
+    pub fn pass(&mut self, now: Now) -> Turn {
+        let mut turn = Turn::nothing();
+        let ms = if now.ms > self.now.ms {
+            now.ms
+        } else {
+            self.now.ms
+        };
+        self.now = Now { ms, utc: now.utc };
+        if let Service::Lost(until) = self.service {
+            if ms >= until {
+                self.service = Service::Down;
+                self.went = None;
+                turn.say(Word::Gone);
+            }
+        }
+        if let Some(heard) = self.heard {
+            if ms >= heard.until {
+                self.heard = None;
+            }
+        }
+        let mut late = false;
+        if let Some(errand) = &self.errand {
+            late = ms >= errand.until;
+        }
+        if late {
+            if let Some(errand) = self.errand.take() {
+                turn.say(Word::NoAnswer(errand.doing, errand.name, errand.to));
+            }
+        }
+        if let Some(reading) = self.reading {
+            if ms >= reading.until {
+                self.reading = None;
+                turn.say(Word::NotRead);
+            }
+        }
+        self.pass_levels(&mut turn);
+        if let Some(turning) = self.turning {
+            if ms >= turning.until {
+                self.doubt_gate(&mut turn);
+            }
+        }
+        turn
+    }
+
+    /// The daemon has told something.
+    pub fn hear(&mut self, now: Now, news: &News) -> Turn {
+        let mut turn = self.pass(now);
+        match news {
+            News::Told(state) => self.hear_told(state, &mut turn),
+            News::Down => self.hear_down(&mut turn),
+            News::Answer { ask, reply } => self.hear_answer(*ask, *reply, &mut turn),
+            News::Heard(share) => {
+                if !self.is_deaf() {
+                    self.heard = Some(Heard {
+                        share: if *share > 100 { 100 } else { *share },
+                        until: self.now.ms.saturating_add(HEARD_MS),
+                    });
+                }
+            }
+        }
+        turn
+    }
+
+    /// The daemon does not answer any more. What it told last stays for a moment, for it
+    /// may only be starting again.
+    fn hear_down(&mut self, turn: &mut Turn) {
+        match self.service {
+            Service::Lost(_) | Service::Down => return,
+            Service::New => {
+                self.service = Service::Down;
+                turn.say(Word::Gone);
+                return;
+            }
+            Service::Well => {}
+        }
+        self.service = Service::Lost(self.now.ms.saturating_add(LOST_MS));
+        if let Some(turning) = self.turning.take() {
+            // It may have been done, and may have to be known.
+            self.unsure_gate = Some(crate::model::UnsureGate {
+                id: turning.id,
+                open: turning.open,
+            });
+        }
+        self.errand = None;
+        self.reading = None;
+        self.waits = Vec::new();
+        self.hand = None;
+        self.aim = None;
+        self.heard = None;
+    }
+
+    /// Everything is told anew.
+    fn hear_told(&mut self, state: &State, turn: &mut Turn) {
+        let was = self.service;
+        let known_before = was == Service::Well;
+        self.service = Service::Well;
+        self.whole = state.whole;
+        self.settings = state.settings;
+        let before = Before {
+            open: self.gates(Gate::Open),
+            output: self.output,
+            microphone: self.microphone,
+            things: std::mem::take(&mut self.things),
+        };
+        let mut i = 0;
+        while i < state.things.len() {
+            if let Some(told) = state.things.get(i) {
+                if with_key(&self.things, told.kind, &told.key).is_none() {
+                    let id = match with_key(&before.things, told.kind, &told.key) {
+                        Some(id) => id,
+                        None => {
+                            self.last_thing = self.last_thing.saturating_add(1);
+                            ThingId(self.last_thing)
+                        }
+                    };
+                    self.things.push(Thing {
+                        id,
+                        told: copy_told(told),
+                    });
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        self.output = with_some_key(&self.things, Kind::Output, &state.output);
+        self.microphone = with_some_key(&self.things, Kind::Microphone, &state.microphone);
+        self.sort();
+        if known_before {
+            self.note_what_went(&before);
+            self.note_what_came(&before, turn);
+            self.guard_changes(&before, turn);
+        } else {
+            // What was not known before may have happened long ago.
+            self.unsure_gate = None;
+            self.unsure_level = None;
+            self.went = None;
+        }
+        if was == Service::Down {
+            turn.say(Word::Back);
+        }
+        self.let_go_of_gone(&before);
+        self.choose_after(&before);
+        self.look_at_doubts(&before);
+        self.look_at_errand(turn);
+        self.look_at_levels(turn);
+        self.look_at_gate(turn);
+    }
+
+    /// Notes who went, if that was the device in use, or something had to do with it.
+    fn note_what_went(&mut self, before: &Before) {
+        let earlier = self.went.take();
+        let mut i = 0;
+        while i < before.things.len() {
+            if let Some(old) = before.things.get(i) {
+                if old.told.kind != Kind::Program && place_in(&self.things, old.id).is_none() {
+                    self.note_went(old, before);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        if self.went.is_none() {
+            self.went = earlier;
+        }
+    }
+
+    /// The same for one device.
+    fn note_went(&mut self, old: &Thing, before: &Before) {
+        let output = is(before.output, old.id);
+        let microphone = is(before.microphone, old.id);
+        let mut half = false;
+        if let Some(errand) = &self.errand {
+            half = match errand.doing {
+                Doing::Using(id) | Doing::Music(id) | Doing::Muting(id, _) => id == old.id,
+                Doing::Sending(_, Goes::To(id)) => id == old.id,
+                _ => false,
+            };
+        }
+        let aimed = self.aim == Some(Goes::To(old.id));
+        let mut programs: Vec<ThingId> = Vec::new();
+        let mut i = 0;
+        while i < before.things.len() {
+            if let Some(one) = before.things.get(i) {
+                let there = with_some_key(&before.things, Kind::Output, &one.told.at);
+                if one.told.plays
+                    && !one.told.paused
+                    && is(there, old.id)
+                    && place_in(&self.things, one.id).is_some()
+                {
+                    programs.push(one.id);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        if half {
+            self.errand = None;
+        }
+        if !output && !microphone && !half && !aimed && programs.is_empty() {
+            return;
+        }
+        // A headset has two devices that go at once. It went once, and by its own name.
+        if let Some(went) = &mut self.went {
+            let pair = match old.told.kind {
+                Kind::Microphone => with_some_key(&before.things, Kind::Output, &old.told.pair),
+                _ => with_some_key(&before.things, Kind::Microphone, &old.told.pair),
+            };
+            if let Some(pair) = pair {
+                if place_in(&self.things, pair).is_none() {
+                    if old.told.kind == Kind::Output {
+                        went.name = copy(&old.told.name);
+                    }
+                    went.output = went.output || output;
+                    went.microphone = went.microphone || microphone;
+                    went.half = went.half || half;
+                    if !programs.is_empty() {
+                        went.programs = programs;
+                    }
+                    self.guard = self.now.ms.saturating_add(GUARD_MS);
+                    return;
+                }
+            }
+        }
+        self.went = Some(Went {
+            name: copy(&old.told.name),
+            output,
+            microphone,
+            programs,
+            half: half || aimed,
+        });
+        self.guard = self.now.ms.saturating_add(GUARD_MS);
+    }
+
+    /// Says who came. Its microphone is not named by itself.
+    fn note_what_came(&self, before: &Before, turn: &mut Turn) {
+        let mut i = 0;
+        while i < self.things.len() {
+            if let Some(new) = self.things.get(i) {
+                let is_new = place_in(&before.things, new.id).is_none();
+                let headset = match new.told.kind {
+                    Kind::Microphone => self.pair(new),
+                    _ => None,
+                };
+                if is_new && new.told.kind != Kind::Program && headset.is_none() {
+                    let shut = match self.pair(new) {
+                        Some(id) => self.muted(id) == Some(true),
+                        None => false,
+                    };
+                    turn.say(Word::Came(copy(&new.told.name), shut));
+                }
+            }
+            i = i.saturating_add(1);
+        }
+    }
+
+    /// Something else has changed what is in use, or what is silent: a key that was meant
+    /// for what was there before does nothing.
+    fn guard_changes(&mut self, before: &Before, turn: &mut Turn) {
+        let until = self.now.ms.saturating_add(GUARD_MS);
+        let mut asked = None;
+        let mut muting = None;
+        if let Some(errand) = &self.errand {
+            match errand.doing {
+                Doing::Using(id) | Doing::Music(id) => asked = Some(id),
+                Doing::Muting(id, _) => muting = Some(id),
+                _ => {}
+            }
+        }
+        let output = self.output != before.output && self.output != asked;
+        let microphone = self.microphone != before.microphone && self.microphone != asked;
+        // Using a headset's microphone can move the sound there too.
+        if (output || microphone) && asked.is_none() {
+            self.guard = until;
+        }
+        let mut i = 0;
+        while i < self.things.len() {
+            if let Some(new) = self.things.get(i) {
+                if let Some(at) = place_in(&before.things, new.id) {
+                    if let Some(old) = before.things.get(at) {
+                        let changed = new.told.muted != old.told.muted;
+                        let silent = new.told.muted == Some(true);
+                        if changed && new.told.kind == Kind::Microphone {
+                            if silent && holds(&before.open, new.id) {
+                                self.shut = until;
+                            }
+                            if self.turning.is_none() && asked.is_none() {
+                                let name = copy(&new.told.name);
+                                match new.told.muted {
+                                    Some(true) => turn.say(Word::ShutElsewhere(name)),
+                                    Some(false) => turn.say(Word::OpenedElsewhere(name)),
+                                    None => {}
+                                }
+                            }
+                        } else if changed && silent && !is(muting, new.id) {
+                            self.hush = Some(Hush { id: new.id, until });
+                        }
+                    }
+                }
+            }
+            i = i.saturating_add(1);
+        }
+    }
+
+    /// Nothing is held, wanted or doubted of what is not here any more.
+    fn let_go_of_gone(&mut self, before: &Before) {
+        if let Some(hand) = self.hand {
+            let mut gone = true;
+            if let Some(thing) = self.thing(hand.id) {
+                // Call quality has a level of its own.
+                gone = thing.told.call != hand.call || known(thing.told.level).is_none();
+            }
+            if gone {
+                self.hand = None;
+            } else if self.wait(hand.id).is_none() {
+                self.note_another_hand(hand, before);
+            }
+        }
+        let mut waits = Vec::new();
+        let mut i = 0;
+        while i < self.waits.len() {
+            if let Some(wait) = self.waits.get(i) {
+                if place_in(&self.things, wait.id).is_some() {
+                    waits.push(*wait);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        self.waits = waits;
+        if let Some(Goes::To(id)) = self.aim {
+            if self.thing(id).is_none() {
+                self.aim = None;
+            }
+        }
+        if let Some(id) = self.look {
+            if self.thing(id).is_none() {
+                self.look = None;
+            }
+        }
+        if let Some(id) = self.warned {
+            if self.thing(id).is_none() {
+                self.warned = None;
+            }
+        }
+        if let Some(turning) = self.turning {
+            if self.thing(turning.id).is_none() && !self.is_to_shut() {
+                self.turning = None;
+            }
+        }
+        let mut ends = false;
+        if let Some(errand) = &self.errand {
+            ends = match errand.doing {
+                Doing::Using(id)
+                | Doing::Music(id)
+                | Doing::Muting(id, _)
+                | Doing::Sending(id, _) => self.thing(id).is_none(),
+                Doing::Setting(..) => false,
+            };
+        }
+        if ends {
+            self.errand = None;
+        }
+        if !is_some_and_listens(self) {
+            self.heard = None;
+        }
+    }
+
+    /// Somebody else has set the level that is in the hand. Escape brings back that one,
+    /// and a level that was only taken and not moved yet follows it.
+    fn note_another_hand(&mut self, hand: Hand, before: &Before) {
+        let Some(at) = place_in(&before.things, hand.id) else {
+            return;
+        };
+        let Some(old) = before.things.get(at) else {
+            return;
+        };
+        let Some(new) = self.thing(hand.id) else {
+            return;
+        };
+        let mut hand = hand;
+        if new.told.level != old.told.level {
+            if let Some(level) = known(new.told.level) {
+                hand.was = level;
+                if !hand.moved && hand.beside.is_none() {
+                    hand.level = level;
+                }
+            }
+        }
+        if new.told.muted != old.told.muted {
+            hand.was_muted = new.told.muted;
+        }
+        self.hand = Some(hand);
+    }
+
+    /// Something is chosen after the things have changed.
+    fn choose_after(&mut self, before: &Before) {
+        if self.this().is_some() {
+            return;
+        }
+        let mut microphone = false;
+        if let Some(chosen) = self.chosen {
+            microphone = is(before.microphone, chosen);
+        }
+        let mut next = if microphone && self.microphone.is_some() {
+            self.microphone
+        } else {
+            self.first()
+        };
+        if next.is_none() {
+            next = match self.things.get(0) {
+                Some(thing) => Some(thing.id),
+                None => None,
+            };
+        }
+        if self.chosen.is_some() {
+            self.guard = self.now.ms.saturating_add(GUARD_MS);
+        }
+        self.choose_quietly(next);
+    }
+
+    /// What was not confirmed may have been told now.
+    fn look_at_doubts(&mut self, before: &Before) {
+        if let Some(unsure) = self.unsure_gate {
+            let mut knows = self.thing(unsure.id).is_none();
+            if let Some(at) = place_in(&before.things, unsure.id) {
+                if let Some(old) = before.things.get(at) {
+                    let now = self.muted(unsure.id);
+                    knows = knows || (now.is_some() && now != old.told.muted);
+                }
+            }
+            if knows {
+                self.unsure_gate = None;
+            }
+        }
+        if let Some(unsure) = self.unsure_level {
+            let mut knows = self.thing(unsure.id).is_none();
+            if let Some(at) = place_in(&before.things, unsure.id) {
+                if let Some(old) = before.things.get(at) {
+                    let now = self.told_level(unsure.id);
+                    knows = knows
+                        || now == Some(unsure.level)
+                        || (now.is_some() && now != known(old.told.level));
+                }
+            }
+            if knows {
+                self.unsure_level = None;
+            }
+        }
+    }
+
+    /// Something that was asked has an answer.
+    fn hear_answer(&mut self, ask: u32, reply: Reply, turn: &mut Turn) {
+        if let Some(reading) = self.reading {
+            if reading.ask == ask {
+                self.reading = None;
+                if reply == Reply::Done {
+                    let doubted = self.unsure_gate.is_some() || self.unsure_level.is_some();
+                    let gate = self.unsure_gate.take();
+                    let level = self.unsure_level.take();
+                    turn.say(Word::Read);
+                    if doubted {
+                        self.say_what_was_doubted(gate, level, turn);
+                    }
+                } else {
+                    turn.say(Word::NotRead);
+                }
+                return;
+            }
+        }
+        if let Some(turning) = self.turning {
+            if turning.ask == ask {
+                self.hear_turning(reply, turn);
+                return;
+            }
+        }
+        if self.hear_wait(ask, reply, turn) {
+            return;
+        }
+        let mut about = false;
+        if let Some(errand) = &self.errand {
+            about = errand.ask == ask;
+        }
+        if !about {
+            return;
+        }
+        match reply {
+            Reply::Done => {
+                let until = self.now.ms.saturating_add(SHOW_MS);
+                if let Some(errand) = &mut self.errand {
+                    errand.said = true;
+                    errand.until = until;
+                }
+                self.look_at_errand(turn);
+            }
+            Reply::Refused => {
+                if let Some(errand) = self.errand.take() {
+                    turn.say(Word::NotDone(errand.doing, errand.name, errand.to));
+                }
+            }
+            Reply::Unknown => {
+                if let Some(errand) = self.errand.take() {
+                    turn.say(Word::NoAnswer(errand.doing, errand.name, errand.to));
+                }
+            }
+        }
+    }
+
+    /// After reading: how it is with what was not confirmed.
+    fn say_what_was_doubted(
+        &self,
+        gate: Option<crate::model::UnsureGate>,
+        level: Option<crate::model::UnsureLevel>,
+        turn: &mut Turn,
+    ) {
+        if let Some(unsure) = level {
+            if let Some(level) = self.told_level(unsure.id) {
+                turn.say(Word::LevelIs {
+                    name: self.name(unsure.id),
+                    level,
+                    muted: self.muted(unsure.id) == Some(true),
+                    microphone: self.kind(unsure.id) == Some(Kind::Microphone),
+                    again: false,
+                });
+            }
+        }
+        if let Some(unsure) = gate {
+            if let Some(muted) = self.muted(unsure.id) {
+                turn.say(Word::GateIs(self.name(unsure.id), !muted));
+            }
+        }
+    }
+
+    /// Does a message show what is under way as done?
+    fn is_shown_done(&self, doing: Doing) -> bool {
+        match doing {
+            Doing::Using(id) => self.is_used(id),
+            Doing::Music(id) => self.is_used(id) && self.in_call().is_none(),
+            Doing::Muting(id, muted) => self.muted(id) == Some(muted),
+            Doing::Setting(setting, on) => self.setting(setting) == Some(on),
+            Doing::Sending(id, goes) => match self.thing(id) {
+                Some(thing) => self.goes(thing) == goes,
+                None => false,
+            },
+        }
+    }
+
+    /// Ends what is under way if a message shows it done.
+    fn look_at_errand(&mut self, turn: &mut Turn) {
+        let mut done = false;
+        if let Some(errand) = &self.errand {
+            done = self.is_shown_done(errand.doing);
+        }
+        if !done {
+            return;
+        }
+        if let Some(errand) = self.errand.take() {
+            self.say_done(errand, turn);
+        }
+    }
+
+    /// Something that was under way is done.
+    fn say_done(&self, errand: Errand, turn: &mut Turn) {
+        turn.say(match errand.doing {
+            Doing::Using(id) if self.kind(id) == Some(Kind::Microphone) => Word::ListensWith {
+                name: errand.name,
+                open: self.gate(id) != Gate::Shut,
+                call: self.in_call().is_some(),
+            },
+            Doing::Using(id) => Word::SoundOn {
+                name: errand.name,
+                level: self.told_level(id),
+                muted: self.muted(id) == Some(true),
+            },
+            Doing::Music(id) => Word::MusicBack(self.gate(id) != Gate::Shut),
+            Doing::Muting(id, muted) => Word::Muted {
+                name: errand.name,
+                muted,
+                level: self.told_level(id),
+            },
+            Doing::Sending(_, goes) => {
+                let to = match (goes, self.output) {
+                    (Goes::Follows, Some(output)) => self.name(output),
+                    _ => errand.to,
+                };
+                Word::Sent {
+                    name: errand.name,
+                    to,
+                    follows: goes == Goes::Follows,
+                }
+            }
+            Doing::Setting(setting, on) => Word::Setting(setting, on),
+        });
+    }
+
+    /// The things in the order of their rows: outputs, microphones, programs; of each the
+    /// one in use first, then those that were there first.
+    fn sort(&mut self) {
+        let mut from = 1;
+        while from < self.things.len() {
+            let mut i = from;
+            while i > 0 {
+                let before = i.saturating_sub(1);
+                let mut swap = false;
+                if let (Some(a), Some(b)) = (self.things.get(before), self.things.get(i)) {
+                    let (x, y) = (self.rank(a), self.rank(b));
+                    swap = y < x || (y == x && b.id.0 < a.id.0);
+                }
+                if !swap {
+                    break;
+                }
+                self.things.swap(before, i);
+                i = before;
+            }
+            from = from.saturating_add(1);
+        }
+    }
+
+    fn rank(&self, thing: &Thing) -> u32 {
+        let kind = match thing.told.kind {
+            Kind::Output => 0,
+            Kind::Microphone => 2,
+            Kind::Program => 4,
+        };
+        if self.is_used(thing.id) || thing.told.kind == Kind::Program {
+            kind
+        } else {
+            kind.saturating_add(1)
+        }
+    }
+
+    /// What the panel opens on.
+    fn first(&self) -> Option<ThingId> {
+        match self.output {
+            Some(id) => Some(id),
+            None => self.microphone,
+        }
+    }
+
+    /// Another thing is chosen. Nothing stays in the hand.
+    pub fn choose(&mut self, id: ThingId) -> Turn {
+        let mut turn = Turn::nothing();
+        if is(self.chosen, id) || self.thing(id).is_none() {
+            return turn;
+        }
+        self.give_back(&mut turn);
+        self.choose_quietly(Some(id));
+        turn
+    }
+
+    /// The same, for the panel itself.
+    fn choose_quietly(&mut self, id: Option<ThingId>) {
+        self.chosen = id;
+        self.hand = None;
+        self.aim = None;
+        self.look = None;
+        self.from = 0;
+        self.warned = None;
+    }
+
+    /// The panel opens: with the output in use.
+    pub fn open(&mut self, now: Now) -> Turn {
+        let mut turn = self.pass(now);
+        self.give_back(&mut turn);
+        let first = match (self.first(), self.things.get(0)) {
+            (Some(id), _) => Some(id),
+            (None, Some(thing)) => Some(thing.id),
+            (None, None) => None,
+        };
+        self.choose_quietly(first);
+        self.went = None;
+        turn
+    }
+}
+
+/// Is there anything that could be heard?
+fn is_some_and_listens(model: &Model) -> bool {
+    match model.microphone {
+        Some(id) => !model.listening_to(id).is_empty(),
+        None => false,
+    }
+}

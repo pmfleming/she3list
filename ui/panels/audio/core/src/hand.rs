@@ -1,0 +1,634 @@
+//! A level in the hand, and levels that were asked for.
+//!
+//! A level is heard while it is moved: every new one is asked for at once. But no second
+//! one is sent while an answer is on its way. What the hand wants then is kept, and only
+//! the last of it is sent when the answer comes. So the daemon never has a queue, and the
+//! last level that was wanted is the last one that is asked for.
+
+use crate::level::{FAR, STEP, louder, quieter, settable, shorter, typed};
+use crate::model::{ANSWER_MS, Doing, Model, SHOW_MS, UnsureLevel};
+use crate::news::Turn;
+use crate::seam::{Kind, Reply, ThingId, Want};
+use crate::show::{Why, Word};
+
+/// The pointer has to be so near to a wave when it takes hold.
+pub const NEAR: u32 = 7;
+/// Pulled further away than this from every wave, the level is what it was.
+pub const AWAY: u32 = 28;
+/// So many percent beside the bright wave the hand still holds that one.
+pub const BESIDE: i64 = 6;
+
+/// A level in the hand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub struct Hand {
+    /// Of what.
+    pub id: ThingId,
+    /// The level now.
+    pub level: u32,
+    /// The one that was there before, or that somebody else has set since.
+    pub was: u32,
+    /// It was muted before.
+    pub was_muted: Option<bool>,
+    /// It was in call quality when it was taken. That has a level of its own.
+    pub call: bool,
+    /// What was typed. It counts only with Enter.
+    pub typed: Option<u32>,
+    /// Something was asked for since.
+    pub moved: bool,
+    /// The pointer took hold so far beside the level. `None` while it does not hold.
+    pub beside: Option<i64>,
+}
+
+/// A level that was asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub struct Wait {
+    /// Of what.
+    pub id: ThingId,
+    /// The level that is wanted.
+    pub level: u32,
+    /// And whether it shall be muted.
+    pub muted: Option<bool>,
+    /// The number of the last request about it.
+    pub ask: u32,
+    /// The level that request was about.
+    pub sent: u32,
+    /// It was answered, but no message has shown it yet.
+    pub said: bool,
+    /// Something else is wanted since that request.
+    pub again: bool,
+    /// It is said when it is done.
+    pub tells: bool,
+    /// When it ends at the latest.
+    pub until: u64,
+}
+
+/// A key while a level is in the hand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub enum LevelKey {
+    /// Louder or quieter, by a step or by four.
+    Step {
+        /// Louder.
+        up: bool,
+        /// With Shift.
+        far: bool,
+    },
+    /// 0%.
+    Least,
+    /// 100%.
+    Most,
+    /// 0 to 9.
+    Digit(u32),
+    /// Takes the last digit back.
+    Back,
+}
+
+/// What the hand says of the fan of waves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "desk", derive(Debug))]
+pub struct Touch {
+    /// The level whose wave is the nearest.
+    pub level: u32,
+    /// So many pixels away it is.
+    pub off: u32,
+}
+
+impl Model {
+    /// The level that was asked for of a thing.
+    pub fn wait(&self, id: ThingId) -> Option<&Wait> {
+        let mut i = 0;
+        while i < self.waits.len() {
+            if let Some(wait) = self.waits.get(i) {
+                if wait.id == id {
+                    return Some(wait);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        None
+    }
+
+    /// Changes what was asked for of a thing, or forgets it.
+    pub(crate) fn put_wait(&mut self, id: ThingId, new: Option<Wait>) {
+        let mut out: Vec<Wait> = Vec::new();
+        let mut i = 0;
+        while i < self.waits.len() {
+            if let Some(wait) = self.waits.get(i) {
+                if wait.id != id {
+                    out.push(*wait);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        if let Some(new) = new {
+            out.push(new);
+        }
+        self.waits = out;
+    }
+
+    /// Wants a level, and perhaps the mute to change with it.
+    pub(crate) fn want_level(
+        &mut self,
+        id: ThingId,
+        level: u32,
+        muted: Option<bool>,
+        tells: bool,
+        turn: &mut Turn,
+    ) {
+        if let Some(wait) = self.wait(id) {
+            if !wait.said {
+                let new = Wait {
+                    level,
+                    muted: match muted {
+                        Some(muted) => Some(muted),
+                        None => wait.muted,
+                    },
+                    again: true,
+                    tells,
+                    ..*wait
+                };
+                self.put_wait(id, Some(new));
+                return;
+            }
+        }
+        self.send_level(id, level, muted, tells, turn);
+    }
+
+    /// Asks for a level now.
+    fn send_level(
+        &mut self,
+        id: ThingId,
+        level: u32,
+        muted: Option<bool>,
+        tells: bool,
+        turn: &mut Turn,
+    ) {
+        let level = settable(level);
+        let want = if self.whole {
+            Want::Level { to: level, muted }
+        } else {
+            // It only knows steps, from where it is itself.
+            let from = match self.wait(id) {
+                Some(wait) => wait.sent,
+                None => self.told_level(id).unwrap_or(level),
+            };
+            Want::Step((level as i64).saturating_sub(from as i64))
+        };
+        let ask = self.ask(Some(id), want);
+        let wait = Wait {
+            id,
+            level,
+            muted,
+            ask: ask.number,
+            sent: level,
+            said: false,
+            again: false,
+            tells,
+            until: self.now.ms.saturating_add(ANSWER_MS),
+        };
+        turn.asks.push(ask);
+        self.put_wait(id, Some(wait));
+        if !self.whole && muted == Some(true) {
+            // A step has ended the mute.
+            let ask = self.ask(Some(id), Want::Mute(true));
+            turn.asks.push(ask);
+        }
+        self.forget_unsure_level(id);
+    }
+
+    /// What was not confirmed of a level is asked for anew.
+    fn forget_unsure_level(&mut self, id: ThingId) {
+        if let Some(unsure) = self.unsure_level {
+            if unsure.id == id {
+                self.unsure_level = None;
+            }
+        }
+    }
+
+    /// The daemon has answered something that was asked of a level. `false` if it was
+    /// something else.
+    pub(crate) fn hear_wait(&mut self, ask: u32, reply: Reply, turn: &mut Turn) -> bool {
+        let mut found = None;
+        let mut i = 0;
+        while i < self.waits.len() {
+            if let Some(wait) = self.waits.get(i) {
+                if wait.ask == ask && !wait.said {
+                    found = Some(*wait);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        let Some(wait) = found else {
+            return false;
+        };
+        match reply {
+            Reply::Done => {
+                let said = Wait {
+                    said: true,
+                    until: self.now.ms.saturating_add(SHOW_MS),
+                    ..wait
+                };
+                self.put_wait(wait.id, Some(said));
+                if wait.again {
+                    self.send_level(wait.id, wait.level, wait.muted, wait.tells, turn);
+                } else {
+                    self.look_at_levels(turn);
+                }
+            }
+            Reply::Refused => {
+                self.put_wait(wait.id, None);
+                self.drop_hand(wait.id);
+                let level = self.told_level(wait.id);
+                turn.say(Word::LevelRefused(self.name(wait.id), level));
+            }
+            Reply::Unknown => self.doubt_level(&wait, turn),
+        }
+        true
+    }
+
+    /// Nobody knows whether a level holds.
+    fn doubt_level(&mut self, wait: &Wait, turn: &mut Turn) {
+        self.put_wait(wait.id, None);
+        self.drop_hand(wait.id);
+        self.unsure_level = Some(UnsureLevel {
+            id: wait.id,
+            level: wait.level,
+        });
+        turn.say(Word::LevelUnsure(self.name(wait.id), wait.level));
+    }
+
+    /// Levels that took too long.
+    pub(crate) fn pass_levels(&mut self, turn: &mut Turn) {
+        let mut i = 0;
+        let mut late = Vec::new();
+        while i < self.waits.len() {
+            if let Some(wait) = self.waits.get(i) {
+                if self.now.ms >= wait.until {
+                    late.push(*wait);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        let mut i = 0;
+        while i < late.len() {
+            if let Some(wait) = late.get(i) {
+                self.doubt_level(wait, turn);
+            }
+            i = i.saturating_add(1);
+        }
+    }
+
+    /// Ends what a message shows as done.
+    pub(crate) fn look_at_levels(&mut self, turn: &mut Turn) {
+        let mut done: Vec<Wait> = Vec::new();
+        let mut i = 0;
+        while i < self.waits.len() {
+            if let Some(wait) = self.waits.get(i) {
+                if self.is_shown(wait) {
+                    done.push(*wait);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        let mut i = 0;
+        while i < done.len() {
+            if let Some(wait) = done.get(i) {
+                self.put_wait(wait.id, None);
+                if wait.tells {
+                    self.say_level(wait.id, wait.muted == Some(false), turn);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+    }
+
+    /// Has the daemon told that this holds?
+    fn is_shown(&self, wait: &Wait) -> bool {
+        if wait.again || !wait.said {
+            return false;
+        }
+        let level = self.told_level(wait.id);
+        // Its steps may end elsewhere than they were counted here.
+        if self.whole && level != Some(wait.level) {
+            return false;
+        }
+        match wait.muted {
+            Some(muted) => level.is_some() && self.muted(wait.id) == Some(muted),
+            None => level.is_some(),
+        }
+    }
+
+    /// Says how loud something is now.
+    fn say_level(&self, id: ThingId, again: bool, turn: &mut Turn) {
+        if let Some(level) = self.told_level(id) {
+            let muted = self.muted(id) == Some(true);
+            let microphone = self.kind(id) == Some(Kind::Microphone);
+            turn.say(Word::LevelIs {
+                name: self.name(id),
+                level,
+                muted,
+                microphone,
+                again: again && !microphone,
+            });
+        }
+    }
+
+    /// Takes the level of the chosen thing into the hand. `false` if there is none.
+    pub fn take(&mut self) -> bool {
+        let Some(id) = self.chosen else {
+            return false;
+        };
+        if let Some(hand) = &self.hand {
+            if hand.id == id {
+                return true;
+            }
+        }
+        let Some(level) = self.level(id) else {
+            return false;
+        };
+        let call = match self.thing(id) {
+            Some(thing) => thing.told.call,
+            None => false,
+        };
+        self.hand = Some(Hand {
+            id,
+            level,
+            was: level,
+            was_muted: self.muted(id),
+            call,
+            typed: None,
+            moved: false,
+            beside: None,
+        });
+        true
+    }
+
+    /// Whether moving a level has to end a mute: that of a microphone never does.
+    fn ends_mute(&self, id: ThingId) -> Option<bool> {
+        if self.kind(id) == Some(Kind::Microphone) {
+            return None;
+        }
+        if self.muted(id) == Some(false) {
+            None
+        } else {
+            Some(false)
+        }
+    }
+
+    /// The hand moves the level.
+    fn move_to(&mut self, level: u32, turn: &mut Turn) {
+        let Some(hand) = self.hand else {
+            return;
+        };
+        let level = settable(level);
+        if level == hand.level && hand.typed.is_none() && !self.is_quiet(hand.id) {
+            return;
+        }
+        let same = level == hand.level;
+        self.hand = Some(Hand {
+            level,
+            typed: None,
+            moved: true,
+            ..hand
+        });
+        self.went = None;
+        let muted = self.ends_mute(hand.id);
+        if !same || muted.is_some() {
+            self.want_level(hand.id, level, muted, false, turn);
+        }
+    }
+
+    /// Is it an output or a program that is muted?
+    fn is_quiet(&self, id: ThingId) -> bool {
+        self.kind(id) != Some(Kind::Microphone) && self.muted(id) == Some(true)
+    }
+
+    /// A key while the level is in the hand.
+    pub fn level_key(&mut self, key: LevelKey, turn: &mut Turn) {
+        let Some(hand) = self.hand else {
+            return;
+        };
+        if self.is_deaf() {
+            turn.say(Word::Why(Why::Down));
+            return;
+        }
+        let types = matches!(key, LevelKey::Digit(_) | LevelKey::Back);
+        let jumps = matches!(key, LevelKey::Least | LevelKey::Most);
+        if !self.whole && (types || jumps) {
+            turn.say(Word::Why(Why::OnlySteps));
+            return;
+        }
+        if self.is_hushed(hand.id) {
+            turn.say(Word::Why(Why::MutedJustNow));
+            return;
+        }
+        let from = match hand.typed {
+            Some(typed) => typed,
+            None => hand.level,
+        };
+        let by = |far: bool| if far && self.whole { FAR } else { STEP };
+        match key {
+            LevelKey::Step { up: true, far } => self.move_to(louder(from, by(far)), turn),
+            LevelKey::Step { up: false, far } => self.move_to(quieter(from, by(far)), turn),
+            LevelKey::Least => self.move_to(0, turn),
+            LevelKey::Most => self.move_to(crate::level::MOST, turn),
+            LevelKey::Digit(digit) => {
+                let typed = Some(typed(hand.typed, digit));
+                self.hand = Some(Hand { typed, ..hand });
+            }
+            LevelKey::Back => {
+                let typed = shorter(hand.typed);
+                self.hand = Some(Hand { typed, ..hand });
+            }
+        }
+    }
+
+    /// The pointer takes hold of the fan. `false` if there is nothing to hold there.
+    pub fn grab(&mut self, touch: Option<Touch>, turn: &mut Turn) -> bool {
+        let (Some(hand), Some(touch)) = (self.hand, touch) else {
+            return false;
+        };
+        if touch.off > NEAR {
+            return false;
+        }
+        if !self.whole {
+            turn.say(Word::Why(Why::OnlySteps));
+            return false;
+        }
+        if self.is_hushed(hand.id) {
+            turn.say(Word::Why(Why::MutedJustNow));
+            return false;
+        }
+        let gap = (touch.level as i64).saturating_sub(hand.level as i64);
+        let beside = if gap < BESIDE && gap > BESIDE.saturating_neg() {
+            gap
+        } else {
+            0
+        };
+        self.hand = Some(Hand {
+            beside: Some(beside),
+            ..hand
+        });
+        if beside == 0 {
+            self.move_to(touch.level, turn);
+        }
+        true
+    }
+
+    /// The pointer moves, and holds the level.
+    pub fn drag(&mut self, touch: Option<Touch>, turn: &mut Turn) {
+        let Some(hand) = self.hand else {
+            return;
+        };
+        let Some(beside) = hand.beside else {
+            return;
+        };
+        let level = match touch {
+            Some(touch) if touch.off <= AWAY => {
+                let level = (touch.level as i64).saturating_sub(beside);
+                if level < 0 { 0 } else { level as u32 }
+            }
+            _ => hand.was,
+        };
+        if settable(level) != hand.level {
+            self.move_to(level, turn);
+        }
+    }
+
+    /// The hand is empty, and what it did is kept.
+    pub fn keep(&mut self, turn: &mut Turn) {
+        let Some(hand) = self.hand.take() else {
+            return;
+        };
+        let level = match hand.typed {
+            Some(typed) => typed,
+            None => hand.level,
+        };
+        if !hand.moved && (hand.typed.is_none() || level == hand.was) {
+            return;
+        }
+        self.went = None;
+        let muted = self.ends_mute(hand.id);
+        let waits = self.wait(hand.id).is_some();
+        if !waits && muted.is_none() && self.told_level(hand.id) == Some(level) {
+            // It holds already.
+            if level != hand.was || hand.was_muted == Some(true) {
+                let again = hand.was_muted == Some(true);
+                self.say_level(hand.id, again, turn);
+            }
+            return;
+        }
+        let mut same = false;
+        if let Some(wait) = self.wait(hand.id) {
+            same = wait.level == level && (muted.is_none() || wait.muted == muted);
+        }
+        if same {
+            // It is on its way.
+            if let Some(wait) = self.wait(hand.id) {
+                let tells = Wait {
+                    tells: true,
+                    ..*wait
+                };
+                self.put_wait(hand.id, Some(tells));
+            }
+            return;
+        }
+        self.want_level(hand.id, level, muted, true, turn);
+    }
+
+    /// The hand is empty, and what was there before comes back.
+    pub fn give_back(&mut self, turn: &mut Turn) {
+        let Some(hand) = self.hand.take() else {
+            return;
+        };
+        if !hand.moved || self.is_deaf() {
+            return;
+        }
+        let mut muted = None;
+        let mut holds = self.told_level(hand.id) == Some(hand.was);
+        if self.kind(hand.id) != Some(Kind::Microphone) {
+            muted = hand.was_muted;
+            holds = holds && self.muted(hand.id) == muted;
+        }
+        if self.wait(hand.id).is_none() && holds {
+            return;
+        }
+        self.want_level(hand.id, hand.was, muted, false, turn);
+    }
+
+    /// The hand is empty: nothing can be done with what it held.
+    pub(crate) fn drop_hand(&mut self, id: ThingId) {
+        if let Some(hand) = self.hand {
+            if hand.id == id {
+                self.hand = None;
+            }
+        }
+    }
+
+    /// Louder or quieter by a step, by a key that works from anywhere.
+    pub(crate) fn nudge(&mut self, up: bool, turn: &mut Turn) {
+        let Some(id) = self.chosen else {
+            return;
+        };
+        if self.is_hushed(id) {
+            turn.say(Word::Why(Why::MutedJustNow));
+            return;
+        }
+        if let Some(hand) = &self.hand {
+            if hand.id == id {
+                self.level_key(LevelKey::Step { up, far: false }, turn);
+                return;
+            }
+        }
+        let Some(level) = self.level(id) else {
+            return;
+        };
+        let to = if up {
+            louder(level, STEP)
+        } else {
+            quieter(level, STEP)
+        };
+        self.went = None;
+        let muted = self.ends_mute(id);
+        self.want_level(id, to, muted, true, turn);
+    }
+
+    /// It was muted just now, not by this panel. The first key that would let it sound
+    /// again does nothing.
+    fn is_hushed(&mut self, id: ThingId) -> bool {
+        let Some(hush) = self.hush else {
+            return false;
+        };
+        if hush.id != id {
+            return false;
+        }
+        self.hush = None;
+        self.now.ms < hush.until && self.is_quiet(id)
+    }
+
+    /// Mutes or not, whichever it is not.
+    pub(crate) fn turn_mute(&mut self, turn: &mut Turn) {
+        let Some(id) = self.chosen else {
+            return;
+        };
+        let Some(muted) = self.muted(id) else {
+            return;
+        };
+        if muted && self.is_hushed(id) {
+            turn.say(Word::Why(Why::MutedJustNow));
+            return;
+        }
+        // It goes before what the hand would bring back.
+        if let Some(hand) = self.hand {
+            if hand.id == id {
+                self.hand = Some(Hand {
+                    was_muted: Some(!muted),
+                    ..hand
+                });
+            }
+        }
+        self.begin(id, Doing::Muting(id, !muted), Want::Mute(!muted), turn);
+    }
+}

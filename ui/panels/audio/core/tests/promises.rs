@@ -1,0 +1,720 @@
+//! The promises of `../../SPECS.md`, section 4, one test for each.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
+mod common;
+
+use audio_core::gate::Gate;
+use audio_core::hand::{LevelKey, Touch};
+use audio_core::level;
+use audio_core::model::{ANSWER_MS, Doing, GUARD_MS, Goes, LOST_MS, Model, SHOW_MS, Service};
+use audio_core::news::Turn;
+use audio_core::seam::*;
+use audio_core::seats::window;
+use audio_core::show::{Bottom, End, Pin, Stage, Why, Word};
+use audio_core::wish::{Walk, Wish};
+use common::*;
+
+/// Presses a key that has to be refused, and says why it was.
+fn refused(m: &mut Model, ms: u64, wish: Wish) -> Why {
+    let turn = m.wish(at(ms), wish);
+    assert_eq!(turn.asks, vec![], "{wish:?} was asked for");
+    match said(&turn) {
+        Some(Word::Why(why)) => *why,
+        other => panic!("{wish:?} was not refused: {other:?}"),
+    }
+}
+
+// ---- Levels ----
+
+/// `audio.level.unknown`
+#[test]
+fn a_level_that_was_not_told_is_not_nothing() {
+    for odd in [None, Some(-1), Some(4000), Some(i64::MAX), Some(i64::MIN)] {
+        let mut m = panel_of(with(room(), "Box", |it| it.level = odd));
+        let id = id_of(&m, "Box");
+        assert_eq!(m.level(id), None);
+        assert_eq!(m.end(m.this().unwrap()), End::Level(None));
+        assert!(!m.take(), "there is nothing to take into the hand");
+        for wish in [Wish::Quieter, Wish::Louder, Wish::Level] {
+            assert_eq!(refused(&mut m, 1, wish), Why::NoLevel);
+        }
+    }
+    assert_eq!(level::known(Some(0)), Some(0));
+    assert_eq!(level::known(Some(130)), Some(130));
+}
+
+/// `audio.level.range`
+#[test]
+fn the_panel_asks_for_0_to_100() {
+    let mut m = panel_of(with(room(), "Box", |it| it.level = Some(97)));
+    let turn = m.wish(at(1), Wish::Louder);
+    assert_eq!(level_of(&turn), 100);
+    let mut m = panel_of(with(room(), "Box", |it| it.level = Some(3)));
+    let turn = m.wish(at(1), Wish::Quieter);
+    assert_eq!(level_of(&turn), 0);
+}
+
+fn level_of(turn: &Turn) -> u32 {
+    match only(turn).want {
+        Want::Level { to, .. } => to,
+        ref other => panic!("no level: {other:?}"),
+    }
+}
+
+/// `audio.level.step`
+#[test]
+fn louder_is_not_quieter_above_100() {
+    let mut m = panel_of(with(room(), "Box", |it| it.level = Some(130)));
+    assert_eq!(m.level(id_of(&m, "Box")), Some(130), "it is shown as it is");
+    assert_eq!(refused(&mut m, 1, Wish::Louder), Why::AtMost);
+    let turn = m.wish(at(2), Wish::Quieter);
+    assert_eq!(level_of(&turn), 100);
+    assert_eq!(level::louder(130, 5), 130);
+    assert_eq!(level::quieter(130, 20), 100);
+    assert_eq!(level::quieter(3, 5), 0);
+}
+
+/// `audio.level.typed`
+#[test]
+fn a_typed_level_waits_for_enter() {
+    let mut m = panel();
+    m.take();
+    let typed = |m: &Model| m.hand.unwrap().typed;
+    for (digit, shows) in [(4, 4), (2, 42), (7, 7), (0, 70)] {
+        let turn = key(&mut m, LevelKey::Digit(digit));
+        assert_eq!(turn, Turn::nothing());
+        assert_eq!(typed(&m), Some(shows));
+    }
+    key(&mut m, LevelKey::Back);
+    assert_eq!(typed(&m), Some(7));
+    key(&mut m, LevelKey::Back);
+    assert_eq!(typed(&m), None);
+    for digit in [1, 0, 0] {
+        key(&mut m, LevelKey::Digit(digit));
+    }
+    assert_eq!(level_of(&keep(&mut m)), 100);
+    assert_eq!(m.hand, None);
+}
+
+/// `audio.level.hand`
+#[test]
+fn what_is_told_does_not_move_the_hand() {
+    let mut m = panel();
+    let id = id_of(&m, "Box");
+    m.take();
+    let first = key(&mut m, down());
+    assert_eq!((m.level(id), level_of(&first)), (Some(55), 55));
+    // The answer to an earlier movement comes late.
+    tell(&mut m, 5, with(room(), "Box", |it| it.level = Some(58)));
+    assert_eq!(m.level(id), Some(55));
+    assert_eq!(m.hand.unwrap().was, 60, "that was the hand itself");
+
+    // Taken and not moved: the volume keys still have it.
+    let mut m = panel();
+    m.take();
+    tell(&mut m, 5, with(room(), "Box", |it| it.level = Some(65)));
+    let hand = m.hand.unwrap();
+    assert_eq!((hand.level, hand.was), (65, 65));
+}
+
+/// `audio.level.back`
+#[test]
+fn escape_brings_back_what_was_there() {
+    let muted = |state| with(state, "Box", |it| it.muted = Some(true));
+    let mut m = panel_of(muted(room()));
+    m.take();
+    let turn = key(&mut m, down());
+    assert_eq!(
+        only(&turn).want,
+        Want::Level {
+            to: 55,
+            muted: Some(false)
+        }
+    );
+    done(&mut m, 10, &turn);
+    tell(&mut m, 11, with(room(), "Box", |it| it.level = Some(55)));
+    assert_eq!(m.waits, vec![]);
+    let back = give_back(&mut m);
+    assert_eq!(
+        only(&back).want,
+        Want::Level {
+            to: 60,
+            muted: Some(true)
+        }
+    );
+
+    // Somebody else has turned it down meanwhile: that is what comes back.
+    let mut m = panel();
+    m.take();
+    let turn = key(&mut m, up());
+    assert_eq!(level_of(&turn), 65);
+    done(&mut m, 5, &turn);
+    tell(&mut m, 6, with(room(), "Box", |it| it.level = Some(65)));
+    tell(&mut m, 7, with(room(), "Box", |it| it.level = Some(20)));
+    assert_eq!(m.level(id_of(&m, "Box")), Some(65), "the hand has it");
+    assert_eq!(give_back(&mut m), Turn::nothing(), "it is there already");
+    assert_eq!(m.level(id_of(&m, "Box")), Some(20));
+
+    // Nothing was moved: nothing is asked for.
+    let mut m = panel();
+    m.take();
+    assert_eq!(give_back(&mut m), Turn::nothing());
+    m.take();
+    key(&mut m, LevelKey::Digit(9));
+    assert_eq!(give_back(&mut m), Turn::nothing());
+}
+
+/// `audio.level.one`
+#[test]
+fn only_the_last_level_is_sent_after_an_answer() {
+    let mut m = panel();
+    m.take();
+    let first = key(&mut m, down());
+    for _ in 0..4 {
+        assert_eq!(key(&mut m, down()), Turn::nothing(), "one is on its way");
+    }
+    let next = done(&mut m, 20, &first);
+    assert_eq!(level_of(&next), 35);
+    let last = done(&mut m, 40, &next);
+    assert_eq!(last, Turn::nothing());
+    let turn = tell(&mut m, 45, with(room(), "Box", |it| it.level = Some(35)));
+    assert_eq!((turn, m.waits.len()), (Turn::nothing(), 0));
+    // Letting go says how loud it is.
+    let turn = keep(&mut m);
+    assert!(matches!(said(&turn), Some(Word::LevelIs { level: 35, .. })));
+    assert_eq!(turn.asks, vec![]);
+}
+
+/// `audio.level.other`
+#[test]
+fn the_hand_lets_go_when_its_thing_goes() {
+    let mut m = panel();
+    choose(&mut m, "Screen");
+    m.take();
+    key(&mut m, up());
+    tell(&mut m, 5, without(room(), &["Screen"]));
+    assert_eq!((m.hand, m.waits.len()), (None, 0));
+
+    // Call quality has a level of its own.
+    let mut m = panel();
+    choose(&mut m, "Buds");
+    m.take();
+    tell(&mut m, 5, with(room(), "Buds", |it| it.call = true));
+    assert_eq!(m.hand, None);
+
+    // Another row: what was there before comes back.
+    let mut m = panel();
+    m.take();
+    let sent = key(&mut m, up());
+    done(&mut m, 2, &sent);
+    let id = id_of(&m, "Screen");
+    let turn = m.choose(id);
+    assert_eq!((level_of(&turn), m.hand), (60, None));
+}
+
+/// `fan.hand.keeps`
+#[test]
+fn taking_hold_beside_the_level_does_not_move_it() {
+    let mut m = panel();
+    m.take();
+    let mut turn = Turn::nothing();
+    assert!(m.grab(on(64), &mut turn));
+    assert_eq!((m.hand.unwrap().level, &turn), (60, &Turn::nothing()));
+    // It moves with the hand from there on.
+    m.drag(on(74), &mut turn);
+    assert_eq!(level_of(&turn), 70);
+    // Pulled away, it is what it was; and back.
+    let far = Some(Touch { level: 90, off: 60 });
+    m.drag(far, &mut turn);
+    assert_eq!(m.hand.unwrap().level, 60);
+    m.drag(on(84), &mut turn);
+    assert_eq!(m.hand.unwrap().level, 80);
+
+    // Far from the level the hand takes it at once; beside every wave it holds nothing.
+    let mut m = panel();
+    m.take();
+    let mut turn = Turn::nothing();
+    let beside = Some(Touch { level: 20, off: 12 });
+    assert!(!m.grab(beside, &mut turn));
+    m.drag(on(20), &mut turn);
+    assert_eq!(turn, Turn::nothing());
+    assert!(m.grab(on(20), &mut turn));
+    assert_eq!(level_of(&turn), 20);
+}
+
+// ---- Mute ----
+
+/// `audio.mute.apart`
+#[test]
+fn muted_is_not_0_percent() {
+    let mut m = panel();
+    let turn = m.wish(at(1), Wish::Mute);
+    assert_eq!(only(&turn).want, Want::Mute(true));
+    done(&mut m, 2, &turn);
+    let turn = tell(&mut m, 3, with(room(), "Box", |it| it.muted = Some(true)));
+    assert!(matches!(
+        said(&turn),
+        Some(Word::Muted {
+            muted: true,
+            level: Some(60),
+            ..
+        })
+    ));
+    assert_eq!(m.end(m.this().unwrap()), End::Muted);
+    assert_eq!(m.level(id_of(&m, "Box")), Some(60), "it keeps its level");
+
+    let m = panel_of(with(room(), "Box", |it| it.level = Some(0)));
+    assert_eq!(m.end(m.this().unwrap()), End::Level(Some(0)));
+    assert_eq!(m.muted(id_of(&m, "Box")), Some(false));
+}
+
+/// `audio.mute.moves`
+#[test]
+fn a_moved_level_sounds_but_opens_no_microphone() {
+    let mut m = panel_of(with(room(), "Radio", |it| it.muted = Some(true)));
+    choose(&mut m, "Radio");
+    let turn = m.wish(at(1), Wish::Louder);
+    assert_eq!(
+        only(&turn).want,
+        Want::Level {
+            to: 100,
+            muted: Some(false)
+        },
+        "it is loud enough, but muted"
+    );
+    let mut m = panel();
+    choose(&mut m, "Desk");
+    let turn = m.wish(at(1), Wish::Quieter);
+    assert_eq!(
+        only(&turn).want,
+        Want::Level {
+            to: 95,
+            muted: None
+        }
+    );
+    assert_eq!(refused(&mut m, 2, Wish::Mute), Why::IsMicrophone);
+}
+
+// ---- Microphones ----
+
+/// `audio.mic.known`
+#[test]
+fn a_microphone_is_not_called_shut_without_knowing() {
+    let m = panel();
+    assert_eq!(m.gate(id_of(&m, "Desk")), Gate::Shut);
+    assert_eq!(m.is_open(), Some(false));
+    let m = panel_of(with(room(), "Buds ear", |it| it.muted = None));
+    assert_eq!(m.is_open(), None, "one that is not in use counts too");
+
+    // Shutting that is not confirmed.
+    let open = || with(room(), "Desk", |it| it.muted = Some(false));
+    let mut m = panel_of(open());
+    let id = id_of(&m, "Desk");
+    let turn = m.wish(at(1), Wish::Gate);
+    let turn = m.hear(at(2), &answer(only(&turn).number, Reply::Unknown));
+    assert!(matches!(said(&turn), Some(Word::GateUnsure(_, false))));
+    assert_eq!((m.gate(id), m.is_open()), (Gate::Unsure, None));
+    assert_eq!(m.bottom(), Bottom::UnsureGate(id));
+    // The same told again is no confirmation; that it is shut is one.
+    tell(&mut m, 3, open());
+    assert_eq!(m.gate(id), Gate::Unsure);
+    tell(&mut m, 4, room());
+    assert_eq!((m.gate(id), m.is_open()), (Gate::Shut, Some(false)));
+
+    // One that is shut while it was being opened is not shut before the answer.
+    let mut m = panel();
+    m.wish(at(1), Wish::Gate);
+    let shuts = m.wish(at(2), Wish::Gate);
+    assert_eq!(only(&shuts).want, Want::Shut);
+    tell(&mut m, 3, room());
+    assert!(m.turning.is_some());
+    done(&mut m, 4, &shuts);
+    assert!(m.turning.is_none());
+}
+
+/// `audio.mic.shut`
+#[test]
+fn every_microphone_can_be_shut_at_any_time() {
+    let mut open = with(room(), "Desk", |it| it.muted = Some(false));
+    open = with(open, "Buds ear", |it| it.muted = Some(false));
+    let mut m = panel_of(open.clone());
+    // Something else is under way, and something has just changed.
+    choose(&mut m, "Screen");
+    m.wish(at(1), Wish::Use);
+    open.output = Some(text("key Buds"));
+    tell(&mut m, 2, open);
+    let turn = m.wish(at(3), Wish::Gate);
+    assert_eq!(only(&turn).want, Want::Shut);
+    assert!(only(&turn).key.is_empty(), "it is about all of them");
+    done(&mut m, 4, &turn);
+    let turn = tell(&mut m, 5, room());
+    assert!(matches!(said(&turn), Some(Word::Shut(_, 2))));
+}
+
+/// `audio.mic.open`
+#[test]
+fn only_the_switch_opens_a_microphone() {
+    let mut m = panel();
+    let turn = m.wish(at(1), Wish::Gate);
+    let ask = only(&turn);
+    assert_eq!(
+        (&ask.want, string(&ask.key)),
+        (&Want::Open, "key Desk".into())
+    );
+    done(&mut m, 2, &turn);
+    let mut open = with(room(), "Desk", |it| it.muted = Some(false));
+    open.things.push(listener("Talk", "Desk"));
+    let turn = tell(&mut m, 3, open);
+    assert!(matches!(said(&turn), Some(Word::Opened(_, 1))));
+
+    // It is another one by now: nothing is said to be open.
+    let mut m = panel();
+    m.wish(at(1), Wish::Gate);
+    let turn = tell(
+        &mut m,
+        2,
+        State {
+            microphone: Some(text("key Buds ear")),
+            ..room()
+        },
+    );
+    assert_eq!(said(&turn), Some(&Word::NothingOpened));
+}
+
+/// `audio.mic.again`
+#[test]
+fn a_second_press_does_not_open_what_was_just_shut() {
+    let open = with(room(), "Desk", |it| it.muted = Some(false));
+    let mut m = panel_of(open);
+    // A key on the headset was a moment faster.
+    let turn = tell(&mut m, 1000, room());
+    assert!(matches!(said(&turn), Some(Word::ShutElsewhere(_))));
+    assert_eq!(refused(&mut m, 1300, Wish::Gate), Why::ShutJustNow);
+    let turn = m.wish(at(1400), Wish::Gate);
+    assert_eq!(only(&turn).want, Want::Open);
+}
+
+// ---- The list ----
+
+/// `audio.list.here`
+#[test]
+fn what_is_not_connected_has_no_row() {
+    let mut m = panel();
+    assert_eq!(m.things.len(), 7);
+    tell(&mut m, 5, without(room(), &["Buds", "Buds ear"]));
+    assert_eq!(names(&m), ["Box", "Screen", "Desk", "Radio", "Web"]);
+    // Twice in one message is still one thing.
+    let mut twice = room();
+    twice.things.push(output("Box"));
+    tell(&mut m, 6, twice);
+    assert_eq!(m.things.len(), 7);
+}
+
+/// `audio.list.order`
+#[test]
+fn what_is_in_use_stands_first() {
+    let mut m = panel();
+    let mut state = room();
+    state.things.reverse();
+    state.output = Some(text("key Screen"));
+    state.microphone = Some(text("key Buds ear"));
+    tell(&mut m, 5, state);
+    let order = ["Screen", "Box", "Buds", "Buds ear", "Desk", "Radio", "Web"];
+    assert_eq!(names(&m), order);
+}
+
+/// `audio.list.chosen`
+#[test]
+fn somebody_is_always_chosen() {
+    let mut m = panel();
+    assert_eq!(chosen(&m), "Box", "the panel opens with the output in use");
+    choose(&mut m, "Screen");
+    tell(&mut m, 5, without(room(), &["Screen"]));
+    assert_eq!(chosen(&m), "Box");
+    // The microphone in use went: another one is.
+    choose(&mut m, "Desk");
+    let mut state = without(room(), &["Desk"]);
+    state.microphone = Some(text("key Buds ear"));
+    tell(&mut m, 6, state);
+    assert_eq!(chosen(&m), "Buds ear");
+    tell(&mut m, 7, state_of_nothing());
+    assert_eq!((m.this().is_none(), m.bottom()), (true, Bottom::Empty));
+    tell(&mut m, 8, room());
+    assert_eq!(chosen(&m), "Box");
+}
+
+fn state_of_nothing() -> State {
+    state(Vec::new(), "", "")
+}
+
+// ---- Asking ----
+
+/// `audio.ask.one`
+#[test]
+fn one_change_at_a_time() {
+    let mut m = panel();
+    choose(&mut m, "Screen");
+    let turn = m.wish(at(1), Wish::Use);
+    assert_eq!(only(&turn).want, Want::Use);
+    assert_eq!(refused(&mut m, 2, Wish::Mute), Why::Busy);
+    assert_eq!(
+        refused(&mut m, 3, Wish::Set(Setting::Pause, false)),
+        Why::Busy
+    );
+    choose(&mut m, "Radio");
+    assert_eq!(refused(&mut m, 4, Wish::Send), Why::Busy);
+    // A level and the microphone go beside it.
+    assert_eq!(level_of(&m.wish(at(5), Wish::Quieter)), 95);
+    assert_eq!(only(&m.wish(at(6), Wish::Gate)).want, Want::Open);
+}
+
+/// `audio.ask.offered`
+#[test]
+fn what_is_not_offered_is_not_asked() {
+    let mut m = panel();
+    assert_eq!(refused(&mut m, 1, Wish::Use), Why::InUse);
+    assert_eq!(refused(&mut m, 1, Wish::Send), Why::OnlyPrograms);
+    assert_eq!(refused(&mut m, 1, Wish::Bluetooth), Why::NotBluetooth);
+    assert_eq!(refused(&mut m, 1, Wish::Music), Why::NoCall);
+    assert_eq!(refused(&mut m, 1, Wish::Check), Why::NothingUnsure);
+    assert_eq!(
+        refused(&mut m, 1, Wish::Set(Setting::Pause, true)),
+        Why::Same
+    );
+    choose(&mut m, "Radio");
+    assert_eq!(refused(&mut m, 1, Wish::Use), Why::IsProgram);
+    assert_eq!(refused(&mut m, 1, Wish::Bluetooth), Why::ProgramNoBluetooth);
+    choose(&mut m, "Buds ear");
+    m.settings.calls = Some(false);
+    assert_eq!(refused(&mut m, 1, Wish::Use), Why::CallsOff);
+
+    // Today's daemon has steps of the output, and the two mutes.
+    let mut today = state(vec![output("Box"), microphone("Desk")], "Box", "Desk");
+    today.whole = false;
+    today.things[1].level = None;
+    let mut m = panel_of(today);
+    let turn = m.wish(at(1), Wish::Louder);
+    assert_eq!(only(&turn).want, Want::Step(5));
+    m.take();
+    let turn = key(&mut m, LevelKey::Digit(3));
+    assert_eq!(said(&turn), Some(&Word::Why(Why::OnlySteps)));
+    choose(&mut m, "Desk");
+    assert_eq!(refused(&mut m, 2, Wish::Level), Why::NoMicrophoneLevel);
+}
+
+/// `audio.ask.truth`
+#[test]
+fn done_is_said_when_it_is_told() {
+    let mut m = panel();
+    choose(&mut m, "Screen");
+    let turn = m.wish(at(1), Wish::Use);
+    assert_eq!(done(&mut m, 2, &turn), Turn::nothing());
+    assert_eq!(m.bottom(), Bottom::Errand);
+    let mut state = room();
+    state.output = Some(text("key Screen"));
+    let turn = tell(&mut m, 3, state);
+    assert_eq!(
+        said(&turn),
+        Some(&Word::SoundOn {
+            name: text("Screen"),
+            level: Some(60),
+            muted: false
+        })
+    );
+    assert_eq!(m.guard, 0, "that was asked for");
+
+    choose(&mut m, "Radio");
+    m.take_aim();
+    m.move_aim(Walk::Down);
+    let screen = id_of(&m, "Screen");
+    assert_eq!(m.aim, Some(Goes::To(screen)));
+    let turn = m.send_aim(at(4));
+    assert_eq!(only(&turn).want, Want::Send(Some(text("key Screen"))));
+    let mut state = with(room(), "Radio", |it| {
+        it.goal = Some(Goal {
+            key: text("key Screen"),
+            name: text("Screen"),
+        });
+    });
+    state.output = Some(text("key Screen"));
+    let turn = tell(&mut m, 5, state);
+    assert!(matches!(
+        said(&turn),
+        Some(Word::Sent { follows: false, .. })
+    ));
+    assert_eq!(m.pin(m.this().unwrap()), Pin::Stays);
+}
+
+/// `audio.ask.end`
+#[test]
+fn nothing_is_under_way_for_ever() {
+    for (name, wish) in [
+        ("Screen", Wish::Use),
+        ("Box", Wish::Mute),
+        ("Box", Wish::Louder),
+        ("Box", Wish::Gate),
+        ("Box", Wish::Read),
+        ("Box", Wish::Set(Setting::Pause, false)),
+    ] {
+        for answered in [false, true] {
+            let mut m = panel();
+            choose(&mut m, name);
+            let turn = m.wish(at(0), wish);
+            if answered {
+                done(&mut m, 1, &turn);
+            }
+            m.pass(at(ANSWER_MS.max(SHOW_MS) * 3));
+            let left = (&m.errand, &m.turning, &m.reading, m.waits.len());
+            assert_eq!(left, (&None, &None, &None, 0), "{wish:?}");
+            assert_eq!(m.due(), None);
+        }
+    }
+}
+
+/// `audio.ask.doubt`
+#[test]
+fn what_is_not_confirmed_is_shown_so_until_it_is_read() {
+    let mut m = panel();
+    let id = id_of(&m, "Box");
+    let turn = m.wish(at(1), Wish::Louder);
+    let turn = m.hear(at(2), &answer(only(&turn).number, Reply::Unknown));
+    assert!(matches!(said(&turn), Some(Word::LevelUnsure(_, 65))));
+    assert_eq!(m.end(m.this().unwrap()), End::Unsure(Some(60)));
+    assert_eq!(m.bottom(), Bottom::UnsureLevel(id, Some(60)));
+    assert_eq!(refused(&mut m, 3, Wish::Louder), Why::Unsure);
+    let turn = m.wish(at(4), Wish::Check);
+    assert_eq!(only(&turn).want, Want::Read);
+    let turn = done(&mut m, 5, &turn);
+    assert!(matches!(said(&turn), Some(Word::LevelIs { level: 60, .. })));
+    assert_eq!(m.end(m.this().unwrap()), End::Level(Some(60)));
+}
+
+// ---- What others do ----
+
+/// `audio.keys.guard`
+#[test]
+fn a_key_that_was_meant_for_what_went_does_nothing() {
+    let mut on_buds = room();
+    on_buds.output = Some(text("key Buds"));
+    let mut m = panel_of(on_buds);
+    assert_eq!(chosen(&m), "Buds");
+    tell(&mut m, 5000, without(room(), &["Buds", "Buds ear"]));
+    assert_eq!((chosen(&m), m.bottom()), ("Box".into(), Bottom::Went));
+    assert_eq!(string(&m.went.as_ref().unwrap().name), "Buds");
+    assert_eq!(refused(&mut m, 5300, Wish::Mute), Why::JustChanged);
+    // Once is enough.
+    assert_eq!(only(&m.wish(at(5350), Wish::Mute)).want, Want::Mute(true));
+
+    // Time ends it too.
+    let mut m = panel();
+    let mut state = room();
+    state.output = Some(text("key Screen"));
+    tell(&mut m, 5000, state);
+    let turn = m.wish(at(5000 + GUARD_MS), Wish::Mute);
+    assert_eq!(only(&turn).want, Want::Mute(true));
+}
+
+/// A program that was muted elsewhere does not sound again by a key that was on its way.
+#[test]
+fn what_others_mute_stays_muted_for_a_moment() {
+    let mut m = panel();
+    let muted = || with(room(), "Box", |it| it.muted = Some(true));
+    tell(&mut m, 1000, muted());
+    assert!(m.wish(at(1100), Wish::Louder).asks.is_empty());
+    let turn = m.wish(at(1200), Wish::Louder);
+    assert_eq!(level_of(&turn), 65);
+}
+
+/// `audio.calls.first`
+#[test]
+fn call_quality_is_announced() {
+    let mut m = panel();
+    choose(&mut m, "Buds ear");
+    let turn = m.wish(at(1), Wish::Use);
+    assert_eq!(said(&turn), Some(&Word::BringsCalls(text("Buds"), false)));
+    assert_eq!(turn.asks, vec![]);
+    let turn = m.wish(at(2), Wish::Use);
+    assert_eq!(only(&turn).want, Want::Use);
+
+    // And back again, by the microphone that belongs to no headset.
+    let mut state = with(room(), "Buds", |it| it.call = true);
+    state.microphone = Some(text("key Buds ear"));
+    let mut m = panel_of(state);
+    let turn = m.wish(at(1), Wish::Music);
+    assert_eq!(string(&only(&turn).key), "key Desk");
+}
+
+/// A headset that goes takes its two devices with it, and is named once.
+#[test]
+fn a_headset_goes_once() {
+    let mut on_buds = room();
+    on_buds.output = Some(text("key Buds"));
+    on_buds.microphone = Some(text("key Buds ear"));
+    let on_buds = with(on_buds, "Radio", |it| it.at = Some(text("key Buds")));
+    let mut m = panel_of(on_buds);
+    tell(&mut m, 100, without(room(), &["Buds", "Buds ear"]));
+    let went = m.went.clone().unwrap();
+    assert_eq!(string(&went.name), "Buds");
+    assert!(went.output && went.microphone);
+    assert_eq!(went.programs, vec![id_of(&m, "Radio")]);
+}
+
+/// `audio.lost.grace`
+#[test]
+fn a_service_that_starts_again_is_not_seen() {
+    let mut m = panel();
+    let turn = m.hear(at(100), &News::Down);
+    assert_eq!((turn.says, m.stage()), (vec![], Stage::Things));
+    assert_eq!(refused(&mut m, 200, Wish::Mute), Why::Down);
+    let turn = tell(&mut m, 900, room());
+    assert_eq!((turn.says, m.service), (vec![], Service::Well));
+
+    m.hear(at(2000), &News::Down);
+    assert_eq!(m.due(), Some(at(2000 + LOST_MS).ms));
+    let turn = m.pass(at(2000 + LOST_MS));
+    assert_eq!((turn.says, m.stage()), (vec![Word::Gone], Stage::Down));
+    assert_eq!((m.is_open(), m.due()), (None, None));
+    let turn = tell(&mut m, 9000, room());
+    assert_eq!(turn.says, vec![Word::Back]);
+}
+
+/// `audio.seats.seen`
+#[test]
+fn seven_have_a_seat() {
+    let seen = |count, from, marked| {
+        let it = window(count, from, marked);
+        (it.from, it.shown, it.after)
+    };
+    assert_eq!(seen(7, 3, None), (0, 7, 0));
+    assert_eq!(seen(9, 0, None), (0, 7, 2));
+    assert_eq!(seen(9, 0, Some(8)), (2, 7, 0));
+    assert_eq!(seen(9, 2, Some(0)), (0, 7, 2));
+    assert_eq!(seen(9, 1, Some(4)), (1, 7, 1));
+}
+
+/// Where a program can go, and what would move.
+#[test]
+fn a_program_can_wait_for_what_is_not_here() {
+    let away = Goal {
+        key: text("key Hall"),
+        name: text("Hall"),
+    };
+    let mut m = panel_of(with(room(), "Radio", |it| it.goal = Some(away)));
+    choose(&mut m, "Radio");
+    let radio = id_of(&m, "Radio");
+    assert_eq!(m.pin(m.this().unwrap()), Pin::Waits);
+    assert_eq!(m.goals(radio).last(), Some(&Goes::Away));
+    let screen = id_of(&m, "Screen");
+    assert_eq!(m.would_move(screen), vec![radio, id_of(&m, "Web")]);
+    let doing = Doing::Sending(radio, Goes::To(screen));
+    let turn = m.pull(at(1), radio, screen);
+    assert_eq!(turn.asks.len(), 1);
+    assert_eq!(m.errand.as_ref().unwrap().doing, doing);
+}

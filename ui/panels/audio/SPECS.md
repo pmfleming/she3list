@@ -248,7 +248,7 @@ the programs.
 | Which microphone belongs to which headset | `Told::pair` | **missing** | Both nodes have the same device. |
 | Call quality | `Told::call` | **missing** in `bar-daemon` | The profile of the headset. `bt-daemon` knows it: `selectedAudio.active_profile_key`. |
 | How much is heard | `News::Heard` | **missing** | Peaks of the microphone in use, about ten a second, and **only while a program listens**: measuring opens the microphone too. |
-| The four settings | `State::settings` | **missing** | WirePlumber's `bluetooth.autoswitch-to-headset-profile`, `node.stream.pause-playback`-like and the two `mute-on-…-playback-removed` settings. |
+| The four settings | `State::settings` | **missing** | WirePlumber's `bluetooth.autoswitch-to-headset-profile`, `linking.pause-playback`, `device.routes.mute-on-bluetooth-playback-removed` and `device.routes.mute-on-alsa-playback-removed`. |
 | The daemon does not answer | `News::Down` | no connection; `error` | `error` is a sentence while PipeWire is not there. It means the same to the panel. |
 | Whether something asked was done | `News::Answer` | the reply | **Missing:** codes. Every error is `audio-operation-failed` with a sentence, so a time-out, which may have worked, cannot be told from a refusal. |
 
@@ -289,6 +289,7 @@ goes up, `utc` is the clock on the wall and is only used for the times in *Messa
 | A message is waited for that shows what was done | the answer | 2 s (`SHOW_MS`) |
 | Keys do nothing after a change by others | the message | 700 ms (`GUARD_MS`) |
 | A microphone that was shut is not opened by the next press | the same | 700 ms |
+| The last data stays when the daemon goes | `News::Down` | 1 s (`LOST_MS`), then the panel says so. Until then nothing can be asked. A daemon that only starts again is not noticed. |
 | What is heard is shown | the last `News::Heard` | 1.5 s (`HEARD_MS`), then the line is empty |
 
 A level in the hand goes to the daemon at once. While an answer is on its way nothing more
@@ -296,7 +297,8 @@ is sent for that thing; the last level is sent when it comes. So the daemon neve
 than one level of one thing to do, however fast the hand is.
 
 What the daemon tells while a level is in the hand does not move the hand. If it is not an
-answer to the hand, somebody else has set it: then Escape brings back that one.
+answer to the hand, somebody else has set it: then Escape brings back that one. A level that
+was taken and not moved yet follows: the volume keys have it until the hand does something.
 
 ## 4. What the panel promises
 
@@ -310,7 +312,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.level.range` | The panel never asks for less than 0% or more than 100%. | P |
 | `audio.level.step` | Louder never makes it quieter and quieter never louder, also above 100%. | P |
 | `audio.level.typed` | A typed level is a number from 0 to 100, and is asked for only with Enter. | P |
-| `audio.level.hand` | What the daemon tells does not move a level that is in the hand. | P |
+| `audio.level.hand` | What the daemon tells does not move a level that the hand has moved. One that was only taken follows. | P |
 | `audio.level.back` | Escape asks for the level and the mute that were there before, or for those that somebody else has set since. | |
 | `audio.level.one` | At most one level of a thing is on its way, and the last one wanted is the last one asked for. | P |
 | `audio.level.other` | A level in the hand is let go when the page shows another thing, or its thing goes. | P |
@@ -328,6 +330,7 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
 | `audio.ask.truth` | That something is done is said only when the daemon has told it. | |
 | `audio.ask.end` | Everything that is under way comes to an end, also when no answer comes. | P |
 | `audio.ask.doubt` | What was asked and not confirmed is shown as not confirmed until it is read again or told. | |
+| `audio.lost.grace` | For one second after the daemon has gone the last data stays and nothing is asked; then the panel says that it does not answer. | P |
 | `audio.keys.guard` | A key that comes just after the device in use has changed does nothing but say so; only shutting a microphone works. | P |
 | `audio.calls.first` | A microphone that would drop a headset to call quality says so before it is used. | |
 | `audio.seats.seen` | Of any number of programs at most seven are on the picture, the marked one is among them, and the counts say how many are not. | P |
@@ -353,5 +356,3 @@ tested in `ui/kit/src/fan.rs`, `ui/kit/src/flow.rs` or `src/picture.rs`, without
    start it when somebody says which.
 7. **Steps of 5%** are those of the old shell. The volume keys are not part of this panel;
    they should take the same steps.
-8. **Who drew the pictures of the devices and programs?** They are used as the design has
-   them, as those of the other panels are; see `design/README.md`.
