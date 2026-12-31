@@ -389,9 +389,8 @@ impl Model {
     pub fn take_aim(&mut self) {
         if self.aim.is_none() {
             if let Some(thing) = self.this() {
-                if thing.told.kind == Kind::Program {
-                    self.aim = Some(self.goes(thing));
-                }
+                self.aim = Some(self.goes(thing));
+                self.aim = self.still_a_goal();
             }
         }
     }
@@ -485,6 +484,9 @@ impl Model {
 
     /// Marks another program on the picture.
     pub fn move_look(&mut self, by: Walk) {
+        if !self.whole {
+            return;
+        }
         let all = self.beside();
         let mut at = 0;
         let mut i = 0;

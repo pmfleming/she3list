@@ -793,14 +793,11 @@ fn a_microphone_that_brings_call_quality_says_so_first() {
         "Plover buds drops to call quality at once · starts shut"
     );
     desk.keys("alt-o").wait(1000);
-    let asked = desk.asked();
-    let used = ("buds-mic".into(), Want::Use);
-    if asked.is_empty() {
-        desk.keys("alt-o").wait(1000);
-        assert_eq!(desk.asked(), [used]);
-    } else {
-        assert_eq!(asked, [used], "the page has said it already");
-    }
+    assert_eq!(desk.asked(), [], "the first press only says it");
+    let warns = "Plover buds drops to call quality";
+    assert!(desk.says().starts_with(warns), "{}", desk.says());
+    desk.keys("alt-o").wait(1000);
+    assert_eq!(desk.asked(), [("buds-mic".into(), Want::Use)]);
     desk.choose(BUDS).keys("alt-n");
     assert_eq!(desk.asked(), [("mic".into(), Want::Use)]);
     desk.wait(1000);

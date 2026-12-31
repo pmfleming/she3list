@@ -12,7 +12,7 @@
 mod common;
 
 use audio_core::gate::Gate;
-use audio_core::hand::{LevelKey, Touch};
+use audio_core::hand::{BESIDE, LevelKey, Mutes, NEAR, Touch};
 use audio_core::level;
 use audio_core::model::{ANSWER_MS, Goes, HEARD_MS, LOST_MS, Model, READ_MS, SHOW_MS, Service};
 use audio_core::news::Turn;
@@ -23,7 +23,7 @@ use audio_core::wish::{Walk, Wish};
 use common::*;
 use proptest::prelude::*;
 
-const WISHES: [Wish; 14] = [
+const WISHES: [Wish; 20] = [
     Wish::Use,
     Wish::Level,
     Wish::Send,
@@ -37,7 +37,13 @@ const WISHES: [Wish; 14] = [
     Wish::Gate,
     Wish::Read,
     Wish::Set(Setting::Calls, false),
+    Wish::Set(Setting::Calls, true),
+    Wish::Set(Setting::Pause, false),
     Wish::Set(Setting::Pause, true),
+    Wish::Set(Setting::MuteBluetooth, false),
+    Wish::Set(Setting::MuteBluetooth, true),
+    Wish::Set(Setting::MuteUnplugged, false),
+    Wish::Set(Setting::MuteUnplugged, true),
 ];
 
 #[derive(Debug, Clone)]
@@ -78,10 +84,14 @@ fn a_mute() -> impl Strategy<Value = Option<bool>> {
 
 /// Any of the things there can be, each as it may be.
 fn a_state() -> impl Strategy<Value = State> {
-    let one = || (any::<[bool; 6]>(), a_level(), a_mute(), 0..5usize);
+    let one = || {
+        let more = (0..5usize, 0..4usize, 0..8u8);
+        (any::<[bool; 6]>(), a_level(), a_mute(), more)
+    };
     let things = proptest::collection::vec(one(), 9);
     let used = (0..5usize, 0..4usize);
-    (things, used, any::<[bool; 2]>(), 0..10u8).prop_map(|(facts, (out, mic), calls, whole)| {
+    let settings = any::<[Option<bool>; 4]>();
+    (things, used, settings, 0..10u8).prop_map(|(facts, (out, mic), settings, whole)| {
         let [buds, ear] = headset("Buds");
         let [pods, pod] = headset("Pods");
         let all = [
@@ -96,8 +106,9 @@ fn a_state() -> impl Strategy<Value = State> {
             listener("Talk", "Desk"),
         ];
         let outputs = ["Box", "Buds", "Pods", "Hall", ""];
+        let microphones = ["Desk", "Buds ear", "Pods ear", ""];
         let mut things = Vec::new();
-        for (mut told, (is, level, muted, at)) in all.into_iter().zip(facts) {
+        for (mut told, (is, level, muted, (at, hears, does))) in all.into_iter().zip(facts) {
             let [here, _, plays, paused, call, kept] = is;
             if !here {
                 continue;
@@ -106,7 +117,13 @@ fn a_state() -> impl Strategy<Value = State> {
             told.muted = muted;
             let key = |name: &str| (!name.is_empty()).then(|| text(&format!("key {name}")));
             if told.kind == Kind::Program {
-                told.plays = told.plays || plays;
+                // One in eight does nothing but listen, whatever it is, and one both.
+                told.plays = does != 0 && (told.plays || plays);
+                told.listens = does < 2 || told.listens;
+                told.hears = key(microphones[hears]).filter(|_| told.listens);
+                if does == 7 {
+                    told.name = Vec::new();
+                }
                 told.paused = paused;
                 told.at = key(outputs[at]);
                 told.goal = kept.then(|| Goal {
@@ -121,9 +138,15 @@ fn a_state() -> impl Strategy<Value = State> {
         let mut state = state(
             things,
             outputs[out],
-            ["Desk", "Buds ear", "Pods ear", ""][mic],
+            microphones[mic],
         );
-        state.settings.calls = calls[0].then_some(calls[1]);
+        let [calls, pause, mute_bluetooth, mute_unplugged] = settings;
+        state.settings = Settings {
+            calls,
+            pause,
+            mute_bluetooth,
+            mute_unplugged,
+        };
         state.whole = whole != 0;
         state
     })
@@ -225,6 +248,8 @@ fn obey(told: &mut State, ask: &Ask) {
         }
         (Want::Set(Setting::Calls, on), _) => told.settings.calls = Some(*on),
         (Want::Set(Setting::Pause, on), _) => told.settings.pause = Some(*on),
+        (Want::Set(Setting::MuteBluetooth, on), _) => told.settings.mute_bluetooth = Some(*on),
+        (Want::Set(Setting::MuteUnplugged, on), _) => told.settings.mute_unplugged = Some(*on),
         _ => {}
     }
 }
@@ -318,10 +343,19 @@ fn is_consistent(m: &Model, told: &State) -> Result<(), TestCaseError> {
         prop_assert!(hand.typed.is_none_or(|typed| typed <= 100));
         prop_assert!(!m.is_deaf());
     }
-    prop_assert!(m.aim.is_none() || m.kind(m.chosen.unwrap()) == Some(Kind::Program));
-    if let Some(Goes::To(id)) = m.aim {
-        prop_assert!(m.kind(id) == Some(Kind::Output));
+    // audio.choice.here
+    if let Some(aim) = m.aim {
+        let this = m.this().unwrap();
+        prop_assert!(m.whole && this.told.plays, "nothing can be sent");
+        prop_assert!(m.goals(this.id).contains(&aim), "{aim:?} is gone");
+        prop_assert!(aim != Goes::Away || m.goes(this) == aim);
     }
+    if let Some(look) = m.look {
+        prop_assert!(m.whole && m.beside().contains(&look), "it has no seat");
+    }
+    // audio.level.range
+    prop_assert!(m.waits.iter().all(|it| it.level <= 100 && it.sent <= 100));
+    prop_assert!(m.unsure_levels.iter().all(|it| it.level <= 100));
     for thing in &m.things {
         let id = thing.id;
         // audio.level.unknown
@@ -388,9 +422,37 @@ fn is_consistent(m: &Model, told: &State) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-/// What may be asked at all, by the record as it is after the request.
+/// What may be asked at all, by the record as it is after the request. `before` is the
+/// record just before what happened, but at the same moment.
 fn is_allowed(m: &Model, before: &Model, event: &Event, ask: &Ask) -> Result<(), TestCaseError> {
     let about = m.things.iter().find(|it| it.told.key == ask.key);
+    // audio.lost.grace
+    prop_assert!(!matches!(m.service, Service::Lost(_)), "nobody hears it");
+    prop_assert!(!m.is_deaf() || ask.want == Want::Read);
+    // audio.ask.one: every request is followed.
+    let wait = m.waits.iter().find(|it| it.ask == ask.number);
+    let errand = m.errand.as_ref().filter(|it| it.ask == ask.number);
+    let turning = m.turning.filter(|it| it.ask == ask.number);
+    let reading = m.reading.filter(|it| it.ask == ask.number);
+    let all = [
+        wait.is_some(),
+        errand.is_some(),
+        turning.is_some(),
+        reading.is_some(),
+    ];
+    prop_assert_eq!(all.iter().filter(|it| **it).count(), 1, "nobody follows it");
+    let answered = matches!(event, Event::Obey | Event::Answer(..));
+    if let Some(wait) = wait {
+        let earlier = before.wait(wait.id);
+        prop_assert!(answered || earlier.is_none_or(|it| it.said), "two at once");
+    }
+    if errand.is_some() {
+        prop_assert!(before.errand.is_none());
+    }
+    // audio.keys.guard, for the hand.
+    if matches!(event, Event::Take | Event::Key(_) | Event::Grab(_) | Event::Keep) {
+        prop_assert!(before.guard <= m.now.ms, "something has just changed");
+    }
     match &ask.want {
         // audio.level.range, audio.mute.moves
         Want::Level { to, muted } => {
@@ -404,22 +466,252 @@ fn is_allowed(m: &Model, before: &Model, event: &Event, ask: &Ask) -> Result<(),
         Want::Step(_) => prop_assert!(!m.whole),
         // audio.mic.open
         Want::Open => {
-            prop_assert!(matches!(event, Event::Wish(10)));
+            prop_assert!(matches!(event, Event::Wish(n) if WISHES[*n] == Wish::Gate));
             prop_assert_eq!(about.map(|it| it.id), m.microphone);
             prop_assert_eq!(before.gates(Gate::Open), vec![]);
         }
         Want::Mute(_) => {
             let kind = about.map(|it| it.told.kind);
             prop_assert!(kind.is_some() && kind != Some(Kind::Microphone));
+            let after = wait.is_some_and(|it| it.mutes == Mutes::Now);
+            prop_assert!(errand.is_some() || after);
         }
-        // audio.ask.one
-        Want::Use | Want::Send(_) | Want::Set(..) => {
-            prop_assert_eq!(m.errand.as_ref().map(|it| it.ask), Some(ask.number));
-            prop_assert!(before.errand.as_ref().is_none_or(|it| it.until <= m.now.ms));
+        Want::Send(Some(to)) => {
+            let mut all = m.things.iter().map(|it| &it.told);
+            let to = all.find(|it| it.key == *to).map(|it| it.kind);
+            prop_assert_eq!(to, Some(Kind::Output));
         }
+        Want::Use | Want::Send(None) | Want::Set(..) => prop_assert!(errand.is_some()),
         Want::Shut | Want::Read => prop_assert!(ask.key.is_empty()),
     }
     Ok(())
+}
+
+/// What is said has to be about something, and possible. `before`: it may be about what
+/// was there until now.
+fn is_sensible(m: &Model, before: &Model, word: &Word) -> Result<(), TestCaseError> {
+    let here = |name: &audio_core::text::Text| {
+        let things = before.things.iter().chain(&m.things);
+        let mut all = things.map(|it| &it.told);
+        all.any(|it| it.kind == Kind::Microphone && it.name == *name)
+    };
+    match word {
+        // audio.mic.named
+        Word::Opened(name, _)
+        | Word::Shut(name, _)
+        | Word::GateRefused(name, _)
+        | Word::GateUnsure(name, _)
+        | Word::GateIs(name, _) => prop_assert!(here(name), "{word:?} of nobody"),
+        // audio.level.range
+        Word::LevelUnsure(_, level) => prop_assert!(*level <= 100),
+        _ => {}
+    }
+    Ok(())
+}
+
+/// How loud something is at first: by a daemon that is whole, or by today's, which cuts
+/// at 100.
+fn a_loudness() -> impl Strategy<Value = (bool, i64, bool)> {
+    let level = prop_oneof![4 => 0..=100i64, 1 => 101..=400i64];
+    (any::<bool>(), level, any::<bool>())
+        .prop_map(|(whole, level, muted)| (whole, if whole { level } else { level.min(100) }, muted))
+}
+
+/// What the hand does with a level.
+#[derive(Debug, Clone)]
+enum Move {
+    Key(LevelKey),
+    Grab(Option<Touch>),
+    Drag(Option<Touch>),
+    /// Gives it back, and takes it anew.
+    Again,
+}
+
+fn a_move() -> impl Strategy<Value = Move> {
+    prop_oneof![
+        6 => a_key().prop_map(Move::Key),
+        2 => a_touch().prop_map(Move::Grab),
+        3 => a_touch().prop_map(Move::Drag),
+        1 => Just(Move::Again),
+    ]
+}
+
+/// A daemon that does what it is asked, some time.
+struct Slow {
+    state: State,
+    ask: Option<Ask>,
+}
+
+impl Slow {
+    /// Does it now, and tells the panel of it before or only much later.
+    fn does(&mut self, m: &mut Model, tells: bool) -> Turn {
+        let Some(ask) = self.ask.take() else {
+            return Turn::nothing();
+        };
+        obey(&mut self.state, &ask);
+        if tells {
+            let turn = tell(m, 0, self.state.clone());
+            assert!(turn.asks.is_empty());
+        }
+        m.hear(at(0), &answer(ask.number, Reply::Done))
+    }
+}
+
+const MICROPHONES: [&str; 2] = ["Desk", "Buds ear"];
+
+/// What the panel, the daemon or somebody else does.
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    /// The switch, F5 or Alt K.
+    Wish(Wish),
+    /// The daemon comes to the next request.
+    Does(Done),
+    /// One of its answers arrives.
+    Arrives(usize),
+    /// Everything is told as it is.
+    Tells,
+    /// Somebody else opens or shuts the headset's microphone.
+    Elsewhere(bool),
+    Goes,
+    Wait(u64),
+}
+
+/// How it does something.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Done {
+    /// And tells of it.
+    Told,
+    /// And answers, but does not tell.
+    Untold,
+    /// It says so, but it is not true yet. What it told since it was asked, if anything,
+    /// has to be true at its word: see the table of requests in `SPECS.md`.
+    Wrongly,
+    /// Nobody hears whether it did, and it did (`true`) or not.
+    Silently(bool),
+    Refused,
+}
+
+fn a_step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        4 => Just(Step::Wish(Wish::Gate)),
+        2 => Just(Step::Wish(Wish::Read)),
+        2 => Just(Step::Wish(Wish::Check)),
+        6 => prop_oneof![
+            Just(Done::Told),
+            Just(Done::Untold),
+            Just(Done::Wrongly),
+            any::<bool>().prop_map(Done::Silently),
+            Just(Done::Refused),
+        ].prop_map(Step::Does),
+        6 => (0..3usize).prop_map(Step::Arrives),
+        1 => Just(Step::Tells),
+        1 => any::<bool>().prop_map(Step::Elsewhere),
+        1 => Just(Step::Goes),
+        2 => prop_oneof![Just(700u64), Just(2000), Just(5000), Just(10_000)].prop_map(Step::Wait),
+    ]
+}
+
+/// A daemon, and the microphones as they really are.
+struct Truth {
+    open: [bool; 2],
+    asked: Vec<Ask>,
+    /// The answers on their way, and what is told before each.
+    answers: Vec<(u32, Reply, Option<[bool; 2]>)>,
+    /// It has told how it is since the microphones were to be shut.
+    told: bool,
+}
+
+impl Truth {
+    fn new() -> Self {
+        Self {
+            open: [false; 2],
+            asked: Vec::new(),
+            answers: Vec::new(),
+            told: false,
+        }
+    }
+
+    fn state(open: [bool; 2]) -> State {
+        let state = with(room(), MICROPHONES[0], |it| it.muted = Some(!open[0]));
+        with(state, MICROPHONES[1], |it| it.muted = Some(!open[1]))
+    }
+
+    /// Everything is told as it is. What was read before and is still on its way is not
+    /// told after that: states come in their order.
+    fn tells(&mut self, m: &mut Model, ms: u64) -> Turn {
+        for (_, _, told) in &mut self.answers {
+            *told = told.map(|_| self.open);
+        }
+        self.told = true;
+        tell(m, ms, Self::state(self.open))
+    }
+
+    fn step(&mut self, m: &mut Model, ms: &mut u64, step: Step) -> Turn {
+        match step {
+            Step::Wish(wish) => return m.wish(at(*ms), wish),
+            Step::Wait(by) => *ms += by,
+            Step::Tells => return self.tells(m, *ms),
+            Step::Elsewhere(open) => {
+                self.open[1] = open;
+                return self.tells(m, *ms);
+            }
+            Step::Goes => {
+                // What was asked for is forgotten, and so are the answers.
+                (self.asked, self.answers) = (Vec::new(), Vec::new());
+                return m.hear(at(*ms), &News::Down);
+            }
+            Step::Arrives(n) if n < self.answers.len() => {
+                let (ask, reply, told) = self.answers.remove(n);
+                let mut turn = Turn::nothing();
+                if let Some(open) = told {
+                    for (_, _, older) in &mut self.answers[..n] {
+                        *older = older.map(|_| open);
+                    }
+                    // One that the panel has given up is news like any other.
+                    self.told |= m.reading.is_none_or(|it| it.ask != ask);
+                    turn = tell(m, *ms, Self::state(open));
+                }
+                let more = m.hear(at(*ms), &answer(ask, reply));
+                turn.says.extend(more.says);
+                turn.asks.extend(more.asks);
+                return turn;
+            }
+            Step::Does(how) if !self.asked.is_empty() => return self.does(m, *ms, how),
+            _ => {}
+        }
+        m.pass(at(*ms))
+    }
+
+    fn does(&mut self, m: &mut Model, ms: u64, how: Done) -> Turn {
+        let ask = self.asked.remove(0);
+        if ask.want == Want::Read {
+            self.answers.push((ask.number, Reply::Done, Some(self.open)));
+            return m.pass(at(ms));
+        }
+        // Nor does it say so wrongly while a reading is on its way that the panel has given
+        // up: nobody could tell that from news.
+        let read = m.reading.map(|it| it.ask);
+        let mut answers = self.answers.iter();
+        let given_up = answers.any(|(ask, _, told)| told.is_some() && Some(*ask) != read);
+        let wrongly = how == Done::Wrongly && !self.told && !given_up;
+        if !wrongly && !matches!(how, Done::Refused | Done::Silently(false)) {
+            match ask.want {
+                Want::Open => self.open[0] = true,
+                Want::Shut => self.open = [false; 2],
+                other => panic!("{other:?} was asked for"),
+            }
+        }
+        let reply = match how {
+            Done::Silently(_) => Reply::Unknown,
+            Done::Refused => Reply::Refused,
+            _ => Reply::Done,
+        };
+        self.answers.push((ask.number, reply, None));
+        match how {
+            Done::Told => self.tells(m, ms),
+            _ => m.pass(at(ms)),
+        }
+    }
 }
 
 proptest! {
@@ -439,8 +731,13 @@ proptest! {
             is_consistent(&m, &told).map_err(|e| {
                 TestCaseError::fail(format!("after {event:?}: {e}"))
             })?;
+            for word in &turn.says {
+                is_sensible(&m, &before, word)?;
+            }
+            let mut then = before.clone();
+            then.pass(now);
             for ask in &turn.asks {
-                is_allowed(&m, &before, event, ask).map_err(|e| {
+                is_allowed(&m, &then, event, ask).map_err(|e| {
                     TestCaseError::fail(format!("{ask:?} after {event:?}: {e}"))
                 })?;
                 last = Some(ask.clone());
@@ -454,6 +751,14 @@ proptest! {
                 prop_assert!(now.level == hand.level || follows);
                 prop_assert_eq!(m.hand.unwrap().typed, hand.typed);
             }
+            // fan.hand.keeps
+            if let (Event::Grab(Some(touch)), Some(hand)) = (event, then.hand)
+                && touch.off <= NEAR
+                && i64::from(touch.level).abs_diff(i64::from(hand.level)) < BESIDE as u64
+            {
+                prop_assert_eq!(m.hand.map(|it| it.level), Some(hand.level));
+                prop_assert_eq!(&turn.asks, &vec![]);
+            }
             // audio.level.typed
             if let Event::Key(LevelKey::Digit(_) | LevelKey::Back) = event {
                 prop_assert_eq!(m.waits.len(), before.waits.iter().filter(|it| it.until > now.ms).count());
@@ -461,8 +766,6 @@ proptest! {
             // audio.ask.offered, audio.keys.guard
             if let Event::Wish(n) = event {
                 let wish = WISHES[*n];
-                let mut then = before.clone();
-                then.pass(now);
                 let guarded = now.ms < then.guard;
                 let harmless = matches!(wish, Wish::Read | Wish::Check | Wish::Mixer);
                 let shuts = wish == Wish::Gate && then.is_to_shut();
@@ -500,41 +803,106 @@ proptest! {
         prop_assert_eq!(m.due(), None);
     }
 
-    /// `audio.level.one`: whatever the hand does and however slow the daemon is, the last
-    /// level that was wanted is the last one that is asked for.
+    /// `audio.level.one`, `audio.level.back`, `audio.ask.one`: whatever the hand does and
+    /// however slow the daemon is, there is never more than one request on its way, and in
+    /// the end the daemon has what was wanted last.
     #[test]
-    fn the_last_level_wins(moves in proptest::collection::vec((a_key(), any::<bool>()), 1..40)) {
-        let mut m = panel();
-        m.take(m.now);
-        let mut open: Option<Ask> = None;
-        let mut last = 60;
-        let note = |turn: Turn, open: &mut Option<Ask>, last: &mut u32| {
+    fn the_last_level_wins(
+        (whole, level, muted) in a_loudness(),
+        moves in proptest::collection::vec((a_move(), any::<[bool; 2]>()), 1..40),
+        keeps in any::<bool>(),
+    ) {
+        let mut state = with(room(), "Box", |it| (it.level, it.muted) = (Some(level), Some(muted)));
+        state.whole = whole;
+        let mut m = panel_of(state.clone());
+        let id = id_of(&m, "Box");
+        let mut daemon = Slow { state, ask: None };
+        let was = level;
+        m.take(at(0));
+        let mut asked = false;
+        let mut hears = |m: &mut Model, daemon: &mut Slow, turn: Turn| {
             for ask in turn.asks {
-                prop_assert!(open.is_none(), "two are on their way");
-                if let Want::Level { to, .. } = ask.want {
-                    *last = to;
-                }
-                *open = Some(ask);
+                prop_assert!(daemon.ask.is_none(), "two are on their way");
+                asked = true;
+                daemon.ask = Some(ask);
             }
+            prop_assert!(m.waits.iter().all(|it| it.level <= 100));
             Ok(())
         };
-        for (step, answers) in moves {
-            let turn = key(&mut m, step);
-            note(turn, &mut open, &mut last)?;
-            if answers && let Some(ask) = open.take() {
-                let turn = m.hear(at(0), &answer(ask.number, Reply::Done));
-                note(turn, &mut open, &mut last)?;
+        for (step, [answers, tells]) in moves {
+            let turn = match step {
+                Move::Key(key) => m.level_key(at(0), key),
+                Move::Grab(touch) => m.grab(at(0), touch),
+                Move::Drag(touch) => m.drag(at(0), touch),
+                Move::Again => {
+                    let turn = m.give_back(at(0));
+                    hears(&mut m, &mut daemon, turn)?;
+                    m.take(at(0))
+                }
+            };
+            hears(&mut m, &mut daemon, turn)?;
+            if answers {
+                let turn = daemon.does(&mut m, tells);
+                hears(&mut m, &mut daemon, turn)?;
             }
         }
         let hand = m.hand.unwrap();
         let wanted = hand.typed.unwrap_or(hand.level);
-        let turn = keep(&mut m);
-        note(turn, &mut open, &mut last)?;
-        while let Some(ask) = open.take() {
-            let turn = m.hear(at(0), &answer(ask.number, Reply::Done));
-            note(turn, &mut open, &mut last)?;
+        let sets = keeps && (hand.moved || wanted != hand.was);
+        let turn = if keeps { m.keep(at(0)) } else { m.give_back(at(0)) };
+        hears(&mut m, &mut daemon, turn)?;
+        while daemon.ask.is_some() {
+            let turn = daemon.does(&mut m, true);
+            hears(&mut m, &mut daemon, turn)?;
         }
-        prop_assert_eq!(last, wanted);
+        tell(&mut m, 0, daemon.state.clone());
+        let told = &m.thing(id).unwrap().told;
+        let now = (level::known(told.level), told.muted);
+        let expected = match (sets, asked) {
+            (true, _) => (level::settable(wanted), false),
+            // What was above 100% comes back to that.
+            (false, true) => (level::settable(was as u32), muted),
+            (false, false) => (was as u32, muted),
+        };
+        prop_assert_eq!(now, (Some(expected.0), Some(expected.1)));
+        prop_assert_eq!((m.waits.len(), m.unsure_levels.len()), (0, 0));
+    }
+
+    /// `audio.mic.known`, `audio.ask.truth`, `audio.ask.doubt`: a daemon that really has two
+    /// microphones, but answers late, not at all, or wrongly, and does not always tell what
+    /// it has done. None of them is called shut while it is open.
+    #[test]
+    fn no_open_microphone_is_called_shut(steps in proptest::collection::vec(a_step(), 1..60)) {
+        let mut m = panel();
+        let mut desk = Truth::new();
+        let mut ms = 0;
+        for step in &steps {
+            ms += 20;
+            let turn = desk.step(&mut m, &mut ms, *step);
+            for word in &turn.says {
+                let says_shut = matches!(word, Word::Shut(..) | Word::MusicBack(false));
+                prop_assert!(!says_shut || desk.open == [false; 2], "after {step:?}: {word:?}");
+                if let Word::GateIs(name, false) = word {
+                    let at = MICROPHONES.iter().position(|it| *name == text(it));
+                    prop_assert!(!desk.open[at.unwrap()], "after {step:?}: {word:?}");
+                }
+            }
+            for ask in turn.asks {
+                if ask.want == Want::Shut {
+                    desk.told = false;
+                }
+                desk.asked.push(ask);
+            }
+            // While one opens it says so.
+            if m.turning.is_some_and(|it| it.open) {
+                continue;
+            }
+            for (name, open) in MICROPHONES.iter().zip(desk.open) {
+                let shut = m.gate(id_of(&m, name)) == Gate::Shut;
+                prop_assert!(!shut || !open, "after {step:?}: {name} is open");
+            }
+            prop_assert!(m.is_open() != Some(false) || desk.open == [false; 2]);
+        }
     }
 
     /// `audio.level.step`, `audio.level.range`

@@ -527,7 +527,7 @@ impl Model {
     }
 
     /// The place that is looked at for the chosen program, if it can still go there.
-    fn still_a_goal(&self) -> Option<Goes> {
+    pub(crate) fn still_a_goal(&self) -> Option<Goes> {
         let (Some(aim), Some(thing)) = (self.aim, self.this()) else {
             return None;
         };
