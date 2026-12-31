@@ -689,6 +689,21 @@ impl Model {
         if !reading.told {
             return;
         }
+        // First of all what is known of the microphones: of a level it is said how its
+        // microphone stands.
+        let mut read = Turn::nothing();
+        let gates = std::mem::take(&mut self.unsure_gates);
+        let mut i = 0;
+        while i < gates.len() {
+            if let Some(unsure) = gates.get(i) {
+                if !is_later(reading.ask, unsure.after) {
+                    self.unsure_gates.push(*unsure);
+                } else if let Some(muted) = self.muted(unsure.id) {
+                    read.say(Word::GateIs(self.name(unsure.id), !muted));
+                }
+            }
+            i = i.saturating_add(1);
+        }
         let levels = std::mem::take(&mut self.unsure_levels);
         let mut i = 0;
         while i < levels.len() {
@@ -701,18 +716,7 @@ impl Model {
             }
             i = i.saturating_add(1);
         }
-        let gates = std::mem::take(&mut self.unsure_gates);
-        let mut i = 0;
-        while i < gates.len() {
-            if let Some(unsure) = gates.get(i) {
-                if !is_later(reading.ask, unsure.after) {
-                    self.unsure_gates.push(*unsure);
-                } else if let Some(muted) = self.muted(unsure.id) {
-                    turn.say(Word::GateIs(self.name(unsure.id), !muted));
-                }
-            }
-            i = i.saturating_add(1);
-        }
+        turn.says.append(&mut read.says);
     }
 
     /// Does a message show what is under way as done?

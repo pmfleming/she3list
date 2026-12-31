@@ -398,14 +398,17 @@ impl Model {
     /// Says how loud something is now.
     pub(crate) fn say_level(&self, id: ThingId, again: bool, turn: &mut Turn) {
         if let Some(level) = self.told_level(id) {
-            let muted = self.muted(id) == Some(true);
-            let microphone = self.kind(id) == Some(Kind::Microphone);
+            // Whether a microphone is shut is known to nobody but `gate`.
+            let gate = match self.kind(id) {
+                Some(Kind::Microphone) => Some(self.gate(id)),
+                _ => None,
+            };
             turn.say(Word::LevelIs {
                 name: self.name(id),
                 level,
-                muted,
-                microphone,
-                again: again && !microphone,
+                muted: self.is_quiet(id),
+                gate,
+                again: again && gate.is_none(),
             });
         }
     }

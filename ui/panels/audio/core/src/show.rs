@@ -92,10 +92,10 @@ pub enum Word {
         name: Text,
         /// So much.
         level: u32,
-        /// It is muted, or shut.
+        /// It is an output or a program, and muted.
         muted: bool,
-        /// It is a microphone.
-        microphone: bool,
+        /// It is a microphone, and stands so.
+        gate: Option<Gate>,
         /// It was muted, and sounds again.
         again: bool,
     },

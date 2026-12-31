@@ -404,6 +404,44 @@ fn an_answer_alone_does_not_make_a_microphone_shut() {
     assert_eq!(said(&turn), Some(&Word::Shut(text("Desk"), 0)));
 }
 
+/// `audio.mic.known`: what is said of the level of a microphone does not call it shut while
+/// nobody knows.
+#[test]
+fn a_level_does_not_say_that_a_microphone_in_doubt_is_shut() {
+    let quieter = |m: &mut Model, ms| {
+        choose(m, "Desk");
+        let turn = m.wish(at(ms), Wish::Quieter);
+        assert_eq!(done(m, ms, &turn).says, vec![]);
+    };
+    let gate = |turn: &Turn| match said(turn) {
+        Some(Word::LevelIs { gate, .. }) => *gate,
+        other => panic!("no level: {other:?}"),
+    };
+    let to = |level| with(room(), "Desk", |it| it.level = Some(level));
+    let mut m = panel();
+    quieter(&mut m, 1);
+    assert_eq!(gate(&tell(&mut m, 1, to(95))), Some(Gate::Shut));
+    let open = m.wish(at(2), Wish::Gate);
+    m.hear(at(3), &answer(only(&open).number, Reply::Unknown));
+    quieter(&mut m, 4);
+    assert_eq!(gate(&tell(&mut m, 5, to(90))), Some(Gate::Unsure));
+    // Nor when it holds already as the hand lets go.
+    m.take(at(6));
+    let turn = key(&mut m, down());
+    done(&mut m, 6, &turn);
+    tell(&mut m, 7, to(85));
+    assert_eq!(gate(&keep(&mut m)), Some(Gate::Unsure));
+    // The reading that ends the one doubt ends the other too, and is said of both.
+    m.wish(at(8), Wish::Quieter);
+    m.pass(at(8 + ANSWER_MS));
+    let read = m.wish(at(6000), Wish::Check);
+    tell(&mut m, 6001, to(85));
+    let turn = done(&mut m, 6002, &read);
+    let shut = |it: &Word| matches!(it, Word::LevelIs { gate, .. } if *gate == Some(Gate::Shut));
+    assert!(turn.says.iter().any(shut), "{:?}", turn.says);
+    assert_eq!(said(&turn), Some(&Word::GateIs(text("Desk"), false)));
+}
+
 /// `audio.ask.doubt`: a new doubt takes nothing from an older one.
 #[test]
 fn every_doubt_stays_until_it_is_ended() {

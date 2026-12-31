@@ -409,16 +409,18 @@ impl Voice<'_> {
                 name: of,
                 level,
                 muted,
-                microphone,
+                gate,
                 again,
             } => {
                 let text = self.fill("{} {}%", &[&name(of), &level.to_string()]);
-                good(match (muted, microphone) {
-                    (true, true) => format!("{text} · {}", self.say("still shut")),
-                    (true, false) => format!("{text} · {}", self.say("muted")),
-                    _ if *again => format!("{text} · {}", self.say("sounds again")),
-                    _ => text,
-                })
+                let and = |more: &'static str| format!("{text} · {}", self.say(more));
+                match gate {
+                    Some(Gate::Shut) => good(and("still shut")),
+                    Some(Gate::Unsure) => bad(and("may be open")),
+                    _ if *muted => good(and("muted")),
+                    _ if *again => good(and("sounds again")),
+                    _ => good(text),
+                }
             }
             Word::LevelRefused(of, Some(level)) => {
                 bad(self.fill("Not done · {} is {}%", &[&name(of), &level.to_string()]))
