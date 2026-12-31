@@ -547,16 +547,22 @@ impl Handler for ApiService {
     ) -> Result<SearchReply, ApiError> {
         let settings = self.settings.get().map_err(settings_error)?;
         let collapse = settings.collapse_self_echoes;
-        loop {
-            let search = self
-                .actions
+        let search = async || {
+            self.actions
                 .search(params.clone(), collapse, owner.as_deref())
-                .await?;
-            // As above. The search goes on meanwhile, so another try costs little.
+                .await
+        };
+        // As above. The search goes on meanwhile, so another try costs little.
+        for _ in 0..UNLOCKED_TRIES {
+            let search = search().await?;
             if let Some(seal) = self.seal_if_current(search.revision).await? {
                 return Ok(SearchReply { search, seal });
             }
         }
+        let mut clock = self.history.lock().await;
+        let search = search().await?;
+        let seal = self.seal(clock.observe(search.revision)?);
+        Ok(SearchReply { search, seal })
     }
 
     async fn history_revision(

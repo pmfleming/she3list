@@ -194,3 +194,15 @@ async fn the_question_asked_last_wins_whatever_its_number_is() {
         assert_eq!(answer["ok"], true, "{answer}");
     }
 }
+
+/// Whoever copies all the time does not keep the others from an answer.
+#[tokio::test]
+async fn a_search_is_answered_although_the_history_never_rests() {
+    let mut backend = FakeBackend::default();
+    backend.hooks.restless = Some(Arc::default());
+    let api = ApiService::new(Arc::new(backend));
+    for method in [QUERY, SEARCH] {
+        let answer = ask(&api, method, json!({"query":"a"}), ":1.1").await;
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
+}
