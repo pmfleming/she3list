@@ -201,6 +201,29 @@ impl Database {
         }
         Ok(())
     }
+    /// Open the file if it was closed to be erased and could not be opened again at once.
+    /// Nothing is lost if this fails, as it was closed with everything in it.
+    pub(super) fn open_again(&mut self) -> BackendResult<()> {
+        if self.blocked {
+            return Err(BackendError::uncertain(
+                "History storage is fenced; restart required",
+            ));
+        }
+        if self.engine.is_some() {
+            return Ok(());
+        }
+        let opened = Engine::reopen(&self.path).and_then(|engine| {
+            self.engine = Some(engine);
+            // Someone else may have written to it.
+            self.count()
+        });
+        opened.map_err(|error| {
+            self.engine = None;
+            BackendError::unavailable(format!("The history cannot be opened now: {error}"))
+        })?;
+        self.want_erased();
+        Ok(())
+    }
     pub(super) fn engine(&self) -> BackendResult<&Engine> {
         let engine = self.engine.as_ref();
         engine.ok_or_else(|| BackendError::unavailable("History database is closed"))
@@ -845,9 +868,7 @@ impl Database {
         drop(engine.close()?);
         let replaced = replacement::decide(&self.path).and_then(|()| {
             self.engine = None;
-            replacement::finish(&self.path)?;
-            self.engine = Some(Engine::reopen(&self.path)?);
-            Ok(())
+            replacement::finish(&self.path)
         });
         if replaced.is_err() {
             self.blocked = true;
@@ -859,7 +880,10 @@ impl Database {
         self.nothing_to_erase();
         self.current = None;
         self.doomed.clear();
-        self.contents.sweep(&HashSet::new()).map(drop)
+        let swept = self.contents.sweep(&HashSet::new()).map(drop);
+        // If someone is looking at the new file already, the next use opens it.
+        let _ = self.open_again();
+        swept
     }
     /// Delete the entries that `which` selects, and doom their files. Row by row: for a
     /// list or a subquery the engine reads the whole table.
@@ -1012,6 +1036,7 @@ impl Database {
                 "Fenced history storage cannot confirm clean shutdown",
             ));
         }
+        self.open_again()?;
         self.erase_rest();
         self.write("UPDATE effective_policy SET admission=0 WHERE id=1", ())?;
         self.engine()?.checkpoint()?;

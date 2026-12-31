@@ -109,3 +109,53 @@ fn writes_and_shutdown_signal_changes_but_reads_do_not() {
     s.shutdown().unwrap();
     assert!(changes.has_changed().unwrap());
 }
+
+/// Another process has the database open when the storage thread wants it back. That is no
+/// reason to stop for good: nothing was being written.
+#[test]
+fn a_file_that_someone_holds_for_a_while_is_opened_again_at_the_next_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().canonicalize().unwrap().join("history.db");
+    let s = HistoryStore::open(&path).unwrap();
+    s.apply_policy(StorePolicy {
+        admission: true,
+        ..StorePolicy::default()
+    })
+    .unwrap();
+    s.insert("text/plain", b"made-up kept").unwrap();
+    let gone = s.insert("text/plain", b"made-up gone").unwrap();
+    let gone = EntryTarget {
+        opaque_id: gone.id,
+        expected_revision: gone.revision,
+    };
+    let other = Arc::new(Mutex::new(None));
+    let held = other.clone();
+    s.call(move |db| {
+        db.remove_many(&[gone])?;
+        db.before_the_lock(move |path| *held.lock().unwrap() = Some(erase::Holder::of(path)));
+        db.erase();
+        Ok(())
+    })
+    .unwrap();
+    // The answer says that it did not happen, not that nobody knows.
+    let refused = s.insert("text/plain", b"made-up refused").unwrap_err();
+    assert!(!refused.is_uncertain(), "{refused}");
+    assert!(s.wipe().is_err_and(|error| !error.is_uncertain()));
+    drop(other.lock().unwrap().take());
+    s.insert("text/plain", b"made-up later").unwrap();
+    // What could not be erased then is still to come.
+    let erasures = s.erasures().unwrap();
+    assert_eq!(erasures.refused, 1);
+    assert!(erasures.waiting || erasures.finished == 1);
+    let all = s.query(HistoryQuery {
+        query: String::new(),
+        generation: 0,
+        offset: 0,
+        limit: 9,
+        collapse_self_echoes: false,
+    });
+    let all = all.unwrap().entries;
+    let texts: Vec<_> = all.iter().map(|it| it.preview.as_str()).collect();
+    assert_eq!(texts, ["made-up later", "made-up kept"]);
+    s.shutdown().unwrap();
+}

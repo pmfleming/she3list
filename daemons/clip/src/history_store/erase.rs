@@ -90,6 +90,10 @@ impl Database {
         self.schedule.off = true;
         self.schedule.wanted = None;
     }
+    #[cfg(test)]
+    pub(super) fn before_the_lock(&mut self, act: impl FnOnce(&Path) + Send + 'static) {
+        self.schedule.meanwhile = Some(Box::new(act));
+    }
     pub(super) fn erasures(&self) -> Erasures {
         Erasures {
             waiting: self.schedule.wanted.is_some(),
@@ -157,20 +161,26 @@ impl Database {
                 .and_then(|()| as_it_was(&file, &self.path, &header))
                 .and_then(|()| Walk::over(&file, &roots))
                 .map_err(operation_error)?;
-            overwrite(&file, &free.garbage).map_err(operation_error)
+            overwrite(&file, &free.garbage).map_err(|error| {
+                // The disk refuses to write to the history.
+                self.blocked = true;
+                operation_error(error)
+            })
         });
+        // Someone may be looking at the file in this moment. If that takes them longer, the
+        // next one who asks for something opens it.
+        if erased.is_ok() {
+            self.engine = Engine::reopen(&self.path).ok();
+        }
         let start = Instant::now();
-        self.engine = loop {
-            match Engine::reopen(&self.path) {
-                Ok(engine) => break Some(engine),
-                // Someone may have looked at the file in this moment.
-                Err(_) if start.elapsed() < QUIET => thread::sleep(QUIET / 20),
-                Err(error) => {
-                    self.blocked = true;
-                    return Err(error);
-                }
+        while let Err(error) = self.open_again() {
+            if self.blocked || start.elapsed() > QUIET {
+                return Err(error);
             }
-        };
+            thread::sleep(QUIET / 20);
+        }
+        // Not again and again, if it was refused.
+        self.schedule.wanted = None;
         let erased = erased?;
         self.write("UPDATE store_meta SET residue=0 WHERE id=1", ())?;
         self.held.residue = false;
@@ -531,6 +541,40 @@ fn local(payload: usize, table: bool) -> usize {
     if wanted <= most { wanted } else { least }
 }
 
+/// Another process that has a database open, until this is dropped.
+#[cfg(test)]
+pub(super) struct Holder(std::process::Child);
+#[cfg(test)]
+impl Holder {
+    const PATH: &str = "CLIP_ERASE_HOLDS";
+    pub fn of(path: &Path) -> Self {
+        let mark = path.with_extension("held");
+        let _ = fs::remove_file(&mark);
+        let this = Self(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "history_store::erase::tests::holds_a_file"])
+                .env(Self::PATH, path)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let start = Instant::now();
+        while !mark.exists() {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            thread::sleep(Duration::from_millis(5));
+        }
+        this
+    }
+}
+#[cfg(test)]
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -813,7 +857,6 @@ mod tests {
         assert!(erase_free_space(&open(&path), &roots).is_ok());
     }
 
-    const HOLDS: &str = "CLIP_ERASE_HOLDS";
     #[test]
     fn a_file_that_anyone_else_has_is_not_touched() {
         let directory = tempfile::tempdir().unwrap();
@@ -829,26 +872,16 @@ mod tests {
         assert!(refused().contains("this process"));
         drop(second);
 
-        let mut other = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "history_store::erase::tests::holds_a_file"])
-            .env(HOLDS, &path)
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let start = Instant::now();
-        while !path.with_extension("held").exists() && start.elapsed() < Duration::from_secs(60) {
-            thread::sleep(Duration::from_millis(5));
-        }
+        let other = Holder::of(&path);
         let reason = refused();
-        other.kill().unwrap();
-        other.wait().unwrap();
+        drop(other);
         assert!(reason.contains("someone else"), "{reason}");
         assert!(erase_free_space(&open(&path), &roots).unwrap() > 0);
     }
-    /// The other process of the test above. In a normal run it does nothing.
+    /// The process of a [`Holder`]. In a normal run it does nothing.
     #[test]
     fn holds_a_file() {
-        let Some(path) = std::env::var_os(HOLDS) else {
+        let Some(path) = std::env::var_os(Holder::PATH) else {
             return;
         };
         let path = Path::new(&path);
@@ -859,7 +892,8 @@ mod tests {
         );
         assert!(database.is_ok());
         fs::write(path.with_extension("held"), "").unwrap();
-        thread::sleep(Duration::from_secs(60));
+        // Until the other end is closed.
+        let _ = io::stdin().read_line(&mut String::new());
     }
 
     /// A history with one entry, and what one deletion left in its file.
@@ -924,7 +958,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().canonicalize().unwrap().join("history.db");
             let mut db = with_garbage(&path);
-            db.schedule.meanwhile = Some(Box::new(act));
+            db.before_the_lock(act);
             db.erase();
             if db.schedule.done.refused != 1 || !has_garbage(&path) {
                 unseen.push(what);

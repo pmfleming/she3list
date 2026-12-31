@@ -1,7 +1,7 @@
 //! The open database file: the engine's connection, and statements on it.
 use super::{
     erase::HEADER,
-    files::{open_private, private_file, protect_sidecars},
+    files::{private_file, protect_sidecars},
     schema::SCHEMA,
 };
 use crate::backend::{BackendError, BackendResult, invalid_data, operation_error};
@@ -51,7 +51,7 @@ impl Engine {
 
     /// Open the history that was at `path` a moment ago.
     pub fn reopen(path: &Path) -> BackendResult<Self> {
-        let engine = Self::connect(path, open_private(path)?.0)?;
+        let engine = Self::connect(path, private_file(path, false)?)?;
         engine.require_durability()?;
         engine.identify()?;
         protect_sidecars(path)?;
