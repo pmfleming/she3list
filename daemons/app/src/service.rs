@@ -571,12 +571,6 @@ impl ApplicationService {
             .interval(now)
     }
 
-    pub async fn save_history(&self) {
-        if let Err(error) = self.history.lock().await.flush(false).await {
-            tracing::warn!(%error, "resource history could not be saved");
-        }
-    }
-
     // Snapshot acquisition stays with the service's locks, not in action code.
     async fn prepare_action(
         &self,

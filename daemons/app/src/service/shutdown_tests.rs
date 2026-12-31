@@ -92,8 +92,8 @@ async fn cancelled_history_caller_loses_nothing() -> anyhow::Result<()> {
             tokio::task::yield_now().await;
         }
     }
-    time::timeout(Duration::from_secs(60), service.save_history()).await?;
     let mut history = service.history.lock().await;
+    time::timeout(Duration::from_secs(60), history.flush(false)).await??;
     let page = history.query_window("app", None, None, None, 10).await?;
     assert_eq!(page.points.len(), 1);
     assert_eq!(page.points[0].resources.sample_count, 1);

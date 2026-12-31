@@ -207,7 +207,6 @@ async fn used(snapshot: bool) -> Arc<TempDir> {
     let daemon = Daemon::start().await;
     daemon.set_category("media").await.unwrap();
     daemon.record().await;
-    daemon.service.save_history().await;
     if snapshot {
         daemon.service.databases.preferences.snapshot().await;
     }
