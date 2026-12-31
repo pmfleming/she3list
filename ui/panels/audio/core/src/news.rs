@@ -429,11 +429,7 @@ impl Model {
                 self.warned = None;
             }
         }
-        if let Some(turning) = self.turning {
-            if self.thing(turning.id).is_none() && !self.is_to_shut() {
-                self.turning = None;
-            }
-        }
+        self.shut_the_rest(before);
         let mut ends = false;
         if let Some(errand) = &self.errand {
             ends = match errand.doing {
@@ -450,6 +446,45 @@ impl Model {
         if !is_some_and_listens(self) {
             self.heard = None;
         }
+    }
+
+    /// Some of the microphones that are being shut may have gone. What is said then is
+    /// about the others.
+    fn shut_the_rest(&mut self, before: &Before) {
+        let Some(turning) = self.turning else {
+            return;
+        };
+        if turning.open {
+            return;
+        }
+        let mut count = turning.count;
+        let mut i = 0;
+        while i < before.open.len() {
+            if let Some(id) = before.open.get(i) {
+                if self.thing(*id).is_none() {
+                    count = count.saturating_sub(1);
+                }
+            }
+            i = i.saturating_add(1);
+        }
+        let mut id = Some(turning.id);
+        if self.thing(turning.id).is_none() {
+            let others = self.all(Kind::Microphone);
+            id = match (self.first_to_shut(), others.get(0)) {
+                (Some(id), _) => Some(id),
+                // They are shut already.
+                (None, Some(id)) => Some(*id),
+                (None, None) => None,
+            };
+        }
+        self.turning = match id {
+            Some(id) => Some(crate::gate::Turning {
+                id,
+                count,
+                ..turning
+            }),
+            None => None,
+        };
     }
 
     /// The place that is looked at for the chosen program, if it can still go there.

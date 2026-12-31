@@ -441,6 +441,49 @@ fn every_microphone_can_be_shut_at_any_time() {
     assert!(matches!(said(&turn), Some(Word::Shut(_, 2))));
 }
 
+/// `audio.mic.named`
+#[test]
+fn what_is_said_of_shutting_is_about_what_is_here() {
+    let both = || {
+        let state = with(room(), "Desk", |it| it.muted = Some(false));
+        with(state, "Buds ear", |it| it.muted = None)
+    };
+    let begun = || {
+        let mut m = panel_of(both());
+        let shut = m.wish(at(1), Wish::Gate);
+        tell(&mut m, 2, without(both(), &["Desk"]));
+        (m, shut)
+    };
+    let ear = || text("Buds ear");
+    let (mut m, shut) = begun();
+    tell(&mut m, 3, without(room(), &["Desk"]));
+    let turn = done(&mut m, 4, &shut);
+    assert_eq!(said(&turn), Some(&Word::Shut(ear(), 0)));
+    let (mut m, shut) = begun();
+    let turn = m.hear(at(3), &answer(only(&shut).number, Reply::Unknown));
+    assert_eq!(said(&turn), Some(&Word::GateUnsure(ear(), false)));
+    assert_eq!(m.gate(id_of(&m, "Buds ear")), Gate::Unsure);
+    // The other one is shut already when this one goes.
+    let mut m = panel_of(with(room(), "Desk", |it| it.muted = Some(false)));
+    let shut = m.wish(at(1), Wish::Gate);
+    tell(&mut m, 2, without(room(), &["Desk"]));
+    let turn = done(&mut m, 3, &shut);
+    assert_eq!(said(&turn), Some(&Word::Shut(ear(), 0)));
+    // One of two that were open.
+    let open = with(both(), "Buds ear", |it| it.muted = Some(false));
+    let mut m = panel_of(open.clone());
+    let shut = m.wish(at(1), Wish::Gate);
+    tell(&mut m, 2, without(open, &["Desk"]));
+    tell(&mut m, 3, without(room(), &["Desk"]));
+    let turn = done(&mut m, 4, &shut);
+    assert_eq!(said(&turn), Some(&Word::Shut(ear(), 1)));
+    // None is left.
+    let mut m = panel_of(both());
+    let shut = m.wish(at(1), Wish::Gate);
+    tell(&mut m, 2, without(both(), &["Desk", "Buds ear", "Buds"]));
+    assert_eq!((done(&mut m, 3, &shut).says, m.turning), (vec![], None));
+}
+
 /// `audio.mic.open`
 #[test]
 fn only_the_switch_opens_a_microphone() {

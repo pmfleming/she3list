@@ -163,6 +163,17 @@ impl Model {
         }
     }
 
+    /// One that is open, or else one that may be.
+    pub(crate) fn first_to_shut(&self) -> Option<ThingId> {
+        match self.gates(Gate::Open).get(0) {
+            Some(id) => Some(*id),
+            None => match self.gates(Gate::Unsure).get(0) {
+                Some(id) => Some(*id),
+                None => None,
+            },
+        }
+    }
+
     /// The switch was pressed, and can be.
     pub(crate) fn turn(&mut self, turn: &mut Turn) {
         self.went = None;
@@ -178,14 +189,9 @@ impl Model {
                 self.note_unsure_gate(before.id, true);
             }
         }
-        let open = self.gates(Gate::Open);
-        let unsure = self.gates(Gate::Unsure);
-        let first = match open.get(0) {
-            Some(id) => Some(*id),
-            None => match unsure.get(0) {
-                Some(id) => Some(*id),
-                None => self.microphone,
-            },
+        let first = match self.first_to_shut() {
+            Some(id) => Some(id),
+            None => self.microphone,
         };
         let Some(id) = first else {
             return;
@@ -198,7 +204,7 @@ impl Model {
         self.turning = Some(Turning {
             open: !shut,
             id,
-            count: open.len(),
+            count: self.gates(Gate::Open).len(),
             ask: ask.number,
             said: false,
             told: false,
