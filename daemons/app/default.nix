@@ -14,7 +14,8 @@
     members = [
       "daemons/app"
       "api/app"
-      "store"
+      # Not `store`: that would take the stub of the member `store/stress` away.
+      "store/src"
       "store/logic"
       # The store's contracts are attributes: the macro, and what it is made of.
       "lenses/tv/crates/tv-contract"
